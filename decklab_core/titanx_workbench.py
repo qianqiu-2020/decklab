@@ -1,8 +1,9 @@
-"""Prepare a board-scoped TitanX worker on a standalone Linux collector."""
+"""Prepare a board-scoped TitanX worker on a standalone collector."""
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import time
 from urllib.parse import urlsplit
@@ -15,8 +16,15 @@ CONFIG = Path('/etc/decklab/titanx.json')
 GUI_CONFIG = Path('/var/lib/decklab-workbench/titanx.json')
 
 
+def gui_config_path():
+    if sys.platform == 'win32':
+        from .config import BASE
+        return Path(BASE) / 'titanx' / 'titanx.json'
+    return GUI_CONFIG
+
+
 def config_path():
-    return CONFIG if CONFIG.exists() else GUI_CONFIG
+    return CONFIG if sys.platform != 'win32' and CONFIG.exists() else gui_config_path()
 
 
 def read_config(path=None):
@@ -49,7 +57,7 @@ def read_config(path=None):
 
 
 def additions_path():
-    return GUI_CONFIG.with_name('titanx-boards.json')
+    return gui_config_path().with_name('titanx-boards.json')
 
 
 def station_key(settings):
@@ -58,7 +66,7 @@ def station_key(settings):
 
 def board_additions(settings):
     try:
-        with additions_path().open() as stream:
+        with additions_path().open(encoding='utf-8') as stream:
             data = stream.read(65537)
     except FileNotFoundError:
         return {}
@@ -70,15 +78,17 @@ def board_additions(settings):
 
 def write_private(path, content):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as target:
-        name = target.name
-        try:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', encoding='utf-8', delete=False) as target:
+            temporary = Path(target.name)
             target.write(content)
             target.flush()
             os.fsync(target.fileno())
-            os.replace(name, path)
-        finally:
-            Path(name).unlink(missing_ok=True)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class BoardPending(Exception):

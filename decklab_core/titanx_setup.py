@@ -6,7 +6,10 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import sys
 import tempfile
+import threading
+from contextlib import contextmanager
 
 from . import titanx_workbench as worker
 from .tasks import TaskError
@@ -15,7 +18,12 @@ from .team_cases import TeamCases
 from .web_settings import SettingsError
 
 
-def available():
+_STATION_LOCK = threading.Lock()
+
+
+def available(runtime=None):
+    if sys.platform == 'win32':
+        return runtime is not None
     return Path('/usr/libexec/decklab/titanx/edge').is_file() and worker.GUI_CONFIG.parent.is_dir()
 
 
@@ -123,15 +131,21 @@ def initialize(settings, connect):
     if len(contents) > 65536:
         raise SettingsError('工位配置过大')
     # Link the complete private file once: a retried or concurrent request cannot replace a running node.
-    target = worker.GUI_CONFIG
-    with tempfile.NamedTemporaryFile(dir=target.parent) as f:
-        f.write(contents)
-        f.flush()
-        os.fsync(f.fileno())
+    target = worker.gui_config_path()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
+            temporary = Path(f.name)
+            f.write(contents)
+            f.flush()
+            os.fsync(f.fileno())
         try:
-            os.link(f.name, target)
+            os.link(temporary, target)
         except FileExistsError:
             raise SettingsError('此工位已初始化，请刷新查看状态', 409) from None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def applied_slots():
@@ -191,10 +205,20 @@ def idle_station(settings, boards, affected):
     return nodes, reports, own
 
 
-def update_station(payload, connect):
+@contextmanager
+def station_lock():
+    if sys.platform == 'win32':
+        with _STATION_LOCK:
+            yield
+        return
     import fcntl
     with worker.additions_path().with_suffix('.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def update_station(payload, connect):
+    with station_lock():
         settings = worker.read_config()
         if payload.get('revision') != revision(settings):
             raise SettingsError('工位配置已变化，请刷新后重新确认', 409)
@@ -298,7 +322,7 @@ def add_board(payload, connect, settings, extra):
 
 
 
-def status(connect, check_platform=False):
+def status(connect, check_platform=False, runtime=None):
     try:
         settings = worker.read_config()
     except FileNotFoundError:
@@ -307,12 +331,15 @@ def status(connect, check_platform=False):
               'slots': current_slots(settings), 'first_com': settings.get('first_com', 1)}
     result.update(applied_slots=applied_slots(), revision=revision(settings), paused_slots=settings.get('paused_slots', []),
                   connection={k: settings.get(k) for k in ('api_url', 'broker', 'username', 'lab_id', 'project', 'accept_dispatch')})
-    try:
-        proc = subprocess.run(['systemctl', 'show', 'decklab-titanx.service', '-p', 'ActiveState', '--value'],
-                              capture_output=True, text=True, timeout=3)
-        result['worker_state'] = proc.stdout.strip() if proc.returncode == 0 else 'unknown'
-    except (OSError, subprocess.TimeoutExpired):
-        result['worker_state'] = 'unknown'
+    if runtime is not None:
+        result['worker_state'] = runtime.state
+    else:
+        try:
+            proc = subprocess.run(['systemctl', 'show', 'decklab-titanx.service', '-p', 'ActiveState', '--value'],
+                                  capture_output=True, text=True, timeout=3)
+            result['worker_state'] = proc.stdout.strip() if proc.returncode == 0 else 'unknown'
+        except (OSError, subprocess.TimeoutExpired):
+            result['worker_state'] = 'unknown'
     if check_platform and settings.get('lab_id'):
         try:
             result['lab_name'] = next((lab['name'] for lab in labs(settings) if lab['id'] == settings['lab_id']), '')

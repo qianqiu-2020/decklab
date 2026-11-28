@@ -1,6 +1,8 @@
 # 单机安装后接入 TitanX
 
-Linux 内网工位安装包自带 TitanX Edge 和配套 case-cli。安装信息文件 `/usr/lib/decklab/installation.json` 中的 `titanx_worker` 为 `true` 时可使用此入口。先在 TitanX 分配唯一节点 ID 和服务器 100 下的 COM 号段。已有同名 Edge 的工位在空闲时停止原实例，避免两个客户端抢占同一节点。
+组织工位安装包包含 TitanX Edge，安装信息文件中的 `titanx_worker` 为 `true`。先在 TitanX 分配唯一节点 ID 和服务器 100 下的 COM 号段。已有同名 Edge 的工位在空闲时停止原实例，避免两个客户端抢占同一节点。
+
+Windows 版 Edge 随单机 DeckLab 启动和退出。Windows ADB 绑定按 USB 传输读回板号和启动编号，平台可看到以 `usb:win-` 开头的绑定标识。依赖控制机 Linux Bash 或随包 case-cli 的上位机用例在 Linux 工位运行。下文系统文件和 systemd 操作适用于 Linux，Windows 使用网页配置。
 
 ## 从用例库初始化
 

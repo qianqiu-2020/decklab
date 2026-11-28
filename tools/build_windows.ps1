@@ -2,7 +2,7 @@
 param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [switch]$ValidateRuntime, [string]$ParamikoSource,
       [string]$FlashExecutor, [string]$FlashNotices, [string]$FlashLoaders,
       [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime,
-      [string]$LanFirewallTool, [string]$LanFirewallPolicy, [switch]$CoreOnly)
+      [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools, [switch]$CoreOnly)
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') {
@@ -39,6 +39,10 @@ if ($ParamikoSource) {
         $ParamikoSource -notmatch '\.(tar\.gz|zip)$') {
         throw 'ParamikoSource must be a .tar.gz or .zip source archive.'
     }
+}
+if ($TitanXTools) {
+    if ($CoreOnly) { throw 'TitanX needs the complete Windows installation, including ADB.' }
+    $TitanXTools = (Resolve-Path -LiteralPath $TitanXTools).Path
 }
 $elapsed = [Diagnostics.Stopwatch]::StartNew()
 function Write-Phase([string]$Name) {
@@ -175,6 +179,24 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'ADB and Fastboot inputs failed validation.' }
     } else {
         Set-Content -LiteralPath (Join-Path $bundle 'installation.json') -Value '{"profile":"core"}' -Encoding ASCII
+    }
+    if ($TitanXTools) {
+        $manifest = Get-Content -LiteralPath (Join-Path $TitanXTools 'manifest.json') -Raw | ConvertFrom-Json
+        $edge = Join-Path $TitanXTools 'edge.exe'
+        if ($manifest.'edge.exe' -notmatch '^[0-9a-fA-F]{64}$' -or
+            (Get-FileHash -LiteralPath $edge -Algorithm SHA256).Hash -ne $manifest.'edge.exe') {
+            throw 'TitanX Edge does not match the reviewed bundle digest.'
+        }
+        $builtinEdge = Join-Path $bundle 'titanx'
+        New-Item -ItemType Directory -Force -Path $builtinEdge | Out-Null
+        Copy-Item -LiteralPath $edge -Destination $builtinEdge
+        if ((Get-FileHash -LiteralPath (Join-Path $builtinEdge 'edge.exe')).Hash -ne $manifest.'edge.exe') {
+            throw 'TitanX Edge changed during packaging.'
+        }
+        $installationPath = Join-Path $bundle 'installation.json'
+        $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
+        $installation | Add-Member -NotePropertyName titanx_worker -NotePropertyValue $true
+        $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
     }
 
     $launchers = Join-Path $root 'tools\windows-launchers'

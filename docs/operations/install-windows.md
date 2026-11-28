@@ -4,7 +4,7 @@ DeckLab 的 Windows x64 安装器包含主程序、网页、MCP、ADB、Fastboot
 
 在安装完成页启动 DeckLab，或从开始菜单选择本机访问。默认入口是 `http://127.0.0.1:8898/`。接入串口板卡后，在页内按 COM 端口或板卡名称查找。使用刷机 USB 时，需要板通过数据线进入下载模式，控制机还须能访问该 USB 接口。[设备身份](../modules/device-identity.md) · [硬件控制](../modules/hardware-control.md)
 
-TitanX 的本机工位登记和 Edge 作业执行使用专用 Linux 工位包。Windows 上可用浏览器访问这台 Linux 工位。
+可在 Windows 浏览器访问已接入 TitanX 的 DeckLab 工位。将 Windows 本机接入 TitanX 需要含 Edge 的组织工位安装包。安装后保持单机 DeckLab 运行，再从「用例库 → TitanX 团队用例 → TitanX 工位接入」选择实验室和本机板卡。[工位设置](../modules/titanx-workbench.md)
 
 ## 局域网访问
 

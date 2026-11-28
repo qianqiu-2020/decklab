@@ -150,6 +150,10 @@ def main():
                 reconciler = RevocationReconciler(grants,
                     lambda timeout: collector_connection(collector.server_address, timeout=timeout)).start()
                 control.revocation_reconciler = reconciler
+                from decklab_core import titanx_windows
+                control.titanx_runtime = titanx_windows.start(
+                    ROOT, BASE, local_control_url(control), grants,
+                    lambda timeout: collector_connection(collector.server_address, timeout=timeout))
                 url = 'http://127.0.0.1:%d/' % args.port
                 print('decklab Windows COM host: %s' % url, flush=True)
                 if not args.no_browser:
@@ -160,6 +164,8 @@ def main():
                 except KeyboardInterrupt:
                     pass
                 finally:
+                    if control.titanx_runtime is not None:
+                        control.titanx_runtime.close()
                     mcp.close()
                     reconciler.close()
                     connections = manager.close()

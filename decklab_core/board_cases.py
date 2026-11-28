@@ -1,5 +1,6 @@
 """One-round-at-a-time board tests supervised by the collector."""
 import base64
+import hashlib
 import json
 import math
 import os
@@ -8,6 +9,7 @@ import re
 import secrets
 import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -50,6 +52,7 @@ CUSTOM_CASE = re.compile(r'shell-[0-9a-f]{24}')
 MAX_SERIAL = 8 * 1024 * 1024
 BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 USB_PORT = re.compile(r'[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*')
+WINDOWS_ADB_BINDING = re.compile(r'win-[0-9a-f]{32}')
 UART = re.compile(r'ttyS\d{1,3}')
 START_REJECTED = re.compile(
     r'^Failed to start transient service unit: (?:Cannot set property\b.*|Unknown property\b.*|'
@@ -232,6 +235,13 @@ class AdbDiscoveryScan:
         self._lock = threading.Lock()
         self._endpoint_locks = {}
         self._facts = {}
+        self._windows_endpoints = None
+
+    def windows_usb_endpoints(self, discover):
+        with self._lock:
+            if self._windows_endpoints is None:
+                self._windows_endpoints = discover()
+            return self._windows_endpoints
 
     def identity(self, endpoint, timeout):
         with self._lock:
@@ -277,6 +287,32 @@ def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_
     stage = on_stage or (lambda *args: None)
     stage('listing-adb-usb', registered_port)
     listing = scan.listing if scan is not None else adb_listing(executable)
+    if sys.platform == 'win32' and (registered_port is None or WINDOWS_ADB_BINDING.fullmatch(registered_port)):
+        from .adb_session import usb_endpoints as local_usb_endpoints
+        # Windows ADB may omit the bus path. Enumerate only USB transports,
+        # then identify each board through its shell, including cloned ADB serials.
+        binding = 'win-' + hashlib.sha256(serial.encode('utf-8')).hexdigest()[:32]
+        if registered_port not in (None, binding):
+            raise AdbTransportUnavailable('Windows ADB 绑定与当前板号不一致')
+        if scan is not None:
+            endpoints = scan.windows_usb_endpoints(usb_endpoints or local_usb_endpoints)
+        else:
+            endpoints = (usb_endpoints or local_usb_endpoints)()
+        matches = []
+        deadline = time.monotonic() + 8
+        stage('matching-adb-board')
+        for endpoint in dict.fromkeys(endpoint for _, endpoint in endpoints):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AdbTransportUnavailable('Windows USB 调试连接探测超时')
+            timeout = min(3, remaining)
+            facts = scan.identity(endpoint, timeout) if scan else transport_identity(executable, endpoint, timeout)
+            if facts.get('serial') == serial and BOOT_ID.fullmatch(facts.get('boot_id', '')):
+                matches.append((binding, endpoint, facts))
+        if len(matches) != 1:
+            raise AdbTransportUnavailable('无法唯一确认 Windows USB 调试连接对应的板号')
+        stage('verified-adb-port', binding)
+        return matches[0]
     online_ports = {
         field[4:] for fields in map(str.split, listing.splitlines()) if len(fields) >= 2 and fields[1] == 'device'
         for field in fields[2:]
@@ -365,7 +401,8 @@ def adb_binding(manager, device, scan=None):
         raise TaskError(str(error), 409) from error
     except (OSError, subprocess.TimeoutExpired) as error:
         raise TaskError('控制机暂时无法读取 USB 调试连接', 503) from error
-    if (not USB_PORT.fullmatch(port) or device.serial != serial or device.connection_id != generation
+    if (not (USB_PORT.fullmatch(port) or sys.platform == 'win32' and WINDOWS_ADB_BINDING.fullmatch(port))
+            or device.serial != serial or device.connection_id != generation
             or not device.present or manager.store.has_conflict(serial)):
         raise TaskError('USB 连接已变化，请重新检测', 409)
     return {'serial': serial, 'connection_id': generation, 'usb_port': port, 'boot_id': facts['boot_id']}

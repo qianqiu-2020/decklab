@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 import paramiko
 
-from decklab_core.ssh_command import command_channel, LoginDenied, serial_ssh_identity
+from decklab_core.ssh_command import command_channel, LoginDenied, serial_ssh_identity, WindowsSSHCommand
 from decklab_core.tasks import TaskError
 
 
@@ -96,6 +96,15 @@ class CommandChannelTests(unittest.TestCase):
             result = subprocess.run([*argv, 'fixture-command'], capture_output=True, timeout=5)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (7, b'fixture stdout\n', b'fixture stderr\n'))
+        self.assertEqual(self.peer.commands, [b'fixture-command'])
+        self.assertEqual(self.peer.users, ['fixture'])
+
+    def test_paramiko_exec_reuses_the_receipt_stream_interface(self):
+        with patch('decklab_core.ssh_command.sys.platform', 'win32'), self.channel(self.key) as client:
+            process = WindowsSSHCommand(client, 'fixture-command', subprocess.DEVNULL)
+            self.assertEqual(process.stdout.read1(128), b'fixture stdout\n')
+            self.assertEqual(process.stderr.read1(128), b'fixture stderr\n')
+            self.assertEqual(process.wait(), 7)
         self.assertEqual(self.peer.commands, [b'fixture-command'])
         self.assertEqual(self.peer.users, ['fixture'])
 

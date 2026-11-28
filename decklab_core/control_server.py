@@ -436,7 +436,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 raise SettingsError('正在应用配置，请稍候', 409)
             if action in ('titanx-status', 'titanx-labs', 'titanx-initialize', 'titanx-add-board', 'titanx-maintain'):
                 from . import titanx_setup
-                if self.collector_link or not titanx_setup.available():
+                runtime = getattr(self.server, 'titanx_runtime', None)
+                if self.collector_link or not titanx_setup.available(runtime):
                     raise SettingsError('此入口需要在单机 DeckLab 上安装含 TitanX 组件的工位包', 409)
                 if action == 'titanx-labs':
                     return self._json(200, {'labs': titanx_setup.labs(payload)})
@@ -444,7 +445,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     titanx_setup.update_station(payload, self._collector_connection)
                 if action == 'titanx-initialize':
                     titanx_setup.initialize(payload.get('configuration'), self._collector_connection)
-                return self._json(200, titanx_setup.status(self._collector_connection, check_platform=action == 'titanx-status'))
+                return self._json(200, titanx_setup.status(
+                    self._collector_connection, check_platform=action == 'titanx-status', runtime=runtime))
             if action == 'export':
                 if type(payload.get('include_secrets', False)) is not bool:
                     raise SettingsError('include_secrets 必须为布尔值')

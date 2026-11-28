@@ -16,7 +16,7 @@ from .board_ownership import ownership_for
 from .agent_grants import GrantRevoked
 from .flash_store import validate_request
 from .session_base import valid_ssh_user, valid_ssh_password
-from .ssh_command import LoginDenied, command_channel, serial_ssh_identity
+from .ssh_command import LoginDenied, WindowsSSHCommand, command_channel, serial_ssh_identity
 from .tasks import TaskCancelled, TaskError
 from .transactions import TransactionError
 
@@ -143,10 +143,12 @@ class BoardCommand:
                 save()
                 context.issued()
                 try:
-                    process = subprocess.Popen([*argv,
-                        remote_command(self.command, self.serial, self.boot_id, marker, stdin=claimed)],
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=input_stream,
-                        env={**os.environ, **ADB_ENV})
+                    command = remote_command(self.command, self.serial, self.boot_id, marker, stdin=claimed)
+                    if self.kind == 'ssh-command' and os.name == 'nt':
+                        process = WindowsSSHCommand(argv, command, input_stream)
+                    else:
+                        process = subprocess.Popen([*argv, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            stdin=input_stream, env={**os.environ, **ADB_ENV})
                 except OSError as error:
                     receipt['state'] = 'unavailable'
                     result['cleanup_confirmed'] = True

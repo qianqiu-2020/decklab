@@ -1,4 +1,5 @@
 """Open a noninteractive SSH channel to the board verified on the station's USB link."""
+import base64
 from contextlib import contextmanager
 from ipaddress import ip_address
 import os
@@ -7,8 +8,11 @@ import re
 import shlex
 import shutil
 import signal
+import socket
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 
 from .board_cases import BOOT_ID, READ_IDENTITY, adb_command
@@ -21,6 +25,88 @@ class LoginDenied(TaskError):
 
 
 SSH_PORT = 22
+
+
+class SSHCommandStream:
+    def __init__(self, receive):
+        self.read1 = receive
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+
+class WindowsSSHCommand:
+    """Expose a Paramiko exec channel to the existing command receipt reader."""
+    def __init__(self, client, command, source):
+        channel = client.get_transport().open_session(timeout=5)
+        self.channel = channel
+        self.returncode = None
+        self.stdout = SSHCommandStream(channel.recv)
+        self.stderr = SSHCommandStream(channel.recv_stderr)
+        try:
+            channel.exec_command(command)
+            if source == subprocess.DEVNULL:
+                channel.shutdown_write()
+            else:
+                threading.Thread(target=self.send_input, args=(source,), daemon=True).start()
+        except BaseException:
+            channel.close()
+            raise
+
+    def send_input(self, source):
+        try:
+            while data := source.read(32768):
+                self.channel.sendall(data)
+            self.channel.shutdown_write()
+        except (OSError, ValueError):
+            self.channel.close()
+
+    def poll(self):
+        if self.returncode is None and self.channel.exit_status_ready():
+            self.returncode = self.channel.recv_exit_status()
+        return self.returncode
+
+    def kill(self):
+        self.channel.close()
+
+    def wait(self):
+        self.returncode = self.channel.recv_exit_status()
+        return self.returncode
+
+
+@contextmanager
+def windows_channel(address, keys, user, password, saved):
+    import paramiko
+
+    hostname = 'board' if SSH_PORT == 22 else f'[board]:{SSH_PORT}'
+    with paramiko.SSHClient() as client:
+        for kind, value in keys:
+            try:
+                key = paramiko.PKey.from_type_string(kind, base64.b64decode(value, validate=True))
+            except (ValueError, paramiko.SSHException):
+                continue
+            client.get_host_keys().add(hostname, kind, key)
+        if not client.get_host_keys():
+            raise TaskError('未读到与本板身份匹配的 SSH 主机公钥', 409)
+        try:
+            connection = socket.create_connection((address, SSH_PORT), timeout=5)
+            try:
+                client.connect('board', SSH_PORT, username=user, password=password, sock=connection,
+                               look_for_keys=False, allow_agent=False, timeout=5,
+                               banner_timeout=5, auth_timeout=5, channel_timeout=5)
+                yield client
+            finally:
+                client.close()
+                connection.close()
+        except paramiko.AuthenticationException:
+            if saved:
+                raise TaskError('板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存', 409) from None
+            raise LoginDenied('板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略', 409) from None
+        except (OSError, paramiko.SSHException):
+            raise TaskError('无法建立经主机公钥验证的 SSH 连接', 409) from None
 
 
 def serial_ssh_identity(device, actor, client, connection):
@@ -56,8 +142,6 @@ def command_channel(operation, endpoint, context):
         user, password = profile.ssh_user, profile.ssh_password
     if not valid_ssh_user(user) or not valid_ssh_password(password):
         raise TaskError('本板 SSH 登录信息无效', 409)
-    if not shutil.which('sshpass') or not shutil.which('ssh'):
-        raise TaskError('控制机缺少 OpenSSH 或 sshpass', 409)
     # Learn public host keys over the identity-checked wire before offering a
     # password to a network address that DHCP may have reassigned.
     if endpoint is None:
@@ -76,6 +160,13 @@ def command_channel(operation, endpoint, context):
             and re.fullmatch(r'[A-Za-z0-9+/=]+', parts[1])]
     if not keys:
         raise TaskError('未读到与本板身份匹配的 SSH 主机公钥', 409)
+    if sys.platform == 'win32':
+        context.check()
+        with windows_channel(address, keys, user, password, saved) as client:
+            yield client
+        return
+    if not shutil.which('sshpass') or not shutil.which('ssh'):
+        raise TaskError('控制机缺少 OpenSSH 或 sshpass', 409)
     with tempfile.TemporaryDirectory(prefix='decklab-ssh-') as tmp:
         known = Path(tmp, 'known_hosts')
         known.write_text(''.join('board ' + ' '.join(key) + '\n' for key in keys), encoding='ascii')
