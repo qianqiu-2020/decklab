@@ -3,9 +3,7 @@ import asyncio
 import base64
 from contextlib import nullcontext
 import hashlib
-import os
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -47,13 +45,11 @@ class MCPFlashTests(unittest.TestCase):
 
     @unittest.skipUnless(decklab_mcp.MCPServer, 'optional MCP SDK not installed')
     def test_k1_k3_common_mcp_workflows(self):
-        from mcp import Client, StdioServerParameters
+        from mcp_http_client import mcp_client
         from decklab_core.ramboot_tasks import K1_MUSE_PI_PRO_MODEL, K3_PICO_MODEL
 
         async def exercise(fixture, chip, flow, token):
-            params = StdioServerParameters(command=sys.executable, args=[str(Path(decklab_mcp.__file__))],
-                env=dict(os.environ, DECKLAB_URL=fixture.url, DECKLAB_TOKEN=token))
-            async with Client(params) as client:
+            async with mcp_client(fixture.url, token) as client:
                 async def call(tool_name, **arguments):
                     result = await client.call_tool(tool_name, arguments)
                     self.assertFalse(result.is_error, str(result))
@@ -158,17 +154,14 @@ class MCPFlashTests(unittest.TestCase):
                         asyncio.run(exercise(fixture, chip, flow, token))
 
     @unittest.skipUnless(decklab_mcp.MCPServer, 'optional MCP SDK not installed')
-    def test_official_stdio_tools_full_and_partition_flashing_use_real_authorization(self):
-        from mcp import Client, StdioServerParameters
+    def test_official_http_tools_full_and_partition_flashing_use_real_authorization(self):
+        from mcp_http_client import mcp_client
         with usb.automatic_flashing() as fixture:
             fixture.executor.candidates[0]['modes'] = ['full', 'partitions']
             _, token = self.adapter(fixture)
 
             async def check():
-                params = StdioServerParameters(command=sys.executable,
-                    args=[str(Path(decklab_mcp.__file__))],
-                    env=dict(os.environ, DECKLAB_URL=fixture.url, DECKLAB_TOKEN=token))
-                async with Client(params) as client:
+                async with mcp_client(fixture.url, token) as client:
                     tools = (await client.list_tools()).tools
                     names = {tool.name for tool in tools}
                     self.assertTrue({'list_flash_targets', 'probe_flash_target', 'read_device_storage',

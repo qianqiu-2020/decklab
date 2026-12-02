@@ -407,6 +407,20 @@ class _Fat:
 
 # ---------------------------------------------------------------- inspectors
 
+def read_fat_files(path, limits):
+    """Read named regular files from a stand-alone FAT partition without mounting it."""
+    with path.open('rb') as source:
+        filesystem = _Fat(_File(source, path.stat().st_size, _Budget()))
+        files = {}
+        for name, limit in limits.items():
+            size = filesystem.size(name)
+            data = filesystem.read(name, limit) if size and size <= limit else None
+            if not data or len(data) != size:
+                raise ImageError(f'missing, oversized or incomplete FAT file: {name}')
+            files[name] = data
+        return files
+
+
 def _os_release(raw):
     fields = {}
     for line in raw.decode('utf-8', 'replace').splitlines()[:200]:

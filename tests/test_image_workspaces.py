@@ -44,6 +44,12 @@ class WorkspaceTests(unittest.TestCase):
             code,listed=helper.request(f,'/api/image-workspace',{'action':'directories','directory':root})
             self.assertEqual(code,200,listed)
             self.assertEqual(listed['directories'],[{'name':'directory','path':str(directory)}])
+            code, contents = helper.request(f, '/api/image-workspace',
+                                            {'action':'directories', 'directory':str(directory)})
+            self.assertEqual(code, 200, contents)
+            self.assertEqual(contents['files'],
+                             [{'name':name, 'size':(directory / name).stat().st_size}
+                              for name in ('fastboot.yaml', 'partition_universal.json', 'rootfs.ext4')])
             token,_=f.grants.issue('all')
             code,denied=helper.request(f,'/api/image-workspace',{'action':'directories','directory':root,'actor':'web'},token=token)
             self.assertEqual(code,403,denied)
@@ -61,7 +67,8 @@ class WorkspaceTests(unittest.TestCase):
             helper = integration.FlashHTTPIntegrationTests()
             code, listed = helper.request(f, '/api/image-workspace', {'action':'directories', 'directory':str(root)})
             self.assertEqual(code, 200, listed)
-            self.assertEqual(listed['archives'], [{'name':archive.name, 'path':str(archive)}])
+            self.assertEqual(listed['archives'], [{'name':archive.name, 'path':str(archive), 'size':len(content)}])
+            self.assertEqual(listed['files'], [{'name':'raw.img', 'size':3}])
             self.assertEqual(listed['directories'], [{'name':directory.name, 'path':str(directory)}])
 
             body = {'action':'import', 'path':str(archive), 'request_id':'controller-import-test-001'}

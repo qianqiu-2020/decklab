@@ -9,10 +9,13 @@ import test_flash_discovery_integration as usb_fixture
 
 class StreamExecutor(usb_fixture.FakeDiscoveryExecutor):
     supports_stream_flash = True
+    LAYOUT = {'name': 'Debian-system.tar.gz', 'family': 'debian', 'archive_sha256': 'a' * 64}
 
     def __init__(self, root):
         super().__init__()
         self.root = root
+        self.stream_layout_offer = False
+        self.preflight_failure = None
         self.streams, self.stream_failure = [], None
         candidate = usb_fixture.usb_candidate()
         candidate['profile'] = {'id': 'auto-spacemit-gpt-v1', 'chip_family': 'k3', 'identity': {},
@@ -27,6 +30,12 @@ class StreamExecutor(usb_fixture.FakeDiscoveryExecutor):
     def stream_flash(self, binding, request, on_event=None, check=lambda: None):
         self.streams.append(copy.deepcopy(request))
         on_event({'event': 'progress', 'phase': 'streaming-image', 'done': 10, 'total': 100})
+        if self.preflight_failure:
+            raise self.preflight_failure
+        if self.stream_layout_offer and not request.get('use_builtin_layout'):
+            raise FlashRunnerError('partition table follows a large file', code='stream-layout-builtin-available',
+                outcome={'system_disk': request['system_storage'], 'builtin_layouts': [self.LAYOUT],
+                         'recommended_layout': self.LAYOUT['archive_sha256']})
         on_event({'event': 'progress', 'phase': 'writing-gpt', 'storage': 'nvme:0'})
         on_event({'event': 'progress', 'phase': 'writing', 'storage': 'nvme:0', 'partition': 'rootfs', 'done': 5, 'total': 50})
         if self.stream_failure:
@@ -91,6 +100,21 @@ class FlashStreamTests(usb_fixture.FlashDiscoveryHTTPIntegrationTests):
             self.assertEqual(Path(loader['uboot']['path']).read_bytes(), (manifest.parent / 'k3/u-boot.itb').read_bytes())
             self.assertEqual(Path(loader['fsbl']['path']).read_bytes(), (manifest.parent / 'k3/FSBL.bin').read_bytes())
 
+    def test_http_forwards_the_confirmed_media_to_the_stream_executor(self):
+        with usb_fixture.automatic_flashing() as fixture:
+            target = self.target(fixture)
+            for index, (media, disk) in enumerate(((['nor'], 'auto'), (['nor', 'system'], 'nvme:0'))):
+                with self.subTest(media=media):
+                    code, result = self.request(fixture, '/api/flash-stream', dict(self.scope(target), url=self.URL,
+                        system_storage='nvme:0', media=media, request_id='stream-media-%d' % index))
+                    self.assertEqual(code, 202, result)
+                    task = self.terminal(fixture, result['task']['id'])
+                    self.assertEqual(task['state'], 'completed', task)
+                    expected = [item for item in ('system', 'nor') if item in media]
+                    self.assertEqual(task['flash']['media'], expected)
+                    self.assertEqual(fixture.executor.streams[-1]['media'], expected)
+                    self.assertEqual(fixture.executor.streams[-1]['system_storage'], disk)
+
     def test_first_flash_request_after_start_is_answered_not_crashed(self):
         with usb_fixture.automatic_flashing() as fixture:
             for name in ('_flash_waiters', '_flash_waiters_lock', '_flash_plans_lock', '_flash_recovery_pins'):
@@ -111,12 +135,106 @@ class FlashStreamTests(usb_fixture.FlashDiscoveryHTTPIntegrationTests):
             task = self.terminal(fixture, result['task']['id'])
             self.assertEqual(task['state'], 'failed', task)
             self.assertEqual(task['flash']['write_result'], 'partial-or-unknown')
+            self.assertEqual(task['progress']['stream']['read']['done'], 10)
+            self.assertEqual(task['progress']['stream']['write']['partition'], 'rootfs')
+
+    def test_nor_write_failure_does_not_claim_nothing_was_written(self):
+        with usb_fixture.automatic_flashing() as fixture:
+            target = self.target(fixture)
+
+            def interrupted(binding, request, emit, check):
+                emit({'event': 'progress', 'phase': 'writing-nor', 'partition': 'fsbl', 'done': 0, 'total': 4096})
+                import time
+                time.sleep(0.3)
+                emit({'event': 'progress', 'phase': 'writing-nor', 'partition': 'fsbl', 'done': 1024, 'total': 4096})
+                raise FlashRunnerError('NOR write acknowledgement lost')
+
+            fixture.executor.stream_flash = interrupted
+            code, result = self.request(fixture, '/api/flash-stream',
+                dict(self.scope(target), url=self.URL, media=['nor'], request_id='nor-write-interrupted'))
+            self.assertEqual(code, 202, result)
+            task = self.terminal(fixture, result['task']['id'])
+            self.assertEqual(task['flash']['write_result'], 'partial-or-unknown')
+            write = task['progress']['stream']['write']
+            self.assertEqual(write['partition'], 'fsbl')
+            self.assertEqual(write['done'], 1024)
+            self.assertGreater(write['step_started_ms'], 0)
+            self.assertNotIn('bytes_per_second', write)
+
+    def test_unregistered_zip_and_optional_archive_checksum(self):
+        with usb_fixture.automatic_flashing() as fixture:
+            target = self.target(fixture)
+            body = dict(self.scope(target), url='https://images.example/Buildroot-next.zip')
+            code, result = self.request(fixture, '/api/flash-stream', dict(body, request_id='zip-stream-first'))
+            self.assertEqual(code, 202, result)
+            self.assertEqual(self.terminal(fixture, result['task']['id'])['state'], 'completed')
+            self.assertNotIn('verify_archive', fixture.executor.streams[-1])
+            self.assertNotIn('use_builtin_layout', fixture.executor.streams[-1])
+            code, result = self.request(fixture, '/api/flash-stream',
+                dict(body, request_id='zip-stream-checked', verify_archive=True))
+            self.assertEqual(code, 202, result)
+            self.assertTrue(self.terminal(fixture, result['task']['id'])['flash']['verify_archive'])
+            self.assertTrue(fixture.executor.streams[-1]['verify_archive'])
+            code, _ = self.request(fixture, '/api/flash-stream',
+                dict(body, request_id='zip-stream-checked', verify_archive=False))
+            self.assertEqual(code, 409)
+
+    def test_zip_server_without_ranges_does_not_start_writing(self):
+        with usb_fixture.automatic_flashing() as fixture:
+            target = self.target(fixture)
+            fixture.executor.preflight_failure = FlashRunnerError('range not supported', code='stream-range-unsupported')
+            code, result = self.request(fixture, '/api/flash-stream', dict(self.scope(target),
+                url='https://images.example/Buildroot-next.zip', request_id='zip-range-unavailable'))
+            self.assertEqual(code, 202, result)
+            task = self.terminal(fixture, result['task']['id'])
+            self.assertEqual(task['state'], 'failed')
+            self.assertEqual(task['flash']['write_result'], 'not-started')
+            self.assertTrue(task['error'].endswith('stream-range-unsupported'))
+            self.assertNotIn('builtin_layout', task['flash'])
+
+    def test_builtin_layout_retry_uses_only_original_image_disk_and_usb_generation(self):
+        with usb_fixture.automatic_flashing() as fixture:
+            target = self.target(fixture)
+            fixture.executor.stream_layout_offer = True
+            scope = self.scope(target)
+            code, result = self.request(fixture, '/api/flash-stream', dict(scope, url=self.URL,
+                reset_after=False, system_storage='nvme:0', memory_budget=256 << 20, request_id='layout-probe'))
+            self.assertEqual(code, 202, result)
+            original = self.terminal(fixture, result['task']['id'])
+            self.assertEqual(original['state'], 'failed')
+            self.assertEqual(original['flash']['write_result'], 'not-started')
+            self.assertEqual(original['flash']['builtin_layout'], {'system_disk': 'nvme:0',
+                'choices': [StreamExecutor.LAYOUT], 'recommended_sha256': 'a' * 64})
+            retry = dict(scope, request_id='layout-confirmed', builtin_layout_from=original['id'],
+                         builtin_layout_sha256='a' * 64)
+            for change in ({'target_generation': '0' * 24}, {'url': self.URL}, {'system_storage': 'mmc:0'},
+                           {'builtin_layout_sha256': 'b' * 64}):
+                code, _ = self.request(fixture, '/api/flash-stream', dict(retry, **change))
+                self.assertIn(code, (400, 409))
+            self.assertEqual(len(fixture.executor.streams), 1)
+            code, result = self.request(fixture, '/api/flash-stream', retry)
+            self.assertEqual(code, 202, result)
+            task = self.terminal(fixture, result['task']['id'])
+            self.assertEqual(task['state'], 'completed', task)
+            self.assertEqual(task['flash']['builtin_layout_from'], original['id'])
+            self.assertEqual(fixture.executor.streams[1], dict(fixture.executor.streams[0],
+                use_builtin_layout=True, archive_sha256='a' * 64))
+            code, again = self.request(fixture, '/api/flash-stream', retry)
+            self.assertEqual((code, again['task']['id']), (202, task['id']))
+            self.assertEqual(len(fixture.executor.streams), 2)
+            from decklab_core.flash_store import FlashStore
+            FlashStore(fixture.manager.store).update_details(original['id'], {'media': ['system', 'nor']})
+            code, mixed = self.request(fixture, '/api/flash-stream', dict(retry, request_id='mixed-layout-confirm'))
+            self.assertEqual(code, 202, mixed)
+            mixed_task = self.terminal(fixture, mixed['task']['id'])
+            self.assertEqual(mixed_task['state'], 'completed')
+            self.assertEqual(fixture.executor.streams[-1]['media'], ['system', 'nor'])
 
     def test_invalid_inputs_are_refused_and_agent_uses_restricted_source(self):
         with usb_fixture.automatic_flashing() as fixture:
             target = self.target(fixture)
             for change in ({'url': 'file:///tmp/a.tar.gz'}, {'url': 'https://u:p@images.example/a.tar.gz'},
-                           {'url': 'https://images.example/a.zip'}, {'system_storage': 'nvme:0;reset'},
+                           {'url': 'https://images.example/a.img'}, {'system_storage': 'nvme:0;reset'},
                            {'memory_budget': 1}, {'reset_after': 'yes'}, {'artifact_id': 'x'}):
                 with self.subTest(change=change):
                     body = dict(self.scope(target), url=self.URL, request_id='fast-invalid')

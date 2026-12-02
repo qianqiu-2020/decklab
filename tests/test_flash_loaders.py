@@ -121,6 +121,7 @@ class FlashLoaderTests(unittest.TestCase):
                 self.assertEqual(prepare([1, 2]), selected)
                 with mock.patch('decklab_core.config.SETTINGS.read', return_value={'environment': {'FLASH_USB2_PORTS': ''}}):
                     self.assertEqual(prepare([2, 3]), normal)
+                    self.assertEqual(prepare([2, 3], force_usb2=True), selected)
 
     def test_old_url_loader_is_ignored_and_omitted_from_new_packages(self):
         with tempfile.TemporaryDirectory() as directory:

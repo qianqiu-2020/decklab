@@ -56,6 +56,10 @@ def configured_sources(environment=None):
 
 def organization_download(url):
     spec = configured_sources().get('internal')
+    return _source_download(spec, url)
+
+
+def _source_download(spec, url):
     if not spec or url.scheme != 'https':
         return False
     base = urlsplit(spec['download'])
@@ -69,6 +73,12 @@ def organization_download(url):
         return bool(relative and not relative.endswith('/') and catalog_path(relative))
     except TaskError:
         return False
+
+
+def fleet_download(url):
+    """A CI allocation can import images only from the station's image catalog."""
+    return (not url.query and bool(_format(unquote(url.path.rsplit('/', 1)[-1])))
+            and any(_source_download(spec, url) for spec in configured_sources().values()))
 
 
 def catalog_path(value):

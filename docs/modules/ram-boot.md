@@ -1,11 +1,13 @@
-# Start an original Debian or Bianbu image in RAM
+# Start an original system image in RAM
 
 In DeckLab, open **内存启动**, enter USB download mode on the K1 MUSE Pi Pro
 or K3 Pico-ITX, and detect its USB target. Select the original OS archive
 from the local upload, image cache or repository, then choose **从镜像内存启动**.
 MCP clients can use `boot_ram` as described in [the MCP guide](mcp.md#k1--k3-刷机回归).
 The Linux control node needs a compatible DeckLab flash executor and the
-matching RAM boot loader. For the verified K3 firmware bundle, DeckLab combines the
+matching RAM boot loader. The bundled community executor requires a compatible dedicated K3 RAM loader.
+An executor that advertises `ram_boot_k3_stock` also supports the stock K3
+firmware path. For that path DeckLab combines the
 vendor U-Boot and OpenSBI into one FIT and stages that file after the original
 FSBL. The vendor U-Boot runs with its original version string.
 The board owner can follow or cancel the operation in the task panel.
@@ -37,8 +39,10 @@ without a board or a storage mount. It uses Python 3.10+, `debugfs`,
 archive's initramfs and overlay module (for example, `lz4` or `zstd`).
 
 The tool accepts a tar or ZIP partition archive containing `rootfs.ext4` and
-an optional `bootfs.ext4`. It locates matching kernel, initramfs and device-tree
-assets within the original archive. The kernel must support initramfs, ext4,
+an optional `bootfs.ext4` for Debian and Bianbu. K3 Pico-ITX also accepts
+Buildroot archives with a FAT `bootfs.img` containing `Image`,
+`initramfs-generic.img` and `k3-pico-itx.dtb`. DeckLab reads the boot assets
+without mounting the image. The kernel must support initramfs, ext4,
 the loop device and overlayfs. The board model must match the device tree
 by model and compatible string. The supported offline preparation profiles
 are the K1 MUSE Pi Pro and the K3 Pico-ITX.

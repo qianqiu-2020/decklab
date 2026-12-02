@@ -39,6 +39,23 @@ def _port(binding):
     return tuple(port) if isinstance(port, (list, tuple)) and port else None
 
 
+def _usb2_port(binding, settings):
+    port = _port(binding)
+    ports = settings.get('FLASH_USB2_PORTS', os.environ.get('DECKLAB_FLASH_USB2_PORTS', ''))
+    return bool(port and '.'.join(map(str, port)) in {value.strip() for value in ports.split(',')})
+
+
+def skip_usb3(binding):
+    profile = binding.profile_data
+    if (profile.get('id') != 'auto-spacemit-gpt-v1' or profile.get('chip_family') != 'k3'
+            or not profile.get('bootrom_identity')):
+        return False
+    from .config import SETTINGS
+    settings = SETTINGS.read().get('environment', {})
+    speed = settings.get('FLASH_K3_USB_SPEED', os.environ.get('DECKLAB_FLASH_K3_USB_SPEED', 'auto'))
+    return speed == 'usb2' or _usb2_port(binding, settings)
+
+
 def _port_key(port):
     return '-'.join(str(p) for p in port)
 
@@ -226,7 +243,7 @@ def _staged(target, check):
     return target.stat().st_size, digest.hexdigest()
 
 
-def prepare_materials(binding, workspace, check, root=None, *, ram_boot=False, nor=False):
+def prepare_materials(binding, workspace, check, root=None, *, ram_boot=False, nor=False, force_usb2=False):
     """Stage the RAM loaders; `root` is the flashing work directory that keeps
     per-board DDR training results."""
     family = binding.profile_data.get('chip_family')
@@ -250,9 +267,7 @@ def prepare_materials(binding, workspace, check, root=None, *, ram_boot=False, n
     use_usb2 = False
     if family == 'k3' and not ram_boot and port:
         from .config import SETTINGS
-        saved = SETTINGS.read().get('environment', {})
-        ports = saved.get('FLASH_USB2_PORTS', os.environ.get('DECKLAB_FLASH_USB2_PORTS', ''))
-        use_usb2 = '.'.join(map(str, port)) in {value.strip() for value in ports.split(',')}
+        use_usb2 = force_usb2 or _usb2_port(binding, SETTINGS.read().get('environment', {}))
     uboot_key = 'usb2_uboot' if use_usb2 else 'uboot'
     if use_usb2:
         if not material.get(uboot_key):

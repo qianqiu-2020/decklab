@@ -245,17 +245,25 @@ class ImageWorkspaces:
                     raise TaskError('请选择可访问的控制机绝对目录', 400)
                 directories = []
                 archives = []
+                files = []
                 for child in sorted(root.iterdir(), key=lambda item:item.name.casefold()):
                     if child.is_symlink():
                         continue
                     if child.is_dir():
                         directories.append({'name':child.name, 'path':str(child)})
-                    elif child.name.lower().endswith(IMAGE_ARCHIVES) and child.is_file():
-                        archives.append({'name':child.name, 'path':str(child)})
-                    if len(directories) + len(archives) >= 1000:
+                    elif child.is_file():
+                        try:
+                            entry = {'name':child.name, 'size':child.stat().st_size}
+                        except FileNotFoundError:
+                            continue
+                        if child.name.lower().endswith(IMAGE_ARCHIVES):
+                            archives.append(dict(entry, path=str(child)))
+                        else:
+                            files.append(entry)
+                    if len(directories) + len(archives) + len(files) >= 1000:
                         break
                 return response(200, {'ok':True,'directory':str(root),'parent':str(root.parent),
-                                      'directories':directories,'archives':archives})
+                                      'directories':directories,'archives':archives,'files':files})
             if action == 'stage':
                 return response(200, {'ok':True, 'artifact':self.manager.artifacts.create('upload', payload.get('name'), payload.get('size'), 'web', '')})
             if action in ('import', 'import-archive'):

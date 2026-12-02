@@ -10,7 +10,7 @@ class Element {
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function setup(request, storage=new Map()){
-  const ids={};for(const id of ['is-version-caption','is-catalog','is-platform','is-os','is-channel','is-version','is-variants','is-title','image-store-dialog','is-list','is-search','is-path','is-status','is-refresh','is-downloads','is-download-note','is-source','is-close','is-task-history','is-task-list'])ids[id]=new Element();
+  const ids={};for(const id of ['is-version-caption','is-catalog','is-platform','is-os','is-channel','is-version','is-variants','is-title','image-store-dialog','is-list','is-search','is-path','is-status','is-refresh','is-downloads','is-download-note','is-source','is-close','is-task-history','is-task-list','is-local-filters','is-local-chip','is-local-os','is-local-variant'])ids[id]=new Element();
   ids['is-source'].value='public';let consent=false;const watches=[],opened=[];
   const window={crypto:{randomUUID:()=> 'fixture-request'}, confirm:()=>consent,
     localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
@@ -76,6 +76,23 @@ function setup(request, storage=new Map()){
   local.buttons().find(n=>n.textContent==='删除').fire();assert.equal(deleted,0);
   local.consent(true);local.buttons().find(n=>n.textContent==='删除').fire();await flush();assert.equal(deleted,1);
   local.buttons().find(n=>n.textContent==='使用').fire();assert.equal(selected,1);assert.equal(local.ids['image-store-dialog'].open,false);
+  const classified=setup(()=>Promise.resolve({artifacts:[
+    {id:'debian',name:'Debian-13-GNOME-K3-v1.0rc3.tar.gz',size:1},
+    {id:'buildroot',name:'k1-buildroot.zip',size:1},
+    {id:'firmware',name:'Debian-13-Firmware-K3.tar.gz',size:1},
+    {id:'other',name:'system.tar.gz',size:1}
+  ]}));
+  classified.store.open(null,{source:'local'});await flush();
+  assert.equal(classified.ids['is-local-filters'].hidden,false);
+  const chip=classified.ids['is-local-chip'], system=classified.ids['is-local-os'], flavor=classified.ids['is-local-variant'];
+  assert.ok(chip.children.some(option=>option.value==='未知芯片'));
+  assert.ok(system.children.some(option=>option.value==='Buildroot'));
+  chip.value='K3';chip.fire('change');flavor.value='GNOME';flavor.fire('change');
+  assert.match(classified.ids['is-list'].textContent,/Debian-13-GNOME/);
+  assert.doesNotMatch(classified.ids['is-list'].textContent,/Firmware|buildroot|system\.tar/);
+  classified.ids['is-close'].fire();classified.store.open(null,{source:'local'});await flush();
+  assert.equal(classified.ids['is-local-chip'].value,'K3');
+  assert.equal(classified.ids['is-local-variant'].value,'GNOME');
   const fwPicker=setup(()=>Promise.resolve({artifacts:[
     {id:'primary',name:'os.tar.gz'},{id:'custom',name:'nightly.zip'},{id:'payload',name:'boot.bin'}],tasks:[]}));
   let picked;
@@ -103,22 +120,20 @@ function setup(request, storage=new Map()){
   assert.match(streamVersion.ids['is-list'].textContent, /配套 Firmware.*Debian-13-Firmware-K3/);
   streamVersion.buttons()[0].fire();
   assert.equal(streamedPair.url, pairedOS.url);
-  assert.equal(streamedPair.companionFirmware, olderFirmware.name);
+  assert.deepEqual(streamedPair, pairedOS);
   let firmwareChoice;
   const firmwareCalls = [];
   const firmwareFromStream = setup((url,payload) => {
     firmwareCalls.push({url,payload});
-    return Promise.resolve(url.startsWith('/api/image-catalog')
-      ? {entries:[pairedOS,pairedFW]}
-      : {task:{id:'firmware-download',state:'completed',result:{artifact:{id:'nor-fw',name:pairedFW.name}}}});
+    return Promise.resolve({entries:[pairedOS,pairedFW]});
   });
   firmwareFromStream.store.open(item => { firmwareChoice = item; },
     {streamURL:url => url.endsWith('.tar.gz'),streamFirmware:true});
   await flush();
-  firmwareFromStream.buttons().find(node => node.textContent === '下载并选用固件').fire();await flush();
-  assert.equal(firmwareChoice.id, 'nor-fw');
+  firmwareFromStream.buttons().find(node => node.textContent === '填入固件 URL').fire();await flush();
+  assert.equal(firmwareChoice.url, pairedFW.url);
   assert.equal(firmwareChoice.norFirmware, true);
-  assert.deepEqual(firmwareCalls.filter(call => call.payload).map(call => call.payload.url), [pairedFW.url]);
+  assert.equal(firmwareCalls.some(call => call.payload), false);
   let cachedPair;
   const savedPair=setup((url,payload)=>Promise.resolve(url.startsWith('/api/image-catalog')
     ? {entries:[{...pairedOS,download_state:'cached'},{...pairedFW,download_state:'cached'}]}

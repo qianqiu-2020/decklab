@@ -10,12 +10,41 @@ from unittest.mock import call, patch
 
 from decklab_core.ramboot_prepare import (
     IMAGE_MAGIC, K1_BIANBU_JUNE_SHA256, K1_BIANBU_RCPU, K1_BIANBU_SHA256,
-    K3_PICO_MODEL, PrepareError, choose_dtb, clear_k1_boot_properties,
+    K3_PICO_MODEL, PrepareError, build_initramfs, buildroot_boot_files, choose_dtb, clear_k1_boot_properties,
     kernel_image, newc_entry, prepare_k1_bianbu_rcpu, ramboot_tool_path, select_partitions,
 )
 
 
 class PrepareRambootTests(unittest.TestCase):
+    def test_buildroot_fat_boot_assets_bind_kernel_config_and_pico_dtb(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            boot = root / 'bootfs.img'
+            boot.touch()
+            dtb = root / 'board.dtb'
+            config = b'CONFIG_BLK_DEV_INITRD=y\n'
+            kernel = b'Linux version 6.18.3 (compiler)' + b'IKCFG_ST' + gzip.compress(config) + b'IKCFG_ED'
+            assets = {'Image': kernel, 'initramfs-generic.img': b'dracut', 'k3-pico-itx.dtb': b'device tree'}
+            with patch('decklab_core.ramboot_prepare.read_fat_files', return_value=assets), \
+                    patch('decklab_core.ramboot_prepare.matches_dtb', return_value=True) as matches:
+                self.assertEqual(buildroot_boot_files(boot, root, dtb), '6.18.3')
+                self.assertEqual((root / 'kernel.config').read_bytes(), config)
+                self.assertEqual((root / 'initrd.original').read_bytes(), b'dracut')
+                matches.assert_called_once_with(dtb, K3_PICO_MODEL)
+
+    def test_buildroot_init_override_is_after_the_original_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original, packed, output = (root / name for name in ('original', 'packed', 'initrd'))
+            original.write_bytes(b'dracut')
+            packed.write_bytes(b'root')
+            build_initramfs(output, original, packed, None, buildroot=True)
+            data = output.read_bytes()
+            self.assertTrue(data.startswith(b'dracut\0\0' + b'070701'))
+            self.assertEqual(data[118:123], b'init\0')
+            self.assertIn(b'exec switch_root', data)
+            self.assertIn(b'ramroot/rootfs.0000\0', data)
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'private LZ4 tooling is Linux-only')
     def test_private_lz4_path_requires_both_initramfs_cli_names(self):
         with tempfile.TemporaryDirectory() as tmp:

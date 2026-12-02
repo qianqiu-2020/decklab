@@ -5,6 +5,7 @@ executor owns no UART; the existing collector remains its only reader.
 """
 from contextlib import nullcontext, contextmanager
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import hashlib
 import json
 import logging
@@ -61,6 +62,19 @@ def safe_outcome(value):
     digest = value.get('plan_digest')
     if isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
         result['plan_digest'] = digest
+    disk, layouts = value.get('system_disk'), value.get('builtin_layouts')
+    if (isinstance(disk, str) and re.fullmatch(r'auto|(nvme|scsi|mmc|usb):[0-3]', disk)
+            and isinstance(layouts, list) and 0 < len(layouts) <= 24):
+        choices = []
+        for item in layouts:
+            if (isinstance(item, dict) and item.get('family') in ('debian', 'bianbu', 'buildroot')
+                    and isinstance(item.get('name'), str) and re.fullmatch(r'[A-Za-z0-9_.+-]{1,180}', item['name'])
+                    and isinstance(item.get('archive_sha256'), str) and re.fullmatch(r'[0-9a-f]{64}', item['archive_sha256'])):
+                choices.append({key: item[key] for key in ('name', 'family', 'archive_sha256')})
+        if choices:
+            recommended = value.get('recommended_layout')
+            result.update(system_disk=disk, builtin_layouts=choices,
+                          recommended_layout=recommended if any(c['archive_sha256'] == recommended for c in choices) else '')
     return result
 
 
@@ -292,6 +306,26 @@ def stream_process(argv):
     if os.name == 'posix':
         return _PosixStreamProcess(argv)
     raise FlashRunnerError('unsupported flashing process platform', 503)
+
+
+def executor_capabilities(argv):
+    binary = Path(argv[0]).stat()
+    identity = (binary.st_dev, binary.st_ino, binary.st_size, binary.st_mtime_ns)
+    try:
+        return _executor_capabilities(tuple(argv), identity)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+@lru_cache(maxsize=8)
+def _executor_capabilities(argv, identity):
+    result = subprocess.run([*argv, '--capabilities'], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True)
+    capabilities = json.loads(result.stdout)
+    if not isinstance(capabilities, dict):
+        raise ValueError('invalid executor capabilities')
+    return frozenset(key for key in ('ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'k3_usb_speed', 'eeprom_identity')
+                     if capabilities.get(key) is True)
 
 
 def safe_event(event):
@@ -1040,16 +1074,16 @@ class LocalFlashExecutor:
         return self._loader_workspace(binding, 'nor-read-profile', check)
 
     def ram_boot_workspace(self, binding, check=lambda: None):
-        from .flash_loaders import ram_boot_installed
+        from .flash_loaders import installed_for
         family = binding.profile_data.get('chip_family')
-        if family == 'k3' and not ram_boot_installed('k3'):
+        if family == 'k3' and installed_for('k3'):
             return self.nor_workspace(binding, check)
         if (not binding.target_id or binding.profile_data.get('id') != 'auto-spacemit-gpt-v1'
                 or family not in ('k1', 'k3') or not binding.profile_data.get('bootrom_identity')):
             raise TaskError('RAM boot requires a detected BootROM target', 409)
         return self._loader_workspace(binding, 'ram-boot-profile', check)
 
-    def _loader_workspace(self, binding, operation, check):
+    def _loader_workspace(self, binding, operation, check, *, identity_reader=False):
         ram_boot = operation == 'ram-boot-profile'
         cache = self._directory(self.root / 'cache')
         with self._cache_lock:
@@ -1069,7 +1103,10 @@ class LocalFlashExecutor:
                 from .flash_loaders import K1_NOR_PROTOCOL, RAM_BOOT_PROTOCOLS, prepare_materials
                 family = binding.profile_data['chip_family']
                 options = {'ram_boot': True} if ram_boot else {'nor': True} if family == 'k1' else {}
-                request['boot_materials'] = prepare_materials(binding, workspace, check, self.root, **options)
+                if identity_reader and family == 'k3':
+                    options['force_usb2'] = True
+                request['boot_materials'] = prepare_materials(binding, workspace, check,
+                        None if identity_reader else self.root, **options)
                 protocol = RAM_BOOT_PROTOCOLS[family] if ram_boot else K1_NOR_PROTOCOL if family == 'k1' else 'spacemit-ram-v1'
                 if request['boot_materials'].get('protocol') != protocol:
                     raise TaskError('RAM boot requires its managed loader' if ram_boot else
@@ -1105,6 +1142,33 @@ class LocalFlashExecutor:
         request = dict(self._request(binding), workspace=str(workspace), task_id=task_id,
                        attempt_id=attempt_id, mode='partitions')
         return self._run(binding, 'snapshot-nor', request, on_event, check)
+
+    def prepare_identity_reader(self, binding, context, attempt):
+        # A repeated USB serial cannot disambiguate a move to a SuperSpeed peer.
+        prepared = self._loader_workspace(binding, 'nor-read-profile', context.check, identity_reader=True)
+        workspace = self._owned_workspace(prepared['workspace'])
+        try:
+            selected = self.execution_binding(binding, prepared['execution_profile'], workspace, context.check)
+            request = dict(self._request(selected), task_id=context.id, attempt_id=attempt,
+                           skip_usb3=True, identity_only=selected.profile_data['chip_family'] == 'k3')
+            if selected.profile_data['chip_family'] == 'k1':
+                request['mode'] = 'partitions'
+            result = self._run(selected, 'prepare', request, check=context.check)
+        except BaseException as error:
+            if getattr(error, 'cleanup_confirmed', True):
+                shutil.rmtree(workspace)
+            raise
+        shutil.rmtree(workspace)
+        return result
+
+    def board_eeprom(self, binding, field, value, expected, check):
+        request = {'version': 1, 'device': binding.device}
+        if field == 'serial':
+            from .flash_loaders import discard_training
+            discard_training(binding, self.root)
+        if field is not None:
+            request.update(field=field, value=value, expected=expected)
+        return self._run(binding, 'eeprom-identity', request, check=check, timeout=45)
 
     def set_boot_priority(self, binding, expected, value, check=lambda: None):
         request = dict(self._request(binding), boot_priority={'expected': expected, 'value': value})
@@ -1185,6 +1249,18 @@ class LocalFlashExecutor:
         return result
 
     def _run(self, binding, operation, request, on_event=None, check=lambda: None, timeout=None, skip_verification=None):
+        if operation in ('prepare', 'stream-flash', 'calibrate'):
+            from .flash_loaders import skip_usb3
+            if skip_usb3(binding):
+                # Older executors already skip the command and use strict JSON.
+                try:
+                    capabilities = executor_capabilities(binding.argv)
+                except (IndexError, OSError):
+                    capabilities = None
+                if capabilities is None:
+                    raise FlashRunnerError('无法确认执行器支持仅 USB 2.0，请检查刷机执行器或安装最新组件', 503)
+                if 'k3_usb_speed' in capabilities:
+                    request = dict(request, skip_usb3=True)
         encoded = json.dumps(request, allow_nan=False, separators=(',', ':')).encode('utf-8')
         if len(encoded) > MAX_REQUEST:
             raise TaskError('flash request is too large', 413)
@@ -1298,6 +1374,12 @@ class LocalFlashExecutor:
                         'target-not-found': '找不到本次操作绑定的 USB 刷机设备',
                         'target-permission-denied': '控制机无权打开重新连接的 USB 下载设备。请检查安装包的 USB 权限规则后重新检测',
                         'image-archive-corrupt': '镜像压缩包不完整或校验失败，请重新下载',
+                        'stream-range-unsupported': '镜像源不支持 ZIP 极速刷机所需的 HTTP Range 分片读取，请下载镜像并改用普通刷机。',
+                        'stream-source-changed': '分片读取期间镜像文件发生变化，刷写已停止。请核对原镜像和写入结果。',
+                        'archive-checksum-unavailable': '镜像源未提供可用的整包摘要，本次未写入。',
+                        'archive-checksum-mismatch': '整包摘要核对失败。请核对镜像和本次写入结果，执行器未自动复位。',
+                        'stream-layout-builtin-available': '已找到与镜像匹配的内置分区表，本次未写入。请选择分区表并确认目标盘。',
+                        'stream-layout-source-mismatch': '镜像数据与内置分区表绑定的版本不符，已停止刷写。请核对原镜像链接和写入结果。',
                         'image-invalid': '镜像格式或包内布局无效'}
                     code = event.get('code')
                     if code in reasons:
@@ -1314,6 +1396,18 @@ class LocalFlashExecutor:
                     # browser gets a correlation ID, never an arbitrary host path.
                     diagnostic = event.get('message')
                     diagnostic_id = secrets.token_hex(6) if isinstance(diagnostic, str) else ''
+                    if (operation == 'stream-flash' and not request.get('use_builtin_layout')
+                            and code == 'image-invalid' and diagnostic in (
+                            'package is missing the requested system or NOR partition table',
+                            'ZIP is missing the requested system or NOR partition table')):
+                        code = 'stream-layout-media-mismatch'
+                        selected_media = request.get('media', ['system'])
+                        if selected_media == ['system']:
+                            message = '镜像包缺少系统盘分区表。本次未写入。若这是固件包，请只勾选 NOR 启动固件。'
+                        elif selected_media == ['nor']:
+                            message = '镜像包缺少 NOR 分区表。本次未写入。请选择 NOR 固件包，或改选系统盘。'
+                        else:
+                            message = '镜像包缺少所选的一类分区表。本次未写入。只有同时包含系统盘和 NOR 分区表的包才能勾选两项。'
                     if (operation == 'stream-flash' and code == 'image-invalid' and isinstance(diagnostic, str)
                             and diagnostic.startswith('package stores ')
                             and diagnostic.endswith(' before partition_universal.json; fast mode needs the partition table first, use the normal flashing path')):
@@ -1353,6 +1447,8 @@ class LocalFlashExecutor:
                         if loader_timeout and 'RAM U-Boot did not start after the FSBL loaded it' in diagnostic:
                             message = ('板子已接受 U-Boot 启动命令，控制机尚未发现新的 USB 刷机接口。尚未写盘。'
                                        '请复位开发板，使其重新进入下载模式后重试。若仍超时，可将刷机线直连控制机后再试。')
+                            if 'USB 3.0 requested' in diagnostic:
+                                message += '本次已请求 USB 3.0。可在「系统配置 → 刷机与接线」选择「仅 USB 2.0」，再重新进入下载模式。'
                         elif embedded:
                             message = (stopped + '，尚未写入。这次复用了这块板之前保存的 DDR 训练结果，已作废；'
                                        '请让板子重新进入下载模式后重试，下次会重新训练 DDR（约多 6 秒）')

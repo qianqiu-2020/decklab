@@ -17,6 +17,7 @@ import tempfile
 import zipfile
 
 from .archive_io import open_archive
+from .os_contents import read_fat_files
 
 GIB = 1 << 30
 COPY_BLOCK = 1 << 20
@@ -36,6 +37,7 @@ BOOTARGS = ('console=ttyS0,115200 earlycon=sbi acpi=off clk_ignore_unused '
             'boot=ramroot noresume systemd.gpt_auto=0 rd.systemd.gpt_auto=0 '
             'module_blacklist=usb_storage,uas,nvme,sd_mod,mmc_block,ufshcd,mtdblock,spi_nor')
 RAMROOT_SCRIPT = Path(__file__).with_name('ramboot-root.sh')
+BUILDROOT_INIT = Path(__file__).with_name('ramboot-buildroot-init.sh')
 K1_BIANBU_SHA256 = '6c44685675b9c41c2ce4781604268be32a86c747dea89cb9e82834f7b4bdacf5'
 K1_BIANBU_JUNE_SHA256 = '364508121016d452295105894c493362dac594c5b3f61e162b782f46885d9bed'
 K1_BIANBU_RCPU = '/soc/rcpu_rproc@0'
@@ -86,7 +88,7 @@ def select_partitions(entries, is_file, name, size):
     for entry in entries:
         path = PurePosixPath(name(entry))
         filename = path.name
-        if filename not in ('rootfs.ext4', 'bootfs.ext4'):
+        if filename not in ('rootfs.ext4', 'bootfs.ext4', 'bootfs.img'):
             continue
         if (path.is_absolute() or '..' in path.parts or not is_file(entry)
                 or filename in selected):
@@ -96,23 +98,34 @@ def select_partitions(entries, is_file, name, size):
         selected[filename] = entry
     if 'rootfs.ext4' not in selected:
         raise PrepareError('archive must contain a single rootfs.ext4 partition')
-    if len({PurePosixPath(name(entry)).parent for entry in selected.values()}) != 1:
-        raise PrepareError('rootfs.ext4 and bootfs.ext4 are from different archive directories')
+    if len({PurePosixPath(name(entry)).parent for filename, entry in selected.items() if filename != 'bootfs.img'}) != 1:
+        raise PrepareError('root and boot partitions are from different archive directories')
     return selected
 
 
 def unpack_partitions(source, workspace, ram_bytes):
-    def extract(selected, read, size):
-        total = sum(size(entry) for entry in selected.values())
-        if total > ram_bytes - 2 * GIB:
-            raise PrepareError('partition images exceed the target RAM budget')
-        if total > shutil.disk_usage(workspace).free:
-            raise PrepareError('insufficient preparation disk space for partition images')
-        for filename, entry in selected.items():
+    def extract(selected, read, size, name):
+        def save(filename, entry):
             with read(entry) as image, (workspace / filename).open('xb') as output:
                 shutil.copyfileobj(image, output, COPY_BLOCK)
                 if output.tell() != size(entry):
                     raise PrepareError(f'incomplete archive member {filename}')
+        root = selected['rootfs.ext4']
+        if size(root) > ram_bytes - 2 * GIB:
+            raise PrepareError('partition images exceed the target RAM budget')
+        if size(root) > shutil.disk_usage(workspace).free:
+            raise PrepareError('insufficient preparation disk space for partition images')
+        save('rootfs.ext4', root)
+        boot_name = 'bootfs.img' if system_id(workspace / 'rootfs.ext4') == 'buildroot' else 'bootfs.ext4'
+        boot = selected.get(boot_name)
+        if boot is not None:
+            if PurePosixPath(name(root)).parent != PurePosixPath(name(boot)).parent:
+                raise PrepareError('root and boot partitions are from different archive directories')
+            if size(root) + size(boot) > ram_bytes - 2 * GIB:
+                raise PrepareError('partition images exceed the target RAM budget')
+            if size(boot) > shutil.disk_usage(workspace).free:
+                raise PrepareError('insufficient preparation disk space for partition images')
+            save(boot_name, boot)
 
     if zipfile.is_zipfile(source):
         with zipfile.ZipFile(source) as archive:
@@ -120,18 +133,26 @@ def unpack_partitions(source, workspace, ram_bytes):
             selected = select_partitions(archive.infolist(),
                 lambda entry: not entry.is_dir() and (entry.external_attr >> 28) in (0, 8),
                 lambda entry: entry.filename, size)
-            extract(selected, archive.open, size)
+            extract(selected, archive.open, size, lambda entry: entry.filename)
     else:
         source.seek(0)
         with tarfile.open(fileobj=source, mode='r:*') as archive:
             size = lambda entry: entry.size
             selected = select_partitions(archive, tarfile.TarInfo.isfile,
                                          lambda entry: entry.name, size)
-            extract(selected, archive.extractfile, size)
+            extract(selected, archive.extractfile, size, lambda entry: entry.name)
 
 
 def ext_read(image, filename):
     return run('debugfs', '-R', f'cat {filename}', str(image))
+
+
+def system_id(root):
+    release = ext_read(root, '/usr/lib/os-release').decode(errors='replace')
+    match = re.search(r'^ID="?(debian|bianbu|buildroot)"?$', release, re.MULTILINE)
+    if not match:
+        raise PrepareError('root filesystem does not identify Debian, Bianbu or Buildroot')
+    return match[1]
 
 
 def ext_list(image, directory):
@@ -180,6 +201,30 @@ def boot_files(root, boot, workspace):
     return version
 
 
+def buildroot_boot_files(boot, workspace, dtb):
+    if not boot.is_file():
+        raise PrepareError('Buildroot archive requires a FAT bootfs.img')
+    limits = {'Image': MAX_BOOT_FILE, 'initramfs-generic.img': MAX_BOOT_FILE, 'k3-pico-itx.dtb': 1 << 20}
+    assets = read_fat_files(boot, limits)
+    kernel = assets['Image']
+    banner = re.search(rb'Linux version ([0-9][A-Za-z0-9._+~-]{0,100}) \(', kernel)
+    begin = kernel.find(b'IKCFG_ST\x1f\x8b')
+    end = kernel.find(b'IKCFG_ED', begin + 8) if begin >= 0 else -1
+    if not banner or begin < 0 or end <= begin:
+        raise PrepareError('Buildroot kernel release or embedded configuration is missing')
+    with gzip.GzipFile(fileobj=io.BytesIO(kernel[begin + 8:end])) as packed:
+        config = packed.read((1 << 20) + 1)
+    if not config or len(config) > 1 << 20:
+        raise PrepareError('invalid Buildroot embedded kernel configuration')
+    (workspace / 'kernel').write_bytes(kernel)
+    (workspace / 'kernel.config').write_bytes(config)
+    (workspace / 'initrd.original').write_bytes(assets['initramfs-generic.img'])
+    dtb.write_bytes(assets['k3-pico-itx.dtb'])
+    if not matches_dtb(dtb, K3_PICO_MODEL):
+        raise PrepareError('Buildroot device tree does not match K3 Pico-ITX')
+    return banner[1].decode('ascii')
+
+
 def kernel_image(source, output):
     data = source.read_bytes()
     if data.startswith(b'\x1f\x8b'):
@@ -212,6 +257,14 @@ def kernel_image(source, output):
     output.write_bytes(data)
 
 
+def matches_dtb(path, board):
+    model = run('fdtget', '-d', '', '-t', 's', str(path), '/', 'model').decode().strip()
+    compatible = run('fdtget', '-d', '', '-t', 's', str(path), '/', 'compatible').decode().split()
+    if board == K3_PICO_MODEL:
+        return (model in (K3_PICO_MODEL, 'SpacemiT K3 Pico ITX') and K3_PICO_COMPATIBLE in compatible)
+    return model == board and 'spacemit,k1-x' in compatible
+
+
 def choose_dtb(root, boot, version, board, workspace):
     candidates = {}
     for image, directory in dict.fromkeys(
@@ -222,16 +275,7 @@ def choose_dtb(root, boot, version, board, workspace):
                 continue
             path = workspace / 'candidate.dtb'
             ext_dump(image, f'{directory}/{name}', path)
-            model = run('fdtget', '-d', '', '-t', 's', str(path), '/', 'model').decode().strip()
-            if not model:
-                continue
-            compatible = run('fdtget', '-d', '', '-t', 's', str(path), '/', 'compatible').decode().split()
-            if board == K3_PICO_MODEL:
-                matches = (model in (K3_PICO_MODEL, 'SpacemiT K3 Pico ITX')
-                           and K3_PICO_COMPATIBLE in compatible)
-            else:
-                matches = model == board and 'spacemit,k1-x' in compatible
-            if matches:
+            if matches_dtb(path, board):
                 candidates[digest(path)] = path.read_bytes()
     if len(candidates) != 1:
         raise PrepareError(f'expected one distinct device tree matching {board!r}; found {len(candidates)}')
@@ -269,14 +313,14 @@ def clear_k1_boot_properties(dtb):
             run('fdtput', '-d', str(dtb), '/chosen', name)
 
 
-def overlay_module(config, root, version, workspace):
+def overlay_module(config, root, version, workspace, modules='/usr/lib/modules'):
     if not all(f'CONFIG_{name}=y' in config for name in ('BLK_DEV_LOOP', 'EXT4_FS', 'BLK_DEV_INITRD')):
         raise PrepareError('kernel must build in initramfs, loopback and ext4 support')
     if 'CONFIG_OVERLAY_FS=y' in config:
         return None
     if 'CONFIG_OVERLAY_FS=m' not in config:
         raise PrepareError('kernel lacks overlay filesystem support')
-    directory = f'/usr/lib/modules/{version}'
+    directory = f'{modules}/{version}'
     dependencies = ext_read(root, f'{directory}/modules.dep').decode(errors='replace')
     match = re.search(r'^([A-Za-z0-9_/-]*/overlay\.ko(?:\.zst|\.xz|\.gz)?):[ \t]*$',
                       dependencies, re.MULTILINE)
@@ -312,8 +356,15 @@ def newc_entry(output, inode, filename, mode, length, data=None):
     output.write(b'\0' * (-length % 4))
 
 
-def build_initramfs(output, original, packed, module):
+def build_initramfs(output, original, packed, module, buildroot=False):
     with output.open('xb') as archive:
+        if buildroot:
+            # Replace dracut's /init after loading its original binaries and libraries.
+            with original.open('rb') as source:
+                shutil.copyfileobj(source, archive, COPY_BLOCK)
+            archive.write(b'\0' * (-archive.tell() % 4))
+            with BUILDROOT_INIT.open('rb') as script:
+                newc_entry(archive, 1, 'init', 0o100755, BUILDROOT_INIT.stat().st_size, script)
         newc_entry(archive, 1, 'scripts', 0o040755, 0)
         newc_entry(archive, 2, 'ramroot', 0o040700, 0)
         with RAMROOT_SCRIPT.open('rb') as script:
@@ -329,9 +380,13 @@ def build_initramfs(output, original, packed, module):
                 newc_entry(archive, 5 + index, f'ramroot/rootfs.{index:04d}', 0o100600, length, data)
                 remaining -= length
                 index += 1
+        if buildroot:
+            checksum = digest(packed).encode('ascii') + b'\n'
+            newc_entry(archive, 5 + index, 'ramroot/checksum', 0o100400, len(checksum), io.BytesIO(checksum))
         newc_entry(archive, 0, 'TRAILER!!!', 0, 0)
-        with original.open('rb') as source:
-            shutil.copyfileobj(source, archive, COPY_BLOCK)
+        if not buildroot:
+            with original.open('rb') as source:
+                shutil.copyfileobj(source, archive, COPY_BLOCK)
 
 
 def prepare(image, board, ram_bytes, output, expected_sha256=None):
@@ -362,32 +417,39 @@ def prepare(image, board, ram_bytes, output, expected_sha256=None):
         boot = workspace / 'bootfs.ext4'
         if not boot.exists():
             boot = root
-        release = ext_read(root, '/usr/lib/os-release').decode(errors='replace')
-        match = re.search(r'^ID="?((?:debian|bianbu))"?$', release, re.MULTILINE)
-        if not match:
-            raise PrepareError('root filesystem does not identify Debian or Bianbu')
-        version = boot_files(root, boot, workspace)
+        distribution = system_id(root)
+        buildroot = distribution == 'buildroot'
+        dtb = result / 'board.dtb'
+        if buildroot and board != K3_PICO_MODEL:
+            raise PrepareError('Buildroot RAM boot requires K3 Pico-ITX')
+        if buildroot:
+            version = buildroot_boot_files(workspace / 'bootfs.img', workspace, dtb)
+        else:
+            version = boot_files(root, boot, workspace)
+            dtb.write_bytes(choose_dtb(root, boot, version, board, workspace))
         original = workspace / 'initrd.original'
         tool_env = dict(os.environ, PATH=ramboot_tool_path())
-        initramfs_files = run('lsinitramfs', str(original), env=tool_env).decode(errors='replace').splitlines()
-        if ('init' not in initramfs_files or 'scripts/local' not in initramfs_files
-                or 'scripts/ramroot' in initramfs_files):
+        initramfs_files = set(run('lsinitramfs', str(original), env=tool_env).decode(errors='replace').splitlines())
+        if buildroot:
+            required = {'init', 'usr/bin/busybox', 'bin/sh', 'bin/mount', 'bin/cat', 'bin/gzip', 'bin/mkdir',
+                        'bin/rm', 'bin/sleep', 'sbin/insmod', 'sbin/switch_root'}
+            if not required <= initramfs_files or 'scripts/ramroot' in initramfs_files:
+                raise PrepareError('expected an original Buildroot initramfs with RAM root tools')
+        elif not {'init', 'scripts/local'} <= initramfs_files or 'scripts/ramroot' in initramfs_files:
             raise PrepareError('expected an unmodified initramfs-tools image')
         kernel_image(workspace / 'kernel', result / 'Image')
-        dtb = result / 'board.dtb'
-        dtb.write_bytes(choose_dtb(root, boot, version, board, workspace))
         disabled = disable_storage(dtb)
         limitations = []
         bootargs = BOOTARGS
         if board == K1_MUSE_PI_PRO_MODEL:
             clear_k1_boot_properties(dtb)
-            if match[1] == 'bianbu':
+            if distribution == 'bianbu':
                 limitations = prepare_k1_bianbu_rcpu(dtb, hashed.hexdigest())
                 bootargs += ' ' + K1_BIANBU_ASYNC
             else:
                 bootargs += ' swiotlb=65536'
         config = set((workspace / 'kernel.config').read_text().splitlines())
-        module = overlay_module(config, root, version, workspace)
+        module = overlay_module(config, root, version, workspace, '/lib/modules' if buildroot else '/usr/lib/modules')
         packed = workspace / 'rootfs.gz'
         with packed.open('xb') as archive:
             subprocess.run(['gzip', '-1nc', str(root)], stdout=archive, check=True)
@@ -397,9 +459,9 @@ def prepare(image, board, ram_bytes, output, expected_sha256=None):
         estimated = max(2 * initrd_bytes, initrd_bytes + root.stat().st_size) + 2 * GIB
         if estimated > ram_bytes:
             raise PrepareError(f'need at least {estimated} bytes of RAM for this image, got {ram_bytes}')
-        build_initramfs(result / 'initrd.img', original, packed, module)
+        build_initramfs(result / 'initrd.img', original, packed, module, buildroot)
         receipt = {
-            'image': image.name, 'image_sha256': hashed.hexdigest(), 'distribution': match[1],
+            'image': image.name, 'image_sha256': hashed.hexdigest(), 'distribution': distribution,
             'board_model': board, 'chip': SUPPORTED_MODELS[board], 'architecture': 'riscv64',
             'kernel_version': version, 'bootargs': bootargs, 'ram_bytes': ram_bytes,
             'estimated_min_ram_bytes': estimated, 'ram_ext4_bytes': root.stat().st_size,
@@ -434,7 +496,7 @@ def main():
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or b'').decode(errors='replace').strip()
         return reject(detail or str(error))
-    except (OSError, EOFError, PrepareError, tarfile.TarError, zipfile.BadZipFile) as error:
+    except (OSError, EOFError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
         return reject(str(error))
     print(json.dumps(receipt, indent=2))
     return 0

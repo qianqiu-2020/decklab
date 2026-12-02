@@ -144,7 +144,7 @@ class ImageConnection(http.client.HTTPConnection):
 def fetch_image(artifacts, context, url, serial, name=None, sha256=None, actor='web'):
     """No retries: partial imports fail; a repeated request finds its original task."""
     original = image_url(url)
-    from .image_catalog import organization_download
+    from .image_catalog import fleet_download, organization_download
     organization = actor == 'web' and organization_download(original)
     if sha256 is not None and (not isinstance(sha256, str) or not re.fullmatch('[a-f0-9]{64}', sha256)):
         raise TaskError('invalid expected image SHA-256')
@@ -158,6 +158,8 @@ def fetch_image(artifacts, context, url, serial, name=None, sha256=None, actor='
         for redirects in range(6):
             context.check()
             parsed = image_url(url)
+            if actor.startswith('fleet/') and not fleet_download(parsed):
+                raise TaskError('中心任务只能下载工位镜像商店中的镜像', 403)
             verify_tls = not (organization and organization_download(parsed))
             receipt['transport'] = ('http' if parsed.scheme == 'http' else 'verified-https' if verify_tls
                                     else 'organization-https')
@@ -251,7 +253,11 @@ class ImageDownloads:
                     'url', 'name', 'sha256', 'request_id', 'client_id', 'actor', 'key', 'serial',
                     'target_id', 'target_generation', 'connection_id', 'task_id'}:
                 raise TaskError('invalid image download request')
-            image_url(payload.get('url'))
+            source = image_url(payload.get('url'))
+            if actor.startswith('fleet/'):
+                from .image_catalog import fleet_download
+                if not fleet_download(source):
+                    raise TaskError('中心任务只能下载工位镜像商店中的镜像', 403)
             if payload.get('task_id'):
                 from .flash_tasks import FlashActions
                 serial = FlashActions(self.manager).waiting_payload_serial(payload, actor)

@@ -252,6 +252,42 @@ def automatic_flashing(known=None):
 
 
 class FlashDiscoveryHTTPIntegrationTests(unittest.TestCase):
+    def test_owner_repairs_one_of_two_identical_serials_by_port(self):
+        with automatic_flashing([('SHARED-001', 'old-board')]) as fixture, mock.patch(
+                'decklab_core.flash_identity.executor_capabilities', return_value={'eeprom_identity'}):
+            fixture.executor.candidates = [usb_candidate((1, n), 'SHARED-001', True) for n in (4, 5)]
+            first, second = sorted(self.discover(fixture), key=lambda t: t['usb']['port_path'])
+            self.probe(fixture, first)
+            code, _ = self.request(fixture, '/api/flash-target', self.scope(second))
+            self.assertEqual(code, 409)
+            self.assertTrue(fixture.store.has_conflict('SHARED-001'))
+            calls = []
+            def eeprom(binding, field, value, expected, check):
+                calls.append((binding.device['port_path'], field, expected))
+                return {'serial': value or 'SHARED-001', 'mac': '02:00:00:00:00:01',
+                        'digest': 'b' * 64 if field else 'a' * 64, 'verify_result': 'verified'}
+            fixture.executor.board_eeprom = eeprom
+            read = dict(self.scope(second), action='eeprom-read', request_id='read-eeprom-01')
+            code, doc = self.request(fixture, '/api/flash-target', read)
+            self.assertEqual(code, 202, doc)
+            result = self.terminal(fixture, doc['task']['id'])
+            self.assertEqual(result['state'], 'completed', result)
+            self.assertEqual(result['result']['usb']['port_path'], [1, 5])
+            save = dict(self.scope(second), action='eeprom-save', read_id=result['id'], field='serial',
+                        value='NEW-BOARD-001', request_id='write-eeprom-01')
+            wrong_port = dict(save, **self.scope(first))
+            self.assertEqual(self.request(fixture, '/api/flash-target', wrong_port)[0], 409)
+            code, doc = self.request(fixture, '/api/flash-target', save)
+            self.assertEqual(code, 202, doc)
+            written = self.terminal(fixture, doc['task']['id'])
+            self.assertEqual(written['state'], 'completed', written)
+            self.assertEqual(written['result']['serial'], save['value'])
+            self.assertEqual(self.request(fixture, '/api/flash-target', save)[1]['task']['id'], written['id'])
+            self.assertEqual(self.request(fixture, '/api/flash-target', dict(save, request_id='retry-new-id'))[0], 409)
+            self.assertEqual(calls, [([1, 5], None, None), ([1, 5], 'serial', 'a' * 64)])
+            self.assertEqual(fixture.store.get('SHARED-001')['label'], 'old-board')
+            self.assertTrue(fixture.store.has_conflict('SHARED-001'))
+
     def test_download_on_another_usb_path_requires_a_unique_echo_from_the_expected_console(self):
         from decklab_core.flash_tasks import _discovery
         from decklab_core.tasks import TaskError

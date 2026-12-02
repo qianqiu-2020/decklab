@@ -69,6 +69,26 @@ class NORWorkspaceTests(unittest.TestCase):
     terminal = usb_fixture.FlashDiscoveryHTTPIntegrationTests.terminal
     phase = usb_fixture.FlashDiscoveryHTTPIntegrationTests.phase
 
+    def test_eeprom_read_bootrom_reenumeration_stays_on_selected_port(self):
+        with usb_fixture.automatic_flashing() as fixture, tempfile.TemporaryDirectory() as root, mock.patch(
+                'decklab_core.flash_identity.executor_capabilities', return_value={'eeprom_identity'}):
+            executor, target = self.setup_workspace(fixture, root, bootrom=True)
+            executor.prepare_identity_reader = lambda binding, ctx, attempt: executor.prepare(binding, check=ctx.check)
+            def read(binding, field, value, digest, check):
+                self.assertIsNone(field)
+                self.assertEqual(binding.device['usb_address'], 8)
+                return {'ok': True, 'digest': 'a' * 64, 'serial': 'SHARED-001', 'mac': ''}
+            executor.board_eeprom = read
+            code, result = self.request(fixture, '/api/flash-target', dict(self.scope(target),
+                                        action='eeprom-read', request_id='read-bootrom-identity'))
+            self.assertEqual(code, 202, result)
+            task = self.terminal(fixture, result['task']['id'])
+            self.assertEqual(task['state'], 'completed', task)
+            self.assertNotEqual(task['result']['target_generation'], target['target_generation'])
+            self.assertEqual(task['result']['usb']['port_path'], target['usb']['port_path'])
+            self.assertEqual(task['outcome'], 'observed')
+            self.assertFalse(executor.executions)
+
     def test_os_catalogue_and_all_targets_reuse_read_task_without_nor_selections(self):
         with usb_fixture.automatic_flashing() as fixture, tempfile.TemporaryDirectory() as root:
             executor, target = self.setup_workspace(fixture, root)
@@ -239,7 +259,10 @@ class NORWorkspaceTests(unittest.TestCase):
             def inventory(binding, check, event, *, geometry_only):
                 check()
                 calls.append((binding.device['usb_address'], geometry_only))
-                return {'storages': [{'id': 'scsi:0', 'size': 32 << 30, 'capacity_verified': True}]}
+                disk = {'id': 'scsi:0', 'size': 32 << 30, 'capacity_verified': True}
+                if not geometry_only:
+                    disk['partitions'] = [{'name': 'rootfs', 'content': {'version': 'Debian GNU/Linux 13'}}]
+                return {'storages': [disk]}
 
             executor.storage_inventory = inventory
             payload = dict(self.scope(target), kind='nor-backup', binding_revision=1,
@@ -252,8 +275,26 @@ class NORWorkspaceTests(unittest.TestCase):
             self.assertEqual(finished['flash']['write_result'], 'not-started')
             self.assertEqual(finished['flash']['storage_inventory']['storages'][0]['id'], 'scsi:0')
             self.assertNotEqual(finished['result']['target_generation'], target['target_generation'])
-            self.assertEqual(finished['result']['target_generation'], self.discover(fixture)[0]['target_generation'])
-            self.assertEqual(calls, [(8, True)])
+            prepared = self.discover(fixture)[0]
+            self.assertEqual(finished['result']['target_generation'], prepared['target_generation'])
+
+            loader = executor.candidates[0]
+            loader['profile'].pop('bootrom_identity')
+            loader['profile']['ram_loader_protocol'] = 'spacemit-ram-v1'
+            loader.update(mode='loader', preparable=False, inspection=executor.inspect(None))
+            prepared = self.probe(fixture, prepared)['target']
+            payload.update(self.scope(prepared), include_versions=True, request_id='fast-disk-versions-002')
+            code, result = self.request(fixture, '/api/task-start', payload)
+            self.assertEqual(code, 202, result)
+            versions = self.terminal(fixture, result['task']['id'])
+            self.assertEqual(versions['state'], 'completed', versions)
+            self.assertEqual(versions['flash']['operation'], 'storage-inventory')
+            self.assertEqual(versions['flash']['write_result'], 'not-started')
+            part = versions['flash']['storage_inventory']['storages'][0]['partitions'][0]
+            self.assertEqual(part['content']['version'], 'Debian GNU/Linux 13')
+            self.assertEqual(versions['result']['target_generation'], prepared['target_generation'])
+            self.assertEqual(calls, [(8, True), (8, False)])
+            self.assertEqual(len(executor.preparations), 1)
             self.assertEqual(executor.snapshots, [])
             self.assertEqual(executor.executions, [])
 

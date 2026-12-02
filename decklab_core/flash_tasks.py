@@ -64,11 +64,19 @@ def _digest(document):
                                     allow_nan=False).encode()).hexdigest()
 
 
-def _services(manager):
-    from .flash_runner import FlashBook, LocalFlashExecutor
+def configured_flash_book(manager):
+    """Read the fixed board mappings without starting an executor or probing USB."""
+    from .flash_runner import FlashBook
     with _INIT_LOCK:
         if not hasattr(manager, 'flash_book'):
             manager.flash_book = FlashBook.from_env()
+        return manager.flash_book
+
+
+def _services(manager):
+    from .flash_runner import LocalFlashExecutor
+    book = configured_flash_book(manager)
+    with _INIT_LOCK:
         if not hasattr(manager, 'flash_executor'):
             artifacts = getattr(manager, 'artifacts', None)
             if artifacts is None:
@@ -79,7 +87,7 @@ def _services(manager):
             manager._flash_waiters_lock = threading.RLock()
             manager._flash_plans_lock = threading.RLock()
             manager._flash_recovery_pins = {}
-    return manager.flash_book, manager.flash_executor
+    return book, manager.flash_executor
 
 
 def _public(document):
@@ -216,6 +224,10 @@ class FlashActions:
 
     def probe(self, payload, actor='web'):
         try:
+            if isinstance(payload, dict) and payload.get('action') in ('eeprom-read', 'eeprom-save'):
+                from .flash_identity import start
+                task = start(self, _discovery(self.manager), payload, actor)
+                return response(202, {'ok': True, 'task': task})
             if (not isinstance(payload, dict) or set(payload) - {
                     'target_id', 'target_generation', 'actor', 'client_id', 'serial'}):
                 raise TaskError('invalid USB capability detection request')
@@ -383,6 +395,7 @@ class FlashActions:
                     raise TaskError('flashing requires a registered board', 404)
                 book, _ = _services(self.manager)
                 result = dict(book.available(device.serial, actor))
+                result['configured'] = device.serial in book.boards
                 if resolve_target:
                     result['automatic_target'] = _discovery(self.manager).current_for_board(device.serial)
             result.setdefault('board_serial', device.serial)
@@ -770,7 +783,8 @@ class FlashActions:
         try:
             if not isinstance(payload, dict) or set(payload) - {
                     'kind', 'key', 'serial', 'actor', 'client_id', 'request_id',
-                    'binding_revision', 'target_id', 'target_generation', 'read_system', 'temporary_snapshot', 'inventory_only'}:
+                    'binding_revision', 'target_id', 'target_generation', 'read_system', 'temporary_snapshot',
+                    'inventory_only', 'include_versions'}:
                 raise TaskError('NOR backup accepts only the fixed USB target')
             _services(self.manager)
             read_system = payload.get('read_system', False)
@@ -779,6 +793,9 @@ class FlashActions:
             inventory_only = payload.get('inventory_only', False)
             if type(inventory_only) is not bool or inventory_only and (not read_system or actor != 'web'):
                 raise TaskError('disk inventory only requires a system storage read by the owner')
+            include_versions = payload.get('include_versions', False)
+            if type(include_versions) is not bool or include_versions and not inventory_only:
+                raise TaskError('include_versions requires a read-only disk inventory')
             identity = {key: payload.get(key) for key in ('serial', 'binding_revision', 'target_id', 'target_generation')}
             temporary = payload.get('temporary_snapshot', False)
             if type(temporary) is not bool:
@@ -789,6 +806,8 @@ class FlashActions:
                 identity['read_system'] = True
             if inventory_only:
                 identity['inventory_only'] = True
+            if include_versions:
+                identity['include_versions'] = True
             if identity_only:
                 identity['identity_only'] = True
             if expected_serial:
@@ -824,7 +843,8 @@ class FlashActions:
                     raise TaskError('invalid flash client')
                 record = self.store.put_plan({
                     'operation': 'nor-workspace', 'actor': actor, 'serial': device.serial,
-                    'read_system': read_system, 'inventory_only': inventory_only, 'identity_only': identity_only,
+                    'read_system': read_system, 'inventory_only': inventory_only, 'include_versions': include_versions,
+                    'identity_only': identity_only,
                     'expected_serial': expected_serial,
                     'target_id': binding.target_id, 'target_generation': binding.target_generation,
                     'binding_revision': binding.binding_revision, 'binding_digest': _binding_digest(binding),
@@ -842,6 +862,7 @@ class FlashActions:
                 task = self.manager.tasks.start_board('flash', actor, client, device.serial, operation.run,
                     request_id=payload.get('request_id'), input_digest=input_digest,
                     details={'operation': 'usb-identity' if identity_only else 'storage-inventory' if inventory_only else 'nor-workspace',
+                        'include_versions': include_versions,
                         'temporary_snapshot': temporary, 'plan_id': record['plan_id'],
                         'k1_nor_only': family == 'k1' and not identity_only,
                         'plan_digest': record['digest'], 'binding_revision': binding.binding_revision,
@@ -856,31 +877,68 @@ class FlashActions:
             return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
 
     def stream(self, payload, device, actor='web'):
-        """Fast mode: stream an HTTP(S) K1/K3 system package straight to the disk.
+        """Stream selected K1/K3 package media from HTTP(S).
 
         Download, decompression and writing overlap in the executor's memory;
-        nothing is staged on the host disk. The executor writes the package
-        GPT first and checks member digests against SHA256SUMS at the end.
+        nothing is staged on the host disk. The selected tables determine the
+        write spans on the confirmed media.
         """
         try:
             if not isinstance(payload, dict) or set(payload) - {
                     'actor', 'client_id', 'request_id', 'target_id', 'target_generation', 'serial',
-                    'url', 'sha256', 'system_storage', 'reset_after', 'memory_budget'}:
+                    'url', 'sha256', 'system_storage', 'reset_after', 'memory_budget', 'verify_archive', 'media',
+                    'builtin_layout_from', 'builtin_layout_sha256'}:
                 raise TaskError('invalid fast flashing request')
+            original_id = payload.get('builtin_layout_from')
+            if 'builtin_layout_sha256' in payload and not original_id:
+                raise TaskError('a built-in partition table requires an original fast flashing task')
+            if 'builtin_layout_from' in payload:
+                if not isinstance(original_id, str) or not re.fullmatch(r'[0-9a-f]{24}', original_id):
+                    raise TaskError('invalid original fast flashing task')
+                if set(payload) & {'url', 'sha256', 'system_storage', 'reset_after', 'memory_budget', 'verify_archive', 'media'}:
+                    raise TaskError('built-in layout retry uses the original image and target disk')
+                original = self._owned_task(original_id, actor, payload.get('serial'))
+                details = original.get('flash') or {}
+                candidate = details.get('builtin_layout') or {}
+                if (original['actor'] != actor or original['state'] != 'failed'
+                        or details.get('operation') != 'stream' or details.get('write_result') != 'not-started'
+                        or details.get('recovery_required') or not candidate
+                        or details.get('target_id') != payload.get('target_id')
+                        or details.get('target_generation') != payload.get('target_generation')):
+                    raise TaskError('原极速刷机任务无法使用内置分区表，请重新检查镜像和刷机设备', 409)
+                selected = payload.get('builtin_layout_sha256') or candidate.get('recommended_sha256')
+                if not any(choice['archive_sha256'] == selected for choice in candidate.get('choices', [])):
+                    raise TaskError('请选择与原镜像匹配的内置分区表', 409)
+                payload = dict(payload, url=details['source_url'], sha256=selected,
+                               system_storage=candidate['system_disk'], media=details.get('media', ['system']),
+                               reset_after=details['reset_after'],
+                               memory_budget=details['memory_budget'], verify_archive=details.get('verify_archive', False))
             from .image_download import image_url
             from .image_catalog import organization_download
             parsed = image_url(payload.get('url'))
-            if not parsed.path.lower().endswith(('.tar.gz', '.tgz', '.tar')):
-                raise TaskError('fast flashing streams .tar.gz or .tar system packages')
+            if not parsed.path.lower().endswith(('.tar.gz', '.tgz', '.tar', '.zip')):
+                raise TaskError('fast flashing requires a tar or ZIP system package')
+            if original_id and parsed.path.lower().endswith('.zip'):
+                raise TaskError('ZIP 极速刷机从包内读取分区表，请使用原镜像链接重新提交', 409)
             checksum = payload.get('sha256') or ''
             if checksum and not re.fullmatch('[a-f0-9]{64}', checksum):
                 raise TaskError('invalid expected image SHA-256')
+            media = payload.get('media', ['system'])
+            if (not isinstance(media, list) or not media
+                    or any(item not in ('system', 'nor') for item in media)
+                    or len(set(media)) != len(media)):
+                raise TaskError('请选择系统盘、NOR 或两者')
+            media = [item for item in ('system', 'nor') if item in media]
             storage = payload.get('system_storage') or 'auto'
-            if storage not in ('auto', 'active') and not re.fullmatch(r'(nvme|scsi|mmc|usb):[0-3]', storage):
+            if 'system' not in media:
+                storage = 'auto'
+            if not isinstance(storage, str) or storage not in ('auto', 'active') and not re.fullmatch(r'(nvme|scsi|mmc|usb):[0-3]', storage):
                 raise TaskError('invalid system disk')
             reset_after = payload.get('reset_after', True)
+            verify_archive = payload.get('verify_archive', False)
             budget = payload.get('memory_budget', 1 << 30)
-            if type(reset_after) is not bool or type(budget) is not int or not 128 << 20 <= budget <= 64 << 30:
+            if (type(reset_after) is not bool or type(verify_archive) is not bool
+                    or type(budget) is not int or not 128 << 20 <= budget <= 64 << 30):
                 raise TaskError('invalid fast flashing options')
             client = payload.get('client_id', '')
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
@@ -888,6 +946,12 @@ class FlashActions:
             _services(self.manager)  # initializes the shared plan lock on a fresh service
             identity = {key: payload.get(key) for key in ('target_id', 'target_generation', 'url', 'sha256')}
             identity.update(operation='stream', system_storage=storage, reset_after=reset_after, memory_budget=budget)
+            if media != ['system']:
+                identity['media'] = media
+            if verify_archive:
+                identity['verify_archive'] = True
+            if original_id:
+                identity['builtin_layout_from'] = original_id
             input_digest = _digest(identity)
             with self.manager._flash_plans_lock:
                 previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
@@ -902,21 +966,28 @@ class FlashActions:
                         or family not in ('k1', 'k3')
                         or not getattr(executor, 'supports_stream_flash', False)):
                     raise TaskError('fast flashing requires a detected K1/K3 USB target and updated executor', 409)
-                if family == 'k1' and storage not in ('active', 'auto'):
-                    raise TaskError('K1 使用 Fastboot 当前系统盘')
                 if family == 'k3' and storage == 'active':
                     raise TaskError('K3 需要选择实际系统盘或自动检测')
+                if original_id and family != 'k3':
+                    raise TaskError('内置分区表只可用于匹配的 K3 系统镜像', 409)
                 url, store = payload['url'], self.store
                 def run(context):
                     from .flash_loaders import prepare_materials
+                    from .flash_runner import FlashRunnerError
                     request = {'version': 1, 'device': binding.device, 'chip_family': family, 'source_url': url,
                                'system_storage': storage, 'reset_after': reset_after, 'memory_budget': budget}
+                    if media != ['system']:
+                        request['media'] = media
                     if actor != 'web':
                         request['restrict_source'] = True
                     elif organization_download(parsed):
                         request['insecure_source'] = True
                     if checksum:
                         request['archive_sha256'] = checksum
+                    if verify_archive:
+                        request['verify_archive'] = True
+                    if original_id:
+                        request['use_builtin_layout'] = True
                     if binding.profile_data.get('bootrom_identity'):
                         materials = prepare_materials(binding, executor.stream_loader_workspace(), context.check,
                                                       getattr(executor, 'root', None))
@@ -925,24 +996,47 @@ class FlashActions:
                         if materials.get('trained_for'):
                             request['loader']['trained_for'] = materials['trained_for']
                     started = {'writing': False}
+                    stream_progress = {}
+                    write_sample = None
                     def event(value):
+                        nonlocal write_sample
                         store.append_event(context.id, value)
                         if value.get('event') in AUDIT_EVENTS:
                             return
                         phase = value.get('phase', 'flash')
-                        started['writing'] = started['writing'] or phase in ('writing-gpt', 'writing')
+                        started['writing'] = started['writing'] or phase in ('writing-gpt', 'writing', 'writing-nor')
                         done, total = value.get('done', 0), value.get('total', 0)
                         if type(done) is int and type(total) is int and 0 <= done <= max(total, done):
                             partition = value.get('partition')
-                            details = {'partition': partition} if phase == 'writing' and isinstance(partition, str) else {}
-                            context.progress(done, max(total, done), phase, **details)
+                            details = {'partition': partition} if phase in ('writing', 'writing-nor') and isinstance(partition, str) else {}
+                            count = max(total, done)
+                            if phase in ('streaming-image', 'writing-gpt', 'writing', 'writing-nor'):
+                                key = 'read' if phase == 'streaming-image' else 'write'
+                                sample = dict(details, phase=phase, done=done, total=count)
+                                if key == 'write' and count:
+                                    now = time.monotonic()
+                                    partition_key = (phase, value.get('storage'), partition, count)
+                                    if write_sample is None or partition_key != write_sample[0] or done < write_sample[1]:
+                                        write_sample = (partition_key, done, now, int(time.time() * 1000))
+                                    elapsed = now - write_sample[2]
+                                    if phase == 'writing-nor':
+                                        sample['step_started_ms'] = write_sample[3]
+                                    elif elapsed >= 0.25 and done > write_sample[1]:
+                                        sample['bytes_per_second'] = max(1, round((done - write_sample[1]) / elapsed))
+                                stream_progress[key] = sample
+                            context.progress(done, count, phase, stream=dict(stream_progress), **details)
                     try:
                         with _release_when_stopped(self.manager, context.id):
                             result = executor.stream_flash(binding, request, event, context.check)
-                    except BaseException:
+                    except BaseException as error:
                         outcome = {'write_result': 'not-started'}
                         if started['writing']:
                             outcome.update(write_result='partial-or-unknown', system_os='')
+                        elif (not original_id and isinstance(error, FlashRunnerError) and error.cleanup_confirmed
+                              and error.code == 'stream-layout-builtin-available' and error.outcome.get('system_disk')):
+                            outcome['builtin_layout'] = {'system_disk': error.outcome['system_disk'],
+                                'choices': error.outcome['builtin_layouts'],
+                                'recommended_sha256': error.outcome['recommended_layout']}
                         store.update_details(context.id, outcome)
                         raise
                     store.update_details(context.id, {'write_result': result.get('write_result', 'completed'),
@@ -952,6 +1046,9 @@ class FlashActions:
                 task = self.manager.tasks.start_board('flash', actor, client, device.serial, run,
                     request_id=payload.get('request_id'), input_digest=input_digest,
                     details={'operation': 'stream', 'source_url': url, 'source_sha256': checksum, 'system_storage': storage,
+                        'media': media,
+                        'reset_after': reset_after, 'memory_budget': budget, 'verify_archive': verify_archive,
+                        **({'builtin_layout_from': original_id} if original_id else {}),
                         'target_id': binding.target_id, 'target_generation': binding.target_generation,
                         'executor': binding.endpoint, 'write_result': 'not-started',
                         'verify_result': 'not-started', 'boot_result': 'not-requested'},
@@ -1701,7 +1798,8 @@ class FlashOperation:
                 return {'serial': self.resolved_serial, 'write_result': 'not-started',
                         'target_generation': self.final_generation}
             if workspace_mode and record.get('inventory_only'):
-                inventory = self.executor.storage_inventory(self.binding, check, event, geometry_only=True)
+                inventory = self.executor.storage_inventory(
+                    self.binding, check, event, geometry_only=not record.get('include_versions'))
                 result = {'storage_inventory': inventory, 'write_result': 'not-started',
                           'target_generation': self.final_generation or self.binding.target_generation}
                 store.update_details(context.id, result)

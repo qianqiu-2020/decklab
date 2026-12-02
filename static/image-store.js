@@ -8,6 +8,7 @@
     var active = Object.create(null), downloaded = Object.create(null), unknown = false;
     var picker = {}, selectionSession = 0;
     var platform = 'k3', operatingSystem = '', channel = 'version', version = '', variant = '';
+    var libraryFilters = {};
     var guided = false, directories = Object.create(null), folderChoices = Object.create(null);
     var viewKey = '', restoreScroll = null, views = {};
     var historyRevision = 0;
@@ -18,7 +19,7 @@
     function saveView() {
       if (!viewKey || !$('image-store-dialog').open) return;
       views[viewKey] = {source:source, path:path, platform:platform, os:operatingSystem, channel:channel,
-        version:version, variant:variant, folders:folderChoices, search:$('is-search').value,
+        version:version, variant:variant, folders:folderChoices, search:$('is-search').value, library:libraryFilters,
         scroll:restoreScroll || {dialog:$('image-store-dialog').scrollTop || 0, list:$('is-list').scrollTop || 0}};
       try { global.localStorage.setItem('decklab-image-store-views', JSON.stringify(views)); } catch (_) {}
     }
@@ -33,7 +34,10 @@
       var desktop = name.match(/(?:^|[-_])(lxqt|gnome|xfce|xfce4|minimal|desktop|server|firmware|agentic|cloud)(?=[-_.]|$)/i);
       var variants = {lxqt:'LXQt',gnome:'GNOME',xfce:'XFCE',xfce4:'XFCE',minimal:'Minimal',desktop:'Desktop',
         server:'Server',firmware:'Firmware',agentic:'Agentic',cloud:'Cloud'};
-      return {os:osId(name + '/' + (item.path || '')), date:date ? date[1] : '',
+      var identity = name + '/' + (item.path || '');
+      var chip = identity.match(/(?:^|[\/_-])(k[13])(?=[\/_\-.]|$)/i);
+      return {chip:chip ? chip[1].toUpperCase() : '未知芯片',
+        os:osId(identity), date:date ? date[1] : '',
         release:release ? release[1] : '', variant:desktop ? variants[desktop[1].toLowerCase()] : '其他变体'};
     }
     function companion(item) {
@@ -72,7 +76,7 @@
     function catalogItem(item) {
       if (item.kind === 'directory') return true;
       return supported(item) && (!picker.streamURL || item.kind === 'package' &&
-        (firmwareItem(item) ? picker.streamFirmware && packageFile(item) : picker.streamURL(item.url || '')));
+        (firmwareItem(item) ? picker.streamFirmware && packageFile(item) && picker.streamURL(item.url || '') : picker.streamURL(item.url || '')));
     }
     function newest(a, b) {
       // Natural numeric order, with final releases ahead of the same rc/beta/alpha.
@@ -126,6 +130,27 @@
         restoreScroll = null;
       }
       saveView();
+    }
+    var libraryFacets = [
+      ['chip', '全部芯片', function (info) { return info.chip; }],
+      ['os', '全部系统', function (info) { return osNames[info.os] || '其他系统'; }],
+      ['variant', '全部变体', function (info) { return info.variant; }]
+    ];
+    function filterLibrary(rows, filter) {
+      var classified = rows.map(function (item) { return {item:item, info:details(item)}; });
+      libraryFacets.forEach(function ([field, label, value]) {
+        var choices = Array.from(new Set(classified.map(function (entry) { return value(entry.info); }))).sort();
+        if (libraryFilters[field] && !choices.includes(libraryFilters[field])) delete libraryFilters[field];
+        selectOptions($('is-local-' + field), [{id:'',name:label}].concat(choices.map(function (name) {
+          return {id:name,name:name};
+        })), libraryFilters[field] || '', false);
+      });
+      return classified.filter(function ({item, info}) {
+        return libraryFacets.every(function ([field, , value]) {
+          return !libraryFilters[field] || libraryFilters[field] === value(info);
+        }) && (item.name + ' ' + info.release + ' ' + info.date + ' ' + info.chip + ' '
+          + (osNames[info.os] || '') + ' ' + info.variant).toLowerCase().includes(filter);
+      }).map(function (entry) { return entry.item; });
     }
     async function catalogView(seq, current, force) {
       var valid = function () { return seq === generation && current === source; };
@@ -279,10 +304,12 @@
     function downloadState(item) { return downloaded[item.url] || item.download_state; }
     function render(rows, local) {
       var box = $('is-list'), filter = $('is-search').value.toLowerCase(); box.textContent = '';
-      rows.filter(function (item) { return (local || catalogItem(item)) && item.name.toLowerCase().includes(filter)
+      var matching = rows.filter(function (item) { return (local || (catalogItem(item) && item.name.toLowerCase().includes(filter)))
         && (!picker.fileOnly || item.kind === 'directory' || !packageFile(item))
         && (!picker.ramBoot || item.kind === 'directory' || /\.(?:tar\.gz|tgz|tar|zip)$/i.test(item.name) && !/[-_]firmware[-_.]/i.test(item.name))
-        && (!picker.firmwareOnly || item.kind === 'directory' || (/\.(?:tar\.gz|tgz|tar|zip|directory)$/i.test(item.name) && (!picker.excludeId || item.id !== picker.excludeId))); }).forEach(function (item) {
+        && (!picker.firmwareOnly || item.kind === 'directory' || (/\.(?:tar\.gz|tgz|tar|zip|directory)$/i.test(item.name) && (!picker.excludeId || item.id !== picker.excludeId))); });
+      if (local) matching = filterLibrary(matching, filter);
+      matching.forEach(function (item) {
         var row = text('div', '', box); row.className = 'is-row';
         var main = text('div', '', row); main.className = 'is-main';
         if (item.kind === 'directory') {
@@ -323,19 +350,17 @@
             });
             remove.disabled = item.state === 'claimed';
           } else if (picker.streamURL && firmwareItem(item)) {
-            text('small', '通过普通刷机预览并确认 NOR 写入范围。', main);
-            var useFirmware = button(downloadState(item) === 'cached' ? '选用已缓存固件' : '下载并选用固件',
-              row, function () { startDownload(item, useFirmware, null, true); });
-            useFirmware.disabled = unknown || !!active[item.url];
+            text('small', '按包内分区表写入 NOR。', main);
+            button('填入固件 URL', row, function () {
+              selected(Object.assign({}, item, {norFirmware:true}));
+            });
           } else if (picker.streamURL) {
             var companionImage = companion(item);
             if (companionImage) {
               text('small', '配套 Firmware · ' + companionImage.name, main).setAttribute('data-i18n-ignore','');
-              text('small', '极速刷机只更新系统盘。若要同时刷写配套 Firmware，请使用普通刷机。', main);
+              text('small', '配套独立固件可在极速刷机中单独选择。', main);
             }
-            button('填入 URL', row, function () {
-              selected(companionImage ? Object.assign({}, item, {companionFirmware:companionImage.name}) : item);
-            });
+            button('填入 URL', row, function () { selected(item); });
           } else {
             var firmware=companion(item), includeFirmware=null;
             if(firmware){var paired=text('label','',main);includeFirmware=document.createElement('input');includeFirmware.type='checkbox';includeFirmware.checked=true;paired.appendChild(includeFirmware);text('span','同时选择 '+firmware.name,paired).setAttribute('data-i18n-ignore','');}
@@ -356,7 +381,8 @@
           }
         }
       });
-      if (!box.children.length) text('p', picker.fileOnly ? '当前目录没有可直接替换的分区文件。' : '当前目录没有匹配的受支持镜像。', box).className = 'log-note';
+      if (!box.children.length) text('p', local ? '没有匹配的已下载镜像。'
+        : picker.fileOnly ? '当前目录没有可直接替换的分区文件。' : '当前目录没有匹配的受支持镜像。', box).className = 'log-note';
     }
     function breadcrumbs() {
       var box = $('is-path'); box.textContent = '';
@@ -371,6 +397,8 @@
       var seq = ++generation, current = source;
       if (force) { directories = Object.create(null); downloaded = Object.create(null); }
       guided = false; catalogVisible(false);
+      $('is-local-filters').hidden = current !== 'local';
+      if (current === 'local') $('is-path').hidden = true;
       $('is-refresh').disabled = true;
       entries = []; pairingRows = []; $('is-list').textContent = '';
       if (current === 'local') { await loadLibrary(seq); return; }
@@ -511,12 +539,13 @@
       }
       operatingSystem = saved.os || ''; channel = saved.channel === 'daily' ? 'daily' : 'version';
       version = saved.version || ''; variant = saved.variant || '';
+      libraryFilters = Object.assign({}, saved.library);
       folderChoices = Object.assign(Object.create(null), saved.folders);
       $('is-source').value = source; $('is-platform').value = platform;
       Array.from($('is-source').children).forEach(function (option) {
         if (option.value === 'local') option.hidden = option.disabled = !!picker.streamURL;
       });
-      $('is-downloads').hidden = !!picker.streamURL && !picker.streamFirmware;
+      $('is-downloads').hidden = !!picker.streamURL;
       ++historyRevision;
       $('is-task-history').open = false;
       $('is-download-note').hidden = !!picker.streamURL;
@@ -533,6 +562,10 @@
     $('is-task-history').addEventListener('toggle', loadTaskHistory);
     $('is-refresh').addEventListener('click', function () { load(true); loadTaskHistory(); });
     $('is-search').addEventListener('input', draw);
+    libraryFacets.forEach(function ([field]) {
+      var select = $('is-local-' + field);
+      select.addEventListener('change', function () { libraryFilters[field] = select.value; draw(); });
+    });
     $('is-platform').addEventListener('change', function () { platform = $('is-platform').value; path = ''; version = ''; operatingSystem = ''; load(); });
     $('is-version').addEventListener('change', function () { version = $('is-version').value; folderChoices = Object.create(null); load(); });
     return {open:open};

@@ -31,7 +31,7 @@ function harness(storage, controls = {}, now = Date.now) {
   get('fl-setup').children = ['fl-preview-overall', 'fl-image-section', 'fl-connect', 'fl-fast'].map(get);
   get('fl-mode').value = 'full'; get('fl-verify').value = 'none';
   const Clock = class extends Date { static now() { return now(); } };
-  const sandbox = {document: {createElement: () => new Element()}, Uint8Array, Date: Clock, Math, URL,
+  const sandbox = {document: {createElement: () => new Element()}, Uint8Array, Date: Clock, Math, URL, AbortController,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: fn => { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id),
     crypto: {getRandomValues: values => values.fill(++timer)}};
@@ -39,6 +39,7 @@ function harness(storage, controls = {}, now = Date.now) {
   if (storage) sandbox.sessionStorage = {getItem:key => storage.get(key) || null,
     setItem:(key,value) => storage.set(key,value), removeItem:key => storage.delete(key)};
   sandbox.window = sandbox;
+  sandbox.confirm = controls.confirm || (() => true);
   vm.runInNewContext(source, sandbox);
   const api = sandbox.DeckLabFlashing.create({byId: get, formatBytes: value => value + ' B', ...controls,
     openImageStore: (choose,picker) => {imageChoice=choose;imagePicker=picker;},
@@ -65,6 +66,26 @@ async function open(h) {
 const tests = [];
 function test(name, fn) { tests.push([name, fn]); }
 
+test('cancelling an image upload aborts the current chunk and removes only its partial artifact', async () => {
+  const h = harness(); await open(h);
+  h.get('fl-files').files = [{name:'new-image.bin',size:4,
+    slice:()=>({arrayBuffer:async()=>new Uint8Array([1,2,3,4]).buffer})}];
+  h.get('fl-files').emit('change');
+  h.take('/api/artifact-create').resolve({artifact:{id:'partial'}});
+  await drain();
+  const append=h.take('/api/artifact-append');
+  assert.equal(h.get('fl-upload-cancel').hidden,false);
+  h.get('fl-upload-cancel').click();
+  assert.equal(append.options.signal.aborted,true);
+  append.reject(new Error('aborted'));await drain();
+  const cleanup=h.take('/api/artifact-delete');
+  assert.equal(cleanup.payload.id,'partial');
+  cleanup.resolve({ok:true});await drain();
+  assert.equal(h.get('fl-artifact').value,artifact.id);
+  assert.equal(h.get('fl-upload-cancel').hidden,true);
+  assert.equal(h.requests.some(req=>req.url==='/api/artifact-seal'),false);
+});
+
 test('image preparation is independent, reports byte progress and gates preview until complete', async () => {
   const h=harness(); h.api.open(board);
   h.take('/api/flash-capabilities').resolve({...capabilities,image_preparation_supported:true}); await drain();
@@ -79,6 +100,53 @@ test('image preparation is independent, reports byte progress and gates preview 
   assert.equal(h.requests.some(r=>r.url==='/api/image-prepare'),false);
   h.take('/api/task?id=prepare-one').resolve({task:{id:'prepare-one',state:'completed',result:{preparation:{catalogue:[{name:'partition_universal.json',format:'gpt',selected:true,partitions:[{name:'rootfs'}]}]}}}});await drain();
   assert.equal(h.get('fl-plan').disabled,false);assert.match(h.get('fl-image-information').textContent,/rootfs/);
+  assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+});
+
+test('normal flash can cancel each extraction and choose a new image while cancellation completes', async () => {
+  const h=harness();
+  h.api.open(board);
+  h.take('/api/flash-capabilities').resolve({...capabilities,image_preparation_supported:true}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const firmware={id:'wrong-firmware',name:'Firmware-K3.tar.gz'};
+  h.get('fl-cache').click();
+  h.chooseImage({id:'wrong-image',name:'Debian-K3.tar.gz',firmware});
+  const os={id:'os-extraction',kind:'image-prepare',state:'running',progress:{phase:'expanding-image'}};
+  const fw={...os,id:'firmware-extraction'};
+  h.take('/api/image-prepare').resolve({task:os});
+  h.take('/api/image-prepare').resolve({task:fw}); await drain();
+  assert.equal(h.get('fl-image-preparation-cancel').hidden,false);
+  assert.equal(h.get('fl-firmware-cancel').hidden,false);
+  h.get('fl-firmware-cancel').click();
+  const cancelFirmware=h.take('/api/task-cancel');
+  assert.equal(cancelFirmware.payload.id,fw.id);
+  assert.equal(h.get('fl-firmware-cancel').disabled,true);
+  assert.equal(h.get('fl-image-preparation-cancel').disabled,false);
+  cancelFirmware.resolve({task:{...fw,cancel_requested:true}}); await drain();
+  h.take('/api/task?id=firmware-extraction').resolve({task:{...fw,state:'cancelled',error:'task cancelled'}});
+  await drain();
+  assert.match(h.get('fl-firmware-status').textContent,/已取消配套固件准备/);
+
+  h.get('fl-image-preparation-cancel').click();
+  const cancelOS=h.take('/api/task-cancel');
+  assert.equal(cancelOS.payload.id,os.id);
+  assert.match(h.get('fl-image-preparation-status').textContent,/正在取消镜像准备/);
+  const replacement={id:'correct-image',name:'Bianbu-K3.tar.gz'};
+  h.get('fl-cache').click(); h.chooseImage(replacement);
+  const prepareReplacement=h.take('/api/image-prepare');
+  assert.equal(prepareReplacement.payload.id,replacement.id);
+  h.take('/api/task?id=os-extraction').resolve({task:{...os,state:'cancelled',error:'task cancelled'}});
+  cancelOS.resolve({task:{...os,cancel_requested:true}}); await drain();
+  assert.equal(h.get('fl-artifact').value,replacement.id);
+  assert.equal(h.get('fl-firmware').value,'');
+  assert.equal(h.get('fl-image-preparation-status').textContent,'等待准备镜像');
+  prepareReplacement.resolve({task:{...os,id:'replacement-extraction',state:'completed'}});
+  await drain();
+  assert.equal(h.get('fl-plan').disabled,false);
+
+  h.get('fl-artifact').value='wrong-image'; h.get('fl-artifact').emit('change');
+  assert.match(h.get('fl-image-preparation-status').textContent,/已取消镜像准备/);
+  assert.equal(h.get('fl-image-preparation-retry').hidden,false);
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
@@ -615,6 +683,7 @@ test('cancelled storage read unlocks the image picker and ignores late updates f
   h.take('/api/task-cancel').resolve({task:{...norReady, state:'cancelled', error:'task cancelled',
     flash:{...norReady.flash, write_result:'not-started', recovery_required:false}}});
   await drain();
+  h.take('/api/flash-discover').resolve({targets:[]}); await drain();
   assert.equal(h.get('flash-dialog').dataset.stage, 'setup');
   for (const key of ['fl-local','fl-cache','fl-store']) assert.equal(h.get(key).disabled, false);
   h.get('fl-cache').click();
@@ -1088,14 +1157,48 @@ test('URL flash retains independent archive and partition progress through inter
   h.take('/api/flash-capabilities').resolve(capabilities); await drain();
   h.take('/api/flash-events').resolve({events:[
     {cursor:1,event:'progress',phase:'streaming-image',done:20,total:100},
-    {cursor:2,event:'progress',phase:'writing',partition:'rootfs',done:200,total:500},
+    {cursor:2,event:'progress',phase:'writing-nor',partition:'rootfs',total:500},
     {cursor:3,event:'progress',phase:'streaming-image',done:40,total:100}
   ],next_after:3}); await drain();
   assert.equal(h.get('fl-stream-progress').hidden,false);
   assert.equal(h.get('fl-progress').hidden,true);
   assert.match(h.get('fl-stream-read-count').textContent,/40%/);
   assert.match(h.get('fl-stream-write-title').textContent,/rootfs/);
+  assert.match(h.get('fl-stream-write-count').textContent,/0 B \/ 500 B/);
+  const poll = Array.from(h.timers.values())[0];
+  h.timers.clear(); poll();
+  h.take('/api/task?id=active-stream').resolve({task:{...current,progress:{phase:'streaming-image',done:60,total:100,
+    stream:{read:{phase:'streaming-image',done:60,total:100},
+      write:{phase:'writing',partition:'rootfs',done:200,total:500,bytes_per_second:50}}}}});
+  await drain();
+  h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.match(h.get('fl-stream-read-count').textContent,/60%/);
   assert.match(h.get('fl-stream-write-count').textContent,/200 B \/ 500 B/);
+  assert.match(h.get('fl-stream-write-rate').textContent,/50 B\/s.*本分区预计剩余 6 秒/);
+});
+
+test('URL flash estimates NOR erase and write time while preserving acknowledged bytes', async () => {
+  const started = 1700000000000;
+  let now = started + 12000;
+  const h = harness(undefined, {}, () => now);
+  const current = {id:'stream-nor',kind:'flash',state:'running',flash:{operation:'stream'},
+    progress:{phase:'writing-nor',stream:{write:{phase:'writing-nor',partition:'uboot',
+      done:0,total:3*1024**2,step_started_ms:started}}}};
+  h.api.open(board, current);
+  h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.match(h.get('fl-stream-write-title').textContent, /写入 NOR · uboot/);
+  assert.match(h.get('fl-stream-write-rate').textContent, /已用 12 秒.*本分区预计剩余 31 秒/);
+  assert.equal(h.get('fl-stream-write-bar').value, 0);
+  now = started + 51000;
+  const poll = Array.from(h.timers.values())[0];
+  h.timers.clear(); poll();
+  const write = {...current.progress.stream.write,done:1024**2};
+  h.take('/api/task?id=stream-nor').resolve({task:{...current,progress:{...current.progress,stream:{write}}}});
+  await drain();
+  h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.match(h.get('fl-stream-write-rate').textContent, /等待板卡确认/);
+  assert.equal(h.get('fl-stream-write-bar').value, 1024**2);
 });
 
 test('completed URL flash drains all trace pages and shows commands and skipped firmware', async () => {
@@ -1110,8 +1213,10 @@ test('completed URL flash drains all trace pages and shows commands and skipped 
   next.resolve({events:[{cursor:3,event:'command',command:'download:00000400',status:'OKAY'},
     {cursor:4,event:'firmware-skipped',partition:'partition_nor.json'}],next_after:4});
   await drain();
-  assert.match(h.get('fl-events').textContent, /Fastboot download:00000400 · DATA → OKAY/);
-  assert.match(h.get('fl-events').textContent, /包内 NOR 固件已跳过 · partition_nor.json/);
+  assert.deepEqual(h.get('fl-events').textContent.split('\n'), [
+    '1 · Fastboot download:00000400 · DATA → OKAY',
+    '2 · 包内 NOR 固件已跳过 · partition_nor.json',
+  ]);
   assert.doesNotMatch(h.get('fl-task-id').textContent, /preparing-loader/);
 });
 
@@ -1289,6 +1394,7 @@ test('automatic discovery probes one USB target and flashes without a UART or in
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
   probe.resolve({target, capabilities}); await drain();
   assert.match(h.get('fl-usb-speed').textContent, /USB 2\.0/);
+  assert.match(h.get('fl-board').textContent, /USB 端口 1\.4/);
   assert.equal(h.get('fl-usb-fast').hidden, true);
   assert.match(h.get('fl-usb-hint').textContent, /BootROM/);
   h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change'); h.get('fl-plan').click();
@@ -1353,7 +1459,7 @@ test('multiple USB candidates require an explicit target and pin its generation'
   h.take('/api/flash-discover').resolve({targets: [first, second]}); await drain();
   assert.equal(h.requests.length, 0, 'do not open an arbitrary USB interface');
   assert.match(h.get('fl-status').textContent, /多个下载设备/);
-  assert.match(h.get('fl-device').textContent, /USB 1\.2.*USB 1\.3/);
+  assert.match(h.get('fl-device').textContent, /USB 端口 1\.2.*USB 端口 1\.3/);
   assert.equal(h.get('fl-plan').disabled, true);
   h.get('fl-device').value = second.target_id; h.get('fl-device').emit('change');
   h.take('/api/tasks').resolve({tasks: []}); await drain();
@@ -1363,6 +1469,40 @@ test('multiple USB candidates require an explicit target and pin its generation'
   selected.resolve({target: second, capabilities: {...capabilities, supported: false, reason: 'layout-unavailable'}}); await drain();
   assert.match(h.get('fl-status').textContent, /layout-unavailable/);
   assert.equal(h.get('fl-start').disabled, true);
+});
+
+test('EEPROM editor remains available for duplicate serials and confirms the physical endpoint', async () => {
+  let confirmation;
+  const h=harness(null,{confirm:msg=>{confirmation=msg;return true;}});
+  const targets=[4,5].map(n=>({target_id:'usb-'+n,target_generation:'gen-'+n,serial:'DUPLICATE',usb:{port_path:[1,n]}}));
+  h.api.discover();h.take('/api/flash-discover').resolve({targets});await drain();
+  h.get('fl-device').value='usb-5';h.get('fl-device').emit('change');
+  h.take('/api/tasks').resolve({tasks:[]});await drain();
+  h.take('/api/flash-target').resolve({error:'conflicting USB board identity'},409);await drain();
+  h.get('fl-identity-read').click();
+  const read=h.take('/api/flash-target');
+  assert.equal(read.payload.action,'eeprom-read');assert.equal(read.payload.target_id,'usb-5');
+  const result={serial:'DUPLICATE',mac:'00:01:02:03:04:05',target_generation:'loader-5',usb:targets[1].usb};
+  read.resolve({task:{id:'read-1',state:'completed',result}});await drain();
+  assert.equal(h.get('fl-identity-editor').hidden,false);
+  assert.equal(h.get('fl-identity-save').disabled,true);
+  assert.match(h.get('fl-identity-hint').textContent,/请输入/);
+  h.get('fl-identity-field').value='serial';
+  h.get('fl-identity-value').value='DUPLICATE';h.get('fl-identity-value').emit('input');
+  assert.equal(h.get('fl-identity-save').disabled,true);
+  assert.match(h.get('fl-identity-hint').textContent,/相同/);
+  h.get('fl-identity-value').value='DUPLICATE2';h.get('fl-identity-value').emit('input');
+  assert.equal(h.get('fl-identity-save').disabled,false);
+  assert.equal(h.get('fl-identity-hint').hidden,true);
+  h.get('fl-identity-field').value='mac';h.get('fl-identity-field').emit('change');
+  h.get('fl-identity-value').value='02:01:02:03:04:05';h.get('fl-identity-value').emit('input');
+  h.get('fl-identity-save').click();
+  assert.match(confirmation,/1\.5[\s\S]*00:01:02:03:04:05 → 02:01:02:03:04:05/);
+  const save=h.take('/api/flash-target');assert.equal(save.payload.read_id,'read-1');
+  assert.equal(save.payload.target_generation,'loader-5');assert.equal(save.payload.serial,undefined);
+  save.resolve({task:{id:'save-1',state:'completed',result:{...result,target_generation:'after-5'}}});await drain();
+  assert.equal(h.get('fl-identity-save').disabled,true);
+  assert.match(h.get('fl-identity-status').textContent,/已回读校验/);
 });
 
 test('a serial board without a fixed binding probes only its console-paired USB port', async () => {
@@ -1989,7 +2129,8 @@ test('normal URL download, fast flash and RAM boot have separate submission path
   assert.equal(h.get('fl-fast-start').disabled, true);
   assert.equal(h.get('fl-ram-boot').hidden, true);
   h.get('fl-fast-store').click();
-  assert.equal(h.imagePicker().streamURL('https://repo.example/os.zip'), false);
+  assert.equal(h.imagePicker().streamURL('https://repo.example/Buildroot-K3.zip'), true);
+  assert.equal(h.imagePicker().streamURL('https://repo.example/os.img'), false);
   h.chooseImage({url:'https://repo.example/os.tar.gz'});
   assert.equal(h.get('fl-fast-url').value,'https://repo.example/os.tar.gz');
   h.api.open(null, null, false, 'normal'); await drain();
@@ -2001,17 +2142,34 @@ test('normal URL download, fast flash and RAM boot have separate submission path
   assert.equal(h.requests.some(request => request.payload), false);
 });
 
-test('URL store firmware selection moves to the standard NOR review without starting a stream', async () => {
+test('URL store firmware selection stays in fast mode and selects NOR', async () => {
   const h = harness(); h.api.open(null,null,false,'fast'); await drain();
   h.get('fl-fast-store').click();
   assert.equal(h.imagePicker().streamFirmware,true);
-  const fw = {id:'standalone-firmware',name:'Debian-13-Firmware-K1-202611161333.tar.gz',size:200,norFirmware:true};
+  const fw = {url:'https://repo.example/firmware-k1.tar.gz',norFirmware:true};
   h.chooseImage(fw);
-  assert.equal(h.get('flash-dialog').dataset.flow,'normal');
-  assert.equal(h.get('fl-artifact').value,fw.id);
-  assert.equal(h.get('fl-target-storage-field').hidden,true);
-  assert.deepEqual(h.take('/api/image-prepare').payload, {id:fw.id});
+  assert.equal(h.get('flash-dialog').dataset.flow,'fast');
+  assert.equal(h.get('fl-fast-url').value,fw.url);
+  assert.equal(h.get('fl-fast-nor').checked,true);
+  assert.equal(h.get('fl-fast-system').checked,false);
+  assert.equal(h.get('fl-fast-disk').hidden,true);
   assert.equal(h.requests.some(entry => entry.payload),false);
+});
+
+test('pasted Debian firmware URL defaults to NOR and leaves manually selected media editable', async () => {
+  const h = harness();
+  await h.api.open(null, null, false, 'fast');
+  const url = h.get('fl-fast-url'), system = h.get('fl-fast-system'), nor = h.get('fl-fast-nor');
+  url.value = 'https://repo.example/Debian-13-Firmware-K3-v1.0rc3-202611270220.tar.gz';
+  url.emit('input');
+  assert.deepEqual([system.checked,nor.checked],[false,true]);
+  system.checked = true;
+  system.emit('change');
+  url.emit('change');
+  assert.deepEqual([system.checked,nor.checked],[true,true]);
+  url.value = 'https://repo.example/Debian-13-GNOME-K3-v1.0rc3.tar.gz';
+  url.emit('change');
+  assert.deepEqual([system.checked,nor.checked],[true,false]);
 });
 
 test('K1 firmware packages explain the unsupported NOR partition workflow before submitting a preview', async () => {
@@ -2090,6 +2248,7 @@ test('device fast flash enters download and submits exactly one stream with one 
   assert.equal(stream.payload.target_generation,scopedUSB.target_generation);
   assert.equal(stream.payload.serial,board.serial);
   assert.equal(stream.payload.system_storage,'auto');
+  assert.equal(stream.payload.verify_archive,false);
   assert.equal(stream.payload.url,'https://images.example/os.tar.gz?key=temporary');
   stream.reject(new Error('response lost')); await drain();
   assert.equal(h.get('fl-fast-start').disabled,true);
@@ -2114,6 +2273,53 @@ test('a rejected streaming archive carries its original URL into standard flashi
   assert.equal(h.requests.some(r=>r.url==='/api/flash-stream'||r.url==='/api/task-start'),false);
 });
 
+test('a new ZIP can request the published archive checksum and offers ordinary flashing if Range is absent', async () => {
+  const h = harness(new Map()); await openWithoutUSB(h, 'fast');
+  const url = 'https://images.example/Buildroot-next.zip';
+  h.get('fl-fast-url').value = url; h.get('fl-fast-url').emit('input');
+  h.get('fl-fast-verify-archive').checked = true;
+  await confirmDownload(h, 'fl-fast-start');
+  const start = h.take('/api/flash-stream');
+  assert.equal(start.payload.url, url);
+  assert.equal(start.payload.verify_archive, true);
+  start.resolve({task:{id:'zip-no-range',kind:'flash',state:'failed',error:'不支持 HTTP Range: stream-range-unsupported',
+    flash:{operation:'stream',source_url:url,write_result:'not-started'}}}); await drain();
+  assert.equal(h.get('fl-stream-use-normal').hidden, false);
+  assert.equal(h.get('fl-stream-use-builtin').hidden, true);
+});
+
+test('built-in layout selection offers the filename match, accepts manual choice and waits for disk confirmation', async () => {
+  const h = harness();
+  const debian = 'a'.repeat(64), bianbu = 'b'.repeat(64);
+  const failed = {id:'a'.repeat(24),kind:'flash',state:'failed',error:'分区表后置: stream-layout-builtin-available',
+    flash:{operation:'stream',write_result:'not-started',media:['system','nor'],source_url:'https://images.example/os.tar.gz',
+      target_id:scopedUSB.target_id,target_generation:scopedUSB.target_generation,builtin_layout:{system_disk:'nvme:0',
+        recommended_sha256:debian,choices:[{name:'Debian.tar.gz', family:'debian', archive_sha256:debian},
+          {name:'Bianbu.tar.gz', family:'bianbu', archive_sha256:bianbu}]}}};
+  h.api.open(scopedUSB,failed,null,'fast'); await drain();
+  assert.equal(h.get('fl-stream-use-normal').hidden,false);
+  assert.equal(h.get('fl-stream-use-builtin').hidden,false);
+  assert.match(h.get('fl-execution-title').textContent,/等待确认分区表/);
+  assert.equal(h.get('fl-progress').hidden,true);
+  h.get('fl-stream-use-builtin').click(); await drain();
+  assert.equal(h.get('fl-reenter-dialog').open,true);
+  assert.match(h.get('fl-reenter-description').textContent,/nvme:0/);
+  assert.match(h.get('fl-reenter-description').textContent,/同时按 NOR 分区表写入/);
+  assert.equal(h.get('fl-builtin-layout-choice').value,'auto');
+  h.get('fl-reenter-cancel').click(); await drain();
+  assert.equal(h.requests.some(r=>r.url==='/api/flash-stream'),false);
+  h.get('fl-stream-use-builtin').click();
+  h.get('fl-builtin-layout-choice').value = bianbu;
+  h.get('fl-builtin-layout-choice').emit('change');
+  h.get('fl-reenter-submit').click(); await drain();
+  const start = h.take('/api/flash-stream');
+  assert.equal(start.payload.builtin_layout_from,failed.id);
+  assert.equal(start.payload.builtin_layout_sha256,bianbu);
+  assert.equal(start.payload.target_id,scopedUSB.target_id);
+  assert.equal('url' in start.payload,false);
+  assert.equal('system_storage' in start.payload,false);
+});
+
 test('device RAM boot keeps the chosen image through download mode and starts on one confirmation', async () => {
   const h = harness(); await openWithoutUSB(h,'ram');
   const os = {...artifact, name:'Debian-K3.tar.gz'};
@@ -2127,7 +2333,7 @@ test('device RAM boot keeps the chosen image through download mode and starts on
   assert.equal(h.requests.some(r => r.payload),false);
 });
 
-test('ordinary flash enters download on a single click and reads storage without a write plan', async () => {
+test('entering download leaves the port free until the operator asks to read storage', async () => {
   const h = harness(); await openWithoutUSB(h,'normal');
   assert.equal(h.get('fl-setup').children[1], h.get('fl-connect'));
   assert.equal(h.get('fl-board-name').textContent, board.label || board.key);
@@ -2137,6 +2343,9 @@ test('ordinary flash enters download on a single click and reads storage without
   assert.equal(h.get('fl-prepare-label').textContent,'进入下载模式');
   assert.doesNotMatch(h.get('fl-status').textContent, /可由 DeckLab/);
   await confirmDownload(h,'fl-prepare-board');
+  assert.equal(h.requests.length,0);
+  assert.equal(h.get('fl-prepare-label').textContent,'读取设备存储');
+  h.get('fl-prepare-board').click();
   const read = h.take('/api/task-start');
   assert.equal(read.payload.kind,'nor-backup');
   assert.equal(read.payload.target_id,scopedUSB.target_id);
@@ -2180,8 +2389,8 @@ test('the download shortcut checks for an already-connected board before resetti
   h.take('/api/flash-discover').resolve({targets:[otherUSB,target]}); await drain();
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   h.take('/api/flash-target').resolve({target,capabilities:{...usbCapabilities,chip:'k3'}}); await drain();
-  assert.equal(h.take('/api/task-start').payload.kind,'nor-backup');
-  assert.equal(h.get('fl-prepare-board').hidden,true);
+  assert.equal(h.get('fl-prepare-board').hidden,false);
+  assert.equal(h.get('fl-prepare-label').textContent,'读取设备存储');
   assert.equal(h.requests.some(r=>r.url.startsWith('/api/hardware') || r.url==='/api/task-start'),false);
 });
 
@@ -2256,6 +2465,7 @@ test('a pre-write loader failure can re-enter download without leaving the flash
   await openWithoutUSB(h,'normal');
   h.get('fl-cache').click(); h.chooseImage(artifact);
   await confirmDownload(h,'fl-prepare-board');
+  h.get('fl-prepare-board').click();
   const error = {id:'failed-loader',kind:'flash',state:'failed',error:'加载器超时: loader-fsbl-timeout',
     flash:{operation:'nor-workspace',write_result:'not-started'}};
   h.take('/api/task-start').resolve({task:error}); await drain();
@@ -2297,6 +2507,7 @@ test('re-entry is only offered with a supported control and a confirmed no-write
     const h = harness();
     await openWithoutUSB(h,'normal');
     await confirmDownload(h,'fl-prepare-board');
+    h.get('fl-prepare-board').click();
     const error = {id:'failed-loader',kind:'flash',state:'failed',error:'加载器超时: loader-fsbl-timeout',
       flash:{operation:'nor-workspace',write_result:writeResult}};
     h.take('/api/task-start').resolve({task:error}); await drain();
@@ -2315,6 +2526,7 @@ test('a failed storage read can redetect the board in place without resetting or
   await openWithoutUSB(h,'normal');
   h.get('fl-cache').click(); h.chooseImage(artifact);
   await confirmDownload(h,'fl-prepare-board');
+  h.get('fl-prepare-board').click();
   const error = {id:'storage-failure',kind:'flash',state:'failed',error:'flashing executor reported failure（诊断 123456789abc）: target-not-found',
     progress:{phase:'reading-system-metadata'},flash:{operation:'nor-workspace',write_result:'not-started',nor_before:norBackup}};
   h.take('/api/task-start').resolve({task:error}); await drain();
@@ -2426,16 +2638,141 @@ test('fast flash lists verified disks from the prepared USB generation and waits
   h.take('/api/flash-events').resolve({events:[]});
   h.take('/api/flash-discover').resolve({targets:[replacement]}); await drain();
   h.take('/api/tasks').resolve({tasks:[ready]}); await drain();
-  h.take('/api/flash-target').resolve({target:replacement,capabilities:usbCapabilities}); await drain();
+  h.take('/api/flash-target').resolve({target:replacement,capabilities:{...usbCapabilities,
+    target_generation:replacement.target_generation}}); await drain();
   const select=h.get('fl-fast-storage');
   assert.equal(select.children.find(node=>node.value==='auto').disabled,true);
   assert.equal(select.children.find(node=>node.value==='mmc:0').disabled,true);
   assert.equal(h.get('fl-fast-start').disabled,true);
   assert.equal(h.requests.length,0);
-  select.value='scsi:0'; select.emit('change'); h.get('fl-fast-start').click();
+  select.value='scsi:0'; select.emit('change');
+  h.get('fl-read-nor').click();
+  const inspect=h.take('/api/task-start');
+  assert.equal(inspect.payload.inventory_only,true);
+  assert.equal(inspect.payload.include_versions,true);
+  assert.equal(inspect.payload.target_generation,replacement.target_generation);
+  const versionInventory={...inventory, storages:[{...inventory.storages[0], partitions:[
+    {name:'rootfs',offset:10,size:30,content:{version:'Debian GNU/Linux 13',
+      versions:[{value:'Debian GNU/Linux 13',source:'os-release'}]}}]}, ...inventory.storages.slice(1)]};
+  const versions={...ready,id:'fast-disk-versions',request_id:inspect.payload.request_id,
+    flash:{...ready.flash,include_versions:true,storage_inventory:versionInventory}};
+  inspect.resolve({task:{id:versions.id,kind:'flash',state:'running',request_id:versions.request_id,
+    progress:{phase:'reading-system-metadata',done:1843200},flash:{operation:'storage-inventory',write_result:'not-started'}}});
+  await drain();
+  h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.equal(h.get('fl-fast-store').disabled,false);
+  assert.equal(h.get('fl-fast-url').disabled,false);
+  assert.equal(h.get('fl-fast-start').disabled,true);
+  assert.equal(h.get('fl-fast-read-disks').disabled,true);
+  assert.equal(h.get('fl-cancel').textContent,'取消读取');
+  assert.equal(h.get('fl-execution-title').textContent,'读取设备存储');
+  h.get('fl-fast-store').click();
+  const poll=Array.from(h.timers.values())[0];
+  h.timers.clear(); poll();
+  h.take('/api/task?id=fast-disk-versions').resolve({task:versions}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[replacement]}); await drain();
+  const selectedURL='https://images.example/selected-during-read.tar.gz';
+  h.chooseImage({url:selectedURL});
+  assert.equal(h.get('fl-fast-start').disabled,true);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.get('fl-storage-details').hidden,false);
+  assert.equal(h.get('fl-storage-details').open,true);
+  assert.match(h.get('fl-system-parts').textContent,/Debian GNU\/Linux 13/);
+  assert.match(h.get('fl-system-parts').children[0].children[0].textContent,/Debian GNU\/Linux 13/);
+  assert.equal(h.get('fl-boot-config').hidden,true);
+  assert.equal(h.get('flash-dialog').dataset.flow,'fast');
+  assert.equal(select.value,'scsi:0');
+  assert.equal(h.requests.length,0);
+  h.get('fl-fast-start').click();
   const start=h.take('/api/flash-stream');
+  assert.equal(start.payload.url,selectedURL);
   assert.equal(start.payload.system_storage,'scsi:0');
+  assert.deepEqual(start.payload.media,['system']);
   assert.equal(start.payload.target_generation,replacement.target_generation);
+});
+
+test('fast disk picker restores verified disks only for the same USB generation and hides manual slots', async () => {
+  const target = {...scopedUSB, mode:'loader', chip:'k3'};
+  const read = {id:'recent-inventory',kind:'flash',state:'completed',result:{target_generation:target.target_generation},
+    flash:{operation:'storage-inventory',target_id:target.target_id,storage_inventory:{storages:[
+      {id:'nvme:0',size:128000,capacity_verified:true},{id:'scsi:0',size:128100,capacity_verified:true}]}}};
+  for (const generation of [target.target_generation, 'new-usb-generation']) {
+    const h = harness(), selected = {...target, target_generation:generation};
+    h.api.open(selected,null,false,'fast');
+    h.take('/api/tasks').resolve({tasks:[read]}); await drain();
+    h.take('/api/flash-target').resolve({target:selected,capabilities:usbCapabilities}); await drain();
+    const select = h.get('fl-fast-storage');
+    const expected = generation === target.target_generation ? ['auto','','nvme:0','scsi:0'] : ['auto'];
+    assert.deepEqual(select.children.map(option => option.value),expected);
+    assert.equal(h.requests.length,0, 'the picker does not trigger a hardware read on open');
+    h.get('fl-fast-manual-disks').click();
+    const manual = select.children[select.children.length-1];
+    assert.match(manual.label,/尚未探测/);
+    assert.equal(manual.children[0].value,'usb:0');
+    assert.equal(manual.children[1].value,'mmc:0');
+    select.value = 'usb:0';
+    h.get('fl-fast-manual-disks').click();
+    assert.deepEqual(select.children.map(option => option.value),expected);
+    assert.notEqual(select.value,'usb:0');
+  }
+});
+
+test('ending ordinary preparation rediscovers the same port and enables EEPROM without another storage read', async () => {
+  const h = harness(), target = {...scopedUSB, mode:'loader', usb:{port_path:[3,4,3]}};
+  const preparation = {...norReady, flash_targets:[{target_id:target.target_id,generation:target.target_generation}]};
+  h.api.open(target, preparation); await drain();
+  h.get('fl-cancel').click();
+  h.take('/api/task-cancel').resolve({task:{...preparation,state:'cancelled',
+    flash:{...preparation.flash,write_result:'not-started'}}}); await drain();
+  const current = {...target,target_generation:'after-preparation'};
+  h.take('/api/flash-discover').resolve({targets:[otherUSB,current]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const probe = h.take('/api/flash-target');
+  assert.equal(probe.payload.target_id,target.target_id);
+  probe.resolve({target:current,capabilities:usbCapabilities}); await drain();
+  assert.equal(h.requests.some(r => r.url === '/api/task-start'),false);
+  assert.equal(h.get('fl-identity-read').disabled,false);
+  h.get('fl-identity-read').click();
+  const read = h.take('/api/flash-target');
+  assert.equal(read.payload.action,'eeprom-read');
+  assert.equal(read.payload.target_generation,current.target_generation);
+});
+
+test('fast flash explains a standard preparation hold and resumes only the original USB target', async () => {
+  const h = harness();
+  const target = {...scopedUSB, mode:'loader', chip:'k3'};
+  const preparation = {id:'ordinary-preparation', kind:'flash', state:'running',
+    flash_targets:[{target_id:target.target_id, generation:target.target_generation}],
+    progress:{phase:'awaiting-selection'},
+    flash:{operation:'nor-workspace', write_result:'not-started',
+      selection_deadline:Date.now()/1000+600,
+      inspection:{layout_digest:'read-only-layout', storages:[]}}};
+  h.api.open(target, null, false, 'fast');
+  h.take('/api/tasks').resolve({tasks:[preparation]}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-capabilities').resolve(usbCapabilities); await drain();
+  const url = 'https://images.example/os.zip';
+  h.get('fl-fast-url').value = url;
+  assert.match(h.get('fl-task-id').textContent,/等待确认.*ordinary-preparation/);
+  assert.match(h.get('fl-task-status').textContent,/等待普通刷机确认.*结束准备/);
+  assert.equal(h.get('fl-select').hidden,true);
+  assert.equal(h.get('fl-fast-start').hidden,true);
+  assert.equal(h.get('fl-cancel').textContent,'结束准备');
+  assert.equal(h.get('fl-cancel').disabled,false);
+  h.get('fl-cancel').click();
+  const cancel = h.take('/api/task-cancel');
+  assert.equal(cancel.payload.id,preparation.id);
+  cancel.resolve({task:{...preparation,state:'cancelled'}}); await drain();
+  h.take('/api/flash-discover').resolve({targets:[otherUSB,target]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const probe = h.take('/api/flash-target');
+  assert.equal(probe.payload.target_id,target.target_id);
+  probe.resolve({target,capabilities:usbCapabilities}); await drain();
+  assert.equal(h.get('fl-fast-url').value,url);
+  assert.equal(h.get('fl-fast-start').hidden,false);
+  assert.equal(h.get('fl-fast-start').disabled,false);
+  assert.equal(h.requests.length,0);
 });
 
 test('a physical USB and UART mismatch stops the one-click flow before reset or write', async () => {
@@ -2454,6 +2791,7 @@ test('downloading an image and reading the board keep independent progress', asy
   h.api.open(target);
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   h.take('/api/flash-target').resolve({target,capabilities:{...capabilities,chip:'k3',nor_workspace_supported:true,storage_inventory_supported:true}}); await drain();
+  h.get('fl-read-nor').click();
   const read = {...norReady,id:'storage-read',progress:{phase:'reading-nor',done:64,total:128},
     flash:{operation:'nor-workspace',write_result:'not-started',request_serial:target.serial}};
   h.take('/api/task-start').resolve({task:read}); await drain();
@@ -2486,13 +2824,16 @@ test('downloading an image and reading the board keep independent progress', asy
   assert.match(h.get('fl-read-status').textContent,/读取系统盘版本信息.*25%/);
 });
 
-test('opening a K3 in download mode reads storage while the user selects an image', async () => {
+test('a connected K3 allows identity maintenance before an explicit storage read', async () => {
   const h = harness();
-  const target = {...norTarget, mode:'loader',chip:'k3',serial:'SN-K3'};
+  const target = {...norTarget, mode:'loader',chip:'k3',serial:'SN-K3',usb:{port_path:[3,4,3]}};
   const caps = {...capabilities,chip:'k3',nor_workspace_supported:true,storage_inventory_supported:true};
   h.api.open(target);
   h.take('/api/tasks').resolve({tasks:[]}); await drain();
   h.take('/api/flash-target').resolve({target, capabilities:caps}); await drain();
+  assert.equal(h.requests.length,0);
+  assert.equal(h.get('fl-identity-read').disabled,false);
+  h.get('fl-read-nor').click();
   const read = h.take('/api/task-start');
   assert.equal(read.payload.kind, 'nor-backup');
   assert.equal(read.payload.inventory_only, undefined);
@@ -2646,6 +2987,33 @@ test('flash history shows a disconnected target and its recorded commands withou
   await drain();
   assert.match(row.textContent, /35 · continue · OKAY/);
   assert.equal(h.requests.some(r => /flash-capabilities|task-start|flash-plan/.test(r.url)),false);
+});
+
+test('flash history resumes a pending built-in layout only on the same USB connection', async () => {
+  const h = harness(), sha = 'a'.repeat(64);
+  const record = {id:'b'.repeat(24),kind:'flash',state:'failed',created:1,
+    error:'等待分区表: stream-layout-builtin-available',flash:{operation:'stream',
+      source_url:'https://images.example/os.tar.gz',write_result:'not-started',media:['system','nor'],
+      target_id:scopedUSB.target_id,target_generation:scopedUSB.target_generation,
+      builtin_layout:{system_disk:'nvme:0',recommended_sha256:sha,
+        choices:[{name:'Debian.tar.gz',family:'debian',archive_sha256:sha}]}}};
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:[record]}); await drain();
+  const row = h.get('fl-history-list').children[0];
+  assert.match(row.children[0].textContent,/等待确认分区表/);
+  const resume = row.children.find(node => node.textContent === '继续确认分区表');
+  resume.click();
+  h.take('/api/flash-discover').resolve({targets:[{...scopedUSB,target_generation:'changed'}]}); await drain();
+  assert.match(h.get('fl-history-status').textContent,/连接已变化/);
+  assert.equal(h.get('fl-history-dialog').open,true);
+  resume.click();
+  h.take('/api/flash-discover').resolve({targets:[scopedUSB]}); await drain();
+  h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.equal(h.get('fl-history-dialog').open,false);
+  assert.equal(h.get('fl-stream-use-builtin').hidden,false);
+  h.get('fl-stream-use-builtin').click(); await drain();
+  assert.match(h.get('fl-reenter-description').textContent,/nvme:0.*NOR/s);
+  assert.equal(h.requests.some(r => r.url === '/api/flash-stream'),false);
 });
 
 (async () => {

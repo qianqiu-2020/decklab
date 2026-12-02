@@ -1,6 +1,5 @@
 """Prepare and boot an uploaded image while a single task owns the USB attachment."""
 from dataclasses import replace
-from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -13,7 +12,7 @@ import time
 
 from .board_maintenance import CACHE_POOL_RESOURCE, maintenance_for
 from .flash_discovery import _selector
-from .flash_runner import stream_process
+from .flash_runner import executor_capabilities, stream_process
 from .flash_tasks import _digest, _discovery, _resources, _services
 from .ramboot_prepare import K1_MUSE_PI_PRO_MODEL, K3_PICO_MODEL, ramboot_tool_path
 from .results import response
@@ -24,17 +23,6 @@ from .transactions import TransactionError
 TOOLS = ('debugfs', 'fdtget', 'fdtput', 'gzip', 'lsinitramfs', 'lz4', 'lz4cat', 'zstd')
 
 
-@lru_cache(maxsize=8)
-def executor_support(argv, identity):
-    try:
-        result = subprocess.run([*argv, '--capabilities'], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=3, check=True)
-        capabilities = json.loads(result.stdout)
-        return frozenset(key for key in ('ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock') if capabilities.get(key) is True)
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-        return frozenset()
-
-
 def availability(profile, actor, argv):
     family = profile.get('chip_family')
     if not sys.platform.startswith('linux') or family not in ('k1', 'k3'):
@@ -42,20 +30,19 @@ def availability(profile, actor, argv):
     if not profile.get('bootrom_identity') and (family == 'k1' or profile.get('ram_loader_protocol') != 'spacemit-ram-v1'):
         return None
     try:
-        binary = Path(argv[0]).stat()
-        identity = (binary.st_dev, binary.st_ino, binary.st_size, binary.st_mtime_ns)
+        capabilities = executor_capabilities(argv)
     except (IndexError, OSError):
         return '控制机缺少内存启动执行器'
     from .flash_loaders import installed_for, k1_ram_boot_installed, ram_boot_installed
     capability = 'ram_boot_k1' if family == 'k1' else 'ram_boot'
-    if family == 'k3' and profile.get('bootrom_identity') and ram_boot_installed('k3'):
+    if family == 'k3' and profile.get('bootrom_identity') and not installed_for('k3'):
+        if not ram_boot_installed('k3'):
+            return '控制机缺少 K3 临时加载器'
         capability = 'ram_boot_k3_stock'
-    if capability not in executor_support(tuple(argv), identity):
+    if not capabilities or capability not in capabilities:
         return '控制机需要支持内存启动的刷机执行器'
     if family == 'k1' and not k1_ram_boot_installed():
         return '控制机缺少 K1 MUSE-Pi-Pro 内存启动组件'
-    if family == 'k3' and profile.get('bootrom_identity') and not installed_for('k3'):
-        return '控制机缺少 K3 临时加载器'
     path = ramboot_tool_path()
     missing = [tool for tool in TOOLS if shutil.which(tool, path=path) is None]
     if missing:
@@ -200,7 +187,8 @@ def _run(actions, executor, binding, serial, row, context, attempt_id, maintenan
                 if not verified or identity.get('eeprom-serial') != verified or serial and serial != verified:
                     raise TaskError('RAM boot loader did not confirm the board EEPROM serial', 409)
                 generation = discovery.accept_prepared_target(binding.target_id, original_generation, final,
-                                                               context.id, attempt_id, verified)
+                                                               context.id, attempt_id, expected_serial=serial,
+                                                               board_serial=verified)
                 serial = discovery.accept_eeprom_identity(binding.target_id, generation, identity, context.id, attempt_id)
                 binding = replace(binding, device=final)
                 actions.store.update_details(context.id, {'resolved_serial': serial, 'serial_source': 'eeprom'})

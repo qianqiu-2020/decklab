@@ -124,6 +124,43 @@ class FlashRunnerTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_usb2_only_is_forwarded_to_every_k3_bootrom_entry_point(self):
+        original = self.binding(
+            "print(json.dumps({'event':'result','result':{'usb2_only':request.get('skip_usb3', False)}}))\n")
+        profile = {'id': 'auto-spacemit-gpt-v1', 'chip_family': 'k3', 'bootrom_identity': {'version-brom': '1'}}
+        target = replace(original, profile_data=profile)
+        cases = [
+            (target, {}, {}, False),
+            (target, {}, {'DECKLAB_FLASH_K3_USB_SPEED': 'usb2'}, True),
+            (target, {'FLASH_K3_USB_SPEED': 'usb2'}, {}, True),
+            (target, {'FLASH_K3_USB_SPEED': 'auto'}, {'DECKLAB_FLASH_K3_USB_SPEED': 'usb2'}, False),
+            (target, {'FLASH_USB2_PORTS': '1.4'}, {}, True),
+            (target, {'FLASH_USB2_PORTS': '1.40'}, {}, False),
+            (replace(target, profile_data=dict(profile, chip_family='k1')), {'FLASH_K3_USB_SPEED': 'usb2'}, {}, False),
+            (replace(target, profile_data=dict(profile, bootrom_identity={})), {'FLASH_K3_USB_SPEED': 'usb2'}, {}, False),
+        ]
+        for binding, saved, launch, expected in cases:
+            environment = {'DECKLAB_FLASH_K3_USB_SPEED': 'auto', 'DECKLAB_FLASH_USB2_PORTS': '', **launch}
+            with (self.subTest(saved=saved, launch=launch, profile=binding.profile_data),
+                  mock.patch.dict(os.environ, environment),
+                  mock.patch('decklab_core.config.SETTINGS.read', return_value={'environment': saved}),
+                  mock.patch('decklab_core.flash_runner.executor_capabilities', return_value={'k3_usb_speed'})):
+                for operation in ('prepare', 'stream-flash', 'calibrate'):
+                    self.assertEqual(self.runner._run(binding, operation, {})['usb2_only'], expected)
+
+    def test_k3_usb2_works_with_older_strict_executor(self):
+        binding = self.binding("assert 'skip_usb3' not in request\n"
+                               "print(json.dumps({'event':'result','result':{'ok':True}}))\n")
+        binding = replace(binding, profile_data={
+            'id': 'auto-spacemit-gpt-v1', 'chip_family': 'k3', 'bootrom_identity': {'version-brom': '1'},
+        })
+        with (mock.patch('decklab_core.config.SETTINGS.read', return_value={'environment': {'FLASH_K3_USB_SPEED': 'usb2'}}),
+              mock.patch('decklab_core.flash_runner.executor_capabilities', return_value={'ram_boot'}) as capabilities):
+            self.assertTrue(self.runner._run(binding, 'prepare', {})['ok'])
+            capabilities.return_value = None
+            with self.assertRaisesRegex(FlashRunnerError, '无法确认执行器支持仅 USB 2.0'):
+                self.runner._run(binding, 'prepare', {})
+
     def binding(self, body, timeout=2):
         self.helper.write_text('import json,os,sys,time\nfrom pathlib import Path\n'
                                'request=json.loads(Path(sys.argv[-1]).read_text())\n' + body)
@@ -535,6 +572,22 @@ class FlashRunnerTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 'stream-layout-order')
         self.assertIn('分区表排在大文件之后', str(error.exception))
         self.assertIn('本次未写入', str(error.exception))
+
+    def test_stream_missing_table_names_the_requested_medium(self):
+        event = {'event': 'error', 'code': 'image-invalid',
+                 'message': 'package is missing the requested system or NOR partition table'}
+        for request, expected in [
+            ({}, '缺少系统盘分区表'),
+            ({'media': ['nor']}, '缺少 NOR 分区表'),
+            ({'media': ['system', 'nor']}, '缺少所选的一类分区表'),
+        ]:
+            with self.subTest(request=request):
+                binding = self.binding('print(json.dumps(%r))' % event)
+                with self.assertRaises(FlashRunnerError) as error:
+                    self.runner.stream_flash(binding, dict(request, version=1))
+                self.assertEqual(error.exception.code, 'stream-layout-media-mismatch')
+                self.assertIn(expected, str(error.exception))
+                self.assertIn('本次未写入', str(error.exception))
 
     def test_target_not_found_explains_the_operation_without_exposing_the_usb_address(self):
         for operation, expected in [

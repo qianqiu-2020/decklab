@@ -12,7 +12,7 @@
       $('iw-directory').disabled=busy;
       $('iw-close').disabled=busy;
       ['iw-files','iw-directories'].forEach(function(id){
-        $(id).querySelectorAll('button').forEach(function(node){node.disabled=busy;});
+        $(id).querySelectorAll('button').forEach(function(node){node.disabled=busy||node.dataset.atRoot==='true';});
       });
       if(codeEditor)codeEditor.setReadOnly(busy||reading);
     }
@@ -61,18 +61,71 @@
       $('iw-editor').hidden=true;$('iw-placeholder').hidden=false;member='';reading=false;
     }
     function payload(action){return {action:action,id:artifact&&artifact.id,path:member,revision:revision};}
+    function renderDirectories(result){
+      var box=$('iw-directories');box.textContent='';box.hidden=false;
+      var head=document.createElement('div');head.className='iw-directory-head';
+      var up=document.createElement('button');up.type='button';up.textContent='↑ 上一级';
+      up.disabled=result.parent===result.directory;
+      up.dataset.atRoot=String(up.disabled);
+      up.addEventListener('click',function(){$('iw-directory').value=result.parent;browse();});
+      var location=document.createElement('span');location.textContent=result.directory;
+      location.title=result.directory;location.dataset.i18nIgnore='';
+      head.appendChild(up);head.appendChild(location);box.appendChild(head);
+      if(!artifact&&!archiveOnly){
+        var useFolder=document.createElement('button');useFolder.type='button';useFolder.className='pri iw-use-directory';
+        useFolder.textContent='选择当前目录';
+        useFolder.addEventListener('click',function(){importPath(result.directory);});
+        head.appendChild(useFolder);
+      }
+      var list=document.createElement('div');list.className='iw-directory-list';box.appendChild(list);
+      function row(item,folder){
+        var entry=document.createElement('div');entry.className='iw-source-row';
+        var button=document.createElement('button');button.type='button';
+        button.className='iw-directory-row '+(folder?'iw-directory-folder':'iw-directory-archive');
+        button.title=item.path;
+        var name=document.createElement('span');name.textContent=item.name;name.dataset.i18nIgnore='';
+        var detail=document.createElement('small');
+        detail.textContent=folder?'›':Number.isFinite(item.size)?options.formatBytes(item.size):'';
+        button.appendChild(name);button.appendChild(detail);
+        button.addEventListener('click',function(){
+          if(!folder){importPath(item.path);return;}
+          $('iw-directory').value=item.path;browse();
+        });
+        entry.appendChild(button);
+        if(folder&&!artifact&&!archiveOnly){
+          var selectFolder=document.createElement('button');selectFolder.type='button';
+          selectFolder.className='iw-source-action';
+          selectFolder.textContent='选择目录';
+          selectFolder.addEventListener('click',function(){importPath(item.path);});
+          entry.appendChild(selectFolder);
+        }else if(!folder){
+          var selectFile=document.createElement('span');
+          selectFile.className='iw-source-action';selectFile.textContent='选择文件';
+          button.appendChild(selectFile);
+        }
+        list.appendChild(entry);
+      }
+      (result.directories||[]).forEach(function(item){row(item,true);});
+      if(!artifact)(result.archives||[]).forEach(function(item){row(item,false);});
+      (result.files||[]).forEach(function(item){
+        var entry=document.createElement('div');entry.className='iw-directory-row iw-directory-file';
+        var name=document.createElement('span');name.textContent=item.name;name.title=item.name;name.dataset.i18nIgnore='';
+        var detail=document.createElement('small');detail.textContent=options.formatBytes(item.size);
+        entry.appendChild(name);entry.appendChild(detail);list.appendChild(entry);
+      });
+      if(!list.children.length){
+        var empty=document.createElement('p');empty.className='iw-placeholder';
+        empty.textContent='此目录为空。';list.appendChild(empty);
+      }
+    }
     async function browse(){
       var seq=++generation,value=$('iw-directory').value.trim();
+      status('正在读取目录…');
       try{
         var result=await client.request('/api/image-workspace',{action:'directories',directory:value});
         if(seq!==generation||!$('image-workspace-dialog').open||$('iw-directory').value.trim()!==value)return;
-        $('iw-directory').value=result.directory;$('iw-directories').textContent='';$('iw-directories').hidden=false;status('');
-        [{name:'..',path:result.parent}].concat(result.directories||[]).forEach(function(item){var button=document.createElement('button');button.type='button';button.textContent=item.name+'/';button.dataset.i18nIgnore='';button.addEventListener('click',function(){$('iw-directory').value=item.path;browse();});$('iw-directories').appendChild(button);});
-        if(!artifact)(result.archives||[]).forEach(function(item){
-          var button=document.createElement('button');button.type='button';button.textContent=item.name;button.dataset.i18nIgnore='';
-          button.addEventListener('click',function(){$('iw-directory').value=item.path;status('');});$('iw-directories').appendChild(button);
-        });
-      }catch(error){if(seq===generation)status(error.message);}
+        $('iw-directory').value=result.directory;renderDirectories(result);status('');
+      }catch(error){if(seq===generation&&$('iw-directory').value.trim()===value)status(error.message);}
     }
     async function load(){
       if(!artifact)return;var seq=++generation;busy=true;controls();
@@ -116,8 +169,9 @@
     async function use(result,keepOpen,waiting){
       if(result.task){status(waiting||'正在准备镜像目录…');activeTask=result.task;$('iw-cancel').hidden=false;try{result=await client.watch(result.task,{key:''},function(task){activeTask=task;var p=task.progress||{};status((phases[p.phase]||p.phase||waiting||'正在准备镜像目录…')+(p.total?' · '+options.formatBytes(p.done||0)+' / '+options.formatBytes(p.total):''));});}finally{activeTask=null;$('iw-cancel').hidden=true;}}
       if(!result.artifact)throw new Error('镜像尚未准备好');
-      artifact=Object.assign({},result.artifact,{preparation_task:result.preparation_task});
-      if(choose)choose(artifact);if(keepOpen)await load();else $('image-workspace-dialog').close();
+      var next=Object.assign({},result.artifact,{preparation_task:result.preparation_task});
+      if(choose)choose(next);
+      artifact=next;if(keepOpen)await load();else $('image-workspace-dialog').close();
     }
     async function save(action,replacement){
       if(busy||!member||action==='save'&&reading)return;var seq=generation;busy=true;controls();
@@ -131,19 +185,29 @@
     $('iw-cancel').addEventListener('click',function(){if(activeTask)client.request('/api/task-cancel',{id:activeTask.id}).catch(function(error){status(error.message);});});
     $('iw-close').addEventListener('click',function(){if(!busy){++generation;$('image-workspace-dialog').close();}});
     $('iw-browse').addEventListener('click',browse);
+    $('iw-directory').addEventListener('keydown',function(event){
+      if(event.key!=='Enter'||event.isComposing||busy)return;
+      event.preventDefault();
+      var path=$('iw-directory').value.trim();
+      if(!artifact&&/\.(tar\.gz|tgz|tar|zip)$/i.test(path))importPath(path);
+      else browse();
+    });
     $('iw-copy').addEventListener('click',function(){options.copyText($('iw-directory').value);});
     $('iw-refresh').addEventListener('click',load);
-    $('iw-import').addEventListener('click',async function(){
+    async function importPath(path){
       if(busy)return;
-      var data={action:archiveOnly?'import-archive':'import',path:$('iw-directory').value.trim()};
+      if(!path){status('请选择镜像包或输入控制机路径。');return;}
+      var data={action:archiveOnly?'import-archive':'import',path:path};
       var signature=JSON.stringify(data);
       if(!pendingImport||pendingImport.signature!==signature)pendingImport={signature:signature,id:'image-import-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)};
       data.request_id=pendingImport.id;
+      ++generation;
       busy=true;controls();status('正在导入镜像…');
       try{await use(await client.request('/api/image-workspace',data),false,'正在导入镜像…');pendingImport=null;}
       catch(error){if(error.permanent||error.result)pendingImport=null;status(error.message);}
       finally{busy=false;controls();}
-    });
+    }
+    $('iw-import').addEventListener('click',function(){importPath($('iw-directory').value.trim());});
     $('iw-fork').addEventListener('click',async function(){if(busy||!artifact)return;busy=true;controls();try{await use(await client.request('/api/image-workspace',{action:'fork',id:artifact.id}),true);}catch(error){status(error.message);}finally{busy=false;controls();}});
     $('image-workspace-dialog').addEventListener('cancel',function(event){if(busy)event.preventDefault();else ++generation;});
     $('iw-save').addEventListener('click',function(){save('save');});
@@ -165,12 +229,13 @@
       $('iw-directory').placeholder=archiveOnly?'镜像包的绝对路径':'镜像包或解压目录的绝对路径';
       $('iw-workspace').hidden=$('iw-fork').hidden=!artifact;
       $('iw-import').hidden=!!artifact;
+      $('iw-import-hint').hidden=!!artifact||!archiveOnly;
       $('iw-location').open=!artifact;
       $('iw-image-name').textContent=artifact && artifact.name || '';
       $('iw-files').textContent='';$('iw-directories').textContent='';$('iw-directories').hidden=true;
       resetPreview();
       $('iw-directory').value='';status('');$('image-workspace-dialog').showModal();
-      if(artifact)load();
+      if(artifact)load();else browse();
     }};
   }
   global.DeckLabImageWorkspaces={create:create};
