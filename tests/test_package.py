@@ -71,8 +71,8 @@ class PackageTests(unittest.TestCase):
         if desktop:
             prepare_desktop_runtime_fixture(runtime / mcp_builder.DESKTOP_RUNTIME)
         manifest = {
-            'schema': 1, 'architecture': 'amd64', 'elf_machine': 62,
-            'executable': mcp_builder.EXECUTABLE, 'python_version': '3.12.16', 'mcp_version': '2.3.0',
+            'schema': 2, 'role': 'desktop-worker', 'architecture': 'amd64', 'elf_machine': 62,
+            'executable': mcp_builder.EXECUTABLE, 'python_version': '3.12.16',
             'build_platform': {'os': 'ubuntu', 'version': '22.04', 'glibc': '2.35', 'machine': 'x86_64'},
             'requirements_sha256': mcp_builder.sha256(mcp_builder.LOCK),
             'source_files': {name: mcp_builder.sha256(SOURCE_ROOT / name) for name in mcp_builder.SOURCES},
@@ -133,7 +133,7 @@ class PackageTests(unittest.TestCase):
 
     def test_packaging_requires_prepared_runtime(self):
         with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaisesRegex(ValueError, 'Prepared MCP runtime is required'):
+            with self.assertRaisesRegex(ValueError, 'Prepared desktop runtime is required'):
                 build(Path(temporary) / 'dist', __version__, runtime=Path(temporary) / 'missing')
 
     def test_desktop_vendor_tree_is_packaged_unchanged_and_zip_imports_without_site_packages(self):

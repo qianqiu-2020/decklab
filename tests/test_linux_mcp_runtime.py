@@ -59,7 +59,7 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
         (self.runtime / 'third-party').mkdir()
         (self.runtime / 'third-party/inventory.json').write_text('{"schema": 1}')
         self.lock = self.root / 'requirements.lock'
-        self.lock.write_text('mcp==2.3.0\n')
+        self.lock.write_text('vncdotool==1.4.2\n')
         lock = patch.object(builder, 'LOCK', self.lock)
         lock.start()
         self.addCleanup(lock.stop)
@@ -68,8 +68,8 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
         notices.start()
         self.addCleanup(notices.stop)
         self.manifest = {
-            'schema': 1, 'architecture': 'amd64', 'elf_machine': 62,
-            'executable': builder.EXECUTABLE, 'python_version': '3.12.16', 'mcp_version': '2.3.0',
+            'schema': 2, 'role': 'desktop-worker', 'architecture': 'amd64', 'elf_machine': 62,
+            'executable': builder.EXECUTABLE, 'python_version': '3.12.16',
             'build_platform': {'os': 'ubuntu', 'version': '22.04', 'glibc': '2.35', 'machine': 'x86_64'},
             'requirements_sha256': builder.sha256(self.lock),
             'source_files': {name: builder.sha256(ROOT / name) for name in builder.SOURCES},
@@ -129,6 +129,8 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
                 self.assertEqual(command[2], '--executable')
                 self.assertTrue(Path(command[3]).is_file())
                 return
+            exclusions = {command[i+1] for i, arg in enumerate(command) if arg == '--exclude-module'}
+            self.assertTrue({'decklab_mcp', 'mcp', 'uvicorn', 'pydantic'} <= exclusions)
             bundle = Path(command[command.index('--distpath') + 1]) / builder.EXECUTABLE
             bundle.mkdir(parents=True)
             executable = bundle / builder.EXECUTABLE
@@ -196,7 +198,7 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
             builder.desktop_runtime_source('amd64', alias)
 
     def test_architecture_baseline_and_sources_must_match(self):
-        cases = [('architecture', 'arm64'), ('mcp_version', 'missing'),
+        cases = [('architecture', 'arm64'), ('role', 'http-server'),
                  ('requirements_sha256', '0' * 64), ('source_files', {}),
                  ('build_platform', {'os': 'ubuntu', 'version': '24.04', 'glibc': '2.39'}),
                  ('python_version', '3.10.12')]

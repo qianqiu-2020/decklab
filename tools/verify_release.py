@@ -1,6 +1,5 @@
 """Verify downloaded draft release packages without running their executables."""
 import argparse
-from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -12,6 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
 from tools.install_components import executor_metadata, tree_inventory
@@ -68,62 +68,64 @@ def inspect_linux_runtime(runtime, architecture):
     """Independently check the complete embedded runtime without executing it."""
     manifest_path = runtime / 'runtime-manifest.json'
     if runtime.is_symlink() or manifest_path.is_symlink():
-        raise ValueError('Debian MCP runtime and manifest must not be symbolic links')
+        raise ValueError('Debian desktop runtime and manifest must not be symbolic links')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-    if (manifest.get('schema') != 1 or manifest.get('architecture') != architecture
-            or manifest.get('mcp_version') != '2.3.0'
+    if (manifest.get('schema') != 2 or manifest.get('architecture') != architecture
+            or manifest.get('role') != 'desktop-worker'
+            or not str(manifest.get('python_version', '')).startswith('3.12.')
             or manifest.get('executable') != 'decklab-mcp-worker'
             or manifest.get('notices') != 'third-party/inventory.json'):
-        raise ValueError('Debian MCP runtime metadata mismatch')
+        raise ValueError('Debian desktop runtime metadata mismatch')
     platform = manifest.get('build_platform', {})
     if ((platform.get('os'), platform.get('version'), platform.get('glibc')) != ('ubuntu', '22.04', '2.35')
             or platform.get('machine') != {'amd64': 'x86_64', 'arm64': 'aarch64'}[architecture]):
-        raise ValueError('Debian MCP runtime requires the Ubuntu 22.04 build baseline')
+        raise ValueError('Debian desktop runtime requires the Ubuntu 22.04 build baseline')
     if manifest.get('requirements_sha256') != hashlib.sha256(
             (ROOT / 'packaging/linux-mcp-requirements.lock').read_bytes()).hexdigest():
-        raise ValueError('Debian MCP runtime requirements differ from the reviewed hash lock')
+        raise ValueError('Debian desktop runtime requirements differ from the reviewed hash lock')
     if manifest.get('source_files') != {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
                                       for name in SOURCES}:
-        raise ValueError('Debian MCP runtime adapter differs from the checked-out release')
+        raise ValueError('Debian desktop runtime adapter differs from the checked-out release')
     files = manifest.get('files')
     if not isinstance(files, dict) or not files:
-        raise ValueError('Debian MCP runtime file manifest missing')
+        raise ValueError('Debian desktop runtime file manifest missing')
     actual = set()
     for path in runtime.rglob('*'):
         if path.is_symlink():
-            raise ValueError('Debian MCP runtime contains a symbolic link')
+            raise ValueError('Debian desktop runtime contains a symbolic link')
         if path.is_file() and path != manifest_path:
             actual.add(path.relative_to(runtime).as_posix())
     if actual != set(files):
-        raise ValueError('Debian MCP runtime file set mismatch')
+        raise ValueError('Debian desktop runtime file set mismatch')
     check_target_scripts(runtime)
     for name, row in files.items():
         relative = PurePosixPath(name)
         if (relative.is_absolute() or '..' in relative.parts or '\\' in name
                 or not relative.parts or relative.as_posix() != name):
-            raise ValueError('unsafe Debian MCP runtime manifest path')
+            raise ValueError('unsafe Debian desktop runtime manifest path')
         payload = (runtime / name).read_bytes()
         if (not isinstance(row, dict) or row.get('size') != len(payload)
                 or row.get('sha256') != hashlib.sha256(payload).hexdigest()):
-            raise ValueError('Debian MCP runtime checksum mismatch: ' + name)
+            raise ValueError('Debian desktop runtime checksum mismatch: ' + name)
     executable = runtime / 'decklab-mcp-worker'
     header = executable.read_bytes()[:20]
     if (len(header) != 20 or header[:5] != b'\x7fELF\x02' or header[5] != 1
             or int.from_bytes(header[18:20], 'little') != {'amd64': 62, 'arm64': 183}[architecture]
             or not executable.stat().st_mode & 0o111):
-        raise ValueError('Debian MCP runtime executable architecture mismatch')
+        raise ValueError('Debian desktop runtime executable architecture mismatch')
     for name in files:
         header = (runtime / name).read_bytes()[:20]
         if header[:4] == b'\x7fELF' and (len(header) != 20 or header[4:6] != b'\x02\x01'
                 or int.from_bytes(header[18:20], 'little') != {'amd64': 62, 'arm64': 183}[architecture]):
-            raise ValueError('Debian MCP native library architecture mismatch: ' + name)
+            raise ValueError('Debian desktop native library architecture mismatch: ' + name)
     inventory = verify_linux_notices(runtime / 'third-party', bundle=runtime)
     distributions = inventory.get('distributions', [])
-    sdk = [row for row in distributions if row.get('name', '').lower() == 'mcp']
-    if len(sdk) != 1 or sdk[0].get('version') != '2.3.0':
-        raise ValueError('Debian MCP SDK notice/version mismatch')
+    names = {row.get('name', '').lower().replace('_', '-') for row in distributions}
+    if not {'vncdotool', 'aardwolf', 'pillow'}.issubset(names) or names.intersection(
+            {'mcp', 'mcp-types', 'pydantic', 'pydantic-core', 'uvicorn', 'starlette'}):
+        raise ValueError('Debian desktop component license inventory does not match its role')
     if not inventory.get('native_providers'):
-        raise ValueError('Debian MCP native dependency notices missing')
+        raise ValueError('Debian desktop native dependency notices missing')
     return manifest
 
 
@@ -200,9 +202,9 @@ def inspect_linux_packages(package, version, edition, addon=None):
         inspect_desktop_runtime(code / 'mcp-runtime' / DESKTOP_RUNTIME, 'linux-amd64')
         runtime = inspect_linux_runtime(code / 'mcp-runtime', 'amd64')
         check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
-        for name in ('decklab_mcp.py', 'decklabctl.py'):
-            if hashlib.sha256((code / name).read_bytes()).hexdigest() != runtime['source_files'][name]:
-                raise ValueError('Debian adapter and embedded MCP runtime differ: ' + name)
+        for name, digest in runtime['source_files'].items():
+            if name.startswith('decklab_core/') and hashlib.sha256((code / name).read_bytes()).hexdigest() != digest:
+                raise ValueError('Debian desktop module differs from frozen runtime: ' + name)
 
 
 def fingerprint(stream):

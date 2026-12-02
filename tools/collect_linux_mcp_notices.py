@@ -1,4 +1,4 @@
-"""Collect offline notices and exact native provenance for a Linux MCP worker.
+"""Collect offline notices and exact native provenance for the Linux remote desktop worker.
 
 Wheel bytes must match the reviewed hash lock. Every frozen shared object must
 match a member of such a wheel or a file owned by the build image's dpkg database.
@@ -27,7 +27,7 @@ SOURCE_CATALOG_SHA256 = 'a20d92f7de96c8ac7a30fa7f352e2444f0da9bbc4f90e11d63eeb76
 ADDITIONAL_SOURCE_CATALOG = ROOT / 'packaging/third-party/linux-mcp-native-notices'
 ADDITIONAL_SOURCE_CATALOG_SHA256 = 'ae6aeefe705de7d76c4283f88063acc133910c60812703c639aaf7f1c285651f'
 NATIVE_VERSIONS = {'cryptography': '50.0.2', 'cffi': '2.1.1',
-                   'pydantic-core': '2.50.4', 'rpds-py': '0.30.0', 'aardwolf': '0.2.17',
+                   'aardwolf': '0.2.17',
                    'arc4': '0.5.0', 'bitstruct': '8.24.0', 'pillow': '13.0.0',
                    'pycryptodomex': '3.24.2', 'zope-interface': '8.7'}
 OPENSSL_LICENSE_SHA256 = '7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a'
@@ -102,7 +102,12 @@ def wheel_index(wheelhouse, requirements, catalog=None):
         artifacts = list(artifacts.values())
     official = {item['filename']: item for item in artifacts}
     native, wheels = {}, []
+    required_names = {name for name, _ in allowed}
     for path in sorted(Path(wheelhouse).glob('*.whl')):
+        # A shared build cache may contain previous workers' dependencies.
+        # Only distributions in this worker's lock can supply licensed bytes.
+        if normalized(path.name.split('-', 1)[0]) not in required_names:
+            continue
         if path.is_symlink():
             raise ValueError('wheel must be a regular file')
         data = path.read_bytes()
@@ -115,7 +120,7 @@ def wheel_index(wheelhouse, requirements, catalog=None):
                 raise ValueError('wheel has ambiguous metadata: ' + path.name)
             info = BytesParser().parsebytes(archive.read(manifests[0]))
             name, version = normalized(info['Name']), info['Version']
-            if checksum not in allowed.get((name, version), set()):
+            if name != normalized(path.name.split('-', 1)[0]) or checksum not in allowed.get((name, version), set()):
                 raise ValueError('unreviewed wheel checksum: ' + path.name)
             provenance = official.get(path.name)
             if (not provenance or provenance['sha256'] != checksum
@@ -131,8 +136,8 @@ def wheel_index(wheelhouse, requirements, catalog=None):
                     # Reading zip members does not extract potentially unsafe paths.
                     value = archive.read(member)
                     native.setdefault(digest(value), []).append(dict(row, member=member))
-    if not wheels:
-        raise ValueError('wheelhouse is empty')
+    if {(wheel['name'], wheel['version']) for wheel in wheels} != set(allowed):
+        raise ValueError('wheelhouse does not cover the complete hash lock')
     return native, wheels
 
 
@@ -288,7 +293,8 @@ def source_notices(destination, wheelhouse, catalog, providers):
               for row in reviewed['crates'] + additional.get('crates', [])}
     entries, source_locks = [], []
     artifacts = {normalized(row['name']): row for row in catalog.get('sources', [])}
-    for name in ('cryptography', 'pydantic-core', 'rpds-py', 'aardwolf'):
+    crate_ids = set()
+    for name in ('cryptography', 'aardwolf'):
         artifact = artifacts.get(name)
         if not artifact or artifact['version'] != NATIVE_VERSIONS[name]:
             raise ValueError('missing pinned source artifact: ' + name)
@@ -303,37 +309,47 @@ def source_notices(destination, wheelhouse, catalog, providers):
                    if (row['name'], row['version'], row['checksum']) not in crates]
         if missing:
             raise ValueError('native source notices missing Cargo.lock crates for %s: %s' % (name, missing))
+        crate_ids.update((row['name'], row['version'], row['checksum']) for row in packages)
         entry = copy_notice(destination, 'source-locks/' + name + '/Cargo.lock', lock,
                             source=artifact['url'])
         entries.append(entry)
         source_locks.append(dict(artifact, cargo_lock_sha256=digest(lock),
                                  packages=packages, file=entry['file'],
                                  scope='complete-committed-source-lock-coverage-including-build-test-and-other-targets'))
-    # The complete hash-pinned notice set is intentionally broader than Linux's
-    # selected features. Windows provider paths remain provenance of that source
-    # catalog only; actual Linux providers above are checked against wheel bytes.
-    for relative, checksum in reviewed['files'].items():
-        notice = safe_path(SOURCE_CATALOG, relative).read_bytes()
-        if digest(notice) != checksum:
-            raise ValueError('native source notice checksum mismatch: ' + relative)
-        entries.append(copy_notice(destination, 'native-source/' + relative, notice,
-                                   source='reviewed-upstream-source-notice-catalog'))
-    entries.append(copy_notice(destination, 'native-source/upstream-inventory.json', data,
-                               source='reviewed-source-catalog-with-original-platform-provenance'))
     commits = {commit for row in providers for commit in row.get('rustc_commits', [])}
     toolchains = {row['commit']: row for row in reviewed['rust_toolchains']}
     toolchains.update({row['commit']: row for row in additional.get('rust_toolchains', [])})
-    for relative, checksum in additional.get('files', {}).items():
-        notice = safe_path(ADDITIONAL_SOURCE_CATALOG, relative).read_bytes()
-        if digest(notice) != checksum:
-            raise ValueError('additional Linux source notice checksum mismatch: ' + relative)
-        entries.append(copy_notice(destination, 'native-source/' + relative, notice,
-                                   source='official-Linux-native-runtime-source-notices'))
-    entries.append(copy_notice(destination, 'native-source/linux-additions-inventory.json', extra_data,
-                               source='reviewed-Linux-source-notice-catalog'))
     if not commits or commits - toolchains.keys():
         raise ValueError('unreviewed embedded Rust compiler commits: ' + str(sorted(commits - toolchains.keys())))
-    return entries, source_locks, [toolchains[commit] for commit in sorted(commits)]
+    used_toolchains = [toolchains[commit] for commit in sorted(commits)]
+    used_crates = [crates[key] for key in sorted(crate_ids)]
+    # Keep the reviewed provenance of each copied notice, including upstream
+    # license files retrieved from a VCS tag when absent from a crate archive.
+    common = reviewed['embedded_cffi_source_headers']
+    groups = {row['name'] + '-' + row['version'] for row in used_crates}
+    groups.update('rust-' + row['version'] for row in used_toolchains)
+    groups.update(row['file'].split('/', 1)[0] for row in common['headers'])
+    covered = set()
+    for root, index in ((SOURCE_CATALOG, reviewed), (ADDITIONAL_SOURCE_CATALOG, additional)):
+        for relative, checksum in index['files'].items():
+            group = relative.split('/', 1)[0]
+            if group not in groups:
+                continue
+            notice = safe_path(root, relative).read_bytes()
+            if digest(notice) != checksum:
+                raise ValueError('native source notice checksum mismatch: ' + relative)
+            entries.append(copy_notice(destination, 'native-source/' + relative, notice,
+                                       source='reviewed-upstream-source-notice-catalog'))
+            covered.add(group)
+    if covered != groups:
+        raise ValueError('missing native source notices: ' + str(sorted(groups - covered)))
+    provenance = {'crates': used_crates, 'rust_toolchains': used_toolchains,
+                  'embedded_cffi_source_headers': common,
+                  'source_catalog_sha256': [SOURCE_CATALOG_SHA256, ADDITIONAL_SOURCE_CATALOG_SHA256]}
+    entries.append(copy_notice(destination, 'native-source/upstream-inventory.json',
+                               json.dumps(provenance, indent=2).encode() + b'\n',
+                               source='reviewed-upstream-source-notice-catalog'))
+    return entries, source_locks, used_toolchains
 
 
 def collect(bundle, destination, wheelhouse, requirements, distributions=None, catalog=None):
@@ -358,7 +374,7 @@ def collect(bundle, destination, wheelhouse, requirements, distributions=None, c
         desktop = notice_inventory(bundle, 'linux-amd64', temporary)
         providers, system_notices = native_providers(bundle, temporary, native, desktop)
         source_entries, source_locks, toolchains = source_notices(temporary, wheelhouse, catalog, providers)
-        manifest = {'schema': 1, 'scope': 'Linux-frozen-worker-with-build-environment-notice-superset',
+        manifest = {'schema': 1, 'scope': 'Linux-frozen-desktop-worker-with-build-environment-notice-superset',
                     'python_version': sys.version.split()[0], 'distributions': rows,
                     'wheel_artifacts': wheels, 'native_providers': providers,
                     'native_source_locks': source_locks, 'rust_toolchains': toolchains,

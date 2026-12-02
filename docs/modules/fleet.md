@@ -25,7 +25,7 @@ python3 -m decklab_fleet --db "$db" serve
 
 ## 预填工位的中心地址
 
-工位管理员可以预填「系统配置 → 资源共享」中的中心地址。Linux 在 `/etc/decklab/decklab.env` 写入以下设置后重启 `decklab-web`。Windows 为运行 DeckLab 的用户或服务设置同名环境变量，CA 路径换成本机绝对路径，重新启动 DeckLab。
+工位管理员可以预填「系统配置 → 资源共享」中的中心地址。Linux 在 `/etc/decklab/decklab.env` 写入以下设置。标准 Ubuntu 工位重启 `decklab.service`，独立部署 Web 的节点重启 `decklab-web.service`。Windows 为运行 DeckLab 的用户或服务设置同名环境变量，CA 路径换成本机绝对路径，重新启动 DeckLab。
 
 ```ini
 DECKLAB_FLEET_CENTER_URL=https://fleet.example.test:8900

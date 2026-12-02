@@ -32,30 +32,6 @@
       ]
     },
     {
-      "name": "annotated-types",
-      "version": "0.8.0",
-      "source": "https://pypi.org/project/annotated-types/0.8.0/",
-      "wheels": [
-        {
-          "filename": "annotated_types-0.8.0-py3-none-any.whl",
-          "sha256": "f072f4d804ea359e4eaf198b1af7a8b0943881a87f31bb764f8bf219bb9419e0",
-          "url": "https://files.pythonhosted.org/packages/99/91/8acff4f5e50511b911bbccb72b8628a49c68ce14148cd9f6431094859a90/annotated_types-0.8.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "anyio",
-      "version": "4.16.0",
-      "source": "https://pypi.org/project/anyio/4.16.0/",
-      "wheels": [
-        {
-          "filename": "anyio-4.16.0-py3-none-any.whl",
-          "sha256": "c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026",
-          "url": "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
       "name": "arc4",
       "version": "0.5.0",
       "source": "https://pypi.org/project/arc4/0.5.0/",
@@ -170,18 +146,6 @@
           "filename": "cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
           "sha256": "c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf",
           "url": "https://files.pythonhosted.org/packages/b1/db/dceb9dd5b231e1da801793f8acc9f3c52a7e1afe40bb1aae37e02b0faad5/cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
-        }
-      ]
-    },
-    {
-      "name": "click",
-      "version": "8.5.1",
-      "source": "https://pypi.org/project/click/8.5.1/",
-      "wheels": [
-        {
-          "filename": "click-8.5.1-py3-none-any.whl",
-          "sha256": "8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37",
-          "url": "https://files.pythonhosted.org/packages/31/7d/164b7ffc8624fe9efb4221bf9af485d5c1e41b9ae118045d2b6dc5457d8b/click-8.5.1-py3-none-any.whl"
         }
       ]
     },
@@ -319,30 +283,6 @@
       ]
     },
     {
-      "name": "httpcore2",
-      "version": "2.14.0",
-      "source": "https://pypi.org/project/httpcore2/2.14.0/",
-      "wheels": [
-        {
-          "filename": "httpcore2-2.14.0-py3-none-any.whl",
-          "sha256": "4c4f64f4b544afeb778c42c0ffb5941b29e671157e90ed3f6dc787c4bca90cd1",
-          "url": "https://files.pythonhosted.org/packages/02/06/a8d6a8f90d11b76d9086242b6bb0ee4b503473bfc8be34c2d5b067275c22/httpcore2-2.14.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "httpx2",
-      "version": "2.14.0",
-      "source": "https://pypi.org/project/httpx2/2.14.0/",
-      "wheels": [
-        {
-          "filename": "httpx2-2.14.0-py3-none-any.whl",
-          "sha256": "9d20c13a10bae1773a0be3b0f1e5beeb4bdd549bc3a2ba18efa32897c65403e4",
-          "url": "https://files.pythonhosted.org/packages/69/5a/469616aa8c2cbb0bb9dd67a3c18d07c01ab604cc0b236ee1c47d260c7f6e/httpx2-2.14.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
       "name": "hyperlink",
       "version": "21.0.0",
       "source": "https://pypi.org/project/hyperlink/21.0.0/",
@@ -379,54 +319,6 @@
       ]
     },
     {
-      "name": "jsonschema",
-      "version": "4.26.0",
-      "source": "https://pypi.org/project/jsonschema/4.26.0/",
-      "wheels": [
-        {
-          "filename": "jsonschema-4.26.0-py3-none-any.whl",
-          "sha256": "d489f15263b8d200f8387e64b4c3a75f06629559fb73deb8fdfb525f2dab50ce",
-          "url": "https://files.pythonhosted.org/packages/69/90/f63fb5873511e014207a475e2bb4e8b2e570d655b00ac19a9a0ca0a385ee/jsonschema-4.26.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "jsonschema-specifications",
-      "version": "2025.9.1",
-      "source": "https://pypi.org/project/jsonschema-specifications/2025.9.1/",
-      "wheels": [
-        {
-          "filename": "jsonschema_specifications-2025.9.1-py3-none-any.whl",
-          "sha256": "98802fee3a11ee76ecaca44429fda8a41bff98b00a0f2838151b113f210cc6fe",
-          "url": "https://files.pythonhosted.org/packages/41/45/1a4ed80516f02155c51f51e8cedb3c1902296743db0bbc66608a0db2814f/jsonschema_specifications-2025.9.1-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "mcp",
-      "version": "2.3.0",
-      "source": "https://pypi.org/project/mcp/2.3.0/",
-      "wheels": [
-        {
-          "filename": "mcp-2.3.0-py3-none-any.whl",
-          "sha256": "dd0c44c089d16453e8ae31a3877a0054d7a2314caaa81f5e0541b9b1734b2377",
-          "url": "https://files.pythonhosted.org/packages/20/d7/4a2878f128df729db3ca04e71bfce26405cc2e0c9ebe19c592feeb4c61b9/mcp-2.3.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "mcp-types",
-      "version": "2.3.0",
-      "source": "https://pypi.org/project/mcp-types/2.3.0/",
-      "wheels": [
-        {
-          "filename": "mcp_types-2.3.0-py3-none-any.whl",
-          "sha256": "968efdbdaedfab06adae40d378a34395f1090c5921d4be3c9cde283aaf76d91d",
-          "url": "https://files.pythonhosted.org/packages/ce/48/32583066b155bb5d4507e7887dc88ee23118cc4de8e2a12870c49719e2a8/mcp_types-2.3.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
       "name": "minikerberos",
       "version": "0.4.12",
       "source": "https://pypi.org/project/minikerberos/0.4.12/",
@@ -435,18 +327,6 @@
           "filename": "minikerberos-0.4.12-py3-none-any.whl",
           "sha256": "4a8b0ce5ccd28e858e72124dc5764168da230b9af0b400406b6a7788cf7fa82e",
           "url": "https://files.pythonhosted.org/packages/8a/06/2ea3a877d6add3cb5ebaa34513f171dc6297213237d750492cf5a82dfc8c/minikerberos-0.4.12-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "opentelemetry-api",
-      "version": "1.45.2",
-      "source": "https://pypi.org/project/opentelemetry-api/1.45.2/",
-      "wheels": [
-        {
-          "filename": "opentelemetry_api-1.45.2-py3-none-any.whl",
-          "sha256": "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34",
-          "url": "https://files.pythonhosted.org/packages/a9/2d/610db864d7513158cebb8f36cc88e67e73bd6c7aa1905ef18d89e1281c81/opentelemetry_api-1.45.2-py3-none-any.whl"
         }
       ]
     },
@@ -521,35 +401,6 @@
       ]
     },
     {
-      "name": "pydantic",
-      "version": "2.14.3",
-      "source": "https://pypi.org/project/pydantic/2.14.3/",
-      "wheels": [
-        {
-          "filename": "pydantic-2.14.3-py3-none-any.whl",
-          "sha256": "3f7b347782ab7e4cf4c798496ae3a82787d9f21ec12676a9c564355eeef8daa8",
-          "url": "https://files.pythonhosted.org/packages/72/b8/b864503789ef5c58597d2a7b4adbee62c26440ab1e682581fc6838df8947/pydantic-2.14.3-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "pydantic-core",
-      "version": "2.50.4",
-      "source": "https://pypi.org/project/pydantic-core/2.50.4/",
-      "wheels": [
-        {
-          "filename": "pydantic_core-2.50.4-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
-          "sha256": "16902a147b3da4840612164a5e67947104d63e978f7a57c395877a5e26690b9c",
-          "url": "https://files.pythonhosted.org/packages/61/a0/8028ef3e014be522ce43060aeac82a5be2288215e660866f5e6260acc123/pydantic_core-2.50.4-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.whl"
-        },
-        {
-          "filename": "pydantic_core-2.50.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
-          "sha256": "c81d98e27d9d9261909dcccab1ba5d6ea1c98b0bb9470e368604614fd1d36ddd",
-          "url": "https://files.pythonhosted.org/packages/91/23/e0c6e3cd09a0ac809953fea698c816b9f03bf0b35b6820c9553e4f5d85a8/pydantic_core-2.50.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
-        }
-      ]
-    },
-    {
       "name": "pyinstaller",
       "version": "6.22.3",
       "source": "https://pypi.org/project/pyinstaller/6.22.3/",
@@ -579,18 +430,6 @@
       ]
     },
     {
-      "name": "pyjwt",
-      "version": "2.15.1",
-      "source": "https://pypi.org/project/pyjwt/2.15.1/",
-      "wheels": [
-        {
-          "filename": "pyjwt-2.15.1-py3-none-any.whl",
-          "sha256": "42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193",
-          "url": "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl"
-        }
-      ]
-    },
-    {
       "name": "pyparsing",
       "version": "3.3.3",
       "source": "https://pypi.org/project/pyparsing/3.3.3/",
@@ -611,47 +450,6 @@
           "filename": "pyperclip-1.11.0-py3-none-any.whl",
           "sha256": "299403e9ff44581cb9ba2ffeed69c7aa96a008622ad0c46cb575ca75b5b84273",
           "url": "https://files.pythonhosted.org/packages/df/80/fc9d01d5ed37ba4c42ca2b55b4339ae6e200b456be3a1aaddf4a9fa99b8c/pyperclip-1.11.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "python-multipart",
-      "version": "0.0.32",
-      "source": "https://pypi.org/project/python-multipart/0.0.32/",
-      "wheels": [
-        {
-          "filename": "python_multipart-0.0.32-py3-none-any.whl",
-          "sha256": "ff6d3f776f16878c894e52e107296ffc890e913c611b1a4ec6c44e2821fe2e23",
-          "url": "https://files.pythonhosted.org/packages/e1/04/e8135ebd1ad02c56ec633277529b2602ff99ff634be76cdba5744cf554fd/python_multipart-0.0.32-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "referencing",
-      "version": "0.37.0",
-      "source": "https://pypi.org/project/referencing/0.37.0/",
-      "wheels": [
-        {
-          "filename": "referencing-0.37.0-py3-none-any.whl",
-          "sha256": "381329a9f99628c9069361716891d34ad94af76e461dcb0335825aecc7692231",
-          "url": "https://files.pythonhosted.org/packages/2c/58/ca301544e1fa93ed4f80d724bf5b194f6e4b945841c5bfd555878eea9fcb/referencing-0.37.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "rpds-py",
-      "version": "0.30.0",
-      "source": "https://pypi.org/project/rpds-py/0.30.0/",
-      "wheels": [
-        {
-          "filename": "rpds_py-0.30.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
-          "sha256": "ca28829ae5f5d569bb62a79512c842a03a12576375d5ece7d2cadf8abe96ec28",
-          "url": "https://files.pythonhosted.org/packages/65/1c/ae157e83a6357eceff62ba7e52113e3ec4834a84cfe07fa4b0757a7d105f/rpds_py-0.30.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
-        },
-        {
-          "filename": "rpds_py-0.30.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
-          "sha256": "47f236970bccb2233267d89173d3ad2703cd36a0e2a6e92d0560d333871a3d23",
-          "url": "https://files.pythonhosted.org/packages/60/1b/6f8f29f3f995c7ffdde46a626ddccd7c63aefc0efae881dc13b6e5d5bb16/rpds_py-0.30.0-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
         }
       ]
     },
@@ -680,30 +478,6 @@
       ]
     },
     {
-      "name": "sse-starlette",
-      "version": "3.5.1",
-      "source": "https://pypi.org/project/sse-starlette/3.5.1/",
-      "wheels": [
-        {
-          "filename": "sse_starlette-3.5.1-py3-none-any.whl",
-          "sha256": "a6cdcfec47b952911b1d99a7b8056429b5984039b875bf6575174220364b551f",
-          "url": "https://files.pythonhosted.org/packages/61/98/658d1681bc6dc0b0f7f695aee4337de79decd0ccaec6d000a76b5cbdca6d/sse_starlette-3.5.1-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "starlette",
-      "version": "1.7.0",
-      "source": "https://pypi.org/project/starlette/1.7.0/",
-      "wheels": [
-        {
-          "filename": "starlette-1.7.0-py3-none-any.whl",
-          "sha256": "67f8e99895493dd2911a03f11314af6ceebeae4e704bb9f43dfc6a9db151c93e",
-          "url": "https://files.pythonhosted.org/packages/4e/d6/1ec1b290f9e0fb067899b61e1d37a30c923068bad260b216dbe37a7d2967/starlette-1.7.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
       "name": "tqdm",
       "version": "4.70.1",
       "source": "https://pypi.org/project/tqdm/4.70.1/",
@@ -712,18 +486,6 @@
           "filename": "tqdm-4.70.1-py3-none-any.whl",
           "sha256": "c293e525e6fef9c20e8728fd4612df02a0aa31bb5fe91ecd93e123b1b7bffa73",
           "url": "https://files.pythonhosted.org/packages/a7/03/921a3d3c75785aca9ebfbfcabfbc3a1be12e2ab5265deb026d55a5a3f83e/tqdm-4.70.1-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "truststore",
-      "version": "0.10.5",
-      "source": "https://pypi.org/project/truststore/0.10.5/",
-      "wheels": [
-        {
-          "filename": "truststore-0.10.5-py3-none-any.whl",
-          "sha256": "9aaaedaefaf06d8b206278cf8b5012bc897f485a874503501e12d776df78951c",
-          "url": "https://files.pythonhosted.org/packages/51/e9/3a7820be2bb0fe53b6bc9c3be26d3d1158004e4c3ab953aa6840b955b1e9/truststore-0.10.5-py3-none-any.whl"
         }
       ]
     },
@@ -752,18 +514,6 @@
       ]
     },
     {
-      "name": "typing-inspection",
-      "version": "0.4.5",
-      "source": "https://pypi.org/project/typing-inspection/0.4.5/",
-      "wheels": [
-        {
-          "filename": "typing_inspection-0.4.5-py3-none-any.whl",
-          "sha256": "bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39",
-          "url": "https://files.pythonhosted.org/packages/de/0c/ea2544850a7c135e15033a5c7a8e7211136184b7ae63e2239d557c2b3019/typing_inspection-0.4.5-py3-none-any.whl"
-        }
-      ]
-    },
-    {
       "name": "unicrypto",
       "version": "0.0.12",
       "source": "https://pypi.org/project/unicrypto/0.0.12/",
@@ -776,18 +526,6 @@
       ]
     },
     {
-      "name": "uvicorn",
-      "version": "0.54.0",
-      "source": "https://pypi.org/project/uvicorn/0.54.0/",
-      "wheels": [
-        {
-          "filename": "uvicorn-0.54.0-py3-none-any.whl",
-          "sha256": "505bdb0f318731d45f1f712071fc781a8981f6847a31c902c9f5e652d4f67faf",
-          "url": "https://files.pythonhosted.org/packages/38/0c/b54a4fdd7f90a3af8b02ebc9ce6712c2c208b7926a2f7bad95c33ebbe943/uvicorn-0.54.0-py3-none-any.whl"
-        }
-      ]
-    },
-    {
       "name": "vncdotool",
       "version": "1.4.2",
       "source": "https://pypi.org/project/vncdotool/1.4.2/",
@@ -796,18 +534,6 @@
           "filename": "vncdotool-1.4.2-py3-none-any.whl",
           "sha256": "6512732fc191aca5c17c731e7a9e7951a36f8d95c7c48c63904eefec1616fc41",
           "url": "https://files.pythonhosted.org/packages/75/c4/abb105cb5d81a67f38ca2d1c7b3fe81119da0fb43e1145dcb7711c380443/vncdotool-1.4.2-py3-none-any.whl"
-        }
-      ]
-    },
-    {
-      "name": "wheel",
-      "version": "0.45.1",
-      "source": "https://pypi.org/project/wheel/0.45.1/",
-      "wheels": [
-        {
-          "filename": "wheel-0.45.1-py3-none-any.whl",
-          "sha256": "708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248",
-          "url": "https://files.pythonhosted.org/packages/0b/2c/87f3254fd8ffd29e4c02732eee68a83a1d3c346ae39bc6822dcbcb697f2b/wheel-0.45.1-py3-none-any.whl"
         }
       ]
     },
@@ -831,13 +557,6 @@
   ],
   "sources": [
     {
-      "name": "pydantic-core",
-      "version": "2.50.4",
-      "filename": "pydantic_core-2.50.4.tar.gz",
-      "url": "https://files.pythonhosted.org/packages/9c/0f/34f9ce4ba701dd0b815033ef94d99b56f66200e578ee6052aa3ac26f064e/pydantic_core-2.50.4.tar.gz",
-      "sha256": "aead3b74b68396bf0feab5d57e050b730ded7df55853c1e048a87e00aaf033c6"
-    },
-    {
       "name": "cryptography",
       "version": "50.0.2",
       "filename": "cryptography-50.0.2.tar.gz",
@@ -850,13 +569,6 @@
       "filename": "cffi-2.1.1.tar.gz",
       "url": "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz",
       "sha256": "dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be"
-    },
-    {
-      "name": "rpds-py",
-      "version": "0.30.0",
-      "filename": "rpds_py-0.30.0.tar.gz",
-      "url": "https://files.pythonhosted.org/packages/20/af/3f2f423103f1113b36230496629986e0ef7e199d2aa8392452b484b38ced/rpds_py-0.30.0.tar.gz",
-      "sha256": "dd8ff7cf90014af0c0f787eea34794ebf6415242ee1d6fa91eaba725cc441e84"
     },
     {
       "name": "aardwolf",

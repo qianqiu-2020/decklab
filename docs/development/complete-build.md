@@ -8,7 +8,7 @@
 
 使用工作流固定的公开组件归档及 SHA-256。脚本校对归档内容和目标 CPU 架构，再套用当前提交中审查过的刷机材料。
 构建机需要与 `native/mcp-gateway/go.mod` 兼容的 Go 工具链。构建器从当前源码生成对应平台的 HTTP MCP 网关，并收集实际链接模块与 Go 的许可文件。
-Linux 在 Ubuntu 22.04 的容器构建桌面 worker 的冻结运行库。Windows 在 x64 Windows 上使用 Python 3.12 和 Inno Setup 6。
+Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验程序内嵌模块、四份板端脚本、VNC 帧和 RDP 协商。Windows 在 x64 Windows 上使用 Python 3.12 和 Inno Setup 6。
 
 把组件放在 `build/install-components/<平台>/`，本地 Debian 包和 Windows 安装器都输出到 `dist/`。运行目录与构建目录独立。
 
@@ -41,7 +41,7 @@ Linux 在 Ubuntu 22.04 的容器构建桌面 worker 的冻结运行库。Windows
 
 ## Linux amd64
 
-在构建机准备并校对组件后，使用以下命令生成 MCP 运行时与 Debian 包。
+在构建机准备并校对组件后，使用以下命令生成桌面运行库与 Debian 包。
 
 ```sh
 python3 tools/build_linux_mcp.py --arch amd64 \
@@ -83,6 +83,6 @@ Windows 完整安装提供勾选安装 USB 驱动和稍后安装入口。优先�
 
 公开构建使用本标签提供的执行器和平台清单。若更换执行器，需查明新二进制的再分发许可，更新同平台清单，并对新包重新执行实板回归。查看当前工件的扩展能力可执行 `decklab-flash --capabilities`。适用范围见[刷机工作区](../modules/flashing.md)。
 
-使用空的构建输出目录重新生成冻结运行时，再打包。Windows 可通过不带 `-LocalFast` 的脚本调用重新准备 Python 环境并运行完整验证。Linux 复用 Docker 的工具链层，MCP 运行时每次重新生成。首次联网取依赖的耗时取决于各依赖源。
+使用空的构建输出目录重新生成冻结运行时，再打包。Windows 可通过不带 `-LocalFast` 的脚本调用重新准备 Python 环境并运行完整验证。Linux 复用 Docker 的工具链层，桌面运行库每次重新生成。首次联网取依赖的耗时取决于各依赖源。
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。

@@ -32,22 +32,22 @@ class LinuxMCPNoticesTests(unittest.TestCase):
         self.destination = self.bundle / 'third-party'
         self.lock = self.root / 'requirements.lock'
         self.native = b'fixture shared object'
-        self.binary = self.bundle / '_internal/pydantic_core/native.so'
+        self.binary = self.bundle / '_internal/aardwolf/native.so'
         self.binary.parent.mkdir(parents=True)
         self.binary.write_bytes(self.native)
-        wheel = self.wheelhouse / 'pydantic_core-2.50.4-cp310-cp310-manylinux2014_x86_64.whl'
+        wheel = self.wheelhouse / 'aardwolf-0.2.17-cp310-cp310-manylinux2014_x86_64.whl'
         with zipfile.ZipFile(wheel, 'w') as archive:
-            archive.writestr('pydantic_core-2.50.4.dist-info/METADATA',
-                             'Name: pydantic_core\nVersion: 2.50.4\n')
-            archive.writestr('pydantic_core/native.so', self.native)
+            archive.writestr('aardwolf-0.2.17.dist-info/METADATA',
+                             'Name: aardwolf\nVersion: 0.2.17\n')
+            archive.writestr('aardwolf/native.so', self.native)
         checksum = hashlib.sha256(wheel.read_bytes()).hexdigest()
-        self.lock.write_text('pydantic-core==2.50.4 \\\n    --hash=sha256:' + checksum + '\n')
+        self.lock.write_text('aardwolf==0.2.17 \\\n    --hash=sha256:' + checksum + '\n')
         self.catalog = {'wheels': [{'filename': wheel.name, 'sha256': checksum,
                                   'url': 'https://files.pythonhosted.org/example/' + wheel.name}]}
         self.license = self.root / 'license.txt'
         self.license.write_text('upstream license fixture')
-        self.distribution = SimpleNamespace(metadata={'Name': 'pydantic_core'}, version='2.50.4',
-            files=['pydantic_core.dist-info/LICENSE'], locate_file=lambda file: self.license)
+        self.distribution = SimpleNamespace(metadata={'Name': 'aardwolf'}, version='0.2.17',
+            files=['aardwolf.dist-info/LICENSE'], locate_file=lambda file: self.license)
 
     def collect(self):
         with patch.object(notices, 'source_notices', return_value=([], [], [])):
@@ -58,7 +58,7 @@ class LinuxMCPNoticesTests(unittest.TestCase):
         result = self.collect()
         provider = result['native_providers'][0]
         self.assertEqual(provider['kind'], 'pypi-wheel')
-        self.assertEqual(provider['wheel']['member'], 'pydantic_core/native.so')
+        self.assertEqual(provider['wheel']['member'], 'aardwolf/native.so')
         self.assertEqual(provider['sha256'], hashlib.sha256(self.native).hexdigest())
         self.assertEqual(notices.verify(self.destination, self.bundle), result)
 
@@ -110,12 +110,17 @@ class LinuxMCPNoticesTests(unittest.TestCase):
     def test_nested_vendor_metadata_is_not_a_second_top_level_distribution(self):
         wheel = next(self.wheelhouse.glob('*.whl'))
         with zipfile.ZipFile(wheel, 'a') as archive:
-            archive.writestr('pydantic_core/_vendor/another.dist-info/METADATA', 'Name: another\nVersion: 1\n')
+            archive.writestr('aardwolf/_vendor/another.dist-info/METADATA', 'Name: another\nVersion: 1\n')
         checksum = hashlib.sha256(wheel.read_bytes()).hexdigest()
-        self.lock.write_text('pydantic-core==2.50.4 --hash=sha256:' + checksum + '\n')
+        self.lock.write_text('aardwolf==0.2.17 --hash=sha256:' + checksum + '\n')
         self.catalog['wheels'][0]['sha256'] = checksum
         result = self.collect()
-        self.assertEqual(result['native_providers'][0]['wheel']['name'], 'pydantic-core')
+        self.assertEqual(result['native_providers'][0]['wheel']['name'], 'aardwolf')
+
+    def test_legacy_wheel_cache_cannot_contribute_providers_to_the_desktop_bundle(self):
+        (self.wheelhouse / 'mcp-2.3.0-py3-none-any.whl').write_bytes(b'unused cache entry')
+        result = self.collect()
+        self.assertEqual([wheel['name'] for wheel in result['wheel_artifacts']], ['aardwolf'])
 
     def test_tampered_wheel_is_rejected_before_notice_publication(self):
         wheel = next(self.wheelhouse.glob('*.whl'))
@@ -151,7 +156,7 @@ class LinuxMCPNoticesTests(unittest.TestCase):
             with patch.object(notices, 'source_notices', return_value=([], [], [])):
                 result = notices.collect(self.bundle, self.destination, self.wheelhouse, self.lock,
                                          catalog=self.catalog)
-        self.assertEqual([row['name'] for row in result['distributions']], ['pydantic-core'])
+        self.assertEqual([row['name'] for row in result['distributions']], ['aardwolf'])
         other = self.root / 'other-notices'
         self.lock.write_text(self.lock.read_text() + 'missing==1.0 --hash=sha256:' + 'f' * 64 + '\n')
         with self.assertRaisesRegex(ValueError, 'complete hash lock'):
@@ -183,7 +188,7 @@ class LinuxMCPNoticesTests(unittest.TestCase):
             notices.verify(self.destination, self.bundle)
 
     def test_missing_hashes_and_duplicate_requirements_are_rejected(self):
-        for value in ('pydantic-core==2.50.4\n', self.lock.read_text() * 2):
+        for value in ('aardwolf==0.2.17\n', self.lock.read_text() * 2):
             self.lock.write_text(value)
             with self.assertRaises(ValueError):
                 notices.requirement_hashes(self.lock)

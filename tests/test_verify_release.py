@@ -135,17 +135,18 @@ class ReleaseVerificationTests(unittest.TestCase):
             shutil.copy(ROOT / 'decklab_core' / name, target / name)
         library.write_bytes(header)
         entries = []
-        for name in ('sdk-license.txt', 'native-license.txt'):
+        for name in ('pillow-license.txt', 'vncdotool-license.txt', 'aardwolf-license.txt', 'native-license.txt'):
             data = ('fixture ' + name).encode()
             (notices.parent / name).write_bytes(data)
             entries.append({'file': name, 'sha256': hashlib.sha256(data).hexdigest()})
-        notices.write_text(json.dumps({'schema': 1, 'notices': [entries[1]],
-            'distributions': [{'name': 'mcp', 'version': '2.3.0', 'licenses': [entries[0]]}],
+        notices.write_text(json.dumps({'schema': 1, 'notices': [entries[-1]],
+            'distributions': [{'name': name, 'version': '1', 'licenses': [entry]}
+                              for name, entry in zip(('pillow', 'vncdotool', 'aardwolf'), entries)],
             'native_providers': [{'binary': '_internal/native-fixture.so', 'kind': 'dpkg',
                 'size': len(header), 'sha256': hashlib.sha256(header).hexdigest(),
-                'notice': entries[1]['file']}]}))
-        manifest = {'schema': 1, 'architecture': architecture, 'executable': executable.name,
-                    'mcp_version': '2.3.0', 'notices': 'third-party/inventory.json',
+                'notice': entries[-1]['file']}]}))
+        manifest = {'schema': 2, 'role': 'desktop-worker', 'architecture': architecture, 'executable': executable.name,
+                    'python_version': '3.12.16', 'notices': 'third-party/inventory.json',
                     'requirements_sha256': hashlib.sha256((ROOT / 'packaging/linux-mcp-requirements.lock').read_bytes()).hexdigest(),
                     'source_files': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
                                      for name in SOURCES},
@@ -208,8 +209,9 @@ class ReleaseVerificationTests(unittest.TestCase):
             (code / 'decklab_core').mkdir()
             for name in TARGET_SCRIPTS:
                 shutil.copyfile(ROOT / 'decklab_core' / name, code / 'decklab_core' / name)
-            for name in ('decklab_mcp.py', 'decklabctl.py'):
-                shutil.copyfile(ROOT / name, code / name)
+            for name in SOURCES:
+                if name.startswith('decklab_core/'):
+                    shutil.copyfile(ROOT / name, code / name)
             return SimpleNamespace(returncode=0)
         with patch('tools.verify_release.subprocess.run', side_effect=dpkg), \
              patch('tools.verify_release.inspect_complete_install'), \
@@ -251,6 +253,20 @@ class ReleaseVerificationTests(unittest.TestCase):
                              patch('tools.verify_release.subprocess.run', side_effect=broken_package), \
                              self.assertRaisesRegex(ValueError, name):
                             inspect_release(self.root, '1.19.0')
+
+    def test_desktop_package_rejects_reintroduced_python_mcp_dependency(self):
+        runtime = self.linux_runtime()
+        notices = runtime / 'third-party/inventory.json'
+        inventory = json.loads(notices.read_text())
+        inventory['distributions'][0]['name'] = 'mcp'
+        notices.write_text(json.dumps(inventory))
+        manifest_path = runtime / 'runtime-manifest.json'
+        manifest = json.loads(manifest_path.read_text())
+        manifest['files']['third-party/inventory.json'] = {
+            'sha256': hashlib.sha256(notices.read_bytes()).hexdigest(), 'size': notices.stat().st_size}
+        manifest_path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'license inventory'):
+            inspect_linux_runtime(runtime, 'amd64')
 
     def test_native_debian_notices_and_library_provenance_are_independently_checked(self):
         runtime = self.linux_runtime()

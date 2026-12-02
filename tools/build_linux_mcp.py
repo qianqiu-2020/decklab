@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the private, self-contained MCP worker on the oldest supported Linux.
+"""Build the self-contained desktop worker on the oldest supported Linux.
 
 The default command uses an Ubuntu 22.04 Docker build environment. Native CI
 runners can install the hash-locked requirements and pass --local. Neither the
@@ -7,7 +7,6 @@ Debian package builder nor package installation downloads Python dependencies.
 """
 import argparse
 import hashlib
-import http.client
 from importlib import metadata, util
 import json
 import os
@@ -20,7 +19,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,9 +27,10 @@ LOCK = ROOT / 'packaging/linux-mcp-requirements.lock'
 WHEELS = ROOT / 'packaging/linux-mcp-wheels.json'
 MACHINES = {'amd64': ('x86_64', 62), 'arm64': ('aarch64', 183),
             'riscv64': ('riscv64', 243)}
-SOURCES = ('decklab_mcp.py', 'decklabctl.py', 'decklab_core/desktop_providers.py', 'decklab_core/desktop_errors.py',
+SOURCES = ('decklab_core/desktop_providers.py', 'decklab_core/desktop_errors.py',
            'decklab_core/desktop_freerdp.py', 'decklab_core/adb_session.py', 'tools/linux_mcp_entrypoint.py')
-EXECUTABLE = 'decklab-mcp-worker'
+EXECUTABLE = 'decklab-mcp-worker'  # Installed path used by existing collectors.
+EXCLUDED_MODULES = ('decklab_mcp', 'decklabctl', 'mcp', 'mcp_types', 'uvicorn', 'starlette', 'pydantic', 'pydantic_core')
 DESKTOP_RUNTIME = Path('_internal/desktop-runtime/freerdp')
 TARGET_SCRIPTS = ('onie_target.py', 'board_case_target.py', 'desktop_gnome_target.py', 'desktop_lxqt_target.py')
 
@@ -94,7 +93,7 @@ def validate_runtime(directory, architecture=None):
         raise ValueError('runtime and manifest must not be symlinks')
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     arch = manifest.get('architecture')
-    if (manifest.get('schema') != 1 or arch not in MACHINES
+    if (manifest.get('schema') != 2 or arch not in MACHINES
             or (architecture is not None and arch != architecture)):
         raise ValueError('runtime architecture or schema mismatch')
     expected_machine = MACHINES[arch][1]
@@ -103,16 +102,16 @@ def validate_runtime(directory, architecture=None):
         raise ValueError('runtime must use the Ubuntu 22.04 glibc 2.35 build baseline')
     if baseline.get('machine') != MACHINES[arch][0]:
         raise ValueError('runtime build machine mismatch')
-    if (manifest.get('mcp_version') != '2.3.0'
+    if (manifest.get('role') != 'desktop-worker'
             or not str(manifest.get('python_version', '')).startswith('3.12.')
             or manifest.get('elf_machine') != expected_machine
             or manifest.get('executable') != EXECUTABLE):
-        raise ValueError('runtime Python, MCP version or executable mismatch')
+        raise ValueError('desktop runtime Python, role or executable mismatch')
     if manifest.get('requirements_sha256') != sha256(LOCK):
         raise ValueError('runtime requirements differ from the reviewed hash lock')
     sources = {name: sha256(ROOT / name) for name in SOURCES}
     if manifest.get('source_files') != sources:
-        raise ValueError('runtime adapter source differs from this checkout; rebuild the worker')
+        raise ValueError('desktop worker source differs from this checkout; rebuild the worker')
     files = manifest.get('files')
     if not isinstance(files, dict) or not files:
         raise ValueError('runtime file inventory is missing')
@@ -176,45 +175,22 @@ def flatten_symlinks(directory):
 
 
 def smoke_worker(bundle):
-    """Exercise the frozen SDK server without opening ports on a real board."""
-    with tempfile.TemporaryDirectory(prefix='mcp-smoke-') as temporary:
-        ready = Path(temporary) / 'ready.json'
-        error_log = Path(temporary) / 'stderr.log'
-        with error_log.open('wb') as errors:
-            child = subprocess.Popen(
-                [str(Path(bundle) / EXECUTABLE), '--url', 'http://127.0.0.1:1',
-                 '--transport', 'streamable-http', '--host', '127.0.0.1', '--port', '0',
-                 '--ready-file', str(ready), '--parent-pid', str(os.getpid())],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
-            try:
-                deadline = time.monotonic() + 20
-                while time.monotonic() < deadline:
-                    if child.poll() is not None:
-                        raise ValueError('frozen MCP worker exited: ' + error_log.read_text(errors='replace')[-4000:])
-                    if ready.exists():
-                        address = json.loads(ready.read_text())
-                        connection = http.client.HTTPConnection('127.0.0.1', address['port'], timeout=1)
-                        try:
-                            connection.request('POST', '/mcp', body=b'{}', headers={'Content-Type': 'application/json'})
-                            response = connection.getresponse()
-                            response.read()
-                            if response.status != 401:
-                                raise ValueError('frozen MCP endpoint must reject unauthenticated access')
-                            return
-                        except (OSError, http.client.HTTPException):
-                            pass  # Ready file precedes ASGI lifespan startup.
-                        finally:
-                            connection.close()
-                    time.sleep(.05)
-                raise ValueError('frozen MCP SDK server did not become ready: ' + error_log.read_text(errors='replace')[-4000:])
-            finally:
-                if child.poll() is None:
-                    child.terminate()
-                    try:
-                        child.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        child.kill()
-                        child.wait(timeout=5)
+    """Check the executable's embedded imports and actual command-line dispatch."""
+    from PyInstaller.archive.readers import CArchiveReader
+    executable = Path(bundle) / EXECUTABLE
+    archive = CArchiveReader(str(executable)).open_embedded_archive('PYZ.pyz')
+    modules = set(archive.toc)
+    excluded = {module for module in modules if module.split('.')[0] in EXCLUDED_MODULES}
+    if excluded:
+        raise ValueError('desktop worker contains HTTP MCP modules: ' + ', '.join(sorted(excluded)))
+    required = {'decklab_core.desktop_providers', 'decklab_core.desktop_freerdp', 'vncdotool', 'aardwolf', 'PIL'}
+    if not required.issubset(modules):
+        raise ValueError('desktop worker is missing modules: ' + ', '.join(sorted(required - modules)))
+    subprocess.run([str(executable), '--desktop-worker'], stdin=subprocess.DEVNULL, check=True, timeout=20)
+    wrong_role = subprocess.run([str(executable), '--transport', 'streamable-http'],
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    if wrong_role.returncode != 2 or b'--desktop-worker' not in wrong_role.stderr:
+        raise ValueError('desktop worker unexpectedly accepts an HTTP server role')
 
 
 def desktop_runtime_source(architecture, source=None):
@@ -246,11 +222,9 @@ def build_local(output, architecture, wheelhouse, desktop_runtime=None):
         command = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir',
                    '--name', EXECUTABLE, '--distpath', str(temporary / 'dist'),
                    '--workpath', str(temporary / 'work'), '--specpath', str(temporary / 'spec'),
-                   '--paths', str(ROOT), '--hidden-import', 'decklabctl',
-                   '--hidden-import', 'decklab_mcp']
-        for module in ('mcp.server', 'mcp.shared', 'mcp.client'):
-            command += ['--collect-submodules', module]
-        command += ['--hidden-import', 'decklab_core.desktop_providers', '--collect-all', 'vncdotool']
+                   '--paths', str(ROOT), '--collect-all', 'vncdotool']
+        for module in EXCLUDED_MODULES:
+            command += ['--exclude-module', module]
         command += ['--hidden-import', 'decklab_core.desktop_freerdp']
         if desktop_manifest is not None:
             command += ['--add-data', str(desktop_snapshot) + os.pathsep + 'desktop-runtime/freerdp']
@@ -262,9 +236,7 @@ def build_local(output, architecture, wheelhouse, desktop_runtime=None):
         # and skips it after a circular-import error. Analyze its package
         # explicitly; its four cipher imports are then discovered statically.
         command += ['--hidden-import', 'unicrypto.backends.pycryptodomex', '--collect-all', 'Cryptodome']
-        command += ['--collect-data', 'mcp', '--collect-data', 'mcp_types',
-                    '--collect-all', 'uvicorn', '--recursive-copy-metadata', 'mcp',
-                    str(ROOT / 'tools/linux_mcp_entrypoint.py')]
+        command.append(str(ROOT / 'tools/linux_mcp_entrypoint.py'))
         subprocess.run(command, cwd=temporary, check=True)
         if source_hashes != {name: sha256(ROOT / name) for name in SOURCES}:
             raise ValueError('runtime source changed while freezing; preserve this build log and rebuild from a fixed input')
@@ -276,9 +248,9 @@ def build_local(output, architecture, wheelhouse, desktop_runtime=None):
                 raise ValueError('desktop runtime changed while freezing')
             prune_frozen_aliases(bundle, 'linux-' + architecture)
         notice_module().collect(bundle, bundle / 'third-party', wheelhouse, LOCK)
-        manifest = {'schema': 1, 'architecture': architecture,
+        manifest = {'schema': 2, 'role': 'desktop-worker', 'architecture': architecture,
                     'elf_machine': MACHINES[architecture][1], 'executable': EXECUTABLE,
-                    'python_version': platform.python_version(), 'mcp_version': metadata.version('mcp'),
+                    'python_version': platform.python_version(),
                     'build_platform': {'os': 'ubuntu', 'version': '22.04', 'glibc': '2.35',
                                        'machine': platform.machine()},
                     'requirements_sha256': sha256(LOCK),

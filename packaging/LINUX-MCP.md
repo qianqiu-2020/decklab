@@ -1,14 +1,13 @@
-# Linux MCP worker
+# Linux desktop worker
 
-The Debian installer carries a private MCP (Model Context Protocol) worker with
-its Python interpreter, SDK and native extensions. Installing or starting the
-package does not run pip or require a client-side Python installation. The
-collector and HTTP control service continue to use the distribution's standard
-library Python. The worker only accesses the authenticated HTTP API; its entry
-point never imports the serial collector.
+The complete Debian package and the optional `decklab-desktop` package include
+the isolated RDP/VNC worker, its Python interpreter and desktop libraries.
+The collector starts it using `mcp-runtime/decklab-mcp-worker --desktop-worker`.
+This path also works with previously installed collectors. The station serves
+Streamable HTTP MCP with its separate Go gateway.
 
-For the 1.14.0 amd64 release, first prepare the fixed public component inputs
-from [the complete-build guide](../docs/development/complete-build.md), then build:
+Prepare the fixed component inputs described in the
+[complete-build guide](../docs/development/complete-build.md), then run:
 
 ```sh
 python3 tools/build_linux_mcp.py --arch amd64 \
@@ -46,8 +45,10 @@ Ubuntu 22.04 compatibility baseline. See the
 [PyInstaller Linux compatibility guidance](https://pyinstaller.org/en/stable/usage.html#making-gnu-linux-apps-forward-compatible).
 
 `runtime-manifest.json` records the architecture, ELF machine, baseline,
-Python/SDK versions, adapter source hashes, requirements hash and every shipped
-file's size and SHA-256. The manifest excludes itself. Internal library symlinks
+Python version, desktop worker role, source hashes, requirements hash and every shipped
+file's size and SHA-256. The build checks the modules embedded in the executable,
+exercises the VNC framebuffer and RDP negotiation, and verifies the four board-side
+Python scripts that the collector can send to a target. The manifest excludes itself. Internal library symlinks
 are materialized before hashing. Verify an existing output offline with:
 
 ```sh
