@@ -1,14 +1,39 @@
 // Device directory, filtering, polling and identity transitions.
 (function (global) {
   'use strict';
+  function addUsbRate(parent, translate, value, title, override) {
+    var tier = value >= 1000 ? ['super', '超高速'] : value >= 480 ? ['high', '高速'] :
+      value >= 12 ? ['full', '全速'] : value > 0 ? ['low', '低速'] : ['unknown', '速率未知'];
+    var badge = document.createElement('small');
+    badge.className = 'usb-topology-link-speed';
+    badge.dataset.speedTier = tier[0];
+    badge.dataset.i18nIgnore = '';
+    var rate = override || (value >= 1000 ? value / 1000 + ' Gb/s' : value > 0 ? value + ' Mb/s' : '');
+    badge.textContent = [translate(tier[1]), rate].filter(Boolean).join(' ');
+    if (title) badge.title = translate(title);
+    parent.appendChild(badge);
+  }
+  function describeUsbPath(translate, path, windows) {
+    var parts = /^([1-9]\d*)-([1-9]\d*(?:\.[1-9]\d*)*)$/.exec(path || '');
+    if (!parts) return '';
+    var root = translate(windows ? 'USB 控制器' : 'USB 总线') + ' ' + parts[1];
+    return [root].concat(parts[2].split('.').map(function (port, depth) {
+      return translate(depth ? '集线器端口' : '主机端口') + ' ' + port;
+    })).join(' › ');
+  }
+
   function create(options) {
-    var $ = options.byId, fetch = options.fetch, fmt = options.formatBytes, ago = options.age;
+    var $ = options.byId, fetch = options.fetch, ago = options.age;
+    var translate = global.DeckLabI18n ? global.DeckLabI18n.translate : function (value) { return value; };
     var selKey = null, lastDevices = [], lastInfoIdentity = '';
     var ownershipRevision = 0, pollSeq = 0, requestedDevice = '';
     var orderStorageKey = 'decklab.device-order.v1', deviceOrder = [], visibleOrder = [];
     var directoryOrder = [], manualOrder = false;
-    var orderElements = {}, draggedId = '', renderAfterDrag = false;
+    var orderCards = {}, draggedId = '', renderAfterDrag = false;
     var dragPreview = null, dragAnimations = [];
+    var press = null, dragLabel = null, suppressClick = false;
+    var wiringExpanded = new Set(), wiringChecks = new Map();
+    var usageHistoryRequest = null;
     var grid = $('grid'), edgeTimer = null, dragPoint = null;
     function stopEdgeScroll() {
       if (edgeTimer !== null) global.clearInterval(edgeTimer);
@@ -36,27 +61,6 @@
         && x >= rect.left - 32 && x <= rect.right + 32;
       return nearVerticalEdge || nearHorizontalEdge;
     }
-    // Native dragover can pause while the pointer stays still. Keep scrolling
-    // the list and recompute its landing slot as new cards come into view.
-    if (grid.parentElement) {
-      var pane = grid.parentElement;
-      pane.addEventListener('dragover', function (event) {
-        if (!draggedId) return;
-        var inGrid = grid.contains(event.target);
-        if (!inGrid && !nearGridEdge(event)) return stopEdgeScroll();
-        dragPoint = {clientX:event.clientX, clientY:event.clientY};
-        if (!inGrid) { event.preventDefault(); previewGrid(dragPoint, false); }
-        if (edgeTimer === null) edgeTimer = global.setInterval(scrollAtEdge, 24);
-      }, true);
-      pane.addEventListener('dragleave', function (event) {
-        if (!pane.contains(event.relatedTarget)) stopEdgeScroll();
-      });
-      pane.addEventListener('drop', function (event) {
-        if (draggedId && !grid.contains(event.target) && nearGridEdge(event)) {
-          event.preventDefault(); previewGrid(event, false); commitDrag();
-        }
-      });
-    }
     try {
       var savedOrder = JSON.parse(global.localStorage && global.localStorage.getItem(orderStorageKey) || 'null');
       if (savedOrder && savedOrder.version === 1 && Array.isArray(savedOrder.ids)) {
@@ -67,10 +71,23 @@
         }).slice(0, 4096);
       }
     } catch (_) { /* Private browsing and damaged preferences do not block devices. */ }
-    try {
-      var sharedMatch = /^#device=([^&]*)/.exec(global.location && global.location.hash || '');
-      if (sharedMatch) requestedDevice = decodeURIComponent(sharedMatch[1]);
-    } catch (_) { /* A malformed bookmark must not break device discovery. */ }
+    function readDeviceLink() {
+      try {
+        var sharedMatch = /^#device=([^&]*)/.exec(global.location?.hash || '');
+        requestedDevice = sharedMatch ? decodeURIComponent(sharedMatch[1]) : '';
+      } catch (_) { requestedDevice = ''; }
+    }
+    function openLinkedDevice() {
+      if (!requestedDevice) return;
+      var board = lastDevices.find(function (item) { return item.serial === requestedDevice; })
+        || lastDevices.find(function (item) { return item.key === requestedDevice; });
+      if (board) options.open(board.key, true);
+    }
+    readDeviceLink();
+    global.addEventListener?.('hashchange', function () {
+      readDeviceLink();
+      openLinkedDevice();
+    });
     $('device-sort').value = manualOrder ? 'manual' : 'status';
     function orderId(device) {
       return device.serial ? 'board:' + device.serial : device.by_path ? 'port:' + device.by_path
@@ -104,14 +121,10 @@
       }
       if (JSON.stringify(deviceOrder) !== previous) saveOrder();
     }
-    function focusOrder(id, control, preventScroll) {
-      var elements = orderElements[id];
-      if (!elements) return;
-      var target = elements[control] || elements.card;
-      if (target.disabled) target = elements.card;
-      target.focus(preventScroll ? { preventScroll: true } : undefined);
+    function focusOrder(id, preventScroll) {
+      orderCards[id]?.focus({preventScroll: Boolean(preventScroll)});
     }
-    function applyVisibleOrder(next, id, control) {
+    function applyVisibleOrder(next, id) {
       // Start a manual move from the order on screen, including filtered-out
       // rows. Keep saved slots for attachments absent from this poll.
       var visible = new Set(visibleOrder), present = new Set(directoryOrder), cursor = 0;
@@ -120,14 +133,14 @@
       deviceOrder = deviceOrder.map(function (item) { return present.has(item) ? reordered[cursor++] : item; });
       manualOrder = true;
       $('device-sort').value = 'manual';
-      saveOrder(); renderDevices(lastDevices); focusOrder(id, control);
+      saveOrder(); renderDevices(lastDevices); focusOrder(id);
     }
-    function moveDevice(id, direction, control) {
+    function moveDevice(id, direction) {
       var index = visibleOrder.indexOf(id), target = index + direction;
       if (index < 0 || target < 0 || target >= visibleOrder.length) return;
       var next = visibleOrder.slice(), swapped = next[target];
       next[target] = id; next[index] = swapped;
-      applyVisibleOrder(next, id, control);
+      applyVisibleOrder(next, id);
     }
     function finishDrag() {
       var id = draggedId;
@@ -135,12 +148,12 @@
       draggedId = ''; dragPreview = null;
       dragAnimations.forEach(function (animation) { animation.cancel(); }); dragAnimations = [];
       if (renderAfterDrag || id) {
-        renderAfterDrag = false; renderDevices(lastDevices); focusOrder(id, 'drag');
+        renderAfterDrag = false; renderDevices(lastDevices); focusOrder(id);
       }
     }
     function previewDrag(card, event, animate) {
       if (!draggedId || card.dataset.orderId === draggedId) return;
-      var moving = orderElements[draggedId] && orderElements[draggedId].card;
+      var moving = orderCards[draggedId];
       if (!moving) return;
       var next = (dragPreview || visibleOrder).filter(function (id) { return id !== draggedId; });
       var target = next.indexOf(card.dataset.orderId);
@@ -149,7 +162,7 @@
       // The sidebar is vertical; overview grids and mobile strips can have
       // several cards on one row. Use the corresponding insertion midpoint.
       var horizontal = visibleOrder.some(function (id) {
-        var other = orderElements[id].card.getBoundingClientRect();
+        var other = orderCards[id].getBoundingClientRect();
         return id !== card.dataset.orderId && Math.abs(other.top - rect.top) < 2 && Math.abs(other.left - rect.left) > 2;
       });
       var after = horizontal && typeof event.clientX === 'number' && event.clientY >= rect.top && event.clientY <= rect.bottom
@@ -158,14 +171,14 @@
       next.splice(target, 0, draggedId);
       if (JSON.stringify(next) === JSON.stringify(dragPreview || visibleOrder)) return;
       var before = {};
-      if (animate !== false) visibleOrder.forEach(function (id) { before[id] = orderElements[id].card.getBoundingClientRect(); });
+      if (animate !== false) visibleOrder.forEach(function (id) { before[id] = orderCards[id].getBoundingClientRect(); });
       dragAnimations.forEach(function (animation) { animation.cancel(); }); dragAnimations = [];
       var following = next[next.indexOf(draggedId) + 1];
-      $('grid').insertBefore(moving, following ? orderElements[following].card : null);
+      grid.insertBefore(moving, following ? orderCards[following] : null);
       dragPreview = next;
       if (animate === false || global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       visibleOrder.forEach(function (id) {
-        var node = orderElements[id].card, end = node.getBoundingClientRect(), start = before[id];
+        var node = orderCards[id], end = node.getBoundingClientRect(), start = before[id];
         if (id === draggedId || !node.animate || start.left === end.left && start.top === end.top) return;
         dragAnimations.push(node.animate([
           { transform: 'translate(' + (start.left - end.left) + 'px,' + (start.top - end.top) + 'px)' },
@@ -180,62 +193,733 @@
       stopEdgeScroll(); grid.classList.remove('reordering');
       draggedId = ''; dragPreview = null; renderAfterDrag = false;
       dragAnimations.forEach(function (animation) { animation.cancel(); }); dragAnimations = [];
-      applyVisibleOrder(next, moving, 'drag');
+      applyVisibleOrder(next, moving);
     }
     function previewGrid(event, animate) {
+      if (insideRect(event, orderCards[draggedId].getBoundingClientRect())) return;
       var closest = null, distance = Infinity;
       visibleOrder.forEach(function (id) {
         if (id === draggedId) return;
-        var card = orderElements[id].card, r = card.getBoundingClientRect();
+        var card = orderCards[id], r = card.getBoundingClientRect();
         var dx = Math.max(r.left - event.clientX, 0, event.clientX - r.right);
         var dy = Math.max(r.top - event.clientY, 0, event.clientY - r.bottom);
         if (dx * dx + dy * dy < distance) { closest = card; distance = dx * dx + dy * dy; }
       });
       if (closest) previewDrag(closest, event, animate);
     }
-    $('grid').addEventListener('dragover', function (event) {
-      if (!draggedId) return;
-      event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      previewGrid(event);
+    function insideRect(point, rect) {
+      return point.clientX >= rect.left && point.clientX <= rect.right &&
+        point.clientY >= rect.top && point.clientY <= rect.bottom;
+    }
+    function placeDragLabel(point) {
+      dragLabel.style.left = Math.max(4, Math.min(point.clientX + 12, global.innerWidth - dragLabel.offsetWidth - 4)) + 'px';
+      dragLabel.style.top = Math.max(4, Math.min(point.clientY + 16, global.innerHeight - dragLabel.offsetHeight - 4)) + 'px';
+    }
+    function startPress(card, point, kind, pointerId) {
+      suppressClick = false;
+      if (press || visibleOrder.length < 2) return;
+      var hold = {kind: kind, pointerId: pointerId, x: point.clientX, y: point.clientY};
+      press = hold;
+      hold.timer = global.setTimeout(function () {
+        if (press !== hold) return;
+        draggedId = card.dataset.orderId;
+        suppressClick = true;
+        grid.classList.toggle('reordering', true);
+        card.classList.toggle('order-dragging', true);
+        dragLabel = document.createElement('div');
+        dragLabel.className = 'device-drag-preview';
+        dragLabel.dataset.i18nIgnore = '';
+        dragLabel.setAttribute('aria-hidden', 'true');
+        dragLabel.textContent = card.dataset.dragLabel;
+        document.body.appendChild(dragLabel);
+        placeDragLabel({clientX: hold.x, clientY: hold.y});
+      }, 350);
+    }
+    function endPress(point) {
+      if (!press) return;
+      global.clearTimeout(press.timer);
+      press = null;
+      if (draggedId) {
+        dragLabel.remove(); dragLabel = null;
+        if (point && (insideRect(point, grid.getBoundingClientRect()) || nearGridEdge(point))) commitDrag();
+        else finishDrag();
+      } else if (renderAfterDrag) {
+        // Keep the original element until the browser dispatches a tap's click.
+        global.setTimeout(function () {
+          if (!press && renderAfterDrag) {
+            renderAfterDrag = false;
+            renderDevices(lastDevices);
+          }
+        }, 0);
+      }
+    }
+    function movePress(point, event) {
+      if (!draggedId) {
+        if (Math.hypot(point.clientX - press.x, point.clientY - press.y) > 8) endPress();
+        return;
+      }
+      event.preventDefault();
+      placeDragLabel(point);
+      if (!insideRect(point, grid.getBoundingClientRect()) && !nearGridEdge(point)) return stopEdgeScroll();
+      previewGrid(point);
+      dragPoint = {clientX: point.clientX, clientY: point.clientY};
+      if (edgeTimer === null && nearGridEdge(point)) edgeTimer = global.setInterval(scrollAtEdge, 24);
+    }
+    document.addEventListener('pointermove', function (event) {
+      if (press?.kind === 'pointer' && press.pointerId === event.pointerId) movePress(event, event);
     });
-    $('grid').addEventListener('drop', function (event) {
-      if (!draggedId) return;
-      event.preventDefault(); event.stopPropagation(); if (!dragPreview) previewGrid(event); commitDrag();
+    document.addEventListener('pointerup', function (event) {
+      if (press?.kind === 'pointer' && press.pointerId === event.pointerId) endPress(event);
     });
-    function orderKeys(event, id, control) {
+    document.addEventListener('pointercancel', function (event) {
+      if (press?.kind === 'pointer' && press.pointerId === event.pointerId) endPress();
+    });
+    function continuedTouch(event) {
+      return press?.kind === 'touch' && Array.from(event.changedTouches).find(function (touch) {
+        return touch.identifier === press.pointerId;
+      });
+    }
+    grid.addEventListener('touchmove', function (event) {
+      if (press?.kind === 'touch' && event.touches.length !== 1) return endPress();
+      var touch = continuedTouch(event);
+      if (touch) movePress(touch, event);
+    }, {passive: false});
+    grid.addEventListener('touchend', function (event) {
+      var touch = continuedTouch(event);
+      if (!touch) return;
+      if (draggedId) event.preventDefault();
+      endPress(touch);
+    }, {passive: false});
+    grid.addEventListener('touchcancel', function (event) {
+      if (continuedTouch(event)) endPress();
+    });
+    document.addEventListener('keydown', function (event) {
+      if (press && event.key === 'Escape') { endPress(); event.preventDefault(); }
+    });
+    global.addEventListener('blur', function () { endPress(); });
+    function orderKeys(event, id) {
       if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
         event.preventDefault(); event.stopPropagation();
-        moveDevice(id, event.key === 'ArrowUp' ? -1 : 1, control);
+        moveDevice(id, event.key === 'ArrowUp' ? -1 : 1);
         return true;
       }
       return false;
     }
+    var wiringNames = { serial:'串口', adb:'ADB', flash:'刷机口' };
+    var wiringStates = { identified:'串口已识别', unidentified:'串口待识别',
+      verified:'已核实', registered:'仅登记', last_verified:'上次核实',
+      unverified:'待核实', ambiguous:'检测到多个刷机口' };
+
+    function knownWiringPath(row) {
+      return row && row.path && ['identified', 'verified', 'last_verified'].indexOf(row.state) >= 0;
+    }
+
+    function renderWiring(device) {
+      var wiring = device && device.usb_wiring || {};
+      var useAdbDataPort = wiring.adb?.state === 'verified' && wiring.adb.path &&
+        !['verified', 'ambiguous'].includes(wiring.flash?.state);
+      var kinds = Object.keys(wiringNames).filter(function (kind) {
+        return wiring[kind] && !(useAdbDataPort && kind === 'flash');
+      });
+      if (!kinds.length) return null;
+      var id = orderId(device);
+      var details = document.createElement('details'); details.className = 'dev-wiring';
+      details.open = wiringExpanded.has(id);
+      var summary = document.createElement('summary');
+      summary.addEventListener('click', function () {
+        if (details.open) wiringExpanded.delete(id);
+        else wiringExpanded.add(id);
+      });
+      var title = document.createElement('span'); title.className = 'dev-wiring-title';
+      title.textContent = 'USB 接线'; summary.appendChild(title);
+      var rows = document.createElement('dl');
+      var sharedDataPath = useAdbDataPort || (knownWiringPath(wiring.adb) && knownWiringPath(wiring.flash)
+        && wiring.adb.path === wiring.flash.path);
+      for (var kind of kinds) {
+        var row = wiring[kind], name = wiringNames[kind], state = wiringStates[row.state] || wiringStates.unverified;
+        var current = row.state === 'identified' || row.state === 'verified';
+        if (!(sharedDataPath && kind === 'flash')) {
+          var knownPath = knownWiringPath(row), location = row.path || row.device;
+          var tag = document.createElement('span'); tag.className = 'dev-wiring-tag' + (knownPath ? ' verified' : '');
+          var tagName = sharedDataPath && kind === 'adb' ? 'ADB / 刷机口' : name;
+          var pathState = row.state === 'unverified' ? '未记录位置' : state;
+          tag.textContent = [tagName, location, knownPath || current && location ? '' : pathState]
+            .filter(Boolean).join(' · ');
+          tag.title = tag.textContent;
+          summary.appendChild(tag);
+        }
+
+        var term = document.createElement('dt');
+        term.textContent = useAdbDataPort && kind === 'adb' ? 'ADB / 刷机口' : name;
+        rows.appendChild(term);
+        var description = document.createElement('dd'); rows.appendChild(description);
+        var status = document.createElement('strong');
+        if (row.state === 'last_verified') {
+          state = kind === 'adb' ? '已记录位置 · 当前 ADB 未核实' : '已记录位置 · 当前下载模式未核实';
+        }
+        status.textContent = [state, row.device, current && row.mode && row.mode !== 'unknown' && row.mode]
+          .filter(Boolean).join(' · ');
+        description.appendChild(status);
+        var pathText = describeUsbPath(translate, row.path, false);
+        if (pathText) {
+          var tree = document.createElement('span'); tree.className = 'dev-wiring-path';
+          tree.textContent = pathText;
+          description.appendChild(tree);
+          if (row.speed_mbps > 0) addUsbRate(description, translate, row.speed_mbps, '当前协商速率');
+        } else if (current) {
+          var unavailable = document.createElement('span');
+          unavailable.textContent = '上位机 USB 位置不可用'; description.appendChild(unavailable);
+        }
+        if (row.attachment) {
+          var attachment = document.createElement('code');
+          attachment.textContent = row.attachment; description.appendChild(attachment);
+        }
+      }
+      details.appendChild(summary); details.appendChild(rows);
+      if (!useAdbDataPort && wiring.flash && wiring.flash.state === 'unverified') {
+        var hint = document.createElement('p');
+        hint.textContent = '进入下载模式后，在刷机工作区检测并核实刷机口。';
+        details.appendChild(hint);
+      }
+      if (wiring.adb && device.serial && device.connection_id) {
+        var buttons = document.createElement('div'); buttons.className = 'dev-wiring-actions';
+        var check = wiringChecks.get(device.connection_id);
+        var verify = document.createElement('button'); verify.type = 'button';
+        verify.disabled = !!(check && check.pending);
+        verify.textContent = verify.disabled ? '正在核实 ADB…' : '核实 ADB';
+        verify.addEventListener('click', function () { checkAdbWiring(device); });
+        buttons.appendChild(verify); details.appendChild(buttons);
+        if (check && check.error) {
+          var error = document.createElement('p'); error.setAttribute('role', 'status');
+          error.textContent = check.error; details.appendChild(error);
+        }
+      }
+      return details;
+    }
+
+    function checkAdbWiring(device) {
+      var connection = device.connection_id;
+      if (wiringChecks.get(connection)?.pending) return;
+      function redraw() {
+        var selected = lastDevices.find(function (row) { return row.key === selKey && row.connection_id === connection; });
+        if (selected) options.renderInfo(selected.info, selected);
+      }
+      wiringChecks.set(connection, {pending:true});
+      redraw();
+      fetch('/api/hardware?key=' + encodeURIComponent(device.key) + '&serial=' + encodeURIComponent(device.serial)
+        + '&connection_id=' + encodeURIComponent(connection) + '&adb_binding=1', {cache:'no-store'})
+        .then(async function (response) {
+          var data = await response.json();
+          if (!response.ok || data.adb_binding?.connection_id !== connection) {
+            throw new Error(data.error || '未能核实 ADB');
+          }
+          wiringChecks.delete(connection);
+          redraw();
+          pollDevices();
+        }).catch(function (error) {
+          if (!lastDevices.some(function (row) { return row.connection_id === connection && row.serial === device.serial; })) return;
+          wiringChecks.set(connection, {error: error.message});
+          redraw();
+        });
+    }
+
+    function appendSampleTime(parent, at, archived = false) {
+      var date = new Date(at * 1000);
+      var stamp = document.createElement('time');
+      stamp.dateTime = date.toISOString();
+      var clock = date.toLocaleTimeString(undefined, {hour12:false});
+      var today = new Date();
+      var day = archived && date.toDateString() !== today.toDateString()
+        ? date.toLocaleDateString(undefined, {year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined,
+          month:'2-digit', day:'2-digit'}) : '';
+      stamp.textContent = day ? day + ' ' + clock : clock;
+      stamp.title = date.toLocaleString();
+      parent.appendChild(stamp);
+    }
+    function appendRecentOutput(card, board) {
+      var activity = document.createElement('div');
+      activity.className = 'device-activity';
+      var output = board.recent_output || [{text: board.last_line, at: board.last_rx}];
+      output = output.filter(function (row) {
+        return row.text && !/^--- (以下为历史串口日志|历史结束)/.test(row.text);
+      }).slice(-3);
+      output.forEach(function (row) {
+        var line = document.createElement('div');
+        line.className = 'device-output-line';
+        if (row.at > 0) appendSampleTime(line, row.at, row.archived);
+        var content = document.createElement('span');
+        content.textContent = row.text;
+        content.title = row.text;
+        content.dataset.i18nIgnore = '';
+        line.appendChild(content);
+        activity.appendChild(line);
+      });
+      if (!output.length) {
+        activity.classList.toggle('empty-output', true);
+        activity.textContent = '—';
+      }
+      card.appendChild(activity);
+    }
+    function capacity(metric) {
+      if (!metric || !Number.isFinite(metric.total_kib) || metric.total_kib <= 0) return '—';
+      var amount = metric.total_kib, scale = 1, units = ['KiB', 'MiB', 'GiB', 'TiB'];
+      var index = 0;
+      while (amount >= 1024 && index < units.length - 1) { amount /= 1024; scale *= 1024; index++; }
+      return (metric.used_kib / scale).toFixed(1) + ' / ' + amount.toFixed(1) + ' ' + units[index];
+    }
+    function usageValue(point, key) {
+      return typeof key === 'string' ? point[4]?.[key] : point[key];
+    }
+    function usageMetrics(usage) {
+      function formatCores(used, total) {
+        var current = Number.isFinite(used) ?
+          used.toLocaleString(undefined, {minimumFractionDigits:1, maximumFractionDigits:2}) : '—';
+        return current + ' / ' + total + ' ' + translate('核');
+      }
+      var cores = usage.cpu_cores;
+      var groups = cores?.models || [];
+      var metrics = groups.map(function (group) {
+        var useAggregate = groups.length === 1 && !Number.isFinite(group.used);
+        return [group.name, formatCores(useAggregate ? cores.used : group.used, group.count),
+          useAggregate ? 1 : group.name, useAggregate ? usage.cpu : group.percent, !useAggregate];
+      });
+      if (!metrics.length) {
+        var cpu = cores ? formatCores(cores.used, cores.total) : Number.isFinite(usage.cpu) ? usage.cpu + '%' : '—';
+        metrics.push(['CPU', cpu, 1, usage.cpu]);
+      }
+      metrics.push(['内存', capacity(usage.memory), 2, usage.memory?.percent],
+        ['磁盘 /', capacity(usage.disk), 3, usage.disk?.percent]);
+      return metrics;
+    }
+    function appendUsageTrend(cell, series, index, metric) {
+      function valueAt(point) {
+        return usageValue(point, index);
+      }
+      var end = Date.now() / 1000, start = end - 3600;
+      var points = series.filter(function (point) {
+        return point[0] >= start && point[0] <= end + 5 && Number.isFinite(valueAt(point));
+      });
+      if (!points.length) return;
+      var chart = document.createElement('canvas');
+      chart.className = 'device-usage-trend';
+      chart.width = 144;
+      chart.height = 38;
+      chart.setAttribute('role', 'img');
+      chart.setAttribute('aria-label', translate(metric) + ' · ' + translate('近 1 小时'));
+      cell.appendChild(chart);
+      var context = chart.getContext && chart.getContext('2d');
+      if (!context) return;
+      var color = global.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+      var values = points.map(valueAt);
+      var low = Math.max(0, Math.min.apply(null, values) - 2);
+      var high = Math.min(100, Math.max.apply(null, values) + 2);
+      chart.title = translate(metric) + ' · ' + translate('近 1 小时') + ' · ' +
+        Math.min.apply(null, values) + '–' + Math.max.apply(null, values) + '%';
+      context.lineWidth = 2.5;
+      context.strokeStyle = context.fillStyle = color;
+      context.beginPath();
+      var last = 0, x, y, starts = [];
+      points.forEach(function (point) {
+        x = 3 + (chart.width - 6) * Math.min(1, (point[0] - start) / 3600);
+        y = 3 + (chart.height - 6) * (high - valueAt(point)) / (high - low);
+        if (point[0] - last > 105) { context.moveTo(x, y); starts.push([x,y]); }
+        else context.lineTo(x, y);
+        last = point[0];
+      });
+      context.stroke();
+      starts.concat([[x,y]]).forEach(function (position) {
+        context.beginPath();
+        context.arc(position[0], position[1], 3, 0, Math.PI * 2);
+        context.fill();
+      });
+    }
+    function appendBoardUsage(card, board) {
+      var section = document.createElement('div');
+      section.className = 'device-usage';
+      card.appendChild(section);
+      var usage = board.system_usage || {};
+      if (!board.alive || !usage.sampled_at) {
+        section.classList.toggle('empty-output', true);
+        section.textContent = board.alive ? '暂无用量数据' : '—';
+        if (board.serial) appendUsageHistoryButton(section, board.key);
+        return;
+      }
+      var values = document.createElement('div');
+      values.className = 'device-usage-values';
+      var trend = usage.trend || [];
+      var metrics = usageMetrics(usage);
+      metrics.forEach(function (metric) {
+        var cell = document.createElement('div');
+        var label = document.createElement('span');
+        label.textContent = metric[0];
+        var value = document.createElement('strong');
+        value.textContent = metric[1];
+        if (metric[3] > 80) {
+          cell.className = 'device-usage-high';
+          value.title = translate('占用率高于 80%');
+        }
+        if (metric[4] && Number.isFinite(metric[3])) {
+          var percent = document.createElement('span');
+          percent.className = 'device-usage-percent';
+          percent.textContent = ' · ' + metric[3].toLocaleString(undefined, {maximumFractionDigits: 2}) + '%';
+          value.appendChild(percent);
+        }
+        value.dataset.i18nIgnore = '';
+        cell.appendChild(label); cell.appendChild(value);
+        if (trend.length) appendUsageTrend(cell, trend, metric[2], metric[0]);
+        values.appendChild(cell);
+      });
+      section.appendChild(values);
+      var sample = document.createElement('div');
+      sample.className = 'device-usage-sample';
+      var caption = document.createElement('small');
+      caption.textContent = '采样';
+      sample.appendChild(caption);
+      appendSampleTime(sample, usage.sampled_at);
+      var sourceName = {adb: 'ADB', ssh: 'SSH', serial: '串口'}[usage.source];
+      if (sourceName) {
+        var source = document.createElement('small');
+        source.textContent = sourceName;
+        sample.appendChild(source);
+      }
+      section.appendChild(sample);
+      appendUsageHistoryButton(section, board.key);
+      if (Date.now() / 1000 - usage.sampled_at > 130) {
+        section.classList.toggle('device-usage-stale', true);
+        var stale = document.createElement('small');
+        stale.textContent = '采样过期';
+        sample.appendChild(stale);
+      }
+    }
+    function appendUsageHistoryButton(section, key) {
+      var history = document.createElement('button');
+      history.type = 'button'; history.className = 'device-usage-history-link';
+      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      svg.setAttribute('class', 'icon');
+      svg.setAttribute('aria-hidden', 'true');
+      use.setAttribute('href', '/static/icons.svg#i-cpu-2');
+      svg.appendChild(use); history.appendChild(svg);
+      var label = document.createElement('span'); label.textContent = '性能历史';
+      history.appendChild(label);
+      history.addEventListener('click', function (event) {
+        event.stopPropagation();
+        options.showUsage?.(key);
+      });
+      section.appendChild(history);
+    }
+    function plotUsageSamples(samples, start, end, width) {
+      var result = [], bucket = -1, first, low, high, last;
+      function flush() {
+        if (!first) return;
+        var points = Array.from(new Set([first, low, high, last])).sort(function (a, b) { return a.time - b.time; });
+        result.push.apply(result, points);
+      }
+      samples.forEach(function (sample) {
+        var index = Math.floor(width * (sample.time - start) / (end - start));
+        sample.gap = !last || sample.time - last.time > 105;
+        if (index !== bucket || sample.gap) {
+          flush();
+          first = low = high = sample;
+          bucket = index;
+        }
+        if (sample.value < low.value) low = sample;
+        if (sample.value > high.value) high = sample;
+        last = sample;
+      });
+      flush();
+      return result;
+    }
+    function drawUsageHistory(chart, samples, start, end, selected) {
+      var context = chart.getContext?.('2d');
+      if (!context) return;
+      var design = global.getComputedStyle(document.documentElement);
+      var w = chart.width, h = chart.height, edge = 7;
+      var xAt = function (time) { return edge + (w - edge * 2) * (time - start) / (end - start); };
+      var yAt = function (percent) { return edge + (h - edge * 2) * (100 - percent) / 100; };
+      context.clearRect(0, 0, w, h);
+      context.strokeStyle = design.getPropertyValue('--line-strong').trim();
+      context.lineWidth = 1;
+      context.beginPath();
+      [0, 50, 100].forEach(function (percent) {
+        context.moveTo(edge, yAt(percent));
+        context.lineTo(w - edge, yAt(percent));
+      });
+      context.stroke();
+      context.strokeStyle = context.fillStyle = design.getPropertyValue('--accent').trim();
+      context.lineWidth = 2;
+      context.beginPath();
+      samples.forEach(function (sample) {
+        var x = xAt(sample.time), y = yAt(sample.value);
+        if (sample.gap) context.moveTo(x, y);
+        else context.lineTo(x, y);
+      });
+      context.stroke();
+      samples.forEach(function (sample) {
+        context.beginPath();
+        context.arc(xAt(sample.time), yAt(sample.value), samples.length > 90 ? 1 : 2, 0, Math.PI * 2);
+        context.fill();
+      });
+      if (!selected) return;
+      var x = xAt(selected.time), y = yAt(selected.value);
+      context.lineWidth = 1;
+      context.beginPath();
+      context.moveTo(x, edge);
+      context.lineTo(x, h - edge);
+      context.stroke();
+      context.beginPath();
+      context.arc(x, y, 5, 0, Math.PI * 2);
+      context.fill();
+    }
+
+    function renderUsageHistory(board) {
+      var host = $('d-usage-history'), usage = board?.system_usage;
+      if (host.dataset.board !== board?.key || host.dataset.serial !== (board?.serial || '')) {
+        delete host.dataset.metric;
+        delete host.dataset.sampleTime;
+        delete host.dataset.showRecords;
+        delete host.dataset.recordsOffset;
+        delete host.dataset.range;
+        usageHistoryRequest = null;
+      }
+      host.dataset.board = board?.key || '';
+      host.dataset.serial = board?.serial || '';
+      var windows = {hour: '近 1 小时', day: '近 24 小时', week: '近 7 天'};
+      var windowName = host.dataset.range || 'hour';
+      var label = windows[windowName];
+      var fingerprint = JSON.stringify([board?.key, board?.serial, windowName, usage?.sampled_at, usage?.trend?.[0]?.[0]]);
+      if (host.dataset.fingerprint === fingerprint) return;
+      host.dataset.fingerprint = fingerprint;
+      host.textContent = '';
+      function put(parent, tag, text, className) {
+        var element = document.createElement(tag);
+        if (text) element.textContent = text;
+        if (className) element.className = className;
+        parent.appendChild(element);
+        return element;
+      }
+      var range = put(host, 'div', '', 'usage-history-range');
+      var rangeSelect = put(range, 'select');
+      rangeSelect.setAttribute('aria-label', translate('性能历史时间范围'));
+      Object.entries(windows).forEach(function (item) {
+        put(rangeSelect, 'option', item[1]).value = item[0];
+      });
+      rangeSelect.value = windowName;
+      rangeSelect.disabled = !board?.serial;
+      rangeSelect.addEventListener('change', function () {
+        host.dataset.range = rangeSelect.value;
+        delete host.dataset.sampleTime;
+        delete host.dataset.recordsOffset;
+        renderUsageHistory(board);
+        host.querySelector?.('.usage-history-range select')?.focus();
+      });
+      put(range, 'small', '保留最近 7 天');
+      var end = Math.max(Date.now() / 1000, usage?.sampled_at || 0);
+      var start = end - 3600;
+      if (board?.serial && (windowName !== 'hour' || !usage?.sampled_at)) {
+        if (usageHistoryRequest?.fingerprint !== fingerprint) {
+          var request = {fingerprint: fingerprint};
+          usageHistoryRequest = request;
+          fetch('/api/board-usage-history?key=' + encodeURIComponent(board.key) + '&serial=' +
+            encodeURIComponent(board.serial) + '&range=' + windowName, {cache: 'no-store'})
+            .then(function (response) {
+              if (!response.ok) throw new Error('Performance history unavailable');
+              return response.json();
+            })
+            .then(function (data) { request.data = data; }, function () { request.failed = true; })
+            .then(function () {
+              if (usageHistoryRequest !== request || host.dataset.fingerprint !== fingerprint) return;
+              delete host.dataset.fingerprint;
+              renderUsageHistory(board);
+            });
+        }
+        if (usageHistoryRequest.failed) {
+          put(host, 'p', '读取性能历史失败。', 'empty-output');
+          var retry = put(host, 'button', '重试');
+          retry.type = 'button';
+          retry.addEventListener('click', function () {
+            usageHistoryRequest = null;
+            delete host.dataset.fingerprint;
+            renderUsageHistory(board);
+          });
+          return;
+        }
+        var result = usageHistoryRequest.data;
+        if (!result) {
+          put(host, 'p', '正在读取性能历史…', 'empty-output').setAttribute('role', 'status');
+          return;
+        }
+        start = result.start; end = result.end; usage = result.usage;
+      }
+      var trend = (usage?.trend || []).filter(function (point) { return point[0] >= start && point[0] <= end; });
+      if (!trend.length) {
+        put(host, 'p', '所选时段暂无采样。', 'empty-output');
+        return;
+      }
+      put(host, 'div', trend.length + ' 个采样点', 'usage-sample-count');
+      var metrics = usageMetrics(usage);
+      if (trend.some(function (point) { return Number.isFinite(point[1]); }) &&
+          !metrics.some(function (metric) { return metric[2] === 1; }) &&
+          trend.some(function (point) { return Number.isFinite(point[1]) && !point[4]; })) {
+        metrics.unshift(['CPU', '', 1]);
+      }
+      ['X100', 'A100', 'X60'].forEach(function (key) {
+        if (!metrics.some(function (metric) { return metric[0] === key; }) &&
+            trend.some(function (point) { return Number.isFinite(point[4]?.[key]); })) {
+          metrics.unshift([key, '', key]);
+        }
+      });
+      var tabs = put(host, 'div', '', 'usage-metrics');
+      tabs.setAttribute('aria-label', '选择性能指标');
+      var body = put(host, 'div', '', 'usage-inspector');
+      function percent(value) {
+        return Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits:2}) + '%' : '—';
+      }
+      function timeLabel(time) {
+        var date = new Date(time * 1000);
+        var clock = date.toLocaleTimeString(undefined, {hour12:false});
+        return windowName === 'hour' ? clock :
+          date.toLocaleDateString(undefined, {month:'numeric', day:'numeric'}) + ' ' + clock;
+      }
+      function selectMetric(key) {
+        var metric = metrics.find(function (entry) { return String(entry[2]) === key; });
+        host.dataset.metric = key;
+        Array.from(tabs.children).forEach(function (button) {
+          button.setAttribute('aria-pressed', String(button.dataset.metric === key));
+        });
+        body.textContent = '';
+        var samples = trend.map(function (point) { return {time:point[0], value:usageValue(point, metric[2])}; })
+          .filter(function (sample) { return Number.isFinite(sample.value); });
+        if (!samples.length) { put(body, 'p', '该指标暂无采样。', 'empty-output'); return; }
+        var summary = put(body, 'div', '', 'usage-summary');
+        var currentValue = put(summary, 'div', '', 'usage-current');
+        put(currentValue, 'span', '所选采样');
+        var reading = put(currentValue, 'strong');
+        var stamp = put(currentValue, 'time');
+        var peak = put(summary, 'div', '', 'usage-peak');
+        put(peak, 'span', '时段峰值');
+        put(peak, 'strong', percent(Math.max(...samples.map(function (sample) { return sample.value; }))));
+        var frame = put(body, 'div', '', 'usage-chart-frame');
+        var yAxis = put(frame, 'div', '', 'usage-history-y');
+        ['100%', '50%', '0%'].forEach(function (label) { put(yAxis, 'span', label); });
+        var chart = put(frame, 'canvas', '', 'usage-history-chart');
+        chart.width = 520; chart.height = 170;
+        var plot = plotUsageSamples(samples, start, end, 160);
+        chart.setAttribute('role', 'img');
+        chart.setAttribute('aria-label', translate(metric[0]) + ' · ' + translate(label));
+        var xAxis = put(frame, 'div', '', 'usage-history-x');
+        [start, (start + end) / 2, end].forEach(function (time) {
+          var date = new Date(time * 1000);
+          var axisLabel = windowName === 'week' ? date.toLocaleDateString(undefined, {month:'numeric',day:'numeric'}) :
+            date.toLocaleTimeString(undefined, {hour:'2-digit',minute:'2-digit',hour12:false});
+          put(xAxis, 'time', axisLabel).dateTime = date.toISOString();
+        });
+        var slider = put(body, 'input', '', 'usage-history-slider');
+        slider.type = 'range'; slider.min = '0'; slider.max = String(samples.length - 1); slider.step = '1';
+        slider.disabled = samples.length < 2;
+        slider.setAttribute('aria-label', '选择采样时间');
+        function selectSample(index, remember) {
+          var sample = samples[index];
+          if (!sample) return;
+          if (remember) host.dataset.sampleTime = String(sample.time);
+          reading.textContent = percent(sample.value);
+          reading.classList.toggle('usage-high', sample.value > 80);
+          stamp.dateTime = new Date(sample.time * 1000).toISOString();
+          stamp.textContent = timeLabel(sample.time);
+          stamp.title = new Date(sample.time * 1000).toLocaleString();
+          slider.value = String(index);
+          slider.setAttribute('aria-valuetext', stamp.textContent + ' · ' + reading.textContent);
+          drawUsageHistory(chart, plot, start, end, sample);
+        }
+        slider.addEventListener('input', function () { selectSample(Number(slider.value), true); });
+        function selectWithPointer(event) {
+          var box = chart.getBoundingClientRect();
+          if (!box.width) return;
+          var ratio = ((event.clientX - box.left) / box.width * chart.width - 7) / (chart.width - 14);
+          var time = start + ratio * (end - start);
+          var lower = 0, upper = samples.length - 1;
+          while (lower < upper) {
+            var middle = Math.floor((lower + upper) / 2);
+            if (samples[middle].time < time) lower = middle + 1;
+            else upper = middle;
+          }
+          var closest = lower && time - samples[lower - 1].time <= samples[lower].time - time ? lower - 1 : lower;
+          if (slider.value !== String(closest)) selectSample(closest, true);
+        }
+        chart.addEventListener('pointermove', function (event) { if (event.pointerType !== 'touch') selectWithPointer(event); });
+        chart.addEventListener('click', selectWithPointer);
+        var previous = samples.findIndex(function (sample) { return String(sample.time) === host.dataset.sampleTime; });
+        selectSample(previous >= 0 ? previous : samples.length - 1, false);
+        var records = put(body, 'details', '', 'usage-records');
+        put(records, 'summary', '采样记录');
+        var table = put(records, 'table');
+        var head = put(put(table, 'thead'), 'tr');
+        put(head, 'th', '采样时间').scope = 'col';
+        put(head, 'th', '占用率').scope = 'col';
+        var list = put(table, 'tbody');
+        var page = put(records, 'div', '', 'usage-records-page');
+        var newer = put(page, 'button', '较新');
+        var older = put(page, 'button', '较早');
+        newer.type = older.type = 'button';
+        page.hidden = samples.length <= 12;
+        var offset = Math.min(Number(host.dataset.recordsOffset) || 0, Math.floor((samples.length - 1) / 12) * 12);
+        function renderPage() {
+          host.dataset.recordsOffset = String(offset);
+          list.textContent = '';
+          var endIndex = samples.length - offset;
+          samples.slice(Math.max(0, endIndex - 12), endIndex).reverse().forEach(function (sample) {
+            var row = put(list, 'tr');
+            put(put(row, 'td'), 'time', timeLabel(sample.time)).dateTime = new Date(sample.time * 1000).toISOString();
+            put(row, 'td', percent(sample.value));
+          });
+          newer.disabled = offset === 0;
+          older.disabled = offset + 12 >= samples.length;
+        }
+        newer.addEventListener('click', function () { offset -= 12; renderPage(); });
+        older.addEventListener('click', function () { offset += 12; renderPage(); });
+        renderPage();
+        records.open = host.dataset.showRecords === 'true';
+        records.addEventListener('toggle', function () { host.dataset.showRecords = String(records.open); });
+      }
+      metrics.forEach(function (metric) {
+        var button = put(tabs, 'button', metric[0]);
+        button.type = 'button'; button.dataset.metric = String(metric[2]);
+        button.addEventListener('click', function () {
+          delete host.dataset.recordsOffset;
+          selectMetric(button.dataset.metric);
+        });
+      });
+      var key = host.dataset.metric;
+      selectMetric(metrics.some(function (metric) { return String(metric[2]) === key; }) ? key : String(metrics[0][2]));
+    }
+
     function renderDevices(list) {
-      $('count-online').textContent = list.filter(function (d) { return d.serial && d.alive; }).length;
-      $('count-history').textContent = list.filter(function (d) { return d.serial && !d.alive; }).length;
+      function reachable(d) { return d.alive || d.management?.reachable; }
+      $('count-online').textContent = list.filter(function (d) { return d.serial && reachable(d); }).length;
+      $('count-history').textContent = list.filter(function (d) { return d.serial && !reachable(d); }).length;
       $('count-pending').textContent = list.filter(function (d) { return d.state === 'pending'; }).length;
-      if (draggedId) { renderAfterDrag = true; return; }
+      if (press) { renderAfterDrag = true; return; }
+      renderAfterDrag = false;
       reconcileOrder(list);
       var query = $('device-search').value.trim().toLowerCase();
       var filter = $('device-filter').value || 'all';
       var position = new Map(deviceOrder.map(function (id, index) { return [id, index]; }));
-      function priority(d) { return d.state === 'pending' ? 0 : d.state === 'online' ? 1 : 2; }
+      function directoryState(d) { return d.management?.reachable ? 'online' : d.state; }
+      function priority(d) { return d.state === 'pending' ? 0 : directoryState(d) === 'online' ? 1 : 2; }
       list = list.slice().sort(function (a, b) {
         return (manualOrder ? 0 : priority(a) - priority(b)) || position.get(orderId(a)) - position.get(orderId(b));
       });
       directoryOrder = list.map(orderId);
       list = list.filter(function (d) {
-        return (filter === 'all' || d.state === filter || (filter === 'active' && priority(d) < 2)) &&
-          [d.attachment_label, d.label, d.key, d.serial, d.hostname, d.by_path, d.last_path, d.dev, d.last_dev].join(' ').toLowerCase().includes(query);
+        var usbPaths = Object.values(d.usb_wiring || {}).map(function (row) { return row.path; });
+        return (filter === 'all' || directoryState(d) === filter || (filter === 'active' && priority(d) < 2)) &&
+          [d.attachment_label, d.label, d.key, d.serial, d.hostname, d.by_path, d.last_path, d.dev, d.last_dev]
+            .concat(usbPaths).join(' ').toLowerCase().includes(query);
       });
-      var focusBefore = null;
-      Object.keys(orderElements).some(function (id) {
-        return Object.keys(orderElements[id]).some(function (control) {
-          if (orderElements[id][control] !== document.activeElement) return false;
-          focusBefore = { id: id, control: control }; return true;
-        });
+      var focusBefore = Object.keys(orderCards).find(function (id) {
+        return orderCards[id] === document.activeElement;
       });
-      visibleOrder = list.map(orderId); orderElements = {};
+      visibleOrder = list.map(orderId); orderCards = {};
       var g = $('grid');
       if (!list.length) {
         g.innerHTML = query || filter !== 'all'
@@ -244,34 +928,43 @@
         return;
       }
       g.textContent = '';
-      list.forEach(function (d, index) {
+      list.forEach(function (d) {
         var health = d.serial_health || {};
         var healthFailed = d.alive && health.status === 'error';
-        var flashOnly = !!(d.serial && d.flash_connected && !d.alive);
+        var flashWiring = d.usb_wiring?.flash;
+        var flashOnly = !!(d.serial && d.flash_connected && !d.alive
+          && (!flashWiring || flashWiring.state === 'verified'));
         var card = document.createElement('div');
-        card.className = 'dev' + (!d.alive ? ' offline' : '') + (d.key === selKey ? ' sel' : '');
+        card.className = 'dev' + (!reachable(d) ? ' offline' : '') + (d.key === selKey ? ' sel' : '');
         card.dataset.key = d.key;          // 供 markSelected() 就地改高亮用
         var id = orderId(d); card.dataset.orderId = id;
+        orderCards[id] = card;
         card.title = (d.by_path || d.last_path || '')
           + (d.alive ? '\n采集检查：' + ago(d.last_health_check)
             + '\n串口收发验证：' + ago(health.last_success)
             + (health.reason ? '\n' + health.reason : '') : '');
         card.tabIndex = 0;
-        card.addEventListener('click', function () { options.open(d.key); });
+        card.setAttribute('role', 'button');
+        card.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+        card.addEventListener('click', function (e) {
+          if (suppressClick && e.detail !== 0) { suppressClick = false; e.preventDefault(); return; }
+          options.open(d.key);
+        });
         card.addEventListener('keydown', function (e) {
-          if (e.target && e.target !== card) return;
-          if (orderKeys(e, id, 'card')) return;
+          if (press || (e.target && e.target !== card)) return;
+          if (orderKeys(e, id)) return;
           if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); options.open(d.key); }
         });
-        card.addEventListener('dragover', function (e) {
-          if (!draggedId) return;
-          e.preventDefault(); e.stopPropagation(); previewDrag(card, e);
-          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        card.addEventListener('pointerdown', function (e) {
+          if (e.isPrimary && e.button === 0 && e.pointerType !== 'touch') startPress(card, e, 'pointer', e.pointerId);
         });
-        card.addEventListener('drop', function (e) {
-          if (!draggedId) return;
-          e.preventDefault(); e.stopPropagation();
-          if (!dragPreview) previewDrag(card, e); commitDrag();
+        card.addEventListener('touchstart', function (e) {
+          if (e.touches.length !== 1) return endPress();
+          var touch = e.changedTouches[0];
+          startPress(card, touch, 'touch', touch.identifier);
+        }, {passive: true});
+        card.addEventListener('contextmenu', function (e) {
+          if (press?.kind === 'touch' || draggedId) e.preventDefault();
         });
 
         var r1 = document.createElement('div'); r1.className = 'r1';
@@ -286,7 +979,12 @@
         var st = document.createElement('span');
         st.className = 'pill ' + (healthFailed ? 'dead' : (flashOnly ? 'flash' : (d.state === 'pending' ? 'pending' : (d.alive ? 'live' : 'dead'))));
         st.textContent = healthFailed ? '探测异常' : (flashOnly ? 'USB 下载模式' : (d.state === 'pending' ? 'USB 临时身份' : (d.alive ? '在线' : '历史设备')));
+        if (d.management && !d.alive && !flashOnly) {
+          st.className = 'pill ' + (d.management.reachable ? 'live' : 'dead');
+          st.textContent = translate(d.management.reachable ? 'BMC 在线' : 'BMC 离线');
+        }
         r1.appendChild(nm); r1.appendChild(st);
+        card.dataset.dragLabel = nm.textContent;
         if (d.hostname && d.hostname !== d.label) {
           var sn = document.createElement('span'); sn.className = 'pill sniff';
           sn.textContent = d.hostname; r1.appendChild(sn);
@@ -296,8 +994,15 @@
         var meta = document.createElement('div'); meta.className = 'meta';
         var a = document.createElement('span');
         a.textContent = flashOnly ? '串口离线，刷机 USB 已连接' : d.dev || ('上次连接 ' + (d.last_dev || '—'));
+        if (d.management && !d.dev && !flashOnly) {
+          a.textContent = 'Redfish · ' + translate('电源状态') + ' ' + d.management.power_state;
+        }
         var b = document.createElement('span'); b.textContent = d.serial ? 'SN ' + d.serial : (d.by_path || '尚未绑定开发板序列号');
         meta.appendChild(a); meta.appendChild(b);
+        if (d.serial && d.key !== d.label) {
+          var boardId = document.createElement('span');
+          boardId.textContent = 'ID ' + d.key; meta.appendChild(boardId);
+        }
         if (d.serial && !d.alive && !flashOnly && d.flash_last_seen) {
           var flashSeen = document.createElement('span');
           flashSeen.textContent = '上次检测刷机 USB：' + ago(d.flash_last_seen);
@@ -305,24 +1010,8 @@
         }
         card.appendChild(meta);
 
-        var last = document.createElement('div'); last.className = 'last' + (d.last_line ? '' : ' empty-output');
-        last.textContent = d.last_line || '（暂无输出）';
-        var activity = document.createElement('div'); activity.className = 'device-activity';
-        activity.appendChild(last); card.appendChild(activity);
-
-        var stat = document.createElement('div'); stat.className = 'stat';
-        var s1 = document.createElement('span'); s1.textContent = fmt(d.bytes) + ' 记录';
-        var s2 = document.createElement('span'); s2.textContent = '末次 ' + ago(d.last_rx || d.last_seen);
-        var s3 = document.createElement('span'); s3.className = 'attachment'; s3.textContent = d.by_path || d.last_path || '';
-        stat.appendChild(s1); stat.appendChild(s2); stat.appendChild(s3);
-        activity.appendChild(stat);
-        if (d.alive && (d.last_rx || d.capture_started)
-            && Date.now() / 1000 - (d.last_rx || d.capture_started) > 300) {
-          var quiet = document.createElement('div'); quiet.className = 'quiet-note';
-          quiet.textContent = '串口已静默 ' + ago(d.last_rx || d.capture_started)
-            + '；采集器仍在检查连接，板子也可能只是没有输出';
-          card.appendChild(quiet);
-        }
+        appendRecentOutput(card, d);
+        appendBoardUsage(card, d);
 
         if (d.rescue_note) {                       // 自愈结果挂到卡片上,别让人去翻日志
           var rn = document.createElement('div'); rn.className = 'last';
@@ -357,47 +1046,9 @@
           meta.appendChild(addresses);
         }
 
-        var controls = document.createElement('div'); controls.className = 'dev-order-controls';
-        controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', '设备顺序（仅当前浏览器）');
-        controls.title = '顺序保存在当前浏览器，拖动或使用上下移动按钮调整';
-        var elements = { card: card }; orderElements[id] = elements;
-        function orderButton(control, glyph, label, action) {
-          var button = document.createElement('button'); button.type = 'button';
-          button.className = 'dev-order-button'; button.textContent = glyph;
-          button.dataset.orderControl = control;
-          button.setAttribute('aria-label', label); button.title = label;
-          button.addEventListener('click', function (e) {
-            e.stopPropagation();
-            if (action) action();
-          });
-          button.addEventListener('keydown', function (e) {
-            orderKeys(e, id, control); e.stopPropagation();
-          });
-          elements[control] = button; controls.appendChild(button); return button;
-        }
-        var drag = orderButton('drag', '↕', '拖动调整设备顺序'); drag.draggable = true;
-        drag.addEventListener('dragstart', function (e) {
-          draggedId = id; dragPreview = null; grid.classList.toggle('reordering', true);
-          if (e.dataTransfer) {
-            e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', id);
-            if (e.dataTransfer.setDragImage) {
-              var rect = card.getBoundingClientRect();
-              e.dataTransfer.setDragImage(card, Math.max(0, (e.clientX || rect.left) - rect.left),
-                Math.max(0, (e.clientY || rect.top) - rect.top));
-            }
-          }
-          card.classList.toggle('order-dragging', true);
-          e.stopPropagation();
-        });
-        drag.addEventListener('dragend', finishDrag);
-        var up = orderButton('up', '↑', '上移设备（Alt+↑）', function () { moveDevice(id, -1, 'up'); });
-        var down = orderButton('down', '↓', '下移设备（Alt+↓）', function () { moveDevice(id, 1, 'down'); });
-        up.disabled = index === 0; down.disabled = index === list.length - 1;
-        card.appendChild(controls);
-
         g.appendChild(card);
       });
-      if (focusBefore) focusOrder(focusBefore.id, focusBefore.control, true);
+      if (focusBefore) focusOrder(focusBefore, true);
     }
 
     function showSerialWarnings(rows) {
@@ -428,13 +1079,10 @@
           }
           showSerialWarnings(d.usb_serial_warnings || []);
           lastDevices = d.devices || [];
+          var liveConnections = new Set(lastDevices.map(function (device) { return device.connection_id; }));
+          for (var connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
           renderDevices(lastDevices);
-          if (requestedDevice) {
-            var sharedBoard = lastDevices.find(function (board) {
-              return board.serial === requestedDevice || board.key === requestedDevice;
-            });
-            if (sharedBoard) options.open(sharedBoard.key);
-          }
+          openLinkedDevice();
           // 轮询里同步选中设备的识别结果,但只在**结果真的变了**时重绘 ——
           // 否则每 3 秒重建一次 DOM 会打断用户选中文本
           if (selKey) {
@@ -460,12 +1108,12 @@
               else cur.input_owner = ctx.inputOwner;
             }
             var info = cur && cur.info;
-            var infoIdentity = cur ? [cur.key, cur.connection_id, info && info.ts || 0,
-              info && info.serial_source || '', info && info.identity_status || ''].join('|') : '';
+            var infoIdentity = infoFingerprint(cur);
             if (infoIdentity !== lastInfoIdentity) {
               lastInfoIdentity = infoIdentity;
-              options.renderInfo(info);
+              options.renderInfo(info, cur);
             }
+            options.updateUsageHistory?.(cur);
           }
           options.loadSessions();
           options.loadActivity();
@@ -509,16 +1157,19 @@
           d.flash_connected = false;
           d.flash_mode = '';
           d.flash_last_seen = 0;
+          d.usb_wiring = {};
+          d.links = {};
           d.state = 'pending';
         }
       });
       options.open(key);
     }
 
-    function rememberInfo(board) {
+    function infoFingerprint(board) {
       var info = board && board.info;
-      lastInfoIdentity = board ? [board.key, board.connection_id, info && info.ts || 0,
-        info && info.serial_source || '', info && info.identity_status || ''].join('|') : '';
+      return board ? [board.key, board.connection_id, info && info.ts || 0,
+        info && info.serial_source || '', info && info.identity_status || '',
+        JSON.stringify(board.usb_wiring), JSON.stringify(board.links)].join('|') : '';
     }
     $('device-search').addEventListener('input', function () { renderDevices(lastDevices); });
     $('device-sort').addEventListener('change', function () {
@@ -528,11 +1179,11 @@
     $('device-filter').addEventListener('change', function () { renderDevices(lastDevices); });
     function jump(direction, position) {
       if (draggedId || !visibleOrder.length) return false;
-      var current = visibleOrder.findIndex(function (id) { return orderElements[id].card.dataset.key === selKey; });
+      var current = visibleOrder.findIndex(function (id) { return orderCards[id].dataset.key === selKey; });
       var count = visibleOrder.length;
       var index = position != null ? position : current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;
       if (index >= count || index === current) return false;
-      var card = orderElements[visibleOrder[index]].card;
+      var card = orderCards[visibleOrder[index]];
       options.open(card.dataset.key);
       if (card.scrollIntoView) card.scrollIntoView({block:'nearest', inline:'nearest'});
       return true;
@@ -540,7 +1191,9 @@
     var controller = {
       jump: jump, poll: pollDevices, markSelected: markSelected, adopt: adoptKey,
       selectionChanged: function (key) { selKey = key; requestedDevice = ''; },
-      rememberInfo: rememberInfo,
+      rememberInfo: function (board) { lastInfoIdentity = infoFingerprint(board); },
+      renderUsageHistory: renderUsageHistory,
+      renderWiring: renderWiring,
       advanceOwnership: function () { ownershipRevision++; },
       find: function (key) { return lastDevices.find(function (board) { return board.key === key; }); }
     };
@@ -548,6 +1201,451 @@
     Object.defineProperty(controller, 'selected', { get: function () { return selKey; } });
     return controller;
   }
+  function bindUsbTopology($, fetch, openDevice) {
+    var dialog = $('usb-topology-dialog'), refresh = $('usb-topology-refresh');
+    var onlyManaged = $('usb-topology-managed'), status = $('usb-topology-status');
+    var tree = $('usb-topology-tree');
+    var physical = $('usb-topology-physical'), connections = $('usb-topology-connections');
+    var other = $('usb-topology-other'), otherDevices = $('usb-topology-other-devices');
+    var physicalView = $('usb-topology-physical-view'), linuxView = $('usb-topology-linux-view');
+    var throughputToggle = $('usb-throughput-toggle'), throughputStatus = $('usb-throughput-status');
+    var data = null, request = 0, showLinux = false;
+    var measuring = false, measurement = 0, timer = null, rates = null, rateLabels = new Map();
+    var boardTones = new Map(), groupTones = new Map(), boardButtons = new Map(), recordedByPath = new Map();
+    var pairedPortRates = new Map(), activeHubCompanions = new Set();
+    var hoveredBoard = '', focusedBoard = '';
+    var translate = global.DeckLabI18n ? global.DeckLabI18n.translate : function (value) { return value; };
+    function element(tag, parent, value, name) {
+      var node = document.createElement(tag);
+      if (name) node.className = name;
+      if (value) node.textContent = value;
+      parent.appendChild(node); return node;
+    }
+    function throughputStatusText(message) {
+      throughputStatus.textContent = message;
+      throughputStatus.hidden = !message;
+    }
+    function bytesPerSecond(value) {
+      var units = ['B/s', 'KB/s', 'MB/s', 'GB/s'], index = 0;
+      while (value >= 1000 && index < units.length - 1) { value /= 1000; index++; }
+      return value.toLocaleString(undefined, {maximumFractionDigits: 1}) + ' ' + units[index];
+    }
+    function showRates() {
+      rateLabels.forEach(function (view, path) {
+        var rate = rates?.[path];
+        view.label.hidden = !measuring;
+        if (!measuring) return;
+        if (!rates) {
+          view.label.textContent = '采样中…';
+        } else if (rate && rate.instance === view.instance) {
+          view.label.textContent = rate.supported === false ? '实时速率不可用' :
+            translate('发送') + ' ' + bytesPerSecond(rate.tx_bytes_per_second)
+              + ' · ' + translate('接收') + ' ' + bytesPerSecond(rate.rx_bytes_per_second);
+        } else {
+          view.label.textContent = '连接已变化，请刷新拓扑';
+        }
+      });
+    }
+    function rateLabel(line, node) {
+      if (!node.instance) return;
+      var label = element('small', line, '', 'usb-topology-throughput');
+      rateLabels.set(node.path, {label: label, instance: node.instance});
+    }
+    function stopThroughput() {
+      measuring = false;
+      measurement++;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      rates = null;
+      throughputToggle.setAttribute('aria-pressed', 'false');
+      throughputStatusText('');
+      showRates();
+    }
+    async function sampleThroughput(current) {
+      try {
+        var response = await fetch('/api/usb-throughput', {cache: 'no-store'});
+        var result = await response.json();
+        if (current !== measurement || !dialog.open) return;
+        if (!response.ok || !result.available) throw new Error(result.reason || '当前控制机无法读取 USB 实时速率。');
+        if (!result.pending) {
+          rates = result.devices;
+          throughputStatusText(result.dropped ? '本轮有采样丢失，显示的速率可能偏低。' : '');
+          showRates();
+        }
+        timer = setTimeout(function () { sampleThroughput(current); }, 350);
+      } catch (error) {
+        if (current !== measurement || !dialog.open) return;
+        stopThroughput();
+        throughputStatusText(error.message || '当前控制机无法读取 USB 实时速率。');
+      }
+    }
+    function highlightBoard() {
+      var active = hoveredBoard || focusedBoard;
+      boardButtons.forEach(function (buttons, serial) {
+        buttons.forEach(function (button) { button.classList.toggle('same-board', serial === active); });
+      });
+    }
+    function binding(parent, row, history = false) {
+      var kind = row.state === 'unidentified' ? '串口待识别'
+        : {serial:'串口', adb:history ? 'ADB' : 'ADB / 刷机口', flash:'刷机口'}[row.kind];
+      var label = [row.label, translate(kind), row.device].filter(Boolean).join(' · ');
+      var button = element('button', parent, label,
+        history ? 'usb-topology-binding usb-topology-history' : 'usb-topology-binding');
+      button.dataset.i18nIgnore = '';
+      button.type = 'button';
+      button.addEventListener('click', function () { dialog.close(); openDevice(row.key); });
+      if (row.serial) {
+        var buttons = boardButtons.get(row.serial);
+        if (!buttons) boardButtons.set(row.serial, buttons = []);
+        buttons.push(button);
+        button.dataset.boardTone = boardTones.get(row.serial);
+        button.addEventListener('mouseenter', function () { hoveredBoard = row.serial; highlightBoard(); });
+        button.addEventListener('mouseleave', function () { hoveredBoard = ''; highlightBoard(); });
+        button.addEventListener('focus', function () { focusedBoard = row.serial; highlightBoard(); });
+        button.addEventListener('blur', function () { focusedBoard = ''; highlightBoard(); });
+        var identity = [row.key !== row.label ? 'ID ' + row.key : '', 'SN ' + row.serial].filter(Boolean).join(' · ');
+        element('small', parent, identity, 'usb-topology-board-id').dataset.i18nIgnore = '';
+      }
+    }
+    function renderHistory(line, paths) {
+      paths.forEach(function (path) {
+        (recordedByPath.get(path) || []).forEach(function (row) { binding(line, row, true); });
+      });
+    }
+    function hasRecordedPort(prefix, count) {
+      for (var port = 1; port <= count; port++) {
+        if (recordedByPath.has(prefix + port)) return true;
+      }
+      return false;
+    }
+    function managed(node) {
+      return node.bindings.length || recordedByPath.has(node.path) ||
+        hasRecordedPort(node.path + '.', node.hub_ports) || node.children.some(managed);
+    }
+    function adbStatus(line, node) {
+      var states = {offline:'ADB 离线', unauthorized:'ADB 未授权', unavailable:'ADB 会话不可用'};
+      var status = states[node.adb_state];
+      if (!status && node.adb_state && !node.bindings.some(function (row) { return row.kind === 'adb'; })) {
+        status = 'ADB 板号待核实';
+      }
+      if (status) element('small', line, status);
+    }
+    function portRate(paths) {
+      return Math.max(...paths.map(function (path) {
+        return pairedPortRates.get(path) || data.port_protocols?.[path] || 0;
+      }));
+    }
+    function portProtocol(line, paths) {
+      var rate = portRate(paths);
+      var label = {12:'USB 1.1 · 12 Mb/s', 480:'USB 2.0 · 480 Mb/s', 5000:'USB 3.x · ≥5 Gb/s'}[rate];
+      if (label) {
+        var badge = element('small', line, translate('端口能力') + ' ' + label, 'usb-topology-port-protocol');
+        badge.dataset.i18nIgnore = '';
+        badge.title = translate('系统识别的端口协议能力');
+      }
+      return rate;
+    }
+    function speedHint(line, node, rate) {
+      if (node.speed_mbps !== 480 || node.billboard ||
+          (node.hub_ports && (node.path.includes('.') || activeHubCompanions.has(node.path)))) return;
+      var hints = {
+        480: ['端口识别为 USB 2.0', '这个口识别到的档位为 480 Mb/s。要使用 USB 3.x，先换一个支持 USB 3.x 的口。'],
+        5000: ['USB 3.x 口当前走 USB 2.0', '若设备支持 USB 3.x，请在同一个口换一根已知支持 USB 3.x 的线复测，并检查转接头和接触。']
+      };
+      var hint = hints[rate];
+      if (!hint) return;
+      var details = element('details', line, '', 'usb-topology-speed-hint');
+      element('summary', details, hint[0]);
+      element('p', details, hint[1]);
+    }
+    function emptyPort(parent, port, path, recordedPaths = [path]) {
+      var line = element('li', parent, '', 'usb-topology-node usb-topology-vacant');
+      element('code', line, path || translate('端口 ') + port).dataset.i18nIgnore = '';
+      element('small', line, '空闲');
+      portProtocol(line, recordedPaths);
+      renderHistory(line, recordedPaths);
+    }
+    function renderEmptyPorts(list, children, prefix, count) {
+      var used = new Set(children.map(function (child) { return child.path; }));
+      for (var port = 1; port <= count; port++) {
+        var path = prefix + port;
+        if (!used.has(path) && (!onlyManaged.checked || recordedByPath.has(path))) emptyPort(list, port, path);
+      }
+    }
+    function cardHeading(card, location, title) {
+      var heading = element('div', card, '', 'usb-topology-card-head');
+      element('code', heading, location).dataset.i18nIgnore = '';
+      if (title) element('strong', heading, title);
+      return heading;
+    }
+    function renderNode(line, node, {detail = false, port, hidePath = false, recordedPaths = [node.path]} = {}) {
+      if (port) element('code', line, translate('端口 ') + port).dataset.i18nIgnore = '';
+      if (!hidePath) {
+        var path = element('code', line, node.path);
+        path.dataset.i18nIgnore = '';
+        path.title = describeUsbPath(translate, node.path, data.platform === 'windows');
+      }
+      addUsbRate(line, translate, node.speed_mbps, '当前协商速率', node.speed_label);
+      speedHint(line, node, portProtocol(line, recordedPaths));
+      if (detail && node.connector) element('small', line, connectorName(node.connector)).dataset.i18nIgnore = '';
+      if (detail || !node.bindings.length) {
+        var product = element('strong', line, node.billboard ? 'USB-C 模式提示' : node.product || node.usb_id);
+        if (node.billboard) product.title = translate('扩展坞报告的备用模式信息，例如 DisplayPort。');
+        else product.dataset.i18nIgnore = '';
+      }
+      if (detail) {
+        if (node.hub_ports) {
+          element('small', line, translate('集线器') + ' · ' + node.hub_ports + ' ' + translate('个下游端口')).dataset.i18nIgnore = '';
+        }
+        if (Number.isInteger(node.device_number)) {
+          var address = element('small', line, translate('设备地址') + ' ' + node.device_number);
+          address.dataset.i18nIgnore = '';
+          address.title = translate('由主机为本次连接分配，重新枚举时可能变化。');
+        }
+        var driverNames = {btusb: '蓝牙驱动', uas: 'USB 存储驱动'};
+        node.drivers.forEach(function (driver) {
+          var name = driverNames[driver];
+          var item = element('small', line, name ? translate(name) + ' (' + driver + ')' : driver);
+          item.dataset.i18nIgnore = '';
+          if (driver === 'uas') item.title = 'USB Attached SCSI';
+        });
+      }
+      (node.network || []).forEach(function (name) { element('code', line, name).dataset.i18nIgnore = ''; });
+      node.bindings.forEach(function (row) { binding(line, row); });
+      renderHistory(line, recordedPaths);
+      adbStatus(line, node);
+      rateLabel(line, node);
+    }
+    function renderBranch(parent, node, root = false) {
+      var branch = element('li', parent, '', 'usb-topology-branch');
+      if (root && groupTones.has(node.path)) branch.dataset.tone = groupTones.get(node.path);
+      renderNode(element('div', branch, '', 'usb-topology-node'), node, {detail: true});
+      var children = onlyManaged.checked ? node.children.filter(managed) : node.children;
+      if (children.length || (!onlyManaged.checked && node.hub_ports) ||
+          hasRecordedPort(node.path + '.', node.hub_ports)) {
+        var list = element('ul', branch, '', 'usb-topology-children');
+        children.forEach(function (child) { renderBranch(list, child); });
+        renderEmptyPorts(list, node.children, node.path + '.', node.hub_ports);
+      }
+    }
+    function connectorName(connector) {
+      return data.platform === 'windows' ? translate('主机端口') + ' ' + connector : 'USB-C ' + connector;
+    }
+    function renderPhysicalPorts(list, branches, slots, nodes) {
+      for (var port = 1; port <= branches[0].hub_ports; port++) {
+        var paths = branches.map(function (branch) { return branch.path + '.' + port; });
+        var slot = slots.get(paths[0]);
+        if (slot) {
+          var node = nodes.get(slot.device_path);
+          var hasRecord = paths.some(function (path) { return recordedByPath.has(path); });
+          if (node && (!onlyManaged.checked || hasRecord || managed(node))) {
+            renderNode(element('li', list, '', 'usb-topology-node'), node, {port: port, recordedPaths: paths});
+          } else if (!slot.device_path && (!onlyManaged.checked || hasRecord)) emptyPort(list, port, '', paths);
+          continue;
+        }
+        // The collector only supplies merged slots for matching hub layouts.
+        var hubs = paths.map(function (path) { return nodes.get(path); });
+        if (onlyManaged.checked && !hubs.some(managed)) continue;
+        var branch = element('li', list, '', 'usb-topology-branch');
+        var line = element('div', branch, '', 'usb-topology-node');
+        element('code', line, translate('端口 ') + port).dataset.i18nIgnore = '';
+        element('strong', line, '内置集线器');
+        element('small', line, hubs[0].hub_ports + ' ' + translate('个下游端口')).dataset.i18nIgnore = '';
+        hubs.forEach(function (hub) {
+          var path = element('code', line, hub.path);
+          path.dataset.i18nIgnore = '';
+          path.title = describeUsbPath(translate, hub.path, data.platform === 'windows');
+          addUsbRate(line, translate, hub.speed_mbps, '当前协商速率', hub.speed_label);
+          rateLabel(line, hub);
+        });
+        portProtocol(line, paths);
+        renderHistory(line, paths);
+        renderPhysicalPorts(element('ul', branch, '', 'usb-topology-children'), hubs, slots, nodes);
+      }
+    }
+    function renderPhysical() {
+      var roots = data.buses.flatMap(function (bus) { return bus.children; });
+      var byPath = new Map();
+      function indexNode(node) {
+        byPath.set(node.path, node);
+        node.children.forEach(indexNode);
+      }
+      roots.forEach(indexNode);
+      var placed = new Set();
+      var titles = {dock:'带网口的 USB 扩展坞', hub:'USB 集线器', direct_serial:'直连串口',
+        typec: data.platform === 'windows' ? 'USB 设备' : 'USB-C 设备'};
+      (data.physical || []).forEach(function (group) {
+        var branches = group.paths.map(function (path) { return byPath.get(path); }).filter(Boolean);
+        if (!branches.length) return;
+        branches.forEach(function (node) { placed.add(node.path); });
+        var visibleBranches = onlyManaged.checked ? branches.filter(managed) : branches;
+        if (!visibleBranches.length) return;
+        var card = element('li', connections, '', 'usb-topology-card');
+        card.dataset.tone = groupTones.get(branches[0].path);
+        var heading = cardHeading(card, group.connector ? connectorName(group.connector) : branches[0].path,
+          titles[group.kind]);
+        var meta = [];
+        if (group.downstream_ports) meta.push(group.downstream_ports + ' ' + translate('个下游端口'));
+        if (group.slots && !onlyManaged.checked) {
+          meta.push(group.slots.filter(function (slot) { return !slot.device_path; }).length + ' ' + translate('个空闲端口'));
+        }
+        if (meta.length) element('small', heading, meta.join(' · ')).dataset.i18nIgnore = '';
+        var uplinks = new Map();
+        branches.forEach(function (node) {
+          if (node.speed_mbps > 0) uplinks.set(node.speed_label || node.speed_mbps, node);
+        });
+        if (group.kind !== 'direct_serial' && uplinks.size) {
+          element('small', heading, '上联速率');
+          Array.from(uplinks.values()).sort(function (a, b) { return b.speed_mbps - a.speed_mbps; })
+            .forEach(function (node) { addUsbRate(heading, translate, node.speed_mbps, '上联速率', node.speed_label); });
+        }
+        var list = element('ul', card, '', 'usb-topology-card-body');
+        if (group.slots) {
+          element('code', heading, branches.map(function (node) { return node.path; }).join(' / ')).dataset.i18nIgnore = '';
+          var slots = new Map(group.slots.map(function (slot) { return [slot.paths[0], slot]; }));
+          renderPhysicalPorts(list, branches, slots, byPath);
+        } else if (group.kind === 'direct_serial') {
+          renderNode(element('li', list, '', 'usb-topology-node'), branches[0], {hidePath: true});
+        } else {
+          visibleBranches.forEach(function (node) { renderBranch(list, node); });
+        }
+      });
+      var unpaired = roots.filter(function (node) { return !placed.has(node.path) && (!onlyManaged.checked || managed(node)); });
+      other.hidden = !unpaired.length;
+      if (!connections.children.length) {
+        if (unpaired.length) other.open = true;
+        else element('li', connections, onlyManaged.checked ? '暂无已标记的 USB 分支。' : '暂无已连接的 USB 设备。');
+      }
+      unpaired.forEach(function (node) { renderBranch(otherDevices, node); });
+    }
+    function renderLinux() {
+      var buses = onlyManaged.checked ? data.buses.filter(function (bus) {
+        return bus.children.some(managed) || hasRecordedPort(bus.bus + '-', bus.hub_ports);
+      }) : data.buses;
+      if (!buses.length) {
+        element('p', tree, onlyManaged.checked ? '暂无已标记的 USB 分支。' : '未发现 USB 总线。');
+      } else {
+        var topology = element('ul', tree, '', 'usb-topology-card-list');
+        buses.forEach(function (bus) {
+          var card = element('li', topology, '', 'usb-topology-card');
+          var heading = cardHeading(card, translate(data.platform === 'windows' ? 'USB 控制器' : 'USB 总线') + ' ' + bus.bus);
+          if (bus.driver) element('small', heading, bus.driver).dataset.i18nIgnore = '';
+          if (bus.speed_mbps) addUsbRate(heading, translate, bus.speed_mbps);
+          var children = onlyManaged.checked ? bus.children.filter(managed) : bus.children;
+          if (children.length || (!onlyManaged.checked && bus.hub_ports) ||
+              hasRecordedPort(bus.bus + '-', bus.hub_ports)) {
+            var list = element('ul', card, '', 'usb-topology-card-body');
+            children.forEach(function (node) { renderBranch(list, node, true); });
+            renderEmptyPorts(list, bus.children, bus.bus + '-', bus.hub_ports);
+          }
+        });
+      }
+    }
+    function render() {
+      tree.textContent = '';
+      connections.textContent = '';
+      otherDevices.textContent = '';
+      other.hidden = true;
+      rateLabels.clear();
+      boardButtons.clear();
+      boardTones.clear();
+      groupTones.clear();
+      recordedByPath.clear();
+      pairedPortRates.clear();
+      activeHubCompanions.clear();
+      hoveredBoard = focusedBoard = '';
+      var ready = Boolean(data && data.available);
+      throughputToggle.disabled = !ready;
+      linuxView.textContent = data?.platform === 'windows' ? 'Windows USB 树' : 'Linux 总线（lsusb -t）';
+      physical.hidden = !ready || showLinux;
+      tree.hidden = !ready || !showLinux;
+      physicalView.setAttribute('aria-pressed', String(!showLinux));
+      linuxView.setAttribute('aria-pressed', String(showLinux));
+      if (!ready) return;
+      var roots = new Map(data.buses.flatMap(function (bus) {
+        return bus.children.map(function (node) { return [node.path, node]; });
+      }));
+      (data.physical || []).forEach(function (group, index) {
+        group.paths.forEach(function (path) { groupTones.set(path, index % 4); });
+        if (group.paths.some(function (path) {
+          var root = roots.get(path);
+          return root?.hub_ports && root.speed_mbps >= 5000;
+        })) group.paths.forEach(function (path) { activeHubCompanions.add(path); });
+        (group.slots || []).forEach(function (slot) {
+          var rate = portRate(slot.paths);
+          slot.paths.forEach(function (path) { if (rate > 0) pairedPortRates.set(path, rate); });
+        });
+      });
+      var serials = new Set(), liveAdb = new Set();
+      function collectBindings(node) {
+        node.bindings.forEach(function (row) {
+          if (row.serial) serials.add(row.serial);
+          if (row.kind === 'adb') liveAdb.add(row.serial || row.key);
+        });
+        node.children.forEach(collectBindings);
+      }
+      data.buses.forEach(function (bus) { bus.children.forEach(collectBindings); });
+      data.recorded.forEach(function (row) {
+        if (row.kind === 'flash' && liveAdb.has(row.serial || row.key)) return;
+        if (row.serial) serials.add(row.serial);
+        var bindings = recordedByPath.get(row.path);
+        if (!bindings) recordedByPath.set(row.path, bindings = []);
+        bindings.push(row);
+      });
+      Array.from(serials).sort().forEach(function (serial, index) { boardTones.set(serial, index % 6); });
+      if (showLinux) renderLinux();
+      else renderPhysical();
+      showRates();
+    }
+    async function load() {
+      var current = ++request;
+      refresh.disabled = true;
+      status.textContent = '正在读取控制机 USB 拓扑…';
+      try {
+        var response = await fetch('/api/usb-topology', {cache: 'no-store'});
+        var result = await response.json();
+        if (current !== request || !dialog.open) return;
+        if (!response.ok) throw new Error(result.error || '读取 USB 拓扑失败。');
+        data = result;
+        status.textContent = result.available ? '' : result.reason;
+        if (!result.available) stopThroughput();
+        render();
+      } catch (error) {
+        if (current !== request || !dialog.open) return;
+        status.textContent = error.message || '读取 USB 拓扑失败。';
+        stopThroughput();
+        data = null;
+        render();
+      } finally {
+        if (current === request) refresh.disabled = false;
+      }
+    }
+    $('b-usb-topology').addEventListener('click', function () {
+      stopThroughput();
+      data = null;
+      showLinux = false;
+      other.open = false;
+      render();
+      dialog.showModal();
+      load();
+    });
+    refresh.addEventListener('click', load);
+    throughputToggle.addEventListener('click', function () {
+      if (measuring) { stopThroughput(); return; }
+      if (!data?.available || !dialog.open) return;
+      measuring = true;
+      throughputToggle.setAttribute('aria-pressed', 'true');
+      throughputStatusText('');
+      showRates();
+      sampleThroughput(++measurement);
+    });
+    physicalView.addEventListener('click', function () { showLinux = false; render(); });
+    linuxView.addEventListener('click', function () { showLinux = true; render(); });
+    onlyManaged.addEventListener('change', render);
+    dialog.addEventListener('close', stopThroughput);
+    $('usb-topology-close').addEventListener('click', function () { stopThroughput(); dialog.close(); });
+  }
+
   function bindShortcuts($, jump) {
     var storageKey = 'decklab.device-shortcuts.v1';
     var defaults = {prev:'Alt+Shift+ArrowLeft', next:'Alt+Shift+ArrowRight', number:'Alt+Shift'};
@@ -635,5 +1733,5 @@
       if (!event.repeat) jump(direction, position);
     }, true);
   }
-  global.DeckLabDevices = { create: create, bindShortcuts: bindShortcuts };
+  global.DeckLabDevices = { create: create, bindShortcuts: bindShortcuts, bindUsbTopology: bindUsbTopology };
 })(window);

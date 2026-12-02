@@ -82,5 +82,24 @@ function harness() {
   next.requests[5].reject(new Error('connection closed')); await drain();
   assert.equal(next.get('board-control-dialog').open, true);
   assert.equal(next.get('board-control-status').textContent, '提交结果未知，请先在任务中检查记录。');
+
+  const slots = harness();
+  slots.control.refresh(slots.ctx);
+  slots.requests[0].reply({supported: true, actions: ['reset', 'enter-download', 'power-on', 'power-off'],
+    wiring: {name:'Fixture controller', number:0, revision:'fixture-0'}});
+  await drain();
+  slots.get('b-board-control').click();
+  assert.equal(slots.get('board-control-power-on').hidden, false);
+  assert.equal(slots.get('board-control-power-off').hidden, false);
+  for (const number of [1, 2, 3]) {
+    slots.select({key: 'board-' + number, serial: 'SN-' + number, connectionId: 'conn-' + number});
+    slots.requests[number].reply({supported: true, actions: ['reset', 'enter-download'],
+      wiring: {name:'Fixture controller', number}});
+    await drain();
+    slots.get('b-board-control').click();
+    assert.equal(slots.get('board-control-power-on').hidden, true);
+    assert.equal(slots.get('board-control-power-off').hidden, true);
+  }
+  assert.equal(slots.requests.length, 4, 'each slot only queries its own capabilities');
   console.log('ok - board control closes on success, retains failures, and preserves target scope and submits each direct action once');
 })().catch(error => { console.error(error); process.exitCode = 1; });

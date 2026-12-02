@@ -1,0 +1,22 @@
+{
+  "boards": {
+    "BOARD-SAMPLE-A": {
+      "control": {
+        "provider": "serial-relay",
+        "port": "/dev/serial/by-id/usb-example-relay-if00",
+        "unit": 1,
+        "slot": 1,
+        "actions": {"power-on": true, "power-off": false}
+      }
+    },
+    "BOARD-SAMPLE-B": {
+      "control": {
+        "provider": "serial-relay",
+        "port": "/dev/serial/by-id/usb-example-relay-if00",
+        "unit": 1,
+        "slot": 2,
+        "actions": {"power-on": true, "power-off": false}
+      }
+    }
+  }
+}

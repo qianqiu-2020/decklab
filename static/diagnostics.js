@@ -117,9 +117,9 @@
               ['最后收到数据', time(board.last_rx) || (board.alive ? translate('本次连接尚未收到数据') : '')],
               ['日志文件', board.log], ['日志错误', board.log_error], ['连续打开失败', board.fail_count || ''],
               ['最近一次恢复', board.rescue_note]]);
-            section('串口健康与占用', [['检查状态', health.running ? translate('正在检查') : known(healthStates, health.status)],
+            section('串口健康', [['检查状态', health.running ? translate('正在检查') : known(healthStates, health.status)],
               ['检查原因', health.reason], ['上次检查', time(health.last_attempt)], ['上次通过', time(health.last_success)],
-              ['下次检查', time(health.next_check)], ['输入占用', owner.actor || translate('无')],
+              ['下次检查', time(health.next_check)], ['串口输入占用', owner.scope === 'board' ? '' : owner.actor || translate('无')],
               ['运行中的操作', operation.kind], ['操作编号', operation.id]]);
             var timeline = (results[2].value?.capture_events || board.capture_events || []).slice();
             if (ctx.lastCaptureGap) timeline.push(Object.assign({event:'browser-replay-gap'}, ctx.lastCaptureGap));
@@ -133,8 +133,15 @@
               ['身份来源', info.serial_source], ['身份状态', known({confirmed:'已确认', provisional:'待确认'}, info.identity_status)],
               ['探测方式', known(probeModes, board.probe_mode)], ['当前识别的系统', known(osNames, board.ssh_settings?.os_family)],
               ['识别时间', time(info.ts)], ['识别异常', board.identity_error]]);
-            section('会话与硬件控制', [['打开的 SSH 会话', sessions?.filter(function (s) { return s.kind === 'ssh' && s.alive !== false; }).length],
-              ['打开的 ADB 会话', sessions?.filter(function (s) { return s.kind === 'adb' && s.alive !== false; }).length],
+            var liveSessions = sessions?.filter(function (s) { return s.alive !== false && ['adb', 'ssh'].includes(s.kind); });
+            var controllers = (liveSessions || []).filter(function (s) {
+              return s.terminal_state && Object.hasOwn(s.terminal_state, 'controller');
+            }).map(function (s) {
+              return [s.kind.toUpperCase() + ' 控制者 · ' + s.sid.slice(-6), options.controllerName(s.terminal_state.controller)];
+            });
+            section('会话与硬件控制', [['打开的 SSH 会话', liveSessions?.filter(function (s) { return s.kind === 'ssh'; }).length],
+              ['打开的 ADB 会话', liveSessions?.filter(function (s) { return s.kind === 'adb'; }).length],
+              ...controllers, ['板级执行占用', owner.scope === 'board' ? options.controllerName(owner) : ''],
               ['会话读取失败', sideError(results[1])],
               ['电源与启动', !ctx.serial ? translate('识别设备后可查看控制槽位') : typeof hardware.supported !== 'boolean'
                 ? '' : translate(hardware.supported && hardware.actions?.length ? '可用' : '未配置或不支持')],

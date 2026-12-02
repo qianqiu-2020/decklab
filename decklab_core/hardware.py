@@ -11,6 +11,7 @@ import time
 
 from .ha_slots import add_slots
 from .profiles import _unique_object
+from .serial_relay import validate_routes
 from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
 from .board_control import CONTROL_ACTIONS, ControlAction, control_actions
@@ -157,6 +158,9 @@ class HardwareBook:
             raise ValueError('hardware configuration requires a boards object')
         self.document = document
         self.boards: dict[str, dict[str, ControlAction]] = {}
+        self.relay_routes = {}
+        self.management_targets = {}
+        managed_ids, managed_paths = set(), set()
         for serial, actions in document.get('boards', {}).items():
             if not isinstance(serial, str) or not serial or len(serial.encode()) > 100:
                 raise ValueError('invalid hardware board serial')
@@ -165,6 +169,17 @@ class HardwareBook:
             self.boards[serial] = {}
             if 'control' in actions:
                 self.boards[serial].update(control_actions(actions['control']))
+                provider = next(iter(self.boards[serial].values()))
+                if provider.provider == 'serial-relay':
+                    self.relay_routes[serial] = provider
+                if provider.provider == 'redfish':
+                    target = provider.target
+                    endpoint = (target.origin.lower(), target.system_id)
+                    if target.resource_id in managed_ids or endpoint in managed_paths:
+                        raise ValueError('duplicate Redfish system mapping')
+                    managed_ids.add(target.resource_id)
+                    managed_paths.add(endpoint)
+                    self.management_targets[serial] = target
             for action, values in actions.items():
                 if action == 'control':
                     continue
@@ -177,6 +192,7 @@ class HardwareBook:
                                                             values.get('allow_agent', False),
                                                             values.get('exclusive_serial', False))
 
+        validate_routes(self.relay_routes)
         add_slots(self.boards, document.get('home_assistant', {}))
         from .board_cases import config
         self.board_tests = config(document.get('board_tests', {}))
@@ -266,6 +282,8 @@ class HardwareOperation:
         device = self.device
         transactions = transactions_for(device)
         receipt = {'provider': self.command.provider, 'observation': 'not-checked'}
+        if self.command.provider == 'serial-relay':
+            receipt.update(unit=self.command.unit, slot=self.command.slot)
         wiring = self.book.wiring(self.serial)
         if wiring and self.command.provider == 'home-assistant':
             receipt.update(controller=wiring['name'], slot=wiring['number'])

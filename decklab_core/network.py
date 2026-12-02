@@ -2,12 +2,14 @@
 import ipaddress
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
 from functools import lru_cache
 from pathlib import Path
 from time import monotonic
+from urllib.parse import urlsplit
 
 
 def ip_address(host):
@@ -19,6 +21,34 @@ def ip_address(host):
 
 def url_host(host):
     return f'[{host}]' if ':' in host else host
+
+
+def station_https_origin(value):
+    """Normalize an administrator's external address, independent of HTTP headers."""
+    if value == '':
+        return ''
+    message = '工位对外地址应为 HTTPS 域名或 IP，可带端口'
+    if not isinstance(value, str) or not re.fullmatch(
+            r'https://(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::[0-9]+)?/?', value, re.I | re.ASCII):
+        raise ValueError(message)
+    try:
+        parsed = urlsplit(value)
+        host, port = parsed.hostname, parsed.port
+        if ':' in host:
+            host = ipaddress.IPv6Address(host).compressed
+        elif re.fullmatch(r'[0-9.]+', host):
+            host = str(ipaddress.IPv4Address(host))
+        else:
+            labels = host.split('.')
+            # Browsers interpret numeric or hexadecimal final labels as IPv4.
+            if (len(host) > 253 or re.fullmatch(r'(?:[0-9]+|0x[0-9a-f]*)', labels[-1])
+                    or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in labels)):
+                raise ValueError()
+        if port == 0:
+            raise ValueError()
+    except ValueError:
+        raise ValueError(message) from None
+    return 'https://' + url_host(host) + (f':{port}' if port not in (None, 443) else '')
 
 
 @lru_cache(maxsize=1)

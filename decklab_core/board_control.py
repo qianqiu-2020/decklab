@@ -15,6 +15,8 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
 from .profiles import _unique_object
+from .redfish import redfish_actions
+from .serial_relay import relay_actions
 from .tasks import TaskError, TaskCancelled
 from .transactions import TransactionError
 
@@ -213,7 +215,7 @@ def bmc_actions(value):
 
 # New integrations implement bind(device) -> run(check, cleanup_failed), keeping
 # task ownership, authorization, cancellation and audit in HardwareOperation.
-CONTROL_PROVIDERS = {'bmc': bmc_actions}
+CONTROL_PROVIDERS = {'bmc': bmc_actions, 'redfish': redfish_actions, 'serial-relay': relay_actions}
 
 
 def control_actions(value):

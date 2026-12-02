@@ -142,17 +142,339 @@
         if (current(gen) && request === detailRequest) teamDetail.textContent = error.message;
       }
     }
-    function selectSource(team) {
+    let visualCatalog, visualId = '', visualArchive = '', visualBusy = false, visualTimer, visualView = false;
+    const visualStage = $('board-tests-visual-stage'), visualCase = $('board-tests-visual-case');
+    const visualRun = $('board-tests-visual-run'), visualStatus = $('board-tests-visual-status');
+    const visualCamera = $('board-tests-visual-camera'), visualCameraField = $('board-tests-visual-camera-field');
+    const visualResults = $('board-tests-visual-results'), visualArchiveButton = $('board-tests-visual-archive');
+    const visualCopyRun = $('board-tests-visual-copy-run');
+    const definition = $('board-tests-visual-definition'), visualEdit = $('board-tests-visual-edit');
+    const editor = $('board-tests-visual-editor'), editorStatus = $('board-tests-visual-editor-status');
+    const draftButton = $('board-tests-visual-draft');
+    const visualHistory = $('board-tests-visual-history-panel'), historyList = $('board-tests-visual-history-list');
+    const historyStatus = $('board-tests-visual-history-status'), historyMore = $('board-tests-visual-history-more');
+    let editCase = null, editorPending = false, editorVersion = 0, historyRequest = 0, catalogRequest = 0;
+    const loginSettings = $('board-tests-visual-login'), loginSummary = $('board-tests-visual-login-summary');
+    const loginForm = $('board-tests-visual-login-form'), loginStatus = $('board-tests-visual-login-status');
+    const loginUser = $('board-tests-visual-login-user'), loginPassword = $('board-tests-visual-login-password');
+    const loginMcp = $('board-tests-visual-login-mcp'), loginRemove = $('board-tests-visual-login-remove');
+    const loginSave = $('board-tests-visual-login-save');
+    let loginAccount, loginPending = false, loginRequest = 0;
+
+    function selectSource(source) {
+      const team = source === true;
+      visualView = source === 'visual';
+      clearTimeout(visualTimer);
       $('board-tests-team').hidden = !team;
       $('titanx-setup-open').hidden = !team;
-      $('board-tests-local').hidden = team;
+      $('board-tests-local').hidden = team || visualView;
+      $('board-tests-visual').hidden = !visualView;
       $('board-tests-team-tab').setAttribute('aria-pressed', String(team));
-      $('board-tests-local-tab').setAttribute('aria-pressed', String(!team));
+      $('board-tests-local-tab').setAttribute('aria-pressed', String(!team && !visualView));
+      $('board-tests-visual-tab').setAttribute('aria-pressed', String(visualView));
       detailRequest++;
+      if (!visualView) loginPassword.value = '';
+      if (!visualView) closeVisualEditor();
       teamDetail.hidden = true;
       if (team) loadTeam(teamPage);
       else teamRequest++;
+      if (visualView) loadVisual();
     }
+
+    const combinedVisual = () => visualStage.value === 'post-setup';
+    const usesLogin = () => visualStage.value === 'login' || combinedVisual();
+    function visualSelection() {
+      const cases = visualCatalog?.cases || [];
+      if (!combinedVisual()) return cases.filter(item => item.session === visualStage.value);
+      const login = cases.filter(item => item.session === 'login');
+      const desktop = cases.filter(item => item.session === 'desktop' && !item.custom);
+      return login.length && desktop.length ? [...login, ...desktop] : [];
+    }
+    const selectedCase = () => visualSelection().find(item => item.id === visualCase.value);
+    function visualControls() {
+      const login = usesLogin();
+      visualStage.disabled = visualBusy;
+      visualCase.disabled = visualBusy || combinedVisual();
+      visualRun.disabled = visualBusy || !selected?.connectionId || !(visualCase.value || visualSelection().some(item => !item.custom))
+        || login && (!loginAccount?.password_saved || loginPending);
+      loginSettings.hidden = !login;
+      loginSave.disabled = loginRemove.disabled = loginMcp.disabled =
+        loginUser.disabled = loginPassword.disabled = loginPending || visualBusy || !selected?.connectionId;
+      const usesCamera = visualSelection().some(row => row.camera_test_card
+        && (!visualCase.value || row.id === visualCase.value));
+      visualCameraField.hidden = !usesCamera;
+      visualCamera.disabled = visualBusy;
+      if (!usesCamera) visualCamera.checked = false;
+      const item = selectedCase();
+      definition.hidden = !item;
+      if (item) {
+        $('board-tests-visual-steps').textContent = item.steps;
+        $('board-tests-visual-assertion').textContent = item.assertion;
+        visualEdit.textContent = item.custom ? '修改用例' : '复制为自定义用例';
+      }
+    }
+    function populateVisual(preferred) {
+      const previous = preferred ?? visualCase.value;
+      visualCase.replaceChildren();
+      const cases = visualSelection();
+      if (combinedVisual() || cases.some(item => !item.custom) || !cases.length)
+        text('option', combinedVisual() ? '全部登录与桌面用例' : '本阶段全部内置用例', visualCase).value = '';
+      if (!combinedVisual()) for (const row of cases) text('option', row.title, visualCase).value = row.id;
+      if (cases.some(item => item.id === previous) && !combinedVisual()) visualCase.value = previous;
+      visualControls();
+    }
+    function paintLoginAccount(account) {
+      loginAccount = account;
+      loginUser.value = account.username;
+      loginPassword.value = '';
+      loginPassword.placeholder = account.password_saved ? '已保存，留空沿用' : '';
+      loginPassword.required = !account.password_saved;
+      loginMcp.checked = account.allow_mcp;
+      loginRemove.hidden = !account.password_saved;
+      loginSummary.textContent = account.password_saved ? '专用登录账号已保存' : '配置专用登录账号';
+      loginSettings.open = !account.password_saved;
+    }
+    async function updateLoginAccount(action = '') {
+      if (!usesLogin() || !selected?.connectionId || action && (loginPending || visualBusy)) return;
+      const gen = sequence, request = ++loginRequest;
+      const path = '/api/visual-login-account';
+      const isCurrent = () => current(gen) && request === loginRequest;
+      const data = action ? {...scope(), action, username:loginUser.value.trim(),
+        password:action === 'save' ? loginPassword.value : '', allow_mcp:loginMcp.checked} : null;
+      loginPassword.value = '';
+      loginPending = true;
+      loginStatus.textContent = '';
+      visualControls();
+      try {
+        const account = data ? await client.request(path, data)
+          : await client.request(path + '?' + new URLSearchParams(scope()));
+        if (isCurrent()) paintLoginAccount(account);
+      } catch (error) {
+        if (isCurrent()) {
+          loginSettings.open = true;
+          loginStatus.textContent = error.message;
+        }
+      } finally {
+        if (isCurrent()) {
+          loginPending = false;
+          visualControls();
+        }
+      }
+    }
+    async function loadVisual(preferred, refreshRun = true) {
+      const gen = sequence, request = ++catalogRequest;
+      try {
+        const data = await client.request('/api/visual-case-catalog');
+        if (!current(gen) || !visualView || request !== catalogRequest) return;
+        visualCatalog = data;
+        populateVisual(preferred);
+        if (!visualId) visualStatus.textContent = data.cases.length ? '' : '工位尚未载入图形用例目录';
+        if (usesLogin() && !loginPending) await updateLoginAccount();
+        if (visualId && refreshRun) { clearTimeout(visualTimer); await followVisual(); }
+      } catch (error) {
+        if (current(gen) && visualView && request === catalogRequest) visualStatus.textContent = error.message;
+      }
+    }
+    const editorFields = ['title', 'steps', 'assertion'];
+    function closeVisualEditor() {
+      editorVersion++;
+      editCase = null;
+      editor.reset();
+      editor.hidden = true;
+      editorStatus.textContent = '';
+    }
+    function openVisualEditor(item = null) {
+      closeVisualEditor();
+      editCase = item?.custom ? item : null;
+      for (const name of editorFields) editor.elements.namedItem(name).value = item?.[name] || '';
+      editor.hidden = false;
+      editor.elements.namedItem('description').focus();
+    }
+    async function writeVisualCase(action) {
+      if (editorPending) return;
+      const gen = sequence, activeEditor = editCase, version = editorVersion;
+      const active = () => current(gen) && visualView && !editor.hidden && version === editorVersion;
+      const fields = Object.fromEntries(editorFields.map(name => [name, editor.elements.namedItem(name).value.trim()]));
+      const request = action === 'draft'
+        ? {action, description:editor.elements.namedItem('description').value.trim(), current:fields}
+        : {action, ...fields, ...(activeEditor && {case_id:activeEditor.id, version:activeEditor.version})};
+      editorPending = true;
+      const controls = [...editor.elements];
+      controls.forEach(element => { element.disabled = true; });
+      editorStatus.textContent = action === 'draft' ? '正在生成草稿…' : '正在保存用例…';
+      try {
+        const entry = await client.request('/api/visual-case-definition', request);
+        if (!active()) return;
+        if (action === 'draft') {
+          for (const name of editorFields) editor.elements.namedItem(name).value = entry[name];
+          editorStatus.textContent = '草稿已填入，请核对后保存。';
+        } else {
+          closeVisualEditor();
+          if (!visualBusy) visualStage.value = 'desktop';
+          await loadVisual(visualBusy ? undefined : entry.id, false);
+          if (!visualBusy && visualCase.value === entry.id) definition.open = true;
+        }
+      } catch (error) {
+        if (active()) editorStatus.textContent = error.message;
+      } finally {
+        editorPending = false;
+        controls.forEach(element => { element.disabled = false; });
+      }
+    }
+    async function loadVisualHistory(before = '') {
+      const gen = sequence, request = ++historyRequest;
+      if (!before) historyList.replaceChildren();
+      historyMore.disabled = true;
+      historyStatus.textContent = '正在读取执行记录…';
+      const active = () => current(gen) && visualView && !visualHistory.hidden && request === historyRequest;
+      try {
+        const data = await client.request('/api/visual-case-run?' + new URLSearchParams({serial:selected.serial, before}));
+        if (!active()) return;
+        historyStatus.textContent = data.runs.length ? '' : '这块板还没有图形用例执行记录。';
+        const date = new Intl.DateTimeFormat(undefined, {dateStyle:'short', timeStyle:'short'});
+        for (const run of data.runs) {
+          const row = text('li', '', historyList);
+          const button = text('button', run.title, row);
+          button.type = 'button';
+          button.onclick = () => {
+            clearTimeout(visualTimer); visualId = run.run_id;
+            followVisual();
+          };
+          text('p', [date.format(run.created * 1000), states[run.state], run.completed + ' / ' + run.total,
+            ...[['PASS', '通过'], ['FAIL', '失败'], ['INCONCLUSIVE', '无结论']]
+              .filter(([key]) => run.verdicts[key]).map(([key, label]) => label + ' ' + run.verdicts[key])]
+            .filter(Boolean).join(' · '), row);
+        }
+        historyMore.hidden = !data.next;
+        historyMore.value = data.next;
+      } catch (error) {
+        if (active()) historyStatus.textContent = error.message;
+      } finally {
+        if (active()) historyMore.disabled = false;
+      }
+    }
+    function paintVisual(run) {
+      visualBusy = run.state === 'running';
+      visualControls();
+      visualArchive = run.results.some(row => row.turn_id) ? run.run_id : '';
+      visualArchiveButton.hidden = !visualArchive;
+      visualCopyRun.hidden = !run.run_id;
+      if (visualCopyRun.value !== run.run_id) visualCopyRun.textContent = '复制运行编号';
+      visualCopyRun.value = run.run_id;
+      const stage = visualBusy && run.stage === 'post-setup'
+        ? run.login?.desktop_handoff ? '桌面用例' : '登录与锁屏' : '';
+      visualStatus.textContent = [states[run.state], stage, run.media?.state === 'preparing' ? '正在准备媒体样例' : '',
+        run.results.length + ' / ' + run.cases.length,
+        run.error, run.release_identity?.error, run.lease_released === false ? '请核对原板卡占用' : '']
+        .filter(Boolean).join(' · ');
+      visualResults.replaceChildren();
+      const verdicts = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
+      const rows = new Map(run.results.map(row => [row.id, row]));
+      for (const item of run.cases) {
+        const row = rows.get(item.id);
+        const result = text('details', '', text('li', '', visualResults));
+        const state = row ? verdicts[row.verdict] : run.current_case === item.id ? '运行中'
+          : run.stopped_at === item.id ? '执行中断' : visualBusy ? '等待执行' : '未执行';
+        text('summary', item.title + ' · ' + state, result);
+        text('p', row?.answer || item.requirement || item.assertion, result);
+        if (row?.desktop_connection?.provider) {
+          const {provider, transport} = row.desktop_connection;
+          text('p', [provider.toUpperCase(), transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : '']
+            .filter(Boolean).join(' · '), result);
+        }
+        if (row?.turn_id || row?.screenshot || row?.input_observations?.length) {
+          const replayButton = text('button', '查看执行回放', result);
+          replayButton.type = 'button';
+          replayButton.onclick = async () => {
+            const gen = sequence;
+            const active = () => current(gen) && visualView && run.run_id === visualId;
+            try { await global.DeckLabDeviceAgent.openCaseReplay(run.run_id, item.id, active); }
+            catch (error) { if (active()) visualStatus.textContent = error.message; }
+          };
+        }
+        const images = (row?.input_observations || []).map((_, index) => ['输入前截图 ' + (index + 1), index + 1]);
+        if (row?.screenshot) images.unshift(['最终截图', null]);
+        if (images.length) {
+          const links = text('p', '', result);
+          for (const [label, before] of images) {
+            if (links.firstChild) links.append(' · ');
+            const screenshot = text('a', label, links);
+            const query = {run_id:run.run_id, case_id:item.id};
+            if (before !== null) query.before = before;
+            screenshot.href = '/api/visual-case-screenshot?' + new URLSearchParams(query);
+            screenshot.target = '_blank'; screenshot.rel = 'noopener';
+          }
+        }
+      }
+    }
+    async function followVisual() {
+      const gen = sequence, id = visualId;
+      try {
+        const run = await client.request('/api/visual-case-run?' + new URLSearchParams({run_id:id}));
+        if (!current(gen) || !visualView || id !== visualId) return;
+        paintVisual(run);
+        if (visualBusy) visualTimer = setTimeout(followVisual, 1500);
+      } catch (error) {
+        if (!current(gen) || !visualView || id !== visualId) return;
+        visualStatus.textContent = error.message;
+        if (visualBusy && ![401,403,404].includes(error.status)) visualTimer = setTimeout(followVisual, 2000);
+      }
+    }
+    visualStage.addEventListener('change', () => {
+      populateVisual();
+      if (usesLogin() && !loginPending) updateLoginAccount();
+      else loginPassword.value = '';
+    });
+    loginForm.addEventListener('submit', event => {
+      event.preventDefault();
+      updateLoginAccount('save');
+    });
+    loginRemove.addEventListener('click', () => updateLoginAccount('remove'));
+    visualCopyRun.addEventListener('click', () => {
+      visualCopyRun.textContent = copyText && copyText(visualCopyRun.value, true, dialog)
+        ? '已复制运行编号' : visualCopyRun.value;
+    });
+    visualCase.addEventListener('change', visualControls);
+    $('board-tests-visual-reload').onclick = () => loadVisual(undefined, false);
+    $('board-tests-visual-create').onclick = () => openVisualEditor();
+    visualEdit.onclick = () => openVisualEditor(selectedCase());
+    $('board-tests-visual-cancel').onclick = closeVisualEditor;
+    draftButton.onclick = () => writeVisualCase('draft');
+    editor.onsubmit = event => { event.preventDefault(); writeVisualCase('save'); };
+    $('board-tests-visual-history').onclick = () => {
+      visualHistory.hidden = !visualHistory.hidden;
+      if (!visualHistory.hidden) loadVisualHistory();
+    };
+    historyMore.onclick = () => loadVisualHistory(historyMore.value);
+    visualArchiveButton.addEventListener('click', () => {
+      if (!visualArchive) return;
+      dialog.close();
+      global.DeckLabDeviceAgent?.openArchive(visualArchive);
+    });
+    visualRun.addEventListener('click', async () => {
+      if (visualBusy || !visualCatalog) return;
+      const gen = sequence;
+      const id = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+      visualId = id; visualBusy = true; visualControls();
+      visualCopyRun.hidden = true;
+      try { global.sessionStorage.setItem('decklab-visual-run:' + selected.serial, id); } catch (_) {}
+      try {
+        const run = await client.request('/api/visual-case-run', {
+          ...scope(), run_id:id, revision:visualCatalog.revision, stage:visualStage.value,
+          case_id:visualCase.value || null, camera_test_card:visualCamera.checked
+        });
+        if (!current(gen) || !visualView || id !== visualId) return;
+        paintVisual(run);
+      } catch (error) {
+        if (!current(gen) || !visualView || id !== visualId) return;
+        visualStatus.textContent = error.message;
+        if (error.status >= 400 && error.status < 500) {
+          if (error.status === 409) loadVisual(undefined, false);
+          visualBusy = false; visualControls(); return;
+        }
+      }
+      await followVisual();
+    });
     async function loadTeam(page) {
       const gen = sequence, request = ++teamRequest;
       const status = $('board-tests-team-status'), list = $('board-tests-team-list');
@@ -207,6 +529,7 @@
     }
     $('board-tests-team-tab').addEventListener('click', () => selectSource(true));
     $('board-tests-local-tab').addEventListener('click', () => selectSource(false));
+    $('board-tests-visual-tab').addEventListener('click', () => selectSource('visual'));
     groupSelect.addEventListener('change', () => loadTeam(1));
     $('board-tests-team-search').addEventListener('submit', event => {
       event.preventDefault();
@@ -600,6 +923,16 @@
       selected=getView();
       if (!selected?.serial) return;
       const gen=++sequence;
+      visualId = ''; visualArchive = ''; visualBusy = false; visualCatalog = null;
+      visualHistory.hidden = true; historyMore.hidden = true; historyList.replaceChildren();
+      closeVisualEditor();
+      visualCopyRun.hidden = true;
+      visualCopyRun.textContent = '复制运行编号';
+      loginPending = false;
+      paintLoginAccount({username:'',password_saved:false,allow_mcp:false});
+      visualCamera.checked = false;
+      visualArchiveButton.hidden = true; visualResults.replaceChildren();
+      try { visualId = global.sessionStorage.getItem('decklab-visual-run:' + selected.serial) || ''; } catch (_) {}
       const retry = existing ? null : linkedRetry(selected.serial);
       selectSource(!!retry);
       clearTimeout(timer);
@@ -647,7 +980,7 @@
     $('board-tests-retry-connection').addEventListener('click',()=>open());
     $('board-tests-close').addEventListener('click',()=>dialog.close());
     dialog.addEventListener('close',()=>{
-      if (!dialog.open) {sequence++;clearTimeout(timer);resetInspector();}
+      if (!dialog.open) {sequence++;clearTimeout(timer);clearTimeout(visualTimer);resetInspector();}
     });
     $('board-tests-history').addEventListener('change',()=>follow($('board-tests-history').value));
     $('board-tests-case').addEventListener('change',()=>{

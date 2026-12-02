@@ -3,6 +3,7 @@ from dataclasses import dataclass, field, replace
 from copy import deepcopy
 import json
 import os
+import re
 
 
 @dataclass(frozen=True)
@@ -134,13 +135,25 @@ class ProfileBook:
     """Explicit assignments by stable serial or attachment; no hardware guessing."""
     def __init__(self, document=None, base=None):
         document = {} if document is None else deepcopy(document)
-        if not isinstance(document, dict) or set(document) - {'default', 'profiles', 'boards', 'ports'}:
+        if not isinstance(document, dict) or set(document) - {'default', 'profiles', 'boards', 'ports', 'login_defaults'}:
             raise ValueError('invalid profile configuration structure')
         self._base = BoardProfile.from_env() if base is None else base
         self.default = document.get('default', 'default')
         self.profiles = document.get('profiles', {})
         self.boards = document.get('boards', {})
         self.ports = document.get('ports', {})
+        self.login_defaults = document.get('login_defaults', {})
+        if not isinstance(self.login_defaults, dict):
+            raise ValueError('按系统设置的登录默认值必须是对象')
+        for os_id, values in self.login_defaults.items():
+            if (not isinstance(os_id, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,47}', os_id)
+                    or not isinstance(values, dict) or not values
+                    or set(values) - {'console_user', 'console_password', 'ssh_user', 'ssh_password'}
+                    or any(bool({'%s_user' % kind, '%s_password' % kind} & values.keys())
+                           and not {'%s_user' % kind, '%s_password' % kind} <= values.keys()
+                           for kind in ('console', 'ssh'))):
+                raise ValueError('按系统设置登录信息时，请提供有效的系统 ID 和完整账号密码字段')
+            replace(self._base, **values)
         if not isinstance(self.default, str):
             raise ValueError('default profile must be a name')
         for mapping in (self.profiles, self.boards, self.ports):
@@ -190,3 +203,13 @@ class ProfileBook:
 
     def resolve(self, serial='', port=''):
         return self._make(self.boards.get(serial, self.ports.get(port, self.default)))
+
+    def login_profile(self, profile, os_id):
+        defaults = self.login_defaults.get(os_id, {})
+        assigned = self.profiles.get(profile.name, {})
+        values = {}
+        for kind in ('console', 'ssh'):
+            user, password = kind + '_user', kind + '_password'
+            if user in defaults and user not in assigned and password not in assigned:
+                values.update({user: defaults[user], password: defaults[password], kind + '_login_override': True})
+        return replace(profile, **values) if values else profile

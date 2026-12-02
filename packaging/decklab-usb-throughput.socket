@@ -1,0 +1,14 @@
+[Unit]
+Description=DeckLab USB throughput sampling socket
+
+[Socket]
+ListenStream=/run/decklab-usb-throughput.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=decklab
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

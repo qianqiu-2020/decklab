@@ -119,6 +119,32 @@ class HardwareTaskTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(marker.exists())
 
+    def test_registered_relay_uses_existing_task_authorization_and_audit(self):
+        from contextlib import contextmanager
+        from decklab_core.serial_relay import coil_frame
+        cfg = {'provider': 'serial-relay', 'port': 'COM254', 'unit': 1, 'slot': 2, 'actions': {'reset': True}}
+        self.manager.hardware = HardwareBook({'boards': {self.device.serial: {'control': cfg}}})
+        expected = coil_frame(1, 2, True)
+        frames = []
+        @contextmanager
+        def simulated_port(*args):
+            def write(data):
+                frames.append(data)
+                return len(data)
+            yield write, lambda count: expected
+
+        with mock.patch('decklab_core.serial_relay._port_io', simulated_port):
+            self.assertIn(self.start('fixture-agent').status, (403, 423))
+            self.assertEqual(frames, [])
+            task = self.finish(self.start())
+        self.assertEqual(task['state'], 'completed', task)
+        self.assertEqual(task['outcome'], 'acknowledged')
+        self.assertEqual(task['result']['control']['provider'], 'serial-relay')
+        self.assertEqual(task['result']['control']['slot'], 2)
+        self.assertEqual(frames, [expected])
+        self.assertEqual([row['action'] for row in self.store.events(self.device.serial)][:2],
+                         ['hardware-complete', 'hardware-start'])
+
     def test_stale_web_wiring_confirmation_cannot_start_a_task(self):
         self.configure('pass')
         result = self.start(wiring_revision='previous-slot')

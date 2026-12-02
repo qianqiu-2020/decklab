@@ -1,0 +1,15 @@
+{
+  "boards": {
+    "971229f5-e460-45d6-baf2-e1cb4949bdf2": {
+      "control": {
+        "provider": "redfish",
+        "url": "https://rack-bmc.example.test",
+        "system_id": "Node1",
+        "system_uuid": "971229f5-e460-45d6-baf2-e1cb4949bdf2",
+        "credentials_file": "/etc/decklab/redfish-credentials.json",
+        "actions": ["power-on", "power-off", "reset"],
+        "allow_agent": false
+      }
+    }
+  }
+}

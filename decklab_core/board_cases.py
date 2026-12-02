@@ -19,11 +19,14 @@ from .board_maintenance import maintenance_for
 from .flash_store import FlashStore, validate_request
 from .tasks import TaskCancelled, TaskError
 
+PICO_ITX_MODEL = 'SpacemiT K3 Pico-ITX'
+COM260_IFX_MODEL = 'SpacemiT K3 CoM260 IFX'
+
 BUILTIN_CASES = (
     {'id': 'reboot-aging', 'name': '软件重启老化（NOR → UFS → Debian）', 'kind': 'builtin',
      'description': '每轮软件重启一次，检查新启动编号和 NOR → UFS → Debian 启动路径。',
      'steps': [
-         '执行前核对板卡序列号、启动编号、固件版本、EFI 启动项、ESP 和 Kingston TY7B-128 UFS 根盘。',
+         '执行前核对板卡序列号、启动编号、固件版本、EFI 启动项、ESP 和实际 UFS 根盘。',
          '在板上执行 systemctl --no-block reboot，通过串口观察 NOR 启动记录。',
          '重新连接后确认 Linux 启动编号改变、multi-user.target 已启动，且固件、EFI 启动项、ESP 与实际根盘仍匹配起始记录。',
      ],
@@ -53,6 +56,7 @@ MAX_SERIAL = 8 * 1024 * 1024
 BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 USB_PORT = re.compile(r'[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*')
 WINDOWS_ADB_BINDING = re.compile(r'win-[0-9a-f]{32}')
+WINDOWS_ADB_START_TIMEOUT = 8
 UART = re.compile(r'ttyS\d{1,3}')
 START_REJECTED = re.compile(
     r'^Failed to start transient service unit: (?:Cannot set property\b.*|Unknown property\b.*|'
@@ -203,24 +207,31 @@ def select_transport(output, port):
 
 def adb_command(executable, *args, timeout=10):
     return subprocess.run([executable, *args], capture_output=True, text=True, errors='replace', timeout=timeout,
-                          env={**os.environ, 'ADB_SERVER_SOCKET': 'tcp:127.0.0.1:5037'})
+                          env={**os.environ, 'ADB_SERVER_SOCKET': platform_tools.LOCAL_ADB_SOCKET})
 
 
 class AdbTransportUnavailable(ConnectionError):
     """No online transport could be identified for the requested board."""
 
 
-def adb_listing(executable):
-    result = adb_command(executable, 'devices', '-l', timeout=3)
+def adb_listing(executable, *, timeout=3):
+    result = adb_command(executable, 'devices', '-l', timeout=timeout)
     if result.returncode:
         raise ConnectionError('无法读取控制机的 USB 调试连接')
     return result.stdout
 
 
-def transport_identity(executable, endpoint, timeout):
+def transport_identity(executable, endpoint, timeout, *, usage_serials=()):
+    extra = ''
+    if usage_serials:
+        from .board_usage import COMMAND, HOST_KEYS
+        patterns = '|'.join(map(shlex.quote, usage_serials))
+        extra = f'\ncase "$serial" in {patterns})\n{COMMAND}{HOST_KEYS};;\nesac'
     try:
         response = adb_command(executable, '-t', endpoint, 'shell',
-            IDENTITY + "printf 'uid='; id -u; printf 'consoles='; cat /sys/class/tty/console/active",
+            IDENTITY + "printf 'uid='; id -u; printf 'consoles='; cat /sys/class/tty/console/active; "
+            "if [ -r /proc/device-tree/model ]; then printf 'model='; "
+            "tr -d '\\000' </proc/device-tree/model; printf '\\n'; fi" + extra,
             timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return {}
@@ -230,7 +241,9 @@ def transport_identity(executable, endpoint, timeout):
 class AdbDiscoveryScan:
     """One discovery pass. Each ADB transport in its listing is probed at most once."""
     def __init__(self, executable):
-        self.listing = adb_listing(executable)
+        # The discovery pass may start adb.exe and initialize WinUSB before it
+        # can return its first listing. Live command revalidation stays short.
+        self.listing = adb_listing(executable, timeout=WINDOWS_ADB_START_TIMEOUT if sys.platform == 'win32' else 3)
         self.executable = executable
         self._lock = threading.Lock()
         self._endpoint_locks = {}
@@ -286,7 +299,6 @@ def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_
     registered_port = registered['usb_port'] if registered else None
     stage = on_stage or (lambda *args: None)
     stage('listing-adb-usb', registered_port)
-    listing = scan.listing if scan is not None else adb_listing(executable)
     if sys.platform == 'win32' and (registered_port is None or WINDOWS_ADB_BINDING.fullmatch(registered_port)):
         from .adb_session import usb_endpoints as local_usb_endpoints
         # Windows ADB may omit the bus path. Enumerate only USB transports,
@@ -294,10 +306,16 @@ def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_
         binding = 'win-' + hashlib.sha256(serial.encode('utf-8')).hexdigest()[:32]
         if registered_port not in (None, binding):
             raise AdbTransportUnavailable('Windows ADB 绑定与当前板号不一致')
-        if scan is not None:
-            endpoints = scan.windows_usb_endpoints(usb_endpoints or local_usb_endpoints)
-        else:
-            endpoints = (usb_endpoints or local_usb_endpoints)()
+        discover = usb_endpoints or local_usb_endpoints
+        try:
+            if scan is None:
+                # Direct operations may be the first request after Windows starts.
+                adb_listing(executable, timeout=WINDOWS_ADB_START_TIMEOUT)
+                endpoints = discover()
+            else:
+                endpoints = scan.windows_usb_endpoints(discover)
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+            raise AdbTransportUnavailable('无法读取 Windows 控制机的 USB 调试连接') from error
         matches = []
         deadline = time.monotonic() + 8
         stage('matching-adb-board')
@@ -313,6 +331,7 @@ def find_transport(executable, serial, registered, *, usb_endpoints=None, allow_
             raise AdbTransportUnavailable('无法唯一确认 Windows USB 调试连接对应的板号')
         stage('verified-adb-port', binding)
         return matches[0]
+    listing = scan.listing if scan is not None else adb_listing(executable)
     online_ports = {
         field[4:] for fields in map(str.split, listing.splitlines()) if len(fields) >= 2 and fields[1] == 'device'
         for field in fields[2:]
@@ -384,20 +403,27 @@ def resolve_connection(executable, serial, registered):
     consoles = [name for name in facts.get('consoles', '').split() if UART.fullmatch(name)]
     if len(consoles) != 1:
         raise ConnectionError('无法唯一确认板端串口控制台，请在硬件配置中登记接线')
-    return {'usb_port':port, 'uart':'/dev/' + consoles[0], 'cases':['rtc-wake']}
+    cases = ['reboot-aging', 'rtc-wake'] if facts.get('model') == COM260_IFX_MODEL else ['rtc-wake']
+    return {'usb_port':port, 'uart':'/dev/' + consoles[0], 'cases':cases}
 
 
 def adb_binding(manager, device, scan=None):
     """Return the currently verified USB path for a board."""
     serial, generation = device.serial, device.connection_id
+    if getattr(device, 'simulated', False) is True:
+        raise TaskError('演示设备没有物理 USB 接线', 409)
     if not serial or not device.present or manager.store.has_conflict(serial):
         raise TaskError('板卡尚未在线或身份有冲突', 409)
     executable = platform_tools.adb_executable()
     if not executable:
         raise TaskError('控制机缺少 adb', 503)
+    previous_wiring = getattr(device, 'adb_wiring', None)
     try:
         port, _, facts = find_transport(executable, serial, manager.hardware.board_tests.get(serial), allow_relocation=True, scan=scan)
     except ConnectionError as error:
+        if (scan is None and device.connection_id == generation
+                and getattr(device, 'adb_wiring', None) is previous_wiring):
+            device.adb_wiring = {}
         raise TaskError(str(error), 409) from error
     except (OSError, subprocess.TimeoutExpired) as error:
         raise TaskError('控制机暂时无法读取 USB 调试连接', 503) from error
@@ -405,6 +431,10 @@ def adb_binding(manager, device, scan=None):
             or device.serial != serial or device.connection_id != generation
             or not device.present or manager.store.has_conflict(serial)):
         raise TaskError('USB 连接已变化，请重新检测', 409)
+    if scan is None:
+        from .usb_topology import remember_adb_wiring, usb_device
+        observation = usb_device(port)
+        remember_adb_wiring(manager, device, serial, generation, port, observation.get('generation'))
     return {'serial': serial, 'connection_id': generation, 'usb_port': port, 'boot_id': facts['boot_id']}
 
 
@@ -427,16 +457,18 @@ def case_availability(manager, device):
 def verify_boot(facts, expected=None):
     root = facts.get('root', '').split()
     entry, esp = facts.get('entry', ''), facts.get('esp_partuuid', '')
-    if (facts.get('model') != 'SpacemiT K3 Pico-ITX' or facts.get('multi_user') != 'active'
+    model = facts.get('model')
+    disk_model = facts.get('disk_model', '').strip()
+    if (model not in (PICO_ITX_MODEL, COM260_IFX_MODEL) or facts.get('multi_user') != 'active'
             or facts.get('distribution', '').strip('"') != 'debian' or not facts.get('firmware')
             or len(root) != 3 or root[1] != 'ext4' or 'rw' not in root[2].split(',')
             or not re.search(r'(?:\.ufshc|/ufs@[^/]*)(?:/|$)', facts.get('root_path', ''))
-            or facts.get('disk_model', '').strip() != 'TY7B-128'
+            or not disk_model or model == PICO_ITX_MODEL and disk_model != 'TY7B-128'
             or '/UFS(' not in entry or not BOOT_ID.fullmatch(esp.lower())
             or not BOOT_ID.fullmatch(root[0].lower())
             or '/HD(' in entry and esp.lower() not in entry.lower()):
         raise ValueError('未确认从预期的 UFS 启动项和根盘进入 Debian 多用户状态')
-    identity = (facts['firmware'], root[0], esp, entry)
+    identity = (model, facts['firmware'], root[0], esp, entry, disk_model)
     if expected is not None and identity != expected:
         raise ValueError('固件、EFI 启动项、ESP 或根盘与起始基线不一致')
     return identity
@@ -812,14 +844,14 @@ def start(manager, device, payload, actor):
         return manager.tasks.store.get(previous)
     if not executable:
         raise TaskError('控制机缺少 adb', 409)
-    if case == 'reboot-aging' and (not registered or case not in registered['cases']):
-        raise TaskError('软件重启老化用例需要配置预期的启动环境', 409)
     try:
         row = resolve_connection(executable, device.serial, registered)
     except ConnectionError as error:
         raise TaskError(str(error), 409) from error
     except (OSError, subprocess.TimeoutExpired) as error:
         raise TaskError('USB 调试连接暂时不可用，请重试检测', 409) from error
+    if case == 'reboot-aging' and case not in row['cases']:
+        raise TaskError('软件重启老化用例需要配置预期的启动环境', 409)
     custom = None
     if custom_case:
         with manager.store.lock:

@@ -1,6 +1,7 @@
 import base64
 import json
 from pathlib import Path
+from subprocess import TimeoutExpired
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -8,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import Mock, mock_open, patch
 
-from decklab_core.board_cases import AdbDiscoveryScans, BoardCase, SerialEvidence, adb_binding, config, find_transport, library, resolve_connection, save_case, select_transport, verify_boot
+from decklab_core.board_cases import AdbDiscoveryScans, BoardCase, SerialEvidence, adb_binding, adb_listing, config, find_transport, library, resolve_connection, save_case, select_transport, verify_boot
 from decklab_core import board_case_target
 from decklab_core.board_case_target import run_command
 from decklab_core.board_maintenance import maintenance_for
@@ -186,6 +187,23 @@ class BoardCasesTests(unittest.TestCase):
             registered = {'usb_port':'2-1.3','uart':'/dev/ttyS0','cases':['reboot-aging']}
             self.assertEqual(resolve_connection('/fixture/adb', SERIAL, registered)['cases'], ['reboot-aging', 'rtc-wake'])
 
+    def test_windows_discovery_has_a_cold_start_budget_without_slowing_live_lookup(self):
+        def listing(executable, *args, timeout):
+            if timeout <= 3:
+                raise TimeoutExpired(executable, timeout)
+            return SimpleNamespace(returncode=0, stdout='fixture device transport_id:3')
+
+        with patch('decklab_core.board_cases.sys.platform', 'win32'), \
+                patch('decklab_core.platform_tools.adb_executable', return_value='adb.exe'), \
+                patch('decklab_core.board_cases.adb_command', side_effect=listing) as execute:
+            scans = AdbDiscoveryScans()
+            scan = scans.get(scans.start())
+            self.assertEqual(scan.listing, 'fixture device transport_id:3')
+            execute.assert_called_once_with('adb.exe', 'devices', '-l', timeout=8)
+            with self.assertRaises(TimeoutExpired):
+                adb_listing('adb.exe')
+            execute.assert_called_with('adb.exe', 'devices', '-l', timeout=3)
+
     def test_two_boards_share_one_discovery_scan_but_live_lookup_reads_again(self):
         from collections import Counter
         from concurrent.futures import ThreadPoolExecutor
@@ -244,10 +262,12 @@ class BoardCasesTests(unittest.TestCase):
             self.assertEqual(row, {'usb_port': '2-3.3', 'uart': '/dev/ttyS0', 'cases': ['reboot-aging', 'rtc-wake']})
             self.assertEqual(registered['usb_port'], '2-1.2.3')
             manager = SimpleNamespace(store=SimpleNamespace(has_conflict=lambda serial: False),
-                                      hardware=SimpleNamespace(board_tests={SERIAL: registered}))
+                                      hardware=SimpleNamespace(board_tests={SERIAL: registered}),
+                                      remember_adb_usb_path=Mock())
             device = SimpleNamespace(serial=SERIAL, connection_id='fixture', present=True)
             with patch('decklab_core.platform_tools.adb_executable', return_value='/fixture/adb'):
                 self.assertEqual(adb_binding(manager, device)['usb_port'], '2-3.3')
+            manager.remember_adb_usb_path.assert_called_once_with(SERIAL, '2-3.3')
             reported['81'] = SERIAL
             with self.assertRaisesRegex(ConnectionError, '多个 USB 调试连接'):
                 find_transport('/fixture/adb', SERIAL, registered, allow_relocation=True)
@@ -289,6 +309,23 @@ class BoardCasesTests(unittest.TestCase):
         for changed in ({'root_path':'/fixture/nvme'}, {'entry':'UEFI NVMe'}, {'root':BOOT1+' ext4 ro'},
                         {'firmware':'0.0.2'}, {'esp_partuuid':BOOT1}):
             with self.assertRaises(ValueError):
+                verify_boot(dict(facts, **changed), baseline)
+
+    def test_com260_ifx_discovers_reboot_case_and_keeps_its_ufs_identity(self):
+        model = 'SpacemiT K3 CoM260 IFX'
+        identity = {'serial': SERIAL, 'boot_id': BOOT1, 'uid': '0', 'consoles': 'tty0 ttyS0', 'model': model}
+        with patch('decklab_core.board_cases.find_transport', return_value=('2-3.3', '3', identity)):
+            row = resolve_connection('/fixture/adb', SERIAL, None)
+        self.assertEqual(row, {'usb_port': '2-3.3', 'uart': '/dev/ttyS0', 'cases': ['reboot-aging','rtc-wake']})
+        facts = {'model': model, 'multi_user': 'active', 'distribution': 'debian',
+                 'firmware': '0.0.56', 'root': BOOT1+' ext4 rw', 'root_path': '/fixture/c0e00000.ufshc/host0',
+                 'disk_model': 'YMTC', 'esp_partuuid': BOOT2,
+                 'entry': 'UEFI YMTCMemoryMapped(11,0xc0e00000,0xc0e3ffff)/UFS(0,0x00)'}
+        baseline = verify_boot(facts)
+        self.assertEqual(verify_boot(facts, baseline), baseline)
+        for changed in ({'model': 'SpacemiT K3 BS01DCMA'}, {'disk_model': 'different UFS'},
+                        {'entry': 'UEFI NVMe'}, {'root_path': '/fixture/nvme'}):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
                 verify_boot(dict(facts, **changed), baseline)
 
     def fake_case(self):

@@ -8,7 +8,7 @@ const vm = require('node:vm');
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag; this.children = []; this.events = {}; this.dataset = {};
-    this.value = ''; this.attributes = {}; this._text = ''; this.classes = new Set();
+    this.value = ''; this.attributes = {}; this._text = ''; this.classes = new Set(); this.style = {};
     this.classList = { toggle: (name, value) => value ? this.classes.add(name) : this.classes.delete(name),
       remove: name => this.classes.delete(name) };
   }
@@ -30,27 +30,51 @@ class Element {
   }
   click() { if (!this.disabled) this.emit('click'); }
   focus() { this.focused = true; }
-  getBoundingClientRect() { return this.rect || {top:100,height:100,bottom:200,left:0,width:100,right:100}; }
+  remove() {
+    const siblings = this.parentNode.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  getBoundingClientRect() {
+    if (this.rect) return this.rect;
+    const top = this.parentNode ? this.parentNode.children.indexOf(this) * 100 : 0;
+    return {top,height:100,bottom:top+100,left:0,width:100,right:100};
+  }
 }
 
 function harness(storage = new Map()) {
   const elements = new Map(), requests = [], opened = [];
   const byId = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
-  const context = { document: { createElement: name => new Element(name) }, location: { hash: '' },
-    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) } };
+  const doc = Object.assign(new Element('document'), {createElement: name => new Element(name),
+    createElementNS: (_, name) => new Element(name), body: new Element('body')});
+  const grid = byId('grid');
+  grid.rect = {top:0,bottom:600,height:600,left:0,right:400,width:400};
+  let seq = 0;
+  const timers = new Map();
+  const context = { document: doc, location: { hash: '' }, addEventListener() {}, innerWidth:400, innerHeight:600,
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    setTimeout: (run, delay) => { const id = ++seq; timers.set(id, {run,delay}); return id; },
+    clearTimeout: id => timers.delete(id) };
   context.window = context;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/devices.js'), 'utf8'), context);
   const controller = context.DeckLabDevices.create({ byId,
-    fetch: () => new Promise(resolve => requests.push(payload => resolve({ json: () => Promise.resolve(payload) }))),
+    fetch: url => new Promise(resolve => requests.push(Object.assign(
+      payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url}))),
     formatBytes: number => String(number || 0), age: () => 'now', open: key => opened.push(key),
     getView: () => null, isCurrent: () => false, loadSessions() {}, loadActivity() {}, renderInfo() {} });
-  return { byId, controller, opened, storage,
+  const card = key => grid.children.find(item => item.dataset.key === key);
+  function pointer(name, x, y, target = doc) {
+    return target.emit(name, {pointerType:'mouse', pointerId:1, isPrimary:true, button:0, clientX:x, clientY:y});
+  }
+  return { byId, controller, opened, storage, card, pointer, doc, grid, requests, bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
     async poll(devices, warnings) { controller.poll(); requests.shift()({ devices, usb_serial_warnings:warnings }); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); },
     cards: () => byId('grid').children,
     order: () => byId('grid').children.map(card => card.dataset.key),
-    button(key, control) {
-      const card = byId('grid').children.find(item => item.dataset.key === key);
-      return card.children.at(-1).children.find(item => item.dataset.orderControl === control);
+    move: (key, direction) => card(key).emit('keydown', {altKey:true,key:direction === 'up' ? 'ArrowUp' : 'ArrowDown'}),
+    hold() {
+      const entry = [...timers.entries()].find(([, item]) => item.delay === 350);
+      if (!entry) return false;
+      timers.delete(entry[0]); entry[1].run(); return true;
     } };
 }
 
@@ -106,35 +130,35 @@ test('a filtered manual move starts from the displayed status order and keeps hi
   const h=harness(), archived=board('H',{alive:false,state:'offline'}), port=pending('new');
   await h.poll([archived,board('A'),board('B'),port]);
   const filter=h.byId('device-filter');filter.value='active';filter.emit('change');
-  h.button('A','up').click();assert.equal(h.byId('device-sort').value,'manual');
+  h.move('A', 'up');assert.equal(h.byId('device-sort').value,'manual');
   filter.value='all';filter.emit('change');
   assert.deepEqual(h.order(),['A',port.key,'B','H']);
   h.byId('device-sort').value='status';h.byId('device-sort').emit('change');
   assert.deepEqual(h.order(),[port.key,'A','B','H']);
 });
 
-test('move buttons save personal order across reload and online changes without selecting a board', async () => {
+test('keyboard reorder saves personal order across reload and online changes without selecting a board', async () => {
   const storage = new Map(), h = harness(storage);
   await h.poll([board('A'), board('B'), board('C', { alive: false, state: 'offline' })]);
   assert.deepEqual(h.order(), ['A', 'B', 'C']);
-  h.button('C', 'up').click();
+  h.move('C', 'up');
   assert.deepEqual(h.order(), ['A', 'C', 'B']);
   assert.deepEqual(h.opened, []);
-  assert.ok(h.button('C', 'up').focused);
+  assert.ok(h.card('C').focused);
   await h.poll([board('A', { alive: false, state: 'offline' }), board('B'), board('C'), board('D')]);
   assert.deepEqual(h.order(), ['A', 'C', 'B', 'D']);
   const reloaded = harness(storage);
   await reloaded.poll([board('B'), board('A'), board('D'), board('C')]);
   assert.deepEqual(reloaded.order(), ['A', 'C', 'B', 'D']);
-  assert.equal(reloaded.button('A', 'up').disabled, true);
-  assert.equal(reloaded.button('D', 'down').disabled, true);
+  reloaded.move('A', 'up'); reloaded.move('D', 'down');
+  assert.deepEqual(reloaded.order(), ['A', 'C', 'B', 'D']);
 });
 
 test('filtered moves preserve hidden positions and keyboard movement keeps focus', async () => {
   const h = harness();
   await h.poll([board('A', { label: 'group-A' }), board('B'), board('C', { label: 'group-C' }), board('D')]);
   h.byId('device-search').value = 'group'; h.byId('device-search').emit('input');
-  const event = h.button('C', 'up').emit('keydown', { altKey: true, key: 'ArrowUp' });
+  const event = h.move('C', 'up');
   assert.equal(event.prevented, true); assert.equal(event.stopped, true);
   assert.deepEqual(h.order(), ['C', 'A']);
   h.byId('device-search').value = ''; h.byId('device-search').emit('input');
@@ -145,7 +169,7 @@ test('filtered moves preserve hidden positions and keyboard movement keeps focus
 test('device shortcuts follow visible personal order, wrap, and ignore missing slots', async () => {
   const h = harness();
   await h.poll([board('A'), board('B', {alive:false,state:'offline'}), board('C')]);
-  h.button('C', 'up').click(); h.button('C', 'up').click();
+  h.move('C', 'up'); h.move('C', 'up');
   h.byId('device-filter').value = 'online'; h.byId('device-filter').emit('change');
   assert.deepEqual(h.order(), ['C','A']);
   assert.equal(h.controller.jump(0, 1), true);
@@ -162,7 +186,7 @@ test('pending aliases remain visible and identification adopts attachment order 
   const h = harness();
   await h.poll([board('A'), pending('slot2', { attachment_label: '左侧板' }), board('OLD', { alive: false, state: 'offline', last_path: 'slot2' })]);
   h.byId('device-sort').value = 'manual'; h.byId('device-sort').emit('change');
-  h.button('pending-slot2', 'up').click();
+  h.move('pending-slot2', 'up');
   assert.ok(h.cards()[0].textContent.includes('左侧板'));
   assert.deepEqual(h.order(), ['pending-slot2', 'A', 'OLD']);
   await h.poll([board('NEW', { by_path: 'slot2' }), board('A'), board('OLD', { alive: false, state: 'offline', last_path: 'slot2' })]);
@@ -174,7 +198,7 @@ test('pending aliases remain visible and identification adopts attachment order 
 test('renaming preserves serial order and reconnecting a known archive does not move its saved position', async () => {
   const h = harness();
   await h.poll([board('A'), board('B'), board('C', { alive: false, state: 'offline' }), pending('slot')]);
-  h.button('pending-slot', 'up').click();
+  h.move('pending-slot', 'up');
   await h.poll([board('A', { key: 'renamed-A', label: 'renamed-A' }), board('B'), board('C', { by_path: 'slot' })]);
   assert.deepEqual(h.order(), ['renamed-A', 'B', 'C']);
 });
@@ -182,7 +206,7 @@ test('renaming preserves serial order and reconnecting a known archive does not 
 test('download USB badges preserve serial-offline state and personal order across attachment changes', async () => {
   const h = harness(), download = board('USB', { alive: false, state: 'offline', flash_connected: true, flash_mode: 'fastboot' });
   await h.poll([board('A'), download]);
-  h.button('USB', 'up').click();
+  h.move('USB', 'up');
   const card = h.cards()[0];
   assert.deepEqual(h.order(), ['USB', 'A']);
   assert.ok(card.className.includes('offline'));
@@ -196,6 +220,318 @@ test('download USB badges preserve serial-offline state and personal order acros
   assert.ok(h.cards()[0].textContent.includes('历史设备'));
   assert.ok(!h.cards()[0].textContent.includes('USB 下载模式'));
   assert.ok(h.cards()[0].textContent.includes('上次检测刷机 USB：now'));
+  await h.poll([board('A'), { ...download, usb_wiring:{flash:{state:'last_verified',path:'2-3.3'}} }]);
+  assert.ok(!h.cards()[0].textContent.includes('USB 下载模式'));
+  assert.doesNotMatch(h.cards()[0].textContent, /USB 接线|2-3\.3/);
+  assert.match(h.controller.renderWiring(h.controller.find('USB')).textContent, /刷机口 · 2-3\.3.*当前下载模式未核实/);
+});
+
+test('a powered-off Redfish system remains discoverable without claiming an active UART', async () => {
+  const h = harness();
+  const server = board('Rack', {alive:false, state:'offline', dev:'',
+    management:{provider:'redfish', reachable:true, power_state:'Off'}});
+  await h.poll([server]);
+  h.byId('device-filter').value = 'online';
+  h.byId('device-filter').emit('change');
+  assert.deepEqual(h.order(), ['Rack']);
+  assert.equal(h.byId('count-online').textContent, '1');
+  assert.match(h.cards()[0].textContent, /BMC 在线.*Redfish · 电源状态 Off/);
+  await h.poll([Object.assign({}, server, {management:{provider:'redfish', reachable:false, power_state:'Unknown'}})]);
+  assert.deepEqual(h.order(), []);
+  assert.equal(h.byId('count-history').textContent, '1');
+});
+
+test('USB wiring labels distinguish a live path from registered and historical paths and are searchable', async () => {
+  const h = harness(), pico = board('Pico', {connection_id:'attached', usb_wiring:{
+    serial:{state:'identified',device:'/dev/ttyUSB0',path:'3-4.2',speed_mbps:12},
+    adb:{state:'registered',path:'2-3.3'}, flash:{state:'last_verified',path:'3-4.4.2',mode:'loader'}
+  }});
+  await h.poll([pico, board('Other')]);
+  assert.doesNotMatch(h.cards()[0].textContent, /USB 接线|3-4\.2/);
+  const wiring = h.controller.renderWiring(h.controller.find('Pico'));
+  assert.match(wiring.textContent, /串口 · 3-4\.2.*ADB · 2-3\.3 · 仅登记.*刷机口 · 3-4\.4\.2.*当前下载模式未核实/);
+  wiring.children[0].click();
+  await h.poll([pico, board('Other')]);
+  assert.equal(h.controller.renderWiring(h.controller.find('Pico')).open, true);
+  assert.match(wiring.textContent, /USB 总线 3 › 主机端口 4 › 集线器端口 2全速 12 Mb\/s/);
+  h.byId('device-search').value = '3-4.4.2';
+  h.byId('device-search').emit('input');
+  assert.deepEqual(h.order(), ['Pico']);
+});
+
+test('a shared physical USB path stays in the same label when changing modes', async () => {
+  const h = harness();
+  const device = (adb, flash, flashPath = '2-3.1') => board('CoM', {usb_wiring:{
+    adb:{state:adb,path:'2-3.1'}, flash:{state:flash,path:flashPath,mode:'loader'}
+  }});
+  const wiring = () => h.controller.renderWiring(h.controller.find('CoM'));
+  const summary = () => wiring().children[0].textContent;
+  await h.poll([device('verified', 'last_verified', '3-4.1')]);
+  const inAdb = summary();
+  assert.match(inAdb, /ADB \/ 刷机口 · 2-3\.1/);
+  assert.doesNotMatch(wiring().textContent, /3-4\.1|当前下载模式未核实/);
+  await h.poll([device('last_verified', 'verified')]);
+  assert.equal(summary(), inAdb);
+  assert.match(wiring().textContent, /当前 ADB 未核实/);
+});
+
+test('workbench displays only three timestamped outputs and current resource values', async () => {
+  const h = harness(), now = Math.floor(Date.now()/1000);
+  await h.poll([board('A', {recent_output:[
+    {text:'old line', at:now-40}, {text:'--- 历史结束 ---', at:now-30},
+    {text:'kernel', at:now-20}, {text:'service', at:now-10}, {text:'login:', at:now}
+  ], system_usage:{sampled_at:now,source:'ssh',cpu_cores:{used:.64,total:16,models:[
+    {name:'X100',count:8,used:.16,percent:2},{name:'A100',count:8,used:.48,percent:6}]},
+    memory:{used_kib:2097152,total_kib:8388608}, disk:{used_kib:41943040,total_kib:104857600},
+    trend:[[now-60,3,24,40,{X100:1,A100:5}],[now,4,25,40,{X100:2,A100:6}]]}}),
+    board('K1', {system_usage:{sampled_at:now,source:'serial',cpu_cores:{used:.3,total:8,models:[{name:'X60',count:8}]}}}),
+    board('Unknown core model', {system_usage:{sampled_at:now,cpu_cores:{used:.8,total:4,models:[]}}})]);
+  const activity=h.cards()[0].children.find(node => node.className==='device-activity');
+  assert.deepEqual(activity.children.map(row=>row.children.at(-1).textContent), ['kernel','service','login:']);
+  assert.ok(activity.children.every(row=>row.children[0].tagName==='time' && row.children[0].dateTime));
+  const usage=h.cards()[0].children.find(node=>node.className==='device-usage');
+  assert.match(usage.textContent, /X1000\.16 \/ 8 核 · 2%A1000\.48 \/ 8 核 · 6%/);
+  assert.doesNotMatch(usage.textContent, /CPU|16 核/);
+  assert.match(usage.textContent, /内存2\.0 \/ 8\.0 GiB磁盘 \/40\.0 \/ 100\.0 GiB采样.*SSH/);
+  const history = usage.children.find(node=>node.className==='device-usage-history-link');
+  assert.equal(history.textContent,'性能历史');
+  assert.match(history.children[0].children[0].attributes.href, /#i-cpu-2$/);
+  assert.equal(usage.children[0].children.filter(row=>row.children.some(el=>el.tagName==='canvas')).length,4);
+  const k1=h.cards()[1].children.find(node=>node.className==='device-usage');
+  assert.match(k1.textContent, /X600\.3 \/ 8 核.*串口/);
+  assert.match(h.cards()[2].children.find(node=>node.className==='device-usage').textContent, /CPU0\.8 \/ 4 核/);
+});
+
+test('archived output is displayed with a calendar date for a previous day', async () => {
+  const h = harness();
+  const previous = new Date(Date.now() - 2 * 86400000);
+  await h.poll([board('A', {alive:false,state:'offline',recent_output:[
+    {text:'last archived board output',at:previous.getTime()/1000,archived:true},
+  ]})]);
+  const activity=h.cards()[0].children.find(node => node.className==='device-activity');
+  const time=activity.children[0].children[0];
+  assert.equal(time.dateTime,previous.toISOString());
+  assert.match(time.textContent, /\d.*\d.*\s\d.*:/);
+  assert.match(activity.textContent, /last archived board output/);
+});
+
+test('only metrics above 80 percent are marked as high usage', async () => {
+  const h = harness(), now = Date.now()/1000;
+  await h.poll([board('A', {system_usage:{sampled_at:now, cpu:77,
+    cpu_cores:{used:12,total:16,models:[{name:'X100',count:8,used:7,percent:87.5},
+      {name:'A100',count:8,used:5,percent:62.5}]},
+    memory:{percent:80,used_kib:80,total_kib:100},disk:{percent:81,used_kib:81,total_kib:100}}})]);
+  const usage = h.cards()[0].children.find(node=>node.className==='device-usage');
+  assert.deepEqual(usage.children[0].children.filter(node=>node.className==='device-usage-high')
+    .map(node=>node.children[0].textContent), ['X100','磁盘 /']);
+});
+
+test('performance history reads back the exact time and percentage of a selected sample', () => {
+  const h = harness(), now = Math.floor(Date.now()/1000);
+  h.controller.renderUsageHistory(board('A',{system_usage:{sampled_at:now,
+    cpu:9.5, memory:{percent:54.8}, disk:{percent:25},
+    trend:[[now-60,6.25,48.3,23.9],[now,9.5,54.8,25]]}}));
+  const host = h.byId('d-usage-history');
+  const tabs = host.children.find(node=>node.className==='usage-metrics');
+  tabs.children.find(node=>node.textContent==='内存').emit('click');
+  const body = host.children.find(node=>node.className==='usage-inspector');
+  const summary = body.children.find(node=>node.className==='usage-summary');
+  const slider = body.children.find(node=>node.className==='usage-history-slider');
+  assert.equal(summary.children[0].children[1].textContent,'54.8%');
+  slider.value='0';slider.emit('input');
+  assert.equal(summary.children[0].children[1].textContent,'48.3%');
+  assert.equal(summary.children[0].children[2].dateTime,new Date((now-60)*1000).toISOString());
+  assert.match(slider.attributes['aria-valuetext'], /48\.3%$/);
+});
+
+test('offline performance history loads longer ranges without applying stale responses', async () => {
+  const h = harness(), now = Math.floor(Date.now()/1000);
+  const offline = board('A', {alive:false,state:'offline'});
+  h.controller.renderUsageHistory(offline);
+  const host = h.byId('d-usage-history');
+  const select = host.children[0].children[0];
+  select.value = 'week';
+  select.emit('change');
+  assert.match(h.requests[0].url, /key=A&serial=A&range=hour$/);
+  assert.match(h.requests[1].url, /key=A&serial=A&range=week$/);
+  const week = h.requests.pop(), hour = h.requests.pop();
+  const sample = (percent, time) => ({cpu:percent, sampled_at:time, trend:[[time,percent,null,null]]});
+  week({start:now-604800, end:now, usage:sample(93.25,now-172800)});
+  await new Promise(resolve => setImmediate(resolve));
+  hour({start:now-3600, end:now, usage:sample(10,now-600)});
+  await new Promise(resolve => setImmediate(resolve));
+  const body = host.children.find(node=>node.className==='usage-inspector');
+  const summary = body.children.find(node=>node.className==='usage-summary');
+  assert.equal(summary.children[0].children[1].textContent,'93.25%');
+  assert.equal(summary.children[0].children[2].dateTime,new Date((now-172800)*1000).toISOString());
+  assert.equal(host.children[0].children[0].value,'week');
+});
+
+test('USB topology shows companion buses once per physical connector and offers a separate Linux view', async () => {
+  const h = harness(), dialog = h.byId('usb-topology-dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  const device = (path, product, bindings = [], children = [], speed = 480) =>
+    ({path, product, device_number:2, drivers:[], bindings, children, speed_mbps:speed});
+  const hubNode = (path, product, children, hub_ports, speed) =>
+    ({...device(path, product, [], children, speed), hub_ports});
+  const serial = {key:'pico', label:'Pico', serial:'DEMO-001', kind:'serial', device:'/dev/ttyUSB1'};
+  const adb = {key:'pico', label:'Pico', kind:'adb', serial:'DEMO-001'};
+  const direct = {key:'direct', label:'Direct', kind:'serial', serial:'DEMO-002', device:'/dev/ttyUSB3'};
+  const ethernet = Object.assign(device('2-4.1', 'AX88179A'), {network:['enxdock']});
+  const offline = Object.assign(device('3-4.3', 'ADB device'), {adb_state:'offline'});
+  const billboard = Object.assign(device('2-4.2', 'USB Billboard Device'), {billboard:true, device_number:47});
+  const disk = Object.assign(device('2-5', 'USB disk', [], [], 5000), {drivers:['uas']});
+  const bluetooth = Object.assign(device('2-6', 'USB radio', [], [], 12), {drivers:['btusb']});
+  const reply = {available:true, buses:[{bus:2, children:[
+    hubNode('2-3', 'Hub', [
+      device('2-3.1', 'FTDI', [serial], [], 12),
+      hubNode('2-3.4', 'Internal hub', [hubNode('2-3.4.2', 'Internal hub', [], 2)], 2)
+    ], 4),
+    hubNode('2-4', 'Dock', [ethernet,billboard], 4, 5000), disk, bluetooth
+  ]}, {bus:3, children:[
+    hubNode('3-4', 'Companion Hub', [
+      device('3-4.2', 'ADB device', [adb], [], 5000), offline,
+      hubNode('3-4.4', 'Internal hub', [
+        device('3-4.4.1', 'Camera'),
+        hubNode('3-4.4.2', 'Internal hub', [device('3-4.4.2.1', 'FTDI', [serial], [], 12)], 2, 5000)
+      ], 2, 5000)
+    ], 4, 5000),
+    hubNode('3-5', 'Dock companion', [], 4),
+    device('3-7', 'FTDI', [direct], [], 12),
+    device('3-8', 'USB 2.0 storage')
+  ]}],
+  physical:[
+    {kind:'dock', connector:'port0', paths:['2-4','3-5'], network:['enxdock']},
+    {kind:'hub', connector:'port1', paths:['2-3','3-4'], downstream_ports:6,
+      slots:[['1','2-3.1'], ['2','3-4.2'], ['3','3-4.3'], ['4.1','3-4.4.1'], ['4.2.1','3-4.4.2.1'], ['4.2.2','']]
+        .map(([port,device_path]) => ({port, paths:['2-3.'+port,'3-4.'+port], device_path}))},
+    {kind:'direct_serial', paths:['3-7']}
+  ], port_protocols:{
+    '2-3.1':480, '3-4.1':5000, '2-3.3':5000, '3-4.3':480, '3-4.4.2.2':5000,
+    '2-4.2':5000, '3-5':5000, '3-7':480, '3-8':480,
+  }, recorded:[
+    {key:'pico', label:'Pico', serial:'DEMO-001', kind:'flash', path:'2-3.2', state:'last_verified'},
+    {key:'old', label:'Old Board', kind:'flash', path:'2-3.3', state:'last_verified'},
+    {key:'saved', label:'Saved Board', kind:'adb', path:'2-3.4.2.2', state:'registered'},
+    {key:'missing', label:'Missing Hub Board', kind:'flash', path:'2-17.4', state:'last_verified'}
+  ]};
+  let resolve;
+  h.bindUsbTopology(h.byId, route => {
+    assert.equal(route, '/api/usb-topology');
+    return new Promise(done => { resolve = response => done({ok:true, json:async () => response}); });
+  }, key => h.opened.push(key));
+  h.byId('b-usb-topology').click();
+  resolve(reply);
+  await new Promise(done => setImmediate(done));
+  const tree = h.byId('usb-topology-tree');
+  const physicalPanel = h.byId('usb-topology-physical');
+  const physical = h.byId('usb-topology-connections');
+  assert.equal(tree.hidden, true);
+  assert.equal(tree.textContent, '');
+  assert.equal(physicalPanel.hidden, false);
+  assert.equal(physical.children.length, 3);
+  assert.match(physical.textContent, /带网口的 USB 扩展坞.*enxdock/);
+  assert.doesNotMatch(physical.children[0].textContent, /USB 3\.x 口当前走 USB 2\.0/);
+  assert.match(physical.children[1].textContent, /USB-C port1.*USB 集线器.*6 个下游端口.*上联速率超高速 5 Gb\/s高速 480 Mb\/s2-3 \/ 3-4/);
+  const rows = physical.children[1].children[1].children;
+  assert.match(rows[0].textContent, /2-3\.1全速 12 Mb\/s.*Pico · 串口/);
+  assert.match(rows[0].textContent, /全速 12 Mb\/s端口能力 USB 3\.x · ≥5 Gb\/s/);
+  assert.doesNotMatch(rows[0].textContent, /当前走 USB 2\.0/);
+  assert.match(rows[1].textContent, /3-4\.2超高速 5 Gb\/s.*Pico · ADB \/ 刷机口ID pico · SN DEMO-001/);
+  const historyBadge = row => row.children.find(el => el.className?.includes('usb-topology-history'));
+  assert.equal(historyBadge(rows[1]), undefined);
+  assert.deepEqual(Array.from(rows.slice(0,3), row =>
+    row.children.find(el=>el.className==='usb-topology-link-speed').dataset.speedTier), ['full','super','high']);
+  assert.equal(rows[0].children.find(el=>el.textContent==='2-3.1').title,'USB 总线 2 › 主机端口 3 › 集线器端口 1');
+  assert.match(rows[2].textContent, /480 Mb\/s.*ADB 离线/);
+  assert.match(rows[2].textContent, /USB 3\.x 口当前走 USB 2\.0若设备支持 USB 3\.x/);
+  assert.equal(historyBadge(rows[2]).textContent, 'Old Board · 刷机口');
+  assert.match(rows[3].children[0].textContent, /端口 4内置集线器.*2-3\.4.*3-4\.4/);
+  const secondTier = rows[3].children[1].children;
+  assert.match(secondTier[0].textContent, /端口 1.*3-4\.4\.1.*Camera/);
+  assert.match(secondTier[1].children[0].textContent, /端口 2内置集线器.*2-3\.4\.2.*3-4\.4\.2/);
+  assert.equal(secondTier[1].children[1].children[1].textContent, '端口 2空闲端口能力 USB 3.x · ≥5 Gb/sSaved Board · ADB');
+  assert.ok(historyBadge(secondTier[1].children[1].children[1]));
+  assert.match(physical.children[2].textContent, /直连串口.*全速 12 Mb\/s端口能力 USB 2\.0 · 480 Mb\/s.*Direct/);
+  assert.doesNotMatch(physical.children[2].textContent, /端口识别为 USB 2\.0/);
+  const chips=rows.flatMap(row=>row.children.filter(el=>el.tagName==='button' && el.dataset.boardTone !== undefined));
+  assert.equal(chips.length,2);
+  assert.equal(chips[0].dataset.boardTone,chips[1].dataset.boardTone);
+  chips[0].emit('mouseenter');
+  assert.ok(chips.every(chip=>chip.classes.has('same-board')));
+  chips[0].emit('mouseleave');
+  assert.ok(chips.every(chip=>!chip.classes.has('same-board')));
+  assert.doesNotMatch(physical.textContent, /Companion Hub|USB 总线|Missing Hub Board/);
+  assert.match(h.byId('usb-topology-other-devices').textContent, /USB disk/);
+  assert.match(h.byId('usb-topology-other-devices').textContent, /USB 存储驱动 \(uas\).*蓝牙驱动 \(btusb\)/);
+  assert.match(h.byId('usb-topology-other-devices').textContent, /端口识别为 USB 2\.0.*先换一个支持 USB 3\.x 的口/);
+  h.byId('usb-topology-linux-view').click();
+  assert.match(tree.textContent, /USB-C 模式提示设备地址 47/);
+  assert.doesNotMatch(tree.textContent, /Pico · 刷机口|上次核实|仅登记/);
+  h.byId('usb-topology-physical-view').click();
+  h.byId('usb-topology-managed').checked = true;
+  h.byId('usb-topology-managed').emit('change');
+  assert.equal(physical.children.length, 2);
+  const hub = physical.children[0];
+  assert.equal(hub.className, 'usb-topology-card');
+  assert.equal(hub.children[0].className, 'usb-topology-card-head');
+  assert.match(hub.textContent, /内置集线器.*内置集线器.*3-4\.4\.2\.1.*Pico · 串口/);
+  assert.doesNotMatch(physical.textContent, /enxdock|Camera|USB disk|Missing Hub Board/);
+  assert.match(hub.textContent, /Old Board · 刷机口.*ADB 离线/);
+  assert.match(hub.textContent, /端口 2空闲.*Saved Board · ADB/);
+  h.byId('usb-topology-linux-view').click();
+  assert.equal(physicalPanel.hidden, true);
+  assert.equal(tree.hidden, false);
+  const busCards=tree.children[0].children;
+  assert.ok(busCards.every(bus=>bus.className===hub.className && bus.children[0].className===hub.children[0].className));
+  const roots=busCards.flatMap(bus=>bus.children[1].children);
+  assert.deepEqual(Array.from(roots,n=>n.dataset.tone),[hub.dataset.tone,hub.dataset.tone,2]);
+  assert.match(tree.textContent, /USB 总线 2.*2-3.*Hub.*2-3\.1全速 12 Mb\/s.*FTDI.*Pico · 串口 · \/dev\/ttyUSB1.*USB 总线 3.*3-4.*Companion Hub.*Pico · ADB/);
+  assert.doesNotMatch(tree.textContent, /Camera|Missing Hub Board/);
+  assert.match(tree.textContent, /2-3\.3空闲端口能力 USB 3\.x · ≥5 Gb\/sOld Board · 刷机口/);
+  h.byId('usb-topology-physical-view').click();
+  const findButton = node => node.tagName === 'button' ? node : node.children.map(findButton).find(Boolean);
+  findButton(physical).click();
+  assert.equal(dialog.open, false);
+  assert.deepEqual(h.opened, ['pico']);
+  h.byId('b-usb-topology').click();
+  h.byId('usb-topology-close').click();
+  resolve(reply);
+  await new Promise(done => setImmediate(done));
+  assert.equal(physical.textContent, '');
+});
+
+test('USB throughput is opt-in and a late sample cannot update a closed view', async () => {
+  const h = harness(), dialog = h.byId('usb-topology-dialog'), calls = [];
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; dialog.emit('close'); };
+  h.bindUsbTopology(h.byId, route => new Promise(resolve => {
+    calls.push({route, reply: value => resolve({ok:true,json:async () => value})});
+  }), () => {});
+  h.byId('b-usb-topology').click();
+  assert.equal(calls.length, 1);
+  calls.shift().reply({available:true, recorded:[], buses:[{bus:2, children:[
+    {path:'2-3', instance:'12:7', device_number:7, product:'Hub', bindings:[], drivers:[], children:[], speed_mbps:5000}
+  ]}], physical:[{kind:'hub', connector:'port0', paths:['2-3']}]});
+  await new Promise(done => setImmediate(done));
+  assert.equal(calls.length, 0);
+  const toggle = h.byId('usb-throughput-toggle');
+  const panel = h.byId('usb-topology-connections');
+  toggle.click();
+  assert.equal(calls[0].route, '/api/usb-throughput');
+  calls.shift().reply({available:true, dropped:0, devices:{
+    '2-3':{instance:'12:7',tx_bytes_per_second:32000000,rx_bytes_per_second:1200000}}});
+  await new Promise(done => setImmediate(done));
+  assert.match(panel.textContent, /发送 32 MB\/s · 接收 1\.2 MB\/s/);
+  toggle.click();
+  toggle.click();
+  h.byId('usb-topology-close').click();
+  calls.shift().reply({available:true, dropped:0, devices:{
+    '2-3':{instance:'12:7',tx_bytes_per_second:64000000,rx_bytes_per_second:0}}});
+  await new Promise(done => setImmediate(done));
+  assert.equal(toggle.attributes['aria-pressed'], 'false');
+  assert.doesNotMatch(panel.textContent, /64 MB\/s/);
 });
 
 test('search matches the visible temporary label and the historical serial port', async () => {
@@ -209,53 +545,64 @@ test('search matches the visible temporary label and the historical serial port'
   assert.deepEqual(h.order(), ['A']);
 });
 
-test('drag handles reorder exact visible targets while polling cannot replace an active drag', async () => {
+test('long press reorders a device while polling preserves pending and active gestures', async () => {
   const h = harness();
   await h.poll([board('A'), board('B'), board('C')]);
-  const drag = h.button('C', 'drag'), originalCard = h.cards()[0], data = {};
-  drag.emit('dragstart', { dataTransfer: { setData: (key, value) => { data[key] = value; } } });
+  const originalCard = h.cards()[0], source = h.card('C');
+  h.pointer('pointerdown', 50, 230, source);
   await h.poll([board('A'), board('B'), board('C'), board('D')]);
-  assert.equal(h.cards()[0], originalCard, 'an active browser drag must keep its DOM');
-  originalCard.emit('drop', { clientY: 120 });
+  assert.equal(h.cards()[0], originalCard, 'a pending press must keep its DOM');
+  assert.equal(h.hold(), true);
+  assert.equal(h.doc.body.children[0].textContent, 'C');
+  h.pointer('pointermove', 50, 25);
+  assert.deepEqual(h.order(), ['C', 'A', 'B']);
+  assert.equal(h.cards()[1], originalCard, 'preview moves existing elements');
+  h.pointer('pointerup', 50, 25);
   assert.deepEqual(h.order(), ['C', 'A', 'B', 'D']);
-  assert.equal(data['text/plain'], 'board:C');
+  h.card('C').emit('click', {detail:1});
   assert.deepEqual(h.opened, []);
+  assert.ok(h.card('C').focused);
 });
 
-test('dragover previews a landing slot and moves neighbors before saving on the placeholder', async () => {
-  const h=harness();await h.poll([board('A'),board('B'),board('C')]);
-  const initial=h.storage.get('decklab.device-order.v1'), source=h.cards()[2], target=h.cards()[0];
-  let dragImage=null;
-  h.button('C','drag').emit('dragstart',{clientX:50,clientY:120,dataTransfer:{setData(){},setDragImage:node=>{dragImage=node;}}});
-  const event=target.emit('dragover',{clientY:110,dataTransfer:{}});
-  assert.equal(event.prevented,true);assert.equal(dragImage,source);
-  assert.deepEqual(h.order(),['C','A','B']);assert.equal(h.cards()[1],target,'existing cards shift instead of being rebuilt');
-  assert.equal(h.storage.get('decklab.device-order.v1'),initial,'preview must not persist');
-  source.emit('drop',{clientY:110});
-  assert.deepEqual(h.order(),['C','A','B']);
-  assert.deepEqual(JSON.parse(h.storage.get('decklab.device-order.v1')).ids,['board:C','board:A','board:B']);
-  assert.deepEqual(h.opened,[]);
-});
+test('touch tap and scroll keep working and holding previews without saving until release', async () => {
+  const h = harness();
+  await h.poll([board('A'), board('B'), board('C')]);
+  const initial = h.storage.get('decklab.device-order.v1'), source = h.card('C');
+  function touch(phase, y, target = h.grid) {
+    const touches = [{identifier:10,clientX:50,clientY:y}];
+    return target.emit(phase, {touches, changedTouches:touches});
+  }
+  touch('touchstart', 230, source);
+  assert.equal(touch('touchmove', 190).prevented, undefined);
+  assert.equal(h.hold(), false, 'scroll cancels the hold before activation');
+  touch('touchstart', 230, source);
+  assert.equal(touch('touchend', 230).prevented, undefined);
+  source.emit('click', {detail:1});
+  assert.deepEqual(h.opened, ['C']);
 
-test('cancel restores the original order and keeps updates deferred during preview', async () => {
-  const h=harness();await h.poll([board('A'),board('B'),board('C')]);
-  const initial=h.storage.get('decklab.device-order.v1'), handle=h.button('C','drag');
-  handle.emit('dragstart');h.cards()[0].emit('dragover',{clientY:110});
-  await h.poll([board('A'),board('B'),board('C'),board('D')]);
-  assert.deepEqual(h.order(),['C','A','B']);
+  touch('touchstart', 230, source);
+  assert.equal(h.hold(), true);
+  assert.equal(touch('touchmove', 10).prevented, true);
+  assert.deepEqual(h.order(), ['C','A','B']);
   assert.equal(h.storage.get('decklab.device-order.v1'),initial);
-  handle.emit('dragend');
-  assert.deepEqual(h.order(),['A','B','C','D']);
-  assert.deepEqual(JSON.parse(h.storage.get('decklab.device-order.v1')).ids,['board:A','board:B','board:C','board:D']);
+  assert.equal(touch('touchend', 10).prevented,true);
+  assert.deepEqual(JSON.parse(h.storage.get('decklab.device-order.v1')).ids,['board:C','board:A','board:B']);
 });
 
-test('downward preview commits its visible position and a late dragend does not undo it', async () => {
+test('Escape and release outside the list cancel without saving', async () => {
   const h=harness();await h.poll([board('A'),board('B'),board('C')]);
-  const handle=h.button('A','drag'), source=h.cards()[0], target=h.cards()[2];
-  handle.emit('dragstart');target.emit('dragover',{clientY:190});
+  const initial=h.storage.get('decklab.device-order.v1');
+  h.pointer('pointerdown',50,225,h.card('C')); h.hold();
+  h.pointer('pointermove',50,25);
+  assert.deepEqual(h.order(),['C','A','B']);
+  h.doc.emit('keydown',{key:'Escape'});
+  assert.deepEqual(h.order(),['A','B','C']);
+  h.pointer('pointerdown',50,25,h.card('A')); h.hold();
+  h.pointer('pointermove',50,275);
   assert.deepEqual(h.order(),['B','C','A']);
-  source.emit('dragover',{clientY:120});source.emit('drop');handle.emit('dragend');
-  assert.deepEqual(h.order(),['B','C','A']);
+  h.pointer('pointerup',599,275);
+  assert.deepEqual(h.order(),['A','B','C']);
+  assert.equal(h.storage.get('decklab.device-order.v1'),initial);
 });
 
 test('filtered preview preserves hidden slots and horizontal layouts use the x midpoint', async () => {
@@ -263,8 +610,10 @@ test('filtered preview preserves hidden slots and horizontal layouts use the x m
   h.byId('device-search').value='group';h.byId('device-search').emit('input');
   h.cards()[0].rect={top:0,bottom:100,height:100,left:0,right:100,width:100};
   h.cards()[1].rect={top:0,bottom:100,height:100,left:110,right:210,width:100};
-  h.button('A','drag').emit('dragstart');h.cards()[1].emit('dragover',{clientX:200,clientY:10});
-  assert.deepEqual(h.order(),['C','A']);h.cards()[1].emit('drop');
+  h.pointer('pointerdown',50,50,h.card('A')); h.hold();
+  h.pointer('pointermove',200,10);
+  assert.deepEqual(h.order(),['C','A']);
+  h.pointer('pointerup',200,10);
   h.byId('device-search').value='';h.byId('device-search').emit('input');
   assert.deepEqual(h.order(),['C','B','A','D']);
 });
@@ -278,7 +627,7 @@ test('external drops and corrupted or unavailable browser storage cannot break d
   const unavailable = { get: () => { throw new Error('private'); }, set: () => { throw new Error('private'); } };
   const privatePage = harness(unavailable);
   await privatePage.poll([board('A'), board('B')]);
-  privatePage.button('B', 'up').click();
+  privatePage.move('B', 'up');
   assert.deepEqual(privatePage.order(), ['B', 'A']);
 });
 

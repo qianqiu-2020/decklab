@@ -31,6 +31,7 @@ from .storage import IdentityConfirmationRequired, IdentityError, Store
 from .identity import eeprom_serial, hardware_serial, usable_serial
 from .boot_marker import init_command, marker_serial
 from .log_archive import boot_epochs
+from .command_archive import CommandArchive, reusable_command
 from .archive_io import open_archive
 from .file_transfer import SerialFileTransfer
 from .profiles import ProfileBook, validate_probe_settings
@@ -49,6 +50,7 @@ class Device:
         self._sessions = self.board.sessions if self.board else SessionRegistry()
         record = self.record
         self.connection_id = secrets.token_hex(12)
+        self.adb_wiring = {}
         self.by_path = key                    # physical attachment, not board identity
         store = getattr(manager, 'store', None)
         self.attachment_label = store.attachment_label(key) if isinstance(store, Store) and key else ''
@@ -88,6 +90,7 @@ class Device:
         self.write_lock = threading.Lock()      # fd 退役与写入串行,绝不占用输出 cv
         self.boot_index_lock = threading.Lock()
         self.boot_index_cache = {}
+        self.command_archive = CommandArchive()
         self.stop = threading.Event()
         self.capture_paused = threading.Event()
         self.thread = None
@@ -201,6 +204,7 @@ class Device:
         if include_default:
             result['default_command'] = PROBE_CMD
             family = self.login_os_family()
+            profile = self.login_profile(family, profile)
             result['login_os_family'] = family
             result['console_login_override'] = (profile.console_login_override
                 or (profile.console_user, profile.console_password) != ('root', 'bianbu'))
@@ -211,19 +215,30 @@ class Device:
         load = getattr(getattr(self.manager, 'store', None), 'latest_flash_os', None)
         learned, written = load(self.serial) if self.serial and callable(load) else ('', 0)
         info = self.probe_info
+        profiles = getattr(self.manager, 'profiles', None)
+        configured = profiles.login_defaults if isinstance(profiles, ProfileBook) else {}
         with self.cv:
             banner, observed = self.terminal.os_banner
         if banner and observed >= written:
-            return banner
+            return banner if banner in configured else stock_os_id(banner)
         timestamp = info.get('ts')
         if info.get('os_id') and isinstance(timestamp, (float, int)) and timestamp >= written:
-            return stock_os_id(info['os_id'])
+            os_id = info['os_id']
+            return os_id if os_id in configured else stock_os_id(os_id)
         return stock_os_id(learned)
 
+    def login_profile(self, family=None, profile=None):
+        profile = profile or self.profile
+        book = getattr(self.manager, 'profiles', None)
+        if isinstance(book, ProfileBook):
+            return book.login_profile(profile, self.login_os_family() if family is None else family)
+        return profile
+
     def console_login(self, family=None):
-        profile = self.profile
+        family = self.login_os_family() if family is None else family
+        profile = self.login_profile(family)
         if (not profile.console_login_override and (profile.console_user, profile.console_password) == ('root', 'bianbu')
-                and (self.login_os_family() if family is None else family) == 'debian'):
+                and family == 'debian'):
             return 'root', 'debian'
         return profile.console_user, profile.console_password
 
@@ -299,6 +314,8 @@ class Device:
         self.record = None
         self.newline = self.profile.line_ending
         self.connection_id = secrets.token_hex(12)
+        self.adb_wiring = {}
+        self.log.clear_preview()
         self.terminal.screen.close()
         self.terminal = SerialTerminalState(self)
         self.hostname = ''
@@ -407,7 +424,7 @@ class Device:
                 command = line.strip()
                 contains_secret = re.search(
                     r'(?i)(?:password|passwd|passphrase|token|secret|api[_-]?key)\s*=', line)
-                if (command and not line.startswith(' ') and not contains_secret
+                if (reusable_command(command) and not line.startswith(' ') and not contains_secret
                         and key not in self.input_sensitive):
                     self.manager.store.record_command(self.serial, command)
                 line = ''
@@ -745,8 +762,8 @@ class Device:
 
     def ssh_settings(self, profile=None):
         """Public SSH configuration metadata; the password stays in the store."""
-        profile = profile or self.profile
         family = self.login_os_family()
+        profile = self.login_profile(family, profile)
         store = getattr(self.manager, 'store', None)
         metadata = getattr(store, 'get_ssh_credentials_metadata', None)
         if self.serial and callable(metadata):
@@ -864,11 +881,12 @@ class Device:
                     credential_revision = stored['revision']
                 else:
                     stored = None
+            family = self.login_os_family() if not explicit and stored is None else ''
+            profile = self.login_profile(family, profile)
             user = ssh_user if ssh_user is not None else (
                 stored['ssh_user'] if stored else profile.ssh_user)
             password = (ssh_password if ssh_password is not None
                         else stored['ssh_password'] if stored else profile.ssh_password)
-            family = self.login_os_family() if not explicit and stored is None else ''
             if self._needs_ssh_credentials(family, profile):
                 stage('ssh-credentials-needed')
                 raise SSHAuthenticationError('', needs_credentials=True)
@@ -1028,19 +1046,20 @@ class Device:
         return {'ok': good, 'sshd': state,
                 'error': '' if good else 'sshd 未能启动: ' + state}
 
+    def archived_output(self, serial):
+        board = self.board
+        return self.log.archived_output(os.path.join(LOG_ROOT, board.archive_path)) if board and board.serial == serial else []
+
     def snapshot(self):
-        tail = ''
         with self.capture_lock:
             capture_events = list(self.capture_events)
-        with self.cv:
-            last = bytes(self.buf[-400:]).decode('utf-8', 'replace')
-        for line in reversed(last.split('\n')):
-            s = ANSI.sub('', line.rstrip('\r').split('\r')[-1]).strip()
-            if s:
-                tail = s[:160]
-                break
+        recent = self.log.recent_output()
+        sampler = getattr(self.manager, 'board_usage', None)
+        usage = sampler.snapshot(self.serial) if sampler and self.serial and self.present else {}
         profile = self.profile
+        management = getattr(self.manager, 'management_status', {}).get(self.serial)
         return {'operation': self.transactions.snapshot(), 'input_owner': self.transactions.ownership(),
+                **({'management': management} if management else {}),
                 'profile': profile.name,
                 'probe_mode': profile.probe,
                 'ssh_settings': self.ssh_settings(profile),
@@ -1063,7 +1082,9 @@ class Device:
                 'serial_health': self.health.snapshot(),
                 'capture_events': capture_events,
                 'capture_paused': self.capture_paused.is_set(),
-                'last_line': tail, 'log': os.path.basename(self.logpath or ''),
+                'last_line': recent[-1]['text'][:160] if recent else '',
+                'recent_output': recent, 'system_usage': usage,
+                'log': os.path.basename(self.logpath or ''),
                 'log_error': self.log_error,
                 'probes': self.probed, 'fail_count': self.fail_count,
                 'rescue_note': self.rescue_note, 'busy': self.probing,

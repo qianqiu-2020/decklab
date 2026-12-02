@@ -27,6 +27,20 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(profile.auto_configure_ssh)
         self.assertIsNone(profile.line_ending)
 
+    def test_os_credentials_apply_to_each_channel_and_keep_board_specific_precedence(self):
+        book = ProfileBook({
+            'login_defaults': {'ubuntu': {'console_user':'operator', 'console_password':'fixture-console',
+                                          'ssh_user':'remote', 'ssh_password':'fixture-ssh'}},
+            'profiles': {'bench': {'ssh_user':'single-board', 'ssh_password':'fixture-board'}},
+            'boards': {'SN123': 'bench'}})
+        device = Device('fixture', '', types.SimpleNamespace(profiles=book))
+        device.terminal.os_banner = ('ubuntu', 1)
+        self.assertEqual(device.console_login(), ('operator', 'fixture-console'))
+        self.assertEqual(device.ssh_settings(), {'saved': False, 'user': 'remote', 'os_family': 'ubuntu'})
+        assigned = book.login_profile(book.resolve('SN123'), 'ubuntu')
+        self.assertEqual((assigned.console_user, assigned.ssh_user), ('operator', 'single-board'))
+        self.assertEqual(book.login_profile(book.resolve(), 'debian').ssh_user, 'root')
+
     def test_environment_settings_and_credentials(self):
         with mock.patch.dict(os.environ, {'DECKLAB_BAUD': '9600', 'DECKLAB_DATA_BITS': '7',
                                          'DECKLAB_PARITY': 'E', 'DECKLAB_STOP_BITS': '2',

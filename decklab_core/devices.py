@@ -29,6 +29,7 @@ from .maintenance import LogMaintenance, MaintenancePolicy
 from .tasks import TaskManager, TaskError
 from .transfer_artifacts import TransferArtifacts
 from .hardware import HardwareBook
+from .serial_relay import is_reserved, reserved_ports
 
 class Manager:
     """设备发现 + 每个实际 tty 一个采集线程;旧线程退出后才转移所有权。"""
@@ -53,12 +54,19 @@ class Manager:
         self.lock = threading.RLock()
         self.flash_discovery_lock = threading.RLock()
         from .board_cases import AdbDiscoveryScans
+        from .board_usage import BoardUsageSampler
+        from .usb_topology import AdbWiringDiscovery
         self.adb_discovery = AdbDiscoveryScans()
+        self.adb_wiring_discovery = AdbWiringDiscovery()
+        self.board_usage = BoardUsageSampler(store)
         self.scan_lock = threading.Lock()
         self.stopping = threading.Event()
+        self.management_status = {}
+        self._management_polling = set()
         self.handoff = {}
         self.armed_paths = {}
         self._flash_presence = {}
+        self.adb_usb_paths = store.adb_usb_paths() if store is not None else {}
         from .console_link import ConsoleLinks
         self.console_links = ConsoleLinks()
         if store:
@@ -83,8 +91,61 @@ class Manager:
                 device.flash_connected = bool(presence.get('connected'))
                 device.flash_mode = presence.get('mode', '')
                 device.flash_last_seen = presence.get('seen', 0)
+                device.flash_wiring = presence.get('wiring', {})
             pending = [d for d in self.devices.values() if not d.serial and d.present]
             return known + pending
+
+    def remember_adb_usb_path(self, serial, path):
+        with self.lock:
+            if self.adb_usb_paths.get(serial) != path:
+                self.store.event(serial, 'collector', 'adb-usb-path', path)
+                self.adb_usb_paths[serial] = path
+
+    def refresh_management_targets(self):
+        """Probe a bounded set asynchronously so a BMC outage cannot stall UART discovery."""
+        targets = getattr(self.hardware, 'management_targets', {})
+        with self.lock:
+            for serial in set(self.management_status) - targets.keys():
+                del self.management_status[serial]
+            available = 4 - len(self._management_polling)
+            due = sorted((self.management_status.get(serial, {}).get('checked_at', 0), serial)
+                         for serial in targets if serial not in self._management_polling)
+            for checked, serial in due[:available]:
+                if time.time() - checked < 30:
+                    break
+                self._management_polling.add(serial)
+                threading.Thread(target=self._poll_management_target, args=(serial, targets[serial]),
+                                 name='decklab-redfish', daemon=True).start()
+
+    def _poll_management_target(self, serial, target):
+        def check():
+            if self.stopping.is_set():
+                raise TaskError('collector stopping', 503)
+        try:
+            try:
+                status = target.inspect(check)
+            except TaskError as error:
+                status = {'provider': 'redfish', 'reachable': False, 'system_uuid': target.system_uuid,
+                          'resource_id': target.resource_id,
+                          'power_state': 'Unknown', 'actions': [], 'checked_at': time.time(),
+                          'error': str(error)}
+            with self.lock:
+                if self.stopping.is_set() or self.hardware.management_targets.get(serial) != target:
+                    return
+                board = self.boards.get(serial)
+                if board and board.record['info'].get('serial_source') == 'redfish' and (
+                        board.record['info'].get('management_id') != target.resource_id):
+                    status.update(reachable=False, actions=[], power_state='Unknown',
+                                  error='configured Redfish system no longer matches the registered board')
+                if status['reachable'] and self.store and serial not in self.boards:
+                    info = {'serial': serial, 'serial_source': 'redfish', 'identity_status': 'confirmed',
+                            'management_id': target.resource_id}
+                    record = self.store.bind(info, '', '')
+                    self.boards[serial] = Board(record)
+                self.management_status[serial] = status
+        finally:
+            with self.lock:
+                self._management_polling.discard(serial)
 
     def refresh_flash_presence(self):
         """Cache recent USB observations without changing UART connection state."""
@@ -94,19 +155,45 @@ class Manager:
             rows = self.store.db.execute('SELECT serial,document,seen,present FROM flash_targets').fetchall()
             conflicts = {row['serial'] for row in self.store.db.execute('SELECT serial FROM identity_conflicts')}
         presence = {}
+        ambiguous = set()
         now = time.time()
+        from .usb_topology import flash_usb_path, usb_device
         for row in rows:
             document = json.loads(row['document'])
             # A console echo of this attachment's link nonce names the board too.
             link = document.get('uart_link') or {}
             serial = row['serial'] or (link.get('serial') if link.get('state') == 'linked' else None)
-            if not serial or serial in conflicts:
+            if (not serial or serial in conflicts or document.get('superseded_by')
+                    or link.get('state') in ('mismatch', 'ambiguous')):
                 continue
+            connected = bool(row['present'] and now - row['seen'] <= 15)
+            verified = connected
+            selector = document.get('device') or {}
+            path = flash_usb_path(selector)
+            physical = usb_device(path) if connected and path and sys.platform == 'linux' else {}
+            if connected and path and sys.platform == 'linux':
+                # A rediscovered address is a different USB enumeration, even at the same port.
+                if not physical or any(selector.get(key, value) != value for key, value in
+                        zip(('usb_address', 'vendor_id', 'product_id'), physical['generation'][1:])):
+                    verified = False
+            wiring = {'state': 'verified' if verified else 'last_verified', 'path': path,
+                      'mode': document.get('mode', 'unknown'), 'seen': row['seen']}
+            if verified and physical:
+                wiring['speed_mbps'] = physical['speed_mbps']
+            elif verified and sys.platform == 'win32' and path:
+                wiring['windows_selector'] = selector
+            if verified and not row['serial']:
+                wiring['connection_id'] = link.get('connection_id', '')
             old = presence.get(serial)
-            if old is None or old['seen'] < row['seen']:
-                presence[serial] = {'connected': bool(row['present'] and now - row['seen'] <= 15),
+            old_verified = bool(old and old['wiring']['state'] == 'verified')
+            if verified and old_verified:
+                ambiguous.add(serial)
+            if old is None or (verified, row['seen']) > (old_verified, old['seen']):
+                presence[serial] = {'connected': connected,
                     'mode': document.get('mode', 'unknown'), 'endpoint': document.get('endpoint', ''),
-                    'seen': row['seen']}
+                    'seen': row['seen'], 'wiring': wiring}
+        for serial in ambiguous:
+            presence[serial]['wiring'] = {'state': 'ambiguous'}
         with self.lock:
             self._flash_presence = presence
 
@@ -438,6 +525,9 @@ class Manager:
             if self.stopping.is_set():
                 return {}
             found = self._discover()
+            if self.hardware.relay_routes:
+                reserved = reserved_ports(self.hardware.relay_routes)
+                found = {key: row for key, row in found.items() if not is_reserved(row[0], reserved)}
             with self.lock:
                 existing = dict(self.devices)
             stopping = []
@@ -718,8 +808,11 @@ class Manager:
         while not self.stopping.is_set():
             try:
                 self.scan()
+                self.refresh_management_targets()
                 self.refresh_flash_presence()
-                for d in self.all_devices():
+                devices = self.all_devices()
+                self.board_usage.tick(self, devices)
+                for d in devices:
                     d.reap_sessions()
                     d.health.tick()
                     if self.store and d.serial and d.present:
