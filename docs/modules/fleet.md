@@ -23,6 +23,19 @@ python3 -m decklab_fleet --db "$db" serve
 --key /path/to/private-key.pem --public-origin https://fleet.example.test:8900`。
 备份该私有 SQLite 数据库，中心升级时使用原路径。
 
+## 预填工位的中心地址
+
+工位管理员可以预填「系统配置 → 资源共享」中的中心地址。Linux 在 `/etc/decklab/decklab.env` 写入以下设置后重启 `decklab-web`。Windows 为运行 DeckLab 的用户或服务设置同名环境变量，CA 路径换成本机绝对路径，重新启动 DeckLab。
+
+```ini
+DECKLAB_FLEET_CENTER_URL=https://fleet.example.test:8900
+DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
+```
+
+中心使用系统已经信任的证书时，只填 URL 即可。专用 PEM 文件可包含一个或多个签发机构证书；工位将它们加入访问该中心时的验证范围，匹配 HTTPS 主机名和端口。工位收到中心重定向会停止这次请求。本机调试仍可填回环 HTTP 地址。
+
+已注册工位继续使用自己保存的中心地址。新工位优先使用管理员设置的 URL 和 CA，其次使用安装包的组织默认值。两项均为空时，主人可在网页手填。预填后仍需主人输入工位名称和一次性注册码，再选择共享板卡。
+
 ## 注册和使用
 
 1. 中心管理员在同一数据库上运行 `python3 -m decklab_fleet --db "$db" invite team --pool personal`。

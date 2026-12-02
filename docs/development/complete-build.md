@@ -2,6 +2,8 @@
 
 完整安装包含 DeckLab、刷机执行器、K1/K3 临时加载器、远程桌面运行库、MCP 服务及第三方声明。Windows 安装器另含 USB 驱动。Linux 需要 Ubuntu 22.04 或更高版本的系统依赖，Windows 自带 Python 与 Node.js 运行时。
 
+内部工位包可通过 Linux 构建参数 `--fleet-center-url https://fleet.example.test:8900`，或 Windows 参数 `-FleetCenterURL https://fleet.example.test:8900` 预填资源中心。使用组织 CA 时，同时指定 `--fleet-center-ca <PEM 文件>` 或 `-FleetCenterCA <PEM 文件>`。两个平台均只允许内部发行渠道携带这份配置。没有已确定的中心地址时省略这些参数。社区包和内部包的管理员都可在部署时设置自己的中心。详见[工位注册](../modules/fleet.md#预填工位的中心地址)。
+
 ## 准备两平台的依赖
 
 使用工作流固定的公开组件归档及 SHA-256。脚本校对归档内容和目标 CPU 架构，再套用当前提交中审查过的刷机材料。

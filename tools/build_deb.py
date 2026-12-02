@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a native Ubuntu package from reviewed inputs and a prepared MCP runtime."""
+"""Build a native Ubuntu package from reviewed inputs and a prepared desktop runtime."""
 import argparse
 import hashlib
 import json
@@ -15,6 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from decklab_core import __version__
+from decklab_core.fleet_defaults import write_packaged_center
 from decklab_core.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
@@ -44,7 +45,7 @@ def collector_build_id(root=ROOT):
     # review storage, and visual case orchestration run outside the collector.
     excluded = WEB_AGENT_MODULES | {
         'admin.py', 'control_server.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py', 'updates.py',
-        'fleet_web.py', 'fleet_node.py', 'fleet_node_execution.py', 'native_mcp.py',
+        'fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py',
     }
     sources = [path for path in (root / 'decklab_core').glob('*.py')
                if path.name not in excluded]
@@ -110,18 +111,20 @@ def flash_notice_files(directory):
 def build(output, version, runtime=None, flash_executor=None, flash_notices=None, flash_loaders=None,
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
           visual_cases=None, visual_fixtures=None, device_agent_docker_group=False, nexus_update_base=None,
-          nexus_update_ca=None, separate_desktop=False):
+          nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
     if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None) and not nexus_update_base:
         raise ValueError('Organization tools, test cases, media and private CA require an internal release channel')
+    if (fleet_center_url or fleet_center_ca) and not nexus_update_base:
+        raise ValueError('Packaged fleet center defaults require an internal release channel')
     if runtime is None:
         architecture = {'x86_64': 'amd64', 'aarch64': 'arm64',
                         'riscv64': 'riscv64'}.get(platform.machine())
         runtime = ROOT / 'build/linux-mcp' / (architecture or platform.machine()) / 'runtime'
     runtime = Path(runtime)
     if not runtime.is_dir():
-        raise ValueError('Prepared MCP runtime is required. Run tools/build_linux_mcp.py '
+        raise ValueError('Prepared desktop runtime is required. Run tools/build_linux_mcp.py '
                          '--arch <amd64|arm64> first, then pass --runtime PATH.')
     descriptor = validate_runtime(runtime)
     architecture = descriptor['architecture']
@@ -171,6 +174,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway',
                       stage / 'usr/share/doc/decklab/mcp-gateway')
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
+        write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
         if titanx_tools:
             bundle = Path(titanx_tools)
             manifest = json.loads((bundle / 'manifest.json').read_text())
@@ -347,7 +351,7 @@ if __name__ == '__main__':
                         help='internal bundle containing edge, case-cli and their manifest.json SHA-256 values')
     parser.add_argument('--local-fast', action='store_true', help='use fast zstd compression for Ubuntu 22.04 and later')
     parser.add_argument('--version', default=__version__)
-    parser.add_argument('--runtime', type=Path, help='prepared architecture-specific MCP runtime')
+    parser.add_argument('--runtime', type=Path, help='prepared architecture-specific desktop runtime')
     parser.add_argument('--components-manifest', type=Path, help='hash-pinned standalone installation input manifest')
     parser.add_argument('--core-only', action='store_true', help='explicit compatibility/CI build without integrated flashing; not a complete standalone installer')
     parser.add_argument('--separate-desktop', action='store_true',
@@ -361,6 +365,8 @@ if __name__ == '__main__':
     parser.add_argument('--visual-fixtures', type=Path, help='directory of four pinned graphical test samples')
     parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')
     parser.add_argument('--nexus-update-ca', type=Path, help='PEM CA for the packaged private Nexus update directory')
+    parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
+    parser.add_argument('--fleet-center-ca', type=Path, help='additional PEM CA for that HTTPS center only')
     parser.add_argument('--device-agent-docker-group', action='store_true',
                         help='grant the Agent runner access to an existing Docker group on a private station')
     args = parser.parse_args()
@@ -373,4 +379,5 @@ if __name__ == '__main__':
                 visual_cases=args.visual_cases, visual_fixtures=args.visual_fixtures,
                 device_agent_docker_group=args.device_agent_docker_group,
                 nexus_update_base=args.nexus_update_base, nexus_update_ca=args.nexus_update_ca,
-                separate_desktop=args.separate_desktop))
+                separate_desktop=args.separate_desktop, fleet_center_url=args.fleet_center_url,
+                fleet_center_ca=args.fleet_center_ca))

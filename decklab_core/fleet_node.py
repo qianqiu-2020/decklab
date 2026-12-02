@@ -1,44 +1,25 @@
 """An enrolled Web node sends inventory and collects work over its own outbound connection."""
 import hashlib
 import http.client
-import ipaddress
 import json
 from pathlib import Path
 import re
 import secrets
 import sqlite3
-import ssl
 import threading
 import time
 from urllib.parse import urlsplit
 
+from .fleet_defaults import center_origin, center_tls_context, deployment_center, same_origin
 from .fleet_node_execution import FleetError, StationExecutor, valid_id
 from .storage import _private_registry_files
 from .web_settings import _disk_lock
 
 
-def center_origin(url):
-    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
-        raise FleetError('中心地址格式无效')
-    try:
-        parsed = urlsplit(url)
-        host = parsed.hostname
-        port = parsed.port
-        if (not host or parsed.scheme not in ('https', 'http') or parsed.path not in ('', '/')
-                or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
-                or port is not None and not 1 <= port <= 65535):
-            raise ValueError()
-        if parsed.scheme == 'http' and host != 'localhost' and not ipaddress.ip_address(host).is_loopback:
-            raise ValueError()
-    except ValueError:
-        raise FleetError('请输入受信 HTTPS 中心地址，本机测试可以使用回环 HTTP') from None
-    return parsed.geturl().rstrip('/')
-
-
-def center_post(origin, route, token, payload):
-    parsed = urlsplit(origin)
+def center_post(origin, route, token, payload, *, defaults=('', None)):
+    parsed = urlsplit(center_origin(origin))
     if parsed.scheme == 'https':
-        conn = http.client.HTTPSConnection(parsed.hostname, parsed.port, context=ssl.create_default_context(),
+        conn = http.client.HTTPSConnection(parsed.hostname, parsed.port, context=center_tls_context(origin, defaults),
                                           timeout=12)
     else:
         conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=12)
@@ -68,9 +49,9 @@ DEFAULT = {'enrolled': False, 'name': '', 'center_url': '', 'node_id': '', 'paus
 
 
 class FleetNode:
-    def __init__(self, base, connection_factory, *, transport=center_post, interval=5):
+    def __init__(self, base, connection_factory, *, transport=None, interval=5):
         self.path = Path(base) / 'fleet-node.sqlite3'
-        self.transport = transport
+        self.transport = transport or self._post
         self.interval = interval
         self._factory = connection_factory
         self._lock = threading.RLock()
@@ -80,8 +61,19 @@ class FleetNode:
         self._thread = None
         self._last_sync, self._error = 0, ''
         self._db = None
+        self._deployment_error = ''
+        try:
+            self._defaults = deployment_center()
+        except FleetError as error:
+            self._defaults = (getattr(error, 'origin', ''), None)
+            self._deployment_error = str(error)
         if self.path.exists():
             self._open()
+
+    def _post(self, origin, route, token, payload):
+        if self._deployment_error and self._defaults[0] and same_origin(origin, self._defaults[0]):
+            raise FleetError(self._deployment_error, 503)
+        return center_post(origin, route, token, payload, defaults=self._defaults)
 
     def _open(self):
         if self._db is None:
@@ -121,7 +113,7 @@ class FleetNode:
             row = self._db.execute('SELECT data FROM settings WHERE id=1').fetchone()
             if row:
                 return {**DEFAULT, **json.loads(row['data'])}
-        return dict(DEFAULT)
+        return {**DEFAULT, 'center_url': self._defaults[0]}
 
     def _save(self, config):
         db = self._open()
@@ -131,7 +123,7 @@ class FleetNode:
     def snapshot(self):
         with self._lock:
             cfg = self._config()
-            return {**{k: cfg[k] for k in DEFAULT}, 'last_sync': self._last_sync, 'error': self._error}
+            return {**{k: cfg[k] for k in DEFAULT}, 'last_sync': self._last_sync, 'error': self._deployment_error or self._error}
 
     def enroll(self, center_url, registration_code, name):
         url = center_origin(center_url)

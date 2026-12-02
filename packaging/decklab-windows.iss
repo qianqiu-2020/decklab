@@ -107,6 +107,7 @@ Type: files; Name: "{app}\seriald-admin.cmd"
 
 Type: files; Name: "{app}\lan-firewall.json"
 Type: files; Name: "{app}\_internal\station-defaults.json"
+Type: files; Name: "{app}\_internal\fleet-center.json"
 Type: files; Name: "{app}\_internal\update-channel.json"
 Type: files; Name: "{app}\_internal\update-nexus-ca.pem"
 Type: files; Name: "{app}\_internal\station-docker-installer.txt"

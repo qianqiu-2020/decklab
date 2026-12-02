@@ -237,7 +237,7 @@ class PackageTests(unittest.TestCase):
             unit = root / 'packaging/decklab-collector.service'
             unit.write_text('collector unit')
             original = collector_build_id(root)
-            for name in ('fleet_web.py', 'fleet_node.py', 'fleet_node_execution.py', 'native_mcp.py'):
+            for name in ('fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py'):
                 (root / 'decklab_core' / name).write_text('new Web-side dispatcher')
             (root / 'decklab_core/control_server.py').write_text('new control')
             (root / 'decklab_core/mcp_host.py').write_text('new control-owned MCP worker')

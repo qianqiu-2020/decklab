@@ -1,5 +1,6 @@
 """Verify downloaded draft release packages without running their executables."""
 import argparse
+from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -136,10 +137,11 @@ def inspect_platform_tools(tools):
 def inspect_edition(resources):
     channel = packaged_update_channel(resources)
     if channel:
+        deployment_center(resources, environ={})
         if channel['nexus_ca'] != (resources / 'update-nexus-ca.pem').is_file():
             raise ValueError('Nexus trust configuration differs from the installed files')
         return 'internal'
-    private_files = [resources / 'station-defaults.json', resources / 'station-docker-installer.txt']
+    private_files = [resources / FLEET_CENTER_FILE, resources / 'station-defaults.json', resources / 'station-docker-installer.txt']
     private_files.extend((resources / 'visual-cases.json', resources / 'visual-fixtures'))
     if resources.name == '_internal':
         private_files.extend((resources.parent / 'lan-firewall.json', resources.parent / 'titanx'))

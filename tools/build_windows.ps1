@@ -4,11 +4,12 @@ param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [
       [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime, [switch]$WithoutDesktop, [string]$NativeGateway,
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
       [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults,
-      [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA, [switch]$CoreOnly)
+      [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
+      [string]$FleetCenterURL, [string]$FleetCenterCA, [switch]$CoreOnly)
 
 if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
 if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
-if (($NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
+if (($FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
     throw 'Organization defaults, host tools, test cases, media and private CA require an internal release channel.'
 }
 
@@ -187,6 +188,14 @@ try {
         & $python -c 'import sys; from decklab_core.updates import write_packaged_update_channel; write_packaged_update_channel(sys.argv[1])' (Split-Path -Parent $updateChannel)
         if ($LASTEXITCODE -ne 0) { throw 'Could not set the community update channel.' }
     }
+    $fleetArguments = @((Split-Path -Parent $updateChannel))
+    if ($FleetCenterURL) { $fleetArguments += $FleetCenterURL }
+    if ($FleetCenterCA) {
+        if (!$FleetCenterURL) { throw 'FleetCenterCA requires FleetCenterURL.' }
+        $fleetArguments += (Resolve-Path -LiteralPath $FleetCenterCA).Path
+    }
+    & $python -c 'import sys; from decklab_core.fleet_defaults import write_packaged_center; write_packaged_center(*sys.argv[1:])' @fleetArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid resource center defaults.' }
     $defaultsTarget = Join-Path $bundle '_internal\station-defaults.json'
     if ($StationDefaults) {
         $validateDefaults = @'
