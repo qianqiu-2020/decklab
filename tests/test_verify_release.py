@@ -8,7 +8,8 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from tools.verify_release import checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
+from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
+from tools.build_third_party_notices import markdown_receipt, VENDOR
 from tools.build_linux_mcp import SOURCES, TARGET_SCRIPTS
 
 
@@ -115,6 +116,17 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.write_checksums('SHA256SUMS.txt', self.artifacts)
         with self.assertRaisesRegex(ValueError, 'does not match the exact installer'):
             inspect_release(self.root, '1.19.0')
+
+    def test_markdown_hashes_required_on_new_windows_receipts(self):
+        path = self.root / 'report.json'
+        old = {'schema': 1, 'version': '1.19.110', 'sha256': 'a' * 64, 'edition': 'community',
+               'bundle_files': 3, 'distribution_notice_sets': 1}
+        path.write_text(json.dumps(old))
+        check_windows_receipt(path, old['version'], old['sha256'], 'community')
+        for hashes in ({}, dict(markdown_receipt(VENDOR), markdown_notices_sha256='0' * 64)):
+            path.write_text(json.dumps(dict(old, version='1.19.111', **hashes)))
+            with self.assertRaisesRegex(ValueError, 'Markdown browser bundle and notices'):
+                check_windows_receipt(path, '1.19.111', old['sha256'], 'community')
 
     def linux_runtime(self, architecture='amd64'):
         runtime = self.root / ('runtime-' + architecture)

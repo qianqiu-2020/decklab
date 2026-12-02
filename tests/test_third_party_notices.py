@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import zipfile
 
-from tools.build_third_party_notices import build, REQUIRED_NOTICES, VENDOR
+from tools.build_third_party_notices import build, markdown_receipt, REQUIRED_NOTICES, VENDOR, verify_installed_markdown
 
 
 class ThirdPartyNoticesTests(unittest.TestCase):
@@ -58,3 +58,17 @@ class ThirdPartyNoticesTests(unittest.TestCase):
         (self.vendor / 'notices/new-license.txt').write_text('More terms')
         with self.assertRaisesRegex(ValueError, 'reviewed inventory'):
             build('1.2.3', self.out, self.vendor)
+
+    def test_installed_files_are_checked_against_release_even_if_rehashed(self):
+        for directory in ['usr/lib/decklab', '_internal']:
+            resources = self.root / directory
+            target = resources / 'vendor/markdown-it'
+            shutil.copytree(self.vendor, target)
+            with self.subTest(directory=directory):
+                self.assertEqual(verify_installed_markdown(resources), markdown_receipt(VENDOR))
+                (target / 'LICENSE').write_bytes(b'different terms')
+                with self.assertRaisesRegex(ValueError, 'differ from the release checkout'):
+                    verify_installed_markdown(resources)
+                (target / 'notices/mdurl/NODE-PARSER-LICENSE.txt').unlink()
+                with self.assertRaisesRegex(ValueError, 'differ from the reviewed inventory'):
+                    verify_installed_markdown(resources)

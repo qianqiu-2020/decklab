@@ -10,6 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.bundle_manifest import NAME, verify
+from tools.build_third_party_notices import verify_installed_markdown
 from tools.collect_windows_notices import verify as verify_notices
 from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition
 from tools.build_native_gateway import verify_gateway
@@ -25,6 +26,7 @@ def inspect(installation, installer, staging, station_desktop=None):
         raise ValueError('Installed application version differs from the checked-out version')
     profile = 'station' if station_desktop is not None else 'complete'
     edition = inspect_edition(installation / '_internal')
+    markdown = verify_installed_markdown(installation / '_internal')
     source_root = Path(__file__).resolve().parents[1]
     sources = sorted((source_root / 'decklab_core').rglob('*.py')) + [
         source_root / name for name in ('decklab_windows.py', 'decklab_mcp.py', 'decklabctl.py',
@@ -43,6 +45,7 @@ def inspect(installation, installer, staging, station_desktop=None):
             or len(notices.get('corresponding_sources', [])) != 1):
         raise ValueError('Windows third-party source and notice inventory is incomplete')
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
+              **markdown,
               'version': __version__, 'edition': edition,
             'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
             'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}

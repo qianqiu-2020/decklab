@@ -63,6 +63,22 @@ def archive_bytes(vendor):
     return output.getvalue()
 
 
+def markdown_receipt(vendor):
+    archive = archive_bytes(vendor)
+    return {'markdown_bundle_sha256': hashlib.sha256((vendor / 'markdown-it.min.js').read_bytes()).hexdigest(),
+            'markdown_notices_sha256': hashlib.sha256(archive).hexdigest()}
+
+
+def verify_installed_markdown(resources):
+    vendor = resources / 'vendor' / 'markdown-it'
+    if vendor.parent.is_symlink() or vendor.is_symlink() or any(path.is_symlink() for path in vendor.rglob('*')):
+        raise ValueError('Installed Markdown browser bundle or notices contain a symbolic link')
+    installed = markdown_receipt(vendor)
+    if installed != markdown_receipt(VENDOR):
+        raise ValueError('Installed Markdown browser bundle or notices differ from the release checkout')
+    return installed
+
+
 def build(version, output_dir, vendor=VENDOR):
     version_key(version)
     output = output_dir / f'decklab-{version}-third-party-notices.zip'

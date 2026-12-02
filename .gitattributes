@@ -8,6 +8,8 @@ vendor/terminal/** -text
 vendor/novnc/** -text -whitespace
 # Ace source and notices are verified against the npm distribution byte hashes.
 vendor/ace/** -text -whitespace
+# The browser bundle and embedded dependency notices are verified byte for byte.
+vendor/markdown-it/** -text -whitespace
 vendor/python/** -text
 # The prepared desktop SDK records these source bytes on both build hosts.
 native/freerdp/** text eol=lf

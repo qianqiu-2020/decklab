@@ -12,7 +12,8 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
-from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel
+from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key
+from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
 from tools.install_components import executor_metadata, tree_inventory
 from tools.package_flash_loaders import publish as inspect_loaders
@@ -163,6 +164,9 @@ def check_windows_receipt(path, version, digest, edition):
             or not all(type(report.get(key)) is int and report[key] > 0
                        for key in ('bundle_files', 'distribution_notice_sets'))):
         raise ValueError('Windows installed-file verification does not match the exact installer and edition')
+    if version_key(version) >= (1, 19, 111):
+        if any(report.get(key) != expected for key, expected in markdown_receipt(VENDOR).items()):
+            raise ValueError('Windows installed-file verification lacks matching Markdown browser bundle and notices')
     return report
 
 
@@ -182,6 +186,8 @@ def inspect_linux_packages(package, version, edition, addon=None):
         code = root / 'usr/lib/decklab'
         if inspect_edition(code) != edition:
             raise ValueError('Expected a matching edition in the Debian package')
+        if version_key(version) >= (1, 19, 111):
+            verify_installed_markdown(code)
         if addon:
             metadata(addon, 'decklab-desktop')
             dependencies = subprocess.check_output(['dpkg-deb', '--field', str(addon), 'Depends'], text=True)
