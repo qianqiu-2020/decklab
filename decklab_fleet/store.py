@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 
@@ -104,6 +105,7 @@ class FleetStore:
         self.path = str(path)
         self.clock = clock
         self.heartbeat_timeout = heartbeat_timeout
+        self._writer = threading.Lock()
         # The store includes private project output and is also written by the CLI.
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -116,14 +118,18 @@ class FleetStore:
 
     @contextmanager
     def transaction(self):
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        try:
-            db.execute('BEGIN IMMEDIATE')
-            yield db
-            db.commit()
-        finally:
-            db.close()
+        # SQLite admits one BEGIN IMMEDIATE at a time. Queue requests in this
+        # process so simultaneous station polls do not repeatedly back off on
+        # the same file. SQLite still mediates access from CLI processes.
+        with self._writer:
+            db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+            db.row_factory = sqlite3.Row
+            try:
+                db.execute('BEGIN IMMEDIATE')
+                yield db
+                db.commit()
+            finally:
+                db.close()
 
     def project_token(self, project):
         token = secrets.token_urlsafe(32)
@@ -426,9 +432,12 @@ class FleetStore:
                  int(self.clock()) - self.heartbeat_timeout)).fetchone()
             if not candidate or not self._matches(json.loads(claim['spec']), candidate['model'], json.loads(candidate['caps'])):
                 self._unissued(db, claim['allocation'], claim['id'])
+        queued = db.execute("SELECT * FROM allocations WHERE project=? AND state='queued' ORDER BY rowid",
+                            (project,)).fetchall()
+        if not queued:
+            return
         candidates = [r for r in self._inventory(db, project) if r['available']]
-        queued = db.execute("SELECT * FROM allocations WHERE project=? AND state='queued' ORDER BY rowid", (project,))
-        for allocation in queued.fetchall():
+        for allocation in queued:
             if not candidates:
                 break
             spec = json.loads(allocation['spec'])

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from decklab_fleet.http import FleetHTTP
 from decklab_fleet.store import FleetError, FleetStore
@@ -47,6 +48,15 @@ class FleetCenterTests(unittest.TestCase):
 
     def receipt(self, cmd, status='ok', result=None):
         return {'command_id': cmd['command_id'], 'status': status, 'result': result or {}}
+
+    def test_idle_heartbeats_do_not_enumerate_the_project(self):
+        station, _ = self.node('idle-rack', 'rack')
+        with patch.object(self.store, '_inventory', wraps=self.store._inventory) as inventory:
+            self.assertEqual(self.sync(station, 'A'), [])
+            self.assertEqual(self.sync(station, 'B'), [])
+            inventory.assert_not_called()
+            self.assertEqual(self.allocate()['serial'], 'B')
+            inventory.assert_called_once()
 
     def test_rack_preferred_lease_and_operation_recovery(self):
         desk, _ = self.node('desk')
