@@ -1090,6 +1090,7 @@
     '搜索设备': 'Search boards', '设备状态': 'Board status', '全部设备': 'All boards',
     '历史 / 离线': 'Historical / offline', '在线': 'Online', '待识别': 'Unidentified',
     'BMC 在线': 'BMC online', 'BMC 离线': 'BMC offline', '电源状态': 'Power state',
+    '设备标识重复，请重新识别设备': 'Duplicate device key. Identify the devices again.',
     '正在扫描串口…': 'Scanning serial ports…', '识别设备': 'Identify board', '设备信息': 'Board info',
     '自动适应窗口': 'Fit to window',
     '自动登录并读取板子序列号 / IP / sshd': 'Log in and read board serial number, IP and sshd status',

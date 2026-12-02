@@ -286,7 +286,62 @@ let chrome, ws;
   for(let n=0;n<50 && !await evaluate('document.querySelectorAll(".dev").length === 5');n++)await delay(100);
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
-  const out=path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  // Select one surviving log line and focus the performance button before a real
+  // poll shifts the preview. Both must remain usable through the next snapshot.
+  const gridFixture = fixtures[0];
+  const sampleTime = Math.floor(Date.now()/1000);
+  const lines = [1, 2, 3, 4].map(n => ({at:sampleTime + n, text:'Fixture line ' + n}));
+  gridFixture.recent_output = lines.slice(0, 3);
+  const gridCard = 'document.querySelector("#grid [data-key=' + gridFixture.key + ']")';
+  for (let n=0; n<55 && !await evaluate(gridCard + '.textContent.includes("Fixture line 2")'); n++) await delay(100);
+  await evaluate(`window.probeCard = ${gridCard};
+    window.probeButton = probeCard.querySelector('button.device-usage-history-link');
+    probeButton.focus();
+    const label = probeCard.querySelectorAll('.device-output-line > span')[1];
+    const range = new Range(); range.selectNodeContents(label); getSelection().removeAllRanges(); getSelection().addRange(range);`);
+  gridFixture.recent_output = lines.slice(1);
+  gridFixture.system_usage = {sampled_at:sampleTime, cpu:21, source:'ssh'};
+  for (let n=0; n<55 && !await evaluate('probeCard.textContent.includes("Fixture line 4")'); n++) await delay(100);
+  assert.deepEqual(await evaluate(`[probeCard === ${gridCard}, probeCard.textContent.includes('Fixture line 4'),
+    getSelection().toString(), document.activeElement === probeButton, probeCard.contains(probeButton)]`),
+    [true, true, 'Fixture line 2', true, true]);
+  await evaluate('DeckLabI18n.setLocale("en")');
+  assert.ok(await evaluate('!probeButton.textContent.includes("性能历史") && getSelection().toString() === "Fixture line 2"'));
+  await evaluate('DeckLabI18n.setLocale("zh-CN"); getSelection().removeAllRanges(); probeButton.blur()');
+  const logBounds = await evaluate(`(() => {
+    const row = probeCard.querySelector('.device-output-line > span'), range = new Range();
+    row.scrollIntoView({block:'center'}); range.selectNodeContents(row);
+    const box = range.getBoundingClientRect();
+    return {left:box.left + 1, right:box.right - 1, y:(box.top + box.bottom) / 2};
+  })()`);
+  await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:logBounds.left,y:logBounds.y});
+  await rpc('Input.dispatchMouseEvent',{type:'mousePressed',x:logBounds.left,y:logBounds.y,button:'left',buttons:1,clickCount:1});
+  for (let step=1; step<=4; step++) {
+    await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',x:logBounds.left + (logBounds.right-logBounds.left)*step/4,
+      y:logBounds.y,button:'left',buttons:1});
+  }
+  await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',x:logBounds.right,y:logBounds.y,button:'left',clickCount:1});
+  assert.equal(await evaluate('getSelection().toString()'), 'Fixture line 2', await evaluate(`(() => {
+    const hit = document.elementFromPoint(${logBounds.left}, ${logBounds.y});
+    return [hit?.outerHTML.slice(0,160), hit && getComputedStyle(hit).userSelect, getSelection().type,
+      document.querySelector('.workspace')?.className].join(' / ');
+  })()`));
+  assert.equal(await evaluate('!!document.querySelector(".workspace.selected")'), false);
+  // Moving a selected board back up in status order causes Chromium itself to
+  // collapse its selection unless the directory restores the original endpoints.
+  const originalIndex = await evaluate('[...probeCard.parentNode.children].indexOf(probeCard)');
+  gridFixture.state = 'offline'; gridFixture.alive = false;
+  for (let n=0; n<55 && !await evaluate('probeCard.classList.contains("offline")'); n++) await delay(100);
+  assert.ok(await evaluate('[...probeCard.parentNode.children].indexOf(probeCard)') > originalIndex);
+  gridFixture.state = 'online'; gridFixture.alive = true;
+  for (let n=0; n<55 && await evaluate('probeCard.classList.contains("offline")'); n++) await delay(100);
+  assert.equal(await evaluate('[...probeCard.parentNode.children].indexOf(probeCard)'), originalIndex);
+  assert.equal(await evaluate('getSelection().toString()'), 'Fixture line 2');
+  await evaluate('getSelection().removeAllRanges()');
+  delete gridFixture.recent_output; delete gridFixture.system_usage;
+  console.log('Device polling preserves the selected log line, focused action and language changes in Chromium.');
+  if (process.argv.includes('--device-grid-only')) return;
+  const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
   const overviewShot=await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'ui-overview.png'),Buffer.from(overviewShot.data,'base64'));
   await evaluate('document.querySelector("#b-image-store").click()');

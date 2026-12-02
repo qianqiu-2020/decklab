@@ -41,7 +41,14 @@ class Element {
   get textContent() { return String(this._text) + this.children.map(child => child.textContent || '').join(''); }
   get firstChild() { return this._textNode || this.children[0] || null; }
   set innerHTML(value) { this.textContent = value; }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { return this.insertBefore(child, null); }
+  insertBefore(child, before) {
+    if (child.parentNode) child.remove();
+    const position = before ? this.children.indexOf(before) : this.children.length;
+    this.children.splice(position, 0, child);
+    child.parentNode = this;
+    return child;
+  }
   addEventListener(name, fn) { (this.events[name] ||= []).push(fn); }
   removeEventListener(name, fn) {
     this.events[name] = (this.events[name] || []).filter(listener => listener !== fn);
@@ -55,7 +62,14 @@ class Element {
   focus() {}
   scrollIntoView(options) { this.scrolled = options || true; }
   select() {}
-  remove() { this.removed = true; }
+  remove() {
+    this.removed = true;
+    if (this.parentNode) {
+      const siblings = this.parentNode.children, index = siblings.indexOf(this);
+      if (index >= 0) siblings.splice(index, 1);
+      this.parentNode = null;
+    }
+  }
   removeAttribute(name) { delete this.attributes[name]; }
   querySelector() { return this.head ||= new Element(); }
   show() { this.open = true; }
@@ -1190,6 +1204,8 @@ test('SSH authentication task history offers a credential retry only for the cur
 
 test('root SSH guidance copies individual steps without sending them to a terminal', async () => {
   const h = await sshCredentialFixture();
+  let copied;
+  h.document.execCommand = () => { copied = h.document.body.children.at(-1)?.value; return true; };
   h.get('d-tabs').children.at(-1).children[1].click();
   const requestCount = h.requests.length;
   const markup = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -1199,7 +1215,7 @@ test('root SSH guidance copies individual steps without sending them to a termin
     const command = match[1].replaceAll('&amp;', '&');
     h.get('ssh-root-command-' + step).textContent = command;
     h.get('ssh-root-copy-' + step).click();
-    assert.equal(h.document.body.children.at(-1).value, command);
+    assert.equal(copied, command);
   }
   assert.equal(h.requests.length, requestCount);
   assert.equal(h.sends().length, 0);

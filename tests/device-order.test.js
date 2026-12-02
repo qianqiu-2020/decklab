@@ -42,8 +42,8 @@ class Element {
   }
 }
 
-function harness(storage = new Map()) {
-  const elements = new Map(), requests = [], opened = [];
+function harness(storage = new Map(), clock = Date) {
+  const elements = new Map(), requests = [], opened = [], usageHistory = [];
   const byId = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
   const doc = Object.assign(new Element('document'), {createElement: name => new Element(name),
     createElementNS: (_, name) => new Element(name), body: new Element('body')});
@@ -51,7 +51,7 @@ function harness(storage = new Map()) {
   grid.rect = {top:0,bottom:600,height:600,left:0,right:400,width:400};
   let seq = 0;
   const timers = new Map();
-  const context = { document: doc, location: { hash: '' }, addEventListener() {}, innerWidth:400, innerHeight:600,
+  const context = { document: doc, location: { hash: '' }, Date:clock, addEventListener() {}, innerWidth:400, innerHeight:600,
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     setTimeout: (run, delay) => { const id = ++seq; timers.set(id, {run,delay}); return id; },
     clearTimeout: id => timers.delete(id) };
@@ -60,16 +60,17 @@ function harness(storage = new Map()) {
   const controller = context.DeckLabDevices.create({ byId,
     fetch: url => new Promise(resolve => requests.push(Object.assign(
       payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url}))),
-    formatBytes: number => String(number || 0), age: () => 'now', open: key => opened.push(key),
+    formatBytes: number => String(number || 0), age: ts => clock !== Date && ts ? Math.floor(clock.now()/1000 - ts) + ' s' : 'now',
+    open: key => opened.push(key), showUsage: key => usageHistory.push(key),
     getView: () => null, isCurrent: () => false, loadSessions() {}, loadActivity() {}, renderInfo() {} });
   const card = key => grid.children.find(item => item.dataset.key === key);
   function pointer(name, x, y, target = doc) {
     return target.emit(name, {pointerType:'mouse', pointerId:1, isPrimary:true, button:0, clientX:x, clientY:y});
   }
-  return { byId, controller, opened, storage, card, pointer, doc, grid, requests, bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
+  return { byId, controller, opened, usageHistory, storage, card, pointer, doc, grid, requests, bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
     async poll(devices, warnings) { controller.poll(); requests.shift()({ devices, usb_serial_warnings:warnings }); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); },
     cards: () => byId('grid').children,
-    order: () => byId('grid').children.map(card => card.dataset.key),
+    order: () => byId('grid').children.filter(card => card.dataset.orderId).map(card => card.dataset.key),
     move: (key, direction) => card(key).emit('keydown', {altKey:true,key:direction === 'up' ? 'ArrowUp' : 'ArrowDown'}),
     hold() {
       const entry = [...timers.entries()].find(([, item]) => item.delay === 350);
@@ -86,6 +87,110 @@ const pending = (path, values = {}) => ({ key: 'pending-' + path, label: 'pendin
 
 const tests = [];
 function test(name, run) { tests.push([name, run]); }
+
+test('polling preserves card, history button and surviving output nodes across a rename and log advance', async () => {
+  const h = harness(), rows = [1,2,3,4].map(at => ({at, text:'Log ' + at}));
+  const old = board('SERIAL', {key:'before', recent_output:rows.slice(0,3)});
+  const second = board('B');
+  await h.poll([old, second]);
+  const card = h.card('before'), other = h.card('B');
+  const activity = card.children.find(node => node.className === 'device-activity');
+  const keep = activity.children[1];
+  const history = card.children.find(node => node.className === 'device-usage').children.at(-1);
+  await h.poll([{...old, key:'after', recent_output:rows.slice(1)}, {...second, bytes:123456}]);
+  assert.equal(h.card('after'), card);
+  assert.equal(h.card('B'), other);
+  assert.equal(activity.children[0], keep);
+  assert.equal(card.children.find(node => node.className === 'device-usage').children.at(-1), history);
+  history.emit('click'); card.click();
+  assert.deepEqual(h.usageHistory, ['after']); assert.deepEqual(h.opened, ['after']);
+  await h.poll([second]);
+  history.emit('click'); card.click();
+  assert.deepEqual(h.usageHistory, ['after']); assert.deepEqual(h.opened, ['after']);
+});
+
+test('a held pointer reads the current stable board identity even before repaint', async () => {
+  const h = harness(), first = board('SERIAL', {key:'old'}), second = board('B');
+  await h.poll([first, second]);
+  const card = h.card('old');
+  h.pointer('pointerdown', 10, 10, card);
+  await h.poll([{...first, key:'new'}, second]);
+  assert.equal(h.card('old'), card);
+  card.click();
+  assert.deepEqual(h.opened, ['new']);
+  await h.poll([second]);
+  card.click();
+  assert.deepEqual(h.opened, ['new']);
+});
+
+test('reported serial collisions keep pending ports separate from their known archive', async () => {
+  const h = harness(), known = board('DUP', {key:'known', by_path:'port-a'});
+  const conflict = pending('port-b', {reported_serial:'DUP', identity_error:'Duplicate serial'});
+  await h.poll([known, conflict]);
+  assert.deepEqual(h.order(), [conflict.key, known.key]);
+  const archive = h.card(known.key), port = h.card(conflict.key);
+  await h.poll([conflict, known]);
+  assert.equal(h.card(known.key), archive); assert.equal(h.card(conflict.key), port);
+  port.click(); archive.click();
+  assert.deepEqual(h.opened, [conflict.key, known.key]);
+});
+
+test('legacy duplicate serials and pending paths retain independently addressable cards and saved order', async () => {
+  const storage = new Map(), h = harness(storage);
+  const left = board('DUP', {key:'first', by_path:'p1', connection_id:'c1'});
+  const right = board('DUP', {key:'second', by_path:'p2', connection_id:'c2'});
+  const a = pending('shared', {key:'third', connection_id:'c3'});
+  const b = pending('shared', {key:'fourth', connection_id:'c4'});
+  const rows = [left, right, a, b];
+  await h.poll(rows);
+  const original = rows.map(row => h.card(row.key));
+  assert.equal(new Set(original.map(card => card.dataset.orderId)).size, 4);
+  const firstOrder = h.order();
+  await h.poll(rows.slice().reverse());
+  assert.deepEqual(h.order(), firstOrder);
+  for (let i = 0; i < rows.length; i++) {
+    const card = h.card(rows[i].key);
+    assert.equal(card, original[i]);
+    card.click();
+    if (rows[i].serial) card.children.find(node => node.className === 'device-usage').children.at(-1).emit('click');
+  }
+  assert.deepEqual(h.opened, rows.map(row => row.key));
+  assert.deepEqual(h.usageHistory, ['first','second']);
+  h.move('second', 'up');
+  const saved = h.order(), reopened = harness(storage);
+  await reopened.poll(rows.slice().reverse());
+  assert.deepEqual(reopened.order(), saved);
+  // Legacy data without unique API keys cannot safely route an action by key.
+  await reopened.poll([{...left, key:'same'}, {...right, key:'same'}]);
+  const ambiguous = reopened.cards();
+  assert.equal(ambiguous.length, 2);
+  for (const card of ambiguous) {
+    assert.equal(card.attributes['aria-disabled'], 'true');
+    card.click(); card.children.find(node => node.className === 'device-usage').children.at(-1).emit('click');
+  }
+  assert.deepEqual(reopened.opened, []); assert.deepEqual(reopened.usageHistory, []);
+});
+
+test('unchanged source snapshots still advance tooltips, archived dates and sample freshness', async () => {
+  let now = new Date(2026, 0, 4, 23, 59, 58).getTime();
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  const h = harness(new Map(), Clock), ts = now / 1000;
+  const snapshot = board('A', {last_health_check:ts-5, recent_output:[{at:ts,text:'saved',archived:true}],
+    system_usage:{sampled_at:ts-129, cpu:20}});
+  await h.poll([snapshot]);
+  const card = h.card('A'), usage = card.children.find(el => el.className === 'device-usage');
+  const activity = card.children.find(el => el.className === 'device-activity');
+  const history = usage.children.at(-1), stamp = activity.children[0].children[0].textContent;
+  assert.match(card.title, /5 s/); assert.ok(!usage.textContent.includes('采样过期'));
+  now += 3000;
+  await h.poll([snapshot]);
+  assert.equal(h.card('A'), card); assert.equal(usage.children.at(-1), history);
+  assert.match(card.title, /8 s/); assert.ok(usage.textContent.includes('采样过期'));
+  assert.notEqual(activity.children[0].children[0].textContent, stamp);
+});
 
 test('USB driver warning stays separate from board history and clears after reattachment', async () => {
   const h = harness(), devices = [board('history', {alive:false})];

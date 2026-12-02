@@ -996,7 +996,7 @@
   .device-activity,.device-usage{min-width:0;font-size:12px}.dev .empty-output{color:var(--ink-3)}
   .device-output-line{display:flex;gap:10px;font-family:var(--font-mono);line-height:1.5}
   .device-output-line time,.device-usage time{flex:none;color:var(--ink-3);font-size:11px;font-variant-numeric:tabular-nums}
-  .device-output-line span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2)}
+  .device-output-line span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-2);user-select:text;cursor:text}
   .device-usage-values{display:grid;gap:3px}
   .device-usage-values>div{display:grid;grid-template-columns:34px minmax(max-content,1fr) minmax(24px,64px);align-items:center;gap:6px;min-height:19px}
   .device-usage-values span{font-size:11px;color:var(--ink-2)}
