@@ -33,7 +33,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 ## 从现有代码迁移
 
 1. **只读能力清单已接入设备信息和工位 MCP。** 打开网页“设备 → 设备信息”，或用已有工位授权调用 `list_devices`。两者读取 `GET /api/devices` 中每块板的 `links` 字段。`decklab_core/board_links.py` 汇总串口、ADB、Fastboot、SSH 会话和板控的已有观测。刷新时会核对本机 USB 位置与枚举代次，可以复用已经完成的 ADB 发现、SSH 服务识别和板控探测。板卡沿用原来的 `serial`，串口挂接沿用原来的 `connection_id`。
-2. **用第二种控制器验证接口。** 沿用 `board_control.ControlAction` 与 `control_slots`，让串口继电器与已有 HTTP 控制器走同一个复位操作。新增驱动只实现报文、槽位映射和回执。用同一请求分别测试两个驱动、多槽位并发、旁观以及重复请求；同一物理串口上的帧由驱动串行收发。能力相同时，网页和 MCP 沿用同一入口。
+2. **串口继电器和 Redfish 已接入板卡控制接口。** 两种驱动都实现 `board_control.ControlAction`，与现有 HTTP 控制器共用板卡绑定、占用、任务和回执。串口继电器按槽位发 Modbus RTU 帧，同一物理串口串行收发。Redfish 从管理控制器读取目标服务器的身份、电源状态和支持的动作。网页和 MCP 按同一份能力清单显示可用操作。驱动已分别用伪终端和两个模拟的 Redfish 目标验证。[控制器配置](../modules/hardware-control.md)
 3. **逐项迁移执行者。** 从只读的资源采样开始，再迁移终端、传输和刷机。保留 `BoardInputOwnership`、`BoardMaintenance`、现有任务库和日志；记录实际选择的通路。授权、占用、取消和重连从 Web 与远程 MCP 两个入口测试。写命令已经发出但没收到确认时，保留该次执行的状态。
 
 `links` 给出每条链路的状态和能力。例如，USB 从 ADB 切换到 Fastboot 后，同一物理口的 ADB 记录可以是 `last_seen`，Fastboot 在核实新枚举后显示 `connected`。SSH 的 `observed` 表示在线板卡最近一次识别发现 sshd 已运行且有可用地址，`connected` 表示工位有活动的 SSH 会话。固定刷机绑定和板控动作遵循原有的 Agent 授权设置。仅获串口连接授权的令牌只能看到该连接的串口能力。实际执行继续核对目标、代次与占用。
