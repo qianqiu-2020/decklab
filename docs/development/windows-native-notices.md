@@ -114,9 +114,11 @@ permission terms. Archive/member/header hashes preserve extraction provenance.
 The offline catalog under `packaging/third-party/native-source-notices/` records
 crate archive checksums, original member paths, metadata license expressions,
 source parents, notice hashes and the three reviewed frozen provider hashes.
-Those providers must match before the collector copies supplements into
-`third-party/native-source/`; a different wheel binary requires review and a
-catalog update. No crate build scripts were run during this source inspection.
+Those providers must match before the collector packs the supplements in
+`third-party/native-source.zip`. Open `third-party/native-source-index.html`
+and select the adjacent ZIP for offline reading and SHA-256 verification.
+The ZIP keeps the original `native-source/` paths and reviewed catalogs.
+A different wheel binary requires review and a catalog update. No crate build scripts were run during this source inspection.
 
 The compiler commits embedded in bcrypt and cryptography match official Rust
 1.90.0 and 1.98.1 channel metadata respectively. Official Windows compiler

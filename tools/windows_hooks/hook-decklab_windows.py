@@ -1,10 +1,14 @@
-"""Keep DeckLab sources replaceable while PyInstaller analyzes their imports."""
+"""Freeze application code in the host while keeping optional desktop libraries separable."""
+from PyInstaller.utils.hooks import collect_submodules
+
+hiddenimports = collect_submodules('decklab_core') + ['decklab_demo', 'decklab_mcp', 'decklabctl']
+
 module_collection_mode = {
-    'decklab_windows': 'py',
-    'decklab_demo': 'py',
-    'decklab_core': 'py',
-    'decklab_mcp': 'py',
-    'decklabctl': 'py',
+    'decklab_windows': 'pyz',
+    'decklab_demo': 'pyz',
+    'decklab_core': 'pyz',
+    'decklab_mcp': 'pyz',
+    'decklabctl': 'pyz',
     # The optional desktop worker imports these from its separately packaged directory.
     'aardwolf': 'py',
     'vncdotool': 'py',

@@ -161,6 +161,8 @@ try {
             @desktopArguments `
             tools/windows_entrypoint.py
         if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
+        & $python tools/windows_crypto_sources.py pack $bundle
+        if ($LASTEXITCODE -ne 0) { throw 'Frozen Cryptodome archive verification failed.' }
         if ($DesktopRuntime) {
             & $python tools/package_desktop_runtime.py $bundle --platform windows-amd64 --prune-frozen-aliases | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Frozen desktop SDK alias reconciliation failed.' }

@@ -44,6 +44,10 @@ These supplemental source notices are explicitly separate from binary provider
 identification; they do not identify every component in an arbitrary Python build.
 The native source catalog also retains modeled Rust dependency notices, CFFI's
 libffi source headers and observed Rust standard-library release declarations.
+To browse these notices offline on Windows, double-click
+`third-party/native-source-index.html` and select the adjacent
+`native-source.zip`. File Explorer can also open the standard ZIP. Member paths
+and SHA-256 values match the native source entries in the installed inventory.
 Windows packages include Paramiko's corresponding source archive; the
 [rebuild guide](docs/development/windows-rebuild.md) explains replacing that library before
 freezing and preserving the supplied source in the resulting package.

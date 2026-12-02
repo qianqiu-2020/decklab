@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>DeckLab native source notices · 第三方源码许可</title>
+<style>
+body{font:1rem/1.5 system-ui,sans-serif;margin:2rem auto;padding:0 1rem;max-width:76rem}label{display:block;margin:1rem 0 .25rem}select,input{font:inherit;max-width:100%}select{width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere}code{overflow-wrap:anywhere}
+</style>
+<h1>Native source notices · 第三方源码许可</h1>
+<p>Choose <code>native-source.zip</code> beside this index to read the original notices offline. You can also open the ZIP in File Explorer and follow the same paths.</p>
+<p lang="zh-CN">选择同目录的 <code>native-source.zip</code> 即可离线查阅并校验原文，也可以在资源管理器中直接打开 ZIP，按所列路径浏览。</p>
+<label for="archive">Archive · 许可归档</label><input id="archive" type="file" accept=".zip">
+<label for="search">Filter paths · 筛选路径</label><input id="search" type="search">
+<label for="paths">File path · 文件路径</label><select id="paths"></select>
+<p id="status" role="status"></p><code id="digest"></code><pre id="notice"></pre>
+<script type="application/json" id="inventory">__DECKLAB_NOTICE_TABLE__</script>
+<script>
+'use strict';
+const known = JSON.parse(document.getElementById('inventory').textContent);
+const archive = document.getElementById('archive');
+const search = document.getElementById('search');
+const paths = document.getElementById('paths');
+const statusText = document.getElementById('status');
+const notice = document.getElementById('notice');
+const digest = document.getElementById('digest');
+let verifiedFile;
+let request = 0;
+async function sha256(bytes) {
+  const value = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(value, b => b.toString(16).padStart(2, '0')).join('');
+}
+async function show() {
+  const current = ++request;
+  const selected = paths.value === '' ? undefined : known.files[Number(paths.value)];
+  notice.textContent = '';
+  digest.textContent = selected ? 'SHA-256  ' + selected[3] : '';
+  if (!verifiedFile || !selected) return;
+  try {
+    const [, start, length, expected] = selected;
+    const bytes = await verifiedFile.slice(start, start + length).arrayBuffer();
+    if (await sha256(bytes) !== expected) throw Error('File checksum mismatch / 文件校验失败');
+    if (current === request) notice.textContent = new TextDecoder().decode(bytes);
+  } catch (error) {
+    if (current === request) statusText.textContent = error.message;
+  }
+}
+function filter() {
+  const matches = [];
+  known.files.forEach(([name], i) => {
+    if (name.toLowerCase().includes(search.value.toLowerCase())) matches.push(new Option(name, String(i)));
+  });
+  paths.replaceChildren(...matches);
+  show();
+}
+search.oninput = filter;
+paths.onchange = show;
+let selection = 0;
+archive.onchange = async () => {
+  const revision = ++selection;
+  verifiedFile = undefined;
+  show();
+  const file = archive.files[0];
+  if (!file) { statusText.textContent = ''; return; }
+  statusText.textContent = 'Verifying archive… / 正在校验归档…';
+  try {
+    if (file.size !== known.size || await sha256(await file.arrayBuffer()) !== known.sha256) {
+      throw Error('Wrong or damaged ZIP / 所选归档不匹配或已损坏');
+    }
+    if (revision !== selection) return;
+    verifiedFile = file;
+    statusText.textContent = 'Archive verified / 归档校验通过';
+    await show();
+  } catch (error) {
+    if (revision === selection) statusText.textContent = error.message;
+  }
+};
+filter();
+</script>
+</html>

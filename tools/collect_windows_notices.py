@@ -16,6 +16,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from tools import windows_notice_archive
+
+
 FALLBACKS = {('pyserial', '3.5'): (
     ROOT / 'packaging/third-party/pyserial-3.5/LICENSE.txt',
     'https://github.com/pyserial/pyserial/blob/v3.5/LICENSE.txt')}
@@ -269,18 +272,26 @@ def inventory(distributions, destination, python_license, fallbacks=None, native
             manifest['native_crypto_providers'] = native_crypto_notices(native_bundle, temporary)
             manifest['runtime_source_notices'] = runtime_source_notices(temporary)
             manifest['native_source_notices'] = native_source_notices(native_bundle, temporary)
+            if manifest['native_source_notices']:
+                manifest['native_source_archive'] = windows_notice_archive.build(
+                    temporary, manifest['native_source_notices'], native_catalog_pins())
             manifest['corresponding_sources'] = paramiko_source_notices(rows, temporary, paramiko_source)
             desktop = desktop_runtime_notices(native_bundle, temporary)
             if desktop is not None:
                 manifest['desktop_runtime'] = desktop
         (temporary / 'inventory.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        native_source_help = 'native-source/inventory.json records a reviewed source-graph superset and matched provider hashes.\n'
+        if 'native_source_archive' in manifest:
+            native_source_help = (
+                'Open native-source-index.html and choose native-source.zip to read and verify notices offline.\n'
+                'ZIP members retain their native-source/ paths, including the reviewed provider catalogs.\n')
         (temporary / 'README.txt').write_text(
             'These notices cover all installed Python distributions in the build environment.\n'
             'Some components are build tools and are not shipped as executable modules.\n'
             'inventory.json records exact versions and hashes of copied notices.\n'
             'native_crypto_providers, when present, links observed OpenSSL binaries to pinned licenses.\n'
             'runtime_source_notices covers a named CPython source baseline, not arbitrary runtime versions.\n'
-            'native-source/inventory.json records a reviewed source-graph superset and matched provider hashes.\n'
+            f'{native_source_help}'
             'desktop_runtime links the validated native desktop SDK to its reviewed sources and notices.\n'
             'This is not a complete native-library SBOM; inspect frozen binaries separately.\n', encoding='utf-8')
         temporary.rename(destination)
@@ -288,6 +299,11 @@ def inventory(distributions, destination, python_license, fallbacks=None, native
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
+
+
+def native_catalog_pins():
+    return {windows_notice_archive.HOST: NATIVE_SOURCE_CATALOG_HASH,
+            windows_notice_archive.DESKTOP: DESKTOP_SOURCE_CATALOG_HASH}
 
 
 def verify(destination):
@@ -319,14 +335,22 @@ def verify(destination):
         native_files[row['file']] = row
     entries.extend(native_files.values())
     entries.extend(manifest.get('runtime_source_notices', []))
-    entries.extend(manifest.get('native_source_notices', []))
+    sources = manifest.get('native_source_notices', [])
+    catalogs = None
+    if 'native_source_archive' in manifest:
+        catalogs = windows_notice_archive.verify(destination, sources, native_catalog_pins(),
+                                                manifest['native_source_archive'])
+        if (destination.parent / 'desktop-component').is_dir() and windows_notice_archive.DESKTOP not in catalogs:
+            raise ValueError('desktop source catalog missing from native notice ZIP')
+    else:
+        entries.extend(sources)
     entries.extend(manifest.get('corresponding_sources', []))
     desktop = desktop_runtime_notices(destination.parent)
     if desktop != manifest.get('desktop_runtime'):
         raise ValueError('desktop runtime notice association mismatch')
     if desktop is not None:
         entries.extend(desktop['notice_files'])
-    files = set()
+    files = {row['file'] for row in sources} if catalogs is not None else set()
     for entry in entries:
         relative = entry['file']
         path = PurePosixPath(relative)
@@ -343,11 +367,13 @@ def verify(destination):
         catalog_path = 'native-source/inventory.json'
         if catalog_path not in files:
             raise ValueError('native source catalog missing from notice inventory')
-        catalog = json.loads((destination / catalog_path).read_text(encoding='utf-8'))
+        catalog = (catalogs[catalog_path] if catalogs is not None else
+                   json.loads((destination / catalog_path).read_text(encoding='utf-8')))
         verify_native_providers(destination.parent, catalog['providers'])
         desktop_catalog = 'native-source/desktop/inventory.json'
         if desktop_catalog in files:
-            catalog = json.loads((destination / desktop_catalog).read_text(encoding='utf-8'))
+            catalog = (catalogs[desktop_catalog] if catalogs is not None else
+                       json.loads((destination / desktop_catalog).read_text(encoding='utf-8')))
             component = destination.parent / 'desktop-component'
             verify_native_providers(component if component.is_dir() else destination.parent, catalog['providers'])
     return manifest

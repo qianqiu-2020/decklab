@@ -10,6 +10,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.bundle_manifest import NAME, verify
+from tools.windows_app_sources import check_archive
+from tools.windows_crypto_sources import package as check_crypto_sources
 from tools.build_third_party_notices import verify_installed_markdown
 from tools.collect_windows_notices import verify as verify_notices
 from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition
@@ -29,13 +31,12 @@ def inspect(installation, installer, staging, station_desktop=None):
     edition = inspect_edition(installation / '_internal')
     markdown = verify_installed_markdown(installation / '_internal')
     source_root = Path(__file__).resolve().parents[1]
-    sources = sorted((source_root / 'decklab_core').rglob('*.py')) + [
-        source_root / name for name in ('decklab_windows.py', 'decklab_mcp.py', 'decklabctl.py',
-                                        'static/board-links.js', 'index.html')]
-    for source in sources:
-        relative = source.relative_to(source_root)
+    frozen = check_archive(source_root, installation / 'decklab.exe', installation / '_internal')
+    for relative in ('static/board-links.js', 'index.html', 'decklab_core/ramboot-root.sh',
+                     'decklab_core/ramboot-buildroot-init.sh'):
+        source = source_root / relative
         if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
-            raise ValueError('Installed source differs from release checkout: ' + relative.as_posix())
+            raise ValueError('Installed source differs from release checkout: ' + relative)
     inspect_complete_install(installation, 'windows-amd64', profile)
     verify_gateway(installation / 'decklab-mcp-gateway.exe', 'windows-amd64', installation / 'third-party/mcp-gateway')
     component = installation / 'desktop-component'
@@ -43,16 +44,18 @@ def inspect(installation, installer, staging, station_desktop=None):
     if (len(notices.get('native_crypto_providers', [])) != 2
             or len(notices.get('runtime_source_notices', [])) != 3
             or not notices.get('native_source_notices')
+            or not notices.get('native_source_archive')
             or len(notices.get('corresponding_sources', [])) != 1):
         raise ValueError('Windows third-party source and notice inventory is incomplete')
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
-              **markdown,
+              **markdown, **frozen, 'native_source_archive': notices['native_source_archive'],
               'version': __version__, 'edition': edition,
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
               'installer_bytes': installer.stat().st_size,
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
 
+    report.update(check_crypto_sources(installation))
     report['native_visual_checks'] = check_pixel_executable(installation / 'decklab-mcp-gateway.exe')
 
     if station_desktop is not None:

@@ -1,61 +1,37 @@
 """Stage current Web resources and cache the frozen Windows Python runtime."""
 import argparse
-import ast
 import hashlib
 from pathlib import Path
 import shutil
 import sys
 
 from bundle_manifest import create, verify
+from windows_app_sources import DISK_SOURCES, application_names, stage_archive
 
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC_FILES = {
     name: name for name in (
         'index.html', 'static', 'vendor', 'decklab_core/terminal_worker.js',
-        'decklab_core/terminal_snapshot.js', 'decklab_core/desktop_gnome_target.py',
-        'decklab_core/onie_target.py', 'decklab_core/desktop_lxqt_target.py',
-        'decklabctl.py',
+        'decklab_core/terminal_snapshot.js', 'decklab_core/ramboot-root.sh',
+        'decklab_core/ramboot-buildroot-init.sh', *sorted(DISK_SOURCES),
         'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py',
     )
 }
 STATIC_FILES['build/terminal-runtime'] = 'runtime'
-APPLICATION_FILES = ('decklab_windows.py', 'decklab_demo.py', 'decklab_mcp.py', 'decklabctl.py')
-
-
-def application_sources():
-    return sorted(ROOT / name for name in APPLICATION_FILES) + sorted((ROOT / 'decklab_core').rglob('*.py'))
-
-
-def import_signature(path):
-    """Reanalyze dependencies when any project module's imports change."""
-    tree = ast.parse(path.read_bytes(), filename=str(path))
-    imports = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
-            imports.append(ast.dump(node))
-        if isinstance(node, ast.Call) and (
-            (isinstance(node.func, ast.Name) and node.func.id in ('__import__', 'import_module'))
-            or (isinstance(node.func, ast.Attribute) and node.func.attr == 'import_module')
-        ):
-            if not node.args or not isinstance(node.args[0], ast.Constant):
-                return path.read_bytes()
-            imports.append(ast.dump(node))
-    return '\n'.join(sorted(imports)).encode()
 
 
 def runtime_key(dependencies, desktop):
     inputs = [ROOT / 'packaging/decklab.ico', ROOT / 'tools/build_windows.ps1',
               ROOT / 'tools/windows_entrypoint.py', ROOT / 'tools/windows_hooks/hook-decklab_windows.py',
-              Path(__file__)]
+              Path(__file__), ROOT / 'tools/windows_app_sources.py', ROOT / 'tools/windows_crypto_sources.py']
     key = hashlib.sha256(dependencies.encode())
     if desktop:
         key.update(hashlib.sha256((desktop / 'runtime-manifest.json').read_bytes()).digest())
-    for path, data in ([(path, path.read_bytes()) for path in inputs] +
-                       [(path, import_signature(path)) for path in application_sources()]):
+    for path in inputs + [ROOT / name for name in application_names(ROOT)]:
         relative = path.relative_to(ROOT).as_posix()
         key.update(relative.encode() + b"\0")
-        key.update(hashlib.sha256(data).digest())
+        key.update(hashlib.sha256(path.read_bytes()).digest())
     return key.hexdigest()
 
 
@@ -88,11 +64,8 @@ def save(cache, bundle, key):
 
 
 def stage(bundle):
-    resources = dict(STATIC_FILES)
-    for path in application_sources():
-        name = path.relative_to(ROOT).as_posix()
-        resources[name] = name
-    for source, target in resources.items():
+    stage_archive(ROOT, bundle / '_internal')
+    for source, target in STATIC_FILES.items():
         source, target = ROOT / source, bundle / '_internal' / target
         if source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)

@@ -25,9 +25,12 @@
   #define StationDockerInstaller
 #endif
 
+#define RetirementManifest GetSHA256OfFile(BundleDir + "\bundle-manifest.json")
+
 [Setup]
 AppId={{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}
 AppName=DeckLab
+SetupMutex=Global\DeckLabRetirementTxn-51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA
 AppVersion={#AppVersion}
 AppPublisher=decklab contributors
 DefaultDirName={code:DefaultInstallDir}
@@ -63,6 +66,9 @@ Name: "usbdriver"; Description: "Install USB flashing driver / 安装 USB 刷机
 #endif
 
 [Files]
+Source: "windows-upgrade-transaction.ps1"; Flags: dontcopy
+Source: "windows-transaction-file.cs"; Flags: dontcopy
+Source: "windows-retirement-scope.json"; Flags: dontcopy
 Source: "windows-install-edition.ps1"; Flags: dontcopy
 Source: "windows-upgrade-mode.ps1"; Flags: dontcopy
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
@@ -161,7 +167,9 @@ Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoP
 
 [Code]
 var
-  PreviousMode, PreviousPort: Integer;
+  PreviousMode, PreviousPort, RetirementExitCode: Integer;
+  RetirementRoot: String;
+  RetirementToolsReady, NativeInstallDone, RetirementAccepted: Boolean;
 
 function IsAutomaticUpdate: Boolean;
 begin
@@ -189,7 +197,7 @@ begin
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function PrepareExistingInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
   Edition, OldDir: String;
@@ -238,6 +246,132 @@ begin
     Result := ExpandConstant('{cm:UnknownUpdateLauncher}');
     Log(Result);
   end;
+end;
+
+function RetirementRequired(Dir: String): Boolean;
+begin
+  Result := FileExists(AddBackslash(Dir) + 'bundle-manifest.json') or
+    DirExists(AddBackslash(Dir) + '.decklab-retirement-7f0a36e6') or
+    DirExists(AddBackslash(Dir) + '.decklab-retirement-7f0a36e6.closed');
+end;
+
+function RunRetirement(Phase: String): String;
+var
+  Code: Integer;
+  Details: TArrayOfString;
+  Note: String;
+begin
+  Result := '';
+  try
+    if not RetirementToolsReady then
+    begin
+      ExtractTemporaryFile('windows-upgrade-transaction.ps1');
+      ExtractTemporaryFile('windows-transaction-file.cs');
+      ExtractTemporaryFile('windows-retirement-scope.json');
+      RetirementToolsReady := True;
+    end;
+    Code := -1;
+    Note := ExpandConstant('{tmp}\decklab-retirement-error.txt');
+    DeleteFile(Note);
+    if not Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      ExpandConstant('{tmp}\windows-upgrade-transaction.ps1') + '" -Phase ' + Phase +
+      ' -InstallDir "' + RetirementRoot + '" -Scope "' +
+      ExpandConstant('{tmp}\windows-retirement-scope.json') + '" -ExpectedManifestSHA256 {#RetirementManifest}' +
+      ' -FailureNote "' + Note + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    begin
+      Result := 'DeckLab could not finish ' + Phase + ' for the previous package files.';
+      if LoadStringsFromFile(Note, Details) and (GetArrayLength(Details) > 0) then
+        Result := Result + #13#10 + Details[0];
+      Log(Result);
+    end else Log('DeckLab retirement ' + Phase + ' completed.');
+  except
+    Result := 'Cannot run DeckLab migration: ' + GetExceptionMessage;
+    Log(Result);
+  end;
+end;
+
+function UndoRetirement: String;
+begin
+  Result := '';
+  if RetirementRoot = '' then Exit;
+  Result := RunRetirement('Rollback');
+  if Result = '' then RetirementRoot := '';
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Dir, UndoError: String;
+begin
+  Result := '';
+  if RetirementRoot <> '' then begin
+    Result := UndoRetirement;
+    if Result <> '' then Exit;
+  end;
+  Result := PrepareExistingInstall(NeedsRestart);
+  if Result <> '' then Exit;
+  Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if not RetirementRequired(Dir) then Exit;
+  RetirementRoot := Dir;
+  NativeInstallDone := False;
+  RetirementAccepted := False;
+  Result := RunRetirement('Prepare');
+  if Result <> '' then begin
+    UndoError := UndoRetirement;
+    if UndoError <> '' then Result := Result + #13#10 + UndoError;
+  end else if not DirExists(AddBackslash(Dir) + '.decklab-retirement-7f0a36e6') then
+    RetirementRoot := '';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Error: String;
+begin
+  { Back from Preparing, including a Restart Manager prompt. }
+  if (CurPageID < wpPreparing) and not NativeInstallDone and (RetirementRoot <> '') then begin
+    Error := UndoRetirement;
+    if Error <> '' then Log(Error);
+  end;
+end;
+
+procedure FinishRetirement;
+var
+  Error: String;
+begin
+  if RetirementRoot = '' then Exit;
+  Error := RunRetirement('Accept');
+  if Error = '' then RetirementAccepted := True
+  else begin
+    RetirementExitCode := 9;
+    if not WizardSilent then MsgBox(Error, mbError, MB_OK);
+  end;
+end;
+
+procedure CollectRetirement;
+var
+  Error: String;
+begin
+  if (RetirementRoot = '') or not RetirementAccepted then Exit;
+  Error := RunRetirement('Clean');
+  if Error = '' then RetirementRoot := ''
+  else begin
+    RetirementExitCode := 9;
+    if not WizardSilent then MsgBox(Error, mbError, MB_OK);
+  end;
+end;
+
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := RetirementExitCode;
+end;
+
+procedure DeinitializeSetup;
+var
+  Error: String;
+begin
+  if (RetirementRoot = '') or NativeInstallDone then Exit;
+  Error := UndoRetirement;
+  if Error <> '' then Log(Error);
 end;
 
 function ResumeHost: Boolean;
@@ -379,8 +513,11 @@ var
   LanguageFile, LanguageCode: String;
   DriverResult: Integer;
 begin
+  if CurStep = ssDone then CollectRetirement;
   if CurStep = ssPostInstall then
   begin
+    NativeInstallDone := True;
+    FinishRetirement;
     LanguageFile := ExpandConstant('{app}\data\ui-language.txt');
     { Preserve existing defaults when upgrading or adopting a portable install. }
     if not FileExists(LanguageFile) then
@@ -407,4 +544,5 @@ begin
     end;
 #endif
   end;
+
 end;
