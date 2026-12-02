@@ -9,7 +9,55 @@
 | Windows | 实际运行安装器，验证快捷方式、USB 驱动识别、旧目录升级、文件清单、卸载后数据保留 |
 | 交付内容 | 检查版本化文件、固定下载别名、SHA-256、已安装文件回执及第三方声明 |
 | 本地计时 | 同一次记录列出平台、两种构建模式的开始及结束时间、缓存范围和实际输出 |
+| 实板 | 同一发布候选通过以下九项刷机和内存启动回归 |
 
-独立验收不连接测试板。若本次改动涉及刷写介质、串口采集、USB 枚举或启动模式，发布说明应明确列出已验证的实板路径。通过[开发流程](../../CONTRIBUTING.md)说明如何运行模拟设备和回归。
+安装包和接口的独立验收使用模拟设备。下面的发版回归使用专用实板工位。两类验收均需通过。模拟回归见[开发流程](../../CONTRIBUTING.md)。
+
+## 每版实板回归
+
+用安装了本次候选包的 Linux 工位、K3 Pico-ITX、已准许覆盖的测试 NVMe 和 8 MiB NOR。板上如果另有系统盘，保留它作为对照。记录板卡序列号、磁盘型号和容量、连接代次以及实际 USB 速率。固定原始镜像文件名和 SHA-256，同一个系统的三个流程使用同一份原包。
+
+- **Debian** 使用包含 GPT 和 NOR 表、分区表靠后的 K3 Debian 历史 tar.gz，例如 Debian 13 RC3。发布候选需要带该原包匹配的内置分区表。
+- **Bianbu** 使用具备该板型内存启动条件的 K3 原版镜像。固定一份可直接读出分区表的包，走常规极速路径。
+- **Buildroot** 使用 K3 v1.0.10 原版 ZIP，含 `partition_4M.json` 和 `partition_64M.json`，以及支持 HTTP Range 的固定镜像地址。可替换为具备同一向下匹配场景的新包。
+
+| 用例 | 操作与通过条件 |
+| --- | --- |
+| Debian 普通刷机 | 从镜像库预览完整写入范围，选测试 NVMe 并启用回读校验。校验通过，冷启动进入该盘的新 Debian。 |
+| Debian URL 极速刷机 | 同时选择 NVMe 和 NOR。首次发现后置分区表时确认尚未写入，刷新网页，从原任务继续确认内置分区表。回执包含两种介质，校验对应原包摘要，冷启动进入该盘的新 Debian。 |
+| Debian 内存启动 | 以另一系统的盘内基线启动 Debian 原包，串口确认进入 Debian 用户态、根文件系统位于 RAM。复位回盘内基线。 |
+| Bianbu 普通刷机 | 从镜像库预览 GPT 和启动区，选测试 NVMe 并启用回读校验。校验通过，冷启动进入该盘的新 Bianbu。 |
+| Bianbu URL 极速刷机 | 只选系统盘，验证从包内直接读取分区表并边读边写。冷启动进入该盘的新 Bianbu，NOR 和旁路盘的受保护范围读回与写前一致。 |
+| Bianbu 内存启动 | 以另一系统的盘内基线启动 Bianbu 原包，串口确认进入 Bianbu 用户态、根文件系统位于 RAM。复位回盘内基线。 |
+| Buildroot 普通刷机 | 选测试 NVMe，保留 NOR，回读 GPT、启动区和系统分区。冷启动从该盘进入 Buildroot shell，用串口核对 `/etc/os-release`。 |
+| Buildroot URL 极速刷机 | 同时选择 NVMe 和 NOR，以 HTTP 206 读取 ZIP 目录，按默认 ZIP CRC 流式刷写。实测 8 MiB NOR 应选择 4 MiB SPI NOR 表，回执记录两个介质。冷启动从测试 NVMe 进入 Buildroot shell。 |
+| Buildroot 内存启动 | 从同一份原版 ZIP 读取 FAT 启动分区中的内核、initramfs 和 Pico 设备树。串口确认进入 shell、根文件系统位于 RAM，复位回盘内基线。 |
+
+每次写盘前用不同发行版或可识别的盘内版本建立基线。每次复位记录新 boot ID、`os-release`、根文件系统及根分区所在物理盘。Buildroot 可用 `/proc/mounts` 和 `/sys/class/block` 从串口采证。网页任务完成证明执行器完成，冷启动和实际根盘需要独立核验。
+
+若测试盘初始为 Buildroot，先跑 Debian 内存启动和普通刷机，再依次跑 Bianbu、Buildroot 的内存启动和普通刷机，最后依次跑 Debian、Bianbu、Buildroot 的 URL 极速刷机。每次换一个发行版，能直接辨别板子是否仍从旧系统启动。
+
+Buildroot 的启动验收以串口为准。联网后可另核对 OpenSSH 登录。参考 ZIP 的 Weston 使用本地 DRM 后端，远程桌面连通性不用于判定刷机成功。涉及 K1 的设备探测、加载器或刷机行为变更时，加跑 [K1 实板路径](../modules/mcp.md#k1--k3-刷机回归)。
+
+三次 URL 极速刷机都记录压缩包读取和板端确认写入的进度。至少保存一次系统盘的写入速度和预计剩余时间，以及一次 NOR 擦除中显示的预计时间。用独立读回核对所选介质的关键载荷和字节范围。归档摘要和 ZIP CRC 用于核对镜像输入。
+
+三次内存启动都保留 `handoff=acknowledged` 和 `write_result=not-started` 回执。从串口核对根挂载、只读 ext4 环回设备的 backing file 及其 tmpfs。对照启动前后 GPT、启动分区和 NOR 的只读摘要，NOR 在恢复普通系统前取样。复位后核对盘内版本和根盘。具体取证命令见[内存启动](../modules/ram-boot.md)。
+
+## 归档和发布门槛
+
+对最终 amd64 Debian 包执行 `tools/verify_release.py`。解包后核对 `onie_target.py`、`board_case_target.py`、`desktop_gnome_target.py` 和 `desktop_lxqt_target.py`。这四个文件在 `usr/lib/decklab/decklab_core/` 和 `usr/lib/decklab/mcp-runtime/_internal/decklab_core/` 都应存在，同名文件的内容须逐字节一致。冻结运行时中的副本同时与候选源码核对。任一文件缺失或内容不同，验收失败。
+
+在 Linux 工位安装这一份候选 deb，从 DeckLab 网页选中已授权的 Debian 图形测试板，点「远程桌面」。确认由安装目录中的 `decklab-mcp-worker` 建立会话，浏览器收到能辨认的桌面画面。记录安装包摘要、板卡序列号、实际协议和首帧；结束后关闭测试会话。
+
+```sh
+python3 tools/check_flash_release.py --version 1.19.0 \
+  --linux /path/to/candidate.deb --windows /path/to/candidate.exe > flash-regression.json
+python3 tools/check_flash_release.py flash-regression.json --version 1.19.0 \
+  --linux /path/to/candidate.deb --windows /path/to/candidate.exe
+```
+
+第一条命令生成待填写的记录。每项保存 `GET /api/task?id=...` 的原始 JSON（`task`）、完整协议事件（`protocol`）、串口启动及根盘证据（`console`）和介质读回（`readback`）。记录中使用相对于 JSON 的文件路径，图片放在同一份归档。回执和日志随发布候选留在工位归档，发布说明记录结论和可分享的证据索引。
+
+审阅人核对板卡、镜像、启动和读回证据后，填写 `reviewed_by` 并仅将通过的用例标为 `passed`。校验工具检查九项记录、任务回执、原包摘要关联和两个安装包的 SHA-256。任一项失败、阻塞、未跑、缺证据或换了安装包，都不得转为正式发布。保留失败记录，复测后归档新回执。
 
 草稿发布前后使用 `tools/verify_release.py` 核对实际下载包。需要调查旧版本的实际出包记录时，可参考[历史验收记录](https://github.com/qianqiu-2020/decklab/blob/f0ffcbc/docs/RELEASE_ACCEPTANCE.md)。

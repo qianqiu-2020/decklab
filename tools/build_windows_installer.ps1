@@ -54,11 +54,18 @@ if (-not (Test-Path -LiteralPath $bundleIcon -PathType Leaf) -or
     throw 'The bundle icon is missing or outdated. Rebuild with Build-decklab.cmd.'
 }
 $output = Join-Path $root 'dist'
+$edition = (Get-Content -LiteralPath (Join-Path $bundle '_internal\release-edition.txt') -Raw).Trim()
+if ($edition -cnotin @('internal','community') -or
+    (($edition -eq 'internal') -ne (Test-Path -LiteralPath (Join-Path $bundle '_internal\update-channel.json')))) {
+    throw 'Bundle edition does not match its update channel.'
+}
+$profile = (Get-Content -LiteralPath (Join-Path $bundle 'installation.json') -Raw | ConvertFrom-Json).profile
+$artifactBase = if ($profile -eq 'station') { "decklab-$version-station-windows-x64-setup" } else { "decklab-$version-windows-x64-setup" }
 $compressionArgs = @()
 if ($LocalFast) { $compressionArgs += '/DLocalFast' }
-& $Compiler /Q @compressionArgs "/DAppVersion=$version" "/DBundleDir=$bundle" "/DOutputDir=$output" "/DAppIcon=$iconName" (Join-Path $root 'packaging\decklab-windows.iss')
+& $Compiler /Q @compressionArgs "/DAppVersion=$version" "/DReleaseEdition=$edition" "/DArtifactBase=$artifactBase" "/DBundleDir=$bundle" "/DOutputDir=$output" "/DAppIcon=$iconName" (Join-Path $root 'packaging\decklab-windows.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Windows installer compilation failed.' }
-$setup = Join-Path $output "decklab-$version-windows-x64-setup.exe"
+$setup = Join-Path $output "$artifactBase.exe"
 if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Installer output is missing.' }
 $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
 Set-Content -LiteralPath "$setup.sha256" -Value $hash -Encoding ASCII

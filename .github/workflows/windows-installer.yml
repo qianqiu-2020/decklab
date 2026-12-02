@@ -72,9 +72,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Packaged same-origin remote MCP protocol failed.' }
             $script = Invoke-WebRequest http://127.0.0.1:18898/static/i18n.js -TimeoutSec 5
             if ($script.StatusCode -ne 200) { throw 'Packaged UI translations unavailable.' }
-            $englishSkill = Invoke-WebRequest 'http://127.0.0.1:18898/skills/decklab-board/SKILL.md?lang=en' -TimeoutSec 5
-            $chineseSkill = Invoke-WebRequest 'http://127.0.0.1:18898/skills/decklab-board/SKILL.md?lang=zh-CN' -TimeoutSec 5
-            if ($englishSkill.Content -notmatch 'development boards' -or $chineseSkill.Content -notmatch '开发板') { throw 'Packaged skill language variants unavailable.' }
           } finally {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
           }
@@ -108,12 +105,22 @@ jobs:
           } finally {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
           }
+      - name: Build and verify a station installer with its separate desktop archive
+        shell: pwsh
+        run: |
+          # The previous smoke tests created runtime data in the complete staging tree.
+          Move-Item -LiteralPath dist/decklab -Destination (Join-Path $env:RUNNER_TEMP 'decklab-tested-complete')
+          & powershell -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -LocalFast -ValidateRuntime -DesktopRuntime .\build\install-components\windows-amd64\desktop-runtime -ParamikoSource .\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz
+          if ($LASTEXITCODE -ne 0) { throw 'Station installer build failed.' }
+          .\tools\test_windows_installer.ps1 -Station
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-windows
           path: |
             dist/decklab-*-windows-x64-setup.exe
             dist/decklab-*-windows-x64-setup.exe.sha256
+            dist/decklab-*-desktop-windows-amd64.zip
             dist/windows-install-verification.json
+            dist/windows-station-install-verification.json
           compression-level: 0
           if-no-files-found: error

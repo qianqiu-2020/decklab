@@ -15,6 +15,16 @@ from tools.prepare_windows_build import prepare
 
 class BuildEnvironmentTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('powershell') or shutil.which('pwsh'), 'requires PowerShell')
+    def test_community_build_rejects_visual_inputs_before_loading_them(self):
+        script = Path(__file__).resolve().parents[1] / 'tools/build_windows.ps1'
+        for argument in ('-VisualCases', '-VisualFixtures'):
+            with self.subTest(argument=argument):
+                result = subprocess.run([shutil.which('powershell') or shutil.which('pwsh'), '-NoProfile',
+                    '-NonInteractive', '-File', str(script), argument, 'unread-fixture'], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('internal release channel', result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which('powershell') or shutil.which('pwsh'), 'requires PowerShell')
     def test_desktop_alias_reconciliation_precedes_validation_and_stops_on_failure(self):
         source = Path(__file__).resolve().parents[1] / 'tools/build_windows.ps1'
         script = r'''

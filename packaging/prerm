@@ -6,6 +6,9 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
   fi
   deb-systemd-invoke stop decklab.service || true
   deb-systemd-invoke stop decklab-web.service || true
+  deb-systemd-invoke stop decklab-agent-runner.service || true
   deb-systemd-invoke stop decklab-backend.service || true
   deb-systemd-invoke stop decklab-collector.service || true
+  deb-systemd-invoke stop decklab-usb-throughput.socket || true
+  deb-systemd-invoke stop decklab-update.socket || true
 fi

@@ -1,9 +1,13 @@
 pyserial>=3.5,<4
-paramiko>=3.4,<5
+# Match the corresponding sources and native provider hashes in the release inventory.
+paramiko==4.0.0
+bcrypt==5.0.0
+cryptography==50.0.2
+cffi==2.1.1
 pyinstaller>=6,<8
 mcp==2.3.0
 -r requirements-desktop.txt
-# Reviewed native providers used by the bundled MCP runtime.
+# Used by the official HTTP client in packaged-host acceptance tests.
 pydantic==2.14.3
 pydantic_core==2.50.4
 rpds-py==0.30.0

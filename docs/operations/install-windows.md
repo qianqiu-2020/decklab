@@ -6,6 +6,8 @@ DeckLab 的 Windows x64 安装器包含主程序、网页、MCP、ADB、Fastboot
 
 可在 Windows 浏览器访问已接入 TitanX 的 DeckLab 工位。将 Windows 本机接入 TitanX 需要含 Edge 的组织工位安装包。安装后保持单机 DeckLab 运行，再从「用例库 → TitanX 团队用例 → TitanX 工位接入」选择实验室和本机板卡。[工位设置](../modules/titanx-workbench.md)
 
+Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用工位包自带的 `sh` 和 `case-cli.exe`。需要 Linux 工具的用例可单独选用 Docker Desktop 的 Linux 容器，继续通过本机 DeckLab 操作板卡。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
+
 ## 局域网访问
 
 开始菜单可选本机、局域网有密码、局域网无密码。桌面快捷方式默认启动有密码的局域网模式。局域网模式同时监听本机回环、Wi-Fi、以太网和已连接的 Tailscale 等接口。控制窗口保持打开，其他电脑使用能到达控制机的地址。
@@ -18,9 +20,9 @@ DeckLab 的 Windows x64 安装器包含主程序、网页、MCP、ADB、Fastboot
 
 有兼容 USB 驱动时，安装器跳过驱动安装。需要另行安装时，使用开始菜单的「安装 USB 刷机驱动」，或由管理员安装与板卡匹配的已签名驱动。如果设备管理器枚举到下载设备而刷机工作区仍找不到，检查驱动绑定和其他刷机软件是否占用该接口。
 
-## Upgrade an existing installation
+## 升级现有安装
 
-点击网页顶部的版本号可检查 GitHub 正式版。在控制机的 DeckLab 安装目录打开 PowerShell，运行网页给出的 `.\decklab.exe update <版本号>`。DeckLab 从 GitHub 下载并校验确切版本的安装器，然后打开 Windows 管理员确认。网页也提供对应版本的安装器下载链接。
+在 Windows 控制机本机打开 DeckLab，点网页顶部的版本号检查更新，再点「立即更新」。DeckLab 从随包配置的发布渠道下载并校验安装包。Windows 显示安装进度，完成后按原启动方式恢复 DeckLab。远程访问网页或使用较旧版本时，可以在控制机上选择「下载安装包」，从浏览器的下载列表打开。
 
 运行新版安装器并使用原安装目录。升级保留该目录下的 `data\`，其中包含设备状态、设置、日志和任务。已登记的安装会沿用原位置。早期未登记的安装若在自定义目录，手动选中该目录。
 

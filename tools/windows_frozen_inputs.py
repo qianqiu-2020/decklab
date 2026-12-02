@@ -15,8 +15,8 @@ STATIC_FILES = {
         'index.html', 'static', 'vendor', 'decklab_core/terminal_worker.js',
         'decklab_core/terminal_snapshot.js', 'decklab_core/desktop_gnome_target.py',
         'decklab_core/onie_target.py', 'decklab_core/desktop_lxqt_target.py',
-        'decklabctl.py', 'decklab_mcp.py', 'requirements-mcp.txt', 'pyproject.toml',
-        'skills/decklab-board/SKILL.md', 'skills/decklab-board/SKILL.zh-CN.md',
+        'decklabctl.py',
+        'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py',
     )
 }
 STATIC_FILES['build/terminal-runtime'] = 'runtime'

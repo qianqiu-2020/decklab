@@ -1,10 +1,30 @@
 #!/bin/sh
 set -e
 
-# This script is generated into the package with the new collector fingerprint.
-# It runs before dpkg replaces the previous package files, so both fingerprints
-# are available without stopping the running process.
+# Compare the previous service fingerprints before dpkg replaces the files.
 if [ "$1" = upgrade ]; then
+  # The previous dpkg database survives removal of either payload file. On
+  # older packages its file list records whether a private channel shipped.
+  installed_root=${DPKG_ROOT:-}/usr/lib/decklab
+  installed_package=${DPKG_MAINTSCRIPT_PACKAGE:-decklab}
+  installed_edition=$(dpkg-query -W '-f=${DeckLab-Edition}' "$installed_package" 2>/dev/null || true)
+  if [ -z "$installed_edition" ]; then
+    old_files=$(dpkg-query -L "$installed_package") || exit 1
+    if printf '%s\n' "$old_files" | grep -Fxq /usr/lib/decklab/update-channel.json; then
+      installed_edition=internal
+    elif printf '%s\n' "$old_files" | grep -Fxq /usr/lib/decklab/decklabctl.py; then
+      installed_edition=community
+    fi
+    # Locally provisioned legacy internal installations may have added their
+    # channel after unpacking the original package.
+    if [ -f "$installed_root/update-channel.json" ]; then installed_edition=internal; fi
+  fi
+  if [ "$installed_edition" != '@RELEASE_EDITION@' ] ||
+     { [ -e "$installed_root/release-edition.txt" ] &&
+       [ "$(cat "$installed_root/release-edition.txt")" != "$installed_edition" ]; }; then
+    echo 'DeckLab edition mismatch or unknown installation. Use an installer from the original release channel.' >&2
+    exit 1
+  fi
   installed_id_file=${DECKLAB_INSTALLED_BUILD_ID_FILE:-/usr/lib/decklab/.collector-build-id}
   restart_marker=${DECKLAB_RESTART_MARKER:-/run/decklab-collector-restart-required}
   old_id=$(cat "$installed_id_file" 2>/dev/null || true)
@@ -12,5 +32,11 @@ if [ "$1" = upgrade ]; then
     rm -f "$restart_marker"
   else
     : > "$restart_marker"
+  fi
+  installed_agent_id_file=${DECKLAB_INSTALLED_AGENT_BUILD_ID_FILE:-/usr/lib/decklab/.agent-build-id}
+  agent_marker=${DECKLAB_AGENT_RESTART_MARKER:-/run/decklab-agent-restart-required}
+  old_agent_id=$(cat "$installed_agent_id_file" 2>/dev/null || true)
+  if [ "$old_agent_id" != "@AGENT_BUILD_ID@" ]; then
+    : > "$agent_marker"
   fi
 fi

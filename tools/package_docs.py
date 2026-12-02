@@ -25,9 +25,10 @@ def document_map(platform):
     # Keep platform examples usable without adding an SDK dependency. This is
     # the same standard-library client served by the application, not a fork.
     pairs['decklabctl.py'] = 'examples/decklabctl.py'
-    for path in ('examples/profiles.json', 'examples/hardware.json', 'examples/hardware-bmc.json', 'examples/home_assistant_control.py', 'examples/flash.json',
-                 'examples/platform_executor.py', 'examples/platform-device.json', 'examples/edge_task_lookup.go', 'skills/decklab-board/SKILL.md',
-                 'skills/decklab-board/SKILL.zh-CN.md'):
+    for path in ('examples/profiles.json', 'examples/hardware.json', 'examples/hardware-bmc.json', 'examples/hardware-redfish.json',
+                 'examples/hardware-serial-relay.json', 'examples/home_assistant_control.py', 'examples/flash.json',
+                 'examples/platform_executor.py', 'examples/platform-device.json', 'examples/edge_task_lookup.go',
+                 'examples/titanx-gnome-calculator.sh'):
         pairs[path] = path
     if platform == 'windows':
         pairs['README.md'] = 'README-project.md'

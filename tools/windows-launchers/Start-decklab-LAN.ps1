@@ -53,7 +53,7 @@ try {
         } catch { if ($process.HasExited) { break }; Start-Sleep -Milliseconds 250 }
     }
     if ($ready) {
-        $access = Invoke-RestMethod "http://127.0.0.1:$Port/api/access" -Headers @{Authorization="Bearer $token"} -TimeoutSec 15
+        $access = Invoke-RestMethod "http://127.0.0.1:$Port/api/access" -Headers @{Authorization="Bearer $token"} -TimeoutSec 15 -MaximumRedirection 0
         $profilePath = Join-Path $root 'lan-firewall.json'
         if ($access.share_enabled -eq $true -and ($listener.LocalAddress | Where-Object { $_ -in @('0.0.0.0','::') }) -and
             (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
@@ -91,13 +91,18 @@ try {
                 }
             } catch { Write-Warning "LAN firewall setup: $($_.Exception.Message)" }
         }
-        $share = Invoke-RestMethod "http://127.0.0.1:$Port/api/share-link" -Method Post -Headers @{Authorization="Bearer $token"} -TimeoutSec 3
-        Write-Host 'Open one of these links in the remote browser; no client or pairing configuration is needed:'
-        foreach ($address in $access.lan_hosts) {
-            $authority = if ($address.Contains(':')) { "[$address]" } else { $address }
-            Write-Host ("  http://" + $authority + ':' + $Port + $share.path)
+        $share = Invoke-RestMethod "http://127.0.0.1:$Port/api/share-link" -Method Post -Headers @{Authorization="Bearer $token"} -TimeoutSec 3 -MaximumRedirection 0
+        if ($share.path -notmatch '^/share/[A-Za-z0-9_.-]+$') { throw 'Invalid share path from the local station.' }
+        Write-Host 'Open a station link in the browser:'
+        if ($access.public_origin) {
+            Write-Host ("  " + $access.public_origin + $share.path)
+        } else {
+            foreach ($address in $access.lan_hosts) {
+                $authority = if ($address.Contains(':')) { "[$address]" } else { $address }
+                Write-Host ("  http://" + $authority + ':' + $Port + $share.path)
+            }
+            Write-Host ("  Local: http://127.0.0.1:" + $Port + $share.path)
         }
-        Write-Host ("  Local: http://127.0.0.1:" + $Port + $share.path)
         Write-Host ('Link authorization expires in ' + ($share.expires_in / 3600) + ' hours. New links are available from Share access in the page.')
     } else { Write-Warning 'Access links are not ready. Open the local page and use Share access after startup.' }
 } catch { Write-Warning 'Could not generate access links. Use Share access in the page; saved host configuration may override the launcher.' }

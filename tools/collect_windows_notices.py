@@ -38,7 +38,15 @@ DESKTOP_RUNTIME = '_internal/desktop-runtime/freerdp'
 
 def desktop_runtime_notices(bundle, destination=None):
     from tools.package_desktop_runtime import notice_inventory
-    return notice_inventory(bundle, 'windows-amd64', destination)
+    component = Path(bundle) / 'desktop-component'
+    if not component.is_dir():
+        return notice_inventory(bundle, 'windows-amd64', destination)
+    result = notice_inventory(component, 'windows-amd64', destination)
+    if result:
+        result['path'] = 'desktop-component/' + result['path']
+        result['providers'] = {'desktop-component/' + path: digest
+                               for path, digest in result['providers'].items()}
+    return result
 
 
 def paramiko_source_notices(distributions, destination, override=None):
@@ -84,6 +92,9 @@ def verify_native_providers(bundle, providers):
         if path.is_absolute() or '..' in path.parts or '\\' in relative or ':' in relative:
             raise ValueError('invalid native source provider path')
         binary = Path(bundle) / relative
+        if not binary.is_symlink() and not binary.exists() and relative.startswith(('_internal/pydantic_core/', '_internal/rpds/')):
+            # Previous SDK worker bundles embedded these Rust providers.
+            continue
         if (binary.is_symlink() or not binary.resolve().is_relative_to(Path(bundle).resolve())
                 or hashlib.sha256(binary.read_bytes()).hexdigest() != checksum):
             raise ValueError('unreviewed native source provider: ' + relative)
@@ -121,7 +132,12 @@ def native_source_notices(bundle, destination):
     if hashlib.sha256(data).hexdigest() != checksum:
         raise ValueError('pinned desktop source notices mismatch')
     additional = json.loads(data)
-    verify_native_providers(bundle, additional['providers'])
+    component = Path(bundle) / 'desktop-component'
+    desktop = component if component.is_dir() else Path(bundle)
+    if not (desktop / '_internal/aardwolf').is_dir() and not any(
+            (desktop / relative).is_file() for relative in additional['providers']):
+        return entries
+    verify_native_providers(desktop, additional['providers'])
     for relative, expected in dict(additional['files'], **{'inventory.json': checksum}).items():
         path = PurePosixPath(relative)
         if path.is_absolute() or '..' in path.parts or '\\' in relative or ':' in relative:
@@ -332,7 +348,8 @@ def verify(destination):
         desktop_catalog = 'native-source/desktop/inventory.json'
         if desktop_catalog in files:
             catalog = json.loads((destination / desktop_catalog).read_text(encoding='utf-8'))
-            verify_native_providers(destination.parent, catalog['providers'])
+            component = destination.parent / 'desktop-component'
+            verify_native_providers(component if component.is_dir() else destination.parent, catalog['providers'])
     return manifest
 
 

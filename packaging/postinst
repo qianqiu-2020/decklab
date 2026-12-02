@@ -40,6 +40,7 @@ case "$1" in
     fi
     if [ -d /run/systemd/system ]; then
       restart_marker=/run/decklab-collector-restart-required
+      agent_marker=/run/decklab-agent-restart-required
       systemctl daemon-reload
       # Package helpers may return success without running a unit (policy-rc.d).
       # Preserve service policy in images and keep failures visible to dpkg.
@@ -65,6 +66,36 @@ case "$1" in
           return 1
         fi
       }
+      refresh_agent() {
+        web_unit=$1
+        agent_unit=decklab-agent-runner.service
+        [ -e "$agent_marker" ] || return 0
+        if ! systemctl is-active --quiet "$agent_unit"; then
+          # The Web unit starts the runner with the installed code.
+          rm -f "$agent_marker"
+          return 0
+        fi
+        if [ "$(systemctl show --property=TasksCurrent --value "$agent_unit")" != 1 ]; then
+          echo 'decklab: Agent reload deferred while work is running'
+          return 0
+        fi
+        # All Agent requests enter through this Web service. Close admission
+        # before the final idle check. A visual run holds its own worker thread.
+        service_action stop "$web_unit"
+        if $deferred; then return 0; fi
+        if [ "$(systemctl show --property=TasksCurrent --value "$agent_unit")" != 1 ]; then
+          echo 'decklab: Agent reload deferred while work is running'
+          return 0
+        fi
+        if ! service_action restart "$agent_unit"; then
+          service_action start "$web_unit" || true
+          return 1
+        fi
+        if ! $deferred; then
+          rm -f "$agent_marker"
+          echo 'decklab: Agent runner restarted (Agent code changed)'
+        fi
+      }
       # Adopt the old node role when apt removed its unit files.
       if ! systemctl is-enabled --quiet decklab.service &&
          ! systemctl is-enabled --quiet decklab-web.service &&
@@ -76,7 +107,12 @@ case "$1" in
           fi
         done
       fi
+      if ! systemctl is-enabled --quiet decklab-web.service; then
+        deb-systemd-helper enable decklab-usb-throughput.socket >/dev/null
+        service_action start decklab-usb-throughput.socket || true
+      fi
       if systemctl is-enabled --quiet decklab-web.service; then
+        refresh_agent decklab-web.service
         service_action restart decklab-web.service
       elif systemctl is-enabled --quiet decklab-backend.service; then
         if systemctl is-active --quiet decklab-backend.service && [ ! -e "$restart_marker" ]; then
@@ -105,46 +141,46 @@ case "$1" in
         if [ -e /lib/systemd/system/decklab-titanx.path ]; then
           deb-systemd-helper enable decklab-titanx.path decklab-titanx-boards.path >/dev/null
         fi
+        deb-systemd-helper enable decklab-update.socket >/dev/null
+        service_action start decklab-update.socket
+        refresh_agent decklab.service
         service_action restart decklab.service
         if [ -e /lib/systemd/system/decklab-titanx.path ]; then
+          # Restart the config watchers. Edge owns active jobs and picks up the
+          # installed binary when it next starts.
           service_action restart decklab-titanx.path
           service_action restart decklab-titanx-boards.path
-          # A running standalone worker can survive the web service restart.
-          # Load the installed Edge when dpkg replaced its executable.
-          edge_pid=$(systemctl show -p MainPID --value decklab-titanx.service)
-          if [ "${edge_pid:-0}" -gt 0 ] && [ -e "/proc/$edge_pid/exe" ] &&
-             ! [ "/proc/$edge_pid/exe" -ef /usr/libexec/decklab/titanx/edge ]; then
-            service_action restart decklab-titanx.service
-          fi
         fi
       fi
       if $deferred; then exit 0; fi
       rm -f "$restart_marker"
     fi
     PYTHONPATH=/usr/lib/decklab /usr/bin/python3 - <<'PY' || echo "decklab: could not determine access addresses" >&2
-import re
 from pathlib import Path
-from decklab_core.control_server import lan_hosts
-from decklab_core.network import url_host
+from decklab_core.access_info import read_environment
+from decklab_core.network import lan_hosts, station_https_origin, url_host
+from decklab_core.web_settings import WebSettings
 
-config = Path('/etc/decklab/decklab.env').read_text(encoding='utf-8')
-def setting(name, default):
-    match = re.search(r'^' + name + r'=(.*)$', config, re.MULTILINE)
-    return match.group(1).strip().strip('"\'') if match else default
-
-port = setting('DECKLAB_PORT', '8898')
-bind = setting('DECKLAB_BIND', '0.0.0.0')
+env = read_environment('/etc/decklab/decklab.env')
+base = Path(env.get('DECKLAB_BASE', '/data/decklab-data'))
+saved = WebSettings(base / 'web-settings.json', env).read().get('environment', {})
+port = saved.get('PORT', env.get('DECKLAB_PORT', '8898'))
+bind = saved.get('BIND', env.get('DECKLAB_BIND', '0.0.0.0'))
+public = station_https_origin(saved.get('PUBLIC_ORIGIN', env.get('DECKLAB_PUBLIC_ORIGIN', '')))
 print('decklab: web and agent access:')
-if bind in ('0.0.0.0', '::', '127.0.0.1', 'localhost'):
-    print(f'  local: http://127.0.0.1:{port}/')
-if bind in ('0.0.0.0', '::'):
-    hosts = lan_hosts()
-    for host in hosts:
-        print(f'  LAN:   http://{url_host(host)}:{port}/')
-    if not hosts:
-        print('  LAN:   no shareable address detected; check network configuration')
-elif bind not in ('127.0.0.1', 'localhost'):
-    print(f'  bind:  http://{url_host(bind)}:{port}/')
+if public:
+    print(f'  public: {public}/')
+else:
+    if bind in ('0.0.0.0', '::', '127.0.0.1', 'localhost'):
+        print(f'  local: http://127.0.0.1:{port}/')
+    if bind in ('0.0.0.0', '::'):
+        hosts = lan_hosts()
+        for host in hosts:
+            print(f'  LAN:   http://{url_host(host)}:{port}/')
+        if not hosts:
+            print('  LAN:   no shareable address detected; check network configuration')
+    elif bind not in ('127.0.0.1', 'localhost'):
+        print(f'  bind:  http://{url_host(bind)}:{port}/')
 PY
     # Reuse the running service's existing share-link/cookie protocol. No node
     # enrollment, collector restart, key copying or extra client installation.

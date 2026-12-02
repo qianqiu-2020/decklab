@@ -1,0 +1,14 @@
+[Unit]
+Description=DeckLab verified package update
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.linux_update import serve; serve()'
+ExecStopPost=/usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.linux_update import record_interruption; record_interruption()'
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+RuntimeDirectory=decklab-update
+RuntimeDirectoryPreserve=yes
+RuntimeMaxSec=25min
+UMask=0022

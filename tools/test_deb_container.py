@@ -84,6 +84,12 @@ print('PASS: installed canonical terminal parser, replies and snapshots')
 """
 subprocess.run(['sudo', '-u', 'decklab', '--preserve-env', 'python3', '-c', terminal_probe],
                env=environment, check=True)
+package = subprocess.check_output(['dpkg-deb', '-f', '/tmp/decklab.deb', 'Package'], text=True).strip()
+assert package in ('decklab', 'decklab-station')
+addon = pathlib.Path('/tmp/desktop-component.deb')
+runtime = pathlib.Path('/usr/lib/decklab/mcp-runtime')
+if package == 'decklab-station':
+    assert not runtime.exists(), 'station should run independently of the desktop worker'
 workers = []
 os.umask(0o007)  # Match the packaged systemd units for newly created runtime files.
 def start(program):
@@ -152,7 +158,7 @@ try:
     subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:18898'],
                    env=environment, check=True, timeout=30)
     profile_path = pathlib.Path('/usr/lib/decklab/installation.json')
-    if profile_path.is_file() and json.loads(profile_path.read_text()).get('profile') == 'complete':
+    if profile_path.is_file() and json.loads(profile_path.read_text()).get('profile') in ('complete', 'station'):
         probe = r"""
 import json, os, pathlib, sys
 sys.path.insert(0, '/usr/lib/decklab')
@@ -174,11 +180,28 @@ print('PASS: complete installation automatically discovers embedded flashing exe
         with urlopen('http://127.0.0.1:18898/static/image-store.js', timeout=3) as response:
             assert b'DeckLabImageStore' in response.read()
         print('PASS: installed browser access links, image cache API and image-store static route', flush=True)
+    if addon.is_file():
+        assert package == 'decklab-station'
+        subprocess.run(['dpkg', '-i', str(addon)], check=True)
+        subprocess.run(['runuser', '-u', 'decklab', '--', 'python3', '/tmp/test_desktop_security.py',
+                        '--executable', str(runtime / 'decklab-mcp-worker')], check=True, timeout=45)
+        for target in ('onie_target', 'board_case_target', 'desktop_gnome_target', 'desktop_lxqt_target'):
+            script = pathlib.Path('/usr/lib/decklab/decklab_core') / (target + '.py')
+            assert script.read_bytes() == (runtime / '_internal/decklab_core' / script.name).read_bytes()
+        subprocess.run(['runuser', '-u', 'decklab', '--', 'python3', '/tmp/installed_desktop_check.py'],
+                       check=True, timeout=40)
+        subprocess.run(['dpkg', '--purge', 'decklab-desktop'], check=True)
+        assert not runtime.exists()
+        assert control.poll() is None and collector.poll() is None
+        print('PASS: matching desktop component installed and removed offline while station was running', flush=True)
+    elif runtime.is_dir() and (runtime / '_internal/desktop-runtime/freerdp').is_dir():
+        subprocess.run(['runuser', '-u', 'decklab', '--', 'python3', '/tmp/installed_desktop_check.py'],
+                       check=True, timeout=40)
     worker_users = []
     for process in pathlib.Path('/proc').glob('[0-9]*'):
         try:
             command = (process / 'cmdline').read_bytes().split(b'\0')[0]
-            if command == b'/usr/lib/decklab/mcp-runtime/decklab-mcp-worker':
+            if command == b'/usr/lib/decklab/decklab-mcp-gateway':
                 worker_users.append((process / 'status').read_text().split('Uid:', 1)[1].split()[0])
         except (OSError, IndexError):
             pass
@@ -199,7 +222,7 @@ print('PASS: complete installation automatically discovers embedded flashing exe
 finally:
     for process in reversed(workers):
         stop(process)
-subprocess.run(['dpkg', '--purge', 'decklab'], check=True)
+subprocess.run(['dpkg', '--purge', package], check=True)
 assert sentinel.read_text() == 'runtime data must survive'
 assert (base / 'registry.sqlite3').is_file()
 assert not pathlib.Path('/usr/bin/decklab-collector').exists()
@@ -218,7 +241,7 @@ assert stat.S_IMODE(registry.stat().st_mode) == 0o600
 credentials('check')
 assert stat.S_IMODE(sentinel.stat().st_mode) == 0o660
 assert sentinel.read_text() == 'runtime data must survive'
-subprocess.run(['dpkg', '--purge', 'decklab'], check=True)
+subprocess.run(['dpkg', '--purge', package], check=True)
 assert not pathlib.Path('/usr/bin/decklab-collector').exists()
 assert not pathlib.Path('/usr/lib/decklab/mcp-runtime').exists()
 assert stat.S_IMODE(registry.stat().st_mode) == 0o600
@@ -268,14 +291,36 @@ print(f'PASS: legacy package {previous} migrated with config, ownership and both
 '''
 
 
+STATION_UPGRADE = r'''
+from pathlib import Path
+import subprocess
+previous = subprocess.check_output(['dpkg-deb', '-f', '/tmp/decklab-previous.deb', 'Version'], text=True).strip()
+incoming = subprocess.check_output(['dpkg-deb', '-f', '/tmp/decklab.deb', 'Version'], text=True).strip()
+name = subprocess.check_output(['dpkg-deb', '-f', '/tmp/decklab.deb', 'Package'], text=True).strip()
+assert subprocess.check_output(['dpkg-query', '-W', '-f=${Version}', name], text=True) == previous
+subprocess.run(['dpkg', '--compare-versions', previous, 'lt', incoming], check=True)
+base = Path('/data/decklab-data')
+config = Path('/etc/decklab/decklab.env')
+sentinel = base / 'upgrade-retention.log'
+sentinel.write_text('fixture before upgrade')
+saved = config.read_bytes() + b'\n# existing station before upgrade\n'
+config.write_bytes(saved)
+subprocess.run(['dpkg', '--force-confold', '-i', '/tmp/decklab.deb'], check=True)
+assert subprocess.check_output(['dpkg-query', '-W', '-f=${Version}', name], text=True) == incoming
+assert config.read_bytes() == saved and sentinel.read_text() == 'fixture before upgrade'
+print(f'PASS: upgraded {name} from {previous} to {incoming} and preserved config and station data')
+'''
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image', choices=('ubuntu:22.04', 'ubuntu:24.04'), default='ubuntu:24.04')
     parser.add_argument('--runtime', type=Path, help='prepared native MCP runtime directory')
     parser.add_argument('--package', type=Path, help='test this already-built package instead of building')
+    parser.add_argument('--desktop-component', type=Path, help='install matching addon on a station package offline')
     parser.add_argument('--upgrade-from', type=Path, help='published prior package to install first (thin or bundled MCP)')
     args = parser.parse_args()
-    for path in (args.package, args.upgrade_from):
+    for path in (args.package, args.upgrade_from, args.desktop_component):
         if path is not None and not path.is_file():
             parser.error('package must be an existing regular file: ' + str(path))
     name = 'decklab-deb-check-' + uuid.uuid4().hex[:12]
@@ -294,6 +339,12 @@ def main():
                             name + ':/tmp/installed_mcp_check.py'], check=True)
             subprocess.run(['docker', 'cp', str(Path(__file__).with_name('installed_ssh_credentials_check.py')),
                             name + ':/tmp/installed_ssh_credentials_check.py'], check=True)
+            subprocess.run(['docker', 'cp', str(Path(__file__).with_name('installed_desktop_check.py')),
+                            name + ':/tmp/installed_desktop_check.py'], check=True)
+            if args.desktop_component:
+                subprocess.run(['docker', 'cp', str(args.desktop_component.resolve()), name + ':/tmp/desktop-component.deb'], check=True)
+                subprocess.run(['docker', 'cp', str(Path(__file__).with_name('test_desktop_security.py')),
+                                name + ':/tmp/test_desktop_security.py'], check=True)
             initial = '/tmp/decklab.deb'
             if args.upgrade_from:
                 subprocess.run(['docker', 'cp', str(args.upgrade_from.resolve()),
@@ -316,7 +367,10 @@ def main():
                                check=True, timeout=300)
             subprocess.run(['docker', 'network', 'disconnect', 'bridge', name], check=True)
             if args.upgrade_from:
-                subprocess.run(['docker', 'exec', name, 'python3', '-c', LEGACY_UPGRADE], check=True, timeout=60)
+                previous_name = subprocess.check_output(['dpkg-deb', '-f', str(args.upgrade_from), 'Package'],
+                                                        text=True).strip()
+                upgrade = LEGACY_UPGRADE if previous_name == 'seriald' else STATION_UPGRADE
+                subprocess.run(['docker', 'exec', name, 'python3', '-c', upgrade], check=True, timeout=60)
             subprocess.run(['docker', 'exec', name, 'python3', '/tmp/check.py'], check=True, timeout=180)
             subprocess.run(['docker', 'inspect', '--format', '{{.Image}}', name], check=True)
         finally:

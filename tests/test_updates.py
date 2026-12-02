@@ -1,4 +1,5 @@
 import hashlib
+from contextlib import contextmanager
 import io
 import json
 from pathlib import Path
@@ -43,8 +44,138 @@ class UpdateTests(unittest.TestCase):
                 with self.assertRaises(updates.UpdateError):
                     updates.download_package(package, Path(folder) / 'bad')
 
+    def test_private_channel_uses_only_versioned_nexus_assets(self):
+        base = 'https://updates.example.test/repository/releases/workstation'
+        manifest = {'schema': 1, 'version': '1.20.0', 'notes': '  - Improved terminal handoff  ', 'packages': {
+            'windows': {'name': 'decklab-1.20.0-windows-x64-setup.exe', 'size': 12, 'sha256': 'a' * 64,
+                        'url': 'https://malicious.example.test/other.exe'}}}
+        with patch.object(updates, 'packaged_update_base', return_value=base), \
+                patch.object(updates, 'open_github') as github, \
+                patch.object(updates, 'open_nexus', return_value=io.BytesIO(json.dumps(manifest).encode())) as nexus:
+            result = updates.check_update(current='1.19.9', target='windows')
+            self.assertTrue(result['available'])
+            self.assertEqual(result['channel'], 'nexus')
+            self.assertEqual(result['release_url'], base + '/v1.20.0/release.json')
+            self.assertEqual(result['notes'], '- Improved terminal handoff')
+            self.assertEqual(result['package']['url'], base + '/v1.20.0/decklab-1.20.0-windows-x64-setup.exe')
+            nexus.assert_called_once_with(base + '/latest.json', base)
+            github.assert_not_called()
+
+    def test_public_release_notes_are_returned_as_bounded_text(self):
+        release = self.release()
+        release['body'] = 'a' * (updates.MAX_RELEASE_NOTES + 10)
+        self.assertEqual(self.check(release)['notes'], release['body'][:updates.MAX_RELEASE_NOTES])
+        release['body'] = {'unexpected': 'shape'}
+        self.assertEqual(self.check(release)['notes'], '')
+
+    def test_missing_or_conflicting_packaged_channel_never_contacts_another_repository(self):
+        base = 'https://updates.example.test/repository/releases/workstation'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / 'installation.json').write_text('{}')
+            with patch.object(updates, 'UPDATE_CONFIG_ROOT', root), patch.object(updates, 'open_github') as github, \
+                    patch.object(updates, 'open_nexus') as nexus:
+                updates.write_packaged_update_channel(root, base)
+                self.assertEqual(updates.packaged_update_base(), base)
+                (root / updates.UPDATE_CHANNEL).unlink()
+                with self.assertRaises(updates.UpdateError):
+                    updates.check_update()
+                (root / updates.EDITION_FILE).unlink()
+                with self.assertRaises(updates.UpdateError):
+                    updates.check_update()
+                updates.write_packaged_update_channel(root)
+                self.assertIsNone(updates.packaged_update_base())
+                (root / updates.UPDATE_CHANNEL).write_text(json.dumps({'nexus_base': base}))
+                with self.assertRaises(updates.UpdateError):
+                    updates.check_update()
+                (root / updates.EDITION_FILE).write_text('unrecognised')
+                with self.assertRaises(updates.UpdateError):
+                    updates.check_update()
+                github.assert_not_called()
+                nexus.assert_not_called()
+
+    def test_nexus_redirect_cannot_leave_release_directory(self):
+        base = 'https://updates.example.test/repository/releases/workstation'
+        handler = updates.NexusRedirects(base)
+        for url in (base + '-other/package.deb', base + '/../package.deb', base + '/%2e%2e/package.deb',
+                    'https://malicious.example.test/package.deb'):
+            with self.assertRaises(updates.UpdateError):
+                handler.redirect_request(None, None, 302, '', {}, url)
+
+    def test_nexus_ca_is_used_only_for_the_packaged_channel(self):
+        base = 'https://updates.example.test/repository/releases/workstation'
+        other = 'https://mirror.example.test/repository/releases/workstation'
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(updates, 'UPDATE_CONFIG_ROOT', Path(folder)), \
+                patch.object(updates.ssl, 'create_default_context') as context, \
+                patch.object(updates, 'HTTPSHandler') as handler, \
+                patch.object(updates, 'build_opener'):
+            root = Path(folder)
+            pem = root / 'issuer.pem'
+            pem.write_text('-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----\n')
+            updates.write_packaged_update_channel(root, base, pem)
+            self.assertEqual(updates.packaged_update_base(), base)
+            context.reset_mock()
+            updates.open_nexus(other + '/latest.json', other)
+            context.assert_not_called()
+            with self.assertRaises(updates.UpdateError):
+                updates.open_nexus(base + '/../other.json', base)
+            updates.open_nexus(base + '/latest.json', base)
+            context.assert_called_once_with(cafile=str(root / updates.NEXUS_CA_FILE))
+            handler.assert_called_once_with(context=context.return_value)
+
+    def test_nexus_build_rejects_non_certificate_pem(self):
+        base = 'https://updates.example.test/repository/releases/workstation'
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pem = root / 'issuer.pem'
+            pem.write_text('-----BEGIN PUBLIC KEY-----\nYQ==\n-----END PUBLIC KEY-----\n')
+            with self.assertRaises(updates.UpdateError):
+                updates.write_packaged_update_channel(root, base, pem)
+            self.assertFalse((root / updates.NEXUS_CA_FILE).exists())
+
     def test_installer_cannot_switch_to_a_different_release(self):
         result = self.check(self.release())
         with patch.object(updates, 'check_update', return_value=result), patch.object(updates, 'install_linux') as install:
             self.assertEqual(updates.main(['1.19.1']), 1)
             install.assert_not_called()
+
+    def test_windows_auto_update_checks_again_after_download_and_installs_in_current_directory(self):
+        package = {'name': 'decklab-1.20.0-windows-x64-setup.exe'}
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder)
+            install_dir = Path('C:/DeckLab Install')
+            @contextmanager
+            def guard():
+                self.assertTrue((stage / package['name']).is_file())
+                yield
+            with patch.object(updates.tempfile, 'mkdtemp', return_value=folder), \
+                    patch.object(updates, 'download_package', side_effect=lambda _, path: path.touch()), \
+                    patch.object(updates.subprocess, 'Popen') as launch:
+                process = updates.install_windows(package, install_dir=install_dir,
+                                                  language='zh-CN', launch_context=guard)
+                arguments, = launch.call_args.args
+                self.assertIs(process, launch.return_value)
+                self.assertEqual(arguments, [
+                    str(stage / package['name']), '/SILENT', '/SP-', '/NORESTART',
+                    '/MERGETASKS=!usbdriver', '/DECKLABUPDATE=1',
+                    '/DIR=' + str(install_dir), '/LANG=chinesesimplified',
+                ])
+
+    def test_windows_installer_never_opens_when_the_host_becomes_busy(self):
+        package = {'name':'decklab-1.20.0-windows-x64-setup.exe'}
+        with tempfile.TemporaryDirectory() as folder:
+            stage = Path(folder) / 'pending'
+            stage.mkdir()
+            @contextmanager
+            def busy():
+                if stage.exists():
+                    raise updates.UpdateError('busy')
+                yield
+            with patch.object(updates.tempfile, 'mkdtemp', return_value=str(stage)), \
+                    patch.object(updates, 'download_package', side_effect=lambda _, path: path.touch()), \
+                    patch.object(updates.subprocess, 'Popen') as launch:
+                with self.assertRaisesRegex(updates.UpdateError, 'busy'):
+                    updates.install_windows(package, install_dir=stage, launch_context=busy)
+                launch.assert_not_called()
+                self.assertFalse(stage.exists())

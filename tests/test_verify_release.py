@@ -3,12 +3,13 @@ import json
 from pathlib import Path
 import tempfile
 import shutil
+import subprocess
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
-from tools.verify_release import checksums, inspect_release, inspect_linux_runtime, ROOT
-from tools.build_linux_mcp import SOURCES
+from tools.verify_release import checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
+from tools.build_linux_mcp import SOURCES, TARGET_SCRIPTS
 
 
 class ReleaseVerificationTests(unittest.TestCase):
@@ -16,6 +17,49 @@ class ReleaseVerificationTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+
+    @unittest.skipUnless(shutil.which('dpkg-deb'), 'requires dpkg-deb')
+    def test_debian_community_archive_rejects_embedded_visual_inputs_after_extract(self):
+        stage = self.root / 'stage'
+        (stage / 'DEBIAN').mkdir(parents=True)
+        (stage / 'DEBIAN/control').write_text('Package: decklab\nVersion: 1\nArchitecture: amd64\n'
+            'Maintainer: Example <packager@example.test>\nDescription: fixture\nDeckLab-Edition: community\n')
+        resources = stage / 'usr/lib/decklab'
+        resources.mkdir(parents=True)
+        (resources / 'release-edition.txt').write_text('community\n')
+        package = self.root / 'fixture.deb'
+        # Isolate edition inspection; the real dpkg package contains no executable runtime.
+        with patch('tools.verify_release.inspect_complete_install'):
+            for directory in (resources, stage / 'etc/decklab'):
+                directory.mkdir(parents=True, exist_ok=True)
+                for relative in ('visual-cases.json', 'visual-fixtures/sample.txt'):
+                    item = directory / relative
+                    item.parent.mkdir(exist_ok=True)
+                    item.write_text('example fixture')
+                    subprocess.run(['dpkg-deb', '--build', str(stage), str(package)], check=True, capture_output=True)
+                    with self.subTest(directory=directory, item=relative), self.assertRaisesRegex(ValueError, 'community package'):
+                        inspect_linux_packages(package, '1', 'community')
+                    item.unlink()
+                    if item.parent != directory:
+                        item.parent.rmdir()
+
+    def test_windows_community_install_rejects_staged_visual_inputs(self):
+        resources = self.root / '_internal'
+        resources.mkdir()
+        (resources / 'release-edition.txt').write_text('community\n')
+        self.assertEqual(inspect_edition(resources), 'community')
+        for name in ('visual-cases.json', 'visual-fixtures'):
+            entry = resources / name
+            if name.endswith('.json'):
+                entry.write_text('{}')
+            else:
+                entry.mkdir()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'community package'):
+                inspect_edition(resources)
+            if entry.is_dir():
+                entry.rmdir()
+            else:
+                entry.unlink()
 
     def test_checksums_reject_changed_missing_duplicate_and_escaping_names(self):
         (self.root / 'file.zip').write_bytes(b'fixture')
@@ -49,7 +93,7 @@ class ReleaseVerificationTests(unittest.TestCase):
         digest = hashlib.sha256((self.root / self.setup).read_bytes()).hexdigest()
         (self.root / (self.setup + '.sha256')).write_text(digest)
         (self.root / self.receipt).write_text(json.dumps({
-            'schema': 1, 'version': '1.19.0', 'sha256': digest,
+            'schema': 1, 'version': '1.19.0', 'sha256': digest, 'edition': 'community',
             'bundle_files': 26, 'distribution_notice_sets': 4,
         }))
         for alias, canonical in self.aliases.items():
@@ -85,6 +129,10 @@ class ReleaseVerificationTests(unittest.TestCase):
         notices.parent.mkdir()
         library = runtime / '_internal/native-fixture.so'
         library.parent.mkdir()
+        target = library.parent / 'decklab_core'
+        target.mkdir()
+        for name in TARGET_SCRIPTS:
+            shutil.copy(ROOT / 'decklab_core' / name, target / name)
         library.write_bytes(header)
         entries = []
         for name in ('sdk-license.txt', 'native-license.txt'):
@@ -149,10 +197,17 @@ class ReleaseVerificationTests(unittest.TestCase):
         runtime = self.linux_runtime()
         def dpkg(command, **kwargs):
             if command[1] == '--field':
-                return SimpleNamespace(stdout='Package: decklab\nVersion: 1.19.0\nArchitecture: amd64\n')
+                return SimpleNamespace(stdout='Package: decklab\nVersion: 1.19.0\nArchitecture: amd64\nDeckLab-Edition: community\n')
             self.assertEqual(command[1], '--extract')
             code = Path(command[3]) / 'usr/lib/decklab'
             shutil.copytree(runtime, code / 'mcp-runtime')
+            from test_native_gateway import package_gateway_fixture
+            package_gateway_fixture('linux-amd64', code / 'decklab-mcp-gateway',
+                                    Path(command[3]) / 'usr/share/doc/decklab/mcp-gateway')
+            (code / 'release-edition.txt').write_text('community\n')
+            (code / 'decklab_core').mkdir()
+            for name in TARGET_SCRIPTS:
+                shutil.copyfile(ROOT / 'decklab_core' / name, code / 'decklab_core' / name)
             for name in ('decklab_mcp.py', 'decklabctl.py'):
                 shutil.copyfile(ROOT / name, code / name)
             return SimpleNamespace(returncode=0)
@@ -164,6 +219,38 @@ class ReleaseVerificationTests(unittest.TestCase):
         platform_tools.assert_called_once()
         self.assertEqual(result['debian_architectures'], ['amd64'])
         self.assertEqual(result['bundle_files'], 26)
+        with patch('tools.verify_release.inspect_complete_install'), \
+             patch('tools.verify_release.inspect_desktop_runtime'), \
+             patch('tools.verify_release.inspect_platform_tools'):
+            for name in TARGET_SCRIPTS:
+                for relative in ('decklab_core', 'mcp-runtime/_internal/decklab_core'):
+                    for change in ('missing', 'stale'):
+                        def broken_package(command, **kwargs):
+                            result = dpkg(command, **kwargs)
+                            if command[1] == '--extract':
+                                code = Path(command[3]) / 'usr/lib/decklab'
+                                script = code / relative / name
+                                if change == 'missing':
+                                    script.unlink()
+                                else:
+                                    script.write_bytes(b'# old script\n')
+                                if relative.startswith('mcp-runtime/'):
+                                    manifest_path = code / 'mcp-runtime/runtime-manifest.json'
+                                    manifest = json.loads(manifest_path.read_text())
+                                    key = script.relative_to(manifest_path.parent).as_posix()
+                                    if change == 'missing':
+                                        del manifest['files'][key]
+                                    else:
+                                        data = script.read_bytes()
+                                        manifest['files'][key] = {
+                                            'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+                                    manifest_path.write_text(json.dumps(manifest))
+                            return result
+
+                        with self.subTest(name=name, location=relative, change=change), \
+                             patch('tools.verify_release.subprocess.run', side_effect=broken_package), \
+                             self.assertRaisesRegex(ValueError, name):
+                            inspect_release(self.root, '1.19.0')
 
     def test_native_debian_notices_and_library_provenance_are_independently_checked(self):
         runtime = self.linux_runtime()

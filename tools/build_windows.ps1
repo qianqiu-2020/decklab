@@ -1,8 +1,16 @@
 #Requires -Version 5.1
 param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [switch]$ValidateRuntime, [string]$ParamikoSource,
       [string]$FlashExecutor, [string]$FlashNotices, [string]$FlashLoaders,
-      [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime,
-      [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools, [switch]$CoreOnly)
+      [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime, [switch]$WithoutDesktop, [string]$NativeGateway,
+      [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
+      [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults,
+      [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA, [switch]$CoreOnly)
+
+if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
+if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
+if (($NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
+    throw 'Organization defaults, host tools, test cases, media and private CA require an internal release channel.'
+}
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') {
@@ -10,13 +18,20 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($StationDefaults) { $StationDefaults = (Resolve-Path -LiteralPath $StationDefaults).Path }
+if ($StationDockerInstaller -and (!$StationDefaults -or
+    $StationDockerInstaller -notmatch '^\\\\[^\\]+\\[^\\]+\\.+\.bat$' -or
+    $StationDockerInstaller -match '[\x00-\x1f"&|<>%!^()]' -or
+    ($StationDockerInstaller -split '\\') -match '^\.{1,2}$')) {
+    throw 'The private Docker installer must be an explicit UNC path to a .bat file.'
+}
 if (-not $DesktopRuntime -and -not $CoreOnly) {
     $DesktopRuntime = Join-Path $root 'build\desktop-runtime\windows-amd64'
 }
 if ($DesktopRuntime -and -not (Test-Path -LiteralPath (Join-Path $DesktopRuntime 'runtime-manifest.json') -PathType Leaf)) {
     throw 'A prepared desktop SDK runtime-manifest.json is required before building.'
 }
-if ($DesktopRuntime) { $DesktopRuntime = [System.IO.Path]::GetFullPath($DesktopRuntime) }
+if ($DesktopRuntime) { $DesktopRuntime = (Resolve-Path -LiteralPath $DesktopRuntime).Path }
 $desktopSnapshot = $null
 if ($CoreOnly -and ($FlashExecutor -or $FlashNotices -or $FlashLoaders -or $FlashDriver -or $FlashComponents)) {
     throw 'CoreOnly cannot be combined with flashing components.'
@@ -129,19 +144,18 @@ try {
             --hidden-import decklabctl `
             --hidden-import decklab_mcp `
             --hidden-import decklab_core.backend_server `
-            --collect-submodules mcp.server `
-            --collect-submodules mcp.shared `
-            --collect-submodules mcp.client `
-            --collect-data mcp `
-            --collect-data mcp_types `
-            --collect-all uvicorn `
+            --exclude-module mcp `
+            --exclude-module mcp_types `
+            --exclude-module uvicorn `
+            --exclude-module pydantic `
+            --exclude-module pydantic_core `
+            --exclude-module rpds `
             --collect-all vncdotool `
             --collect-all aardwolf `
             --hidden-import unicrypto.backends.pycryptodomex `
             --collect-all Cryptodome `
             --hidden-import decklab_core.desktop_providers `
             --hidden-import decklab_core.desktop_freerdp `
-            --recursive-copy-metadata mcp `
             --icon packaging/decklab.ico `
             @desktopArguments `
             tools/windows_entrypoint.py
@@ -163,12 +177,87 @@ try {
     }
     & $python tools/windows_frozen_inputs.py stage $bundle
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage the current application resources.' }
+    $updateChannel = Join-Path $bundle '_internal\update-channel.json'
+    if ($NexusUpdateBase) {
+        $updateArguments = @((Split-Path -Parent $updateChannel), $NexusUpdateBase)
+        if ($NexusUpdateCA) { $updateArguments += (Resolve-Path -LiteralPath $NexusUpdateCA).Path }
+        & $python -c 'import sys; from decklab_core.updates import write_packaged_update_channel; write_packaged_update_channel(*sys.argv[1:])' @updateArguments
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid private Nexus update configuration.' }
+    } else {
+        & $python -c 'import sys; from decklab_core.updates import write_packaged_update_channel; write_packaged_update_channel(sys.argv[1])' (Split-Path -Parent $updateChannel)
+        if ($LASTEXITCODE -ne 0) { throw 'Could not set the community update channel.' }
+    }
+    $defaultsTarget = Join-Path $bundle '_internal\station-defaults.json'
+    if ($StationDefaults) {
+        $validateDefaults = @'
+import json, sys
+from pathlib import Path
+from decklab_core.device_agent import model_url
+from decklab_core.image_catalog import configured_sources
+
+config = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8-sig'))
+if not isinstance(config, dict) or not config or config.keys() - {
+    'DECKLAB_DEVICE_AGENT_URL', 'DECKLAB_IMAGE_INTERNAL_BROWSE'
+}:
+    raise SystemExit('Invalid station defaults keys')
+if 'DECKLAB_DEVICE_AGENT_URL' in config:
+    model_url(config['DECKLAB_DEVICE_AGENT_URL'])
+if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
+    if 'internal' not in configured_sources(config):
+        raise SystemExit('Missing organization image repository')
+'@
+        & $python -c $validateDefaults $StationDefaults
+        if ($LASTEXITCODE -ne 0) { throw 'Invalid private station defaults.' }
+        Copy-Item -LiteralPath $StationDefaults -Destination $defaultsTarget
+    } elseif (Test-Path -LiteralPath $defaultsTarget) {
+        Remove-Item -LiteralPath $defaultsTarget
+    }
+    $dockerInstallerTarget = Join-Path $bundle '_internal\station-docker-installer.txt'
+    if ($StationDockerInstaller) {
+        [IO.File]::WriteAllText($dockerInstallerTarget, $StationDockerInstaller, (New-Object Text.UTF8Encoding($false)))
+    } elseif (Test-Path -LiteralPath $dockerInstallerTarget) {
+        Remove-Item -LiteralPath $dockerInstallerTarget
+    }
+    if ($VisualCases) {
+        $catalogue = Join-Path $bundle '_internal\visual-cases.json'
+        Copy-Item -LiteralPath $VisualCases -Destination $catalogue
+        & $python -c 'import sys; from pathlib import Path; from decklab_core.visual_suites import load_catalogue; assert load_catalogue(Path(sys.argv[1])).get(''cases'')' $catalogue
+        if ($LASTEXITCODE -ne 0) { throw 'The registered graphical case catalogue is invalid.' }
+    }
+    if ($VisualFixtures) {
+        $fixtures = Join-Path $bundle '_internal\visual-fixtures'
+        & $python -c 'import sys; from decklab_core.visual_fixtures import stage_samples; stage_samples(*sys.argv[1:])' $VisualFixtures $fixtures
+        if ($LASTEXITCODE -ne 0) { throw 'The graphical case samples are invalid.' }
+    }
 
     Write-Phase 'Runtime frozen and application resources staged'
+    $version = (& $python -c 'from decklab_core.version import __version__; print(__version__)').Trim()
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the bundle version.' }
+    if ($DesktopRuntime) {
+        $edition = (Get-Content -LiteralPath (Join-Path $bundle '_internal\release-edition.txt') -Raw).Trim()
+        $desktopArchive = Join-Path $root "dist\decklab-$version-desktop-windows-amd64.zip"
+        & $python tools/windows_desktop_component.py $bundle $desktopArchive --edition $edition
+        if ($LASTEXITCODE -ne 0) { throw 'Desktop component packaging failed.' }
+        if ($WithoutDesktop) {
+            Remove-Item -LiteralPath (Join-Path $bundle 'desktop-component') -Recurse -Force
+        }
+    }
     $noticeArguments = @('tools/collect_windows_notices.py', (Join-Path $bundle 'third-party'), '--bundle', $bundle)
     if ($ParamikoSource) { $noticeArguments += @('--paramiko-source', $ParamikoSource) }
     & $python @noticeArguments
     if ($LASTEXITCODE -ne 0) { throw 'Third-party notice collection failed; refusing to publish incomplete packages.' }
+    $gateway = Join-Path $bundle 'decklab-mcp-gateway.exe'
+    $gatewayNotices = Join-Path $bundle 'third-party\mcp-gateway'
+    if ($NativeGateway) {
+        $preparedNotices = Join-Path (Split-Path -Parent $NativeGateway) 'third-party\mcp-gateway'
+        & $python -c 'import sys; from tools.build_native_gateway import verify_gateway; verify_gateway(sys.argv[1], sys.argv[2], sys.argv[3])' $NativeGateway windows-amd64 $preparedNotices
+        if ($LASTEXITCODE -ne 0) { throw 'Cross-built MCP gateway validation failed.' }
+        Copy-Item -LiteralPath $NativeGateway -Destination $gateway
+        Copy-Item -Recurse -LiteralPath $preparedNotices -Destination $gatewayNotices
+    } else {
+        & $python tools/build_native_gateway.py --platform windows-amd64 --output $gateway
+        if ($LASTEXITCODE -ne 0) { throw 'MCP gateway build failed.' }
+    }
     if (-not $CoreOnly) {
         $componentArguments = @('tools/install_components.py', '--platform', 'windows-amd64', '--windows-bundle', $bundle)
         if ($FlashComponents) { $componentArguments += @('--manifest', $FlashComponents) }
@@ -181,18 +270,8 @@ try {
         Set-Content -LiteralPath (Join-Path $bundle 'installation.json') -Value '{"profile":"core"}' -Encoding ASCII
     }
     if ($TitanXTools) {
-        $manifest = Get-Content -LiteralPath (Join-Path $TitanXTools 'manifest.json') -Raw | ConvertFrom-Json
-        $edge = Join-Path $TitanXTools 'edge.exe'
-        if ($manifest.'edge.exe' -notmatch '^[0-9a-fA-F]{64}$' -or
-            (Get-FileHash -LiteralPath $edge -Algorithm SHA256).Hash -ne $manifest.'edge.exe') {
-            throw 'TitanX Edge does not match the reviewed bundle digest.'
-        }
-        $builtinEdge = Join-Path $bundle 'titanx'
-        New-Item -ItemType Directory -Force -Path $builtinEdge | Out-Null
-        Copy-Item -LiteralPath $edge -Destination $builtinEdge
-        if ((Get-FileHash -LiteralPath (Join-Path $builtinEdge 'edge.exe')).Hash -ne $manifest.'edge.exe') {
-            throw 'TitanX Edge changed during packaging.'
-        }
+        & $python tools/stage_titanx_tools.py $TitanXTools $bundle
+        if ($LASTEXITCODE -ne 0) { throw 'TitanX Windows tools failed validation.' }
         $installationPath = Join-Path $bundle 'installation.json'
         $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
         $installation | Add-Member -NotePropertyName titanx_worker -NotePropertyValue $true
@@ -212,8 +291,12 @@ try {
     } elseif (Test-Path -LiteralPath $lanProfile) { Remove-Item -LiteralPath $lanProfile }
     & $python tools/package_docs.py $bundle --platform windows
     if ($LASTEXITCODE -ne 0) { throw 'Installed documentation links failed validation.' }
-    $version = (& $python -c 'from decklab_core.version import __version__; print(__version__)').Trim()
-    if ($LASTEXITCODE -ne 0) { throw 'Could not read the bundle version.' }
+    if ($WithoutDesktop) {
+        $installationPath = Join-Path $bundle 'installation.json'
+        $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
+        $installation.profile = 'station'
+        $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
+    }
     Set-Content -LiteralPath (Join-Path $bundle 'package-version.txt') -Value $version -Encoding ASCII
 
     & (Join-Path $bundle 'decklab.exe') --help | Out-Null
@@ -225,7 +308,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Packaged offline administration launcher failed.' }
         & $python tools/test_windows_mcp.py --executable (Join-Path $bundle 'decklab.exe')
         if ($LASTEXITCODE -ne 0) { throw 'Packaged MCP worker protocol smoke failed.' }
-        if ($DesktopRuntime) {
+        if ($DesktopRuntime -and -not $WithoutDesktop) {
             & $python tools/test_desktop_security.py --executable (Join-Path $bundle 'decklab.exe')
             if ($LASTEXITCODE -ne 0) { throw 'Packaged desktop transport security regression failed.' }
         }
@@ -245,7 +328,8 @@ try {
     & $python tools/bundle_manifest.py $bundle
     if ($LASTEXITCODE -ne 0) { throw 'Complete bundle inventory failed.' }
 
-    & (Join-Path $PSScriptRoot 'build_windows_installer.ps1') -LocalFast:($LocalFast -or $FastCompression)
+    # Cached build inputs are compatible with the standard release compression.
+    & (Join-Path $PSScriptRoot 'build_windows_installer.ps1') -LocalFast:$FastCompression
     Write-Phase 'Windows installer complete'
 } finally {
     if ($desktopSnapshot -and (Test-Path -LiteralPath $desktopSnapshot)) {

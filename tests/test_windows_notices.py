@@ -398,6 +398,7 @@ class NativeSourceNoticeTests(unittest.TestCase):
         return patch.object(notices, 'NATIVE_SOURCE_CATALOG_HASH', hashlib.sha256(data).hexdigest())
 
     def test_provider_catalog_and_notice_bytes_are_verified_and_copied(self):
+        (self.bundle / 'desktop-component/_internal/aardwolf').mkdir(parents=True)
         with patch.object(notices, 'ROOT', self.root), self.catalog():
             rows = notices.native_source_notices(self.bundle, self.destination)
         self.assertEqual(len(rows), 4)

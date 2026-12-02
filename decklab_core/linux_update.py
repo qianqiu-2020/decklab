@@ -1,0 +1,158 @@
+"""Bridge the local Web update request to an independent systemd installer."""
+from contextlib import contextmanager
+import http.client
+import json
+import logging
+import os
+from pathlib import Path
+import socket
+import stat
+import struct
+import subprocess
+
+from .settings_restart import idle_collector
+from .updates import (UpdateError, check_update, desktop_installed, desktop_package, install_linux,
+                      package_for_version, version_key)
+from .web_settings import SettingsError, _atomic, _bytes
+
+
+COLLECTOR_SOCKET = '/run/decklab/collector.sock'
+INSTALLER_SOCKET = '/run/decklab-update.sock'
+STATUS_PATH = Path('/run/decklab-update/status.json')
+LEASE_ROUTE = '/api/local-update-lease'
+LOGGER = logging.getLogger(__name__)
+
+
+def installer_available():
+    try:
+        info = os.stat(INSTALLER_SOCKET, follow_symlinks=False)
+        return info.st_uid == 0 and stat.S_ISSOCK(info.st_mode) and os.access(INSTALLER_SOCKET, os.W_OK)
+    except OSError:
+        return False
+
+
+def status():
+    try:
+        with STATUS_PATH.open('rb') as source:
+            result = json.loads(source.read(4096))
+        return result if isinstance(result, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _record(version, state, **fields):
+    _atomic(STATUS_PATH, _bytes({'version': version, 'state': state, **fields}), mode=0o644)
+
+
+def request_install(version, *, desktop=False):
+    version_key(version)
+    if status().get('state') in ('downloading', 'installing'):
+        raise UpdateError('已有更新正在下载或安装')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(5)
+        connection.connect(INSTALLER_SOCKET)
+        connection.sendall((b'desktop ' if desktop else b'') + version.encode('ascii') + b'\n')
+        with connection.makefile('rb') as reply:
+            if reply.readline(32) != b'accepted\n':
+                raise UpdateError('已有更新正在下载或安装')
+    return 'install-started'
+
+
+@contextmanager
+def _collector_lease():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(5)
+        connection.connect(COLLECTOR_SOCKET)
+        connection.sendall(f'GET {LEASE_ROUTE} HTTP/1.0\r\n\r\n'.encode('ascii'))
+        with http.client.HTTPResponse(connection) as reply:
+            reply.begin()
+            reply.read(4096)
+            if reply.status != 200:
+                raise UpdateError('采集器仍在使用，请结束任务或释放占用后重试')
+        yield
+
+
+def grant_collector_lease(handler):
+    connection = handler.connection
+    server = handler.server
+    if (connection.family != socket.AF_UNIX
+            or struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != 0
+            or not getattr(server, 'configuration_gate', None)):
+        return handler._json(403, {'error': 'local system updater required'})
+    try:
+        with idle_collector(server, task_message='后台任务仍在运行，请结束后再升级'):
+            server.update_installing = True
+            server.manager.tasks._closing = True
+    except SettingsError as error:
+        return handler._json(error.status, {'error': str(error)})
+    try:
+        handler._json(200, {'ok': True})
+        connection.settimeout(25 * 60)
+        connection.recv(1)
+    except OSError:
+        pass
+    finally:
+        with server.configuration_gate, server.manager.tasks._lock:
+            server.update_installing = False
+            if not server.manager.stopping.is_set():
+                server.manager.tasks._closing = False
+
+
+@contextmanager
+def _install_context(version):
+    _record(version, 'installing')
+    with _collector_lease():
+        agent = subprocess.check_output(['/usr/bin/systemctl', 'show', 'decklab-agent-runner.service',
+                                         '-p', 'TasksCurrent', '--value'], text=True, timeout=5).strip()
+        if agent.isdecimal() and int(agent) > 1:
+            raise UpdateError('设备助手或图形用例仍在运行，请结束后再升级')
+        yield
+
+
+def serve():
+    with socket.socket(fileno=0) as connection:
+        connection.settimeout(5)
+        with connection.makefile('rb') as request:
+            try:
+                raw = request.readline(32)
+                if not raw.endswith(b'\n'):
+                    return
+                command = raw[:-1].decode('ascii')
+                desktop = command.startswith('desktop ')
+                version = command.removeprefix('desktop ')
+                version_key(version)
+            except (OSError, ValueError):
+                return
+        # Persist the accepted version before replying. The installer is in
+        # its own service and can outlive the Web and collector processes.
+        _record(version, 'downloading')
+        try:
+            connection.sendall(b'accepted\n')
+        except OSError:
+            pass
+    try:
+        if desktop:
+            if desktop_installed('linux'):
+                raise UpdateError('此工位已安装桌面组件')
+            package = desktop_package(version, 'linux')
+            install_linux(package, version, desktop_only=True)
+        else:
+            result = check_update()
+            if result['platform'] != 'linux':
+                raise UpdateError('当前平台暂无可校验的安装包')
+            package = package_for_version(result, version)
+            install_linux(package, version, install_context=_install_context(version))
+    except UpdateError as error:
+        LOGGER.error('DeckLab %s update failed: %s', version, error)
+        _record(version, 'failed', exit_code=1, error=str(error))
+    except (OSError, subprocess.SubprocessError, http.client.HTTPException):
+        LOGGER.exception('DeckLab %s update failed', version)
+        _record(version, 'failed', exit_code=1, error='无法完成更新，请查看系统更新日志')
+    else:
+        _record(version, 'installed')
+
+
+def record_interruption():
+    result = status()
+    if result.get('state') in ('downloading', 'installing'):
+        _record(result['version'], 'failed', exit_code=1, error='更新过程意外中断')

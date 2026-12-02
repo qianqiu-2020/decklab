@@ -15,15 +15,37 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from decklab_core import __version__
+from decklab_core.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, MACHINES, validate_runtime
+from tools.build_native_gateway import build as build_gateway
 from tools.stage_platform_tools import stage as stage_platform_tools
+
+
+WEB_AGENT_MODULES = frozenset({'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
+                               'visual_login.py', 'visual_fixtures.py'})
+
+
+def agent_build_id(docker_group, root=ROOT):
+    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'httpd.py'}
+    sources = [root / 'decklab_core' / name for name in modules]
+    sources.extend(root / name for name in ('decklabctl.py', 'packaging/decklab-agent-runner.service',
+                                            'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py'))
+    digest = hashlib.sha256(bytes([bool(docker_group)]))
+    for path in sorted(sources):
+        digest.update(path.relative_to(root).as_posix().encode('utf-8') + b'\0' + path.read_bytes() + b'\0')
+    return digest.hexdigest()
 
 
 def collector_build_id(root=ROOT):
     """Hash code and service policy that require replacing the live collector."""
-    excluded = {'admin.py', 'control_server.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py'}
+    # The collector owns desktop sessions and board execution. Agent dispatch,
+    # review storage, and visual case orchestration run outside the collector.
+    excluded = WEB_AGENT_MODULES | {
+        'admin.py', 'control_server.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py', 'updates.py',
+        'fleet_web.py', 'fleet_node.py', 'fleet_node_execution.py', 'native_mcp.py',
+    }
     sources = [path for path in (root / 'decklab_core').glob('*.py')
                if path.name not in excluded]
     sources.append(root / 'packaging/decklab-collector.service')
@@ -86,7 +108,13 @@ def flash_notice_files(directory):
 
 
 def build(output, version, runtime=None, flash_executor=None, flash_notices=None, flash_loaders=None,
-          complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False):
+          complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
+          visual_cases=None, visual_fixtures=None, device_agent_docker_group=False, nexus_update_base=None,
+          nexus_update_ca=None, separate_desktop=False):
+    if separate_desktop and not complete:
+        raise ValueError('separate desktop installation requires the complete flashing inputs')
+    if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None) and not nexus_update_base:
+        raise ValueError('Organization tools, test cases, media and private CA require an internal release channel')
     if runtime is None:
         architecture = {'x86_64': 'amd64', 'aarch64': 'arm64',
                         'riscv64': 'riscv64'}.get(platform.machine())
@@ -122,9 +150,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         raise ValueError('flash notices require an explicit flash executor')
     notices = flash_notice_files(flash_notices) if flash_notices is not None else None
     output.mkdir(parents=True, exist_ok=True)
-    artifact = output.resolve() / ('decklab_%s_%s.deb' % (version, architecture))
+    package_name = 'decklab-station' if separate_desktop else 'decklab'
+    artifact = output.resolve() / ('%s_%s_%s.deb' % (package_name, version, architecture))
     with tempfile.TemporaryDirectory(prefix='decklab-deb-') as folder:
-        stage = Path(folder)
+        stage = Path(folder) / 'station'
+        desktop_stage = Path(folder) / 'desktop' if separate_desktop else stage
         def put(source, target, mode=0o644):
             destination = stage / target
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -135,6 +165,12 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(text)
             destination.chmod(mode)
+        edition = 'internal' if nexus_update_base else 'community'
+        update_dir = stage / 'usr/lib/decklab'
+        update_dir.mkdir(parents=True, exist_ok=True)
+        build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway',
+                      stage / 'usr/share/doc/decklab/mcp-gateway')
+        write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         if titanx_tools:
             bundle = Path(titanx_tools)
             manifest = json.loads((bundle / 'manifest.json').read_text())
@@ -166,25 +202,35 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             for name in ('copyright', 'source.json'):
                 put(lz4 / name, 'usr/share/doc/decklab/ramboot-lz4/' + name)
         build_id = collector_build_id()
+        runner_id = agent_build_id(device_agent_docker_group)
         for name in ('decklab.py', 'decklab_demo.py', 'decklabctl.py', 'decklab_mcp.py',
-                     'requirements-mcp.txt', 'pyproject.toml', 'index.html'):
+                     'index.html',
+                     'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py'):
             put(name, 'usr/lib/decklab/' + name)
         write('usr/lib/decklab/.collector-build-id', build_id + '\n')
+        write('usr/lib/decklab/.agent-build-id', runner_id + '\n')
         for name in ('decklab_core', 'static', 'vendor'):
             for path in (ROOT / name).rglob('*'):
                 if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
                     put(path.relative_to(ROOT), 'usr/lib/decklab/' + str(path.relative_to(ROOT)))
+        if visual_cases is not None:
+            from decklab_core.visual_suites import load_catalogue
+            put(Path(visual_cases).resolve(), 'usr/lib/decklab/visual-cases.json')
+            if not load_catalogue(stage / 'usr/lib/decklab/visual-cases.json')['cases']:
+                raise ValueError('invalid graphical case catalogue')
+            put(Path(visual_cases).resolve(), 'etc/decklab/visual-cases.json')
+        if visual_fixtures is not None:
+            from decklab_core.visual_fixtures import stage_samples
+            stage_samples(visual_fixtures, stage / 'usr/lib/decklab/visual-fixtures')
         bundled_tools = bundle_platform_tools and architecture == 'amd64'
         if bundled_tools:
             stage_platform_tools('linux', stage / 'usr/lib/decklab/platform-tools')
         for path in sorted(runtime.rglob('*')):
             if path.is_file():
-                destination = stage / 'usr/lib/decklab/mcp-runtime' / path.relative_to(runtime)
+                destination = desktop_stage / 'usr/lib/decklab/mcp-runtime' / path.relative_to(runtime)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, destination)
                 destination.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
-        for name in ('SKILL.md', 'SKILL.zh-CN.md'):
-            put('skills/decklab-board/' + name, 'usr/lib/decklab/skills/decklab-board/' + name)
         for command, invocation in [('decklabctl', '/usr/lib/decklab/decklabctl.py'),
                                     ('decklab-access', '-m decklab_core.access_info'),
                                     ('decklab-admin', '-m decklab_core.admin'),
@@ -197,18 +243,23 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
               '#!/bin/sh\nexec /usr/bin/python3 -I -c \'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.updates import main; sys.exit(main())\' "$@"\n',
               0o755)
         put('packaging/decklab.service', 'lib/systemd/system/decklab.service')
+        put('packaging/decklab-agent-runner.service', 'lib/systemd/system/decklab-agent-runner.service')
+        if device_agent_docker_group:
+            write('lib/systemd/system/decklab-agent-runner.service.d/60-docker.conf', '[Service]\nSupplementaryGroups=docker\n')
         put('packaging/decklab-collector.service', 'lib/systemd/system/decklab-collector.service')
         put('packaging/decklab-web.service', 'lib/systemd/system/decklab-web.service')
         put('packaging/decklab-backend.service', 'lib/systemd/system/decklab-backend.service')
+        for unit in ('decklab-usb-throughput.socket', 'decklab-usb-throughput@.service'):
+            put('packaging/' + unit, 'lib/systemd/system/' + unit)
+        for unit in ('decklab-update.socket', 'decklab-update@.service'):
+            put('packaging/' + unit, 'lib/systemd/system/' + unit)
+        put('tools/usb_throughput_sample.py', 'usr/libexec/decklab/usb_throughput_sample.py')
         put('packaging/decklab.env', 'etc/decklab/decklab.env', 0o640)
         write('etc/sudoers.d/decklab-rescue', 'decklab ALL=(root) NOPASSWD: /usr/libexec/decklab/rescue.sh\n', 0o440)
-        for path in (ROOT / 'skills/decklab-board').rglob('*'):
-            if path.is_file():
-                text = path.read_text().replace('/data/decklab/decklabctl.py', '/usr/lib/decklab/decklabctl.py').replace('/data/decklab/docs/modules/agent-access.md', '/usr/share/doc/decklab/modules/agent-access.md')
-                write('usr/share/decklab/skills/decklab-board/' + str(path.relative_to(ROOT / 'skills/decklab-board')), text)
         publish_docs(stage / 'usr/share/doc/decklab', 'linux')
         write('usr/lib/decklab/installation.json', json.dumps({
-            'profile': 'complete' if complete else 'core', 'version': version, 'titanx_worker': bool(titanx_tools),
+            'profile': ('station' if separate_desktop else 'complete') if complete else 'core',
+            'version': version, 'titanx_worker': bool(titanx_tools),
             'flash_executor': '/usr/libexec/decklab/decklab-flash' if flash_executor else '',
             'ram_loaders': '/usr/lib/decklab/flash-loaders/manifest.json' if flash_loaders else ''}, indent=2) + '\n')
         if flash_loaders is not None:
@@ -235,11 +286,15 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             for board in configuration['boards'].values():
                 board['flash']['argv'] = [executor_metadata['installed_path']]
             example.write_text(json.dumps(configuration, indent=2) + '\n')
-        preinst = (ROOT / 'packaging/preinst').read_text().replace('@COLLECTOR_BUILD_ID@', build_id)
+        preinst = ((ROOT / 'packaging/preinst').read_text().replace('@COLLECTOR_BUILD_ID@', build_id)
+                   .replace('@AGENT_BUILD_ID@', runner_id).replace('@RELEASE_EDITION@', edition))
         write('DEBIAN/preinst', preinst, 0o755)
         for name in ('postinst', 'prerm', 'postrm'):
             put('packaging/' + name, 'DEBIAN/' + name, 0o755)
-        write('DEBIAN/conffiles', '/etc/decklab/decklab.env\n/etc/sudoers.d/decklab-rescue\n')
+        conffiles = '/etc/decklab/decklab.env\n/etc/sudoers.d/decklab-rescue\n'
+        if visual_cases is not None:
+            conffiles += '/etc/decklab/visual-cases.json\n'
+        write('DEBIAN/conffiles', conffiles)
         flash_dependency = ''
         if executor_metadata is not None:
             flash_dependency = ', libusb-1.0-0, udev, e2fsprogs, device-tree-compiler, initramfs-tools-core, zstd'
@@ -247,14 +302,39 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                 flash_dependency += ', lz4'
         if titanx_tools and not bundled_tools:
             flash_dependency += ', adb'
-        desktop_dependency = ', libstdc++6, libgcc-s1' if desktop_runtime.is_dir() else ''
+        desktop_dependency = ', libstdc++6, libgcc-s1' if desktop_runtime.is_dir() and not separate_desktop else ''
+        if visual_cases is not None:
+            desktop_dependency += ', python3-pil'
         recommends = '' if bundled_tools or titanx_tools else 'Recommends: adb\n'
-        write('DEBIAN/control', 'Package: decklab\nVersion: %s\nSection: admin\nPriority: optional\nArchitecture: %s\nConflicts: seriald\nReplaces: seriald\nMaintainer: DeckLab contributors <root@localhost>\nDepends: libc6 (>= 2.35), python3 (>= 3.10), python3-cryptography, nodejs (>= 12), openssh-client, sshpass, sudo, adduser, init-system-helpers, iproute2%s%s\n%sDescription: Persistent serial board registry and shared agent console\n Serial capture, web terminals, agent operation history and JSON CLI.\n Includes a private Python runtime and MCP server dependencies.\n' % (version, architecture, flash_dependency, desktop_dependency, recommends))
-        compression = ['-Zgzip', '-z1'] if local_fast else []
+        conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop'
+        provides = 'Provides: decklab-station-%s (= %s)\n' % (edition, version) if separate_desktop else ''
+        write('DEBIAN/control', (
+            f'Package: {package_name}\nVersion: {version}\nSection: admin\nPriority: optional\n'
+            f'Architecture: {architecture}\nDeckLab-Edition: {edition}\n{provides}Conflicts: {conflicts}\n'
+            'Replaces: seriald\nMaintainer: DeckLab contributors <root@localhost>\n'
+            'Depends: libc6 (>= 2.35), python3 (>= 3.10), python3-cryptography, nodejs (>= 12), '
+            f'openssh-client, sshpass, sudo, adduser, init-system-helpers, iproute2{flash_dependency}{desktop_dependency}\n'
+            f'{recommends}Description: Persistent serial board registry and shared agent console\n'
+            ' Serial capture, web terminals, agent operation history and Streamable HTTP MCP.\n'
+        ))
+        compression = ['-Zzstd', '-z3'] if local_fast else []
         with tempfile.TemporaryDirectory(dir=output) as package_dir:
             candidate = Path(package_dir) / artifact.name
             subprocess.run(['dpkg-deb', *compression, '--root-owner-group', '--build',
                             str(stage), str(candidate)], check=True)
+            if separate_desktop:
+                desktop_control = desktop_stage / 'DEBIAN/control'
+                desktop_control.parent.mkdir()
+                desktop_control.write_text(f'Package: decklab-desktop\nVersion: {version}\n'
+                    f'Architecture: {architecture}\nDeckLab-Edition: {edition}\nSection: admin\nPriority: optional\n'
+                    'Maintainer: DeckLab contributors <root@localhost>\n'
+                    f'Depends: decklab-station (= {version}), decklab-station-{edition} (= {version}), libc6 (>= 2.35), libstdc++6, libgcc-s1\n'
+                    'Conflicts: decklab\nDescription: Desktop session worker for DeckLab stations\n'
+                    ' Provides the RDP and VNC providers and their runtime.\n')
+                addon = Path(package_dir) / ('decklab-desktop_%s_%s.deb' % (version, architecture))
+                subprocess.run(['dpkg-deb', *compression, '--root-owner-group', '--build',
+                                str(desktop_stage), str(addon)], check=True)
+                addon.replace(artifact.parent / addon.name)
             candidate.replace(artifact)
     return artifact
 
@@ -265,20 +345,32 @@ if __name__ == '__main__':
                         help='package output directory (default: dist/)')
     parser.add_argument('--titanx-tools', type=Path,
                         help='internal bundle containing edge, case-cli and their manifest.json SHA-256 values')
-    parser.add_argument('--local-fast', action='store_true', help='use fast gzip compression for local installations')
+    parser.add_argument('--local-fast', action='store_true', help='use fast zstd compression for Ubuntu 22.04 and later')
     parser.add_argument('--version', default=__version__)
     parser.add_argument('--runtime', type=Path, help='prepared architecture-specific MCP runtime')
     parser.add_argument('--components-manifest', type=Path, help='hash-pinned standalone installation input manifest')
     parser.add_argument('--core-only', action='store_true', help='explicit compatibility/CI build without integrated flashing; not a complete standalone installer')
+    parser.add_argument('--separate-desktop', action='store_true',
+                        help='build a flash-capable decklab-station deb and a matching decklab-desktop deb')
     parser.add_argument('--flash-executor', type=Path,
                         help='optional local decklab-flash ELF to include for private testing')
     parser.add_argument('--flash-notices', type=Path,
                         help='license/build notices accompanying the optional local executor')
     parser.add_argument('--flash-loaders', type=Path, help='prebuilt RAM-only FSBL/U-Boot bundle')
+    parser.add_argument('--visual-cases', type=Path, help='registered graphical case catalogue')
+    parser.add_argument('--visual-fixtures', type=Path, help='directory of four pinned graphical test samples')
+    parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')
+    parser.add_argument('--nexus-update-ca', type=Path, help='PEM CA for the packaged private Nexus update directory')
+    parser.add_argument('--device-agent-docker-group', action='store_true',
+                        help='grant the Agent runner access to an existing Docker group on a private station')
     args = parser.parse_args()
     if args.core_only and any((args.components_manifest, args.flash_executor, args.flash_notices, args.flash_loaders)):
         parser.error('--core-only cannot be combined with flashing components')
     print(build(args.output, args.version, runtime=args.runtime, flash_executor=args.flash_executor,
                 flash_notices=args.flash_notices, flash_loaders=args.flash_loaders,
                 complete=not args.core_only, components_manifest=args.components_manifest, local_fast=args.local_fast,
-                titanx_tools=args.titanx_tools, bundle_platform_tools=not args.core_only))
+                titanx_tools=args.titanx_tools, bundle_platform_tools=not args.core_only,
+                visual_cases=args.visual_cases, visual_fixtures=args.visual_fixtures,
+                device_agent_docker_group=args.device_agent_docker_group,
+                nexus_update_base=args.nexus_update_base, nexus_update_ca=args.nexus_update_ca,
+                separate_desktop=args.separate_desktop))

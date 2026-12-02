@@ -4,6 +4,10 @@
 
 ## 安装并打开网页
 
+新工位可选 `decklab-station`。这个包能发现板卡、使用共享终端、刷机和连接 MCP。
+需要 RDP 或 VNC 时，从同一发布渠道安装版本匹配的 `decklab-desktop`。离线工位和
+已安装完整包的工位可直接使用 `decklab`，一次装齐桌面依赖。内部安装从组织渠道获取对应软件包。
+
 从 [GitHub Releases](https://github.com/qianqiu-2020/decklab/releases/latest) 下载 amd64 Debian 包，在控制机运行：
 
 ```sh
@@ -20,8 +24,10 @@ sudo decklab-access
 | --- | --- |
 | `decklab.service` | 单机的 Web、HTTP API 和 MCP 入口 |
 | `decklab-collector.service` | 单机的硬件采集与执行进程 |
+| `decklab-agent-runner.service` | 在后台运行 Agent 对话和图形用例 |
 | `decklab-web.service`、`decklab-backend.service` | [分离部署](../modules/distributed-nodes.md)的互斥角色 |
 | `/etc/decklab/decklab.env` | systemd 加载的主机启动配置 |
+| `/etc/decklab/visual-cases.json` | 随图形用例包安装的目录，由 dpkg 管理本地修改 |
 | `/usr/lib/decklab/` | 包管理器安装的程序、静态资源和支持文件 |
 | `/data/decklab-data/` | 默认运行目录，含设备库、日志、任务和镜像缓存 |
 | `/usr/share/doc/decklab/` | 按模块安装的操作指南及示例 |
@@ -30,9 +36,13 @@ sudo decklab-access
 
 ## Upgrade an existing installation
 
-将新版 Debian 包安装到原控制机。开始之前结束正在写盘或执行的任务，并保存要保留的启动记录。
+将新版 Debian 包安装到原控制机。安装器比较采集器的构建指纹。只更新网页或 Web 接口时，Web 重启，采集器与 Agent 执行服务继续运行。首次从 Web 内执行迁移到独立服务，先等正在执行的 Agent 对话和图形用例结束。随包更新 Hermes 容器内的脚本后，新任务使用新版镜像，已启动的任务沿用原镜像。更新宿主 Agent 执行服务的程序时，可在其任务结束后重启 `decklab-agent-runner.service` 加载新版。采集器或它依赖的共享代码发生变化时，先结束或暂停刷机、老化等硬件任务，保存原任务记录后再升级。
 
-点击网页顶部的版本号可检查 GitHub 正式版。网页显示与当前控制机匹配的安装包和命令。在控制机上运行 `sudo decklab-update <版本号>`，例如网页显示的新版本为 `1.20.0` 时运行 `sudo decklab-update 1.20.0`。命令会重新核对所选版本，下载版本化 Debian 包并校验大小、SHA-256、包名、版本和架构，然后交给 dpkg 安装。仅检查更新可运行 `decklab-update`，无需 sudo。
+已运行的 TitanX Edge 在安装期间继续处理现有作业。更新 Edge 本身时，等工位作业结束后再重启 `decklab-titanx.service` 加载新程序。
+
+Ubuntu 单机安装使用默认采集器套接字时，从控制机本机打开 DeckLab 网页，例如 `http://127.0.0.1:8898/`。点击顶部的版本号，查看发布说明，点「立即更新」。系统服务会下载并校验 Debian 包，确认控制机空闲后安装。页面会提示安装结果，服务恢复后可刷新页面。
+
+远程访问、分离部署或自定义采集器套接字时，网页提供安装包下载和命令。控制机运行 `sudo decklab-update <版本号>` 即可升级。网页和命令都使用安装包配置的更新源，核对 SHA-256、包名、版本和架构。仅检查更新可运行 `decklab-update`，无需 sudo。网页安装失败时可用 `journalctl -u 'decklab-update@*.service' -b` 查看系统日志。
 
 从旧包更名升级时，apt 用 `decklab` 替换旧包。安装脚本沿用原服务账户的数字标识，将已有环境变量转换成 `DECKLAB_*`。默认数据目录迁移后留有旧路径别名供历史任务引用，自定义数据位置按原配置使用。Web 和硬件后端分离的部署应在各自节点上升级，随后核对 HTTPS 后端状态。
 

@@ -22,13 +22,13 @@ git push github v1.19.0
 
 推送主分支后，Linux 和 Windows 并行构建，并上传通过验收的包。Linux 在 Ubuntu 22.04 和 24.04 分别验证全新安装和旧版升级。Windows 使用安装器执行安装、升级和卸载，逐文件核对安装结果、USB 驱动材料和第三方声明。
 
-标签流水线从主分支成功的运行中下载同一提交的两平台安装包，合并校验清单并创建 Release 草稿。若该提交的工件已过期，在 GitHub Actions 重新运行对应主分支工作流。草稿生成后，下载附件并使用本标签的校验工具核对版本和内容。
+公开版标签流水线从主分支成功的运行中下载同一提交、同一版本的 Linux 和 Windows 完整包、轻量工位包、各自的桌面组件和独立资源中心，核对安装回执和校验清单后创建 Release 草稿。若该提交的工件已过期，在 GitHub Actions 重新运行对应主分支工作流。草稿生成后，下载附件并使用本标签的校验工具核对版本和内容。
 
 ```sh
 python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0
 ```
 
-验收通过后在 GitHub 发布并设为 Latest。检查版本化下载及两个固定下载别名，确认它们指向同一发布的包。已经公开的文件和标签由历史链接继续提供。检查旧版包时使用该标签内的校验工具。[发布验收](release-acceptance.md)
+用草稿里的候选包跑完[九项实板回归](release-acceptance.md#每版实板回归)，归档已审阅记录并运行 `tools/check_flash_release.py`。两类检查均通过后，发布负责人才能在 GitHub 将草稿发布并设为 Latest。检查版本化下载及两个固定下载别名，确认它们指向同一发布的包。检查旧版包时使用该标签内的校验工具。
 
 ## 本地打包与计时
 
@@ -39,3 +39,21 @@ Linux 传 `--local-fast` 使用快速 Debian 压缩。Windows 的 `Build-decklab
 ## 依赖和许可
 
 应用遵循项目许可证。刷机执行器、板卡加载材料、MCP SDK、远程桌面库和 Windows 驱动分别有独立的来源和许可。默认发布流水线下载固定 SHA-256 的公开输入，用当前提交的材料覆盖允许更新的组件。缺失材料时构建会失败。[第三方声明](../../THIRD_PARTY.md) · [完整包构建](../development/complete-build.md)
+
+
+### Desktop components on an installed station
+
+A station keeps its release channel and installed profile when it checks for an
+update. Linux updates an installed desktop add-on and its station package in
+one dpkg operation. Versioned release metadata records each component's name,
+size and SHA-256. Internal installations use the installed Nexus directory.
+Community installations use the corresponding GitHub release tag.
+
+Opening Remote Desktop on a station without the component provides the matching
+package. A local owner can start installation from the workstation browser.
+Windows uses the ZIP on writable installations and the complete installer when
+elevation or a full package is required. Offline Linux installations can use
+`sudo apt install ./decklab-desktop_<version>_amd64.deb`. On a Windows station,
+run the installed `decklab.exe update --desktop-archive <archive> --sha256 <published-digest>`.
+The installer verifies both the archive and its per-file manifest before adding
+the runtime. A complete installation already contains the desktop runtime.

@@ -1,0 +1,13 @@
+[Unit]
+Description=DeckLab local package update socket
+
+[Socket]
+ListenStream=/run/decklab-update.sock
+SocketMode=0660
+SocketGroup=decklab
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

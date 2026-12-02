@@ -3,32 +3,67 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.bundle_manifest import NAME, verify
 from tools.collect_windows_notices import verify as verify_notices
-from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime
+from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition
+from tools.build_native_gateway import verify_gateway
+from tools.windows_desktop_component import verify as verify_desktop_component
 from decklab_core.version import __version__
 
 
-def inspect(installation, installer, staging):
+def inspect(installation, installer, staging, station_desktop=None):
     manifest = verify(installation, installed=True)
     if (installation / NAME).read_bytes() != (staging / NAME).read_bytes():
         raise ValueError('Installed file inventory differs from the package build')
     if (installation / 'package-version.txt').read_text(encoding='ascii').strip() != __version__:
         raise ValueError('Installed application version differs from the checked-out version')
-    inspect_complete_install(installation, 'windows-amd64')
-    inspect_desktop_runtime(installation / DESKTOP_RUNTIME, 'windows-amd64')
+    profile = 'station' if station_desktop is not None else 'complete'
+    edition = inspect_edition(installation / '_internal')
+    source_root = Path(__file__).resolve().parents[1]
+    sources = sorted((source_root / 'decklab_core').rglob('*.py')) + [
+        source_root / name for name in ('decklab_windows.py', 'decklab_mcp.py', 'decklabctl.py',
+                                        'static/board-links.js', 'index.html')]
+    for source in sources:
+        relative = source.relative_to(source_root)
+        if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
+            raise ValueError('Installed source differs from release checkout: ' + relative.as_posix())
+    inspect_complete_install(installation, 'windows-amd64', profile)
+    verify_gateway(installation / 'decklab-mcp-gateway.exe', 'windows-amd64', installation / 'third-party/mcp-gateway')
+    component = installation / 'desktop-component'
     notices = verify_notices(installation / 'third-party')
     if (len(notices.get('native_crypto_providers', [])) != 2
             or len(notices.get('runtime_source_notices', [])) != 3
             or not notices.get('native_source_notices')
             or len(notices.get('corresponding_sources', [])) != 1):
         raise ValueError('Windows third-party source and notice inventory is incomplete')
-    return {'schema': 1, 'version': __version__, 'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
+    report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
+              'version': __version__, 'edition': edition,
+            'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
             'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
+
+    if station_desktop is not None:
+        if component.exists():
+            raise ValueError('station-only installer unexpectedly contains the desktop component')
+        digest = hashlib.sha256(station_desktop.read_bytes()).hexdigest()
+        subprocess.run([str(installation / 'decklab.exe'), 'update', '--desktop-archive',
+                        str(station_desktop.resolve()), '--sha256', digest], check=True, timeout=120)
+        report['desktop_sha256'] = digest
+    try:
+        verify_desktop_component(component, edition)
+        inspect_desktop_runtime(component / DESKTOP_RUNTIME, 'windows-amd64')
+        for test in ('test_windows_mcp.py', 'test_desktop_security.py'):
+            subprocess.run([sys.executable, str(Path(__file__).with_name(test)),
+                            '--executable', str(installation / 'decklab.exe')], check=True, timeout=120)
+    finally:
+        if station_desktop is not None:
+            shutil.rmtree(component)
+    return report
 
 
 if __name__ == '__main__':
@@ -37,6 +72,7 @@ if __name__ == '__main__':
     parser.add_argument('installer', type=Path)
     parser.add_argument('staging', type=Path)
     parser.add_argument('result', type=Path)
+    parser.add_argument('--station-desktop', type=Path, help='Validate an installed station with the exact desktop ZIP')
     args = parser.parse_args()
-    result = inspect(args.installation, args.installer, args.staging)
+    result = inspect(args.installation, args.installer, args.staging, args.station_desktop)
     args.result.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')

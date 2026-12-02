@@ -2,6 +2,12 @@
 #ifndef AppVersion
   #error "AppVersion must be supplied by the builder"
 #endif
+#ifndef ArtifactBase
+  #define ArtifactBase "decklab-" + AppVersion + "-windows-x64-setup"
+#endif
+#ifndef ReleaseEdition
+  #error "ReleaseEdition must be supplied by the builder"
+#endif
 #ifndef BundleDir
   #error "BundleDir must be supplied by the builder"
 #endif
@@ -11,6 +17,12 @@
 
 #ifndef AppIcon
   #error "AppIcon must be supplied by the builder"
+#endif
+#if FileExists(BundleDir + "\_internal\station-defaults.json")
+  #define PrivateStation
+#endif
+#if FileExists(BundleDir + "\_internal\station-docker-installer.txt")
+  #define StationDockerInstaller
 #endif
 
 [Setup]
@@ -26,7 +38,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 OutputDir={#OutputDir}
-OutputBaseFilename=decklab-{#AppVersion}-windows-x64-setup
+OutputBaseFilename={#ArtifactBase}
 #ifdef LocalFast
 Compression=zip/1
 SolidCompression=no
@@ -51,6 +63,7 @@ Name: "usbdriver"; Description: "Install USB flashing driver / 安装 USB 刷机
 #endif
 
 [Files]
+Source: "windows-install-edition.ps1"; Flags: dontcopy
 Source: "windows-upgrade-mode.ps1"; Flags: dontcopy
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
 Source: "{#BundleDir}\Install-decklab-USB-Driver.ps1"; Flags: dontcopy
@@ -58,6 +71,24 @@ Source: "{#BundleDir}\Install-decklab-USB-Driver.ps1"; Flags: dontcopy
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
+Type: filesandordirs; Name: "{app}\desktop-component"
+; Remove files from the pre-component runtime on in-place upgrades.
+Type: filesandordirs; Name: "{app}\_internal\skills\decklab-board"
+Type: filesandordirs; Name: "{app}\_internal\desktop-runtime"
+Type: filesandordirs; Name: "{app}\_internal\aardwolf"
+Type: filesandordirs; Name: "{app}\_internal\vncdotool"
+Type: filesandordirs; Name: "{app}\_internal\twisted"
+Type: filesandordirs; Name: "{app}\_internal\asysocks"
+Type: filesandordirs; Name: "{app}\_internal\asyauth"
+Type: filesandordirs; Name: "{app}\_internal\minikerberos"
+Type: filesandordirs; Name: "{app}\_internal\unicrypto"
+Type: filesandordirs; Name: "{app}\_internal\pydantic_core"
+Type: filesandordirs; Name: "{app}\_internal\rpds"
+Type: filesandordirs; Name: "{app}\_internal\mcp"
+Type: filesandordirs; Name: "{app}\_internal\mcp_types"
+Type: filesandordirs; Name: "{app}\_internal\uvicorn"
+Type: files; Name: "{app}\_internal\requirements-mcp.txt"
+Type: files; Name: "{app}\_internal\pyproject.toml"
 ; Register the previous host with Restart Manager and remove renamed launchers.
 Type: files; Name: "{app}\seriald.exe"
 Type: files; Name: "{app}\seriald.exe.sha256"
@@ -75,6 +106,13 @@ Type: files; Name: "{app}\serialctl.cmd"
 Type: files; Name: "{app}\seriald-admin.cmd"
 
 Type: files; Name: "{app}\lan-firewall.json"
+Type: files; Name: "{app}\_internal\station-defaults.json"
+Type: files; Name: "{app}\_internal\update-channel.json"
+Type: files; Name: "{app}\_internal\update-nexus-ca.pem"
+Type: files; Name: "{app}\_internal\station-docker-installer.txt"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\desktop-component"
 
 [Dirs]
 ; Runtime data belongs to the user: upgrades and uninstall leave it intact.
@@ -91,25 +129,89 @@ Name: "{group}\卸载 DeckLab"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\DeckLab"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Tasks: desktopicon
 
 [CustomMessages]
+english.EditionMismatch=The installed DeckLab edition conflicts with this installer or cannot be identified. Use the original release channel and restore its installation metadata.
+chinesesimplified.EditionMismatch=此安装包与现有 DeckLab 的发行渠道不符，或无法识别原渠道。请核对原安装渠道和安装清单后重试。
 english.LaunchProtectedLAN=Start DeckLab with password-protected LAN sharing
 chinesesimplified.LaunchProtectedLAN=启动 DeckLab（局域网有密码）
 english.CloseOtherSession=DeckLab is running from this directory in another Windows session. Close that DeckLab window and run Setup again.
 chinesesimplified.CloseOtherSession=另一个 Windows 登录会话正在从此目录运行 DeckLab。请关闭那个 DeckLab 窗口，再运行安装器。
+english.UnknownUpdateLauncher=Setup could not identify how to restart the current DeckLab. Open DeckLab from its Start menu shortcut and retry.
+chinesesimplified.UnknownUpdateLauncher=无法识别当前 DeckLab 的启动方式。请通过开始菜单的 DeckLab 快捷方式启动后再更新。
+#ifdef PrivateStation
+#ifdef StationDockerInstaller
+english.InstallDockerDesktop=Run the company Docker Desktop installer (optional)
+chinesesimplified.InstallDockerDesktop=运行公司 Docker Desktop 安装程序（设备助手 · 可选）
+#else
+english.InstallDockerDesktop=Install Docker Desktop for the device assistant (optional)
+chinesesimplified.InstallDockerDesktop=为设备助手安装 Docker Desktop（可选）
+#endif
+#endif
 
 [Run]
 Filename: "{code:HostProgram}"; Parameters: "{code:HostArguments}"; WorkingDir: "{app}"; Check: ResumeHost; Flags: nowait runasoriginaluser
+#ifdef PrivateStation
+#ifdef StationDockerInstaller
+Filename: "{sys}\cmd.exe"; Parameters: "{code:DockerInstallerCommand}"; WorkingDir: "{app}"; Description: "{cm:InstallDockerDesktop}"; Flags: postinstall unchecked skipifsilent runasoriginaluser
+#else
+Filename: "{code:WingetPath}"; Parameters: "install --id Docker.DockerDesktop --exact --source winget --interactive"; Description: "{cm:InstallDockerDesktop}"; Check: CanInstallDockerDesktop; Flags: postinstall unchecked skipifsilent runasoriginaluser
+#endif
+#endif
 Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Start-decklab-LAN.ps1"""; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferDefaultStart; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 var
   PreviousMode, PreviousPort: Integer;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function IsAutomaticUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:DECKLABUPDATE|0}') = '1';
+end;
+
+procedure RegisterPreviousData(PreviousDataKey: Integer);
+begin
+  SetPreviousData(PreviousDataKey, 'ReleaseEdition', '{#ReleaseEdition}');
+end;
+
+function EditionMatches(Dir: String): Boolean;
 var
   Code: Integer;
 begin
+  Result := True;
+  if not (FileExists(AddBackslash(Dir) + 'decklab.exe') or
+          FileExists(AddBackslash(Dir) + 'seriald.exe') or
+          FileExists(AddBackslash(Dir) + '_internal\release-edition.txt')) then Exit;
+  ExtractTemporaryFile('windows-install-edition.ps1');
+  Result := Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ExpandConstant('{tmp}\windows-install-edition.ps1') + '" -InstallDir "' +
+    RemoveBackslashUnlessRoot(Dir) + '" -Edition {#ReleaseEdition}',
+    ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Edition, OldDir: String;
+begin
   Result := '';
-  if (PreviousMode <> 0) or not (FileExists(ExpandConstant('{app}\decklab.exe')) or
+  Edition := GetPreviousData('ReleaseEdition', '');
+  if ((Edition <> '') and (Edition <> '{#ReleaseEdition}')) or
+      not EditionMatches(ExpandConstant('{app}')) then
+  begin
+    Result := ExpandConstant('{cm:EditionMismatch}');
+    Exit;
+  end;
+  if RegQueryStringValue(HKA,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1',
+    'InstallLocation', OldDir) and (OldDir <> '') and
+    (CompareText(RemoveBackslashUnlessRoot(OldDir), ExpandConstant('{app}')) <> 0) then
+    if not EditionMatches(OldDir) then
+    begin
+      Result := ExpandConstant('{cm:EditionMismatch}');
+      Exit;
+    end;
+  if PreviousMode <> 0 then Exit;
+  if not IsAutomaticUpdate and not (FileExists(ExpandConstant('{app}\decklab.exe')) or
       FileExists(ExpandConstant('{app}\seriald.exe'))) then Exit;
   ExtractTemporaryFile('windows-upgrade-mode.ps1');
   if Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
@@ -129,6 +231,11 @@ begin
       PreviousPort := Code mod 65536;
       Log('Will resume the installed DeckLab host on port ' + IntToStr(PreviousPort));
     end;
+  end;
+  if IsAutomaticUpdate and (PreviousMode = 0) then
+  begin
+    Result := ExpandConstant('{cm:UnknownUpdateLauncher}');
+    Log(Result);
   end;
 end;
 
@@ -170,6 +277,8 @@ function UsbDriverNeeded: Boolean;
 var
   ProbeResult: Integer;
 begin
+  Result := False;
+  if IsAutomaticUpdate then Exit;
   if not DriverProbeDone then
   begin
     ExtractTemporaryFile('Install-decklab-USB-Driver.ps1');
@@ -186,9 +295,64 @@ begin
 end;
 #endif
 
+#ifdef PrivateStation
+function GetDriveType(RootPath: String): LongWord;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+
+function PreferredDataDrive: String;
+var
+  Letter: Integer;
+  Drive, SystemDrive: String;
+  Free, Total, BestFree: Int64;
+begin
+  Result := '';
+  BestFree := 0;
+  SystemDrive := ExtractFileDrive(ExpandConstant('{win}'));
+  for Letter := Ord('D') to Ord('Z') do
+  begin
+    Drive := Chr(Letter) + ':';
+    if CompareText(Drive, SystemDrive) = 0 then Continue;
+    Drive := AddBackslash(Drive);
+    if (GetDriveType(Drive) = 3) and GetSpaceOnDisk64(Drive, Free, Total) and (Free > BestFree) then
+    begin
+      BestFree := Free;
+      Result := Drive;
+    end;
+  end;
+end;
+
+#ifdef StationDockerInstaller
+function DockerInstallerCommand(Param: String): String;
+var
+  Raw: AnsiString;
+  Script: String;
+begin
+  if not LoadStringFromFile(ExpandConstant('{app}\_internal\station-docker-installer.txt'), Raw) then
+    RaiseException('Private Docker installer path is missing.');
+  Script := UTF8Decode(Raw);
+  Result := '/D /S /C "pushd "' + ExtractFileDir(Script) + '" && (call "' + ExtractFileName(Script) + '" & popd)"';
+end;
+#else
+function WingetPath(Param: String): String;
+begin
+  Result := ExpandConstant('{localappdata}\Microsoft\WindowsApps\winget.exe');
+end;
+
+function CanInstallDockerDesktop: Boolean;
+begin
+  Result := FileExists(WingetPath('')) and
+    not FileExists(ExpandConstant('{pf64}\Docker\Docker\Docker Desktop.exe')) and
+    not FileExists(ExpandConstant('{localappdata}\Programs\DockerDesktop\Docker Desktop.exe'));
+end;
+#endif
+#endif
+
 function DefaultInstallDir(Param: String): String;
 var
   SourceDir, ParentDir: String;
+#ifdef PrivateStation
+  DataDrive: String;
+#endif
 begin
   SourceDir := ExpandConstant('{src}');
   ParentDir := ExtractFileDir(SourceDir);
@@ -199,6 +363,14 @@ begin
   Result := AddBackslash(SourceDir) + 'decklab-installed';
   if not DirExists(Result) and FileExists(AddBackslash(SourceDir) + 'seriald-installed\seriald.exe') then
     Result := AddBackslash(SourceDir) + 'seriald-installed';
+#ifdef PrivateStation
+  if not FileExists(AddBackslash(Result) + 'decklab.exe') and
+     not FileExists(AddBackslash(Result) + 'seriald.exe') then
+  begin
+    DataDrive := PreferredDataDrive();
+    if DataDrive <> '' then Result := DataDrive + 'decklab-installed';
+  end;
+#endif
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

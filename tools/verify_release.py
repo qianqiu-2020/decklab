@@ -7,23 +7,28 @@ import re
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
 from tools.install_components import executor_metadata, tree_inventory
 from tools.package_flash_loaders import publish as inspect_loaders
-from tools.build_linux_mcp import DESKTOP_RUNTIME, SOURCES
+from tools.build_linux_mcp import DESKTOP_RUNTIME, SOURCES, check_target_scripts
+from tools.build_native_gateway import verify_gateway
 from tools.package_desktop_runtime import validate as inspect_desktop_runtime
+from tools.build_fleet_center import build as build_center
+from decklab_core.version import __version__
 
 
-def inspect_complete_install(root, platform):
+def inspect_complete_install(root, platform, profile='complete'):
     root = Path(root)
     windows = platform == 'windows-amd64'
     code = root if windows else root / 'usr/lib/decklab'
     info = json.loads((code / 'installation.json').read_text())
-    if info.get('profile') != 'complete':
-        raise ValueError('release requires a complete standalone installation')
+    if info.get('profile') != profile:
+        raise ValueError('release requires the selected complete standalone installation profile')
     executor = root / ('_internal/decklab-flash.exe' if windows else 'usr/libexec/decklab/decklab-flash')
     actual = executor_metadata(executor, platform)
     pinned = info if windows else json.loads((root / 'usr/share/doc/decklab/flash-executor.json').read_text())
@@ -90,6 +95,7 @@ def inspect_linux_runtime(runtime, architecture):
             actual.add(path.relative_to(runtime).as_posix())
     if actual != set(files):
         raise ValueError('Debian MCP runtime file set mismatch')
+    check_target_scripts(runtime)
     for name, row in files.items():
         relative = PurePosixPath(name)
         if (relative.is_absolute() or '..' in relative.parts or '\\' in name
@@ -127,7 +133,143 @@ def inspect_platform_tools(tools):
         raise ValueError('Bundled USB tool notices are missing')
 
 
-def inspect_release(directory, version):
+def inspect_edition(resources):
+    channel = packaged_update_channel(resources)
+    if channel:
+        if channel['nexus_ca'] != (resources / 'update-nexus-ca.pem').is_file():
+            raise ValueError('Nexus trust configuration differs from the installed files')
+        return 'internal'
+    private_files = [resources / 'station-defaults.json', resources / 'station-docker-installer.txt']
+    private_files.extend((resources / 'visual-cases.json', resources / 'visual-fixtures'))
+    if resources.name == '_internal':
+        private_files.extend((resources.parent / 'lan-firewall.json', resources.parent / 'titanx'))
+    elif resources.parent.name == 'lib' and resources.parent.parent.name == 'usr':
+        private_files.extend((resources.parent.parent / 'libexec/decklab/titanx',
+                              resources.parents[2] / 'etc/decklab/visual-cases.json',
+                              resources.parents[2] / 'etc/decklab/visual-fixtures'))
+    if any(path.exists() or path.is_symlink() for path in private_files):
+        raise ValueError('Private station configuration or tools found in a community package')
+    return 'community'
+
+
+def check_windows_receipt(path, version, digest, edition):
+    report = json.loads(Path(path).read_text(encoding='utf-8'))
+    if (not isinstance(report, dict) or report.get('schema') != 1 or report.get('version') != version
+            or report.get('sha256') != digest or report.get('edition') != edition
+            or not all(type(report.get(key)) is int and report[key] > 0
+                       for key in ('bundle_files', 'distribution_notice_sets'))):
+        raise ValueError('Windows installed-file verification does not match the exact installer and edition')
+    return report
+
+
+def inspect_linux_packages(package, version, edition, addon=None):
+    profile = 'station' if addon else 'complete'
+    def metadata(path, name):
+        fields = subprocess.run(['dpkg-deb', '--field', str(path), 'Package', 'Version', 'Architecture',
+                                 'DeckLab-Edition'], check=True, capture_output=True, text=True).stdout
+        expected = {'Package': name, 'Version': version, 'Architecture': 'amd64', 'DeckLab-Edition': edition}
+        if dict(line.split(': ', 1) for line in fields.splitlines()) != expected:
+            raise ValueError('Debian package metadata mismatch: ' + str(path))
+    metadata(package, 'decklab-station' if addon else 'decklab')
+    with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
+        root = Path(temporary)
+        subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
+        inspect_complete_install(root, 'linux-amd64', profile=profile)
+        code = root / 'usr/lib/decklab'
+        if inspect_edition(code) != edition:
+            raise ValueError('Expected a matching edition in the Debian package')
+        if addon:
+            metadata(addon, 'decklab-desktop')
+            dependencies = subprocess.check_output(['dpkg-deb', '--field', str(addon), 'Depends'], text=True)
+            required = {f'decklab-station (= {version})', f'decklab-station-{edition} (= {version})'}
+            if not required.issubset(dependency.strip() for dependency in dependencies.split(',')):
+                raise ValueError('Desktop component must depend on its matching station')
+            if (code / 'mcp-runtime').exists():
+                raise ValueError('Station already contains the separate desktop runtime')
+            desktop_root = root / 'addon'
+            subprocess.run(['dpkg-deb', '--extract', str(addon), str(desktop_root)], check=True)
+            desktop_runtime = desktop_root / 'usr/lib/decklab/mcp-runtime'
+            for path in desktop_root.rglob('*'):
+                if path.is_file() and not path.is_relative_to(desktop_runtime):
+                    raise ValueError('Desktop component contains files outside the desktop runtime')
+            desktop_runtime.rename(code / 'mcp-runtime')
+        inspect_platform_tools(code / 'platform-tools')
+        verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway')
+        inspect_desktop_runtime(code / 'mcp-runtime' / DESKTOP_RUNTIME, 'linux-amd64')
+        runtime = inspect_linux_runtime(code / 'mcp-runtime', 'amd64')
+        check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
+        for name in ('decklab_mcp.py', 'decklabctl.py'):
+            if hashlib.sha256((code / name).read_bytes()).hexdigest() != runtime['source_files'][name]:
+                raise ValueError('Debian adapter and embedded MCP runtime differ: ' + name)
+
+
+def fingerprint(stream):
+    digest = hashlib.sha256()
+    size = 0
+    while block := stream.read(1024 * 1024):
+        digest.update(block)
+        size += len(block)
+    return {'sha256': digest.hexdigest(), 'size': size}
+
+
+def release_file(path):
+    size = path.stat().st_size
+    if not 0 < size <= MAX_PACKAGE:
+        raise ValueError('Package size is outside update limits: ' + path.name)
+    with path.open('rb') as stream:
+        if path.suffix == '.exe' and stream.read(2) != b'MZ':
+            raise ValueError('Windows installer is not an executable')
+        stream.seek(0)
+        return {'name': path.name, **fingerprint(stream)}
+
+
+STATION_RECEIPT = 'windows-station-install-verification.json'
+
+
+def inspect_center(path, version):
+    if version != __version__ or path.name != f'decklab-center-{version}.pyz':
+        raise ValueError('Center package filename and checkout must match the release version')
+    item = release_file(path)
+    with tempfile.TemporaryDirectory() as folder:
+        rebuilt = Path(folder) / path.name
+        build_center(rebuilt)
+        if release_file(rebuilt) != item:
+            raise ValueError('Center package differs from the reproducible build of this checkout')
+    return item
+
+
+def inspect_components(version, edition, linux_dir=None, windows_dir=None):
+    components = {}
+    for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
+        if directory is None:
+            continue
+        station, desktop = (Path(directory) / component_name(platform + '-' + role, version)
+                            for role in ('station', 'desktop'))
+        if not station.is_file() or not desktop.is_file():
+            raise ValueError('A station installer and matching desktop component are required for ' + platform)
+        files = {platform + '-station': release_file(station), platform + '-desktop': release_file(desktop)}
+        if platform == 'linux':
+            inspect_linux_packages(station, version, edition, desktop)
+        else:
+            report = check_windows_receipt(station.with_name(STATION_RECEIPT), version,
+                                           files['windows-station']['sha256'], edition)
+            if (report.get('profile') != 'station' or report.get('platform') != 'windows-amd64'
+                    or report.get('desktop_sha256') != files['windows-desktop']['sha256']):
+                raise ValueError('Windows station receipt does not match the installed profile and desktop archive')
+            with zipfile.ZipFile(desktop) as archive:
+                entry = archive.getinfo('component-manifest.json')
+                if entry.file_size > 4 * 1024 * 1024:
+                    raise ValueError('Oversized Windows desktop component manifest')
+                info = json.loads(archive.read(entry))
+                expected = {'schema': 1, 'component': 'desktop', 'platform': 'windows-amd64',
+                            'version': version, 'edition': edition}
+                if not isinstance(info, dict) or any(info.get(key) != value for key, value in expected.items()):
+                    raise ValueError('Windows desktop archive metadata differs from its station')
+        components.update(files)
+    return components
+
+
+def inspect_release(directory, version, require_components=False, require_center=False):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
@@ -136,7 +278,19 @@ def inspect_release(directory, version):
     windows_receipt = 'windows-install-verification.json'
     aliases = {'decklab-windows-x64-setup.exe': setup,
                'decklab_latest_amd64.deb': deb}
-    checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases))
+    component_dirs = {}
+    extra_files = []
+    center = directory / f'decklab-center-{version}.pyz'
+    if require_center or center.exists():
+        extra_files.append(center.name)
+    for platform in ('linux', 'windows'):
+        names = [component_name(platform + '-' + role, version) for role in ('station', 'desktop')]
+        if platform == 'windows':
+            names.append(STATION_RECEIPT)
+        if require_components or any((directory / name).exists() for name in names):
+            component_dirs[platform + '_dir'] = directory
+            extra_files.extend(names)
+    checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases, *extra_files))
     for alias, canonical in aliases.items():
         if hashlib.sha256((directory / alias).read_bytes()).digest() != hashlib.sha256(
                 (directory / canonical).read_bytes()).digest():
@@ -150,28 +304,14 @@ def inspect_release(directory, version):
     with (directory / setup).open('rb') as installer:
         if installer.read(2) != b'MZ':
             raise ValueError('installer is not a Windows executable')
-    report = json.loads((directory / windows_receipt).read_text(encoding='utf-8'))
-    if (report.get('schema') != 1 or report.get('version') != version or report.get('sha256') != digest
-            or not all(type(report.get(key)) is int and report[key] > 0
-                       for key in ('bundle_files', 'distribution_notice_sets'))):
-        raise ValueError('Windows installed-file verification does not match the exact installer')
+    report = check_windows_receipt(directory / windows_receipt, version, digest, 'community')
+    if report.get('profile', 'complete') != 'complete':
+        raise ValueError('Expected Windows complete installer receipt')
 
-    fields = subprocess.run(['dpkg-deb', '--field', str(directory / deb), 'Package', 'Version', 'Architecture'],
-                            check=True, capture_output=True, text=True).stdout
-    expected = {'Package': 'decklab', 'Version': version, 'Architecture': 'amd64'}
-    if dict(line.split(': ', 1) for line in fields.splitlines()) != expected:
-        raise ValueError('Debian package metadata mismatch: ' + deb)
-    with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
-        subprocess.run(['dpkg-deb', '--extract', str(directory / deb), temporary], check=True)
-        root = Path(temporary)
-        inspect_complete_install(root, 'linux-amd64')
-        code = root / 'usr/lib/decklab'
-        inspect_platform_tools(code / 'platform-tools')
-        inspect_desktop_runtime(code / 'mcp-runtime' / DESKTOP_RUNTIME, 'linux-amd64')
-        runtime = inspect_linux_runtime(code / 'mcp-runtime', 'amd64')
-        for name in ('decklab_mcp.py', 'decklabctl.py'):
-            if hashlib.sha256((code / name).read_bytes()).hexdigest() != runtime['source_files'][name]:
-                raise ValueError('Debian adapter and embedded MCP runtime differ: ' + name)
+    inspect_linux_packages(directory / deb, version, 'community')
+    inspect_components(version, 'community', **component_dirs)
+    if center.name in extra_files:
+        inspect_center(center, version)
     return {'version': version, 'debian_architectures': ['amd64'],
             'bundle_files': report['bundle_files'], 'distribution_notice_sets': report['distribution_notice_sets']}
 
@@ -180,10 +320,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--version', required=True)
+    parser.add_argument('--linux-package', action='store_true', help='verify just the supplied amd64 deb')
+    parser.add_argument('--require-components', action='store_true', help='require both station and desktop packages on both platforms')
+    parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
+    parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
+    parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
     try:
-        result = inspect_release(args.directory, args.version)
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+        if args.linux_package:
+            inspect_linux_packages(args.directory, args.version, args.edition, args.desktop_component)
+            print('Debian package verification passed')
+            return
+        if args.desktop_component or args.edition != 'community':
+            parser.error('choose --linux-package for edition or component checks')
+        result = inspect_release(args.directory, args.version, args.require_components, args.require_center)
+    except (ValueError, OSError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)
     print('Release verified: %s; %s bundle files; %s distribution notice sets' %
           (result['version'], result['bundle_files'], result['distribution_notice_sets']))

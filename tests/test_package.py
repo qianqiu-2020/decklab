@@ -18,15 +18,42 @@ from urllib.request import Request, urlopen
 
 from decklab_core.storage import Store
 from decklab_core import __version__
-from tools.build_deb import build, collector_build_id, flash_executor_metadata, flash_notice_files
+from tools.build_deb import ROOT, WEB_AGENT_MODULES, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
 from tools import build_linux_mcp as mcp_builder
 from test_linux_mcp_runtime import prepare_desktop_runtime_fixture
+from test_native_gateway import package_gateway_fixture
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
 
 @unittest.skipUnless(shutil.which('dpkg-deb'), 'requires dpkg-deb')
 class PackageTests(unittest.TestCase):
+    def setUp(self):
+        builder = mock.patch('tools.build_deb.build_gateway', side_effect=package_gateway_fixture)
+        builder.start()
+        self.addCleanup(builder.stop)
+    def test_legacy_preinstall_uses_dpkg_inventory_even_when_channel_file_was_lost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / 'var/lib/dpkg'
+            (db / 'info').mkdir(parents=True)
+            (db / 'status').write_text('Package: decklab\nStatus: install ok installed\nArchitecture: all\n'
+                                       'Version: 1.0.0\nMaintainer: Test <test@example.test>\nDescription: fixture\n')
+            env = dict(os.environ, DPKG_ADMINDIR=str(db), DPKG_ROOT=str(root),
+                       DECKLAB_RESTART_MARKER=str(root / 'restart'), DECKLAB_AGENT_RESTART_MARKER=str(root / 'agent'))
+            previous_files = db / 'info/decklab.list'
+            for previous in ('community', 'internal'):
+                paths = ['/usr/lib/decklab/decklabctl.py']
+                if previous == 'internal':
+                    paths.append('/usr/lib/decklab/update-channel.json')
+                previous_files.write_text('\n'.join(paths) + '\n')
+                for incoming in ('community', 'internal'):
+                    script = root / 'preinst'
+                    script.write_text((ROOT / 'packaging/preinst').read_text().replace('@RELEASE_EDITION@', incoming))
+                    result = subprocess.run(['sh', script, 'upgrade', '1.0.0'], env=env, capture_output=True)
+                    with self.subTest(previous=previous, incoming=incoming):
+                        self.assertEqual(result.returncode == 0, previous == incoming, result.stderr)
+
     def prepare_runtime_fixture(self, root, desktop=True):
         # Package layout tests use an inert ELF header. Real frozen worker and
         # license validation run in the clean Ubuntu installation gate.
@@ -37,6 +64,10 @@ class PackageTests(unittest.TestCase):
         executable.chmod(0o755)
         (runtime / 'third-party').mkdir()
         (runtime / 'third-party/inventory.json').write_text('{"schema": 1}')
+        target = runtime / '_internal/decklab_core'
+        target.mkdir(parents=True)
+        for name in mcp_builder.TARGET_SCRIPTS:
+            shutil.copyfile(SOURCE_ROOT / 'decklab_core' / name, target / name)
         if desktop:
             prepare_desktop_runtime_fixture(runtime / mcp_builder.DESKTOP_RUNTIME)
         manifest = {
@@ -79,6 +110,26 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(json.loads((installed / 'installation.json').read_text())['profile'], 'complete')
             self.assertEqual(validate(installed / 'mcp-runtime' / mcp_builder.DESKTOP_RUNTIME, 'linux-amd64'),
                 validate(runtime / mcp_builder.DESKTOP_RUNTIME, 'linux-amd64'))
+            mcp_builder.check_target_scripts(installed / 'mcp-runtime', installed / 'decklab_core')
+
+            with mock.patch.object(mcp_builder, 'notice_module'):
+                station = build(root / 'dist', __version__, runtime=runtime, complete=True,
+                    flash_executor=executor, flash_notices=notices, flash_loaders=loaders,
+                    separate_desktop=True)
+            base = root / 'station-root'
+            subprocess.run(['dpkg-deb', '-x', station, base], check=True)
+            code = base / 'usr/lib/decklab'
+            self.assertFalse((code / 'mcp-runtime').exists())
+            self.assertTrue((code / 'decklab-mcp-gateway').is_file())
+            self.assertTrue((base / 'usr/libexec/decklab/decklab-flash').is_file())
+            self.assertTrue((code / 'flash-loaders/manifest.json').is_file())
+            self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', station, 'Package'], text=True).strip(),
+                             'decklab-station')
+            addon = station.with_name(f'decklab-desktop_{__version__}_amd64.deb')
+            dependencies = subprocess.check_output(['dpkg-deb', '-f', addon, 'Depends'], text=True)
+            self.assertIn(f'decklab-station-community (= {__version__})', dependencies)
+            subprocess.run(['dpkg-deb', '-x', addon, base], check=True)
+            mcp_builder.check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
 
     def test_packaging_requires_prepared_runtime(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -180,17 +231,26 @@ class PackageTests(unittest.TestCase):
             root = Path(temporary)
             (root / 'decklab_core').mkdir()
             (root / 'packaging').mkdir()
-            for name in ('__init__.py', 'admin.py', 'control_server.py', 'mcp_host.py', 'version.py',
-                         'collector_server.py', 'desktop_proxy.py'):
+            for name in WEB_AGENT_MODULES | {'__init__.py', 'admin.py', 'control_server.py', 'mcp_host.py', 'version.py',
+                                             'collector_server.py', 'desktop_proxy.py', 'desktop.py', 'board_cases.py'}:
                 (root / 'decklab_core' / name).write_text(name)
             unit = root / 'packaging/decklab-collector.service'
             unit.write_text('collector unit')
             original = collector_build_id(root)
+            for name in ('fleet_web.py', 'fleet_node.py', 'fleet_node_execution.py', 'native_mcp.py'):
+                (root / 'decklab_core' / name).write_text('new Web-side dispatcher')
             (root / 'decklab_core/control_server.py').write_text('new control')
             (root / 'decklab_core/mcp_host.py').write_text('new control-owned MCP worker')
             (root / 'decklab_core/version.py').write_text("__version__ = 'next'")
             (root / 'decklab_core/desktop_proxy.py').write_text('new control-owned desktop proxy')
+            for name in WEB_AGENT_MODULES:
+                (root / 'decklab_core' / name).write_text('new Web Agent code')
             self.assertEqual(collector_build_id(root), original)
+            for name in ('desktop.py', 'board_cases.py'):
+                module = root / 'decklab_core' / name
+                module.write_text('new collector behavior')
+                self.assertNotEqual(collector_build_id(root), original)
+                module.write_text(name)
             (root / 'vendor/python').mkdir(parents=True)
             wheel = root / 'vendor/python/protocol.whl'
             wheel.write_bytes(b'fixed protocol wheel')
@@ -204,19 +264,79 @@ class PackageTests(unittest.TestCase):
             unit.write_text('new collector unit')
             self.assertNotEqual(collector_build_id(root), changed_collector)
 
+    def test_agent_upgrade_checks_idle_again_after_stopping_web(self):
+        postinst = (ROOT / 'packaging/postinst').read_text()
+        refresh = postinst[postinst.index('      refresh_agent() {'):postinst.index('      # Adopt the old node')]
+        script = '''
+set -e
+agent_marker=$1
+web_stopped=$2
+before=$3
+after=$4
+deferred=false
+systemctl() {
+    if [ "$1" = show ]; then
+        if [ -e "$web_stopped" ]; then echo "$after"; else echo "$before"; fi
+    fi
+}
+service_action() {
+    echo "$*"
+    if [ "$1" = stop ]; then : > "$web_stopped"; fi
+}
+''' + refresh + '\nrefresh_agent decklab.service\n'
+        for before, after in [(1, 1), (1, 2), (2, 2)]:
+            with self.subTest(before=before, after=after), tempfile.TemporaryDirectory() as temporary:
+                marker = Path(temporary) / 'agent-restart-required'
+                marker.touch()
+                output = subprocess.check_output(['sh', '-c', script, 'test', str(marker),
+                    str(marker.with_name('web-stopped')), str(before), str(after)], text=True)
+                self.assertEqual('stop decklab.service' in output, before == 1)
+                self.assertEqual('restart decklab-agent-runner.service' in output, after == 1)
+                self.assertEqual(marker.exists(), after != 1)
+
+    def test_collector_modules_do_not_depend_on_web_agent_modules(self):
+        import ast
+
+        agent_modules = {Path(name).stem for name in WEB_AGENT_MODULES}
+        for path in (ROOT / 'decklab_core').glob('*.py'):
+            if path.name in WEB_AGENT_MODULES | {'control_server.py'}:
+                continue
+            for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name.removeprefix('decklab_core.') for alias in node.names
+                               if alias.name.startswith('decklab_core.')]
+                elif isinstance(node, ast.ImportFrom) and (node.level == 1 or (node.module or '').split('.')[0] == 'decklab_core'):
+                    module = (node.module or '').removeprefix('decklab_core.')
+                    modules = [alias.name for alias in node.names] if module in ('', 'decklab_core') else [module]
+                else:
+                    continue
+                self.assertFalse(agent_modules.intersection(modules), f'{path.name}:{node.lineno} imports Web Agent code')
+
     def test_extracted_package_runs_and_preserves_offline_registry(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = self.prepare_runtime_fixture(root)
+            catalogue = root / 'visual-cases.json'
+            catalogue.write_text(json.dumps({'gui_checks': [dict(id='SCREEN', title='Read the screen',
+                session='desktop', desktop='observe', steps='Capture', assertion='The screen is visible')]}))
+            for option in ('visual_cases', 'visual_fixtures'):
+                with self.subTest(option=option), self.assertRaisesRegex(ValueError, 'internal release channel'):
+                    build(root / 'dist', __version__, runtime=runtime, **{option: catalogue})
             with mock.patch.object(mcp_builder, 'notice_module') as notices:
-                package = build(root / 'dist', __version__, runtime=runtime)
+                package = build(root / 'dist', __version__, runtime=runtime, visual_cases=catalogue,
+                                nexus_update_base='https://packages.example.test/repository/example/releases')
                 notices.return_value.verify.assert_called_once_with(runtime / 'third-party', bundle=runtime)
             self.assertEqual(package.name, 'decklab_%s_amd64.deb' % __version__)
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
             subprocess.run(['dpkg-deb', '--control', str(package), str(root / 'control')], check=True)
+            catalogue_path = 'etc/decklab/visual-cases.json'
+            self.assertIn('/' + catalogue_path, (root / 'control/conffiles').read_text().splitlines())
+            self.assertEqual((extracted / catalogue_path).read_bytes(), catalogue.read_bytes())
             self.assertIn('Architecture: amd64\n', (root / 'control/control').read_text())
+            self.assertIn('DeckLab-Edition: internal\n', (root / 'control/control').read_text())
+            self.assertEqual((extracted / 'usr/lib/decklab/release-edition.txt').read_text(), 'internal\n')
             self.assertIn('libstdc++6, libgcc-s1', (root / 'control/control').read_text())
             packaged_runtime = extracted / 'usr/lib/decklab/mcp-runtime'
             self.assertEqual((packaged_runtime / 'runtime-manifest.json').read_bytes(),
@@ -238,28 +358,50 @@ class PackageTests(unittest.TestCase):
             self.assertIn('collector restarted (collector code changed)', postinst)
             self.assertIn('collector kept running (collector code unchanged)', postinst)
             self.assertIn('collector started (was not running)', postinst)
+            self.assertNotIn('service_action restart decklab-titanx.service', postinst)
             address_script = postinst.split("<<'PY'", 1)[1].split('\n', 1)[1].split('\nPY\n', 1)[0]
             address_output = io.StringIO()
-            with mock.patch('pathlib.Path.read_text', return_value='DECKLAB_PORT=9123\nDECKLAB_BIND=0.0.0.0\n'), \
-                    mock.patch('decklab_core.control_server.lan_hosts', return_value=['192.0.2.161']), \
+            address_environment = f'DECKLAB_BASE={root}\nDECKLAB_PORT=9123\nDECKLAB_BIND=0.0.0.0\n'
+            with mock.patch('pathlib.Path.read_text', return_value=address_environment), \
+                    mock.patch('decklab_core.network.lan_hosts', return_value=['192.0.2.161']), \
                     redirect_stdout(address_output):
                 exec(compile(address_script, 'postinst-access', 'exec'), {})
             self.assertIn('http://127.0.0.1:9123/', address_output.getvalue())
             self.assertIn('http://192.0.2.161:9123/', address_output.getvalue())
+            public_output = io.StringIO()
+            with mock.patch('pathlib.Path.read_text', return_value=address_environment +
+                            'DECKLAB_PUBLIC_ORIGIN=https://station.example.test\n'), redirect_stdout(public_output):
+                exec(compile(address_script, 'postinst-access', 'exec'), {})
+            self.assertIn('https://station.example.test/', public_output.getvalue())
+            self.assertNotIn('http://', public_output.getvalue())
             installed_build_id = (extracted / 'usr/lib/decklab/.collector-build-id').read_text().strip()
+            installed_agent_id = (extracted / 'usr/lib/decklab/.agent-build-id').read_text().strip()
             self.assertEqual(installed_build_id, collector_build_id())
+            self.assertEqual(installed_agent_id, agent_build_id(False))
             self.assertIn(installed_build_id, preinst)
+            self.assertIn(installed_agent_id, preinst)
             old_id, marker = root / 'old-build-id', root / 'restart-required'
+            old_agent_id, agent_marker = root / 'old-agent-id', root / 'agent-restart-required'
             old_id.write_text(installed_build_id + '\n')
-            preinst_env = dict(os.environ, DECKLAB_INSTALLED_BUILD_ID_FILE=str(old_id),
-                               DECKLAB_RESTART_MARKER=str(marker))
+            old_agent_id.write_text(installed_agent_id + '\n')
+            admindir = root / 'dpkg'
+            admindir.mkdir()
+            (admindir / 'status').write_text('Status: install ok installed\n' + (root / 'control/control').read_text())
+            preinst_env = dict(os.environ, DPKG_ROOT=str(extracted), DPKG_ADMINDIR=str(admindir),
+                               DECKLAB_INSTALLED_BUILD_ID_FILE=str(old_id),
+                               DECKLAB_RESTART_MARKER=str(marker),
+                               DECKLAB_INSTALLED_AGENT_BUILD_ID_FILE=str(old_agent_id),
+                               DECKLAB_AGENT_RESTART_MARKER=str(agent_marker))
             subprocess.run(['sh', str(root / 'control/preinst'), 'upgrade', '1.3.6'],
                            check=True, env=preinst_env)
             self.assertFalse(marker.exists(), 'unchanged collector must keep running')
+            self.assertFalse(agent_marker.exists(), 'unchanged Agent must keep running')
             old_id.write_text('different-build\n')
+            old_agent_id.unlink()
             subprocess.run(['sh', str(root / 'control/preinst'), 'upgrade', '1.3.6'],
                            check=True, env=preinst_env)
             self.assertTrue(marker.exists(), 'changed collector must restart')
+            self.assertTrue(agent_marker.exists(), 'a legacy Agent without a fingerprint must reload')
             code = extracted / 'usr/lib/decklab'
             from tools.package_docs import LINK
             from urllib.parse import urlsplit, unquote
@@ -287,34 +429,46 @@ class PackageTests(unittest.TestCase):
             self.assertTrue((extracted / 'usr/share/doc/decklab/examples/profiles.json').is_file())
             self.assertTrue((code / 'decklab_core/profiles.py').is_file())
             self.assertTrue((code / 'decklab_demo.py').is_file())
-            self.assertTrue((extracted / 'usr/lib/decklab/skills/decklab-board/SKILL.md').is_file())
+            self.assertFalse(any(extracted.rglob('SKILL*.md')))
             package_env = (extracted / 'etc/decklab/decklab.env').read_text()
             self.assertIn('DECKLAB_BASE=/data/decklab-data', package_env)
             self.assertIn('DECKLAB_BIND=0.0.0.0', package_env)
             collector_unit = (extracted / 'lib/systemd/system/decklab-collector.service').read_text()
             control_unit = (extracted / 'lib/systemd/system/decklab.service').read_text()
+            agent_unit = (extracted / 'lib/systemd/system/decklab-agent-runner.service').read_text()
             self.assertIn('RuntimeDirectory=decklab', collector_unit)
             self.assertNotIn('RuntimeDirectory=decklab', control_unit)
             self.assertIn('UMask=0007', collector_unit)
             self.assertIn('UMask=0007', control_unit)
+            self.assertIn('Wants=decklab-agent-runner.service', control_unit)
+            self.assertIn('--agent-socket /run/decklab-agent-runner/control.sock', control_unit)
+            self.assertIn('--serve-agent /run/decklab-agent-runner/control.sock', agent_unit)
+            self.assertIn('RuntimeDirectoryMode=0700', agent_unit)
+            self.assertNotIn('PartOf=decklab.service', agent_unit)
             state, ports = root / 'state', root / 'empty-ports'
             ports.mkdir()
             store = Store(str(state / 'registry.sqlite3'))
             store.bind({'serial': 'TEST-SERIAL', 'hostname': 'test-board', 'ips': []}, 'usb-old', '/dev/old')
             store.close()
+            (state / 'visual-cases.json').write_bytes((extracted / catalogue_path).read_bytes())
             with socket.socket() as sock:
                 sock.bind(('127.0.0.1', 0))
                 port = sock.getsockname()[1]
             collector_socket = state / 'collector.sock'
+            agent_path = root / 'agent'
+            agent_path.mkdir(mode=0o700)
+            agent_socket = agent_path / 'control.sock'
             env = dict(os.environ, PYTHONPATH=str(code), DECKLAB_BASE=str(state),
                        DECKLAB_STATIC=str(code), DECKLAB_SOCKET=str(collector_socket),
-                       DECKLAB_BY_PATH=str(ports), DECKLAB_PORT=str(port), DECKLAB_BIND='127.0.0.1')
+                       DECKLAB_BY_PATH=str(ports), DECKLAB_PORT=str(port), DECKLAB_BIND='127.0.0.1',
+                       DECKLAB_DEVICE_AGENT_KEY='')
             collector = subprocess.Popen(['python3', '-m', 'decklab_core.collector_server'], env=env,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            control = None
+            control = runner = None
 
             def start_control():
-                return subprocess.Popen(['python3', '-m', 'decklab_core.control_server'], env=env,
+                return subprocess.Popen(['python3', '-m', 'decklab_core.control_server',
+                                         '--agent-socket', str(agent_socket)], env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
             def stop(process):
@@ -343,6 +497,17 @@ class PackageTests(unittest.TestCase):
                 self.assertNotEqual(duplicate.returncode, 0)
                 self.assertIn('already active', duplicate.stdout)
                 self.assertIsNone(collector.poll(), 'duplicate launch must not disturb the live collector')
+                runner = subprocess.Popen(['python3', '-m', 'decklab_core.control_server',
+                                           '--serve-agent', str(agent_socket)], env=env,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                for _ in range(50):
+                    if agent_socket.exists():
+                        break
+                    if runner.poll() is not None:
+                        self.fail(runner.stdout.read().decode())
+                    time.sleep(.05)
+                else:
+                    self.fail('Agent execution socket did not start')
                 control = start_control()
                 url = 'http://127.0.0.1:%d' % port
                 for _ in range(50):
@@ -356,21 +521,17 @@ class PackageTests(unittest.TestCase):
                         time.sleep(.05)
                 else:
                     self.fail('isolated service did not start')
+                with urlopen(url + '/api/device-agent') as response:
+                    self.assertFalse(json.load(response)['configured'])
                 self.assertEqual([(d['key'], d['serial'], d['state']) for d in devices],
                                  [('test-board', 'TEST-SERIAL', 'offline')])
-                with urlopen(url + '/skills/decklab-board/SKILL.md') as response:
-                    self.assertIn('charset=utf-8', response.headers['Content-Type'])
-                    self.assertEqual(response.read(), (SOURCE_ROOT / 'skills/decklab-board/SKILL.md').read_bytes())
-                with urlopen(url + '/skills/decklab-board/SKILL.md?lang=zh-CN') as response:
-                    self.assertIn('charset=utf-8', response.headers['Content-Type'])
-                    skill = response.read().decode('utf-8')
-                    self.assertIn('开发板', skill)
-                    self.assertIn('decklab-board', skill)
                 with urlopen(url + '/decklabctl.py') as response:
                     self.assertIn(b'class Client', response.read())
-                for name in ('decklab_mcp.py', 'requirements-mcp.txt', 'pyproject.toml'):
-                    with urlopen(url + '/' + name) as response:
-                        self.assertEqual(response.read(), (SOURCE_ROOT / name).read_bytes())
+                for route in ('/skills/decklab-board/SKILL.md', '/decklab_mcp.py', '/requirements-mcp.txt', '/pyproject.toml'):
+                    with self.assertRaises(HTTPError) as removed:
+                        urlopen(url + route)
+                    self.assertEqual(removed.exception.code, 404)
+                    removed.exception.close()
                 share = Request(url + '/api/agent-share',
                                 data=json.dumps({'scope': 'device', 'serial': 'TEST-SERIAL'}).encode(),
                                 headers={'Content-Type': 'application/json'})
@@ -424,6 +585,9 @@ class PackageTests(unittest.TestCase):
                 with urlopen(scoped) as response:
                     self.assertEqual(json.load(response)['devices'][0]['serial'], 'TEST-SERIAL')
                 self.assertIsNone(collector.poll(), 'collector must survive control restart')
+                self.assertIsNone(runner.poll(), 'the Agent runner must survive control restart')
+                with urlopen(url + '/api/visual-case-catalog') as response:
+                    self.assertEqual(json.load(response)['cases'][0]['id'], 'SCREEN')
                 self.assertEqual(collector.pid, collector_pid)
                 self.assertEqual(restarted[0]['key'], 'test-board')
                 with urlopen(url + '/api/health') as response:
@@ -432,9 +596,12 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual(second_health['started'], first_health['started'])
             finally:
                 stop(control)
+                stop(runner)
                 stop(collector)
                 if control and control.stdout:
                     control.stdout.close()
+                if runner and runner.stdout:
+                    runner.stdout.close()
                 collector.stdout.close()
             restored = Store(str(state / 'registry.sqlite3'))
             self.assertEqual(restored.get('TEST-SERIAL')['label'], 'test-board')

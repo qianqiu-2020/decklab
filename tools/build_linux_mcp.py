@@ -30,9 +30,21 @@ WHEELS = ROOT / 'packaging/linux-mcp-wheels.json'
 MACHINES = {'amd64': ('x86_64', 62), 'arm64': ('aarch64', 183),
             'riscv64': ('riscv64', 243)}
 SOURCES = ('decklab_mcp.py', 'decklabctl.py', 'decklab_core/desktop_providers.py', 'decklab_core/desktop_errors.py',
-           'decklab_core/desktop_freerdp.py', 'tools/linux_mcp_entrypoint.py')
+           'decklab_core/desktop_freerdp.py', 'decklab_core/adb_session.py', 'tools/linux_mcp_entrypoint.py')
 EXECUTABLE = 'decklab-mcp-worker'
 DESKTOP_RUNTIME = Path('_internal/desktop-runtime/freerdp')
+TARGET_SCRIPTS = ('onie_target.py', 'board_case_target.py', 'desktop_gnome_target.py', 'desktop_lxqt_target.py')
+
+
+def check_target_scripts(directory, source_directory=ROOT / 'decklab_core'):
+    for name in TARGET_SCRIPTS:
+        source = source_directory / name
+        bundled = directory / '_internal/decklab_core' / name
+        for path in (source, bundled):
+            if not path.is_file() or path.is_symlink():
+                raise ValueError('missing or invalid board-side script: ' + str(path))
+        if sha256(bundled) != sha256(source):
+            raise ValueError('board-side script content mismatch: %s differs from %s' % (bundled, source))
 
 
 def sha256(path):
@@ -111,6 +123,7 @@ def validate_runtime(directory, architecture=None):
             raise ValueError('invalid runtime file inventory')
     if files != runtime_files(directory):
         raise ValueError('runtime files are missing, unexpected, or have changed checksums')
+    check_target_scripts(directory)
     executable = directory / EXECUTABLE
     if not executable.stat().st_mode & stat.S_IXUSR or elf_machine(executable) != expected_machine:
         raise ValueError('runtime executable permission or ELF architecture mismatch')
@@ -241,6 +254,9 @@ def build_local(output, architecture, wheelhouse, desktop_runtime=None):
         command += ['--hidden-import', 'decklab_core.desktop_freerdp']
         if desktop_manifest is not None:
             command += ['--add-data', str(desktop_snapshot) + os.pathsep + 'desktop-runtime/freerdp']
+        # The worker sends these files as source text to the board.
+        for name in TARGET_SCRIPTS:
+            command += ['--add-data', str(ROOT / 'decklab_core' / name) + os.pathsep + 'decklab_core']
         command += ['--collect-all', 'aardwolf']
         # Enumerating this backend imports it in the wrong initialization order
         # and skips it after a circular-import error. Analyze its package

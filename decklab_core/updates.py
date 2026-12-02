@@ -1,18 +1,21 @@
-"""Check and install a versioned package from the public DeckLab release."""
+"""Check and install a versioned DeckLab package from its packaged release channel."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
+from zipfile import BadZipFile
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from . import __version__
 
@@ -21,6 +24,13 @@ PROJECT = 'https://github.com/qianqiu-2020/decklab'
 LATEST = 'https://api.github.com/repos/qianqiu-2020/decklab/releases/latest'
 VERSION = re.compile(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}')
 MAX_PACKAGE = 512 * 1024 * 1024
+MAX_RELEASE_NOTES = 24000
+UPDATE_CONFIG_ROOT = Path(__file__).resolve().parents[1]
+UPDATE_CHANNEL = 'update-channel.json'
+EDITION_FILE = 'release-edition.txt'
+NEXUS_CA_FILE = 'update-nexus-ca.pem'
+PEM_CERTIFICATES = re.compile(rb'(?:\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\r\n]+'
+                              rb'-----END CERTIFICATE-----\s*)+')
 
 
 class UpdateError(ValueError):
@@ -58,8 +68,255 @@ def open_github(url):
     return build_opener(GitHubRedirects()).open(request, timeout=12)
 
 
+def nexus_update_base(value):
+    """Validate the raw repository directory supplied to the private build."""
+    if not isinstance(value, str):
+        raise UpdateError('Invalid Nexus update directory')
+    url = urlsplit(value.rstrip('/'))
+    if (url.scheme != 'https' or not url.hostname or url.username or url.password
+            or url.query or url.fragment or not re.fullmatch(r'/repository(?:/[A-Za-z0-9_-]+){2,}', url.path)):
+        raise UpdateError('Invalid Nexus update directory')
+    return url.geturl()
+
+
+def write_packaged_update_channel(directory, base=None, ca_file=None):
+    directory = Path(directory)
+    if not base:
+        if ca_file:
+            raise UpdateError('Nexus CA needs a private update directory')
+        (directory / UPDATE_CHANNEL).unlink(missing_ok=True)
+        (directory / NEXUS_CA_FILE).unlink(missing_ok=True)
+        (directory / EDITION_FILE).write_text('community\n', encoding='ascii')
+        return
+    config = {'nexus_base': nexus_update_base(base)}
+    if ca_file:
+        data = Path(ca_file).read_bytes()
+        if len(data) > 128 * 1024 or not PEM_CERTIFICATES.fullmatch(data):
+            raise UpdateError('Nexus CA file must contain only PEM certificates')
+        try:
+            ssl.create_default_context(cadata=data.decode('ascii'))
+        except (ssl.SSLError, ValueError) as error:
+            raise UpdateError('Invalid Nexus CA certificate') from error
+        (directory / NEXUS_CA_FILE).write_bytes(data)
+        config['nexus_ca'] = True
+    else:
+        (directory / NEXUS_CA_FILE).unlink(missing_ok=True)
+    (directory / UPDATE_CHANNEL).write_text(json.dumps(config) + '\n', encoding='utf-8')
+    (directory / EDITION_FILE).write_text('internal\n', encoding='ascii')
+
+
+def packaged_update_channel(directory=None):
+    installed = directory is not None
+    root = Path(directory) if installed else UPDATE_CONFIG_ROOT
+    try:
+        edition = (root / EDITION_FILE).read_text(encoding='ascii').strip()
+    except FileNotFoundError:
+        # The marker is mandatory for packaged installations, including a
+        # damaged internal install that has lost both of its update files.
+        if (installed or getattr(sys, 'frozen', False) or root == Path('/usr/lib/decklab')
+                or (root / 'installation.json').exists()):
+            raise UpdateError('缺少 DeckLab 发行版标识，请使用原渠道安装包修复') from None
+        edition = None  # Source checkout, outside the installer lifecycle.
+    except (OSError, ValueError) as error:
+        raise UpdateError('无法读取 DeckLab 发行版标识') from error
+    if edition not in (None, 'community', 'internal'):
+        raise UpdateError('DeckLab 发行版标识无效，请使用原渠道安装包修复')
+    config = root / UPDATE_CHANNEL
+    try:
+        with config.open(encoding='utf-8') as source:
+            data = json.load(source)
+    except FileNotFoundError:
+        if edition == 'internal' or (root / NEXUS_CA_FILE).exists():
+            raise UpdateError('内部版更新配置缺失，请使用内部安装包修复') from None
+        return None
+    except (OSError, ValueError) as error:
+        raise UpdateError('无法读取随包安装的更新源') from error
+    if edition == 'community':
+        raise UpdateError('开源版发行标识与内部更新配置不一致，请使用原渠道安装包修复')
+    if (not isinstance(data, dict) or 'nexus_base' not in data
+            or data.keys() - {'nexus_base', 'nexus_ca'}
+            or ('nexus_ca' in data and data['nexus_ca'] is not True)):
+        raise UpdateError('无法识别随包安装的更新源')
+    return {'nexus_base': nexus_update_base(data['nexus_base']), 'nexus_ca': data.get('nexus_ca', False)}
+
+
+def packaged_update_base():
+    channel = packaged_update_channel()
+    return channel['nexus_base'] if channel else None
+
+
+class NexusRedirects(HTTPRedirectHandler):
+    def __init__(self, directory):
+        self.directory = directory + '/'
+
+    def allows(self, url):
+        if not url.startswith(self.directory):
+            return False
+        path = url[len(self.directory):]
+        return (re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', path) is not None
+                and all(part not in ('.', '..') for part in path.split('/')))
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self.allows(newurl):
+            raise UpdateError('Nexus 返回了更新目录以外的跳转')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_nexus(url, base):
+    handler = NexusRedirects(base)
+    if not handler.allows(url):
+        raise UpdateError('安装包不在配置的 Nexus 更新目录下')
+    request = Request(url, headers={'User-Agent': 'DeckLab/' + __version__})
+    channel = packaged_update_channel()
+    if channel and channel['nexus_base'] == base and channel['nexus_ca']:
+        try:
+            context = ssl.create_default_context(cafile=str(UPDATE_CONFIG_ROOT / NEXUS_CA_FILE))
+        except (OSError, ValueError) as error:
+            raise UpdateError('无法读取随包安装的 Nexus CA 证书') from error
+        return build_opener(handler, HTTPSHandler(context=context)).open(request, timeout=12)
+    return build_opener(handler).open(request, timeout=12)
+
+
+def package_name(platform_id, version):
+    return {'linux': f'decklab_{version}_amd64.deb',
+            'windows': f'decklab-{version}-windows-x64-setup.exe'}.get(platform_id)
+
+
+def component_name(kind, version):
+    version_key(version)
+    return {
+        'linux-station': f'decklab-station_{version}_amd64.deb',
+        'linux-desktop': f'decklab-desktop_{version}_amd64.deb',
+        'windows-station': f'decklab-{version}-station-windows-x64-setup.exe',
+        'windows-desktop': f'decklab-{version}-desktop-windows-amd64.zip',
+    }[kind]
+
+
+def installation_root():
+    return UPDATE_CONFIG_ROOT.parent if UPDATE_CONFIG_ROOT.name == '_internal' else UPDATE_CONFIG_ROOT
+
+
+def station_profile():
+    try:
+        data = json.loads((installation_root() / 'installation.json').read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return False
+    except (ValueError, OSError) as error:
+        raise UpdateError('安装配置损坏，请使用原渠道安装包修复') from error
+    if not isinstance(data, dict) or data.get('profile') not in ('core', 'complete', 'station'):
+        raise UpdateError('无法识别已安装的工位类型')
+    return data['profile'] == 'station'
+
+
+def desktop_installed(target):
+    if target == 'windows':
+        return (installation_root() / 'desktop-component/component-manifest.json').is_file()
+    return (installation_root() / 'mcp-runtime/decklab-mcp-worker').is_file()
+
+
+def release_package(data, version, base, target, component=None):
+    name = component_name(component, version) if component else package_name(target, version)
+    if not name:
+        return None
+    if base:
+        items = data.get('components' if component else 'packages', {})
+        entry = items.get(component or target) if isinstance(items, dict) else None
+        if not isinstance(entry, dict) or entry.get('name') != name:
+            return None
+        url = f'{base}/v{version}/{name}'
+        size, digest = entry.get('size'), entry.get('sha256')
+    else:
+        url = f'{PROJECT}/releases/download/v{version}/{name}'
+        assets = data.get('assets')
+        if not isinstance(assets, list):
+            return None
+        matches = [a for a in assets if isinstance(a, dict) and a.get('name') == name]
+        if len(matches) != 1:
+            return None
+        entry = matches[0]
+        if entry.get('state') != 'uploaded' or entry.get('browser_download_url') != url:
+            return None
+        digest = entry.get('digest')
+        if not isinstance(digest, str) or not digest.startswith('sha256:'):
+            return None
+        size, digest = entry.get('size'), digest[7:]
+    if type(size) is int and 0 < size <= MAX_PACKAGE and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest):
+        return {'name': name, 'url': url, 'size': size, 'sha256': digest}
+    return None
+
+
+def upgrade_package(data, version, base, target):
+    if target not in ('linux', 'windows') or not station_profile():
+        return release_package(data, version, base, target)
+    if target == 'windows' and desktop_installed(target):
+        # A complete installer preserves an existing Windows desktop runtime.
+        return release_package(data, version, base, target)
+    package = release_package(data, version, base, target, target + '-station')
+    if package and target == 'linux' and desktop_installed(target):
+        desktop = release_package(data, version, base, target, 'linux-desktop')
+        if not desktop:
+            return None
+        package['desktop'] = desktop
+    return package
+
+
+def desktop_package(version, target):
+    """Resolve only the installed station's version on its own release channel."""
+    version_key(version)
+    if target not in ('linux', 'windows') or version != __version__ or not station_profile():
+        raise UpdateError('请在已安装的精简工位上选择当前版本的桌面组件')
+    base = packaged_update_base()
+    try:
+        with (open_nexus(f'{base}/v{version}/release.json', base) if base else
+              open_github(LATEST.rsplit('/', 1)[0] + '/tags/v' + version)) as response:
+            data = json.loads(response.read(1024 * 1024))
+    except (OSError, ValueError) as error:
+        raise UpdateError('无法读取此版本的组件清单，可使用同版本的离线安装包') from error
+    if not isinstance(data, dict):
+        raise UpdateError('无法识别组件发布清单')
+    if base:
+        if data.get('schema') != 1 or data.get('edition') != 'internal' or data.get('version') != version:
+            raise UpdateError('组件清单的版本或渠道与当前工位不一致')
+    elif data.get('tag_name') != 'v' + version or data.get('draft') is not False or data.get('prerelease') is not False:
+        raise UpdateError('组件清单与当前开源版本不一致')
+    package = release_package(data, version, base, target, target + '-desktop')
+    # Setup is the elevation path for read-only installations and the offline
+    # fallback for releases shipping only the complete Windows installer.
+    if target == 'windows' and (not package or not os.access(installation_root(), os.W_OK)):
+        package = release_package(data, version, base, target)
+    if not package:
+        raise UpdateError('此渠道未发布可校验的配套安装包，请使用同渠道同版本的离线安装包')
+    return package
+
+
+def release_notes(value):
+    return value.strip()[:MAX_RELEASE_NOTES] if isinstance(value, str) else ''
+
+
+def check_nexus(current, target, base):
+    try:
+        with open_nexus(base + '/latest.json', base) as response:
+            data = json.loads(response.read(1024 * 1024))
+    except (OSError, ValueError) as error:
+        raise UpdateError('无法读取 Nexus 内部版本，请检查控制机网络后重试') from error
+    if (not isinstance(data, dict) or data.get('schema') != 1 or data.get('edition', 'internal') != 'internal'
+            or not isinstance(data.get('packages'), dict)):
+        raise UpdateError('无法识别 Nexus 发布清单')
+    latest = data.get('version')
+    newer = version_key(latest) > version_key(current)
+    release = base + '/v' + latest + '/'
+    result = {'current': current, 'latest': latest, 'available': newer, 'platform': target,
+              'channel': 'nexus', 'release_url': release + 'release.json',
+              'notes': release_notes(data.get('notes')), 'package': None}
+    result['package'] = upgrade_package(data, latest, base, target)
+    return result
+
+
 def check_update(current=__version__, target=None):
     target = platform_name() if target is None else target
+    nexus_base = packaged_update_base()
+    if nexus_base:
+        return check_nexus(current, target, nexus_base)
     try:
         with open_github(LATEST) as response:
             release = json.loads(response.read(1024 * 1024))
@@ -73,21 +330,9 @@ def check_update(current=__version__, target=None):
     latest = tag[1:]
     available = version_key(latest) > version_key(current)
     result = {'current': current, 'latest': latest, 'available': available, 'platform': target,
-              'release_url': PROJECT + '/releases/tag/' + tag, 'package': None}
-    packages = {'linux': f'decklab_{latest}_amd64.deb',
-                'windows': f'decklab-{latest}-windows-x64-setup.exe'}
-    name = packages.get(target)
-    assets = release.get('assets')
-    if not name or not isinstance(assets, list):
-        return result
-    url = f'{PROJECT}/releases/download/{tag}/{name}'
-    for asset in assets:
-        if not isinstance(asset, dict) or asset.get('name') != name or asset.get('state') != 'uploaded':
-            continue
-        digest, size = asset.get('digest'), asset.get('size')
-        if (asset.get('browser_download_url') == url and isinstance(digest, str)
-                and re.fullmatch(r'sha256:[0-9a-f]{64}', digest) and type(size) is int and 0 < size <= MAX_PACKAGE):
-            result['package'] = {'name': name, 'url': url, 'sha256': digest[7:], 'size': size}
+              'channel': 'github', 'release_url': PROJECT + '/releases/tag/' + tag,
+              'notes': release_notes(release.get('body')), 'package': None}
+    result['package'] = upgrade_package(release, latest, None, target)
     return result
 
 
@@ -95,7 +340,14 @@ def download_package(package, destination):
     digest = hashlib.sha256()
     size = 0
     deadline = time.monotonic() + 900
-    with open_github(package['url']) as response, destination.open('xb') as output:
+    base = packaged_update_base()
+    url = package['url']
+    if base and not url.startswith(base + '/'):
+        raise UpdateError('安装包不在配置的 Nexus 更新目录下')
+    if not base and not url.startswith(PROJECT + '/releases/download/'):
+        raise UpdateError('安装包不在 GitHub 正式发布目录下')
+    stream = open_nexus(url, base) if base else open_github(url)
+    with stream as response, destination.open('xb') as output:
         while block := response.read(1024 * 1024):
             size += len(block)
             if size > package['size'] or time.monotonic() > deadline:
@@ -103,56 +355,142 @@ def download_package(package, destination):
             digest.update(block)
             output.write(block)
     if size != package['size'] or digest.hexdigest() != package['sha256']:
-        raise UpdateError('安装包 SHA-256 或大小与 GitHub 记录不一致')
+        raise UpdateError('安装包 SHA-256 或大小与发布记录不一致')
 
 
-def install_linux(package, version):
+def install_linux(package, version, *, install_context=nullcontext(), desktop_only=False):
+    station = station_profile()
+    base_name = 'decklab-station' if station else 'decklab'
     installed = subprocess.check_output(
-        ['/usr/bin/dpkg-query', '-W', '-f=${Version}', 'decklab'], text=True).strip()
-    subprocess.run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', installed], check=True)
+        ['/usr/bin/dpkg-query', '-W', '-f=${Version}', base_name], text=True).strip()
+    if desktop_only:
+        if not station or installed != version or version != __version__:
+            raise UpdateError('桌面组件须与已安装工位的版本一致')
+        packages = [('decklab-desktop', package)]
+    else:
+        subprocess.run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', installed], check=True)
+        packages = [(base_name, package)]
+        if station and desktop_installed('linux'):
+            if not package.get('desktop'):
+                raise UpdateError('缺少已安装桌面组件的配套更新')
+            packages.append(('decklab-desktop', package['desktop']))
+    edition = 'internal' if packaged_update_base() else 'community'
     with tempfile.TemporaryDirectory(prefix='decklab-update-', dir='/var/tmp') as directory:
-        destination = Path(directory) / package['name']
-        download_package(package, destination)
-        for field, expected in (('Package', 'decklab'), ('Version', version), ('Architecture', 'amd64')):
-            actual = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', str(destination), field], text=True).strip()
-            if actual != expected:
-                raise UpdateError('Debian 包名、版本或架构与所选更新不符')
-        subprocess.run(['/usr/bin/dpkg', '-i', str(destination)], check=True)
+        files = []
+        for name, item in packages:
+            if item['name'] != f'{name}_{version}_amd64.deb':
+                raise UpdateError('安装包与已选组件不符')
+            destination = Path(directory) / item['name']
+            download_package(item, destination)
+            for field, expected in (('Package', name), ('Version', version), ('Architecture', 'amd64'),
+                                    ('DeckLab-Edition', edition)):
+                actual = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', str(destination), field], text=True).strip()
+                if actual != expected:
+                    raise UpdateError('Debian 包名、版本、架构或发行渠道与所选更新不符')
+            files.append(str(destination))
+        with install_context:
+            subprocess.run(['/usr/bin/dpkg', '-i', *files], check=True)
 
 
-def install_windows(package):
-    # ShellExecute hands the verified file to the normal Windows installer.
-    # Keep the temporary installer available after this process exits.
+def install_windows_desktop(package, version):
+    from .desktop_component import install_windows_archive
+    edition = 'internal' if packaged_update_base() else 'community'
+    if package['name'] != component_name('windows-desktop', version):
+        raise UpdateError('安装包与已选组件不符')
+    with tempfile.TemporaryDirectory(prefix='decklab-desktop-') as directory:
+        archive = Path(directory) / package['name']
+        download_package(package, archive)
+        try:
+            install_windows_archive(archive, installation_root(), version=version, edition=edition, sha256=package['sha256'])
+        except (BadZipFile, KeyError, OSError, ValueError) as error:
+            if isinstance(error, UpdateError):
+                raise
+            raise UpdateError('桌面组件安装失败，请核对安装目录权限或使用同渠道完整安装器') from error
+
+
+def interactive_windows_desktop():
+    if sys.platform != 'win32':
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class WindowStationFlags(ctypes.Structure):
+        _fields_ = [('inherit', wintypes.BOOL), ('reserved', wintypes.BOOL), ('flags', wintypes.DWORD)]
+
+    station = ctypes.windll.user32.GetProcessWindowStation
+    station.restype = wintypes.HANDLE
+    read = ctypes.windll.user32.GetUserObjectInformationW
+    read.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD, wintypes.LPDWORD)
+    flags = WindowStationFlags()
+    length = wintypes.DWORD()
+    handle = station()
+    # UOI_FLAGS=1, WSF_VISIBLE=1. Service sessions cannot present Setup.
+    return bool(handle and read(handle, 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(length))
+                and flags.flags & 1)
+
+
+def package_for_version(result, version):
+    version_key(version)
+    if not result['available'] or version != result['latest'] or not result['package']:
+        raise UpdateError('该版本无法安装，请重新检查更新')
+    return result['package']
+
+
+def install_windows(package, *, install_dir=None, language='en', launch_context=nullcontext):
+    # The downloaded installer must survive replacement of the running host.
     directory = Path(tempfile.mkdtemp(prefix='decklab-update-'))
     destination = directory / package['name']
     try:
         download_package(package, destination)
-        os.startfile(str(destination), 'runas')
+        with launch_context():
+            if install_dir is None:
+                os.startfile(str(destination), 'runas')
+                return
+            setup_language = 'chinesesimplified' if language == 'zh-CN' else 'english'
+            return subprocess.Popen([
+                str(destination), '/SILENT', '/SP-', '/NORESTART',
+                '/MERGETASKS=!usbdriver', '/DECKLABUPDATE=1',
+                '/DIR=' + str(install_dir), '/LANG=' + setup_language,
+            ], cwd=directory, env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1'))
     except BaseException:
         destination.unlink(missing_ok=True)
         directory.rmdir()
         raise
-    print('已打开安装器，请在本机确认 Windows 安装提示。')
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version', nargs='?', help='install this exact version, or omit to check')
+    parser.add_argument('--desktop-archive', type=Path, help='install an offline Windows desktop component archive')
+    parser.add_argument('--sha256', help='SHA-256 from the official release entry for the offline archive')
     args = parser.parse_args(argv)
+    if args.desktop_archive or args.sha256:
+        if (args.version is not None or not args.desktop_archive or not args.sha256
+                or not re.fullmatch(r'[a-fA-F0-9]{64}', args.sha256) or platform_name() != 'windows'):
+            parser.error('--desktop-archive requires a Windows station and the published --sha256')
+        from .desktop_component import install_windows_archive
+        try:
+            edition = 'internal' if packaged_update_base() else 'community'
+            install_windows_archive(args.desktop_archive, installation_root(), version=__version__,
+                                    edition=edition, sha256=args.sha256.lower())
+            print('桌面组件已安装')
+            return 0
+        except (OSError, KeyError, ValueError, BadZipFile) as error:
+            print(f'DeckLab: {error}', file=sys.stderr)
+            return 1
     try:
         result = check_update()
         if args.version is None:
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
-        version_key(args.version)
-        if not result['available'] or args.version != result['latest'] or not result['package']:
-            raise UpdateError('该版本无法安装，请重新检查 GitHub 更新')
+        package = package_for_version(result, args.version)
         if result['platform'] == 'linux':
             if os.geteuid() != 0:
                 raise UpdateError('请在控制机上使用 sudo decklab-update 安装')
-            install_linux(result['package'], args.version)
+            install_linux(package, args.version)
         elif result['platform'] == 'windows':
-            install_windows(result['package'])
+            install_windows(package)
+            print('已打开安装器，请在本机确认 Windows 安装提示。')
         return 0
     except (OSError, UpdateError, subprocess.CalledProcessError) as error:
         print(f'DeckLab: {error}', file=sys.stderr)
