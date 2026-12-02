@@ -42,7 +42,7 @@ class UsbRDPRelay:
     """Connect FreeRDP to one verified ADB transport without persistent port forwards."""
 
     def __init__(self, endpoint, port, handover_argv=None):
-        from .adb_session import request
+        from .adb_protocol import request
         if not isinstance(endpoint, str) or not re.fullmatch(r'[1-9][0-9]*', endpoint):
             raise ValueError('invalid USB transport ID')
         self.listener = socket.socket()

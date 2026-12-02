@@ -161,6 +161,8 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
             builder.build_local(output, 'amd64', wheels, sdk)
         manifest = json.loads((output / 'runtime-manifest.json').read_text())
         self.assertIn('decklab_core/desktop_freerdp.py', manifest['source_files'])
+        self.assertIn('decklab_core/adb_protocol.py', manifest['source_files'])
+        self.assertIn('decklab_core/version.py', manifest['source_files'])
         self.assertIn((builder.DESKTOP_RUNTIME / 'runtime-manifest.json').as_posix(), manifest['files'])
         self.assertEqual(len(commands), 2)
 

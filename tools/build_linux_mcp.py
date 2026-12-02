@@ -27,8 +27,9 @@ LOCK = ROOT / 'packaging/linux-mcp-requirements.lock'
 WHEELS = ROOT / 'packaging/linux-mcp-wheels.json'
 MACHINES = {'amd64': ('x86_64', 62), 'arm64': ('aarch64', 183),
             'riscv64': ('riscv64', 243)}
-SOURCES = ('decklab_core/desktop_providers.py', 'decklab_core/desktop_errors.py',
-           'decklab_core/desktop_freerdp.py', 'decklab_core/adb_session.py', 'tools/linux_mcp_entrypoint.py')
+SOURCES = ('decklab_core/__init__.py', 'decklab_core/compat.py', 'decklab_core/version.py',
+           'decklab_core/desktop_providers.py', 'decklab_core/desktop_errors.py',
+           'decklab_core/desktop_freerdp.py', 'decklab_core/adb_protocol.py', 'tools/linux_mcp_entrypoint.py')
 EXECUTABLE = 'decklab-mcp-worker'  # Installed path used by existing collectors.
 EXCLUDED_MODULES = ('decklab_mcp', 'decklabctl', 'mcp', 'mcp_types', 'uvicorn', 'starlette', 'pydantic', 'pydantic_core')
 DESKTOP_RUNTIME = Path('_internal/desktop-runtime/freerdp')
