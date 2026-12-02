@@ -20,6 +20,7 @@ from decklab_core.storage import Store
 from decklab_core import __version__
 from tools.build_deb import ROOT, WEB_AGENT_MODULES, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
 from tools import build_linux_mcp as mcp_builder
+from tools.build_deb import stage_desktop_runtime
 from test_linux_mcp_runtime import prepare_desktop_runtime_fixture
 from test_native_gateway import package_gateway_fixture
 
@@ -79,6 +80,28 @@ class PackageTests(unittest.TestCase):
             'notices': 'third-party/inventory.json', 'files': mcp_builder.runtime_files(runtime)}
         (runtime / 'runtime-manifest.json').write_text(json.dumps(manifest))
         return runtime
+
+    def test_desktop_package_hardlinks_only_matching_library_bytes_and_modes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / 'source'
+            destination = Path(temporary) / 'stage'
+            for folder, content, mode in [('a', b'same', 0o755), ('b', b'same', 0o755),
+                                          ('c', b'other', 0o755), ('d', b'same', 0o644)]:
+                directory = source / '_internal' / folder
+                directory.mkdir(parents=True)
+                library = directory / 'example.so.1'
+                library.write_bytes(content)
+                library.chmod(mode)
+                (directory / 'config.json').write_text('{}')
+            inventory = mcp_builder.runtime_files(source)
+            stage_desktop_runtime(source, destination, inventory)
+            self.assertEqual(mcp_builder.runtime_files(destination), inventory)
+            installed = destination / '_internal'
+            lib = installed / 'a/example.so.1'
+            self.assertTrue(lib.samefile(installed / 'b/example.so.1'))
+            self.assertFalse(lib.samefile(installed / 'c/example.so.1'))
+            self.assertFalse(lib.samefile(installed / 'd/example.so.1'))
+            self.assertFalse((installed / 'a/config.json').samefile(installed / 'b/config.json'))
 
     def test_complete_x64_package_rejects_missing_desktop_sdk(self):
         with tempfile.TemporaryDirectory() as temporary:

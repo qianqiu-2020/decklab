@@ -2,6 +2,13 @@
 set -e
 case "$1" in
   configure)
+    # Reproducible builds may give two different, equally long Python sources
+    # the same mtime. Clear interpreter caches before importing any new code.
+    for cache in /usr/lib/decklab/__pycache__ /usr/lib/decklab/decklab_core/__pycache__ /usr/lib/decklab/tools/__pycache__; do
+      if [ -d "$cache" ]; then
+        find "$cache" -maxdepth 1 -type f -name '*.pyc' -delete
+      fi
+    done
     PYTHONPATH=/usr/lib/decklab /usr/bin/python3 -m decklab_core.migrate_debian
     if ! getent passwd decklab >/dev/null; then
       adduser --system --group --home /data/decklab-data --no-create-home decklab

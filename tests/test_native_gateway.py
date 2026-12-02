@@ -6,7 +6,7 @@ import unittest
 from tools.build_native_gateway import verify_gateway, sha256
 
 
-def package_gateway_fixture(platform, output, notices):
+def package_gateway_fixture(platform, output, notices, *, ubuntu=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00' + bytes(64))
     output.chmod(0o755)

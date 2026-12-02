@@ -40,9 +40,11 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 ## 前后端技术栈
 
-设备信息面板中的链路清单已独立为 `static/board-links.js`，由原页面装载，轮询时按链路变化刷新。使用 TypeScript 的 JSDoc 声明描述输入，可在开发机以 `tsc --allowJs --checkJs --noEmit --strict --target es2020 static/board-links.js` 核对类型。工位直接提供随包的 JavaScript。当前终端沿用原来的 xterm 实例。接下来若要迁移刷机等交互复杂的区域，可分批引入 Vue 3、TypeScript 和 Vite。
+设备信息面板中的链路清单已独立为 `static/board-links.js`，由原页面装载，轮询时按链路变化刷新。使用 TypeScript 的 JSDoc 声明描述输入，可在开发机以 `tsc --allowJs --checkJs --noEmit --strict --target es2020 static/board-links.js` 核对类型。工位直接提供随包的 JavaScript。引入前端框架时，在构建机生成浏览器资产，比较下载字节、首屏可操作时间和目标交互所用内存。工位无需安装前端构建工具。
 
-后端建议保留 Python。先让 Web 路由调用独立的业务函数，采集器和执行器继续持有硬件。若手写路由和客户端字段同步仍是维护负担，在 Web 层用 FastAPI 的分模块路由试迁一个只读接口，比较权限、HTTP 错误、流式连接、启动时间和打包增量。Windows 单机和 Linux 分离部署都走通后再推广。现有 goflash 继续处理高吞吐量的刷写。[FastAPI 的分模块路由](https://fastapi.tiangolo.com/tutorial/bigger-applications/)
+按负载选择执行语言。工位的 HTTP MCP 网关和刷写执行器使用 Go。归档扫描和启动索引的候选实现也使用 Go，直接处理原采集器已经打开的归档，只将命中位置及计数返回给上层。Web 和 MCP 共用现有的访问授权、倒序分页、分享定位和归档格式。替换硬件或协议执行器时，Go 和 Rust 均可参与对照，现有客户端用同一操作检查取消、重连、控制权和结果。
+
+共享终端的实测瓶颈包括不同会话争抢同一应答队列。候选将排队范围缩小到单个会话，独立终端可以同时推进。浏览器端仍能旁观同一屏幕、进入 Vim 和交还输入权。对于桌面或终端这种带运行库的模块，替换前还要比较包含运行库的完整安装包、32 路并发尾延迟和进程内存。[工位性能验收](workstation-performance.md)
 
 ## 安装包与目录
 

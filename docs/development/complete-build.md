@@ -23,6 +23,12 @@ Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验
 
 完整包和分组件安装适用于不同的部署方式，分别选择其中一种。安装前核对软件包名、版本及架构。
 
+Ubuntu amd64 成品在 Ubuntu 22.04 构建机安装 `musl-tools` 和 `libdeflate-dev`。构建器按 `packaging/visual-static-linux-amd64.json` 核对静态库、头文件、版权文件和来源版本，把密集 PNG 的解压器静态链接到工位已有的 Go 可执行文件。ARM64、RISC-V、Windows 以及单独构建的网关使用 Go 标准 PNG 解码器。
+
+Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和支持 `--long=26` 的 `zstd`。构建器先用 `dpkg-deb` 生成保留所有者、权限、硬链接及维护脚本的归档，再将数据成员压成 `data.tar.zst`。两个压缩线程使用 19 级压缩和最大 64 MiB 的匹配窗口，使大包中相距较远的重复数据也能复用。构建磁盘须容纳未压缩的临时包及其展开的数据归档。安装端由支持 zstd 的 `dpkg` 直接解包。开发时用 `--local-fast` 可改用 `dpkg-deb` 自带的 3 级压缩。
+
+要复现归档字节，请固定构建工具与组件输入。在 CI 中可用 `export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` 将归档内文件时间限制到源码提交时间。更早的文件保留原时间。省略此变量时构建器默认取 Unix 时间 0。正式包的外层 `ar` 成员时间统一为 0。各包先在输出目录下的临时目录构建，压缩成功才替换同名产物。
+
 ## 组件清单
 
 `manifest.json` 示例：
@@ -46,7 +52,7 @@ Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验
 ```sh
 python3 tools/build_linux_mcp.py --arch amd64 \
   --desktop-runtime build/install-components/linux-amd64/desktop-runtime
-python3 tools/build_deb.py --local-fast --runtime build/linux-mcp/amd64/runtime --output dist
+python3 tools/build_deb.py --runtime build/linux-mcp/amd64/runtime --output dist
 ```
 
 私有工位包可通过 `--visual-cases <目录文件>` 和 `--visual-fixtures <素材目录>` 附带图形用例和媒体样例。素材目录使用发版自测脚本 `gui --prepare-fixtures` 生成的四个 `release-*` 文件。用例目录的 `media_test_user` 指明板上的专用账号。

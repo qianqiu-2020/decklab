@@ -13,6 +13,28 @@ WIDTH, HEIGHT = 640, 360
 COLOR = (48, 144, 224)
 
 
+def check_pixel_assertions(code):
+    sys.path.insert(0, str(code.resolve()))
+    from decklab_core import visual_frames
+    assert visual_frames.bundled_gateway() is not None, 'installed pixel checks need the packaged executable'
+
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data
+                + struct.pack('>I', zlib.crc32(kind + data)))
+
+    def frame(level):
+        header = struct.pack('>2I5B', 16, 16, 8, 0, 0, 0, 0)
+        rows = (b'\0' + bytes([level]) * 16) * 16
+        return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
+                + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+    dark, bright = frame(0), frame(255)
+    assert visual_frames.nonblack(dark) == 0 and visual_frames.nonblack(bright) == 1
+    assert visual_frames.prompt_changed(dark, bright, 0.25)
+    assert not visual_frames.prompt_changed(bright, bright, 0.25)
+    print('PASS: installed native login and desktop pixel assertions')
+
+
 def serve(listener):
     with listener.accept()[0] as connection, connection.makefile('rb') as reader:
         connection.settimeout(12)
@@ -96,4 +118,8 @@ def check(code):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--code-root', type=Path, default=Path('/usr/lib/decklab'))
-    check(parser.parse_args().code_root)
+    parser.add_argument('--pixels-only', action='store_true')
+    options = parser.parse_args()
+    check_pixel_assertions(options.code_root)
+    if not options.pixels_only:
+        check(options.code_root)

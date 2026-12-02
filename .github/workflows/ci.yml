@@ -57,6 +57,8 @@ jobs:
           cache-dependency-path: native/mcp-gateway/go.sum
       - name: Verify Ubuntu archive DNS on the temporary runner
         run: python tools/ci_ubuntu_network.py --repair --hosts ${{ matrix.archive_hosts }}
+      - name: Install static PNG build dependencies
+        run: sudo apt-get install -y musl-tools libdeflate-dev
       - name: Prepare reviewed complete-install inputs
         env:
           DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_LINUX_AMD64_URL || secrets.COMPONENTS_LINUX_AMD64_URL || 'https://github.com/qianqiu-2020/decklab/releases/download/components-1.14.0/decklab-components-1.14.0-linux-amd64.zip' }}
@@ -65,10 +67,10 @@ jobs:
       - name: Freeze the optional desktop worker in the Ubuntu 22.04 build container
         run: python tools/build_linux_mcp.py --arch '${{ matrix.arch }}' --desktop-runtime build/install-components/linux-amd64/desktop-runtime --output 'build/linux-mcp/${{ matrix.arch }}/runtime'
       - name: Build the matching Debian architecture package
-        run: python tools/build_deb.py --local-fast --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --output dist
+        run: python tools/build_deb.py --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --output dist
       - name: Build and verify a separate desktop component
         run: |
-          python tools/build_deb.py --local-fast --separate-desktop --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --output dist
+          python tools/build_deb.py --separate-desktop --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --output dist
           python tools/verify_release.py dist/decklab-station_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --desktop-component dist/decklab-desktop_*_amd64.deb
           python tools/test_deb_container.py --image ubuntu:22.04 --package dist/decklab-station_*_amd64.deb --desktop-component dist/decklab-desktop_*_amd64.deb
       - name: Check fresh installs and upgrades on Ubuntu 22.04 and 24.04 in parallel

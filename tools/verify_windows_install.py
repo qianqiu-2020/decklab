@@ -47,8 +47,10 @@ def inspect(installation, installer, staging, station_desktop=None):
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
               **markdown,
               'version': __version__, 'edition': edition,
-            'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
-            'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
+              'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
+              'installer_bytes': installer.stat().st_size,
+              'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
+              'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
 
     if station_desktop is not None:
         if component.exists():

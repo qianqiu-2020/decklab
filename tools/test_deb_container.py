@@ -146,7 +146,26 @@ try:
     # fixture predates remembered credentials. A second real reinstall proves
     # that the new private record survives package scripts and a fresh process.
     stop(control, clean=True)
+    # Seed a real timestamp-based cache for a previous source of equal length
+    # and mtime. Only the disposable container's compiled cache is changed.
+    import py_compile, re
+    version_path = pathlib.Path('/usr/lib/decklab/decklab_core/version.py')
+    text = version_path.read_text()
+    expected = re.search(r"^__version__ = '([^']+)'", text, re.MULTILINE).group(1)
+    stale = '0' * len(expected)
+    other = pathlib.Path('/tmp/previous-version.py')
+    other.write_text(text.replace("'" + expected + "'", "'" + stale + "'", 1))
+    mtime_ns = version_path.stat().st_mtime_ns
+    os.utime(other, ns=(mtime_ns, mtime_ns))
+    cached = importlib.util.cache_from_source(str(version_path))
+    py_compile.compile(str(other), cfile=cached, dfile=str(version_path), doraise=True,
+                       invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP)
+    def reported_version():
+        return subprocess.check_output(['python3', '-c', 'from decklab_core import __version__; print(__version__)'],
+                                       cwd=version_path.parent.parent, text=True).strip()
+    assert reported_version() == stale, 'bytecode upgrade fixture did not reproduce'
     subprocess.run(['dpkg', '--force-confold', '-i', '/tmp/decklab.deb'], check=True)
+    assert reported_version() == expected, 'same-length stale bytecode survived install'
     assert not restart_marker.exists(), 'same-code reinstall requested a collector restart'
     control = start('/usr/bin/decklab-control')
     ready()
@@ -157,6 +176,8 @@ try:
     credentials('check')
     subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:18898'],
                    env=environment, check=True, timeout=30)
+    subprocess.run(['runuser', '-u', 'decklab', '--', 'python3', '/tmp/installed_desktop_check.py',
+                    '--pixels-only'], env=environment, check=True, timeout=30)
     profile_path = pathlib.Path('/usr/lib/decklab/installation.json')
     if profile_path.is_file() and json.loads(profile_path.read_text()).get('profile') in ('complete', 'station'):
         probe = r"""

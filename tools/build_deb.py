@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import platform
 from pathlib import Path
 import shutil
@@ -25,7 +26,7 @@ from tools.stage_platform_tools import stage as stage_platform_tools
 
 
 WEB_AGENT_MODULES = frozenset({'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
-                               'visual_login.py', 'visual_fixtures.py'})
+                               'visual_login.py', 'visual_fixtures.py', 'visual_frames.py'})
 
 
 def agent_build_id(docker_group, root=ROOT):
@@ -89,6 +90,58 @@ def flash_executor_metadata(path, architecture):
             'origin': 'explicit-local-build-input'}
 
 
+def installed_kib(stage):
+    # Debian Installed-Size rounds each file up to a KiB. Count the content
+    # of hard links once and allow a KiB per directory or special file.
+    total = 1
+    counted = set()
+    for path in stage.rglob('*'):
+        if path.relative_to(stage).parts[0] == 'DEBIAN':
+            continue
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+            if info.st_nlink > 1:
+                inode = (info.st_dev, info.st_ino)
+                if inode in counted:
+                    continue
+                counted.add(inode)
+            total += (info.st_size + 1023) // 1024
+        else:
+            total += 1
+    return total
+
+
+def build_archive(stage, output, local_fast):
+    env = os.environ.copy()
+    env.setdefault('SOURCE_DATE_EPOCH', '0')
+    # Keep every intermediate on the destination filesystem. Even dpkg's
+    # fast path can fail after opening its output.
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        folder = Path(directory).resolve()
+        packed = folder / 'package.deb'
+        if local_fast:
+            subprocess.run(['dpkg-deb', '-Zzstd', '-z3', '--root-owner-group', '--build',
+                            str(stage), str(packed)], env=env, check=True)
+            packed.replace(output)
+            return
+        # Jammy can decode long-window zstd, but dpkg's builder caps levels
+        # at 9. Preserve dpkg's control member and canonical payload tar.
+        raw = folder / 'uncompressed.deb'
+        subprocess.run(['dpkg-deb', '-Znone', '--uniform-compression', '--root-owner-group', '--build',
+                        str(stage), str(raw)], env=env, check=True)
+        members = subprocess.check_output(['ar', 't', str(raw)], text=True).splitlines()
+        if members not in (['debian-binary', 'control.tar', 'data.tar'],
+                           ['debian-binary', 'control.tar.gz', 'data.tar']):
+            raise ValueError(f'unexpected dpkg-deb members: {members!r}')
+        subprocess.run(['ar', 'x', str(raw)], cwd=folder, check=True)
+        raw.unlink()
+        subprocess.run(['zstd', '-q', '-T2', '-19', '--long=26', '--rm', 'data.tar'],
+                       cwd=folder, check=True)
+        subprocess.run(['ar', 'rcD', str(packed), 'debian-binary', members[1], 'data.tar.zst'],
+                       cwd=folder, check=True)
+        packed.replace(output)
+
+
 def flash_notice_files(directory):
     directory = Path(directory)
     if directory.is_symlink() or not directory.is_dir():
@@ -106,6 +159,26 @@ def flash_notice_files(directory):
     if not files:
         raise ValueError('flash notices are empty')
     return files
+
+
+def stage_desktop_runtime(source, destination, inventory):
+    """Keep each loader search path while storing identical shared libraries once."""
+    libraries = {}
+    for path in sorted(source.rglob('*')):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        mode = 0o755 if path.stat().st_mode & 0o111 else 0o644
+        if relative.parts[0] == '_internal' and (path.suffix == '.so' or '.so.' in path.name):
+            key = (path.name, inventory[relative.as_posix()]['sha256'], mode)
+            if key in libraries:
+                os.link(libraries[key], target)
+                continue
+            libraries[key] = target
+        shutil.copyfile(path, target)
+        target.chmod(mode)
 
 
 def build(output, version, runtime=None, flash_executor=None, flash_notices=None, flash_loaders=None,
@@ -172,7 +245,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         update_dir = stage / 'usr/lib/decklab'
         update_dir.mkdir(parents=True, exist_ok=True)
         build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway',
-                      stage / 'usr/share/doc/decklab/mcp-gateway')
+                      stage / 'usr/share/doc/decklab/mcp-gateway', ubuntu=True)
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
         if titanx_tools:
@@ -229,12 +302,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         bundled_tools = bundle_platform_tools and architecture == 'amd64'
         if bundled_tools:
             stage_platform_tools('linux', stage / 'usr/lib/decklab/platform-tools')
-        for path in sorted(runtime.rglob('*')):
-            if path.is_file():
-                destination = desktop_stage / 'usr/lib/decklab/mcp-runtime' / path.relative_to(runtime)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, destination)
-                destination.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
+        stage_desktop_runtime(runtime, desktop_stage / 'usr/lib/decklab/mcp-runtime', descriptor['files'])
         for command, invocation in [('decklabctl', '/usr/lib/decklab/decklabctl.py'),
                                     ('decklab-access', '-m decklab_core.access_info'),
                                     ('decklab-admin', '-m decklab_core.admin'),
@@ -301,43 +369,40 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write('DEBIAN/conffiles', conffiles)
         flash_dependency = ''
         if executor_metadata is not None:
-            flash_dependency = ', libusb-1.0-0, udev, e2fsprogs, device-tree-compiler, initramfs-tools-core, zstd'
+            flash_dependency = ', libusb-1.0-0, udev, e2fsprogs, device-tree-compiler, initramfs-tools-core, zstd, xz-utils, bzip2'
             if lz4 is None:
                 flash_dependency += ', lz4'
         if titanx_tools and not bundled_tools:
             flash_dependency += ', adb'
         desktop_dependency = ', libstdc++6, libgcc-s1' if desktop_runtime.is_dir() and not separate_desktop else ''
-        if visual_cases is not None:
-            desktop_dependency += ', python3-pil'
         recommends = '' if bundled_tools or titanx_tools else 'Recommends: adb\n'
         conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop'
         provides = 'Provides: decklab-station-%s (= %s)\n' % (edition, version) if separate_desktop else ''
         write('DEBIAN/control', (
             f'Package: {package_name}\nVersion: {version}\nSection: admin\nPriority: optional\n'
+            f'Installed-Size: {installed_kib(stage)}\n'
             f'Architecture: {architecture}\nDeckLab-Edition: {edition}\n{provides}Conflicts: {conflicts}\n'
             'Replaces: seriald\nMaintainer: DeckLab contributors <root@localhost>\n'
             'Depends: libc6 (>= 2.35), python3 (>= 3.10), python3-cryptography, nodejs (>= 12), '
-            f'openssh-client, sshpass, sudo, adduser, init-system-helpers, iproute2{flash_dependency}{desktop_dependency}\n'
+            f'openssh-client, sshpass, sudo, adduser, init-system-helpers{flash_dependency}{desktop_dependency}\n'
             f'{recommends}Description: Persistent serial board registry and shared agent console\n'
             ' Serial capture, web terminals, agent operation history and Streamable HTTP MCP.\n'
         ))
-        compression = ['-Zzstd', '-z3'] if local_fast else []
         with tempfile.TemporaryDirectory(dir=output) as package_dir:
             candidate = Path(package_dir) / artifact.name
-            subprocess.run(['dpkg-deb', *compression, '--root-owner-group', '--build',
-                            str(stage), str(candidate)], check=True)
+            build_archive(stage, candidate, local_fast)
             if separate_desktop:
                 desktop_control = desktop_stage / 'DEBIAN/control'
                 desktop_control.parent.mkdir()
                 desktop_control.write_text(f'Package: decklab-desktop\nVersion: {version}\n'
+                    f'Installed-Size: {installed_kib(desktop_stage)}\n'
                     f'Architecture: {architecture}\nDeckLab-Edition: {edition}\nSection: admin\nPriority: optional\n'
                     'Maintainer: DeckLab contributors <root@localhost>\n'
                     f'Depends: decklab-station (= {version}), decklab-station-{edition} (= {version}), libc6 (>= 2.35), libstdc++6, libgcc-s1\n'
                     'Conflicts: decklab\nDescription: Desktop session worker for DeckLab stations\n'
                     ' Provides the RDP and VNC providers and their runtime.\n')
                 addon = Path(package_dir) / ('decklab-desktop_%s_%s.deb' % (version, architecture))
-                subprocess.run(['dpkg-deb', *compression, '--root-owner-group', '--build',
-                                str(desktop_stage), str(addon)], check=True)
+                build_archive(desktop_stage, addon, local_fast)
                 addon.replace(artifact.parent / addon.name)
             candidate.replace(artifact)
     return artifact

@@ -48,7 +48,8 @@ def credentials(phase):
 subprocess.run(['apt-get', 'update', '-qq'], check=True)
 previous = pathlib.Path('/tmp/decklab-previous.deb').is_file()
 initial = '/tmp/decklab-previous.deb' if previous else '/tmp/decklab.deb'
-subprocess.run(['apt-get', 'install', '-y', initial], check=True)
+# The VM harness uses ip to disconnect Internet routing after installing the test package.
+subprocess.run(['apt-get', 'install', '-y', initial, 'iproute2'], check=True)
 # Keep the connected SSH path on the local virtual subnet, but remove Internet
 # routing before MCP acceptance and upgrades. No pip or SDK is installed here.
 for family in ('-4', '-6'):
