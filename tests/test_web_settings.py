@@ -317,6 +317,15 @@ class SettingsHTTPTests(unittest.TestCase):
         self.assertEqual(self.result(handler)[0], 403)
         self.assertEqual(self.settings.effective()['environment']['PUBLIC_ORIGIN'], '')
 
+    def test_get_exposes_only_advertised_executor_speed_selection(self):
+        for flags, expected in (({'ram_boot'}, False), ({'k3_usb_speed'}, True)):
+            with self.subTest(flags=flags), mock.patch('decklab_core.flash_runner.executor_capabilities', return_value=flags):
+                handler = self.handler()
+                handler.do_GET()
+                code, data = self.result(handler)
+                self.assertEqual(code, 200)
+                self.assertIs(data['k3_usb_speed_supported'], expected)
+
     def test_owner_can_preview_save_export_and_see_restart_state(self):
         handler = self.handler()
         handler.do_GET()

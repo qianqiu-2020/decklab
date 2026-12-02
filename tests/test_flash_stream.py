@@ -11,6 +11,9 @@ class StreamExecutor(usb_fixture.FakeDiscoveryExecutor):
     supports_stream_flash = True
     LAYOUT = {'name': 'Debian-system.tar.gz', 'family': 'debian', 'archive_sha256': 'a' * 64}
 
+    def features(self, argv):
+        return {'stream_flash_extended': True, 'eeprom_identity_supported': False, 'k3_usb_speed_supported': False}
+
     def __init__(self, root):
         super().__init__()
         self.root = root
@@ -57,6 +60,39 @@ class FlashStreamTests(usb_fixture.FlashDiscoveryHTTPIntegrationTests):
         result = self.probe(fixture, self.discover(fixture)[0])
         self.assertTrue(result['capabilities']['stream_flash_supported'], result['capabilities'])
         return result['target']
+
+    def test_legacy_http_rejects_extended_intent_before_starting_and_preserves_tar_disk_request(self):
+        from unittest.mock import patch
+        with usb_fixture.automatic_flashing() as fixture:
+            target = self.target(fixture)
+            executor = fixture.executor
+            features = dict(executor.features(()), stream_flash_extended=False)
+            with patch.object(executor, 'features', return_value=features):
+                row = self.discover(fixture)[0]
+                self.assertFalse(row['stream_flash_extended'])
+                self.assertFalse(row['eeprom_identity_supported'])
+                probed = self.probe(fixture, row)
+                self.assertFalse(probed['capabilities']['stream_flash_extended'])
+                target = probed['target']
+                base = dict(self.scope(target), url=self.URL, system_storage='nvme:0')
+                for i, options in enumerate(({'media': ['nor']}, {'media': ['system', 'nor']},
+                                             {'url': 'https://images.example/buildroot.ZIP?download=true'},
+                                             {'verify_archive': True}, {'system_storage': 'usb:4'})):
+                    with self.subTest(options=options):
+                        code, result = self.request(fixture, '/api/flash-stream',
+                            dict(base, **options, request_id='legacy-denied-%s' % i))
+                        self.assertIn(code, (400, 409), result)
+                        self.assertNotIn('task', result)
+                self.assertEqual(executor.streams, [])
+                code, response = self.request(fixture, '/api/flash-stream', dict(base, system_storage='usb:3',
+                    request_id='legacy-tar-system', media=['system'], verify_archive=False, sha256='e' * 64))
+                self.assertEqual(code, 202, response)
+                self.assertEqual(self.terminal(fixture, response['task']['id'])['state'], 'completed')
+                sent, = executor.streams
+                self.assertEqual(set(sent), {'version', 'device', 'chip_family', 'source_url', 'system_storage',
+                                             'reset_after', 'memory_budget', 'archive_sha256'})
+                self.assertEqual(sent['system_storage'], 'usb:3')
+                self.assertEqual(sent['archive_sha256'], 'e' * 64)
 
     def test_human_operator_streams_package_and_records_results(self):
         with usb_fixture.automatic_flashing() as fixture:

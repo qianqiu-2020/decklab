@@ -57,7 +57,8 @@ let control, collector, chrome, ws;
   console.log('Settings browser: checking form');
   const settingsSchema = await (await fetch(address + '/api/settings')).json();
   assert.deepEqual(await evaluate('[...document.querySelectorAll("[data-field]")].map(n=>n.dataset.field).sort()'),
-    settingsSchema.fields.map(field=>field.name).sort());
+    settingsSchema.fields.map(field=>field.name).filter(name => settingsSchema.k3_usb_speed_supported === true ||
+      !['FLASH_K3_USB_SPEED','FLASH_USB2_PORTS'].includes(name)).sort());
   const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   const enter = (selector, value) => evaluate(`(() => {const input=document.querySelector(${JSON.stringify(selector)}); input.value=${JSON.stringify(value)}; input.dispatchEvent(new Event('input'));})()`);
   const clickAction = name => evaluate(`Array.from(document.querySelectorAll('.settings-dialog button')).find(b=>b.textContent===${JSON.stringify(name)}).click()`);

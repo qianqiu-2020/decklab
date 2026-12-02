@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from .flash_store import AUDIT_EVENTS
 from .hardware import PosixProcess
@@ -309,9 +310,11 @@ def stream_process(argv):
 
 
 def executor_capabilities(argv):
-    binary = Path(argv[0]).stat()
-    identity = (binary.st_dev, binary.st_ino, binary.st_size, binary.st_mtime_ns)
     try:
+        if not argv:
+            return None
+        binary = Path(argv[0]).stat()
+        identity = (binary.st_dev, binary.st_ino, binary.st_size, binary.st_mtime_ns)
         return _executor_capabilities(tuple(argv), identity)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -324,8 +327,41 @@ def _executor_capabilities(argv, identity):
     capabilities = json.loads(result.stdout)
     if not isinstance(capabilities, dict):
         raise ValueError('invalid executor capabilities')
-    return frozenset(key for key in ('ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'k3_usb_speed', 'eeprom_identity')
+    return frozenset(key for key in ('ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'k3_usb_speed',
+                                     'eeprom_identity', 'stream_flash_v2')
                      if capabilities.get(key) is True)
+
+
+def flash_features(argv):
+    flags = executor_capabilities(argv) or ()
+    return {'stream_flash_extended': 'stream_flash_v2' in flags,
+            'eeprom_identity_supported': 'eeprom_identity' in flags,
+            'k3_usb_speed_supported': 'k3_usb_speed' in flags}
+
+
+def stream_request_for_executor(request, extended):
+    """Translate the confirmed intent to the helper's advertised wire protocol."""
+    if extended:
+        return request
+    if request.get('media', ['system']) != ['system']:
+        raise TaskError('当前执行器的 URL 刷机仅支持系统盘，写入 NOR 请使用普通刷机', 409)
+    url = request.get('source_url')
+    if url and not urlsplit(url).path.lower().endswith(('.tar.gz', '.tgz', '.tar')):
+        raise TaskError('当前执行器的 URL 刷机支持 tar 系统镜像，ZIP 请使用普通刷机', 409)
+    if request.get('use_builtin_layout') or request.get('verify_archive'):
+        raise TaskError('当前执行器的 URL 刷机需要包内分区表，可通过已知 SHA-256 校验镜像', 409)
+    storage = request.get('system_storage', 'auto')
+    if request.get('chip_family') == 'k1':
+        valid_storage = storage in ('auto', 'active')
+    else:
+        valid_storage = storage == 'auto' or re.fullmatch(r'(nvme|scsi|mmc|usb):[0-3]', storage)
+    if not valid_storage:
+        raise TaskError('当前执行器不支持所选系统盘', 409)
+    legacy = {key: value for key, value in request.items() if key not in ('media', 'use_builtin_layout', 'verify_archive')}
+    if legacy.keys() - {'version', 'device', 'chip_family', 'source_url', 'archive_sha256', 'system_storage',
+                        'restrict_source', 'insecure_source', 'loader', 'memory_budget', 'reset_after', 'tuning'}:
+        raise TaskError('当前执行器无法识别所选 URL 刷机参数', 409)
+    return legacy
 
 
 def safe_event(event):
@@ -388,6 +424,7 @@ def _with_configuration(result, configuration):
 
 
 class LocalFlashExecutor:
+    features = staticmethod(flash_features)
     supports_nor_snapshot = True
     supports_reset_after = True
     supports_storage_metadata = True
@@ -485,6 +522,7 @@ class LocalFlashExecutor:
             if tuning is None:
                 raise TaskError('invalid flash configuration')
             request = dict(request, tuning=tuning)
+        request = stream_request_for_executor(request, self.features(binding.argv)['stream_flash_extended'])
         result = self._run(binding, 'stream-flash', request, on_event, check, timeout=4 * 3600)
         return _with_configuration(result, configuration)
 
@@ -1162,6 +1200,8 @@ class LocalFlashExecutor:
         return result
 
     def board_eeprom(self, binding, field, value, expected, check):
+        if not self.features(binding.argv)['eeprom_identity_supported']:
+            raise TaskError('请安装支持板载身份维护的刷机执行器', 409)
         request = {'version': 1, 'device': binding.device}
         if field == 'serial':
             from .flash_loaders import discard_training
@@ -1252,15 +1292,9 @@ class LocalFlashExecutor:
         if operation in ('prepare', 'stream-flash', 'calibrate'):
             from .flash_loaders import skip_usb3
             if skip_usb3(binding):
-                # Older executors already skip the command and use strict JSON.
-                try:
-                    capabilities = executor_capabilities(binding.argv)
-                except (IndexError, OSError):
-                    capabilities = None
-                if capabilities is None:
+                if not self.features(binding.argv)['k3_usb_speed_supported']:
                     raise FlashRunnerError('无法确认执行器支持仅 USB 2.0，请检查刷机执行器或安装最新组件', 503)
-                if 'k3_usb_speed' in capabilities:
-                    request = dict(request, skip_usb3=True)
+                request = dict(request, skip_usb3=True)
         encoded = json.dumps(request, allow_nan=False, separators=(',', ':')).encode('utf-8')
         if len(encoded) > MAX_REQUEST:
             raise TaskError('flash request is too large', 413)

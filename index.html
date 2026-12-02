@@ -997,11 +997,11 @@ PasswordAuthentication yes</code></pre>
           <button id="fl-fast-store" type="button">镜像商店</button>
         </div>
         <div class="ft-actions" role="group" aria-label="写入介质">
-          <label class="ft-check"><input id="fl-fast-system" type="checkbox" checked>系统盘和启动区</label>
-          <label class="ft-check"><input id="fl-fast-nor" type="checkbox">NOR 启动固件</label>
+          <label class="ft-check"><input id="fl-fast-system" type="checkbox" checked><span id="fl-fast-system-label">系统盘</span></label>
+          <label id="fl-fast-nor-field" class="ft-check" hidden><input id="fl-fast-nor" type="checkbox">NOR 启动固件</label>
         </div>
-        <p class="fl-hint">系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。</p>
-        <label class="ft-check"><input id="fl-fast-verify-archive" type="checkbox">核对镜像源的整包摘要（写入后完成校验）</label>
+        <p id="fl-fast-media-hint" class="fl-hint" role="status">选择目标板后可查看支持的镜像和写入介质。</p>
+        <label id="fl-fast-checksum-field" class="ft-check" hidden><input id="fl-fast-verify-archive" type="checkbox">核对镜像源的整包摘要（写入后完成校验）</label>
       </section>
   <section id="fl-write-section" class="fl-section" aria-labelledby="fl-replace-title">
     <h3 id="fl-replace-title">写入目标与方式</h3>

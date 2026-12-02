@@ -18,7 +18,7 @@ LEGACY_TUNING = dict(TUNING, codec='dlz', zstd_level=2, background=True, dlz_bps
 
 
 def binding(port=(1, 8, 2), chip='k3'):
-    return SimpleNamespace(profile_data={'id': 'auto-spacemit-gpt-v1', 'chip_family': chip},
+    return SimpleNamespace(argv=(), profile_data={'id': 'auto-spacemit-gpt-v1', 'chip_family': chip},
                            device={'port_path': list(port)})
 
 

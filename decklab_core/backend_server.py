@@ -54,7 +54,10 @@ class BackendHandler(web.Handler):
         try:
             with settings.guard:
                 if not write:
+                    from .flash_discovery import executor_command
+                    from .flash_runner import flash_features
                     result = node_snapshot(settings, 'backend')
+                    result['k3_usb_speed_supported'] = flash_features(executor_command())['k3_usb_speed_supported']
                     result.update(active_revision=self.server.settings_revision, restart_available=True,
                                   activation=activation_status(self.server))
                     if result['restart_revision'] == self.server.settings_restart_revision:

@@ -148,7 +148,33 @@ class FlashRunnerTests(unittest.TestCase):
                 for operation in ('prepare', 'stream-flash', 'calibrate'):
                     self.assertEqual(self.runner._run(binding, operation, {})['usb2_only'], expected)
 
-    def test_k3_usb2_works_with_older_strict_executor(self):
+    def test_a_newer_unrelated_capability_never_authorizes_extended_streaming(self):
+        binding = self.binding("raise AssertionError('unsupported operation was started')")
+        with (mock.patch('decklab_core.flash_runner.executor_capabilities',
+                         return_value={'eeprom_identity', 'k3_usb_speed', 'ram_boot_k3_stock'}),
+              mock.patch.object(self.runner, '_run') as send):
+            for options in ({'media': ['nor']}, {'chip_family': 'k1', 'system_storage': 'usb:0'},
+                            {'use_builtin_layout': True}, {'source_url': 'https://images.example.test/a.zip'},
+                            {'verify_archive': True}, {'unrecognized_option': True}):
+                with self.subTest(options=options), self.assertRaises(TaskError):
+                    self.runner.stream_flash(binding, dict(version=1, **options))
+            send.assert_not_called()
+            self.runner.stream_flash(binding, {'version': 1, 'media': ['system'], 'verify_archive': False,
+                    'use_builtin_layout': False, 'archive_sha256': '1' * 64, 'restrict_source': True})
+            self.assertEqual(send.call_args.args[2], {'version': 1, 'archive_sha256': '1' * 64, 'restrict_source': True})
+
+    def test_eeprom_without_the_feature_does_not_touch_the_board_or_training(self):
+        binding = self.binding("raise AssertionError('eeprom-identity was started')")
+        with (mock.patch('decklab_core.flash_runner.executor_capabilities', return_value={'ram_boot'}),
+              mock.patch('decklab_core.flash_loaders.discard_training') as discard,
+              mock.patch.object(self.runner, '_run') as send):
+            for field in (None, 'serial'):
+                with self.assertRaises(TaskError):
+                    self.runner.board_eeprom(binding, field, 'board-b', 'board-a', lambda: None)
+            discard.assert_not_called()
+            send.assert_not_called()
+
+    def test_k3_usb2_rejects_an_executor_without_speed_selection(self):
         binding = self.binding("assert 'skip_usb3' not in request\n"
                                "print(json.dumps({'event':'result','result':{'ok':True}}))\n")
         binding = replace(binding, profile_data={
@@ -156,7 +182,8 @@ class FlashRunnerTests(unittest.TestCase):
         })
         with (mock.patch('decklab_core.config.SETTINGS.read', return_value={'environment': {'FLASH_K3_USB_SPEED': 'usb2'}}),
               mock.patch('decklab_core.flash_runner.executor_capabilities', return_value={'ram_boot'}) as capabilities):
-            self.assertTrue(self.runner._run(binding, 'prepare', {})['ok'])
+            with self.assertRaisesRegex(FlashRunnerError, '无法确认执行器支持仅 USB 2.0'):
+                self.runner._run(binding, 'prepare', {})
             capabilities.return_value = None
             with self.assertRaisesRegex(FlashRunnerError, '无法确认执行器支持仅 USB 2.0'):
                 self.runner._run(binding, 'prepare', {})
@@ -573,7 +600,8 @@ class FlashRunnerTests(unittest.TestCase):
         self.assertIn('分区表排在大文件之后', str(error.exception))
         self.assertIn('本次未写入', str(error.exception))
 
-    def test_stream_missing_table_names_the_requested_medium(self):
+    @mock.patch('decklab_core.flash_runner.executor_capabilities', return_value={'stream_flash_v2'})
+    def test_stream_missing_table_names_the_requested_medium(self, capabilities):
         event = {'event': 'error', 'code': 'image-invalid',
                  'message': 'package is missing the requested system or NOR partition table'}
         for request, expected in [

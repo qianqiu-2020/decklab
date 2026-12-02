@@ -969,7 +969,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     result = node_snapshot(self.settings, 'web')
                     result['remote_backend'] = True
                 else:
+                    from .flash_discovery import executor_command
+                    from .flash_runner import flash_features
                     result = self.settings.snapshot()
+                    result['k3_usb_speed_supported'] = flash_features(executor_command())['k3_usb_speed_supported']
                 result['active_revision'] = getattr(self.server, 'settings_revision', None)
                 if result.get('restart_revision') == getattr(self.server, 'settings_restart_revision', False):
                     result['active_revision'] = result['revision']

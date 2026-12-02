@@ -53,7 +53,7 @@ function harness(storage, controls = {}, now = Date.now) {
 async function drain() { for (let i = 0; i < 12; i++) await Promise.resolve(); }
 const board = {key: 'board-1', serial: 'SN-1', label: 'Pico'};
 const artifact = {id: 'image-1', name: 'image.bin', size: 32, sha256: 'a'.repeat(64)};
-const capabilities = {supported: true, binding_revision: 7, profile: 'test-board',
+const capabilities = {supported: true, stream_flash_extended:true, eeprom_identity_supported:true, binding_revision: 7, profile: 'test-board',
   modes: ['full', 'partitions'], artifacts: [artifact], console: null,
   executor: {provider: 'goflash', node: 'local', endpoint: 'usb-slot-1'}, storages: [
     {id: 'disk-a', name: 'eMMC', partitions: [{id: 'rootfs-a', name: 'rootfs', size: 64}]},
@@ -1474,7 +1474,7 @@ test('multiple USB candidates require an explicit target and pin its generation'
 test('EEPROM editor remains available for duplicate serials and confirms the physical endpoint', async () => {
   let confirmation;
   const h=harness(null,{confirm:msg=>{confirmation=msg;return true;}});
-  const targets=[4,5].map(n=>({target_id:'usb-'+n,target_generation:'gen-'+n,serial:'DUPLICATE',usb:{port_path:[1,n]}}));
+  const targets=[4,5].map(n=>({eeprom_identity_supported:true,target_id:'usb-'+n,target_generation:'gen-'+n,serial:'DUPLICATE',usb:{port_path:[1,n]}}));
   h.api.discover();h.take('/api/flash-discover').resolve({targets});await drain();
   h.get('fl-device').value='usb-5';h.get('fl-device').emit('change');
   h.take('/api/tasks').resolve({tasks:[]});await drain();
@@ -2129,7 +2129,7 @@ test('normal URL download, fast flash and RAM boot have separate submission path
   assert.equal(h.get('fl-fast-start').disabled, true);
   assert.equal(h.get('fl-ram-boot').hidden, true);
   h.get('fl-fast-store').click();
-  assert.equal(h.imagePicker().streamURL('https://repo.example/Buildroot-K3.zip'), true);
+  assert.equal(h.imagePicker().streamURL('https://repo.example/Buildroot-K3.zip'), false);
   assert.equal(h.imagePicker().streamURL('https://repo.example/os.img'), false);
   h.chooseImage({url:'https://repo.example/os.tar.gz'});
   assert.equal(h.get('fl-fast-url').value,'https://repo.example/os.tar.gz');
@@ -2143,7 +2143,7 @@ test('normal URL download, fast flash and RAM boot have separate submission path
 });
 
 test('URL store firmware selection stays in fast mode and selects NOR', async () => {
-  const h = harness(); h.api.open(null,null,false,'fast'); await drain();
+  const h = harness(); await openWithoutUSB(h, 'fast');
   h.get('fl-fast-store').click();
   assert.equal(h.imagePicker().streamFirmware,true);
   const fw = {url:'https://repo.example/firmware-k1.tar.gz',norFirmware:true};
@@ -2158,7 +2158,7 @@ test('URL store firmware selection stays in fast mode and selects NOR', async ()
 
 test('pasted Debian firmware URL defaults to NOR and leaves manually selected media editable', async () => {
   const h = harness();
-  await h.api.open(null, null, false, 'fast');
+  await openWithoutUSB(h, 'fast');
   const url = h.get('fl-fast-url'), system = h.get('fl-fast-system'), nor = h.get('fl-fast-nor');
   url.value = 'https://repo.example/Debian-13-Firmware-K3-v1.0rc3-202611270220.tar.gz';
   url.emit('input');
@@ -2196,7 +2196,7 @@ test('K1 firmware packages explain the unsupported NOR partition workflow before
 });
 
 const controlledBoard = {...board, connection_id:'uart-generation-1'};
-const scopedUSB = {target_id:'confirmed-usb', target_generation:'usb-generation-2', serial:board.serial, present:true};
+const scopedUSB = {stream_flash_extended:true,eeprom_identity_supported:true,target_id:'confirmed-usb', target_generation:'usb-generation-2', serial:board.serial, present:true};
 const otherUSB = {target_id:'unrelated-usb', target_generation:'usb-generation-1', serial:'OTHER-SN', present:true};
 const usbCapabilities = {...capabilities, stream_flash_supported:true, ram_boot_supported:true,
   nor_workspace_supported:true, storage_inventory_supported:true};
@@ -2210,6 +2210,56 @@ async function openWithoutUSB(h, operation, initialCapabilities = capabilities) 
   assert.equal(h.get('fl-target-picker').hidden, true);
   assert.equal(h.requests.some(r => r.url === '/api/flash-target' || r.payload), false);
 }
+
+test('baseline helper streams system TAR, blocks unsupported intents and keeps their original selection', async () => {
+  const h = harness(), target = {...scopedUSB,chip:'k1',stream_flash_extended:false,eeprom_identity_supported:false};
+  h.api.open(target,null,false,'fast'); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const legacy = {...usbCapabilities,chip:'k1',stream_flash_extended:false,eeprom_identity_supported:false};
+  h.take('/api/flash-target').resolve({target,capabilities:legacy}); await drain();
+  const start = h.get('fl-fast-start'), url = h.get('fl-fast-url');
+  assert.equal(h.get('fl-fast-nor-field').hidden,true);
+  assert.equal(h.get('fl-fast-checksum-field').hidden,true);
+  assert.equal(h.get('fl-fast-manual-disks').hidden,true);
+  h.get('fl-fast-store').click();
+  assert.equal(h.imagePicker().streamFirmware,false);
+  assert.equal(h.imagePicker().streamURL('https://images.example/a.zip'),false);
+  assert.throws(() => h.chooseImage({url:'https://images.example/os.tar',norFirmware:true}),/镜像包/);
+  url.value = 'https://images.example/os.zip'; url.emit('change'); start.click();
+  assert.equal(start.disabled,true);
+  assert.match(h.get('fl-fast-media-hint').textContent,/仅支持从 TAR/);
+  url.value = 'https://images.example/Debian-13-Firmware-K1-v1.tar'; url.emit('change'); start.click();
+  assert.equal(start.disabled,true);
+  assert.equal(h.get('fl-fast-system').checked,true);
+  assert.equal(h.get('fl-fast-nor-field').hidden,true);
+  url.value = 'https://images.example/os.tgz'; url.emit('change');
+  const verify = h.get('fl-fast-verify-archive'); verify.checked = true; verify.emit('change');
+  assert.equal(start.disabled,true); assert.equal(h.get('fl-fast-checksum-field').hidden,false);
+  verify.checked = false; verify.emit('change');
+  const disk = h.get('fl-fast-storage'); disk.value = 'usb:0'; disk.emit('change');
+  assert.equal(start.disabled,true);
+  assert.equal(h.requests.length,0);
+  disk.value = 'auto'; disk.emit('change');
+  assert.equal(start.disabled,false); start.click();
+  const stream = h.take('/api/flash-stream');
+  assert.equal(stream.payload.url,url.value); assert.equal(stream.payload.system_storage,'auto');
+  assert.deepEqual(stream.payload.media,['system']); assert.equal(stream.payload.verify_archive,false);
+});
+
+test('unadvertised EEPROM actions stay disabled while a baseline K3 can select its USB disk', async () => {
+  const legacy = {...usbCapabilities,chip:'k3',stream_flash_extended:false,eeprom_identity_supported:false};
+  const h = harness(), target = {...scopedUSB,chip:'k3',usb:{port_path:[1,2]}};
+  h.api.open(target); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target,capabilities:legacy}); await drain();
+  assert.equal(h.get('fl-identity').hidden,true); h.get('fl-identity-read').emit('click');
+  assert.equal(h.requests.length,0);
+  h.api.open(target,null,false,'fast'); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target,capabilities:legacy}); await drain();
+  h.get('fl-fast-manual-disks').click(); const disk = h.get('fl-fast-storage');
+  assert.ok(disk.children.at(-1).children.some(item => item.value === 'usb:3'));
+  disk.value = 'usb:3'; disk.emit('change');
+  const url = h.get('fl-fast-url'); url.value = 'https://images.example/os.tar.gz'; url.emit('input');
+  h.get('fl-fast-start').click(); assert.equal(h.take('/api/flash-stream').payload.system_storage,'usb:3');
+});
 
 async function confirmDownload(h, button, detectedCapabilities = usbCapabilities) {
   h.get(button).click();
@@ -2255,6 +2305,20 @@ test('device fast flash enters download and submits exactly one stream with one 
   h.get('fl-recover').click();
   assert.match(h.take('/api/task?request_id=').url,new RegExp(stream.payload.request_id));
   assert.equal(h.requests.some(r => r.payload),false);
+});
+
+test('a USB helper with fewer capabilities retains the requested checksum and never substitutes a write', async () => {
+  const h = harness(); await openWithoutUSB(h,'fast');
+  const url = h.get('fl-fast-url'); url.value = 'https://images.example/os.tar.gz'; url.emit('input');
+  const verify = h.get('fl-fast-verify-archive'); verify.checked = true; verify.emit('change');
+  await confirmDownload(h,'fl-fast-start',{...usbCapabilities,stream_flash_extended:false,chip:'k3'});
+  assert.equal(h.get('fl-fast-start').disabled,true);
+  assert.equal(h.get('fl-fast-checksum-field').hidden,false); assert.equal(verify.checked,true);
+  assert.equal(verify.disabled,false); assert.equal(h.requests.some(r=>r.url==='/api/flash-stream'),false);
+  verify.checked = false; verify.emit('change');
+  assert.equal(h.get('fl-fast-checksum-field').hidden,true);
+  assert.equal(h.get('fl-fast-start').disabled,false);
+  assert.equal(h.requests.some(r=>r.url==='/api/flash-stream'),false);
 });
 
 test('a rejected streaming archive carries its original URL into standard flashing', async () => {

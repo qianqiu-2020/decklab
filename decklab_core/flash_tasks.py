@@ -105,6 +105,11 @@ def _discovery(manager):
     return manager.flash_discovery
 
 
+def _flash_features(executor, argv):
+    from .flash_runner import flash_features
+    return getattr(executor, 'features', flash_features)(argv)
+
+
 def _binding_revision(binding):
     return binding.binding_revision
 
@@ -218,7 +223,10 @@ class FlashActions:
 
     def discover(self, actor='web'):
         try:
-            return response(200, _discovery(self.manager).refresh())
+            discovery = _discovery(self.manager)
+            result = discovery.refresh()
+            features = _flash_features(discovery.executor, discovery.argv)
+            return response(200, dict(result, targets=[dict(target, **features) for target in result['targets']]))
         except (TaskError, TransactionError, ValueError, OSError) as error:
             return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
 
@@ -338,8 +346,8 @@ class FlashActions:
     def capabilities(self, device, actor='web', target_id=None, target_generation=None, serial=None, *, resolve_target=False):
         try:
             target = None
+            discovery = _discovery(self.manager)
             if target_id is not None:
-                discovery = _discovery(self.manager)
                 row = discovery.get(target_id, target_generation)
                 device = discovery.view(target_id, target_generation)
                 if serial is not None and device.serial != serial:
@@ -398,6 +406,7 @@ class FlashActions:
                 result['configured'] = device.serial in book.boards
                 if resolve_target:
                     result['automatic_target'] = _discovery(self.manager).current_for_board(device.serial)
+            result.update(_flash_features(discovery.executor, discovery.argv))
             result.setdefault('board_serial', device.serial)
             result['reset_after_supported'] = bool(getattr(_services(self.manager)[1], 'supports_reset_after', False))
             result['skip_verification_supported'] = bool(getattr(_services(self.manager)[1], 'supports_skip_verification', False))
@@ -971,23 +980,25 @@ class FlashActions:
                 if original_id and family != 'k3':
                     raise TaskError('内置分区表只可用于匹配的 K3 系统镜像', 409)
                 url, store = payload['url'], self.store
+                from .flash_runner import stream_request_for_executor
+                request = {'version': 1, 'device': binding.device, 'chip_family': family, 'source_url': url,
+                           'system_storage': storage, 'reset_after': reset_after, 'memory_budget': budget}
+                if media != ['system']:
+                    request['media'] = media
+                if actor != 'web':
+                    request['restrict_source'] = True
+                elif organization_download(parsed):
+                    request['insecure_source'] = True
+                if checksum:
+                    request['archive_sha256'] = checksum
+                if verify_archive:
+                    request['verify_archive'] = True
+                if original_id:
+                    request['use_builtin_layout'] = True
+                request = stream_request_for_executor(request, _flash_features(executor, binding.argv)['stream_flash_extended'])
                 def run(context):
                     from .flash_loaders import prepare_materials
                     from .flash_runner import FlashRunnerError
-                    request = {'version': 1, 'device': binding.device, 'chip_family': family, 'source_url': url,
-                               'system_storage': storage, 'reset_after': reset_after, 'memory_budget': budget}
-                    if media != ['system']:
-                        request['media'] = media
-                    if actor != 'web':
-                        request['restrict_source'] = True
-                    elif organization_download(parsed):
-                        request['insecure_source'] = True
-                    if checksum:
-                        request['archive_sha256'] = checksum
-                    if verify_archive:
-                        request['verify_archive'] = True
-                    if original_id:
-                        request['use_builtin_layout'] = True
                     if binding.profile_data.get('bootrom_identity'):
                         materials = prepare_materials(binding, executor.stream_loader_workspace(), context.check,
                                                       getattr(executor, 'root', None))

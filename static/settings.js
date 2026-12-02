@@ -153,6 +153,7 @@
   function documentText(value) { return value ? JSON.stringify(value, null, 2) : ''; }
   function changedFields() {
     return snapshot.fields.filter(function (field) {
+      if (!inputs[field.name]) return false;
       var value = settingChoice(field.name, snapshot.configuration.environment[field.name]);
       return JSON.stringify(fieldValue(field)) !== JSON.stringify(value);
     });
@@ -272,6 +273,7 @@
   function fill(data) {
     snapshot.fields.forEach(function (field) {
       var input = inputs[field.name], value = data.environment[field.name];
+      if (!input) return;
       if (sizeFields.has(field.name)) {
         input.dataset.bytes = value;
         input.defaultValue = displaySize(value);
@@ -365,6 +367,12 @@
     if (view !== dialog) return;
     if (!pack || pack.format !== 'decklab-settings' || pack.version !== 1) throw new Error('不支持的配置包格式');
     var config = pack.configuration;
+    if (target.k3_usb_speed_supported !== true) {
+      var env = config?.environment || {}, saved = target.configuration.environment;
+      if (env.FLASH_K3_USB_SPEED === 'usb2' && saved.FLASH_K3_USB_SPEED !== 'usb2' ||
+          env.FLASH_USB2_PORTS && env.FLASH_USB2_PORTS !== saved.FLASH_USB2_PORTS)
+        throw new Error('当前刷机工具不支持导入强制 USB 2.0 设置。');
+    }
     var proposedBrowser = pack.browser == null ? null : validateBrowser(pack.browser);
     var reviewed = await request({action: 'preview', revision: target.revision, configuration: config}, nodeTarget);
     if (view !== dialog) return;
@@ -422,6 +430,8 @@
         var title = /^\d+$/.test(value) && !booleanField ? value : choiceLabels[value] || value;
         var option = el('option', title, input);
         option.value = value;
+        if (name === 'FLASH_K3_USB_SPEED' && value === 'usb2' && snapshot.k3_usb_speed_supported !== true)
+          option.disabled = true;
       });
     } else {
       input = el(name === 'PROBE_COMMAND' ? 'textarea' : 'input', null, label);
@@ -440,7 +450,14 @@
       el('small', '仅自定义浏览目录时填写。', wrapper);
     }
     if (name === 'FLASH_K3_USB_SPEED') {
-      el('small', '下次从 BootROM 加载临时刷机环境时生效。连接不稳定时可选仅 USB 2.0。', wrapper);
+      el('small', snapshot.k3_usb_speed_supported === true
+        ? '下次从 BootROM 加载临时刷机环境时生效。连接不稳定时可选仅 USB 2.0。'
+        : '当前刷机工具不支持强制 USB 2.0。请选择自动并保存。', wrapper);
+    }
+    if (name === 'FLASH_USB2_PORTS' && snapshot.k3_usb_speed_supported !== true) {
+      input.readOnly = true;
+      el('small', '当前刷机工具不支持强制 USB 2.0。可清除已保存的端口。', wrapper);
+      button(wrapper, '清空', function () { input.value = ''; changed(); });
     }
     if (name === 'BIND') el('small', '127.0.0.1 仅本机访问，0.0.0.0 监听所有网卡。', wrapper);
     if (name === 'HTTPS_PORT') el('small', '使用外部 HTTPS 代理时填 0。', wrapper);
@@ -791,7 +808,13 @@
     var nav = el('div', null, layout); nav.className = 'settings-nav'; nav.setAttribute('role', 'tablist');
     nav.setAttribute('aria-label', '配置分类');
     body = el('div', null, layout); body.className = 'settings-body';
-    var available = new Map(snapshot.fields.map(function (field) { return [field.name, field]; }));
+    var saved = snapshot.configuration.environment;
+    var available = new Map(snapshot.fields.filter(function (field) {
+      if (snapshot.k3_usb_speed_supported === true) return true;
+      if (field.name === 'FLASH_K3_USB_SPEED') return saved.FLASH_K3_USB_SPEED === 'usb2';
+      if (field.name === 'FLASH_USB2_PORTS') return !!saved.FLASH_USB2_PORTS;
+      return true;
+    }).map(function (field) { return [field.name, field]; }));
     groups.forEach(function (group) {
       if (group[0] === 'advanced') renderPreferences(nav);
       groupsPage(nav, available, group);
