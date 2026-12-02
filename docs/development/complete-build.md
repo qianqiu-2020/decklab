@@ -79,17 +79,8 @@ Windows 完整安装提供勾选安装 USB 驱动和稍后安装入口。优先�
 
 ## 干净构建与依赖许可
 
-在当前常规刷机执行器源码上依次应用 `packaging/flash-components/executor/stream-builtin-layout.patch` 与 `packaging/flash-components/executor/k3-usb-speed.patch`，得到支持 ZIP Range 和 K3 下载模式速度设置的执行器。历史 tar.gz 包的内置分区表可从已审核的本地 K3 镜像生成，每个镜像需提供发布记录中的 SHA-256。ZIP 分区表在运行时从镜像内读取。
-
-```sh
-python3 tools/build_flash_stream_layout.py /path/to/Debian-K3.tar.gz \
-  --family debian --sha256 "$approved_image_sha256" --output /path/to/debian-layouts.json
-```
-
-目录也支持 `--family bianbu` 和 `--family buildroot`。将该目录中的 JSON 数组放入执行器源码的 `internal/flashplan/stream_builtin_layouts.json`，多个镜像时合并数组。重建执行器并更新对应平台组件清单中的 SHA-256。内置目录和组件只在批准的构建中组装。
+公开构建使用本标签提供的执行器和平台清单。若更换执行器，需查明新二进制的再分发许可，更新同平台清单，并对新包重新执行实板回归。查看当前工件的扩展能力可执行 `decklab-flash --capabilities`。适用范围见[刷机工作区](../modules/flashing.md)。
 
 使用空的构建输出目录重新生成冻结运行时，再打包。Windows 可通过不带 `-LocalFast` 的脚本调用重新准备 Python 环境并运行完整验证。Linux 复用 Docker 的工具链层，MCP 运行时每次重新生成。首次联网取依赖的耗时取决于各依赖源。
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。
-
-在上述两个执行器补丁之后应用 `packaging/flash-components/executor/eeprom-identity.patch`，构建包含 `eeprom_identity` 能力的 Linux、Windows 刷机组件。执行器的 EEPROM 用例覆盖修改后的物理回读、其他字段保留、陈旧摘要、异常回执及非法输入。
