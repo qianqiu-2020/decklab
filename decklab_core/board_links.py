@@ -1,5 +1,21 @@
 """Project the collector's existing observations into one board-scoped link inventory."""
+from typing import Callable, NamedTuple
+
 from .session_base import ssh_address
+
+
+class LinkContext(NamedTuple):
+    manager: object
+    device: object
+    snapshot: dict
+    actor: str
+    flash_book: object
+
+
+class LinkAdapter(NamedTuple):
+    key: str
+    label: str
+    observe: Callable[[LinkContext], dict]
 
 
 def control_capabilities(manager, serial, actor):
@@ -23,38 +39,45 @@ def _usb_link(wiring, operation):
     return link
 
 
-def board_links(manager, device, snapshot, actor, flash_book, *, connection_only=False):
-    """Never enumerate USB, contact a board, resolve an SSH login or execute a driver here."""
-    wiring = snapshot['usb_wiring']
-    serial = snapshot.get('serial')
+def _serial(ctx):
+    snapshot = ctx.snapshot
     uart = {'state': 'connected' if snapshot.get('alive') else 'offline' if snapshot.get('last_dev') else 'unknown',
             'capabilities': ['serial'] if snapshot.get('alive') else []}
-    path = (wiring.get('serial') or {}).get('path') or snapshot.get('dev')
+    path = (snapshot['usb_wiring'].get('serial') or {}).get('path') or snapshot.get('dev')
     if path:
         uart['location'] = path
-    links = {'serial': uart}
-    if connection_only or not serial:
-        return links
+    return uart
 
-    links['adb'] = _usb_link(wiring.get('adb'), 'adb')
-    fastboot = _usb_link(wiring.get('flash'), 'flash')
+
+def _adb(ctx):
+    return _usb_link(ctx.snapshot['usb_wiring'].get('adb'), 'adb')
+
+
+def _fastboot(ctx):
+    snapshot = ctx.snapshot
+    flash_book = ctx.flash_book
+    serial = snapshot['serial']
+    fastboot = _usb_link(snapshot['usb_wiring'].get('flash'), 'flash')
     fastboot['configured'] = bool(flash_book and serial in flash_book.boards)
     if flash_book is None or fastboot['state'] == 'ambiguous' or snapshot.get('identity_error'):
         fastboot['capabilities'] = []
     elif fastboot['configured']:
-        fastboot['capabilities'] = ['flash'] if flash_book.available(serial, actor)['supported'] else []
+        fastboot['capabilities'] = ['flash'] if flash_book.available(serial, ctx.actor)['supported'] else []
         if fastboot['state'] == 'unknown':
             fastboot['state'] = 'configured'
-    store = getattr(manager, 'store', None)
+    store = getattr(ctx.manager, 'store', None)
     if fastboot['capabilities'] and store and store.has_conflict(serial):
         fastboot.update(state='ambiguous', capabilities=[])
-    links['fastboot'] = fastboot
+    return fastboot
 
+
+def _ssh(ctx):
+    snapshot = ctx.snapshot
     info = snapshot.get('info') or {}
-    with device.sessions_lock:
+    with ctx.device.sessions_lock:
         active = any(getattr(session, 'kind', 'ssh') == 'ssh'
                      and not getattr(session, 'closed', True) and getattr(session, 'fd', None) is not None
-                     for session in device.ssh_sessions.values())
+                     for session in ctx.device.ssh_sessions.values())
     address = ssh_address(info)
     if active:
         state = 'connected'
@@ -66,15 +89,35 @@ def board_links(manager, device, snapshot, actor, flash_book, *, connection_only
         state = 'last_seen'
     else:
         state = 'unknown'
-    links['ssh'] = {'state': state, 'capabilities': ['ssh'] if state in ('connected', 'observed') else []}
+    return {'state': state, 'capabilities': ['ssh'] if state in ('connected', 'observed') else []}
 
-    hardware = control_capabilities(manager, serial, actor)
+
+def _control(ctx):
+    hardware = control_capabilities(ctx.manager, ctx.snapshot['serial'], ctx.actor)
     actions = hardware['actions'] if hardware['supported'] else []
-    management = snapshot.get('management') or {}
+    management = ctx.snapshot.get('management') or {}
     if management.get('provider') and management.get('reachable'):
         state = 'connected'
     else:
         state = 'configured' if actions else 'unknown'
-    links['control'] = {'state': state, 'capabilities': ['hardware-' + action for action in actions],
-                        'providers': sorted(set(hardware['providers'].values()))}
-    return links
+    return {'state': state, 'capabilities': ['hardware-' + action for action in actions],
+            'providers': sorted(set(hardware['providers'].values()))}
+
+
+# A connection grant is tied to this serial attachment. Board adapters always
+# require board scope, even when a new transport can supply a serial terminal.
+SERIAL_ATTACHMENT = LinkAdapter('serial', '串口', _serial)
+BOARD_LINK_ADAPTERS = (
+    SERIAL_ATTACHMENT,
+    LinkAdapter('adb', 'ADB', _adb),
+    LinkAdapter('fastboot', 'Fastboot', _fastboot),
+    LinkAdapter('ssh', 'SSH', _ssh),
+    LinkAdapter('control', '板卡控制', _control),
+)
+
+
+def board_links(manager, device, snapshot, actor, flash_book, *, connection_only=False):
+    """Project existing collector observations. Never probe or interact with a board here."""
+    ctx = LinkContext(manager, device, snapshot, actor, flash_book)
+    adapters = (SERIAL_ATTACHMENT,) if connection_only or not snapshot.get('serial') else BOARD_LINK_ADAPTERS
+    return {adapter.key: {**adapter.observe(ctx), 'label': adapter.label} for adapter in adapters}

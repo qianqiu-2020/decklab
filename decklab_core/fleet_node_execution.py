@@ -50,19 +50,27 @@ def resource_id(row):
 
 def features(row):
     management = row.get('management') or {}
-    links = row.get('links') or {}
-    if 'serial' in links:
+    if 'links' in row:
+        links = row['links']
         caps = set()
-        for link in ('serial', 'ssh', 'adb', 'fastboot', 'control'):
-            caps.update(c for c in (links.get(link) or {}).get('capabilities', [])
-                        if c in CHANNELS or c in TASK_FIELDS)
+        if not isinstance(links, dict):
+            return caps, False
+        online = management.get('reachable') is True
+        for link in links.values():
+            if not isinstance(link, dict) or not isinstance(link.get('capabilities'), list):
+                continue
+            state = link.get('state')
+            if state not in ('connected', 'observed', 'configured', 'last_seen'):
+                continue
+            supported = {cap for cap in link['capabilities']
+                         if isinstance(cap, str) and (cap in CHANNELS or cap in TASK_FIELDS)}
+            caps.update(supported)
+            if state == 'connected' and (supported or not link['capabilities']):
+                online = True
         if 'serial' in caps:
             caps.update(('board-test', 'identify'))
         caps.update(channel + '-command' for channel in CHANNELS if channel in caps)
-        online = ('serial' in caps or 'adb' in caps or management.get('reachable')
-                  or (links.get('ssh') or {}).get('state') == 'connected'
-                  or (links.get('fastboot') or {}).get('state') == 'connected')
-        return caps, bool(online)
+        return caps, online
     wiring = row.get('usb_wiring') or {}
     info = row.get('info') or {}
     caps = set()
@@ -133,13 +141,14 @@ class StationExecutor:
         for sn, row in self.devices().items():
             if not config['share_all'] and sn not in config['shared_serials']:
                 continue
-            caps, available = features(row)
-            links = row.get('links') or {}
+            caps, online = features(row)
+            available = online
+            legacy = 'links' not in row
             query = {'serial': sn, 'key': row['key'], 'connection_id': row['connection_id']}
             mgmt = row.get('management') or {}
             if available:
                 try:
-                    if 'control' not in links:
+                    if legacy:
                         hardware = self.request('/api/hardware', query=query)
                         actions = set(hardware['actions'])
                         if mgmt.get('provider') == 'redfish':
@@ -149,7 +158,7 @@ class StationExecutor:
                     available = not (row.get('busy') or row.get('operation') or owner)
                 except (FleetError, KeyError, TypeError):
                     available = False
-            if 'fastboot' not in links and mgmt.get('provider') != 'redfish' and features(row)[1]:
+            if legacy and mgmt.get('provider') != 'redfish' and online:
                 try:
                     flash = self.request('/api/flash-capabilities', query=query)
                     if flash.get('supported') is True:
@@ -458,7 +467,7 @@ class StationExecutor:
         caps, online = features(row)
         if rid != cmd.get('resource_id') or not online:
             raise FleetError('工位资源当前不可用', 409)
-        if 'control' in (row.get('links') or {}) and not set(allowed).issubset(caps):
+        if 'links' in row and not set(allowed).issubset(caps):
             raise FleetError('工位设备能力已变更', 409, 'not-issued')
         if not saved:
             project = args.get('project', '')

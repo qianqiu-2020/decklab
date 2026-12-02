@@ -863,7 +863,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_devices(ctx: Context) -> dict[str, Any]:
-        """List permitted devices and their observed serial, ADB, Fastboot, SSH and board-control links. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe."""
+        """List permitted devices, observed links and available capabilities. Connection-only grants expose their serial attachment. Listing reuses collector observations without starting a probe."""
         return call(ctx, adapter.devices)
 
     @server.tool(annotations=read_only, structured_output=True)

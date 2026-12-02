@@ -1,13 +1,18 @@
 """Shared device inventory stays read-only and scoped across Web and remote MCP."""
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from decklab_core import board_links as inventory
 from decklab_core.board_links import board_links
+from decklab_core.mcp_host import MCPHost
 from decklab_core.models import Board
 from decklab_mcp import Adapter, Settings
 from test_connection_access import api_request, protected_connection
+from test_native_mcp import BINARY
 
 
 class BoardLinksTests(unittest.TestCase):
@@ -40,7 +45,7 @@ class BoardLinksTests(unittest.TestCase):
         self.assertEqual(self.links()['fastboot']['capabilities'], ['flash'])
         self.book.boards['SAMPLE-A'] = {}
         self.assertEqual(self.links('agent:test')['fastboot'],
-                         {'state':'connected', 'capabilities':[], 'location':'2-3', 'configured':True})
+                         {'state':'connected', 'capabilities':[], 'location':'2-3', 'configured':True, 'label':'Fastboot'})
         self.manager.store.has_conflict = lambda serial: True
         self.assertEqual(self.links()['fastboot']['state'], 'ambiguous')
         self.assertEqual(self.links()['fastboot']['capabilities'], [])
@@ -54,19 +59,27 @@ class BoardLinksTests(unittest.TestCase):
         links = self.links('agent:test')
         self.assertEqual(links['serial']['state'], 'unknown')
         self.assertEqual(links['ssh']['state'], 'connected')
-        self.assertEqual(links['control'], {'state':'connected', 'capabilities':['hardware-reset'], 'providers':['redfish']})
+        self.assertEqual(links['control'], {'state':'connected', 'capabilities':['hardware-reset'],
+                                            'providers':['redfish'], 'label':'板卡控制'})
         self.device.ssh_sessions['original'].closed = True
         self.assertEqual(self.links()['ssh']['capabilities'], [])
         self.assertIn('hardware-enter-download', self.links()['control']['capabilities'])
 
+    @staticmethod
+    def attach_board(fixture):
+        device = fixture.device
+        record = fixture.manager.store.bind({
+            'serial': 'SAMPLE-BOARD', 'hostname': 'board-one', 'identity_status': 'confirmed',
+            'serial_source': 'device-tree'}, device.by_path, device.dev)
+        board = Board(record)
+        fixture.manager.boards[board.serial] = board
+        board.attach(device)
+        return board
+
     def test_http_and_mcp_reuse_same_discovery_with_existing_scope(self):
         with protected_connection() as fixture:
+            board = self.attach_board(fixture)
             device = fixture.device
-            record = fixture.manager.store.bind({'serial':'SAMPLE-BOARD', 'hostname':'board-one',
-                'identity_status':'confirmed', 'serial_source':'device-tree'}, device.by_path, device.dev)
-            board = Board(record)
-            fixture.manager.boards[board.serial] = board
-            board.attach(device)
             grant, _ = fixture.grant_store.issue('device', device.serial)
             adapter = Adapter(Settings(url=fixture.url, token=grant))
             with mock.patch.object(fixture.manager.adb_discovery, 'start', side_effect=AssertionError('scan')), \
@@ -81,3 +94,41 @@ class BoardLinksTests(unittest.TestCase):
                 self.assertEqual(set(conn_view['links']), {'serial'})
                 self.assertEqual(conn_view['connection_id'], device.connection_id)
                 fixture.probe.assert_not_called()
+
+    @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
+    def test_registered_adapter_visible_in_web_and_http_mcp_only_to_board_grants(self):
+        observe = mock.Mock(return_value={'state': 'connected', 'capabilities': ['ssh']})
+        extra = inventory.LinkAdapter('debug_lan', '调试网口', observe)
+        adapters = inventory.BOARD_LINK_ADAPTERS + (extra,)
+        with mock.patch.object(inventory, 'BOARD_LINK_ADAPTERS', adapters), \
+                tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
+                mock.patch.object(MCPHost, '_native_gateway', return_value=Path(BINARY)), \
+                protected_connection() as fixture, MCPHost(fixture.url) as host:
+            fixture.control.mcp_host = host
+            code, unidentified = api_request(fixture.url, '/api/devices', fixture.owner_token)
+            self.assertEqual(code, 200)
+            self.assertEqual(set(unidentified['devices'][0]['links']), {'serial'})
+            observe.assert_not_called()
+            board = self.attach_board(fixture)
+            token, _ = fixture.grant_store.issue('device', board.serial)
+            code, web_view = api_request(fixture.url, '/api/devices', fixture.owner_token)
+            self.assertEqual(code, 200)
+            expected = {'state': 'connected', 'capabilities': ['ssh'], 'label': '调试网口'}
+            self.assertEqual(web_view['devices'][0]['links']['debug_lan'], expected)
+            self.assertEqual(observe.call_count, 1)
+            for credential, board_access in ((token, True), (fixture.token, False)):
+                code, result = api_request(fixture.url, '/mcp', credential, payload={
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': 'list_devices', 'arguments': {}}}, headers={
+                        'MCP-Protocol-Version': '2025-11-25', 'Accept': 'application/json, text/event-stream'})
+                self.assertEqual(code, 200)
+                device, = result['result']['structuredContent']['devices']
+                if board_access:
+                    self.assertEqual(device['serial'], board.serial)
+                    self.assertEqual(device['links']['debug_lan'], expected)
+                else:
+                    self.assertEqual(set(device['links']), {'serial'})
+                    self.assertEqual(device['connection_id'], fixture.device.connection_id)
+                self.assertEqual(observe.call_count, 2)
+            fixture.probe.assert_not_called()
+            fixture.send.assert_not_called()

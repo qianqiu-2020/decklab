@@ -134,6 +134,56 @@ class FleetNodeTests(unittest.TestCase):
         self.rows[0]['info']['identity_status'] = 'provisional'
         self.assertEqual(self.executor.inventory(self.node.snapshot()), [])
 
+    def test_shared_link_capabilities_follow_the_operation_not_the_adapter_name(self):
+        self.register()
+        self.rows[0].update(alive=False, input_owner=None, links={
+            'debug_lan': {'label': 'Debug LAN', 'state': 'connected', 'capabilities': ['ssh', 'host-shell']},
+            'relay': {'state': 'configured', 'capabilities': ['hardware-reset']},
+        })
+        resource, = self.executor.inventory(self.node.snapshot())
+        self.assertTrue(resource['available'])
+        self.assertEqual(resource['capabilities'], ['hardware-reset', 'ssh', 'ssh-command'])
+        self.assertEqual(self.collector.calls, [('/api/devices', 'GET')])
+        for cap in ('host-shell', 'serial', 'flash'):
+            with self.subTest(cap=cap):
+                denied = self.send(self.claim([cap]))
+                self.assertEqual(denied['result']['code'], 'not-issued')
+        self.assertFalse(any(route == '/api/input-claim' for route, _ in self.collector.calls))
+        self.assertEqual(self.send(self.claim(['ssh-command']))['status'], 'ok')
+
+    def test_invalid_links_do_not_fall_back_to_legacy_grants(self):
+        self.register()
+        self.rows[0].update(input_owner=None, ssh_settings={'saved': True}, flash_connected=True)
+        malformed = {
+            'missing': {'capabilities': ['ssh']},
+            'invalid_state': {'state': [], 'capabilities': ['serial']},
+            'ambiguous': {'state': 'ambiguous', 'capabilities': ['flash']},
+            'no_list': {'state': 'connected', 'capabilities': {'hardware-reset': True}},
+            'invalid_caps': {'state': 'connected', 'capabilities': [None, ['flash'], {'ssh': True}]},
+            'wrong_link': 'adb',
+        }
+        for links in (None, [], {}, malformed):
+            with self.subTest(links=links):
+                self.rows[0]['links'] = links
+                self.collector.calls.clear()
+                resource, = self.executor.inventory(self.node.snapshot())
+                self.assertFalse(resource['available'])
+                self.assertEqual(resource['capabilities'], [])
+                self.assertEqual(self.collector.calls, [('/api/devices', 'GET')])
+                self.assertEqual(self.send(self.claim(['serial']))['status'], 'failed')
+                self.assertFalse(any(route == '/api/input-claim' for route, _ in self.collector.calls))
+
+    def test_station_without_links_uses_legacy_hardware_and_flash_queries(self):
+        self.register()
+        self.rows[0].update(input_owner=None, ssh_settings={'saved': True},
+                            usb_wiring={'adb': {'state': 'verified'}})
+        resource, = self.executor.inventory(self.node.snapshot())
+        self.assertTrue(resource['available'])
+        expected = {'serial', 'board-test', 'identify', 'adb-command', 'ssh-command'}
+        self.assertTrue(expected.issubset(resource['capabilities']))
+        self.assertIn(('/api/hardware', 'GET'), self.collector.calls)
+        self.assertIn(('/api/flash-capabilities', 'GET'), self.collector.calls)
+
     def test_replicas_compare_revision_under_the_same_config_lock(self):
         other = FleetNode(self.base, self.collector.connection, transport=self.node.transport)
         self.addCleanup(other.close)
