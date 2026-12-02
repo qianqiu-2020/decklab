@@ -1,0 +1,227 @@
+// Command decklab-mcp-gateway serves the authenticated Web process on loopback.
+// The control process retains board leases, device checks and tool implementations.
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type bridge struct {
+	base, key string
+	client    *http.Client
+}
+
+func newBridge(base, key string) (*bridge, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || len(key) < 32 {
+		return nil, errors.New("invalid private bridge configuration")
+	}
+	return &bridge{base: base, key: key, client: &http.Client{
+		Transport:     &http.Transport{},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       3610 * time.Second,
+	}}, nil
+}
+
+func (b *bridge) post(ctx context.Context, path string, payload []byte, headers http.Header, out any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, b.base+path, bytes.NewReader(payload))
+	if err != nil {
+		return errors.New("invalid private bridge URL")
+	}
+	request.Header.Set("X-DeckLab-Bridge-Key", b.key)
+	request.Header.Set("Content-Type", "application/json")
+	for _, name := range []string{"Authorization", "X-DeckLab-MCP-Owner"} {
+		if value := headers.Get(name); value != "" {
+			request.Header.Set(name, value)
+		}
+	}
+	response, err := b.client.Do(request)
+	if err != nil {
+		return errors.New("DeckLab control bridge unavailable; check the original operation before retrying")
+	}
+	defer response.Body.Close()
+	const maxResult = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxResult+1))
+	if err != nil || len(data) > maxResult || response.StatusCode != http.StatusOK || json.Unmarshal(data, out) != nil {
+		return errors.New("invalid DeckLab control bridge reply; check the original operation before retrying")
+	}
+	return nil
+}
+
+type catalog struct {
+	Instructions string      `json:"instructions"`
+	OwnerTools   []string    `json:"ownerTools"`
+	Tools        []*mcp.Tool `json:"tools"`
+}
+
+func toolError(message string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: message}}}
+}
+
+func (b *bridge) handler(tool *mcp.Tool) (mcp.ToolHandler, error) {
+	data, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		return nil, err
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(data, &schema); err != nil {
+		return nil, err
+	}
+	validator, err := schema.Resolve(nil)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		args := req.Params.Arguments
+		if len(args) == 0 {
+			args = json.RawMessage("{}")
+		}
+		var instance any
+		if json.Unmarshal(args, &instance) != nil || validator.Validate(instance) != nil {
+			return toolError("Invalid arguments for " + tool.Name + "; see the tool's input schema"), nil
+		}
+		if req.Extra == nil || req.Extra.Header.Get("Authorization") == "" {
+			return toolError("Missing request credential"), nil
+		}
+		payload, err := json.Marshal(struct {
+			Name string          `json:"name"`
+			Args json.RawMessage `json:"arguments"`
+		}{tool.Name, args})
+		if err != nil {
+			return nil, err
+		}
+		var raw json.RawMessage
+		if err := b.post(ctx, "/call", payload, req.Extra.Header, &raw); err != nil {
+			return toolError(err.Error()), nil
+		}
+		var result mcp.CallToolResult
+		if err := json.Unmarshal(raw, &result); err != nil {
+			return nil, errors.New("invalid control tool result")
+		}
+		// Preserve 64-bit offsets and counters when relaying structured JSON.
+		if result.StructuredContent != nil {
+			var exact struct {
+				Data json.RawMessage `json:"structuredContent"`
+			}
+			if err := json.Unmarshal(raw, &exact); err != nil {
+				return nil, err
+			}
+			result.StructuredContent = exact.Data
+		}
+		return &result, nil
+	}, nil
+}
+
+func service(b *bridge, proxyKey string) (http.Handler, error) {
+	var c catalog
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := b.post(ctx, "/catalog", nil, nil, &c); err != nil {
+		return nil, err
+	}
+	if len(c.Tools) == 0 || len(proxyKey) < 32 {
+		return nil, errors.New("missing control tool catalog or gateway key")
+	}
+	impl := &mcp.Implementation{Name: "DeckLab", Version: "0.1.0"}
+	options := &mcp.ServerOptions{Instructions: c.Instructions}
+	scoped, owner := mcp.NewServer(impl, options), mcp.NewServer(impl, options)
+	restricted := make(map[string]bool)
+	for _, name := range c.OwnerTools {
+		restricted[name] = true
+	}
+	for _, tool := range c.Tools {
+		handler, err := b.handler(tool)
+		if err != nil {
+			return nil, fmt.Errorf("invalid tool schema for %s: %w", tool.Name, err)
+		}
+		owner.AddTool(tool, handler)
+		if !restricted[tool.Name] {
+			scoped.AddTool(tool, handler)
+		}
+	}
+	mcpHandler := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		if r.Header.Get("X-DeckLab-MCP-Owner") == "1" {
+			return owner
+		}
+		return scoped
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" || r.URL.RawQuery != "" {
+			http.NotFound(w, r)
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-DeckLab-Gateway-Key")), []byte(proxyKey)) != 1 ||
+			!strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "DeckLab credential required", http.StatusUnauthorized)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 65536)
+		mcpHandler.ServeHTTP(w, r)
+	}), nil
+}
+
+func run() error {
+	ready := flag.String("ready-file", "", "private host readiness file")
+	flag.Parse()
+	if *ready == "" || flag.NArg() != 0 {
+		return errors.New("a private readiness file from DeckLab is required")
+	}
+	b, err := newBridge(os.Getenv("DECKLAB_MCP_BRIDGE_URL"), os.Getenv("DECKLAB_MCP_BRIDGE_KEY"))
+	if err != nil {
+		return err
+	}
+	handler, err := service(b, os.Getenv("DECKLAB_MCP_GATEWAY_KEY"))
+	if err != nil {
+		return err
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	info, err := json.Marshal(map[string]any{"host": "127.0.0.1", "port": listener.Addr().(*net.TCPAddr).Port})
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*ready+".tmp", info, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(*ready+".tmp", *ready); err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	go func() {
+		// The supervisor holds the write end until exit, including abrupt exits on Windows.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		_ = srv.Close()
+	}()
+	err = srv.Serve(listener)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

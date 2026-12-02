@@ -1,0 +1,73 @@
+"""Record exact shared component inputs and artifact hashes for a downstream build."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+
+COMPONENTS = {
+    'fleet-center': ('decklab_fleet/__init__.py', 'decklab_fleet/__main__.py',
+                    'decklab_fleet/store.py', 'decklab_fleet/http.py', 'decklab_fleet/frontend.py',
+                    'decklab_fleet/ui/index.html', 'decklab_fleet/ui/style.css', 'decklab_fleet/ui/app.js',
+                    'tools/build_fleet_center.py', 'LICENSE', 'NOTICE'),
+    'mcp-gateway': ('native/mcp-gateway/go.mod', 'native/mcp-gateway/go.sum',
+                   'native/mcp-gateway/main.go', 'native/mcp-gateway/main_test.go',
+                   'tools/build_native_gateway.py'),
+}
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def file_sha(path):
+    result = hashlib.sha256()
+    with path.open('rb') as src:
+        for block in iter(lambda: src.read(1024 * 1024), b''):
+            result.update(block)
+    return result.hexdigest()
+
+
+def build_record(repo, commit, tree, artifacts):
+    if not re.fullmatch('[a-f0-9]{40}|[a-f0-9]{64}', commit):
+        raise ValueError('Supply the full reviewed Git commit ID')
+    def git(*args):
+        return subprocess.check_output(('git', '-C', str(repo), *args))
+    if git('rev-parse', '--verify', commit + '^{commit}').decode().strip() != commit:
+        raise ValueError('Supply a commit object')
+    # Go compiles all matching package files. Catch files added outside the
+    # recorded set, including platform-specific .go, assembly and embed inputs.
+    package = 'native/mcp-gateway'
+    known = set(git('ls-tree', '-r', '--name-only', commit, '--', package).decode().splitlines())
+    actual = {p.relative_to(tree).as_posix() for p in (tree / package).rglob('*')
+              if p.is_file() or p.is_symlink()}
+    if known != actual:
+        raise ValueError('Gateway package file set differs from reviewed commit')
+    components = {}
+    for component, items in COMPONENTS.items():
+        sources = {}
+        for item in items:
+            expected = sha(git('show', commit + ':' + item))
+            if expected != file_sha(tree / item):
+                raise ValueError('Shared input differs from the reviewed commit: ' + item)
+            sources[item] = expected
+        components[component] = sources
+    files = {}
+    for artifact in artifacts:
+        if artifact.name in files:
+            raise ValueError('Duplicate artifact filename: ' + artifact.name)
+        files[artifact.name] = file_sha(artifact)
+    return {'format': 1, 'reviewed_component_commit': commit, 'components': components,
+            'build_version_source_sha256': file_sha(tree / 'decklab_core/version.py'), 'artifacts': files}
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--review-repo', required=True, type=Path)
+    parser.add_argument('--commit', required=True)
+    parser.add_argument('--build-tree', required=True, type=Path)
+    parser.add_argument('--artifact', required=True, action='append', type=Path)
+    options = parser.parse_args()
+    print(json.dumps(build_record(options.review_repo, options.commit, options.build_tree, options.artifact),
+                     indent=2, sort_keys=True))

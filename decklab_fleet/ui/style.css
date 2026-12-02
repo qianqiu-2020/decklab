@@ -1,0 +1,56 @@
+:root {
+  color-scheme: light dark;
+  font: 15px/1.55 Inter, "Segoe UI", system-ui, sans-serif;
+  color: #233343; background: #f4f7fa;
+  --panel: #fff; --border: #c8d4df; --muted: #586e80; --link: #205f91; --hover: #e6f1f9;
+}
+* {box-sizing: border-box}
+body {margin: 0}
+[hidden] {display: none !important}
+.top {background: #182d3f; color: #fff; display: flex; align-items: center; gap: 1rem; padding: .8rem clamp(1rem, 5vw, 4rem)}
+.wordmark {font-size: 1.35rem; font-weight: 720; letter-spacing: -.035em}
+#logout {margin-left: auto}
+main {max-width: 78rem; margin: auto; padding: 1.25rem clamp(1rem, 3vw, 2.5rem) 3rem}
+h1 {font-size: 1.8rem}
+h2 {font-size: 1.2rem}
+h3 {font-size: 1.02rem}
+h1, h2, h3 {margin: 0 0 .7rem}
+#login {max-width: 34rem; margin: 8vh auto 1rem}
+form, #allocation-actions, .section-title {display: flex; gap: .75rem; flex-wrap: wrap; align-items: end}
+.section-title {align-items: center; justify-content: space-between; margin: 1.2rem 0 .6rem}
+.section-title h1, .section-title h2 {margin: 0}
+label {display: grid; gap: .25rem; font-size: .91rem; color: var(--muted)}
+input, textarea, select, button {font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--border); border-radius: .4rem; padding: .42rem .7rem; min-width: 0}
+input, select, textarea {width: 100%}
+button {cursor: pointer; color: var(--link); font-weight: 580}
+button:hover:not(:disabled), button[aria-current=true] {background: var(--hover)}
+button:disabled {opacity: .55; cursor: default}
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {outline: 2px solid #3f8ac4; outline-offset: 2px}
+button[type=submit] {background: #245e8b; color: #fff; border-color: #245e8b}
+button[type=submit]:hover:not(:disabled) {background: #16496f}
+.top button {background: transparent; color: #fff}
+.top button:hover:not(:disabled) {background: #2b495f}
+.panel {background: var(--panel); border: 1px solid var(--border); border-radius: .6rem; padding: 1rem; margin-bottom: 1rem}
+.table-wrap {overflow: auto; padding: .25rem 1rem}
+table {width: 100%; text-align: left; border-collapse: collapse}
+th, td {padding: .6rem .35rem; vertical-align: top; border-bottom: 1px solid var(--border); overflow-wrap: anywhere}
+th {color: var(--muted); font-weight: 520}
+tr:last-child td {border: 0}
+small {display: block; color: var(--muted)}
+#status {margin: .5rem 0; overflow-wrap: anywhere}
+#status:empty {display: none}
+#status.error {color: #b23238}
+.split {display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: 1rem}
+ul {list-style: none; padding: 0; margin: 0}
+li + li {margin-top: .35rem}
+li button {width: 100%; text-align: left; overflow-wrap: anywhere}
+#summary, footer {color: var(--muted); overflow-wrap: anywhere}
+#lease-form input, #request-form input[type=number] {max-width: 8em}
+#operation-form, #history {margin-top: 1rem; border-top: 1px solid var(--border); padding-top: .8rem}
+#operation-form h3, #operation-form label:has(textarea) {width: 100%}
+pre {white-space: pre-wrap; overflow-wrap: anywhere; max-height: 26rem; overflow: auto; background: #172632; color: #ecf4fa; padding: .75rem; border-radius: .4rem}
+@media (max-width: 650px) {.split {display: block} th, td {padding: .45rem .15rem} .top {gap: .6rem}}
+@media (prefers-color-scheme: dark) {
+  :root {color: #dce7ee; background: #15232c; --panel: #1c303e; --border: #405564; --muted: #afc0cd; --link: #a6ceec; --hover: #274454}
+  #status.error {color: #ffa7ab}
+}

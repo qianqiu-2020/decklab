@@ -1,0 +1,43 @@
+"""Build the standalone resource center for hosts with Python 3.10 or newer."""
+import argparse
+import os
+import tempfile
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ASSETS = ('__init__.py', '__main__.py', 'frontend.py', 'http.py', 'store.py',
+          'ui/index.html', 'ui/app.js', 'ui/style.css')
+
+
+def build(output):
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as target:
+            name = Path(target.name)
+            target.write(b'#!/usr/bin/env python3\n')
+            with zipfile.ZipFile(target, 'w') as archive:
+                content = {'__main__.py': b'from decklab_fleet.__main__ import main\nmain()\n'}
+                # The center shares the station's release version without starting a collector.
+                content['decklab_core/__init__.py'] = b''
+                for shared in ('decklab_core/version.py', 'LICENSE', 'NOTICE'):
+                    content[shared] = (ROOT / shared).read_bytes()
+                for item in ASSETS:
+                    content['decklab_fleet/' + item] = (ROOT / 'decklab_fleet' / item).read_bytes()
+                for path, data in content.items():
+                    member = zipfile.ZipInfo(path)
+                    member.external_attr = 0o644 << 16
+                    archive.writestr(member, data, compress_type=zipfile.ZIP_DEFLATED)
+        name.chmod(0o755)
+        os.replace(name, output)
+    finally:
+        if name is not None:
+            name.unlink(missing_ok=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('output', type=Path)
+    build(parser.parse_args().output)
