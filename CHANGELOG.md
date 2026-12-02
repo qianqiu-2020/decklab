@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.111] - 2026-12-03
+
 ### Changed
 
 - A workstation can expose authorized board links through Streamable HTTP MCP,
@@ -486,7 +488,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.111...HEAD
+[1.19.111]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.111
 [1.19.50]: https://github.com/qianqiu-2020/decklab/compare/v1.19.15...v1.19.50
 [1.19.15]: https://github.com/qianqiu-2020/decklab/compare/v1.19.2...v1.19.15
 [1.19.2]: https://github.com/qianqiu-2020/decklab/compare/v1.19.0...v1.19.2
