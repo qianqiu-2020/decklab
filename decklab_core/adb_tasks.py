@@ -22,7 +22,6 @@ from .transactions import TransactionError
 
 
 OUTPUT_BYTES = 4096
-ADB_ENV = {'ADB_SERVER_SOCKET': 'tcp:127.0.0.1:5037'}
 
 
 def serial_window(device):
@@ -97,6 +96,8 @@ class BoardCommand:
         claimed = False
         if self.stdin is not None:
             receipt.update(stdin_size=self.stdin['size'], stdin_sha256=self.stdin['sha256'])
+            if self.stdin.get('name') == 'titanx-case-command':
+                receipt['stdin_role'] = 'command'
 
         def save(outcome=None):
             context.store.update(context.id, result=result, outcome=outcome)
@@ -132,8 +133,9 @@ class BoardCommand:
                 channel = command_channel(self, endpoint, context)
             with source as input_stream, channel as argv:
                 # Keep the uploaded source alongside the verified digest for case inspection.
-                if (claimed and self.stdin.get('name') == 'titanx-case-script'
-                        and self.command.startswith("file='/tmp/shell-cases/")):
+                if claimed and (receipt.get('stdin_role') == 'command' or
+                        (self.stdin.get('name') == 'titanx-case-script'
+                         and self.command.startswith("file='/tmp/shell-cases/"))):
                     receipt['script_preview'] = input_stream.read(65536).decode('utf-8', 'replace')
                     input_stream.seek(0)
                 context.check()
@@ -148,7 +150,7 @@ class BoardCommand:
                         process = WindowsSSHCommand(argv, command, input_stream)
                     else:
                         process = subprocess.Popen([*argv, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            stdin=input_stream, env={**os.environ, **ADB_ENV})
+                            stdin=input_stream, env={**os.environ, 'ADB_SERVER_SOCKET': platform_tools.LOCAL_ADB_SOCKET})
                 except OSError as error:
                     receipt['state'] = 'unavailable'
                     result['cleanup_confirmed'] = True

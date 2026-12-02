@@ -5,6 +5,7 @@ Every writer must use this controller for the exclusion guarantee to apply.
 """
 from contextlib import contextmanager
 import hashlib
+import re
 import secrets
 import threading
 import time
@@ -133,11 +134,13 @@ class BoardInputOwnership:
                 and row['actor'] == actor and (actor != 'web' or row['client_id'] == client_id)
                 and secrets.compare_digest(row['token_hash'], hashlib.sha256(proof['token'].encode()).hexdigest()))
 
-    def check(self, serial, actor=None, client_id=None):
+    def check(self, serial, actor=None, client_id=None, *, required=False):
         if not serial:
             return
         context = getattr(self.local, 'context', None)
         proof = context[2] if context else None
+        if required and proof is None:
+            raise self._error('需要当前板卡的执行占用', 'lease-required')
         if actor is None:
             actor = context[0] if context else 'service'
         if client_id is None:
@@ -173,13 +176,31 @@ class BoardInputOwnership:
         if active:
             raise self._error('开发板后台任务尚未结束', 'busy')
 
-    def claim(self, serial, actor, client_id='', ttl=300):
+    def claim(self, serial, actor, client_id='', ttl=300, *, fleet_claim=None, connection_id=''):
         self._ttl(ttl)
         if serial not in getattr(self.manager, 'boards', {}):
             raise self._error('执行占用需要已登记的板卡身份', 'not-found', 404)
-        token, lease_id = secrets.token_urlsafe(32), secrets.token_hex(16)
+        if fleet_claim is None:
+            token, lease_id = secrets.token_urlsafe(32), secrets.token_hex(16)
+        else:
+            if (not actor.startswith('fleet/') or not connection_id or not isinstance(fleet_claim, dict)
+                    or set(fleet_claim) != {'id', 'token', 'expires_before'}
+                    or type(fleet_claim['expires_before']) is not int or not 0 <= fleet_claim['expires_before'] <= 2**63-1
+                    or not isinstance(fleet_claim['id'], str) or not re.fullmatch('[0-9a-f]{32}', fleet_claim['id'])
+                    or not isinstance(fleet_claim['token'], str)
+                    or not re.fullmatch('[a-zA-Z0-9_-]{43}', fleet_claim['token'])):
+                raise self._error('无效的中心分配证明', 'invalid-lease', 400)
+            token, lease_id = fleet_claim['token'], fleet_claim['id']
         with self.maintenance._lock, self._transaction():
             row = self._row(serial)
+            if fleet_claim is not None:
+                prior = self.store.db.execute('SELECT * FROM fleet_claims WHERE id=?', (lease_id,)).fetchone()
+                if prior:
+                    proof = {'id': lease_id, 'generation': prior['generation'], 'token': token}
+                    if (prior['connection_id'] == connection_id and prior['serial'] == serial and row
+                            and row['state'] == 'active' and self._matches(row, actor, client_id, proof)):
+                        return {'ok': True, 'input_owner': self._public(row), 'execution_lease': proof}
+                    raise self._error('原分配已失效，请核对工位占用', 'stale-lease')
             if row is not None and row['state'] != 'released':
                 raise self._error('已有板级执行占用；请查询原占用，不重复申请')
             self._idle(serial)
@@ -189,11 +210,19 @@ class BoardInputOwnership:
             except TaskError as error:
                 raise self._error(str(error), 'busy', error.status) from None
             now = time.time()
+            expires = now + ttl
+            if fleet_claim and fleet_claim['expires_before']:
+                expires = min(expires, fleet_claim['expires_before'])
+                if expires <= now:
+                    raise self._error('分配已到期，工位尚未签发占用', 'not-issued', 409)
             generation = row['generation'] + 1 if row else 1
+            if fleet_claim is not None:
+                self.store.db.execute('INSERT INTO fleet_claims(id,serial,connection_id,actor,generation) '
+                                      'VALUES(?,?,?,?,?)', (lease_id, serial, connection_id, actor, generation))
             self.store.db.execute('INSERT OR REPLACE INTO board_input_owners '
                 '(serial,id,actor,client_id,generation,token_hash,state,expires,updated) VALUES(?,?,?,?,?,?,?,?,?)',
                 (serial, lease_id, actor, client_id if actor == 'web' else '', generation,
-                 hashlib.sha256(token.encode()).hexdigest(), 'active', now + ttl, now))
+                 hashlib.sha256(token.encode()).hexdigest(), 'active', expires, now))
             result = self._public(self._row(serial))
             self.store.db.execute('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',
                                   (serial, now, actor, 'input-claim-board', lease_id))

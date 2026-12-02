@@ -8,6 +8,8 @@ const {serialize} = require('./terminal_snapshot');
 global.window = {};
 require('../static/serial-progress.js');
 const terminals = new Map();
+const maxPendingControl = 1024 * 1024;
+const cancelControl = Buffer.from([0x18]);
 
 // A screen snapshot cannot serialize an unfinished control string or UTF-8
 // character. Reapply only that pending prefix before the subsequent bytes.
@@ -195,7 +197,12 @@ async function handle(m) {
       bytes = Buffer.from(s.progress.rewrite(bytes.toString('latin1')), 'latin1');
     }
     s.carry = carryAfter(s.carry, bytes);
-    if (s.carry.length > 1024 * 1024) throw new Error('unfinished terminal control exceeds 1 MiB');
+    if (s.carry.length > maxPendingControl) {
+      // Cancel the unfinished sequence in both the canonical screen and its
+      // viewers. The capture and byte offset still reflect the original input.
+      bytes = Buffer.concat([bytes, cancelControl]);
+      s.carry = Buffer.alloc(0);
+    }
     bytesForRender = bytes;
     await new Promise(resolve => s.term.write(bytes, resolve));
     s.live = false; s.off = m.off;

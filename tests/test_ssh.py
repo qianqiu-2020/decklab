@@ -2,11 +2,12 @@
 import errno
 import io
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from decklab_core import sessions as decklab
-from decklab_core import session_base
+from decklab_core import session_base, transport
 
 REAL_OPEN_LOG = decklab.SshSession._open_log
 
@@ -87,6 +88,11 @@ class SshDiagnosticTests(unittest.TestCase):
 class SshSessionTests(unittest.TestCase):
     def setUp(self):
         self.sessions = []
+        # Only intercept the SSH adapter's fake PTY descriptors. The terminal
+        # parser still opens and closes real pipes to its Node worker.
+        os_adapter = mock.patch.object(decklab, 'os', SimpleNamespace(**vars(decklab.os)))
+        os_adapter.start()
+        self.addCleanup(os_adapter.stop)
         self.patches = [
             mock.patch.object(decklab.SshSession, '_open_log'),
             mock.patch.object(decklab.os, 'close'),
@@ -95,7 +101,7 @@ class SshSessionTests(unittest.TestCase):
             mock.patch.object(decklab.subprocess, 'Popen', side_effect=AssertionError('real SSH forbidden')),
             mock.patch.object(decklab.os, 'set_blocking'),
             mock.patch.object(decklab.fcntl, 'ioctl'),
-            mock.patch.object(decklab.os, 'makedirs'),
+            mock.patch.object(session_base.os, 'makedirs'),
         ]
         self.mocks = [p.start() for p in self.patches]
 
@@ -279,7 +285,7 @@ class SshSessionTests(unittest.TestCase):
             sent.append(bytes(data[:1]))
             return 1
 
-        with mock.patch.object(decklab.os, 'write', side_effect=short_write):
+        with mock.patch.object(transport, 'os', SimpleNamespace(write=short_write)):
             self.assertTrue(session.write('中文'))
         self.assertEqual(b''.join(sent), '中文'.encode('utf-8'))
 

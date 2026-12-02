@@ -17,6 +17,10 @@
         autoFontSize = false;
       }
     } catch (_) {}
+    function updateArchiveFontSize() {
+      $('d-archive').style?.setProperty?.('--terminal-font-size', preferredFontSize + 'px');
+    }
+    updateArchiveFontSize();
     function isCurrent(ctx) {
       return !!ctx && view === ctx && ctx.gen === loopGen;
     }
@@ -59,10 +63,11 @@
 
     function installTouchScroll(ctx) {
       if (!global.PointerEvent || ctx.sid !== 'serial' && ctx.kind !== 'log') return;
-      var host = $('d-term'), gesture = null, suppressTap = false;
+      var host = $('d-term'), viewport = host.parentElement, gesture = null, suppressTap = false;
       function canScroll() {
         return isCurrent(ctx) && !(host.classList.contains('terminal-fixed-zoom')
           && (host.scrollHeight > host.clientHeight || host.scrollWidth > host.clientWidth))
+          && (!viewport || viewport.scrollHeight <= viewport.clientHeight)
           && ctx.term.buffer.active.type === 'normal'
           && ctx.term.modes.mouseTrackingMode === 'none';
       }
@@ -137,14 +142,24 @@
       $('b-rescue').disabled = false;
       var board = options.board(key) || {};
       var selectedSession = options.session(sid) || {};
+      var control = selectedSession.terminal_state;
+      var hasController = ['ssh', 'adb'].includes(selectedSession.kind) && !!control
+        && Object.prototype.hasOwnProperty.call(control, 'controller');
       var isAgentSession = ['ssh', 'adb'].includes(selectedSession.kind) && !!selectedSession.actor
         && selectedSession.actor !== 'web' && !options.takenOver(sid);
+      var sharedReadonly = hasController
+        ? control.controller?.actor !== 'web' || control.controller.client_id !== global.DeckLabUI.clientId
+        : isAgentSession;
       var ctx = { key: key, serial: board.serial, connectionId: board.connection_id,
                   byPath: board.by_path || board.last_path,
-                  readonly: selectedSession.kind === 'log' || isAgentSession
+                  readonly: selectedSession.kind === 'log' || sharedReadonly
                     || (sid === 'serial' && !!board.input_owner && !options.ownsInput(board.input_owner)),
                   inputOwner: board.input_owner || null,
-                  canTakeover: isAgentSession, kind: selectedSession.kind || 'serial',
+                  canTakeover: sharedReadonly, kind: selectedSession.kind || 'serial',
+                  sessionController: hasController ? control.controller : undefined,
+                  returnController: hasController ? control.return_controller : undefined,
+                  controllerRevision: control?.control_revision || 0,
+                  releaseSupported: control?.release_supported === true,
                   sid: sid, gen: loopGen, off: 0, readSeq: 0, sessionsSeq: 0, activitySeq: 0,
                   logsSeq: 0,
                   inputQueue: [], inputSending: false, inputTimer: 0,
@@ -175,6 +190,8 @@
       $('d-command-nav').textContent = '';
       $('command-nav-count').textContent = '0 条';
       ctx.term.open($('d-term'));
+      ctx.term.onScroll?.(function () { options.scheduleCommandNav(ctx); });
+      ctx.term.onResize?.(function () { options.scheduleCommandNav(ctx); });
       installTouchScroll(ctx);
       if (sid === 'serial') {
         ctx.term.parser.registerCsiHandler({final: 't'}, function (params) {
@@ -400,6 +417,9 @@
       if (typeof payload.terminal_writable === 'boolean' && ctx.sid !== 'serial') {
         if (state.control_revision < (ctx.controllerRevision || 0)) return;
         ctx.controllerRevision = state.control_revision || 0;
+        if (Object.prototype.hasOwnProperty.call(state, 'controller')) ctx.sessionController = state.controller;
+        if (Object.prototype.hasOwnProperty.call(state, 'return_controller')) ctx.returnController = state.return_controller;
+        ctx.releaseSupported = state.release_supported === true;
         if (ctx.readonly && payload.terminal_writable) ctx.lastSizeRequest = null;
         var controlChanged = ctx.readonly === payload.terminal_writable;
         ctx.readonly = !payload.terminal_writable; ctx.canTakeover = ctx.readonly;
@@ -414,9 +434,21 @@
       if (state.error) $('d-status').textContent = ' 终端状态不可用：' + state.error;
     }
 
+    function rememberLayout() {
+      // Sidebar layouts clip this measured host in a separate scroll container.
+      // FitAddon continues to measure the same terminal area during a drag.
+      var host = $('d-term'), bounds = host.getBoundingClientRect?.();
+      if (bounds?.width > 0 && bounds.height > 0) {
+        host.style.setProperty('--terminal-layout-width', bounds.width + 'px');
+        host.style.setProperty('--terminal-layout-height', bounds.height + 'px');
+      }
+    }
+    document.addEventListener('decklab:before-sidebar-open', rememberLayout);
+
     function resizeTerm() {
       var ctx = view;
       if (!terminalVisible(ctx)) return;
+      rememberLayout();
       try { fitTerminal(ctx); syncTerminalLayers(ctx); } catch (e) {}
       if (window.requestAnimationFrame) window.requestAnimationFrame(function () {
         if (!terminalVisible(ctx)) return;
@@ -433,6 +465,7 @@
       if (!fontSizes.includes(size) || (autoFontSize === auto && preferredFontSize === size)) return;
       autoFontSize = auto;
       preferredFontSize = size;
+      updateArchiveFontSize();
       try { global.localStorage.setItem(fontPreferenceKey, String(value)); } catch (_) {}
       resizeTerm();
       if (view) syncSerialPresentation(view);
@@ -927,8 +960,12 @@
           if (!d.ok) {
             $('d-status').textContent = ' 写入失败：' + (d.error || '');
             if (d.code === 'session-controlled') {
-              ctx.readonly = true; ctx.canTakeover = true; ctx.inputQueue = [];
-              options.setInputMode(ctx);
+              if (typeof d.terminal_state?.control_revision === 'number') {
+                updateTerminalState(ctx, {...d, terminal_writable:false});
+              } else {
+                ctx.readonly = true; ctx.canTakeover = true; ctx.inputQueue = [];
+                options.setInputMode(ctx);
+              }
             }
           }
           else if (/[\r\n]/.test(item.data)) options.loadCommands();

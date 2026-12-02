@@ -15,6 +15,19 @@ output. Task details can copy a redacted summary and separately read a raw
 serial excerpt from the last five minutes of the task. The page reports when
 the available excerpt is limited by archive scan or output size.
 
+Enter a keyword and use the terminal search icon or the archive search icon.
+Archive search shows newest matches first and counts the total pages in the
+background. The initial range covers the past 24 hours in the collector's local
+time. Change the start or end, or choose **All dates**. Matches are highlighted
+in the results. Click a result to open that line and select its date and boot
+in the adjacent archive list. Drag the edge of the desktop records pane to
+change its width. Enter a page number to jump to it.
+
+The terminal font setting also applies to log previews. Drag the position bar
+in a log preview to see the content as you move. Small
+archives scroll locally. A large archive reads preview pages and keeps up with
+the latest selected position without downloading the entire log.
+
 ## Unidentified serial connections
 
 Before a board serial is confirmed, each connection is stored separately under
@@ -37,17 +50,22 @@ are never accepted as capture identifiers.
 
 ## Retention
 
-DeckLab preserves all archives by default. Optional retention is configured on the
-collector (or Windows host), not the restartable control service:
+DeckLab preserves all archives by default. Set the number of days and choose
+**Keep marked logs** in **System settings → Logs & files → Log retention**.
+The equivalent collector or Windows host settings are:
 
 ```sh
 DECKLAB_LOG_RETENTION_DAYS=30
+DECKLAB_LOG_RETENTION_KEEP_MARKED=1
 DECKLAB_DISK_MIN_FREE_MB=1024
 DECKLAB_DISK_MIN_FREE_PERCENT=5
 ```
 
 Retention accepts 0–36500 days; `0` disables deletion. Enabled collectors check
-at startup and at most once per hour. Only recognized serial/SSH daily `.log`
+at startup and at most once per hour. Keep marked logs defaults to `1` and
+protects files and boot records with an alias. A marked boot protects every
+daily archive it spans. Set the option to `0` to apply the age limit to
+marked archives as well. Only recognized serial, SSH, or ADB daily `.log`
 files with both a date and modification time older than the configured limit
 are eligible. Undated/unknown files, current-day files, links and directories
 are preserved. Active serial and SSH log handles are protected, including an
@@ -74,6 +92,11 @@ access remains usable. `0` disables an individual threshold. The limits default 
 1024 MiB and 5%. An unavailable disk check has a separate structured reason.
 `decklabctl health` includes `storage` and `retention` status: last run, removed file
 count/bytes and error count. The defaults warn without automatically deleting logs.
+
+Open today's serial log or the current boot from **History logs** to follow new
+output. Scroll up or click a line to pause following. **Resume following** returns
+to the latest output. Click a line to copy its link. The recipient uses their
+existing DeckLab access to open the exact line in the archive.
 
 ## Share a diagnostic summary
 

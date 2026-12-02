@@ -58,10 +58,12 @@ class SerialTransactions:
         self._local = threading.local()
         self._active = None
         self._owner = None
+        self._return_owner = None
 
     def _owner_locked(self):
         if self._owner and self._owner['connection_id'] != self.device.connection_id:
             self._owner = None
+            self._return_owner = None
         return self._owner
 
     def ownership(self):
@@ -115,7 +117,7 @@ class SerialTransactions:
         if maintenance is not None:
             maintenance.check(self.device.serial)
 
-    def claim(self, actor, takeover=False):
+    def claim(self, actor, takeover=False, expected_owner=None):
         from .board_maintenance import maintenance_for
         maintenance = maintenance_for(getattr(self.device, 'manager', None))
         if maintenance is not None:
@@ -123,52 +125,76 @@ class SerialTransactions:
             # operation lock below is nonblocking; human takeover remains able
             # to cancel a currently waiting console operation.
             with maintenance._lock:
-                return self._claim(actor, takeover)
-        return self._claim(actor, takeover)
+                return self._claim(actor, takeover, expected_owner)
+        return self._claim(actor, takeover, expected_owner)
 
-    def _claim(self, actor, takeover=False):
+    def _claim(self, actor, takeover=False, expected_owner=None):
         self.check_maintenance()
         client_id = self.client_id if actor == 'web' else ''
-        if takeover and actor != 'web':
-            raise TransactionError('forbidden', '仅人工可以接管串口输入', 403)
+        if takeover and actor != 'web' and not actor.startswith(('device-agent/', 'shared-agent/')):
+            raise TransactionError('forbidden', '此身份不能接管串口输入', 403)
+        self._check_actor(actor)
+        interrupt_waiter = takeover and actor == 'web'
         with self._state_lock:
             owner = self._owner_locked()
             if owner and self._same(owner, actor, client_id):
                 return dict(owner)
-        if not takeover and not self.lock.acquire(blocking=False):
+        if not interrupt_waiter and not self.lock.acquire(blocking=False):
             raise TransactionError('busy', '控制台操作进行中，请结束后再占用')
         try:
-            if not takeover and self.device.file_transfer.active:
+            if not interrupt_waiter and self.device.file_transfer.active:
                 raise TransactionError('transfer-busy', '文件传输进行中，请结束后再占用')
             with self._state_lock:
                 owner = self._owner_locked()
                 if owner and self._same(owner, actor, client_id):
                     return dict(owner)
+                if expected_owner is not None and expected_owner != (owner['id'] if owner else ''):
+                    raise TransactionError('stale', '串口控制者已变化，请重新查看占用')
                 if owner and not takeover:
                     raise TransactionError('input-owned', '串口输入已由 %s 占用' % owner['actor'], 423)
                 if self._active and (self._active.actor != actor or self._active.client_id != client_id):
                     self._active.cancelled.set()
+                if takeover:
+                    if self._return_owner and self._same(self._return_owner, actor, client_id):
+                        self._return_owner = None
+                    elif self._return_owner is None and owner and (owner['actor'] != 'web' or owner['client_id']):
+                        self._return_owner = owner
                 self._owner = {'id': secrets.token_hex(12), 'actor': actor,
                                'client_id': client_id,
                                'connection_id': self.device.connection_id, 'since': time.time()}
+                if self._return_owner:
+                    self._owner['return_controller'] = {key: self._return_owner[key] for key in ('actor', 'client_id')}
                 result = dict(self._owner)
             self._wake()
             return result
         finally:
-            if not takeover:
+            if not interrupt_waiter:
                 self.lock.release()
 
     def release(self, ownership_id, actor):
+        with self._state_lock:
+            previous = self._return_owner
+        if previous:
+            try:
+                self._check_actor(previous['actor'])
+            except TransactionError:
+                previous = None
         with self._state_lock:
             owner = self._owner_locked()
             if not owner or owner['id'] != ownership_id:
                 raise TransactionError('not-found', '输入占用已结束或已替换', 404)
             if not self._same(owner, actor, self.client_id):
                 raise TransactionError('forbidden', '只能释放自己的输入占用', 403)
-            self._owner = None
+            self._owner = ({**previous, 'id': secrets.token_hex(12), 'since': time.time()}
+                           if previous is not None and previous is self._return_owner else None)
+            self._return_owner = None
+            if self._owner:
+                self._owner.pop('return_controller', None)
+            current = dict(self._owner) if self._owner else None
             if self._active and self._same(owner, self._active.actor, self._active.client_id):
                 self._active.cancelled.set()
         self._wake()
+        return current
 
     def _wake(self):
         cv = getattr(self.device, 'cv', None)

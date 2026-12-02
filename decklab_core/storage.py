@@ -32,7 +32,7 @@ def serial_component(serial):
 
 
 CONFIRMED_IDENTITY_SOURCES = frozenset(
-    ('eeprom-onie', 'device-tree', 'uboot-injected', 'usb-link', 'verified-correction', 'verified-manual'))
+    ('eeprom-onie', 'device-tree', 'uboot-injected', 'usb-link', 'verified-correction', 'verified-manual', 'redfish'))
 
 
 def archive_component(serial, source=''):
@@ -102,6 +102,38 @@ class Store:
 
     def close(self):
         self.db.close()
+
+    def record_board_usage(self, serial, sample):
+        with self.lock, self.db:
+            self.db.execute('INSERT INTO board_usage_history(serial,sampled_at,document) VALUES(?,?,?) '
+                            'ON CONFLICT(serial,sampled_at) DO UPDATE SET document=excluded.document',
+                            (serial, sample['sampled_at'], json.dumps(sample, separators=(',', ':'))))
+
+    def board_usage_samples(self, serial, start, end, limit):
+        with self.lock:
+            rows = self.db.execute('SELECT document FROM board_usage_history '
+                                   'WHERE serial=? AND sampled_at BETWEEN ? AND ? '
+                                   'ORDER BY sampled_at DESC LIMIT ?', (serial, start, end, limit)).fetchall()
+        return [json.loads(row[0]) for row in reversed(rows)]
+
+    def prune_board_usage(self, cutoff):
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM board_usage_history WHERE sampled_at < ?', (cutoff,))
+
+    def log_aliases(self, serial):
+        with self.lock:
+            return {(kind, name): alias for kind, name, alias in self.db.execute(
+                'SELECT kind,name,alias FROM log_aliases WHERE serial=?', (serial,))}
+
+    def set_log_alias(self, serial, kind, name, alias):
+        with self.lock, self.db:
+            if alias:
+                self.db.execute('INSERT INTO log_aliases(serial,kind,name,alias) VALUES(?,?,?,?) '
+                                'ON CONFLICT(serial,kind,name) DO UPDATE SET alias=excluded.alias',
+                                (serial, kind, name, alias))
+            else:
+                self.db.execute('DELETE FROM log_aliases WHERE serial=? AND kind=? AND name=?',
+                                (serial, kind, name))
 
     @staticmethod
     def _board(row):
@@ -463,6 +495,16 @@ class Store:
         with self.lock:
             return [dict(r) for r in self.db.execute(
                 'SELECT * FROM events WHERE serial=? ORDER BY id DESC LIMIT ?', (serial, limit))]
+
+    def adb_usb_paths(self):
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT serial, (
+                    SELECT detail FROM events WHERE events.serial=boards.serial
+                    AND action='adb-usb-path' ORDER BY id DESC LIMIT 1
+                ) AS path FROM boards
+                """)
+            return {row['serial']: row['path'] for row in rows if row['path']}
 
     def serial_capture_events(self, serial):
         with self.lock:

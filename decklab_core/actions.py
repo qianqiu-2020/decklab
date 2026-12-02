@@ -57,6 +57,14 @@ class DeviceActions:
         transactions = transactions_for(device)
         return response(200, {'operation': transactions.snapshot(), 'input_owner': transactions.ownership()})
 
+    @staticmethod
+    def _session_control_conflict(session, status=409):
+        terminal = screen_for(session)
+        transport = 'ADB' if getattr(session, 'sid', '').startswith('adb') else 'SSH'
+        return response(status, {'ok': False, 'error': f'{transport} 会话的输入控制权已变化',
+                              'code': 'forbidden' if status == 403 else 'session-controlled',
+                              'terminal_state': terminal.metadata() if isinstance(terminal, SharedTerminal) else {}})
+
     def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None):
         from .board_ownership import ownership_for
         ownership = ownership_for(self.manager)
@@ -133,12 +141,15 @@ class DeviceActions:
                     takeover = payload.get('takeover', False)
                     if type(takeover) is not bool:
                         return response(400, {'error': 'takeover must be a boolean'})
-                    owner = transactions.claim(actor, takeover)
+                    expected_owner = payload.get('expected_owner')
+                    if expected_owner is not None and (not isinstance(expected_owner, str) or len(expected_owner) > 80):
+                        return response(400, {'error': 'invalid expected_owner'})
+                    owner = transactions.claim(actor, takeover, expected_owner)
                 else:
-                    transactions.release(str(payload.get('id') or ''), actor)
-                    owner = None
+                    owner = transactions.release(str(payload.get('id') or ''), actor)
                 if d.serial:
-                    self.manager.store.event(d.serial, actor, action, owner['id'] if owner else str(payload.get('id') or ''))
+                    self.manager.store.event(d.serial, actor, action, owner['id'] if action == 'input-claim'
+                                             else str(payload.get('id') or ''))
                 return response(200, {'ok': True, 'input_owner': owner})
             except TransactionError as error:
                 return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
@@ -309,9 +320,9 @@ class DeviceActions:
                 if not s:
                     return response(404, {'error': 'no such session'})
                 if actor != s.actor and actor not in s.takeovers:
-                    return response(403, {'ok': False, 'error': '先介入该终端会话才能输入'})
+                    return self._session_control_conflict(s, 403)
                 if not control_session(s, actor, transactions_for(d).client_id):
-                    return response(409, {'ok': False, 'error': '另一客户端正在控制 SSH；请先介入此会话', 'code': 'session-controlled'})
+                    return self._session_control_conflict(s)
                 ok = (s.write(text, actor=actor, client_id=transactions_for(d).client_id)
                       if isinstance(s, SessionBase) else s.write(text))
                 err = ''
@@ -321,23 +332,33 @@ class DeviceActions:
                 d.record_input(sid, actor, text)
             return response(200 if ok else 503, {'ok': ok, 'error': err})
 
-        if action == 'session-takeover':
+        if action in ('session-takeover', 'session-release'):
             sid = str(payload.get('sid') or '')
             s = d.get_session(sid)
             if not d.serial or not s:
-                return response(404, {'ok': False, 'error': 'no such active SSH session'})
-            if isinstance(s, SessionBase):
-                s.takeover(actor, transactions_for(d).client_id)
+                return response(404, {'ok': False, 'error': '没有找到活动的终端会话'})
+            client_id = transactions_for(d).client_id
+            revision = payload.get('control_revision')
+            if revision is not None and (type(revision) is not int or revision < 0):
+                return response(400, {'ok': False, 'error': '需要当前终端控制版本'})
+            if action == 'session-release':
+                if revision is None:
+                    return response(400, {'ok': False, 'error': '需要当前终端控制版本'})
+                if not isinstance(s, SessionBase) or not s.release_control(actor, client_id, revision):
+                    return self._session_control_conflict(s)
+            elif isinstance(s, SessionBase):
+                if not s.takeover(actor, client_id, revision):
+                    return self._session_control_conflict(s)
             else:
                 s.takeovers.add(actor)
                 control_session(s, actor, transactions_for(d).client_id, takeover=True)
-            self.manager.store.event(d.serial, actor, 'session-takeover', sid)
+            self.manager.store.event(d.serial, actor, action, sid)
             terminal = screen_for(s)
             result = {'ok': True, 'sid': sid}
             if isinstance(terminal, SharedTerminal):
                 state = terminal.metadata()
                 result.update(terminal_state=state, terminal_writable=state['controller'] == {
-                    'actor': actor, 'client_id': transactions_for(d).client_id})
+                    'actor': actor, 'client_id': client_id})
             return response(200, result)
 
         if action == 'session-resize':
@@ -380,9 +401,11 @@ class DeviceActions:
             if not s:
                 return response(404, {'error': 'no such session'})
             if actor != s.actor and actor not in s.takeovers:
-                return response(403, {'ok': False, 'error': '先介入该终端会话才能关闭'})
-            if not control_session(s, actor, transactions_for(d).client_id):
-                return response(409, {'ok': False, 'error': '另一客户端正在控制 SSH；请先介入此会话', 'code': 'session-controlled'})
+                return self._session_control_conflict(s, 403)
+            client_id = transactions_for(d).client_id
+            if not (s.begin_close(actor, client_id) if isinstance(s, SessionBase)
+                    else control_session(s, actor, client_id)):
+                return self._session_control_conflict(s)
             if not d.close_session(sid):
                 return response(404, {'error': 'no such session'})
             return response(200, {'ok': True})

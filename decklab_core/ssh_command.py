@@ -122,26 +122,28 @@ def serial_ssh_identity(device, actor, client, connection):
     return {'boot_id': boot[0], 'host_keys': output}
 
 
-@contextmanager
-def command_channel(operation, endpoint, context):
-    device = operation.device
-    try:
-        address = str(ip_address(ssh_address(device.probe_info)))
-    except ValueError:
-        raise TaskError('本板暂无可用的 SSH 地址', 409) from None
-    login = operation.ssh_login
-    saved = operation.manager.store.get_ssh_credentials(operation.serial)
+def board_login(manager, device, serial, login=None):
+    saved = manager.store.get_ssh_credentials(serial)
     if saved:
         user, password = saved['ssh_user'], saved['ssh_password']
     elif login is not None:
         user, password = login['user'], login['password']
     else:
-        profile = device.profile
-        if device._needs_ssh_credentials(device.login_os_family(), profile):
+        family = device.login_os_family()
+        profile = device.login_profile(family)
+        if device._needs_ssh_credentials(family, profile):
             raise TaskError('请先在本板的 SSH 设置保存登录信息', 409)
         user, password = profile.ssh_user, profile.ssh_password
     if not valid_ssh_user(user) or not valid_ssh_password(password):
         raise TaskError('本板 SSH 登录信息无效', 409)
+    return user, password, bool(saved)
+
+
+@contextmanager
+def command_channel(operation, endpoint, context):
+    device = operation.device
+    address = ssh_address(device.probe_info)
+    credentials = board_login(operation.manager, device, operation.serial, operation.ssh_login)
     # Learn public host keys over the identity-checked wire before offering a
     # password to a network address that DHCP may have reassigned.
     if endpoint is None:
@@ -155,13 +157,24 @@ def command_channel(operation, endpoint, context):
         except (OSError, subprocess.TimeoutExpired) as error:
             raise TaskError('无法通过已绑定的 USB 连接核对 SSH 主机公钥', 409) from error
         key_text = response.stdout if response.returncode == 0 else ''
+    with verified_channel(address, key_text, credentials, context.check) as channel:
+        yield channel
+
+
+@contextmanager
+def verified_channel(address, key_text, credentials, check):
+    try:
+        address = str(ip_address(address))
+    except ValueError:
+        raise TaskError('本板暂无可用的 SSH 地址', 409) from None
+    user, password, saved = credentials
     keys = [parts[:2] for line in key_text.splitlines() if len(parts := line.split()) >= 2
             and re.fullmatch(r'[a-zA-Z0-9@._-]+', parts[0])
             and re.fullmatch(r'[A-Za-z0-9+/=]+', parts[1])]
     if not keys:
         raise TaskError('未读到与本板身份匹配的 SSH 主机公钥', 409)
     if sys.platform == 'win32':
-        context.check()
+        check()
         with windows_channel(address, keys, user, password, saved) as client:
             yield client
         return
@@ -176,14 +189,14 @@ def command_channel(operation, endpoint, context):
                 '-o', 'PubkeyAuthentication=no', '-o', 'NumberOfPasswordPrompts=1',
                 '-o', 'ConnectTimeout=5', '-o', 'LogLevel=ERROR']
         destination = user + '@' + address
-        context.check()
+        check()
         with subprocess.Popen(['sshpass', '-e', *base, '-M', '-N', destination], stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                               env={**os.environ, 'LC_ALL': 'C', 'SSHPASS': password}, start_new_session=True) as master:
             try:
                 deadline = time.monotonic() + 7
                 while not Path(tmp, 'socket').is_socket():
-                    context.check()
+                    check()
                     status = master.poll()
                     if status is not None:
                         diagnostic = master.stderr.read(8192).lower()

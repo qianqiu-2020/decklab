@@ -23,16 +23,16 @@
 
     function searchTerminal(direction) {
       var ctx = options.getView();
-      if (!isCurrent(ctx)) return;
+      if (!isCurrent(ctx)) return false;
       var query = $('terminal-search').value;
       if (!query) {
         ctx.term.clearSelection(); ctx.searchQuery = ''; ctx.searchMatch = -1;
-        $('terminal-search-status').textContent = ''; return;
+        $('terminal-search-status').textContent = ''; return false;
       }
       var matches = terminalMatches(ctx, query);
       if (!matches.length) {
         ctx.term.clearSelection(); ctx.searchQuery = query; ctx.searchMatch = -1;
-        $('terminal-search-status').textContent = '无匹配'; return;
+        $('terminal-search-status').textContent = '无匹配'; return false;
       }
       if (ctx.searchQuery !== query || ctx.searchMatch < 0 || ctx.searchMatch >= matches.length) {
         ctx.searchMatch = direction < 0 ? matches.length - 1 : 0;
@@ -44,6 +44,7 @@
       ctx.term.select(match.col, match.row, query.length);
       ctx.term.scrollToLine(match.row);
       $('terminal-search-status').textContent = (ctx.searchMatch + 1) + ' / ' + matches.length;
+      return true;
     }
 
     function clearTerminalSearch(focusTerminal) {
@@ -81,29 +82,36 @@
       ctx.commandColorSignature = '';
     }
 
-    function colorCommandLines(ctx) {
+    function colorShellLines(ctx) {
       if (!isCurrent(ctx) || !ctx.term.registerMarker || !ctx.term.registerDecoration) return;
       var active = ctx.term.buffer.active;
-      if (active.type === 'alternate') return;
-      var entries = terminalCommands(ctx).slice(-300);
-      var signature = ctx.term.cols + '|' + entries.map(function (entry) {
-        return entry.row + ':' + entry.column + ':' + entry.command;
-      }).join('|');
-      if (signature === ctx.commandColorSignature) return;
+      if (active.type === 'alternate') {
+        clearCommandDecorations(ctx);
+        return;
+      }
+      var entries = [];
+      var end = Math.min(active.length, active.viewportY + ctx.term.rows);
+      for (var row = active.viewportY; row < end; row++) {
+        var line = active.getLine(row);
+        if (!line?.getCell) continue;
+        var ranges = global.DeckLabShellHighlight.terminalRanges(line, ctx.term.cols);
+        if (ranges.length) entries.push({row:row, ranges:ranges});
+      }
+      var signature = JSON.stringify(entries);
+      if (signature === ctx.commandColorSignature && !ctx.commandDecorations.some(function (item) {
+        return item.isDisposed || (item.line !== undefined && item.line !== item.highlightRow);
+      })) return;
       clearCommandDecorations(ctx);
       ctx.commandColorSignature = signature;
-      var commandColor = '#C6EFE4';
       entries.forEach(function (entry) {
-        if (entry.column >= ctx.term.cols) return;
         var marker = ctx.term.registerMarker(entry.row - (active.baseY + active.cursorY));
         if (!marker) return;
-        var background = ctx.term.registerDecoration({ marker: marker, x: 0,
-          width: ctx.term.cols, backgroundColor: '#29414A' });
-        var foreground = ctx.term.registerDecoration({ marker: marker, x: entry.column,
-          width: Math.min(entry.command.length, ctx.term.cols - entry.column),
-          foregroundColor: commandColor });
-        if (background) ctx.commandDecorations.push(background);
-        if (foreground) ctx.commandDecorations.push(foreground);
+        entry.ranges.forEach(function (span) {
+          var decoration = ctx.term.registerDecoration({marker:marker, x:span.x,
+            width:span.width, foregroundColor:span.color});
+          if (decoration) ctx.commandDecorations.push(decoration);
+        });
+        marker.highlightRow = entry.row;
         ctx.commandDecorations.push(marker);
       });
     }
@@ -157,7 +165,7 @@
       if (!isCurrent(ctx) || ctx.navTimer) return;
       ctx.navTimer = setTimeout(function () {
         ctx.navTimer = 0;
-        colorCommandLines(ctx);
+        colorShellLines(ctx);
         renderCommandNav(ctx);
       }, 350);
     }

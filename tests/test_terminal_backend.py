@@ -74,6 +74,37 @@ class SharedTerminalTests(unittest.TestCase):
         observer.feed(base64.b64decode(snapshot['data']) + text[:1], 7, live=False)
         self.assertEqual(original.feed(text[1:] + b'\x1b[6n', 13), observer.feed(text[1:] + b'\x1b[6n', 13))
 
+    def test_oversized_unfinished_serial_control_keeps_the_screen_available(self):
+        terminal, viewer = self.terminal('serial'), self.terminal('serial')
+        prefix = b'before\r\n\x1b]52;'
+        terminal.feed(prefix, len(prefix))
+        off = len(prefix)
+        for _ in range(15):
+            chunk = b'x' * (64 << 10)
+            off += len(chunk)
+            terminal.feed(chunk, off)
+        saved = terminal.snapshot()
+        self.assertTrue(base64.b64decode(saved['pending']).startswith(b'\x1b]52;'))
+        self.assertTrue(viewer.restore(saved))
+
+        overflow = b'x' * (64 << 10)
+        terminal.feed(overflow, off + len(overflow))
+        delta = terminal.presentation(off, saved['revision'])
+        self.assertEqual(delta['off'], off + len(overflow))
+        self.assertEqual(base64.b64decode(delta['data_b64']), overflow + b'\x18')
+        viewer.feed(base64.b64decode(delta['data_b64']), delta['off'], live=False)
+
+        text = b'after\r\n\x1b[6n'
+        final_off = delta['off'] + len(text)
+        self.assertEqual(terminal.feed(text, final_off), ['\x1b[3;1R'])
+        viewer.feed(text, final_off, live=False)
+        snapshot = terminal.snapshot()
+        self.assertEqual(snapshot['off'], final_off)
+        self.assertEqual(snapshot['pending'], '')
+        self.assertEqual(snapshot['data'], viewer.snapshot()['data'])
+        self.assertIn(b'before\r\nafter', base64.b64decode(snapshot['data']))
+        self.assertTrue(terminal.metadata()['managed'])
+
     def test_snapshot_keeps_scrolling_margins_saved_cursor_attributes_and_pending_wrap(self):
         for prefix, suffix in [
                 (b'first\r\n\x1b[2;20r\x1b[5;8H\x1b[31m\x1b7\x1b[30;1H\x1b[32mprogress',

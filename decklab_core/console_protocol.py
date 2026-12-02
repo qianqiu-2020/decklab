@@ -164,7 +164,7 @@ class ConsoleProtocol:
         except TransactionError as error:
             return False, str(error)
 
-    def run_idle_command(self, cmd, *, expected_connection):
+    def run_idle_command(self, cmd, *, expected_connection, private=False):
         """Observe through an already open Linux shell without claiming input or logging in."""
         device = self.connection
         try:
@@ -174,11 +174,16 @@ class ConsoleProtocol:
                             or device.terminal.input_pending or not device.terminal.prompt()
                             or not device.newline or device.visibility.active):
                         return False, '串口未停在可用的空闲 Linux Shell'
+                token = device.visibility.begin('resource-sample') if private else None
+                if private and token is None:
+                    return False, '串口未启用后台采样'
                 device.probing = True
                 try:
                     return device._run_cmd_locked(cmd, 5, ensure_shell=False)
                 finally:
                     device.probing = False
+                    if token is not None:
+                        device.visibility.finish(token)
         except TransactionError as error:
             return False, str(error)
 
@@ -238,7 +243,7 @@ class ConsoleProtocol:
         device = self.connection
         if not device.profile.auto_configure_ssh:
             return False, '当前设备配置未允许自动修改 root 密码或 sshd 配置'
-        profile = device.profile
+        profile = device.login_profile()
         if profile.ssh_user != 'root' or not profile.ssh_password:
             return False, 'SSH 自动配置需要配置非空的 root 密码'
         if device.file_transfer.active:

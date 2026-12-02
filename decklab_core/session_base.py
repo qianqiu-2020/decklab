@@ -315,14 +315,36 @@ class SessionBase:
                     'started': self.started, 'bytes': len(self.buf),
                     'terminal_state': self.terminal.metadata()}
 
-    def takeover(self, actor, client_id):
+    def takeover(self, actor, client_id, revision=None):
         with self.write_lock:
-            if not self._actor_allowed(actor):
+            if self.closed or not self._actor_allowed(actor):
+                return False
+            if not self.terminal.control(actor, client_id, takeover=True, revision=revision):
                 return False
             self.takeovers.add(actor)
-            self.terminal.control(actor, client_id, takeover=True)
             with self.cv:
                 self.cv.notify_all()
+            return True
+
+    def begin_close(self, actor, client_id):
+        with self.write_lock:
+            if self.closed or not self._actor_allowed(actor) or not self.terminal.control(actor, client_id):
+                return False
+            self.closed = True
+            return True
+
+    def release_control(self, actor, client_id, revision):
+        with self.write_lock:
+            if self.closed or not self._actor_allowed(actor) or not self.terminal.release_control(
+                    actor, client_id, revision):
+                return False
+            self.takeovers.discard(actor)
+            returned = self.terminal.controller
+            if returned and returned['actor'] != self.actor:
+                self.takeovers.add(returned['actor'])
+            with self.cv:
+                self.cv.notify_all()
+            return True
 
     def _actor_allowed(self, actor=None):
         grants = getattr(self, 'agent_grants', None)
@@ -342,10 +364,16 @@ class SessionBase:
         with self.write_lock:
             self.takeovers.discard(actor)
             with self.terminal.lock:
+                previous = self.terminal.return_controller
+                if previous and previous['actor'] == actor:
+                    self.terminal.return_controller = previous = None
+                    self.terminal.control_revision += 1
                 owner = self.terminal.controller
                 if owner is not None and owner.get('actor') == actor:
-                    self.terminal.controller = None
+                    self.terminal.controller, self.terminal.return_controller = previous, None
                     self.terminal.control_revision += 1
+            with self.cv:
+                self.cv.notify_all()
 
     def _open_transport(self):
         raise NotImplementedError

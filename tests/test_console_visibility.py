@@ -80,6 +80,17 @@ class ConsoleVisibilityTests(unittest.TestCase):
             login.assert_not_called()
             run.assert_called_once_with('echo adbd=running', 5, ensure_shell=False)
 
+    def test_resource_sample_returns_data_without_updating_visible_console(self):
+        device = self.device
+        with mock.patch.object(device, '_write', side_effect=self.shell_write):
+            ok, output = device.console.run_idle_command(
+                'printf "mem=4096 3072\\n"', expected_connection=device.connection_id, private=True)
+        self.assertTrue(ok)
+        self.assertEqual(output.strip(), 'mem=4096 3072')
+        self.assertIn('user output', self.screen())
+        self.assertNotIn('mem=4096', self.screen())
+        self.assertNotIn('mem=4096', self.archive())
+
     def test_archive_failure_and_recovery_are_separate_from_uart_output(self):
         device = self.device
         received = device.bytes

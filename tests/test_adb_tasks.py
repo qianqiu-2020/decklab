@@ -42,7 +42,7 @@ import time
 
 root = Path(__file__).parent
 args = sys.argv[1:]
-assert os.environ['ADB_SERVER_SOCKET'] == 'tcp:127.0.0.1:5037'
+assert os.environ['ADB_SERVER_SOCKET'] == 'tcp:5037'
 if args == ['devices', '-l']:
     print('List of devices attached')
     print('duplicated device usb:2-1 transport_id:7')
@@ -173,6 +173,31 @@ else:
         replay = self.actions.start(dict(self.payload, **payload), self.device, 'web')
         self.assertEqual(replay.payload['task']['id'], task['id'])
         self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
+
+    def test_staged_case_command_keeps_source_and_appears_in_the_reserved_case(self):
+        from decklab_core.board_ownership import ownership_for
+
+        serial = self.device.serial
+        script = '# ' + 'a' * 3000 + '\nprintf "long case"\nexit 7\n'
+        data = script.encode()
+        spool = self.manager.artifacts
+        item = spool.create('upload', 'titanx-case-command', len(data), 'web', serial)
+        spool.append(item['id'], 0, data, 'web', serial)
+        spool.seal(item['id'], 'web', serial)
+        owner = ownership_for(self.manager)
+        proof = owner.claim(serial, 'web')['execution_lease']
+        try:
+            with owner.scope('web', proof=proof):
+                task = self.finish(stdin_artifact=item['id'],
+                    command='cmd=$(/bin/cat && printf .) || exit; exec /bin/sh -c "${cmd%.}" </dev/null')
+            receipt = task['result']['adb_receipt']
+            self.assertEqual((receipt['stdout'], receipt['exit_code']), ('long case', 7))
+            self.assertEqual(receipt['script_preview'], script)
+            scope = (receipt['reservation_id'], 'web', 0, time.time())
+            rows = self.manager.tasks.store.titanx_case_receipts(serial, 'job', 'CASE', 1, reservation=scope)
+            self.assertEqual([row['id'] for row in rows], [task['id']])
+        finally:
+            owner.release(serial, 'web', '', proof)
 
     def test_interactive_task_registers_closes_and_deduplicates_session(self):
         import socket

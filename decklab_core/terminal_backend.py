@@ -95,6 +95,7 @@ class SharedTerminal:
         self.kind, self.cols, self.rows = kind, cols, rows
         self.lock = threading.RLock()
         self.controller = None
+        self.return_controller = None
         self.control_revision = 0
         self.state = None
         self.deltas = deque()
@@ -151,7 +152,8 @@ class SharedTerminal:
             for key in ('data', 'pending', 'replies', 'render_data', 'adapter_state'):
                 result.pop(key, None)
             result.update(managed=bool(self.state and not self.error), controller=self.controller,
-                          control_revision=self.control_revision, error=self.error)
+                          return_controller=self.return_controller,
+                          control_revision=self.control_revision, release_supported=True, error=self.error)
             return result
 
     def snapshot(self):
@@ -163,15 +165,33 @@ class SharedTerminal:
             result = self._call('snapshot')
             return dict(result, controller=self.controller, control_revision=self.control_revision) if result else None
 
-    def control(self, actor, client_id='', takeover=False):
+    def control(self, actor, client_id='', takeover=False, revision=None):
         with self.lock:
+            if revision is not None and revision != self.control_revision:
+                return False
             target = {'actor': actor, 'client_id': client_id}
             if self.controller is None or self.controller == target or takeover:
                 if self.controller != target:
+                    if takeover:
+                        if target == self.return_controller:
+                            self.return_controller = None
+                        elif self.return_controller is None:
+                            current = self.controller
+                            if current and (current['actor'] != 'web' or current['client_id']):
+                                self.return_controller = current
                     self.control_revision += 1
                 self.controller = target
                 return True
             return False
+
+    def release_control(self, actor, client_id, revision):
+        with self.lock:
+            if (self.closed or self.controller != {'actor': actor, 'client_id': client_id}
+                    or revision != self.control_revision):
+                return False
+            self.controller, self.return_controller = self.return_controller, None
+            self.control_revision += 1
+            return True
 
     def presentation(self, off, revision):
         """Atomically return a screen or complete canonical chunks since its cursor.
@@ -261,6 +281,6 @@ def terminal_payload(stream, payload, requested_off, screen=False, revision=0,
     if getattr(stream, 'sid', None):
         allowed = actor == stream.actor or actor in stream.takeovers
         controller = state.get('controller')
-        payload['terminal_writable'] = allowed and (controller is None or controller == {
-            'actor': actor, 'client_id': client_id if actor == 'web' else ''})
+        payload['terminal_writable'] = allowed and controller == {
+            'actor': actor, 'client_id': client_id if actor == 'web' else ''}
     return payload

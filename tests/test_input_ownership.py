@@ -83,7 +83,7 @@ class InputOwnershipTests(unittest.TestCase):
                 self.device.cv.notify_all()
             worker.join(timeout=2)
 
-    def test_only_human_can_takeover_and_stale_release_cannot_clear_new_owner(self):
+    def test_unprivileged_actor_cannot_takeover_and_stale_release_cannot_clear_new_owner(self):
         first = self.transactions.claim('one')
         with self.assertRaises(TransactionError) as denied:
             self.transactions.claim('two', takeover=True)
@@ -95,6 +95,18 @@ class InputOwnershipTests(unittest.TestCase):
             self.transactions.release(first['id'], 'one')
         self.assertEqual(stale.exception.status, 404)
         self.assertEqual(self.transactions.ownership()['id'], second['id'])
+
+    def test_assistant_returns_serial_control_to_original_browser_with_a_new_id(self):
+        with self.transactions.actor_scope('web', 'page-a'):
+            first = self.transactions.claim('web')
+        with self.assertRaises(TransactionError):
+            self.transactions.claim('device-agent/fixture', takeover=True, expected_owner='stale')
+        second = self.transactions.claim('device-agent/fixture', takeover=True, expected_owner=first['id'])
+        self.assertEqual(second['return_controller'], {'actor':'web', 'client_id':'page-a'})
+        returned = self.transactions.release(second['id'], 'device-agent/fixture')
+        self.assertEqual((returned['actor'], returned['client_id']), ('web', 'page-a'))
+        self.assertNotEqual(returned['id'], first['id'])
+        self.assertNotIn('return_controller', returned)
 
     def test_connection_generation_invalidates_old_reservation(self):
         old = self.transactions.claim('one')
@@ -133,6 +145,14 @@ class InputOwnershipTests(unittest.TestCase):
         status, result = post('input-claim', {'key': self.device.key, 'actor': actor})
         self.assertEqual(status, 200)
         self.assertEqual(result['input_owner']['actor'], actor)
+        handler = web.Handler.__new__(web.Handler)
+        handler.path, handler.headers = '/api/input-owner?scope=serial&key=' + self.device.key, {}
+        handler.wfile = io.BytesIO()
+        handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
+        with mock.patch.object(web, 'MGR', self.manager):
+            handler.do_GET()
+        self.assertEqual(handler.send_response.call_args.args[0], 200)
+        self.assertEqual(json.loads(handler.wfile.getvalue())['input_owner']['id'], result['input_owner']['id'])
         status, _ = post('agent-revoke', {'actor': actor})
         self.assertEqual(status, 200)
         self.assertIsNone(self.transactions.ownership())

@@ -33,6 +33,52 @@ class SessionContracts(unittest.TestCase):
         self.addCleanup(session.close)
         return session
 
+    def test_sharing_returns_terminal_control_to_its_original_agent(self):
+        from decklab_core.terminal_backend import terminal_payload
+        with tempfile.TemporaryDirectory() as root:
+            session = self.session(WindowsSession, root)
+            session.actor = 'device-agent/fixture'
+            session.terminal.control(session.actor)
+            self.assertTrue(session.takeover('web', 'first'))
+            meta = session.terminal.metadata()
+            self.assertFalse(session.release_control('web', 'second', meta['control_revision']))
+            self.assertTrue(session.takeover('web', 'second'))
+            self.assertFalse(session.release_control('web', 'first', meta['control_revision']))
+            self.assertFalse(terminal_payload(session, {}, 0, actor=session.actor)['terminal_writable'])
+            new_revision = session.terminal.metadata()['control_revision']
+            self.assertTrue(session.release_control('web', 'second', new_revision))
+            self.assertFalse(terminal_payload(session, {}, 0, actor='web', client_id='second')['terminal_writable'])
+            self.assertTrue(terminal_payload(session, {}, 0, actor=session.actor)['terminal_writable'])
+
+    def test_ssh_returns_to_the_original_browser_and_clears_unidentified_ownership(self):
+        with tempfile.TemporaryDirectory() as root:
+            for client_id in ('original-page', ''):
+                with self.subTest(client_id=client_id):
+                    session = self.session(WindowsSession, root)
+                    session.terminal.control('web', client_id)
+                    self.assertTrue(session.takeover('device-agent/fixture', '', revision=1))
+                    self.assertFalse(session.takeover('web', 'stale-page', revision=1))
+                    self.assertTrue(session.release_control('device-agent/fixture', '', revision=2))
+                    controller = session.terminal.metadata()['controller']
+                    self.assertEqual(controller, {'actor':'web', 'client_id':client_id} if client_id else None)
+
+    def test_adb_close_conflict_reports_actual_transport_and_other_browser(self):
+        from decklab_core.actions import DeviceActions
+        with tempfile.TemporaryDirectory() as root:
+            session = self.session(WindowsSession, root)
+            session.sid = 'adba1'
+            session.terminal.control('web', 'other-page')
+            board = mock.Mock()
+            board.get_session.return_value = session
+            action = DeviceActions(mock.Mock())
+            with mock.patch('decklab_core.actions.transactions_for', return_value=mock.Mock(client_id='this-page')):
+                result = action._dispatch('session-close', {'sid': session.sid}, board, 'web')
+            self.assertEqual(result.status, 409)
+            self.assertIn('ADB', result.payload['error'])
+            self.assertNotIn('SSH', result.payload['error'])
+            self.assertEqual(result.payload['terminal_state']['controller']['client_id'], 'other-page')
+            board.close_session.assert_not_called()
+
     def test_reader_eof_audits_once_and_never_restarts(self):
         for adapter in ADAPTERS:
             with self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root:
