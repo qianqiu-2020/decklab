@@ -1,16 +1,93 @@
 """Real terminal parser, fake transports: no boards, SSH or USB access."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
-from decklab_core.terminal_backend import ENGINE, SharedTerminal, node_binary, terminal_payload
+from decklab_core.terminal_backend import ENGINE, SharedTerminal, TerminalEngine, node_binary, terminal_payload
 from decklab_core.sessions_windows import SshSession
 from decklab_core.config import SCROLLBACK
 from decklab_core.device import Device
+
+
+class TerminalEngineTests(unittest.TestCase):
+    def engine(self, script):
+        # Child intentionally reorders responses or exits with requests in flight.
+        def child(_argv, **options):
+            return subprocess.Popen([sys.executable, '-u', '-c', script], **options)
+        engine = TerminalEngine()
+        patches = (mock.patch('decklab_core.terminal_backend.PROCESS_FACTORY', child),
+                   mock.patch('decklab_core.terminal_backend.node_binary', return_value='test-worker'))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(engine.close)
+        return engine
+
+    def test_two_inflight_replies_match_their_callers_in_reverse_order(self):
+        engine = self.engine("""
+import json, sys
+requests = [json.loads(sys.stdin.readline()) for _ in range(2)]
+for request in reversed(requests):
+    print(json.dumps({'id': request['id'], 'result': {'session': request['sid']}}), flush=True)
+sys.stdin.readline()
+""")
+        with ThreadPoolExecutor(2) as pool:
+            result = list(pool.map(lambda sid: engine.call('create', sid), ('left', 'right')))
+        self.assertEqual(result, [{'session': 'left'}, {'session': 'right'}])
+
+    def test_worker_action_error_is_local_to_its_session(self):
+        engine = self.engine("""
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    response = {'error':'fixture action failed'} if request['sid'] == 'bad' else {'result': {'ok':True}}
+    print(json.dumps(dict(id=request['id'], **response)), flush=True)
+""")
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda sid: engine.call('create', sid), ('bad', 'good')))
+        self.assertEqual(replies, [{'error': 'fixture action failed'}, {'ok': True}])
+        self.assertEqual(engine.call('snapshot', 'good'), {'ok': True})
+
+    def test_unexpected_eof_releases_all_inflight_callers(self):
+        engine = self.engine('import sys; sys.stdin.readline(); sys.stdin.readline()')
+        with ThreadPoolExecutor(2) as pool:
+            calls = [pool.submit(engine.call, 'create', sid) for sid in ('left', 'right')]
+            for reply in calls:
+                with self.assertRaisesRegex(RuntimeError, 'worker exited'):
+                    reply.result(timeout=3)
+        self.assertIsNone(engine.process)
+
+    def test_timeout_invalidates_the_process_and_old_session(self):
+        engine = self.engine('import time; time.sleep(60)')
+        with mock.patch('decklab_core.terminal_backend.REPLY_TIMEOUT_SECONDS', .05):
+            with self.assertRaisesRegex(RuntimeError, 'worker timed out'):
+                engine.call('create', 'held', data='x' * (256 * 1024))
+        with self.assertRaisesRegex(RuntimeError, 'worker exited'):
+            engine.call('feed', 'held', data='', off=0)
+        self.assertIsNone(engine.process)
+
+    @unittest.skipUnless(node_binary(), 'requires the packaged Node terminal runtime')
+    def test_idle_shutdown_retains_a_new_session_and_reaps_the_last(self):
+        engine = TerminalEngine()
+        self.addCleanup(engine.close)
+        with mock.patch('decklab_core.terminal_backend.IDLE_WORKER_SECONDS', .15):
+            engine.call('create', 'first', kind='ssh', cols=80, rows=24)
+            original = engine.process
+            engine.call('dispose', 'first')
+            engine.call('create', 'second', kind='ssh', cols=80, rows=24)
+            time.sleep(.2)
+            self.assertIs(engine.process, original)
+            self.assertIsNone(original.poll())
+            engine.call('dispose', 'second')
+            original.wait(timeout=3)
+            self.assertIsNone(engine.process)
 
 
 @unittest.skipUnless(node_binary(), 'requires the packaged Node terminal runtime')
@@ -27,6 +104,24 @@ class SharedTerminalTests(unittest.TestCase):
         self.addCleanup(session.terminal.close)
         self.addCleanup(session._close_log)
         return session
+
+    def test_snapshot_is_shared_until_next_parser_operation(self):
+        terminal = self.terminal()
+        terminal.feed(b'one', 3)
+        with mock.patch.object(ENGINE, 'call', wraps=ENGINE.call) as calls:
+            a = terminal.snapshot()
+            a['geometry']['cols'] = 4
+            self.assertEqual(terminal.snapshot()['geometry']['cols'], 120)
+            self.assertEqual(sum(call.args[0] == 'snapshot' for call in calls.call_args_list), 1)
+            terminal.resize(140, 40)
+            self.assertEqual(terminal.snapshot()['geometry'], {'cols': 140, 'rows': 40})
+            terminal.feed(b'two', 6)
+            b = terminal.snapshot()
+            self.assertEqual(b['off'], 6)
+            self.assertNotEqual(a['data'], b['data'])
+            terminal.close()
+            self.assertEqual(terminal.snapshot()['data'], b['data'])
+            self.assertEqual(sum(call.args[0] == 'snapshot' for call in calls.call_args_list), 3)
 
     def test_live_queries_have_one_responder_without_any_browser(self):
         terminal = self.terminal()

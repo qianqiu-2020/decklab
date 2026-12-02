@@ -1,7 +1,6 @@
 'use strict';
 // One isolated parser process, many terminal instances. No network or UART IO.
 global.self = global;
-const path = require('path');
 const {Terminal} = require('../vendor/terminal/xterm-headless.js');
 const {SerializeAddon} = require('../vendor/terminal/addon-serialize.js');
 const {serialize} = require('./terminal_snapshot');
@@ -14,7 +13,7 @@ const cancelControl = Buffer.from([0x18]);
 // A screen snapshot cannot serialize an unfinished control string or UTF-8
 // character. Reapply only that pending prefix before the subsequent bytes.
 function carryAfter(previous, bytes) {
-  const b = Buffer.concat([previous, bytes]);
+  const b = previous.length ? Buffer.concat([previous, bytes]) : bytes;
   let state = 0, start = b.length, utf8 = 0, escaped = false;
   for (let i = 0; i < b.length; i++) {
     const c = b[i];
@@ -42,7 +41,8 @@ function carryAfter(previous, bytes) {
     if (state === 2) { if (c >= 0x40 && c <= 0x7e) { state = 0; start = b.length; } continue; }
     if (c >= 0xc2 && c <= 0xf4) { utf8 = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3; start = i; }
   }
-  return b.subarray(start);
+  // A tiny pending prefix must not retain the complete input chunk.
+  return start === b.length ? Buffer.alloc(0) : start === 0 ? b : Buffer.from(b.subarray(start));
 }
 
 function info(s) {
@@ -133,7 +133,7 @@ function create(m) {
 async function handle(m) {
   const s = m.action === 'create' ? create(m) : terminals.get(m.sid);
   if (!s) throw new Error('terminal does not exist');
-  let bytesForRender;
+  let bytesForRender, input;
   let logPrompt;
   if (m.action === 'begin_internal') {
     if (!s.internal && s.term.buffer.active.type === 'normal') {
@@ -169,7 +169,8 @@ async function handle(m) {
     }
     s.revision++;
   } else if (m.action === 'feed') {
-    let bytes = Buffer.from(m.data, 'base64');
+    input = Buffer.from(m.data, 'base64');
+    let bytes = input;
     s.live = m.live === true; s.replies = [];
     if (s.kind === 'serial') {
       const joined = s.scan + bytes.toString('latin1');
@@ -194,7 +195,9 @@ async function handle(m) {
         s.progress = window.DeckLabSerialProgress.create({canonical: true, sourceRows: () => s.term.rows});
       }
       s.scan = joined.slice(-128);
-      bytes = Buffer.from(s.progress.rewrite(bytes.toString('latin1')), 'latin1');
+      const raw = bytes.toString('latin1');
+      const rewritten = s.progress.rewrite(raw);
+      if (rewritten !== raw) bytes = Buffer.from(rewritten, 'latin1');
     }
     s.carry = carryAfter(s.carry, bytes);
     if (s.carry.length > maxPendingControl) {
@@ -225,12 +228,15 @@ async function handle(m) {
       s.textGeometry = {cols: m.cols, rows: m.rows};
     }
   } else if (m.action === 'dispose') {
-    const result = info(s); s.term.dispose(); terminals.delete(m.sid); return result;
+    const result = info(s); s.term.dispose(); terminals.delete(m.sid);
+    result.worker_idle = terminals.size === 0;
+    return result;
   }
   const result = info(s);
   if (m.action === 'feed') {
     result.replies = s.replies;
-    result.render_data = s.internal ? '' : bytesForRender.toString('base64');
+    if (m.reuse_input && !s.internal && bytesForRender === input) result.render_original = true;
+    else result.render_data = s.internal ? '' : bytesForRender.toString('base64');
   }
   if (logPrompt !== undefined) result.log_prompt = logPrompt;
   if (m.action === 'snapshot') {
@@ -241,14 +247,28 @@ async function handle(m) {
   }
   return result;
 }
-let queue = Promise.resolve();
+// Each xterm write completes asynchronously. Other sessions can parse while it
+// waits; restore, snapshot and input for the same session must stay in order.
+const pending = new Map();
+async function respond(m) {
+  try {
+    const result = await handle(m);
+    process.stdout.write(JSON.stringify({id: m.id, result}) + '\n');
+  } catch (error) {
+    process.stdout.write(JSON.stringify({id: m.id, error: String(error.message)}) + '\n');
+  }
+}
 require('readline').createInterface({input: process.stdin, crlfDelay: Infinity}).on('line', line => {
-  queue = queue.then(async () => {
-    let m;
-    try { m = JSON.parse(line); process.stdout.write(JSON.stringify({id: m.id, result: await handle(m)}) + '\n'); }
-    catch (error) { process.stdout.write(JSON.stringify({id: m && m.id, error: String(error.message)}) + '\n'); }
-  });
-}).on('close', () => queue.then(() => {
+  let m;
+  try { m = JSON.parse(line); } catch {
+    process.stdout.write(JSON.stringify({error: 'invalid terminal request'}) + '\n');
+    return;
+  }
+  const previous = pending.get(m.sid);
+  const current = previous ? previous.then(() => respond(m)) : respond(m);
+  pending.set(m.sid, current);
+  current.then(() => { if (pending.get(m.sid) === current) pending.delete(m.sid); });
+}).on('close', () => Promise.all(pending.values()).then(() => {
   for (const s of terminals.values()) s.term.dispose();
   terminals.clear();
 }));

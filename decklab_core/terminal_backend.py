@@ -2,9 +2,11 @@
 import atexit
 import base64
 from collections import deque
+from concurrent.futures import Future, TimeoutError as ReplyTimeout
+from copy import deepcopy
 import json
 from pathlib import Path
-import queue
+from queue import SimpleQueue
 import secrets
 import shutil
 import subprocess
@@ -14,6 +16,8 @@ import threading
 from .config import SCROLLBACK, STATIC
 
 PROCESS_FACTORY = subprocess.Popen
+IDLE_WORKER_SECONDS = 10
+REPLY_TIMEOUT_SECONDS = 2
 
 
 def node_binary():
@@ -26,26 +30,84 @@ def node_binary():
 
 class TerminalEngine:
     def __init__(self):
-        self.lock = threading.RLock()
+        self.lock = threading.Lock()
+        self.outgoing = None
         self.process = None
-        self.responses = queue.Queue()
+        self.pending = {}
         self.sequence = 0
-        self.error = ''
+        self.idle_timer = None
+
+    def _writer(self, process, outgoing):
+        try:
+            while True:
+                request = outgoing.get()
+                if request is None:
+                    return
+                process.stdin.write(json.dumps(request) + '\n')
+                process.stdin.flush()
+        except (OSError, ValueError):
+            self._stop(process, 'terminal worker write failed')
 
     def _reader(self, process):
+        reason = 'terminal worker exited'
         try:
             for line in process.stdout:
-                self.responses.put(json.loads(line))
+                answer = json.loads(line)
+                if (not isinstance(answer, dict) or type(answer.get('id')) is not int
+                        or not (isinstance(answer.get('result'), dict) or
+                                isinstance(answer.get('error'), str) and answer['error'])):
+                    raise ValueError('invalid terminal reply')
+                with self.lock:
+                    if process is not self.process:
+                        return
+                    reply = self.pending.pop(answer['id'], None)
+                    if reply is None:
+                        raise ValueError('unknown terminal request')
+                    reply.set_result(answer)
         except (OSError, ValueError):
-            pass
+            reason = 'terminal worker protocol failed'
         finally:
-            self.responses.put({'error': 'terminal worker exited'})
+            self._stop(process, reason)
+
+    def _stop(self, process, reason, idle_sequence=None):
+        with self.lock:
+            if process is None or process is not self.process:
+                return
+            if idle_sequence is not None and self.sequence != idle_sequence:
+                return
+            if self.idle_timer:
+                self.idle_timer.cancel()
+                self.idle_timer = None
+            self.process = None
+            self.outgoing.put(None)
+            self.outgoing = None
+            for reply in self.pending.values():
+                reply.set_exception(RuntimeError(reason))
+            self.pending.clear()
+        # Closing a full pipe can wait for the writer. Terminate the child first.
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        for pipe in (process.stdin, process.stdout):
+            try:
+                pipe.close()
+            except BrokenPipeError:
+                pass
 
     def call(self, action, sid, **values):
+        # The single pipe writer serializes frames. Callers may have independent
+        # requests in flight, including while a large write waits for pipe space.
         with self.lock:
-            if self.error:
-                raise RuntimeError(self.error)
+            if self.idle_timer:
+                self.idle_timer.cancel()
+                self.idle_timer = None
             if self.process is None:
+                if action != 'create':
+                    raise RuntimeError('terminal worker exited')
                 node = node_binary()
                 if not node:
                     raise RuntimeError('Node.js terminal runtime is unavailable')
@@ -53,35 +115,35 @@ class TerminalEngine:
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, encoding='utf-8', bufsize=1,
                     creationflags=0x08000000 if sys.platform == 'win32' else 0)
+                self.outgoing = SimpleQueue()
                 threading.Thread(target=self._reader, args=(self.process,), daemon=True).start()
+                threading.Thread(target=self._writer, args=(self.process, self.outgoing), daemon=True).start()
+            process = self.process
             self.sequence += 1
-            try:
-                self.process.stdin.write(json.dumps(dict(values, action=action, sid=sid,
-                                                        id=self.sequence), ensure_ascii=True) + '\n')
-                self.process.stdin.flush()
-                answer = self.responses.get(timeout=2)
-                if answer.get('id') != self.sequence:
-                    raise RuntimeError(answer.get('error') or 'terminal worker sequence mismatch')
-                if answer.get('error'):
-                    return {'error': answer['error']}
-                return answer['result']
-            except (OSError, ValueError, queue.Empty, RuntimeError) as error:
-                self.error = str(error) or 'terminal worker timed out'
-                self.close()
-                raise RuntimeError(self.error) from error
+            request_id = self.sequence
+            reply = self.pending[request_id] = Future()
+            self.outgoing.put(dict(values, action=action, sid=sid, id=request_id))
+        try:
+            answer = reply.result(timeout=REPLY_TIMEOUT_SECONDS)
+        except ReplyTimeout:
+            self._stop(process, 'terminal worker timed out')
+            raise RuntimeError('terminal worker timed out') from None
+        if answer.get('error'):
+            return {'error': answer['error']}
+        result = answer['result']
+        if action == 'dispose' and result.pop('worker_idle', False):
+            with self.lock:
+                if self.process is process and self.sequence == request_id:
+                    self.idle_timer = threading.Timer(IDLE_WORKER_SECONDS, self._stop,
+                        args=(process, 'terminal worker idle', request_id))
+                    self.idle_timer.daemon = True
+                    self.idle_timer.start()
+        return result
 
     def close(self):
         with self.lock:
-            process, self.process = self.process, None
-            if process:
-                process.terminate()
-                try:
-                    process.wait(timeout=1)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=1)
-                for pipe in (process.stdin, process.stdout):
-                    pipe.close()
+            process = self.process
+        self._stop(process, 'terminal worker closed')
 
 
 ENGINE = TerminalEngine()
@@ -120,10 +182,15 @@ class SharedTerminal:
             return None
 
     def feed(self, data, off, live=True):
+        data = bytes(data)
         with self.lock:
-            state = self._call('feed', data=base64.b64encode(data).decode('ascii'), off=off, live=live)
+            state = self._call('feed', data=base64.b64encode(data).decode('ascii'), off=off, live=live,
+                               reuse_input=True)
             if state:
-                rendered = base64.b64decode(state.pop('render_data', ''))
+                if state.pop('render_original', False):
+                    rendered = data
+                else:
+                    rendered = base64.b64decode(state.pop('render_data', ''))
                 self.deltas.append((off - len(data), off, rendered))
                 self.delta_bytes += len(rendered)
                 while self.deltas and (self.delta_bytes > SCROLLBACK or len(self.deltas) > 4096):
@@ -160,10 +227,16 @@ class SharedTerminal:
         with self.lock:
             if self.state is None:
                 return None
-            if self.closed:
-                return dict(self.state, controller=self.controller, control_revision=self.control_revision) if 'data' in self.state else None
-            result = self._call('snapshot')
-            return dict(result, controller=self.controller, control_revision=self.control_revision) if result else None
+            # Every operation that feeds, restores or resizes the parser replaces
+            # self.state. Successive observers can share the last serialized screen.
+            result = self.state
+            if self.error and not self.closed:
+                return None
+            if 'data' not in result:
+                result = self._call('snapshot')
+            if result:
+                return dict(deepcopy(result), controller=self.controller, control_revision=self.control_revision)
+            return None
 
     def control(self, actor, client_id='', takeover=False, revision=None):
         with self.lock:
@@ -240,8 +313,10 @@ class SharedTerminal:
 
     def close(self):
         with self.lock:
+            if self.closed:
+                return
             if self.state:
-                if not self.error:
+                if not self.error and 'data' not in self.state:
                     self._call('snapshot')
                 try:
                     ENGINE.call('dispose', self.sid)
