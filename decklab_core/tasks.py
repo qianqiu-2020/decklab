@@ -336,7 +336,8 @@ class TaskStore:
             lease, actor, start, end = reservation
             condition = (f"json_extract(t.result, '{root}.titanx.job_id') IS NULL AND "
                          f"json_extract(t.result, '{root}.reservation_id') = ? AND "
-                         f"json_extract(t.result, '{root}.stdin_sha256') IS NULL AND "
+                         f"(json_extract(t.result, '{root}.stdin_sha256') IS NULL OR "
+                         f"json_extract(t.result, '{root}.stdin_role') = 'command') AND "
                          "t.actor=? AND t.created BETWEEN ? AND ?")
             args = (lease, actor, start, end)
         with self.store.lock:
@@ -419,8 +420,25 @@ class TaskStore:
             if progress.get('phase') == 'writing':
                 counts.update(('partition_done', 'partition_total', 'bytes_per_second', 'step_started_ms'))
                 labels.update(('component', 'storage', 'partition'))
-            if set(progress) - counts - labels - {'stages'}:
+            elif progress.get('phase') == 'writing-nor':
+                labels.add('partition')
+            if set(progress) - counts - labels - {'stages', 'stream'}:
                 raise TaskError('invalid task progress')
+            if 'stream' in progress:
+                stream = progress['stream']
+                phases = {'read': ('streaming-image',), 'write': ('writing-gpt', 'writing', 'writing-nor')}
+                if not isinstance(stream, dict) or set(stream) - set(phases) or any(
+                        not isinstance(sample, dict) or set(sample) - {'phase', 'done', 'total', 'partition', 'bytes_per_second', 'step_started_ms'}
+                        or sample.get('phase') not in phases[kind]
+                        or type(sample.get('done')) is not int or type(sample.get('total')) is not int
+                        or not 0 <= sample['done'] <= sample['total']
+                        or ('bytes_per_second' in sample and (
+                            type(sample['bytes_per_second']) is not int or sample['bytes_per_second'] <= 0))
+                        or ('step_started_ms' in sample and (
+                            sample['phase'] != 'writing-nor' or type(sample['step_started_ms']) is not int or sample['step_started_ms'] <= 0))
+                        or ('partition' in sample and (not isinstance(sample['partition'], str)
+                            or len(sample['partition']) > 160)) for kind, sample in stream.items()):
+                    raise TaskError('invalid task stream progress')
             if 'stages' in progress:
                 stages = progress['stages']
                 if not isinstance(stages, list) or not 1 <= len(stages) <= 16 or any(

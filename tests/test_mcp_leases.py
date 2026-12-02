@@ -138,10 +138,9 @@ class MCPLeaseCacheTests(unittest.TestCase):
 
     @unittest.skipUnless(decklab_mcp.MCPServer is not None, 'optional MCP SDK is not installed')
     def test_mcp_tools_claim_renew_write_and_release_without_returning_proof(self):
-        from mcp import Client
+        from mcp_http_client import mcp_client
         async def check():
-            server = decklab_mcp.create_server(self.adapter.settings, self.adapter)
-            async with Client(server) as client:
+            async with mcp_client(self.adapter.settings.url, TOKEN_A, adapter=self.adapter) as client:
                 async def call(name, **arguments):
                     result = await client.call_tool(name, arguments)
                     self.assertFalse(result.is_error, str(result))

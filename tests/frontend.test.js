@@ -12,14 +12,14 @@ const vm = require('node:vm');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'terminal-navigation.js', 'terminal-view.js', 'archives.js', 'devices.js', 'tasks.js', 'diagnostics.js'].map(name =>
+const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'archives.js', 'board-links.js', 'devices.js', 'tasks.js', 'diagnostics.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 
 class Element {
   constructor(tag = 'div') {
     this.tagName = tag; this.children = []; this.events = {};
-    this.dataset = {}; this.style = {}; this.hidden = false;
+    this.dataset = {}; this.style = {setProperty(name,value) { this[name]=value; }}; this.hidden = false;
     this.checked = true; this.value = ''; this._text = ''; this.files = [];
     this.attributes = {};
     const classes = new Set();
@@ -68,7 +68,7 @@ function harness(options = {}) {
     if (!elements.has(id)) {
       const element = new Element();
       if (id === 'd-slow-paste') element.checked = false;
-      if (id === 'd-records') element.hidden = true;
+      if (id === 'd-records' || id === 'web-refresh-notice') element.hidden = true;
       elements.set(id, element);
     }
     return elements.get(id);
@@ -85,8 +85,12 @@ function harness(options = {}) {
         baseY: 0, cursorY: 0, viewportY: 0,
         get length() { return owner.parsed.split('\n').length; },
         getLine(row) {
-          const line = owner.parsed.split('\n')[row];
-          return line === undefined ? undefined : { translateToString: () => line.replace(/\s+$/, '') };
+          const line = owner.parsed.split('\n')[row]?.replace(/\s+$/, '');
+          if (line === undefined) return undefined;
+          return { translateToString: () => line, getCell: column => ({
+            getWidth: () => 1, getChars: () => line[column] || '',
+            isFgDefault: () => !owner.ansiCells?.has(row + ':' + column), isBgDefault: () => true,
+          }) };
         },
       } };
       this.csi = new Map();
@@ -143,12 +147,15 @@ function harness(options = {}) {
     }
   }
   const document = {
-    getElementById: get, createElement: tag => new Element(tag), querySelectorAll: () => [],
+    getElementById: get, createElement: tag => new Element(tag),
+    createTextNode: textContent => ({textContent,nodeType:3}),
+    createElementNS: (_, tag) => new Element(tag), querySelectorAll: () => [],
     documentElement: new Element('html'), body: new Element('body'), events: {}, activeElement: null,
     addEventListener(name, fn) { (this.events[name] ||= []).push(fn); },
     emit(name, event = {}) { for (const fn of this.events[name] || []) fn(event); },
+    dispatchEvent(event) { this.emit(event.type, event); },
     visibilityState: 'visible',
-    execCommand: () => true,
+    execCommand: options.execCommand || (() => true),
   };
   const sandbox = {
     document, Terminal, FitAddon: { FitAddon: class {
@@ -156,11 +163,12 @@ function harness(options = {}) {
       proposeDimensions() { return { cols: 140, rows: 42 }; }
     } },
     performance: { now: () => Date.now() },
-    Uint8Array, AbortController, TextDecoder, crypto: require('node:crypto').webcrypto,
+    Uint8Array, AbortController, Event, TextDecoder, URL, URLSearchParams, crypto: require('node:crypto').webcrypto,
     navigator: options.clipboard ? {clipboard: options.clipboard} : undefined,
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
       setItem:(key,value)=>options.storage.set(key,String(value))} : undefined,
-    console, location: { hash: options.hash || '' },
+    console, location: { origin:'http://example.test', hash: options.hash || '', reload: options.reload },
+    DeckLabPageShareOrigin: () => 'https://station.example.test',
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
@@ -272,6 +280,13 @@ test('TitanX shows only the selected board in the case library and every slot in
   assert.equal(byId('titanx-maintain-mqtt-auth').open, false);
   assert.match(byId('titanx-scope').textContent, /BOARD-B.*尚未分配/);
   assert.deepEqual(await view(), [['BOARD-A', '槽位 1 · COM 4', '已登记'], ['BOARD-C', '槽位 3 · COM 6', '已登记']]);
+  data.registered = ['BOARD-A'];
+  data.reported_slots = ['3'];
+  assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '已上报，待建档']]);
+  data.enrollment = {state: 'permission-denied', slot: '3', http_status: 403};
+  assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '登记权限不足']]);
+  assert.match(byId('titanx-message').textContent, /槽位 3.*有登记权限的平台凭证/);
+  assert.deepEqual(await view('BOARD-A'), [['BOARD-A', '槽位 1 · COM 4', '已登记']]);
 });
 
 test('header shows the running Web version from the existing access response', async () => {
@@ -283,19 +298,143 @@ test('header shows the running Web version from the existing access response', a
   assert.equal(unknown.get('decklab-version').textContent,'版本未知');
 });
 
+test('server version changes prompt a manual page reload after a successful reconnect', async () => {
+  let reloads = 0;
+  const h = harness({reload: () => { reloads++; }});
+  const check = h.intervals.find(item => item.delay === 20000).fn;
+  const notice = h.get('web-refresh-notice');
+  h.take('/api/access').resolve({version:'1.19.77', package_version:'1.19.77~private1'});
+  await drain();
+  assert.equal(notice.hidden, true);
+  h.document.visibilityState = 'hidden';
+  check();
+  assert.equal(h.requests.filter(request => request.url === '/api/access').length, 1);
+  h.document.visibilityState = 'visible';
+  h.document.emit('visibilitychange');
+  const disconnected = h.take('/api/access');
+  assert.equal(disconnected.options.cache, 'no-store');
+  check();
+  assert.equal(h.requests.filter(request => request.url === '/api/access').length, 2);
+  disconnected.resolve({version:'1.19.78'}, 503);
+  await drain();
+  assert.equal(notice.hidden, true);
+  check();
+  h.take('/api/access').resolve({version:'1.19.77', package_version:'1.19.77~private1'});
+  await drain();
+  assert.equal(notice.hidden, true);
+  check();
+  h.take('/api/access').resolve({version:'1.19.77', package_version:'1.19.77~private2'});
+  await drain();
+  assert.equal(notice.hidden, false);
+  assert.equal(h.get('web-refresh-version').textContent, 'v1.19.77~private2');
+  assert.equal(h.get('decklab-version').textContent, 'v1.19.77~private1');
+  assert.equal(reloads, 0);
+  h.get('web-refresh-page').click();
+  assert.equal(reloads, 1);
+});
+
+test('the DeckLab logo returns to the directory without sending serial input', async () => {
+  const h = await setup();
+  const term = h.select('A');
+  assert.equal(h.get('detail').hidden, false);
+  h.get('b-home').click();
+  assert.equal(h.get('detail').hidden, true);
+  assert.equal(term.disposed, true);
+  assert.equal(h.sends().length, 0);
+});
+
 test('version dialog selects the host installer and does not offer a downgrade', async () => {
   const h = harness();
   h.get('decklab-version').click();
   assert.equal(h.get('update-dialog').open, true);
-  h.take('/api/update-check').resolve({current:'1.19.7',latest:'1.20.0',available:true,platform:'windows',package:{}});
+  h.take('/api/update-check').resolve({current:'1.19.7',latest:'1.20.0',available:true,platform:'windows',channel:'nexus',notes:'- 共享终端自动旁观',release_url:'https://updates.example.test/decklab/v1.20.0/release.json',package:{url:'https://updates.example.test/decklab/v1.20.0/decklab-1.20.0-windows-x64-setup.exe'}});
   await drain();
   assert.equal(h.get('update-install').hidden, false);
-  assert.equal(h.get('update-command').textContent, '.\\decklab.exe update 1.20.0');
+  assert.equal(h.get('update-notes').hidden, false);
+  assert.equal(h.get('update-notes-body').textContent, '- 共享终端自动旁观');
+  assert.match(h.get('update-status').textContent, /Nexus 内部版/);
+  assert.match(h.get('update-download').href, /^https:\/\/updates\.example\.test\//);
+  assert.equal(h.get('update-command-row').hidden, true);
+  assert.equal(h.get('update-open-installer').hidden, true);
   h.get('update-check').click();
   h.take('/api/update-check').resolve({current:'1.19.7',latest:'1.19.2',available:false,platform:'windows',package:{}});
   await drain();
   assert.equal(h.get('update-install').hidden, true);
+  assert.equal(h.get('update-notes').hidden, true);
+  assert.equal(h.get('update-notes-body').textContent, '');
   assert.match(h.get('update-status').textContent, /暂无更新/);
+});
+
+test('local Windows update submits the selected version and confirms the restarted version', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({version:'1.19.104'});
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({current:'1.19.104',latest:'1.19.105',available:true,platform:'windows',
+    local_install:true,package:{url:'https://updates.example.test/decklab.exe'}});
+  await drain();
+  assert.equal(h.get('update-open-installer').hidden, false);
+  assert.equal(h.get('update-command-row').hidden, true);
+  h.get('update-open-installer').click();
+  const request = h.take('/api/update-install');
+  assert.deepEqual(request.body, {version:'1.19.105'});
+  assert.equal(h.get('update-open-installer').disabled, true);
+  request.resolve({ok:true,state:'installer-opened'});
+  await drain();
+  assert.match(h.get('update-install-status').textContent, /正在安装更新/);
+  assert.equal(h.get('update-open-installer').disabled, true);
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({version:'1.19.105'});
+  await drain();
+  assert.match(h.get('update-install-status').textContent, /更新已安装/);
+  assert.equal(h.get('update-open-installer').hidden, true);
+});
+
+test('failed Windows Setup leaves the download and retry controls available', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({version:'1.19.104'});
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({current:'1.19.104',latest:'1.19.105',available:true,platform:'windows',
+    local_install:true,package:{url:'https://updates.example.test/decklab.exe'}});
+  await drain();
+  h.get('update-open-installer').click();
+  h.take('/api/update-install').resolve({ok:true,state:'installer-opened'});
+  await drain();
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({version:'1.19.104',update_install_failure:{version:'1.19.105',exit_code:2}});
+  await drain();
+  assert.match(h.get('update-install-status').textContent, /更新未完成/);
+  assert.equal(h.get('update-open-installer').disabled, false);
+  assert.equal(h.get('update-download').href, 'https://updates.example.test/decklab.exe');
+});
+
+test('local Ubuntu update starts the system installer and reports a busy station', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({version:'1.19.109'});
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({current:'1.19.109',latest:'1.19.110',available:true,platform:'linux',
+    local_install:true,package:{url:'https://updates.example.test/decklab.deb'}});
+  await drain();
+  assert.equal(h.get('update-open-installer').hidden, false);
+  assert.equal(h.get('update-command-row').hidden, true);
+  h.get('update-open-installer').click();
+  const request = h.take('/api/update-install');
+  assert.deepEqual(request.body, {version:'1.19.110'});
+  request.resolve({ok:true,state:'install-started'});
+  await drain();
+  assert.equal(h.get('update-open-installer').disabled, true);
+  assert.match(h.get('update-install-status').textContent, /正在下载并校验/);
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({version:'1.19.109',package_version:'1.19.110',
+    update_install_status:{version:'1.19.110',state:'installing'}});
+  await drain();
+  assert.match(h.get('update-install-status').textContent, /正在安装更新/);
+  assert.equal(h.get('update-open-installer').disabled, true);
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({version:'1.19.109',update_install_failure:{
+    version:'1.19.110',exit_code:1,error:'采集器仍在使用，请结束任务或释放占用后重试'}});
+  await drain();
+  assert.match(h.get('update-install-status').textContent, /采集器仍在使用/);
+  assert.equal(h.get('update-open-installer').disabled, false);
 });
 
 test('low log-disk space is visible without disabling terminal access', async () => {
@@ -684,6 +823,21 @@ test('switching pending and confirmed devices never reuses identity details', as
   assert.ok(h.get('d-info').children.some(row => row.children[1].textContent.includes('ONIE')));
 });
 
+test('device information shows the selected board links and refreshes them when USB mode changes', async () => {
+  const h = harness();
+  const board = {key: 'known', label: 'Known', serial: 'SAMPLE-1', connection_id: 'one', alive: true};
+  const inventory = links => ({devices: [{...board, links}]});
+  h.take('/api/devices').resolve(inventory({adb: {state:'connected', capabilities:['adb']}}));
+  await drain(); h.select('known');
+  assert.match(h.get('d-info').textContent, /设备链路ADB已连接 · 终端/);
+  h.intervals.find(interval => interval.delay === 3000).fn();
+  h.take('/api/devices').resolve(inventory({adb:{state:'last_seen', capabilities:[]},
+    fastboot:{state:'connected', capabilities:['flash']}}));
+  await drain();
+  assert.match(h.get('d-info').textContent, /ADB曾检测到Fastboot已连接 · 刷写/);
+  assert.doesNotMatch(h.get('d-info').textContent, /ADB已连接/);
+});
+
 test('pending view follows its promoted board after collector restart', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [{
@@ -1023,7 +1177,7 @@ test('SSH authentication task history offers a credential retry only for the cur
     error: 'SSH 认证失败', result: {code: 'ssh-authentication-failed', ssh_user: 'ubuntu'},
     targets: [{serial: 'SN-A', connection_id: 'connection-A'}]};
   h.take('/api/tasks').resolve({tasks: [task]}); await drain();
-  const retry = h.get('d-tasks').children[0].children.find(child => child.textContent === '使用该账号重试');
+  const retry = h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '使用该账号重试');
   assert.equal(retry.textContent, '使用该账号重试');
   retry.click();
   assert.equal(h.get('ssh-credentials-dialog').open, true);
@@ -1060,8 +1214,8 @@ test('ADB root SSH setup previews the script only on the original board', async 
     const request = h.take('/static/root-ssh-policy.sh');
     if (switched) h.select('B');
     request.resolve(script); await drain();
-    assert.equal(Boolean(h.get('adb-command-dialog').open), !switched);
-    if (!switched) assert.equal(h.get('adb-command-input').value, script);
+    assert.equal(h.get('ssh-root-adb-preview').hidden, switched);
+    if (!switched) assert.equal(h.get('ssh-root-adb-script').textContent, script);
     assert.equal(h.requests.filter(req => req.url === '/api/task-start').length, 0);
   }
 });
@@ -1085,6 +1239,25 @@ test('late rename and SSH close responses cannot mutate another device', async (
   assert.equal(h.get('d-name').textContent, 'B');
   assert.ok(h.get('d-tabs').children.some(child => child.textContent === 'SSH ssh1'));
   assert.deepEqual(close.body, { key: 'A', sid: 'ssh1', client_id: h.clientId });
+});
+
+test('bulk close keeps serial, foreign sessions and local sessions that failed to close', async () => {
+  const h = await setup(); h.select('A');
+  h.take('/api/sessions').resolve({key: 'A', sessions: [
+    {sid:'serial', kind:'serial'}, {sid:'ssh-local', kind:'ssh', actor:'web'},
+    {sid:'adb-local', kind:'adb', actor:'web'}, {sid:'ssh-agent', kind:'ssh', actor:'agent'},
+  ]}); await drain();
+  const bar = h.get('d-tabs');
+  bar.children.at(-1).children.find(button => button.textContent === '关闭全部会话').click();
+  h.take('/api/session-close', req => req.body.sid === 'ssh-local').resolve({ok:true});
+  h.take('/api/session-close', req => req.body.sid === 'adb-local').resolve({error:'busy'}, 409);
+  await drain();
+  assert.equal(h.requests.some(req => !req.taken && req.url === '/api/session-close'), false);
+  assert.equal(bar.children.some(button => button.textContent === 'SSH web · ssh-local'), false);
+  assert.ok(bar.children.some(button => button.textContent.startsWith('ADB ·')));
+  assert.ok(bar.children.some(button => button.textContent.includes('ssh-agent')));
+  assert.ok(bar.children.some(button => button.textContent === '串口'));
+  assert.match(h.get('d-status').textContent, /busy/);
 });
 
 test('pending serial labels update display without rekeying identity or replacing the terminal', async () => {
@@ -1315,10 +1488,15 @@ test('terminal font size persists across board changes and reload', async () => 
   const term = h.select('A'), font = h.get('terminal-font-size');
   font.value = '20'; font.emit('change');
   assert.equal(term.options.fontSize,20);
+  assert.equal(h.get('d-archive').style['--terminal-font-size'],'20px');
   assert.equal(h.select('B').options.fontSize,20);
   const next = await setup({storage});
   assert.equal(next.get('terminal-font-size').value,'20');
   assert.equal(next.select('A').options.fontSize,20);
+  assert.equal(next.get('d-archive').style['--terminal-font-size'],'20px');
+  next.get('terminal-font-size').value = 'auto';
+  next.get('terminal-font-size').emit('change');
+  assert.equal(next.get('d-archive').style['--terminal-font-size'],'14.5px');
 });
 
 test('manual font survives fixed firmware geometry and auto restores fitting', async () => {
@@ -1359,7 +1537,7 @@ function dailyRow(day) {
   return day.children.find(row => row.className === 'log-row');
 }
 function bootRows(day) {
-  return day.children.filter(row => row.className === 'boot-row');
+  return day.children.filter(row => row.className === 'boot-entry').map(row => row.children[0]);
 }
 
 test('archived log terminal is isolated from late responses after switching devices', async () => {
@@ -1474,6 +1652,196 @@ test('daily logs are downloadable and detected boot epochs open in terminal tabs
   assert.equal(h.terminals.at(-1).parsed, 'one boot');
 });
 
+test('a log link opens the intended board archive at its original byte position', async () => {
+  const file = 'serial-20260921.log';
+  const copyAttempts = [];
+  const h = harness({hash:'#device=SN-B&log='+file+'&at=57',execCommand: command => {
+    copyAttempts.push(command); return false;
+  }});
+  h.take('/api/devices').resolve({devices:[
+    {key:'A',label:'A',serial:'SN-A',alive:true},
+    {key:'B',label:'B',serial:'SN-B',alive:true},
+  ]});
+  await drain();
+  const request = h.take('/api/log');
+  const query = new URL(request.url, 'https://example.test').searchParams;
+  assert.equal(query.get('key'), 'B');
+  assert.equal(query.get('serial'), 'SN-B');
+  assert.equal(query.get('file'), file);
+  assert.equal(query.get('off'), '57');
+  assert.equal(query.get('view'), 'preview');
+  request.resolve({file, lines:[{off:57,text:'selected row'}],previous:null,next:{file,off:80}});
+  await drain();
+  assert.equal(h.get('d-archive').hidden, false);
+  assert.equal(h.get('archive-pages').children[0].children[0].getAttribute('aria-current'), 'true');
+  assert.equal(h.get('archive-pages').children[0].children[0].scrolled.block, 'center');
+  h.get('archive-pages').children[0].children[0].click();
+  assert.deepEqual(copyAttempts,['copy']);
+  assert.equal(h.get('archive-copy-fallback').hidden,false);
+  assert.equal(h.get('archive-copy-fallback').value,'https://station.example.test/#device=SN-B&log=serial-20260921.log&at=57');
+  assert.match(h.get('d-status').textContent,/Ctrl\+C/);
+  h.get('archive-later').click();
+  const next = h.take('/api/log');
+  assert.equal(new URL(next.url, 'https://example.test').searchParams.get('off'), '80');
+  h.select('A');
+  assert.equal(next.options.signal.aborted,true);
+  next.resolve({file,lines:[{off:80,text:'stale next page'}]});
+  await drain();
+  assert.equal(h.get('d-archive').hidden, true);
+  assert.equal(h.get('archive-pages').textContent, '');
+  assert.equal(h.sends().length, 0);
+});
+
+test('archive position jumps across the full log and cancels the previous page request', async () => {
+  const file = 'serial-20260921.log';
+  const h = harness({hash:'#device=SN-B&log='+file+'&at=57'});
+  h.take('/api/devices').resolve({devices:[{key:'B',label:'B',serial:'SN-B',alive:true}]});
+  await drain();
+  const page = (start, text) => ({file, lines:[{off:start,text}],
+    range:{start,end:start+6,size:1000}, previous:null, next:{file,off:start+6}});
+  h.take('/api/log').resolve(page(57,'old row'));
+  await drain();
+  assert.equal(h.get('archive-position').hidden, false);
+  h.get('archive-later').click();
+  const old = h.take('/api/log');
+  const thumb = h.get('archive-position-seek');
+  thumb.value = '5600';
+  thumb.emit('input');
+  thumb.emit('change');
+  assert.equal(old.options.signal.aborted, true);
+  const seek = h.take('/api/log');
+  const query = new URL(seek.url, 'https://example.test').searchParams;
+  assert.equal(query.get('seek'), '560');
+  assert.equal(query.get('file'), file);
+  assert.equal(query.get('off'), null);
+  seek.resolve(page(550,'new row'));
+  await drain();
+  old.resolve(page(63,'late row'));
+  await drain();
+  assert.equal(h.get('archive-pages').textContent, 'new row');
+  assert.equal(h.get('archive-position-value').textContent, '55%');
+  assert.equal(h.get('archive-copy-line').disabled, true);
+});
+
+test('dragging a paged archive previews each available position before release', async () => {
+  const file = 'serial-20260921.log';
+  const h = harness({hash:'#device=SN-B&log='+file+'&at=0'});
+  h.take('/api/devices').resolve({devices:[{key:'B',label:'B',serial:'SN-B',alive:true}]});
+  await drain();
+  const page = (off, text) => ({file, lines:[{off,text}], range:{start:off,end:off+10,size:1000}});
+  h.take('/api/log').resolve(page(0, 'initial'));
+  await drain();
+  const thumb=h.get('archive-position-seek');
+  thumb.value='2000'; thumb.emit('input');
+  h.fire(h.timer(70)[0]);
+  const first=h.take('/api/log', r=>r.url.includes('seek=200'));
+  thumb.value='4500'; thumb.emit('input');
+  thumb.value='6500'; thumb.emit('input');
+  first.resolve(page(200, 'during drag'));
+  await drain();
+  assert.equal(h.get('archive-pages').textContent, 'during drag');
+  assert.equal(thumb.value, '6500');
+  h.fire(h.timer(70)[0]);
+  const second=h.take('/api/log', r=>r.url.includes('seek=650'));
+  second.resolve(page(650, 'latest position'));
+  await drain();
+  assert.equal(h.get('archive-pages').textContent, 'latest position');
+  thumb.emit('change');
+  assert.equal(h.requests.filter(r=>r.url.includes('seek=')).length, 2, 'releasing an already displayed position does not fetch it again');
+});
+
+test('fully loaded boot keeps cross-day links and navigates without another API request', async () => {
+  const day1 = 'serial-20260921.log', day2 = 'serial-20260922.log';
+  const h = harness({hash:'#device=SN-B&log='+day2+'&at=5&boot=boot-abc',execCommand:()=>false});
+  h.take('/api/devices').resolve({devices:[{key:'B',label:'B',serial:'SN-B',alive:true}]});
+  await drain();
+  const request = h.take('/api/boot-log');
+  assert.match(request.url, /complete=auto/);
+  request.resolve({file:day2, complete:true, range:{start:0,end:30,size:30}, previous:null, next:null,
+    lines:[{file:day1,off:5,archive_off:0,text:'first day'},
+           {file:day2,off:5,archive_off:15,text:'second day'}]});
+  await drain();
+  const [first, second] = h.get('archive-pages').children[0].children;
+  assert.equal(first.getAttribute('aria-current'), null);
+  assert.equal(second.getAttribute('aria-current'), 'true');
+  first.click();
+  assert.match(h.get('archive-copy-fallback').value, /log=serial-20260921\.log&at=5&boot=boot-abc/);
+  const thumb = h.get('archive-position-seek');
+  thumb.value = '6000';
+  thumb.emit('input');
+  assert.equal(second.scrolled.block, 'start', 'resident logs scroll during dragging');
+  thumb.emit('change');
+  assert.equal(second.scrolled.block, 'start');
+  assert.equal(h.requests.filter(r=>r.url.startsWith('/api/boot-log')).length, 1);
+});
+
+test('archived input navigation pages older commands and opens their original line', async () => {
+  const h = await setup(); h.select('A');
+  h.get('b-command-nav').click();
+  const first=h.take('/api/commands', r=>r.url.includes('view=history'));
+  first.resolve({commands:[{kind:'ssh',command:'uname -a',at:'2026-06-01 09:01:02',repeat_count:3}],total:33});
+  await drain();
+  const [command, metadata] = h.get('d-command-history').children[0].children;
+  assert.equal(command.textContent,'uname -a');
+  assert.deepEqual(metadata.children.map(element => element.textContent),['×3','SSH','2026-06-01 09:01:02']);
+  h.get('command-history-next').click();
+  const older=h.take('/api/commands', r=>r.url.includes('view=history') && r.url.includes('offset=30'));
+  const file='adb-session-20260501.log';
+  older.resolve({commands:[{kind:'adb',command:'getprop',at:'2026-05-01 10:00:01',file,off:80}],total:31});
+  await drain();
+  h.get('d-command-history').children[0].click();
+  const request=h.take('/api/log');
+  const query=new URL(request.url,'https://example.test').searchParams;
+  assert.equal(query.get('file'),file);
+  assert.equal(query.get('off'),'80');
+  request.resolve({file,lines:[{off:80,text:'tablet:/ $ getprop'}]});
+  await drain();
+  assert.equal(h.get('archive-pages').children[0].children[0].getAttribute('aria-current'),'true');
+});
+
+test('the frequent command panel loads the archive-inclusive view without executing commands', async () => {
+  const h = await setup(); h.select('A');
+  h.get('b-commands').click();
+  h.take('/api/commands',r=>r.url.includes('view=frequent')).resolve({commands:[{command:'uname -a',use_count:5}]});
+  await drain();
+  const chip=h.get('d-commands').children[0];
+  assert.deepEqual(chip.children.map(element => element.textContent),['uname -a','×5']);
+  chip.click();
+  assert.equal(h.get('d-in').value,'uname -a');
+  assert.equal(h.sends().length,0);
+});
+
+test('current daily archive follows appended rows and shares the original archive offset', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:['A','B'].map(key => ({key,label:key,serial:'SN-'+key,alive:true}))});
+  await drain();
+  h.select('A');
+  const file = 'serial-20260922.log';
+  h.take('/api/logs').resolve({files:[{name:file,kind:'serial',date:'2026-09-22'}],current_serial_log:file,boots:[]});
+  await drain();
+  dailyRow(archiveDay(h)).children[0].click();
+  h.take('/api/log', request => request.url.includes('tail=1')).resolve({
+    file,current:true,complete:true,range:{start:0,end:60,size:60},lines:[{off:0,text:'already archived'}]});
+  await drain();
+  h.fire(h.timer(1000)[0]);
+  h.take('/api/log', request => request.url.includes('after=60')).resolve({
+    file,current:true,range:{start:60,end:90,size:90},lines:[{off:60,text:'live message'}]});
+  await drain();
+  const row = h.get('archive-pages').children[0].children[1];
+  row.click();
+  await drain();
+  assert.match(h.get('archive-copy-fallback').value, /#device=SN-A&log=serial-20260922\.log&at=60$/);
+  assert.equal(h.get('archive-live-follow').textContent, '继续跟随');
+  assert.equal(h.timer(1000), undefined);
+  h.get('archive-live-follow').click();
+  const follow = h.take('/api/log', request => request.url.includes('tail=1'));
+  h.select('B');
+  assert.equal(follow.options.signal.aborted, true);
+  follow.resolve({file,current:true,range:{start:90,end:120,size:120},lines:[{off:90,text:'stale after switch'}]});
+  await drain();
+  assert.equal(h.get('d-archive').hidden, true);
+  assert.equal(h.get('archive-pages').textContent, '');
+});
 test('refresh includes new boots and preserves collapsed dates', async () => {
   const h = await setup(); h.select('A');
   const file = { name: 'serial-20261010.log', kind: 'serial', date: '2026-10-10', size: 100 };
@@ -1581,20 +1949,41 @@ test('input navigator jumps to echoed commands without sending input', async () 
   assert.equal(h.sends().length, 0);
 });
 
-test('echoed shell commands share one default color without changing output', async () => {
+test('shell semantic colors distinguish command tokens and preserve existing terminal colors', async () => {
   const h = await setup(); const terminal = h.select('A');
+  const prompt = 'root@board:~# ';
+  terminal.ansiCells = new Set(['0:' + prompt.length]);
   h.take('/api/session').resolve(readResponse('A',
-    'root@board:~# uname -a\r\nLinux\r\nroot@board:~# dmesg\r\n'));
+    prompt + 'uname -a\r\nWARNING: kernel message\r\n' + prompt + 'dmesg\r\n'));
   await drain(); terminal.flush();
   const scheduled = h.timer(350); assert.ok(scheduled);
   h.fire(scheduled[0]);
   const foreground = terminal.decorations.filter(item => item.options.foregroundColor);
   const background = terminal.decorations.filter(item => item.options.backgroundColor);
-  assert.equal(foreground.length, 2);
-  assert.equal(background.length, 2);
-  assert.equal(foreground[0].options.foregroundColor, foreground[1].options.foregroundColor);
-  assert.ok(terminal.parsed.includes('root@board:~# dmesg'), 'terminal bytes are unchanged');
+  assert.equal(background.length, 0);
+  assert.ok(foreground.length >= 6);
+  const spans = row => foreground.filter(item => item.options.marker.line === row).map(item => item.options);
+  assert.equal(spans(0)[1].x, prompt.length + 1, 'the ANSI-colored cell is skipped');
+  assert.notEqual(spans(0)[1].foregroundColor, spans(0)[2].foregroundColor, 'command and option have different colors');
+  assert.equal(spans(1)[0].width, 'WARNING'.length);
+  assert.ok(terminal.parsed.includes(prompt + 'dmesg'), 'terminal bytes are unchanged');
   assert.equal(h.sends().length, 0);
+});
+
+test('shell colors in archive previews keep the text and the original selected line', async () => {
+  const file = 'serial-20260921.log';
+  const h = harness({hash:'#device=SN-B&log='+file+'&at=0'});
+  h.take('/api/devices').resolve({devices:[{key:'B',label:'B',serial:'SN-B',alive:true}]});
+  await drain();
+  const text = '2026-09-21 12:34:56  root@board:~# printf --format "<test>" ordinary | cat';
+  h.take('/api/log').resolve({file,lines:[{off:0,text}]});
+  await drain();
+  const row = h.get('archive-pages').children[0].children[0];
+  assert.equal(row.textContent, text);
+  assert.equal(row.getAttribute('aria-current'), 'true');
+  assert.deepEqual(row.children.filter(el=>el.className?.startsWith('shell-token '))
+    .map(el=>el.className.split(' ').at(-1)), ['shell-token-time', 'shell-token-prompt', 'shell-token-command',
+    'shell-token-flag', 'shell-token-string', 'shell-token-operator', 'shell-token-command']);
 });
 
 test('queued command navigation and old buttons cannot change a replacement terminal', async () => {
@@ -1642,29 +2031,157 @@ test('a cross-midnight boot opens directly from either date', async () => {
   assert.ok(h.take('/api/boot-log').url.includes('id=boot-2'));
 });
 
+test('a terminal search miss opens an unfiltered archive search and retries after errors', async () => {
+  const h = await setup(); h.select('A');
+  h.get('terminal-search').value = 'panic';
+  h.get('terminal-search-current').click();
+  const first = h.take('/api/boot-search');
+  const params = new URL(first.url, 'https://example.test').searchParams;
+  assert.equal(params.get('q'), 'panic');
+  for (const field of ['since', 'until', 'recent']) assert.equal(params.has(field), false);
+  h.get('terminal-search-current').click();
+  assert.equal(h.requests.some(r => !r.taken && r.url.startsWith('/api/boot-search')), false);
+  first.resolve({error:'fixture error'}); await drain();
+  h.get('terminal-search-current').click();
+  h.take('/api/boot-search').resolve({results:[],more:false,total:0}); await drain();
+  h.get('b-records-close').click();
+  h.get('terminal-search-current').click();
+  assert.equal(h.get('d-records').hidden, false);
+});
+
 test('all-boot search pages results and opens a complete read-only boot', async () => {
   const h = await setup(); h.select('A');
-  h.get('terminal-search-scope').value = 'boots';
   h.get('terminal-search').value = 'panic';
-  h.get('terminal-search-next').click();
+  h.get('terminal-search-boots').click();
   const result = { id: 'boot-old', number: 4, started: '2026-09-20 10:00:00', line: 8,
     excerpt: 'kernel panic' };
-  h.take('/api/boot-search').resolve({ results: [result], more: true }); await drain();
+  const first = h.take('/api/boot-search');
+  const params = new URL(first.url, 'https://example.test').searchParams;
+  assert.equal(params.has('since'), false);
+  assert.equal(params.has('until'), false);
+  assert.equal(params.get('recent'), '1');
+  assert.equal(params.has('count'), false);
+  const bounds = {since:'2026-09-20T10:00:00',until:'2026-09-21T10:00:00'};
+  first.resolve({ results: Array(20).fill(result), more: true, bounds }); await drain();
+  assert.equal(h.get('boot-search-matches').children.length, 20);
+  assert.match(h.get('boot-search-summary').textContent, /正在统计总页数/);
+  assert.equal(h.get('boot-search-since').value, bounds.since);
+  assert.equal(h.get('boot-search-until').value, bounds.until);
+  const count = h.take('/api/boot-search');
+  const countParams = new URL(count.url, 'https://example.test').searchParams;
+  assert.equal(countParams.get('count'), '1');
+  assert.equal(countParams.get('until'), bounds.until);
+  const firstMatch = h.get('boot-search-matches').children[0];
+  count.resolve({total:21}); await drain();
+  assert.equal(h.get('boot-search-matches').children[0], firstMatch, 'background count leaves visible matches intact');
+  assert.match(h.get('boot-search-summary').textContent, /页码 1 \/ 2/);
   assert.equal(h.get('boot-search-results').hidden, false);
   assert.equal(h.get('d-records').hidden, false);
   h.get('boot-search-next').click();
   const page = h.take('/api/boot-search'); assert.ok(page.url.includes('offset=20'));
-  page.resolve({ results: [result], more: false }); await drain();
+  page.resolve({ results: [result], more: false, total: 21 }); await drain();
   h.get('boot-search-matches').children[0].click();
   const read = h.take('/api/boot-log'); assert.ok(read.url.includes('id=boot-old'));
   read.resolve({ data: 'kernel panic\n', start_off: 0, off: 13, size: 13 }); await drain();
   h.terminals.at(-1).flush(); await drain();
-  assert.equal(h.get('terminal-search-scope').value, 'terminal');
   assert.equal(h.get('terminal-search').value, 'panic');
   assert.equal(h.get('terminal-search-status').textContent, '1 / 1');
   assert.equal(h.terminals.at(-1).selected.col, 7);
   assert.equal(h.get('d-in').disabled, true);
   assert.equal(h.sends().length, 0);
+});
+
+test('all-boot search jumps with the submitted time range and opens the exact matching row', async () => {
+  const h = await setup(); h.select('A');
+  const submit = { preventDefault() {} };
+  const request = () => {
+    const req = h.take('/api/boot-search');
+    return [req, new URL(req.url, 'https://example.test').searchParams];
+  };
+  h.get('terminal-search').value = 'panic';
+  h.get('terminal-search-boots').click();
+  const [unfiltered] = request();
+  unfiltered.resolve({results:[],more:false,total:0}); await drain();
+  assert.equal(h.get('boot-search-results').hidden, false);
+  h.get('boot-search-since').value = '2026-09-20T23:59';
+  h.get('boot-search-until').value = '2026-09-21T00:01:59';
+  h.get('boot-search-filter').emit('submit', submit);
+  const [initial, filters] = request();
+  assert.equal(filters.get('offset'), '0');
+  assert.equal(filters.get('since'), '2026-09-20T23:59');
+  assert.equal(filters.get('until'), '2026-09-21T00:01:59');
+  assert.equal(filters.has('count'), false);
+  const file = 'serial-20260921.log';
+  initial.resolve({ results: Array(20).fill({excerpt:'early',file,file_off:100}), more:true }); await drain();
+  const [count, countParams] = request();
+  assert.equal(countParams.get('count'), '1');
+  assert.equal(countParams.get('anchor_file'), file);
+  h.get('boot-search-until').value = '';
+  h.get('boot-search-page').value = '3';
+  h.get('boot-search-pager').emit('submit', submit);
+  const [jump, params] = request();
+  assert.equal(params.get('offset'), '40');
+  assert.equal(params.get('until'), filters.get('until'));
+  assert.equal(params.has('count'), false);
+  assert.equal(params.get('anchor_off'), '100');
+  const boot = {id:'cross-day', number:1, started:'2026-09-20 23:50:00', dates:['2026-09-20','2026-09-21']};
+  jump.resolve({ results: [{...boot, date:'2026-09-21', at:'2026-09-21 00:01:00', line:68, file,
+    file_off:65, excerpt:'2026-09-21 00:01:00  PANIC example'}], more:true }); await drain();
+  count.resolve({total:59}); await drain();
+  assert.match(h.get('boot-search-summary').textContent, /页码 3 \/ 3/);
+  assert.equal(h.get('boot-search-page').value, '3');
+  assert.equal(h.get('boot-search-page').max, '3');
+  const result = h.get('boot-search-matches').children[0];
+  assert.equal(result.textContent, 'PANIC example');
+  assert.equal(result.children[0].children[0].className, 'shell-search-hit');
+  assert.equal(result.children[0].children[0].textContent, 'PANIC');
+  result.click();
+  const log = h.take('/api/boot-log');
+  const anchor = new URL(log.url, 'https://example.test').searchParams;
+  assert.equal(anchor.get('id'), 'cross-day');
+  assert.equal(anchor.get('file'), file);
+  assert.equal(anchor.get('off'), '65');
+  log.resolve({file,lines:[{file,off:65,text:'panic at target'}],next:{file,off:80}}); await drain();
+  const line = h.get('archive-pages').children[0].children[0];
+  assert.equal(line.getAttribute('aria-current'), 'true');
+  assert.equal(line.children.find(child => child.className === 'shell-search-hit')?.textContent, 'panic');
+  h.get('archive-later').click();
+  h.take('/api/boot-log').resolve({file,lines:[{file,off:80,text:'next PANIC'}]}); await drain();
+  const later = h.get('archive-pages').children[1].children[0];
+  assert.equal(later.children.find(child => child.className === 'shell-search-hit')?.textContent, 'PANIC');
+  h.requests.filter(r=>r.url.startsWith('/api/logs?')).at(-1).resolve({files:[
+    {name:'serial-20260920.log',date:'2026-09-20',size:100},{name:file,date:'2026-09-21',size:100}],boots:[boot]});
+  await drain();
+  assert.equal(archiveDay(h).dataset.date, '2026-09-21');
+  assert.equal(archiveDay(h).children[0].getAttribute('aria-current'), 'true');
+  assert.equal(bootRows(archiveDay(h))[0].getAttribute('aria-current'), 'true');
+  assert.equal(archiveDay(h,1).children[0].getAttribute('aria-current'), null);
+  assert.equal(bootRows(expandDay(archiveDay(h,1)))[0].getAttribute('aria-current'), null);
+  h.get('boot-search-reset-time').click();
+  const [, reset] = request();
+  assert.equal(reset.get('offset'), '0');
+  assert.equal(reset.has('since'), false);
+  assert.equal(reset.has('until'), false);
+  assert.equal(reset.has('recent'), false);
+});
+
+test('record sidebar responds to pointer drag and keyboard and saves its width', async () => {
+  const storage = new Map(), h = await setup({storage});
+  const resize = h.get('records-resize'), layout = h.get('console-layout');
+  layout.clientWidth = 1000;
+  h.get('d-records').offsetWidth = 400;
+  layout.style.setProperty = (name, value) => { layout.style[name] = value; };
+  resize.setPointerCapture = pointerId => assert.equal(pointerId, 7);
+  resize.emit('pointerdown', {button:0,pointerId:7,clientX:600,preventDefault() {}});
+  resize.emit('pointermove', {pointerId:8,clientX:540});
+  assert.equal(layout.style['--records-width'], undefined);
+  resize.emit('pointermove', {pointerId:7,clientX:540});
+  assert.equal(layout.style['--records-width'], '460px');
+  resize.emit('pointerup', {type:'pointerup',pointerId:7});
+  assert.equal(storage.get('decklab-records-width'), '460');
+  resize.emit('keydown', {key:'End',preventDefault() {}});
+  assert.equal(resize.getAttribute('aria-valuenow'), '740');
+  assert.equal(storage.get('decklab-records-width'), '740');
 });
 
 test('detached archive controls cannot change another board selection', async () => {
@@ -1684,11 +2201,11 @@ test('detached archive controls cannot change another board selection', async ()
 
 test('superseded boot-search result buttons cannot open old archives', async () => {
   const h = await setup(); h.select('A');
-  h.get('terminal-search-scope').value = 'boots'; h.get('terminal-search').value = 'old';
-  h.get('terminal-search-next').click();
+  h.get('terminal-search').value = 'old';
+  h.get('terminal-search-boots').click();
   h.take('/api/boot-search').resolve({ results: [{ id: 'old', number: 1, excerpt: 'old' }] });
   await drain(); const oldButton = h.get('boot-search-matches').children[0];
-  h.get('terminal-search').value = 'new'; h.get('terminal-search-next').click();
+  h.get('terminal-search').value = 'new'; h.get('terminal-search-boots').click();
   h.take('/api/boot-search').resolve({ results: [] }); await drain();
   oldButton.click();
   assert.equal(h.requests.filter(r => r.url.startsWith('/api/boot-log')).length, 0);
@@ -1697,13 +2214,13 @@ test('superseded boot-search result buttons cannot open old archives', async () 
 
 test('late all-boot search responses cannot replace a newer search or device', async () => {
   const h = await setup(); h.select('A');
-  h.get('terminal-search-scope').value = 'boots'; h.get('terminal-search').value = 'old';
-  h.get('terminal-search-next').click(); const old = h.take('/api/boot-search');
-  h.get('terminal-search').value = 'new'; h.get('terminal-search-next').click();
+  h.get('terminal-search').value = 'old';
+  h.get('terminal-search-boots').click(); const old = h.take('/api/boot-search');
+  h.get('terminal-search').value = 'new'; h.get('terminal-search-boots').click();
   h.take('/api/boot-search').resolve({ results: [], more: false }); await drain();
   old.resolve({ results: [{ id: 'old', excerpt: 'old' }], more: false }); await drain();
   assert.equal(h.get('boot-search-matches').children.length, 0);
-  h.get('terminal-search-next').click(); const pending = h.take('/api/boot-search');
+  h.get('terminal-search-boots').click(); const pending = h.take('/api/boot-search');
   h.select('B'); pending.resolve({ results: [{ id: 'wrong' }], more: false }); await drain();
   assert.equal(h.get('boot-search-results').hidden, true);
   assert.equal(h.get('boot-search-matches').children.length, 0);
@@ -2137,6 +2654,35 @@ test('managed shared SSH suppresses all protocol replies and updates quiet takeo
   assert.equal(h.sends().at(-1).body.data,'live input');
 });
 
+test('controlled ADB labels the browser and hands the same session back to its Agent', async () => {
+  const h = await setup({sse:true}); h.select('A');
+  const sid = 'adb123456', actor = 'device-agent/123abc';
+  const state = {controller:{actor:'web',client_id:h.clientId},control_revision:2,release_supported:true};
+  h.take('/api/sessions').resolve({sessions:[{sid:'serial',kind:'serial'},
+    {sid,kind:'adb',actor,terminal_state:state}]});
+  await drain();
+  h.get('d-tabs').children.find(b=>b.dataset.kind==='adb').click();
+  assert.match(h.get('terminal-controller').textContent,/当前页面/);
+  assert.equal(h.get('terminal-control-label').textContent,'ADB 控制者');
+  assert.equal(h.get('release-session-label').textContent,'交还 Agent');
+  assert.match(h.get('release-session-icon').getAttribute('href'), /#i-switch$/);
+  assert.equal(h.get('b-input-owner').hidden,true);
+  h.get('b-release-session').click();
+  const reply = h.take('/api/session-release');
+  assert.equal(reply.body.sid,sid);
+  assert.equal(reply.body.control_revision,2);
+  reply.resolve({ok:true,sid,terminal_writable:false,terminal_state:{...state,control_revision:3,controller:{actor,client_id:''}}});
+  await drain();
+  assert.match(h.get('terminal-controller').textContent,/设备助手 · 123abc/);
+  assert.equal(h.get('b-release-session').hidden,true);
+  assert.equal(h.get('d-in').disabled,true);
+  assert.equal(h.get('b-takeover').hidden,false);
+  h.get('b-takeover').click();
+  h.take('/api/session-takeover').resolve({ok:true,sid,terminal_writable:true,terminal_state:{...state,control_revision:4}});
+  await drain();
+  assert.match(h.get('d-status').textContent,/已接管 ADB 输入/);
+});
+
 test('managed snapshots preserve fragmented bytes and wait behind queued screen output', async () => {
   const h=await setup({sse:true}), terminal=h.select('A'), stream=h.streams.at(-1);
   const state={managed:true,revision:1,geometry:{cols:100,rows:30},phase:'shell',control_revision:0};
@@ -2494,44 +3040,30 @@ test('task history recovers progress on a fresh page and cancels only the select
   const row = h.get('d-tasks').children[0];
   assert.ok(row.children[0].children[0].textContent.includes('执行中'));
   assert.equal(row.children[0].children[2].value, 1);
-  row.children[1].click();
+  row.children[1].children[0].click();
   assert.equal(h.take('/api/task-cancel').body.id, 'existing');
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
 });
 
-test('ADB submission only posts once and receipt opens the original UART cursor', async () => {
+test('assistant ADB shares the usual live terminal and there is no separate command form', async () => {
   const h = harness();
   h.take('/api/devices').resolve({devices: [
     {key:'A', label:'Board A', alive:true, serial:'SN-A', connection_id:'uart-A'}
   ]});
   await drain(); h.select('A');
-  h.get('b-adb-command').click();
-  assert.equal(h.get('adb-command-dialog').open, true);
-  h.get('adb-command-input').value = "printf 'hello'";
-  h.get('adb-command-timeout').value = '60';
-  h.get('adb-command-form').emit('submit', {preventDefault() {}});
-  const start = h.take('/api/task-start');
-  assert.equal(start.body.kind, 'adb-command');
-  assert.equal(start.body.connection_id, 'uart-A');
-  start.reject(new Error('lost response'));
+  const setup = h.take('/api/sessions');
+  setup.resolve({sessions:[{sid:'serial',kind:'serial'}, {
+    sid:'adba12345',kind:'adb',actor:'device-agent/test',alive:true
+  }]});
   await drain();
-  const lookup = h.take('/api/task');
-  assert.equal(new URL(lookup.url, 'http://fixture').searchParams.get('request_id'), start.body.request_id);
-  lookup.resolve({task:{id:'original', kind:'adb-command', state:'failed', outcome:'unknown',
-    result:{adb_receipt:{command:start.body.command, state:'disconnected', exit_code:null, stdout:'partial',
-      serial_window:{connection_id:'uart-A', start_off:123}}}}});
-  await drain();
-  assert.ok(h.get('adb-command-status').textContent.includes('板端结果未知'));
-  assert.equal(h.get('adb-command-stdout').textContent, 'partial');
-  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
-  h.get('adb-command-read-serial').click();
-  const serial = h.take('/api/serial', r => r.url.includes('off=123'));
-  const q = new URL(serial.url, 'http://fixture').searchParams;
-  assert.equal(q.get('connection_id'), 'uart-A');
-  assert.equal(q.get('serial'), 'SN-A');
-  serial.resolve({off:128, alive:true, data_b64:Buffer.from('hello').toString('base64')});
-  await drain();
-  assert.equal(h.get('adb-command-serial-output').textContent, 'hello');
+  const tab = h.get('d-tabs').children.find(button => button.textContent.includes('ADB · 设备助手'));
+  assert.ok(tab && tab.textContent.includes('只读'));
+  tab.click();
+  const stream = h.take('/api/session', r => r.url.includes('sid=adba12345'));
+  assert.ok(stream.url.includes('key=A'));
+  assert.equal(h.requests.some(req => req.url === '/api/task-start'), false);
+  const markup = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  assert.doesNotMatch(markup, /id="(?:b-adb-command|adb-command-form)"/);
 });
 
 test('task-panel USB flash action opens its own original target without a selected UART board', async () => {
@@ -2701,7 +3233,7 @@ test('completed background downloads offer a scoped file link after fresh-page h
   h.take('/api/tasks').resolve({tasks: [{id: 'download', kind: 'file-download', state: 'completed', actor: 'agent',
     created: 1, progress: {}, result: {artifact_id: 'opaque/file', name: '固件.bin', path: '/tmp/firmware', size: 10}}]});
   await drain();
-  const row = h.get('d-tasks').children[0], link = row.children[1];
+  const row = h.get('d-tasks').children[0], link = row.children[1].children[0];
   assert.ok(row.children[0].children[0].textContent.includes('下载文件'));
   const query = new URL(link.href, 'http://fixture').searchParams;
   assert.equal(query.get('id'), 'opaque/file');
@@ -2722,7 +3254,7 @@ test('task history filters by involvement without narrowing multi-board cancella
   assert.equal(query.has('serial'), false);
   history.resolve({tasks: [{id: 'copy', kind: 'file-copy', state: 'running', actor: 'web',
     created: 1, progress: {done: 0, total: 100}, targets: [{serial: 'SN-A'}, {serial: 'SN-B'}]}]});
-  await drain(); h.get('d-tasks').children[0].children[1].click();
+  await drain(); h.get('d-tasks').children[0].children[1].children[0].click();
   const cancel = h.take('/api/task-cancel');
   assert.equal(cancel.body.id, 'copy');
   assert.equal(Object.hasOwn(cancel.body, 'serial'), false);
@@ -2736,7 +3268,7 @@ test('tasks awaiting cancellation show unknown progress and cannot be cancelled 
     actor: 'agent', cancel_requested: true, created: 1, progress: {done: 1024, total: 0}}]});
   await drain();
   const row = h.get('d-tasks').children[0];
-  assert.equal(row.children[1].disabled, true);
+  assert.equal(row.children[1].children[0].disabled, true);
   assert.equal(row.children[0].children.find(child => child.className === 'task-progress').max, undefined);
   assert.equal(h.get('task-pager').hidden, true);
 });
@@ -2788,6 +3320,23 @@ test('device diagnostics read the selected connection and discard late responses
   assert.doesNotMatch(h.get('diagnostics-body').textContent, /HTTP 502/);
 });
 
+test('device diagnostics show ADB control and board execution outside serial input ownership', async () => {
+  const h = harness(), owner = {scope:'board',actor:'device-agent/987654'};
+  h.take('/api/devices').resolve({devices:[{key:'A',serial:'SN-A',connection_id:'current',alive:true,input_owner:owner}]});
+  await drain(); h.select('A');
+  h.get('b-device-diagnostics').click();
+  const diagnostic = r => new URL(r.url, 'http://fixture').searchParams.get('connection_id') === 'current';
+  h.take('/api/hardware', diagnostic).resolve({});
+  h.take('/api/activity', diagnostic).resolve({});
+  h.take('/api/sessions', diagnostic).resolve({sessions:[{sid:'adb123456',kind:'adb',alive:true,
+    terminal_state:{controller:{actor:'web',client_id:h.clientId}}}]});
+  await drain();
+  const report = h.get('diagnostics-body').textContent;
+  assert.match(report, /ADB 控制者 · 123456当前页面/);
+  assert.match(report, /板级执行占用设备助手 · 987654/);
+  assert.doesNotMatch(report, /串口输入占用/);
+});
+
 test('task diagnostics show original scope, uncertain outcome and recorded execution stages', async () => {
   const h = harness();
   h.take('/api/devices').resolve({devices: [{key: 'A', serial: 'SN-A', connection_id: 'current', alive: true}]});
@@ -2797,7 +3346,7 @@ test('task diagnostics show original scope, uncertain outcome and recorded execu
     progress: {phase: 'waiting-probe-response', stages: [{phase: 'sending-probe', at_ms: 1700000000000}]}};
   h.take('/api/tasks').resolve({tasks: [task]});
   await drain();
-  h.get('d-tasks').children[0].children.find(child => child.textContent === '任务详情').click();
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
   const request = h.take('/api/task');
   const params = new URL(request.url, 'http://fixture').searchParams;
   assert.equal(params.get('id'), task.id);
@@ -2814,7 +3363,7 @@ test('board control task details show controller confirmation independently from
   const task = {id: 'board-reset', kind: 'hardware-reset', actor: 'web', state: 'completed', outcome: 'acknowledged',
     result: {control: {provider:'home-assistant', controller:'Fixture controller',slot:0,acknowledged:true,observation:'not-checked'}}};
   h.take('/api/tasks').resolve({tasks: [task]}); await drain();
-  h.get('d-tasks').children[0].children.find(child => child.textContent === '任务详情').click();
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task').resolve({task}); await drain();
   assert.match(h.get('diagnostics-body').textContent, /Home Assistant.*Fixture controller \/ 0.*控制器回执已确认.*板卡响应未核对/);
 });

@@ -1,13 +1,17 @@
 """Archive queries independent of HTTP parsing and global manager state."""
 import base64
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 import os
+import re
 import time
 
 from .results import response
 from .archive_io import open_archive
+from .command_archive import frequent_commands, group_consecutive_commands, reusable_command
 from .config import LOG_ROOT
-from .log_archive import read_epoch, search_epochs
+from .log_archive import read_complete_preview, read_epoch, read_line_context, read_preview_page, search_epochs
+from .serial_log import SERIAL_ARCHIVE
 from .boot_compare import MAX_BOOT_BYTES, compare_boots
 from .terminal_backend import terminal_payload
 
@@ -17,6 +21,11 @@ class ArchiveDownload:
     path: str
     name: str
 
+
+def search_time(value):
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(?::[0-9]{2})?', value):
+        raise ValueError('expected a local date and time')
+    return datetime.fromisoformat(value).isoformat(sep=' ', timespec='seconds')
 
 
 def parameters(values):
@@ -52,7 +61,7 @@ class SessionQueries:
         stream = device if sid == 'serial' else device.get_session(sid)
         if not stream:
             return response(404, {'error': 'no such session'})
-        if action == 'serial' and params.get('wait') == '0':
+        if params.get('wait') == '0':
             offset, data, alive = stream.read(offset, wait=0)
         else:
             offset, data, alive = stream.read(offset, wait=1) if params.get('screen') == '1' else stream.read(offset)
@@ -100,6 +109,26 @@ class ArchiveQueries:
         except OSError:
             return response(404, {'error': 'log unavailable'})
 
+    def set_alias(self, device, payload):
+        serial = payload.get('serial')
+        if not serial or device.serial != serial:
+            return response(409, {'error': '需要选定已识别的设备'})
+        kind, name, alias = (payload.get(field) for field in ('kind', 'name', 'alias'))
+        if (kind not in ('file', 'boot') or not isinstance(name, str) or not isinstance(alias, str)
+                or len(alias) > 80 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in alias)):
+            return response(400, {'error': '日志别名最多 80 个字符，请填写单行文字'})
+        try:
+            files = device.log_files()
+            known = (any(row['id'] == name for row in device.boot_epochs(files)) if kind == 'boot'
+                     else any(row['name'] == name and row['kind'] == 'serial' for row in files))
+        except OSError:
+            known = False
+        if not known or device.serial != serial:
+            return response(404, {'error': '找不到该日志'})
+        alias = alias.strip()
+        self.manager.store.set_log_alias(serial, kind, name, alias)
+        return response(200, {'alias': alias})
+
     def _query(self, action, params, d, allow_connection_history=True, actor='web'):
         if action == 'activity':
             if params.get('capture') == '1':
@@ -131,11 +160,16 @@ class ArchiveQueries:
                 'event_total': self.manager.store.visible_event_count(d.serial) if d.serial else 0,
                 # Keep old clients useful while they migrate to independent pagers.
                 'next_offset': session_offset + len(history)})
-        if action == 'commands':
+        command_view = params.get('view', '') if action == 'commands' else ''
+        if action == 'commands' and not command_view:
             commands = self.manager.store.commands(d.serial, 20) if d.serial else []
-            return response(200, {'commands': commands})
+            return response(200, {'commands': [row for row in commands if reusable_command(row['command'])]})
         if action == 'logs' and params.get('task_window'):
             return self._task_window(d, params['task_window'], allow_connection_history, actor)
+        if action == 'log' and params.get('view') == 'live':
+            if not d.serial or not allow_connection_history:
+                return response(403, {'error': '实时可分享日志需要已识别的板卡授权'})
+            return self._live_preview(d)
         connection = params.get('archive_connection', '')
         if connection and (d.serial or not allow_connection_history):
             return response(403, {'error': '此授权不能读取其他串口连接的归档'})
@@ -152,32 +186,86 @@ class ArchiveQueries:
         else:
             files = d.log_files()
             boots = lambda: d.boot_epochs(files)
+        online = bool(not connection and getattr(d, 'present', False) and getattr(d, 'fd', None) is not None)
+        if action == 'commands':
+            try:
+                offset = int(params.get('offset', '0'))
+                limit = int(params.get('limit', '20'))
+                if command_view not in ('history', 'frequent') or offset < 0 or not 1 <= limit <= 50:
+                    raise ValueError
+            except ValueError:
+                return response(400, {'error': 'invalid command history parameters'})
+            entries = d.command_archive.read(root, files)
+            if command_view == 'frequent':
+                recorded = self.manager.store.commands(d.serial, 20) if d.serial else []
+                return response(200, {'commands': frequent_commands(entries, recorded)[:limit]})
+            groups = group_consecutive_commands(entries)
+            return response(200, {'commands': groups[offset:offset + limit], 'total': len(groups)})
         if action == 'logs':
             archive = os.path.relpath(root, self.log_root)
-            epochs = [{k: v for k, v in boot.items() if k != 'parts'} for boot in boots()]
+            aliases = self.manager.store.log_aliases(d.serial) if d.serial else {}
+            files = [dict(file, alias=aliases.get(('file', file['name']), '')) for file in files]
+            epochs = []
+            for boot in boots():
+                epoch = {k: v for k, v in boot.items() if k != 'parts'}
+                epoch['alias'] = aliases.get(('boot', boot['id']), '')
+                if boot.get('parts'):
+                    epoch['start_file'] = boot['parts'][0]['file']
+                    epoch['start_off'] = boot['parts'][0]['start']
+                epochs.append(epoch)
             return response(200, {'label': d.label, 'serial': d.serial,
                 'archive': archive, 'files': files, 'boots': epochs,
+                'current_serial_log': self._current_serial_log(d) if online else '',
+                'current_boot': epochs[0]['id'] if online and epochs else '',
                 'connections': connections, 'archive_connection': connection or (d.connection_id if not d.serial else '')})
         if action == 'boot-search':
             query = params.get('q', '').strip()
             try:
                 offset = int(params.get('offset', '0'))
                 limit = int(params.get('limit', '20'))
-                if not query or len(query) > 200 or offset < 0 or not 1 <= limit <= 50:
+                count = params.get('count', '0')
+                if not query or len(query) > 200 or offset < 0 or not 1 <= limit <= 50 or count not in ('0', '1'):
                     raise ValueError
             except ValueError:
                 return response(400, {'error': '请输入 1–200 字符的关键词，分页参数必须有效'})
             try:
-                result = self.search_epochs(root, boots(), query, offset, limit)
+                criteria = {name: search_time(params[name]) for name in ('since', 'until') if params.get(name)}
+                recent = params.get('recent') == '1' and not criteria
+                if recent:
+                    now = datetime.now()
+                    criteria = {'since': (now - timedelta(days=1)).isoformat(sep=' ', timespec='seconds'),
+                                'until': now.isoformat(sep=' ', timespec='seconds')}
+                if 'since' in criteria and 'until' in criteria and criteria['since'] > criteria['until']:
+                    raise ValueError
+            except ValueError:
+                return response(400, {'error': '请输入有效的时间范围，开始时间不能晚于结束时间'})
+            bounds = {name: value.replace(' ', 'T') for name, value in criteria.items()} if recent else None
+            if 'anchor_file' in params or 'anchor_off' in params:
+                try:
+                    name, off = params.get('anchor_file'), int(params.get('anchor_off', '-1'))
+                    if off < 0 or not any(f['name'] == name and off < f['size'] for f in files):
+                        raise ValueError
+                except ValueError:
+                    return response(400, {'error': '搜索位置已失效，请重新搜索'})
+                criteria['anchor'] = (name, off)
+            try:
+                if count == '1':
+                    criteria['count_all'] = True
+                result = self.search_epochs(root, boots(), query, offset, limit, **criteria)
             except OSError:
                 return response(404, {'error': '启动日志不可用，请刷新后重试'})
             result.update({'query': query, 'serial': d.serial, 'label': d.label})
+            if bounds is not None:
+                result['bounds'] = bounds
             return response(200, result)
         if action == 'boot-log':
             boot_id = params.get('id', '')
-            boot = next((item for item in boots() if item['id'] == boot_id), None)
+            indexed_boots = boots()
+            boot = next((item for item in indexed_boots if item['id'] == boot_id), None)
             if not boot:
                 return response(404, {'error': 'no such boot'})
+            if params.get('view') == 'preview':
+                return self._preview(root, boot['parts'], params, current=bool(online and boot is indexed_boots[0]))
             try:
                 data = self.read_epoch(root, boot)
             except OSError:
@@ -189,6 +277,15 @@ class ArchiveQueries:
         if name not in {entry['name'] for entry in files}:
             return response(404, {'error': 'no such log'})
         path = os.path.join(root, name)
+        if params.get('view') == 'preview':
+            return self._preview(root, [{'file': name, 'start': 0, 'end': None}], params,
+                                 current=bool(online and name == self._current_serial_log(d)))
+        if params.get('view') == 'lines':
+            try:
+                anchor = int(params['off']) if 'off' in params else None
+                return response(200, dict(read_line_context(path, anchor), file=name))
+            except ValueError:
+                return response(400, {'error': '日志定位不在现有文件范围内'})
         if params.get('download', '0') == '1':
             return ArchiveDownload(path, name)
         try:
@@ -209,6 +306,93 @@ class ArchiveQueries:
             return response(400, {'error': 'bad offset'})
         except OSError:
             return response(404, {'error': 'log unavailable'})
+
+    @staticmethod
+    def _live_preview(device):
+        with device.log_lock:
+            root = device.stable_dir()
+            path = device.logpath or ''
+            name = os.path.basename(path)
+            if not SERIAL_ARCHIVE.fullmatch(name) or os.path.dirname(path) != root:
+                name = next((file['name'] for file in device.log_files()
+                             if SERIAL_ARCHIVE.fullmatch(file['name'])), '')
+            if not name:
+                return response(200, {'file': '', 'lines': [], 'end': 0})
+            path = os.path.join(root, name)
+            rows, left, _, end = read_preview_page(path, 0, None, before=True)
+            if rows and left:
+                # A long line can begin before the tail window. Its visible suffix
+                # has no line-start offset to resolve in a complete archive view.
+                with open_archive(path) as source:
+                    source.seek(left - 1)
+                    if source.read(1) != b'\n':
+                        rows = rows[1:]
+        return response(200, {'file': name, 'lines': rows, 'end': end})
+
+    @staticmethod
+    def _current_serial_log(device):
+        today = time.strftime('%Y%m%d')
+        path = device.logpath
+        name = os.path.basename(path) if isinstance(path, str) else ''
+        match = SERIAL_ARCHIVE.fullmatch(name)
+        return name if match and match[1] == today else ''
+
+    @staticmethod
+    def _preview(root, parts, params, *, current=False):
+        tracking = {'current': current} if 'tail' in params or 'after' in params else {}
+        if not parts:
+            return response(200, {'lines': [], 'file': '', 'previous': None, 'next': None,
+                                  'range': {'start': 0, 'end': 0, 'size': 0}, **tracking})
+        bases = [0]
+        for part in parts:
+            bases.append(bases[-1] + (0 if part['end'] is None else part['end'] - part['start']))
+        seek = 'seek' in params
+        append = 'after' in params
+        tail = params.get('tail') == '1'
+        try:
+            if seek or append:
+                position = int(params['seek' if seek else 'after'])
+                if position < 0:
+                    raise ValueError
+                index = next((i for i, end in enumerate(bases[1:]) if position < end), len(parts) - 1)
+                offset = parts[index]['start'] + position - bases[index]
+            elif tail:
+                index, offset = len(parts) - 1, None
+            else:
+                name = params.get('file') or parts[0]['file']
+                index = next(i for i, part in enumerate(parts) if part['file'] == name)
+                offset = int(params['off']) if 'off' in params else None
+            part = parts[index]
+            name = part['file']
+            if params.get('complete') == 'auto' and not (seek or append) and params.get('before') != '1':
+                complete = read_complete_preview(root, parts)
+                if complete is not None:
+                    lines, size = complete
+                    end = size if part['end'] is None else part['end']
+                    if offset is not None and not part['start'] <= offset <= end:
+                        raise ValueError
+                    return response(200, {'lines': lines, 'file': name, 'previous': None, 'next': None,
+                                          'range': {'start': 0, 'end': size, 'size': size},
+                                          'complete': True, **tracking})
+            rows, left, right, end = read_preview_page(os.path.join(root, name), part['start'], part['end'],
+                                                        offset, tail or params.get('before') == '1', seek=seek)
+        except (ValueError, StopIteration):
+            return response(400, {'error': '日志定位不在现有文件范围内'})
+        except OSError:
+            return response(404, {'error': 'log unavailable'})
+        base = bases[index] - part['start']
+        span = {'start': base + left, 'end': base + right,
+                'size': base + end if part['end'] is None else bases[-1]}
+        previous = {'file': name, 'off': left, 'before': '1'} if left > part['start'] else None
+        following = {'file': name, 'off': right} if right < end else None
+        if previous is None and index:
+            part = parts[index - 1]
+            previous = {'file': part['file'], 'off': part['end'], 'before': '1'}
+        if following is None and index + 1 < len(parts):
+            part = parts[index + 1]
+            following = {'file': part['file'], 'off': part['start']}
+        return response(200, {'lines': rows, 'file': name, 'previous': previous, 'next': following,
+                              'range': span, **tracking})
 
     def _task_window(self, device, task_id, allow_connection_history, actor):
         from .tasks import TaskError

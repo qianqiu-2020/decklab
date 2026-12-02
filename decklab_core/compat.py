@@ -7,7 +7,6 @@ BEARER_GRANT_PREFIXES = tuple('Bearer ' + prefix for prefix in GRANT_PREFIXES)
 LEGACY_STATIC_ROUTES = {
     '/serialctl.py': '/decklabctl.py',
     '/seriald_mcp.py': '/decklab_mcp.py',
-    '/skills/seriald-board/SKILL.md': '/skills/decklab-board/SKILL.md',
 }
 NODE_HEADERS = ('Actor', 'Connection', 'Grant-Generation', 'Desktop-Origin')
 

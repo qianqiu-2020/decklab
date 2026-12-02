@@ -7,6 +7,7 @@ import argparse
 import importlib.util
 import json
 import os
+import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -16,7 +17,7 @@ MAX_RESPONSE = 8 * 1024 * 1024
 PROTOCOL_VERSION = '2025-06-18'
 
 
-def check(url='http://127.0.0.1:18898', owner_token=None):
+def check(url='http://127.0.0.1:18898', owner_token=None, demo=False):
     """Prove bundled SDK availability and public, revocable-grant tool access."""
     if importlib.util.find_spec('mcp') is not None:
         raise AssertionError('installation fixture system Python unexpectedly contains the MCP SDK')
@@ -120,7 +121,12 @@ def check(url='http://127.0.0.1:18898', owner_token=None):
         listed = rpc(3, 'tools/call', {'name': 'list_devices', 'arguments': {}})
         if listed.get('isError'):
             raise AssertionError('installed MCP read-only tool call failed')
-        if listed.get('structuredContent', {}).get('devices') != []:
+        devices = listed.get('structuredContent', {}).get('devices')
+        if demo:
+            row = next((d for d in devices if d.get('serial') == 'DEMO-001'), None)
+            assert row and row.get('state') == 'online', 'Expected online synthetic board DEMO-001'
+            print(json.dumps({'online': row['serial'], 'ready_monotonic_ns': time.monotonic_ns()}), flush=True)
+        elif devices != []:
             raise AssertionError('installation fixture must return an empty hardware-free device list')
         status, result, _ = request('/api/agent-revoke', {'id': grant_id}, token=owner_token)
         if status != 200 or result.get('ok') is not True:
@@ -138,12 +144,13 @@ def check(url='http://127.0.0.1:18898', owner_token=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default='http://127.0.0.1:18898')
+    parser.add_argument('--demo', action='store_true', help='expect the simulated board from decklab_demo.py')
     parser.add_argument('--owner-token-env', help='environment variable containing the owner credential')
     args = parser.parse_args()
     token = os.environ.get(args.owner_token_env) if args.owner_token_env else None
     if args.owner_token_env and not token:
         parser.error('the selected owner credential environment variable is empty')
-    check(args.url, token)
+    check(args.url, token, args.demo)
 
 
 if __name__ == '__main__':

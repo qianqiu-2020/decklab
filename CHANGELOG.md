@@ -6,6 +6,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A workstation can expose authorized board links through Streamable HTTP MCP,
+  register selected boards with a resource center, and serve graphical tests.
+- Linux and Windows have a compact station package with an optional desktop
+  runtime. The release manifest identifies its edition and matching components.
+- The station provides USB topology, resource measurements, searchable logs and
+  shared terminal sessions across the web UI and MCP.
+
+
 ## [1.19.50] - 2026-11-28
 
 ### Added

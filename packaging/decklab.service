@@ -1,7 +1,8 @@
 [Unit]
 Description=Serial board web and agent control plane
-After=network.target decklab-collector.service
+After=network.target decklab-collector.service decklab-agent-runner.service
 Requires=decklab-collector.service
+Wants=decklab-agent-runner.service
 
 [Service]
 Type=simple
@@ -10,7 +11,7 @@ Group=decklab
 EnvironmentFile=/etc/decklab/decklab.env
 Environment=HOME=/data/decklab-data
 WorkingDirectory=/usr/lib/decklab
-ExecStart=/usr/bin/decklab-control
+ExecStart=/usr/bin/decklab-control --agent-socket /run/decklab-agent-runner/control.sock
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10

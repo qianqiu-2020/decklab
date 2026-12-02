@@ -2,6 +2,8 @@
 
 DeckLab 运行在接有开发板的控制机上。串口日志由控制机持续采集，网页关闭后仍会记录。团队成员可以通过浏览器使用串口、SSH、ADB 和远程桌面，检查历史日志，刷写镜像或运行用例。自动化可通过命令行、HTTP API 或 MCP 使用同一套设备和任务。
 
+要让 AI 使用板卡，在设备页点「AI 接入」，选择授权范围，将页面给出的 Streamable HTTP `/mcp` 地址和 Bearer 令牌填入客户端。异机客户端需要能访问这个地址。[MCP 配置与旧版迁移](docs/modules/mcp.md)
+
 [English](README.md) · [完整文档](docs/index.md) · [下载最新版](https://github.com/qianqiu-2020/decklab/releases/latest)
 
 ## 从一块板开始

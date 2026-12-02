@@ -196,6 +196,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         u = urlparse(self.path)
         route, q = u.path, parse_qs(u.query)
 
+        if route == '/api/local-update-lease' and getattr(self.server, 'local_package_updates', False):
+            from .linux_update import grant_collector_lease
+            return grant_collector_lease(self)
+
         if route == '/api/settings-health':
             return self._json(200, {'revision': getattr(self.server, 'settings_revision', None),
                                     'wiring_revision': getattr(getattr(self.manager, 'control_slots', None), 'active_revision', None),
@@ -376,6 +380,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             device = self._dev(q)
             if not device:
                 return self._json(404, {'error': 'no such device'})
+            if q.get('scope') == ['serial']:
+                return self._json(200, {'input_owner': transactions_for(device).ownership()})
             from .board_ownership import ownership_for
             ownership = ownership_for(self.manager)
             return self._json(200, {'input_owner': ownership.current(device.serial) if ownership else None,
@@ -407,16 +413,55 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                     'retention': self.manager.maintenance.snapshot(),
                                     'logging_ok': not log_errors, 'log_errors': log_errors})
 
+        if route == '/api/usb-topology':
+            from .usb_topology import usb_tree
+            return self._json(200, usb_tree(self.manager))
+
+        if route == '/api/usb-throughput':
+            from .usb_throughput import usb_throughput
+            return self._json(200, usb_throughput(self.manager))
+
+        if route == '/api/board-usage-history':
+            from .board_usage import USAGE_WINDOWS
+            if self.headers.get('X-DeckLab-Connection'):
+                return self._json(403, {'error': 'Performance history requires board access'})
+            device = self._dev(q)
+            serial = device.serial if device else None
+            if not serial or q.get('serial', [serial])[0] != serial:
+                return self._json(404, {'error': 'no such board'})
+            window = q.get('range', ['hour'])[0]
+            if window not in USAGE_WINDOWS:
+                return self._json(400, {'error': 'invalid performance history range'})
+            return self._json(200, self.manager.board_usage.history_window(serial, window))
+
         if route == '/api/devices':
+            from .board_links import board_links
+            from .flash_tasks import configured_flash_book
+            from .usb_topology import device_wiring
             devices = self.manager.all_devices()
-            devs = [d.snapshot() for d in devices]
+            devs = []
+            actor = self.headers.get('X-DeckLab-Actor') or 'web'
+            connection_only = bool(self.headers.get('X-DeckLab-Connection'))
+            try:
+                book = configured_flash_book(self.manager) if not connection_only else None
+            except (OSError, ValueError):
+                book = None
+            browser_archive = actor == 'web' and not connection_only
+            for device in devices:
+                snapshot = device.snapshot()
+                if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
+                    snapshot['recent_output'] = device.archived_output(snapshot['serial'])
+                snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)
+                snapshot['links'] = board_links(self.manager, device, snapshot, actor, book,
+                                                connection_only=connection_only)
+                devs.append(snapshot)
             devs.sort(key=lambda x: x['key'])
             return self._json(200, {'devices': devs, 'by_path': BY_PATH,
                                     'storage': disk_status(LOG_ROOT, self.manager.maintenance.policy),
                                     'usb_serial_warnings': usb_serial_warnings(),
                                     'server_time': time.time()})
 
-        if route in ('/api/desktop/sessions', '/api/desktop/frame'):
+        if route in ('/api/desktop/sessions', '/api/desktop/frame', '/api/desktop/preview'):
             device = self._dev(q)
             if not device:
                 return self._json(404, {'error': 'no such device'})
@@ -442,7 +487,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     return self._json(200, {'adb_binding': adb_binding(self.manager, device)})
                 except TaskError as error:
                     return self._json(error.status, {'error': str(error)})
-            result = hardware.available(device.serial or '', actor)
+            from .board_links import control_capabilities
+            result = control_capabilities(self.manager, device.serial, actor)
             if actor == 'web':
                 result['wiring'] = hardware.wiring(device.serial)
                 cases = getattr(hardware, 'board_tests', {}).get(device.serial)
@@ -538,6 +584,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         with gate:
             if getattr(server, 'restart_requested', False):
                 return self._json(503, {'error': '采集器正在重启'})
+            if getattr(server, 'update_installing', False):
+                return self._json(503, {'error': 'DeckLab 正在安装更新'})
             server.configuration_posts += 1
         try:
             return self._do_POST()
@@ -711,6 +759,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             else:
                 return self._json(400, {'error': 'USB flash targets are not serial connections'})
             return self._json(result.status, result.payload)
+        reserved_desktop = route.startswith('/api/desktop/reserved-')
+        if reserved_desktop:
+            actor = str(payload.get('actor') or 'web')[:80]
+            sid = payload.get('sid')
+            if (actor == 'web' or actor != self.headers.get('X-DeckLab-Actor')
+                    or not isinstance(sid, str) or not re.fullmatch(r'desktop-reserved-[a-f0-9]{32}', sid)):
+                return self._json(403, {'error': 'invalid reserved desktop session'})
+            if route == '/api/desktop/reserved-close':
+                self.manager.desktop.close_reserved(payload.get('serial'), sid, actor)
+                return self._json(200, {'ok': True})
         q = {'key': [str(payload.get('key') or '')]}
         if payload.get('serial'):
             q['serial'] = [str(payload['serial'])]
@@ -721,9 +779,26 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(404, {'error': 'no such device'})
 
         actor = str(payload.get('actor') or 'web')[:80]
+        if route == '/api/log-alias':
+            if actor != 'web' or self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+                return self._json(403, {'error': '只有主访问凭证可以修改日志别名'})
+            try:
+                # Serialize the existence check and saving the mark with log deletion.
+                with self.manager.lock:
+                    result = self._archives().set_alias(d, payload)
+                return self._json(result.status, result.payload)
+            except sqlite3.Error:
+                return self._json(503, {'error': '保存日志别名失败'})
         if (route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
                 or route == '/api/input-renew'):
             return self._input_lease_post(route, payload, d, actor)
+        if reserved_desktop:
+            from .board_ownership import ownership_for
+            ownership = ownership_for(self.manager)
+            if (ownership is None or not self.headers.get('X-DeckLab-Connection')
+                    or not d.serial or payload.get('serial') != d.serial):
+                return self._json(403, {'error': '需要板卡身份和执行占用'})
+            ownership.check(d.serial, actor, required=True)
         if route.startswith('/api/desktop/'):
             result = self.manager.desktop.execute(route.rsplit('/', 1)[1], d, actor, payload)
             return self._json(result.status, result.payload)
@@ -756,7 +831,17 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if route == '/api/input-claim':
                 if 'request_id' in payload:
                     raise TransactionError('invalid-lease', 'claim is not replayable; query input-owner after timeout', 400)
-                result = ownership.claim(device.serial, actor, client, payload.get('ttl', 300))
+                if 'fleet_claim' in payload:
+                    expected_serial = payload.get('serial')
+                    expected_connection = payload.get('connection_id')
+                    if (self.headers.get('X-DeckLab-Fleet') != '1' or not actor.startswith('fleet/')
+                            or not expected_serial or expected_serial != device.serial
+                            or not expected_connection or expected_connection != device.connection_id):
+                        raise TransactionError('forbidden', '需要工位分配授权', 403)
+                    result = ownership.claim(expected_serial, actor, client, payload.get('ttl', 300),
+                                             fleet_claim=payload['fleet_claim'], connection_id=expected_connection)
+                else:
+                    result = ownership.claim(device.serial, actor, client, payload.get('ttl', 300))
             elif route == '/api/input-renew':
                 result = ownership.renew(device.serial, actor, client, payload.get('execution_lease'), payload.get('ttl', 300))
             elif payload.get('execution_lease') is not None:

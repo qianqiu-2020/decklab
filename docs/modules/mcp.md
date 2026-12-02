@@ -1,18 +1,18 @@
 # MCP 接入
 
-DeckLab 在上位机提供远程 Model Context Protocol（MCP，模型上下文协议）服务。
-**AI 客户端只需配置 MCP 地址和 Agent 令牌，无需安装 Python、脚本或本地适配器。**
+DeckLab 在工位通过 Streamable HTTP 提供 Model Context Protocol（MCP，模型上下文协议）服务。
+**AI 客户端只需配置 `/mcp` 地址和相应的 Bearer 令牌。**
 设备访问继续经过原有控制面，沿用设备范围、操作历史和撤销机制，不新增串口读者。
 
 ## 从网页连接 AI
 
-1. 在 DeckLab 选择设备，点击“分享给 Agent”，选择远程 MCP。
-2. 选择 AI 客户端可访问的上位机地址，生成独立授权并复制配置。
+1. 在 DeckLab 选择设备，点「AI 接入」。需要分享多块板时，也可以从「全站分享 → AI 授权（全部设备）」进入。
+2. 核对授权范围，选择 AI 客户端可达的工位地址，生成独立授权并复制配置。
 3. 在 AI 客户端的 MCP 设置中填入地址与 Bearer 令牌，建立连接后调用 `list_devices`。
 
-远程地址与网页共用端口，例如网页是 `http://decklab-host:8898/`，
-MCP 地址就是 `http://decklab-host:8898/mcp`。使用反向代理时采用管理员提供的公网地址。
-不要填 AI 客户端自己的 `127.0.0.1`，除非客户端与 DeckLab 确实运行在同一台机器。
+同机客户端可用 `http://127.0.0.1:8898/mcp`，使用单板或全设备范围的 Agent 令牌。
+跨机器访问建议选用客户端信任的 HTTPS 地址，例如 `https://decklab.example.test/mcp`。
+管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存受信的 HTTPS 地址后，跨机器的 MCP 配置会自动使用它。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
 Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访问这个地址。
 
 ### 在板卡上运行 TitanX 团队用例
@@ -27,11 +27,10 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 ### 先添加客户端，再在对话里发任务
 
-MCP 在客户端配置一次，连接成功后，对话里只需描述任务。以前“复制到对话里”的访问说明
-仍可用于让代码 Agent 协助配置，但粘贴文字本身不代表客户端已经注册或连接 MCP；
-要完成下面对应客户端的添加步骤，并检查连接状态。上位机已内置 SDK，也不等于各客户端已经添加服务。
+MCP 在客户端配置一次，连接成功后，对话里只需描述任务。按下面对应客户端的步骤添加服务，
+用 `list_devices` 验证凭据和可见设备。
 
-以下示例把 `http://decklab-host:8898/mcp` 换成 DeckLab 网页生成的实际地址。
+以下示例把 `https://decklab.example.test/mcp` 换成 DeckLab 网页生成的实际地址。
 在**实际运行 AI 客户端或引擎的主机**执行命令，不是在开发板串口里执行。
 命令以 Bash 为例，先在终端隐藏输入网页生成的 Agent 令牌，不把令牌贴进聊天记录：
 
@@ -46,7 +45,7 @@ export DECKLAB_AGENT_TOKEN
 在使用 Codex 的同一账号与配置目录下执行：
 
 ```bash
-codex mcp add decklab --url http://decklab-host:8898/mcp --bearer-token-env-var DECKLAB_AGENT_TOKEN
+codex mcp add decklab --url https://decklab.example.test/mcp --bearer-token-env-var DECKLAB_AGENT_TOKEN
 codex mcp list
 ```
 
@@ -61,7 +60,7 @@ codex mcp list
 
 ```toml
 [mcp_servers.decklab]
-url = "http://decklab-host:8898/mcp"
+url = "https://decklab.example.test/mcp"
 bearer_token_env_var = "DECKLAB_AGENT_TOKEN"
 ```
 
@@ -72,14 +71,13 @@ bearer_token_env_var = "DECKLAB_AGENT_TOKEN"
 完成上面的令牌输入后，在运行 Claude Code 的主机执行：
 
 ```bash
-claude mcp add --transport http --scope user decklab http://decklab-host:8898/mcp --header "Authorization: Bearer $DECKLAB_AGENT_TOKEN"
+claude mcp add --transport http --scope user decklab https://decklab.example.test/mcp --header "Authorization: Bearer $DECKLAB_AGENT_TOKEN"
 claude mcp get decklab
 ```
 
 `--scope user` 使它在该账号的各项目中可用；不写该参数时默认只属于当前项目。
 这条命令把展开后的请求头保存到用户私有配置 `~/.claude.json`，不要把该文件提交到仓库。
 重新打开 Claude 会话，在 `/mcp` 中确认 `decklab` 已连接，再请求调用 `list_devices`。
-这里使用已有的远程 HTTP 服务，无需启动本地 stdio 程序。
 
 需要按项目配置时，可**改用**项目根目录的 `.mcp.json`；与上面的用户配置任选一种，
 不要重复添加同名服务。已有文件只合并 `mcpServers.decklab`，不要覆盖其他服务：
@@ -89,7 +87,7 @@ claude mcp get decklab
   "mcpServers": {
     "decklab": {
       "type": "http",
-      "url": "http://decklab-host:8898/mcp",
+      "url": "https://decklab.example.test/mcp",
       "headers": {
         "Authorization": "Bearer ${DECKLAB_AGENT_TOKEN}"
       }
@@ -98,7 +96,7 @@ claude mcp get decklab
 }
 ```
 
-`type: http` 必须保留；仅写 `url` 会被 Claude Code 当作 stdio 配置。
+`type: http` 显式选择 HTTP 传输方式。
 项目 JSON 保存的是环境变量引用，每次启动 Claude 时仍须继承 `DECKLAB_AGENT_TOKEN`；
 首次加载项目 MCP 时，按客户端提示确认项目配置。
 官方说明：[Claude Code MCP](https://code.claude.com/docs/en/mcp)。
@@ -120,7 +118,7 @@ claude mcp get decklab
 
 ```toml
 [mcp_servers.decklab]
-url = "http://decklab-host:8898/mcp"
+url = "https://decklab.example.test/mcp"
 http_headers = { Authorization = "Bearer <网页生成的 Agent 令牌>" }
 ```
 
@@ -131,7 +129,7 @@ Claude 项目的 MCP 配置界面则使用下面的 JSON：
   "mcpServers": {
     "decklab": {
       "type": "http",
-      "url": "http://decklab-host:8898/mcp",
+      "url": "https://decklab.example.test/mcp",
       "headers": {
         "Authorization": "Bearer <网页生成的 Agent 令牌>"
       }
@@ -169,7 +167,7 @@ OAuth 模式会使用 `Authorization`，不要在该模式下另填同名请求�
 ```
 
 令牌保存在客户端设置或客户端可读取的环境中，不要粘进对话或写进页面地址。
-网页分享链接、浏览器 Cookie 和主访问密码不能代替远程 MCP 的独立 Agent 令牌。
+单板远程访问使用独立 Agent 令牌。主访问凭证的用法见下方「主访问工具」。
 
 已识别设备可以按序列号授权；未识别设备可以按当前连接授权，不要求先成功探测。
 当前连接在拔插、准备换板或采集器重启后变化，旧授权不能访问替代连接。
@@ -177,19 +175,9 @@ OAuth 模式会使用 `Authorization`，不要在该模式下另填同名请求�
 
 ## 上位机运行机制与部署
 
-MCP 服务与设备服务部署在上位机，客户端不安装组件。公开入口是控制面的 `/mcp`，
-官方 SDK 服务运行在私有回环端口，由控制面启动和关闭；客户端不需要知道内部端口。
-控制面逐次转发调用方自己的 Bearer 令牌，既不使用管理凭证兜底，也不扩大授权范围。
+AI 客户端把请求发到工位的 `/mcp`。Web 检查本次请求的凭证，将 MCP 消息转给回环地址上的 Go 网关。网关使用官方 Go SDK 处理协议，再通过私有接口调用 Web 已注册的工具。工具带着调用者的身份访问现有设备 API，采集器负责读写板卡并保存执行记录。Web 负责启动和关闭网关。
 
-Windows 安装包和 1.7.1 起的 Debian 包内置 MCP 运行依赖，正常启动后由控制面管理，
-安装时无需 pip，也无需设置 `DECKLAB_MCP_PYTHON`。Debian 的私有 Python、官方 SDK
-及依赖位于 `/usr/lib/decklab/mcp-runtime/`，由 root 拥有，服务账户不可修改。
-本轮 deb 为 amd64，使用 Ubuntu 22.04 / glibc 2.35 基线与私有 Python 3.12 构建；Windows 为 x64。ARM 不在本轮构建和验收范围。
-核心服务继续使用系统 Python，MCP 依赖不安装到系统 Python 环境。
-
-通信过程是：AI 客户端连接公开 `/mcp`，control 校验授权并转发到本机私有 MCP 进程；
-官方 SDK 处理协议后通过原有 HTTP API 访问 control/collector。MCP 进程不会打开串口，
-也不会用共享管理令牌代替客户端授权。
+从 1.19.111 起，Windows x64 和 Linux amd64 安装包都附带 `decklab-mcp-gateway` 可执行文件。Linux 安装位置为 `/usr/lib/decklab/decklab-mcp-gateway`。轻量工位和完整工位都能直接使用 MCP；建立 RDP 或 VNC 会话时才需要桌面组件。Linux 桌面组件目前仍使用 `/usr/lib/decklab/mcp-runtime/decklab-mcp-worker` 启动图形会话。
 
 ### 源码与高级 Python 覆盖
 
@@ -209,13 +197,13 @@ DECKLAB_MCP_PYTHON=/absolute/path/to/.venv-mcp/bin/python
 ```
 
 然后执行 `sudo systemctl restart decklab` 重启控制面。无需重启 collector 或重复打开串口。
-显式设置的 `DECKLAB_MCP_PYTHON` 优先于 Debian 内置运行时；从旧版升级后，删除旧设置
-并重启 control 才会改用内置运行时。Windows 冻结安装包始终使用自身内置入口。
+Linux 显式配置的 `DECKLAB_MCP_PYTHON` 会启用 Python MCP 实现。删除旧覆盖并重启 Web 即可恢复内置 Go 网关。Windows 安装版始终使用随包网关。
 `DECKLAB_STATIC` 只改变页面资源位置，不改变 MCP 程序的位置。
 
 `DECKLAB_MCP_ENABLED=0` 可关闭服务器 MCP 入口；这不会关闭原有终端 API。
-通过反向代理使用额外域名时，在上位机配置 `DECKLAB_MCP_ALLOWED_HOSTS=decklab.example:443`
-并重启控制面；可用逗号配置多个地址。服务校验公开 Host 与 Origin，避免代理绕过 SDK 的主机检查。
+代理应保留客户端请求的 `Host`（含非默认端口），将 Web、`/mcp` 和桌面 WebSocket 转发给同一工位。配置的工位对外地址会自动加入 Host 校验。额外别名可以通过 `DECKLAB_MCP_ALLOWED_HOSTS` 添加。浏览器发送的 `Origin` 仍须匹配。
+
+代理终止 HTTPS 并通过 HTTP 连接工位时，远程 MCP 使用单独签发的 Agent 令牌。需要主访问工具时，代理到工位的连接也必须使用受信 HTTPS。工位保留本机安装和管理操作的回环校验。
 
 ### 启动故障与日志
 
@@ -248,6 +236,9 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `hardware_actions` | 只读查询当前授权可用的板卡控制动作及适配类型 |
 | `list_tasks` / `get_task` / `cancel_task` | 查询、跟踪或请求取消后台任务 |
 | `list_logs` / `read_boot` / `search_boots` | 按稳定启动 ID 分页读取或搜索归档 |
+| `read_archive_log` | 按日志文件名和字节偏移读取原行与上下文，串口、SSH 和 ADB 归档通用 |
+| `list_archived_commands` | 查询归档命令及原行位置，或按使用次数查询常用命令 |
+| `get_board_usage_history` | 查询单板近一小时、一天或七天的采样记录，包含采样时间、CPU 分核型号、内存和磁盘占用率 |
 | `get_activity` | 查询会话与操作记录 |
 | `close_ssh` | 关闭自己拥有的 SSH 会话 |
 | `list_desktop_sessions` / `open_desktop` / `close_desktop` | 查询并管理管理员绑定的远程桌面连接 |
@@ -256,7 +247,7 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_flash_targets` / `probe_flash_target` / `flash_capabilities` | 发现 USB 下载模式设备，读取物理 EEPROM 身份和刷机能力 |
 | `read_device_storage` | 后台读取 NOR 整片备份、系统盘分区与版本信息 |
 | `preview_flash` / `start_flash` | 预览并启动整包或指定分区刷写 |
-| `stream_flash` | 从 URL 边下载边写入选定系统盘 |
+| `stream_flash` / `confirm_stream_flash_layout` | 从 URL 边下载边写入选定介质。原任务未写入且提供内置分区表时，可审核后明确选择继续 |
 | `boot_ram` | 使用已上传或下载的原始系统镜像启动 RAM 系统 |
 | `preview_flash_selection` / `confirm_flash_selection` | 在已有任务中预览并确认替换分区 |
 | `set_boot_priority` | 在已有存储读取任务中修改 EEPROM 第二级启动介质优先级，并回读验证 |
@@ -264,6 +255,24 @@ Debian 包的依赖或内置程序损坏时，先确认没有遗留的 Python �
 | `list_images` / `list_downloaded_images` / `download_image` | 浏览镜像商店、查询当前授权自己的镜像、按 URL 后台下载 |
 | `create_flash_artifact` / `append_artifact` / `seal_artifact` | 分块上传镜像或独立分区文件，完成后计算摘要 |
 | `get_artifact` / `delete_artifact` | 查询上传位置或备份下载地址，删除无活动引用的文件 |
+| `list_visual_cases` / `start_visual_case_run` / `get_visual_case_run` | 查询用例目录、发起执行并按运行编号跟踪 |
+| `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取回放及原图 |
+
+`search_boots` 的 `since` 和 `until` 使用采集器本地时间，格式为 `YYYY-MM-DDTHH:MM[:SS]`，留空搜索全部时间。
+先读取一页，用 `next_offset` 继续。需要精确总数时给 `count=true`。
+将命中的 `file` 和 `file_off` 传给 `read_archive_log` 的 `file` 和 `offset`，即可读原行。归档命令返回 `file` 和 `off`，用相同方式定位。
+命令历史把同一归档中的连续重复合为一项，`repeat_count` 为次数，偏移指向该组最近一次。常用命令仍统计各次使用。
+
+### 主访问工具
+
+可信的远程 MCP 客户端可以连接 DeckLab 自带的 HTTPS `/mcp`，在客户端的机密配置中填写 `Authorization: Bearer <已配置的主访问令牌>`。普通 Agent 令牌继续按原授权范围访问板卡，工具列表中省略主访问工具。
+
+| 工具 | 用途 |
+| --- | --- |
+| `set_log_alias` | 给日志文件或单次启动设置或清除别名 |
+| `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
+| `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。更新现有自定义用例需要提供其编号和当前版本 |
+| `inspect_flash_disks` | 读取下载模式设备的磁盘列表，按需附带分区和系统版本，完成后释放准备任务 |
 
 单机默认仍可直接使用；平台或 Agent 需要跨连接执行占用时，先查询能力，再申请板级占用。
 占用只约束当前 collector，不能代替云平台的业务设备申请。到期、撤销或 collector 重启后进入恢复，
@@ -347,6 +356,11 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
    `get_flash_events` 从 `after=0` 开始，后续用 `next_after`；`truncated_before` 提示事件缓存空档。
    成功提交不代表刷写成功，还需检查终态及 `flash.write_result`、`flash.verify_result`。
 
+若极速刷机失败，且 `get_task` 显示 `flash.write_result="not-started"` 并返回 `flash.builtin_layout.choices`，
+核对任务里的原目标盘、介质和候选分区表。得到具体写入授权后，调用 `confirm_stream_flash_layout`，
+提供原任务 ID、原 USB 目标、选中项的 `archive_sha256` 和新操作的 `request_id`。
+提交结果未知时，按该请求编号查回执。
+
 只想备份或替换 NOR 分区时，可在第 1 步后直接调用 `read_device_storage`：
 默认先备份完整 NOR，再读取系统盘分区和版本，不复制整个 NVMe／UFS／eMMC。
 `read_system=false` 可只备份 NOR。任务进入 `awaiting-selection` 后，备份信息位于
@@ -387,23 +401,15 @@ PYTHONPATH=.:tests python3 -m unittest -v test_mcp_flashing.MCPFlashTests.test_k
 
 三条路径都用 `get_task` 等终态。用相同 `request_id` 和参数重查应返回原任务。真实写入状态不明时先保留回执并读回。系统进 Linux 后用 `findmnt` 和 `lsblk` 确认根分区所在磁盘，避免把从另一盘启动误记为新系统盘启动成功。
 
-## 独立服务与本地 stdio：兼容入口
+## 迁移旧客户端配置
 
-需要单独托管时，可在服务端安装 `requirements-mcp.txt` 后执行：
-
-```sh
-python3 decklab_mcp.py --url http://127.0.0.1:8898 --transport streamable-http --port 8899
-```
-
-此时独立端点为 `http://127.0.0.1:8899/mcp`；与集成的 `8898/mcp` 入口区分。
-网络发布需通过 TLS 反向代理，并按 `--allow-host`、`--allow-origin` 限定主机与来源。
-每个客户端仍需自己的 Agent Bearer 令牌；网络模式不使用进程的 `DECKLAB_TOKEN` 作为共享权限。
-
-只有客户端不支持远程 MCP 时，才考虑网页中的本地 stdio 兼容选项。
-这种方式需要在 AI 客户端实际运行的机器安装适配器；它是可选方式，不是远程接入的前置条件。
-安装项目源码可获得 `decklab-mcp` 命令。`decklab-mcp` 未发布到 PyPI，不用同名第三方包代替。
-stdio 从环境变量读取 `DECKLAB_URL`、`DECKLAB_TOKEN`，以 `decklab-mcp` 或
-`python decklab_mcp.py` 启动；令牌不放命令参数和对话中。
+已经通过 URL 连接的客户端沿用现有配置。如果旧配置用 `command` 启动本地 stdio 适配器，
+在该客户端编辑原来的 DeckLab 条目，移除 `command`、`args` 及启动环境设置，
+改填网页提供的 Streamable HTTP URL 与 Bearer 请求头（Codex 使用 `bearer_token_env_var`）。
+原先使用有效 Agent 令牌的客户端可以沿用它。原先依赖本机权限的客户端需要从「AI 接入」
+生成相应范围的授权；确实需要主访问工具时，使用配有主访问令牌的 HTTPS 入口。
+重新连接并调用 `list_devices`，核对可见设备与原授权相符。原来只安装过接入 Skill 的用户
+按本文的客户端步骤添加服务即可。命令行和已有 HTTP API 脚本仍可使用 `decklabctl`。
 
 ## 验证范围
 

@@ -22,15 +22,13 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(decklab_mcp.MCPServer is not None, 'optional mcp==2.3.0 SDK is not installed')
 class ProtectedMCPTests(unittest.TestCase):
-    def test_official_stdio_client_reads_and_writes_unknown_os_with_real_scope_enforcement(self):
-        from mcp import Client as MCPClient, StdioServerParameters
+    def test_official_http_client_reads_and_writes_unknown_os_with_real_scope_enforcement(self):
+        from mcp_http_client import mcp_client
         with protected_connection() as fixture:
             device = fixture.device
             device.append(b'unknown-firmware> ')
             async def check():
-                params = StdioServerParameters(command=sys.executable, args=[str(ROOT / 'decklab_mcp.py')],
-                    env=dict(os.environ, DECKLAB_URL=fixture.url, DECKLAB_TOKEN=fixture.token))
-                async with MCPClient(params, mode='auto') as client:
+                async with mcp_client(fixture.url, fixture.token) as client:
                     listed = await client.call_tool('list_devices', {})
                     self.assertFalse(listed.is_error, repr(listed))
                     selected = listed.structured_content['devices'][0]
@@ -52,9 +50,6 @@ class ProtectedMCPTests(unittest.TestCase):
                         'connection_id': selected['connection_id'], 'data': 'must not send'})
                     self.assertTrue(stale.is_error)
                     self.assertEqual(fixture.send.call_count, 1)
-                    fixture.grant_store.revoke(fixture.grant['id'])
-                    revoked = await client.call_tool('list_devices', {})
-                    self.assertTrue(revoked.is_error)
             asyncio.run(check())
 
     def test_official_http_clients_keep_real_connection_grants_separate_and_revalidate_revoke(self):

@@ -8,12 +8,19 @@ import http.client
 import ipaddress
 import json
 from pathlib import Path
+import re
 import shlex
 import time
 from urllib.error import HTTPError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .web_settings import WebSettings
+from .network import station_https_origin
+
+
+class _LocalRequests(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError('local access API returned a redirect')
 
 
 def read_environment(path):
@@ -35,7 +42,7 @@ def links(environment, opener=None):
     bind, port, token = effective['BIND'], int(effective['PORT']), effective['AUTH_TOKEN']
     host = '127.0.0.1' if bind in ('0.0.0.0', '::', 'localhost') else bind
     authority = ('[' + host + ']' if ':' in host else host) + ':' + str(port)
-    opener = opener or build_opener(ProxyHandler({}))
+    opener = opener or build_opener(ProxyHandler({}), _LocalRequests())
     headers = {'Authorization': 'Bearer ' + token} if token else {}
     def request(path, post=False):
         with opener.open(Request('http://' + authority + path, data=b'' if post else None, headers=headers), timeout=2) as response:
@@ -44,11 +51,13 @@ def links(environment, opener=None):
             raise ValueError('local access response exceeds size limit')
         return json.loads(raw)
     access = request('/api/access')
+    # Only advertise the running configuration, including during a pending Web restart.
+    public = station_https_origin(access.get('public_origin', ''))
     path, expires = '/', None
     if not access.get('open_access'):
         share = request('/api/share-link', True)
         path, expires = share.get('path'), share.get('expires_in')
-        if not isinstance(path, str) or not path.startswith('/share/') or any(c in path for c in '\r\n?#'):
+        if not isinstance(path, str) or not re.fullmatch(r'/share/[A-Za-z0-9_.-]+', path):
             raise ValueError('invalid local share response')
     hosts = [host]
     if bind in ('0.0.0.0', '::'):
@@ -60,7 +69,7 @@ def links(environment, opener=None):
             if not address.is_loopback and not address.is_unspecified and not address.is_link_local:
                 hosts.append(str(address))
     urls = ['http://' + ('[' + h + ']' if ':' in h else h) + ':' + str(port) + path for h in dict.fromkeys(hosts)]
-    return {'urls': urls, 'expires_in': expires, 'browser_only': True}
+    return {'urls': [public + path] if public else urls, 'expires_in': expires, 'browser_only': True}
 
 
 def main(argv=None):
@@ -97,7 +106,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps(result))
     else:
-        print('在其他电脑的浏览器打开下列局域网链接，无需安装客户端或配对：')
+        print('在浏览器打开以下链接即可访问工位：')
         for url in result['urls']:
             print('  ' + url)
         if result['expires_in']:

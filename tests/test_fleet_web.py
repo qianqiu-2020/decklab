@@ -1,0 +1,81 @@
+import json
+import tempfile
+import threading
+import unittest
+from http.client import HTTPConnection
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from decklab_core.control_server import ControlHandler
+from decklab_core.fleet_web import fleet_registration
+from decklab_core.httpd import BoundedThreadingTCPServer
+
+
+class FleetWebTests(unittest.TestCase):
+    def setUp(self):
+        class Handler(ControlHandler):
+            auth_token = ''
+            trust_loopback = False
+            grant_store = None
+
+        self.server = BoundedThreadingTCPServer(('127.0.0.1', 0), Handler)
+        self.addCleanup(self.server.server_close)
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.factory = Mock(side_effect=AssertionError('unenrolled station should not probe hardware'))
+        registration = fleet_registration(self.server, Path(self.folder.name), self.factory)
+        registration.__enter__()
+        self.addCleanup(registration.__exit__, None, None, None)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(self.server.shutdown)
+        self.origin = 'http://127.0.0.1:%d' % self.server.server_address[1]
+
+    def request(self, body=None, **headers):
+        conn = HTTPConnection(*self.server.server_address, timeout=5)
+        try:
+            if body is None:
+                conn.request('GET', '/api/fleet-node', headers=headers)
+            else:
+                conn.request('POST', '/api/fleet-node', json.dumps(body), {'Content-Type': 'application/json', **headers})
+            reply = conn.getresponse()
+            return reply.status, json.loads(reply.read())
+        finally:
+            conn.close()
+
+    def test_new_station_stays_private_and_idle(self):
+        status, state = self.request()
+        self.assertEqual(status, 200)
+        self.assertFalse(state['enrolled'])
+        self.assertFalse(state['share_all'])
+        self.assertEqual(state['shared_serials'], [])
+        self.factory.assert_not_called()
+
+    def test_only_owner_can_register_from_current_web_origin(self):
+        enroll = {'action': 'enroll', 'center_url': 'https://fleet.example.test', 'registration_code': 'example', 'name': 'bench'}
+        with patch.object(self.server.fleet_node, 'enroll', return_value={'enrolled': True}) as submit:
+            self.assertEqual(self.request(enroll, Origin='https://another.example.test')[0], 403)
+            self.assertEqual(self.request(enroll, Host='fleet.example.test', Origin='http://fleet.example.test')[0], 403)
+            self.assertEqual(self.request(enroll, Origin=self.origin, **{'X-Forwarded-For': '192.0.2.14'})[0], 403)
+            submit.assert_not_called()
+            self.assertEqual(self.request(enroll, Origin=self.origin), (200, {'enrolled': True}))
+            submit.assert_called_once_with(center_url=enroll['center_url'], name='bench', registration_code='example')
+
+    def test_scoped_credentials_do_not_inherit_local_admin_rights(self):
+        handler = self.server.RequestHandlerClass
+        handler.auth_token = 'workspace-owner-fixture'
+        handler.trust_loopback = True
+        handler.agent_tokens = {}
+        handler.share_seconds = 60
+        share = handler.__new__(handler)._new_share()
+        config = {'action': 'configure', 'revision': 1, 'share_all': True, 'paused': False, 'shared_serials': []}
+        with patch.object(self.server.fleet_node, 'configure', return_value={'revision': 2}) as change:
+            for headers in ({'Authorization': 'Bearer ' + share}, {'Cookie': 'decklab_share=' + share}):
+                self.assertEqual(self.request(**headers)[0], 403)
+                self.assertEqual(self.request(config, Origin=self.origin, **headers)[0], 403)
+            self.assertEqual(self.request(config, Origin=self.origin,
+                **{'X-Forwarded-Host': 'station.example.test', 'Cookie': 'decklab_share=' + share})[0], 403)
+            change.assert_not_called()
+            self.assertEqual(self.request(config, Origin=self.origin, Authorization='Bearer ' + handler.auth_token)[0], 200)
+            change.assert_called_once()

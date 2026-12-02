@@ -1,8 +1,4 @@
-"""Exercise the packaged MCP worker against a fake HTTP API, never COM ports.
-
-The official SDK acts only as the test client. The worker process must obtain all
-of its SDK modules and native dependencies from the frozen distribution.
-"""
+"""Exercise native packaged HTTP MCP with simulated devices, or validate the source SDK adapter."""
 import argparse
 import asyncio
 import base64
@@ -10,12 +6,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
@@ -113,12 +110,13 @@ def check_public_control(url):
     try:
         async def check():
             async with httpx2.AsyncClient(headers={'Authorization': 'Bearer ' + grant['token']}) as http:
-                async with Client(streamable_http_client(endpoint, http_client=http), mode='auto') as client:
-                    tools = await client.list_tools()
-                    assert 'read_terminal' in {tool.name for tool in tools.tools}
-                    listed = await client.call_tool('list_devices', {})
-                    assert not listed.is_error, repr(listed)
-                    assert isinstance(listed.structured_content['devices'], list)
+                for mode in ('legacy', 'auto'):
+                    async with Client(streamable_http_client(endpoint, http_client=http), mode=mode) as client:
+                        tools = await client.list_tools()
+                        assert 'read_terminal' in {tool.name for tool in tools.tools}
+                        listed = await client.call_tool('list_devices', {})
+                        assert not listed.is_error, repr(listed)
+                        assert isinstance(listed.structured_content['devices'], list)
         asyncio.run(check())
     finally:
         request = Request(base + '/api/agent-revoke', data=json.dumps({'id': grant['grant']['id']}).encode(),
@@ -126,8 +124,45 @@ def check_public_control(url):
         with urlopen(request, timeout=5) as response:
             revoked = json.load(response)
         assert revoked['id'] == grant['grant']['id'], revoked
-    print('PASS: packaged public /mcp, server-managed SDK worker, MCP tools, revocable grant; no board selected')
+    try:
+        urlopen(Request(endpoint, headers={'Authorization': 'Bearer ' + grant['token']}), timeout=5).close()
+    except HTTPError as error:
+        assert error.code == 401, error.code
+        error.close()
+    else:
+        raise AssertionError('revoked HTTP grant accepted')
+    print('PASS: same-origin /mcp, legacy/current SDK clients, tools, scoped grant and revocation')
     return 0
+
+
+def check_packaged_demo(executable):
+    with tempfile.TemporaryDirectory(prefix='decklab-frozen-smoke-') as folder:
+        log = Path(folder) / 'demo.log'
+        environment = dict(os.environ, DECKLAB_MCP_ENABLED='1', TMP=folder, TEMP=folder)
+        environment.pop('DECKLAB_MCP_PYTHON', None)
+        with log.open('wb') as output, subprocess.Popen(
+            [str(executable.resolve()), 'demo', '--port', '0'], stdout=output, stderr=output,
+            env=environment,
+        ) as process:
+            try:
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    content = log.read_text(errors='replace')
+                    match = re.search(r'DeckLab DEMO: (http://127[.]0[.]0[.]1:[0-9]+)/', content)
+                    if match:
+                        return check_public_control(match[1])
+                    if process.poll() is not None:
+                        break
+                    time.sleep(.1)
+                raise AssertionError('Frozen demo failed to start: ' + log.read_text(errors='replace'))
+            finally:
+                if process.poll() is None:
+                    if os.name == 'nt':
+                        subprocess.run(['taskkill.exe', '/pid', str(process.pid), '/t', '/f'],
+                                       stdout=subprocess.DEVNULL, check=False)
+                    else:
+                        process.terminate()
+                    process.wait(timeout=10)
 
 
 def main(argv=None):
@@ -139,8 +174,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.control_url:
         return check_public_control(args.control_url)
-    command = ([str(args.executable.resolve()), 'mcp'] if args.executable else
-               [sys.executable, str(ROOT / 'decklab_mcp.py')])
+    if args.executable:
+        return check_packaged_demo(args.executable)
+    command = [sys.executable, str(ROOT / 'decklab_mcp.py')]
     with ThreadingHTTPServer(('127.0.0.1', 0), FixtureAPI) as api, tempfile.TemporaryDirectory() as folder:
         api.active, api.inputs = True, []
         worker = threading.Thread(target=api.serve_forever, daemon=True)
@@ -162,13 +198,19 @@ def main(argv=None):
                     time.sleep(.05)
                 selected = json.loads(ready.read_text())
                 endpoint = 'http://%s:%d/mcp' % (selected['host'], selected['port'])
-                try:
-                    urlopen(endpoint, timeout=3).close()
-                except HTTPError as error:
-                    assert error.code == 401, error.code
-                    error.close()
-                else:
-                    raise AssertionError('packaged HTTP worker accepted a missing grant')
+                while True:
+                    try:
+                        urlopen(endpoint, timeout=3).close()
+                    except HTTPError as error:
+                        assert error.code == 401, error.code
+                        error.close()
+                        break
+                    except URLError:
+                        if process.poll() is not None or time.monotonic() >= deadline:
+                            raise
+                        time.sleep(.05)
+                    else:
+                        raise AssertionError('HTTP worker accepted a missing grant')
                 asyncio.run(check_tools(endpoint, api))
                 api.active = False
                 from urllib.request import Request

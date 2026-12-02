@@ -22,13 +22,14 @@ def main():
                                                         'DECKLAB_MCP_ENABLED', 'DECKLAB_MCP_PYTHON'):
                 del os.environ[key]
         from decklab_core import web
-        from decklab_core.config import STATIC
+        from decklab_core.config import SETTINGS, STATIC
         from decklab_core.control_server import ControlHandler, RevocationReconciler, collector_connection
         from decklab_core.demo import DemoManager
         from decklab_core.httpd import BoundedThreadingTCPServer
         from decklab_core.storage import Store
         from decklab_core.agent_grants import AgentGrantStore, attach_agent_grants
         from decklab_core.mcp_host import MCPHost
+        from decklab_core.fleet_web import fleet_registration
 
         with BoundedThreadingTCPServer(('127.0.0.1', args.port), ControlHandler) as control, \
                 MCPHost('http://127.0.0.1:%d' % control.server_address[1]) as mcp:
@@ -42,6 +43,8 @@ def main():
                 ControlHandler.collector_socket = collector.server_address
                 ControlHandler.collector_link = None
                 ControlHandler.static_root = STATIC
+                ControlHandler.settings = SETTINGS
+                control.settings_revision = SETTINGS.snapshot()['revision']
                 ControlHandler.auth_token = ''
                 ControlHandler.grant_store = grants
                 worker = threading.Thread(target=collector.serve_forever, daemon=True)
@@ -54,7 +57,9 @@ def main():
                 print('DeckLab DEMO: http://127.0.0.1:%d/ (simulated boards; temporary data)' %
                       control.server_address[1], flush=True)
                 try:
-                    control.serve_forever()
+                    with fleet_registration(control, temporary, lambda timeout: collector_connection(
+                            collector.server_address, timeout=timeout)):
+                        control.serve_forever()
                 except KeyboardInterrupt:
                     pass
                 finally:

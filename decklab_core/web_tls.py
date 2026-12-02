@@ -9,9 +9,10 @@ import ssl
 import sys
 import tempfile
 import threading
+from urllib.parse import urlsplit
 
 from .httpd import WebTCPServer
-from .network import ip_address, lan_hosts, url_host
+from .network import ip_address, lan_hosts, station_https_origin, url_host
 
 
 def local_certificate(folder, hosts):
@@ -132,6 +133,9 @@ def https_listener(control, base):
             listener.local_identity = None
             if not cert:
                 hosts = {'localhost', '127.0.0.1', '::1', socket.gethostname()}
+                public = station_https_origin(os.environ.get('DECKLAB_PUBLIC_ORIGIN', ''))
+                if public:
+                    hosts.add(urlsplit(public).hostname)
                 wildcard = bind in ('', '0.0.0.0', '::')
                 hosts.update(lan_hosts() if wildcard else [bind])
                 identity = Path(base) / 'web-tls'

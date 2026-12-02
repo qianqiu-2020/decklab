@@ -19,12 +19,12 @@ from decklab_core.models import Board
 from decklab_core.storage import Store
 
 
-def api_request(url, route, token, payload=None, query=None):
+def api_request(url, route, token, payload=None, query=None, headers=None):
     if query:
         route += '?' + urlencode(query)
     data = None if payload is None else json.dumps(payload).encode()
     request = Request(url + route, data=data, headers={
-        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'})
+        'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', **(headers or {})})
     try:
         with urlopen(request, timeout=5) as response:
             return response.status, json.load(response)
@@ -83,6 +83,71 @@ def protected_connection():
 
 
 class ConnectionAccessTests(unittest.TestCase):
+    def test_windows_installer_requires_same_origin_local_owner_and_version_only(self):
+        with protected_connection() as fixture:
+            launch = fixture.control.open_update_installer = mock.Mock()
+            local = {'Origin': fixture.url}
+            check = {'current': '1.19.103', 'platform': 'windows'}
+            with mock.patch('decklab_core.updates.check_update', return_value=check.copy()):
+                self.assertTrue(api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]['local_install'])
+                self.assertFalse(api_request(fixture.url, '/api/update-check', fixture.owner_token,
+                    headers={'Host':'updates.example.test'})[1]['local_install'])
+            for hdrs in ({}, {'Origin':'https://updates.example.test'},
+                         {**local, 'Host':'updates.example.test'}, {**local, 'X-Forwarded-For':'192.0.2.20'}):
+                self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.owner_token,
+                    {'version':'1.19.104'}, headers=hdrs)[0], 403)
+            self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.token,
+                {'version':'1.19.104'}, headers=local)[0], 403)
+            self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.owner_token,
+                {'version':'1.19.104', 'url':'https://updates.example.test/setup.exe'}, headers=local)[0], 400)
+            launch.assert_not_called()
+            code, result = api_request(fixture.url, '/api/update-install', fixture.owner_token,
+                {'version':'1.19.104'}, headers=local)
+            self.assertEqual((code, result['state']), (200, 'installer-opened'))
+            launch.assert_called_once_with('1.19.104')
+            failure = fixture.control.update_install_failure = {'version': '1.19.104', 'exit_code': 2}
+            self.assertEqual(api_request(fixture.url, '/api/access', fixture.owner_token)[1]
+                             ['update_install_failure'], failure)
+            self.assertNotIn('update_install_failure', api_request(fixture.url, '/api/access', fixture.owner_token,
+                             headers={'Host': 'updates.example.test'})[1])
+
+    def test_only_the_owner_can_read_the_host_usb_tree(self):
+        with protected_connection() as fixture:
+            result = {'available': True, 'buses': [], 'recorded': []}
+            with mock.patch('decklab_core.usb_topology.usb_tree', return_value=result) as read:
+                self.assertEqual(api_request(fixture.url, '/api/usb-topology', fixture.owner_token), (200, result))
+                self.assertEqual(api_request(fixture.url, '/api/usb-topology', fixture.token)[0], 403)
+                all_token, _ = fixture.grant_store.issue('all')
+                self.assertEqual(api_request(fixture.url, '/api/usb-topology', all_token)[0], 403)
+                read.assert_called_once_with(fixture.manager)
+
+    def test_linux_update_is_offered_only_when_the_local_installer_is_available(self):
+        with protected_connection() as fixture:
+            launch = fixture.control.open_update_installer = mock.Mock(return_value='install-started')
+            fixture.control.update_installer_available = mock.Mock(return_value=False)
+            local = {'Origin': fixture.url}
+            check = {'current': '1.19.109', 'platform': 'linux'}
+            with mock.patch('decklab_core.updates.check_update', return_value=check):
+                self.assertFalse(api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]['local_install'])
+                self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.owner_token,
+                    {'version': '1.19.110'}, headers=local)[0], 403)
+                fixture.control.update_installer_available.return_value = True
+                self.assertTrue(api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]['local_install'])
+            self.assertEqual(api_request(fixture.url, '/api/local-update-lease', fixture.owner_token)[0], 404)
+            self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.owner_token,
+                {'version': '1.19.110'}, headers=local), (200, {'ok': True, 'state': 'install-started'}))
+            launch.assert_called_once_with('1.19.110')
+
+    def test_only_the_owner_can_sample_usb_throughput(self):
+        with protected_connection() as fixture:
+            result = {'available': True, 'dropped': 0, 'devices': {}}
+            with mock.patch('decklab_core.usb_throughput.usb_throughput', return_value=result) as sample:
+                self.assertEqual(api_request(fixture.url, '/api/usb-throughput', fixture.owner_token), (200, result))
+                self.assertEqual(api_request(fixture.url, '/api/usb-throughput', fixture.token)[0], 403)
+                all_token, _ = fixture.grant_store.issue('all')
+                self.assertEqual(api_request(fixture.url, '/api/usb-throughput', all_token)[0], 403)
+                sample.assert_called_once_with(fixture.manager)
+
     def test_device_grant_binding_keeps_the_requested_generation(self):
         with protected_connection() as fixture:
             device = fixture.device

@@ -1,7 +1,7 @@
 [Unit]
 Description=DeckLab Web/API/MCP node for a remote hardware backend
-After=network-online.target
-Wants=network-online.target
+After=network-online.target decklab-agent-runner.service
+Wants=network-online.target decklab-agent-runner.service
 Conflicts=decklab.service decklab-collector.service decklab-backend.service
 
 [Service]
@@ -11,7 +11,7 @@ Group=decklab
 EnvironmentFile=/etc/decklab/decklab.env
 Environment=HOME=/data/decklab-data
 WorkingDirectory=/usr/lib/decklab
-ExecStart=/usr/bin/decklab-control --require-backend
+ExecStart=/usr/bin/decklab-control --require-backend --agent-socket /run/decklab-agent-runner/control.sock
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10

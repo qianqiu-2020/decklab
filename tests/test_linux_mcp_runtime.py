@@ -49,6 +49,10 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.runtime = self.root / 'runtime'
         self.runtime.mkdir()
+        target = self.runtime / '_internal/decklab_core'
+        target.mkdir(parents=True)
+        for name in builder.TARGET_SCRIPTS:
+            shutil.copy(ROOT / 'decklab_core' / name, target / name)
         self.executable = self.runtime / builder.EXECUTABLE
         self.executable.write_bytes(self.elf(62))
         self.executable.chmod(0o755)
@@ -81,6 +85,13 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
 
     def test_valid_descriptor_returns_architecture_without_loading_sdk(self):
         self.assertEqual(builder.validate_runtime(self.runtime, 'amd64'), self.manifest)
+
+    def test_missing_onie_source_even_with_matching_inventory(self):
+        (self.runtime / '_internal/decklab_core/onie_target.py').unlink()
+        self.manifest['files'] = builder.runtime_files(self.runtime)
+        self.publish()
+        with self.assertRaisesRegex(ValueError, 'onie_target.py'):
+            builder.validate_runtime(self.runtime, 'amd64')
 
     def test_script_resolves_sdk_validator_without_repository_on_python_path(self):
         sdk = self.root / 'desktop-sdk'
@@ -127,6 +138,13 @@ class LinuxMCPRuntimeTests(unittest.TestCase):
             source, resource = value.rsplit(os.pathsep, 1)
             self.assertEqual(resource, 'desktop-runtime/freerdp')
             shutil.copytree(source, bundle / '_internal' / resource)
+            for i, arg in enumerate(command):
+                if arg == '--add-data':
+                    path, dest = command[i + 1].rsplit(os.pathsep, 1)
+                    if dest == 'decklab_core':
+                        target = bundle / '_internal' / dest
+                        target.mkdir(exist_ok=True)
+                        shutil.copy(path, target)
             (bundle / '_internal/libfreerdp3.so.3').write_bytes((Path(source) / 'libfreerdp3.so.3').read_bytes())
         def collect(bundle, destination, *unused):
             self.assertEqual(desktop_sdk.validate(bundle / builder.DESKTOP_RUNTIME, 'linux-amd64'), sdk_manifest)

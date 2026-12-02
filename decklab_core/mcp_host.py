@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import sys
@@ -147,6 +148,8 @@ class MCPHost:
         self.control_url = control_url
         self.startup_timeout = startup_timeout
         self.process = None
+        self.proxy_secret = ''
+        self._bridge = None
         self._target = None
         self._temporary = None
         self._log = None
@@ -167,21 +170,36 @@ class MCPHost:
     def __exit__(self, *_):
         self.close()
 
+    def _native_gateway(self):
+        frozen = getattr(sys, 'frozen', False)
+        if not frozen and os.environ.get('DECKLAB_MCP_PYTHON'):
+            return None
+        name = 'decklab-mcp-gateway.exe' if os.name == 'nt' else 'decklab-mcp-gateway'
+        roots = [CODE_ROOT]
+        if frozen:
+            roots.insert(0, Path(sys.executable).parent)
+        for root in roots:
+            candidate = root / name
+            if os.path.lexists(candidate):
+                if not candidate.is_file() or not os.access(candidate, os.X_OK):
+                    raise RuntimeError('内置 MCP 网关不可执行，请检查安装包和文件权限')
+                return candidate
+        if frozen or (CODE_ROOT / 'release-edition.txt').is_file():
+            raise RuntimeError('安装缺少内置 MCP 网关，请修复 DeckLab 安装')
+        return None
+
     def _command(self, ready):
-        if getattr(sys, 'frozen', False):
-            command = [sys.executable, 'mcp']
+        override = os.environ.get('DECKLAB_MCP_PYTHON')
+        bundled = CODE_ROOT / 'mcp-runtime' / 'decklab-mcp-worker'
+        if not override and os.path.lexists(bundled):
+            if not bundled.is_file() or not os.access(bundled, os.X_OK):
+                raise RuntimeError('内置 MCP 运行程序不可执行，请检查安装包完整性与文件权限')
+            command = [str(bundled)]
         else:
-            override = os.environ.get('DECKLAB_MCP_PYTHON')
-            bundled = CODE_ROOT / 'mcp-runtime' / 'decklab-mcp-worker'
-            if not override and os.path.lexists(bundled):
-                if not bundled.is_file() or not os.access(bundled, os.X_OK):
-                    raise RuntimeError('内置 MCP 运行程序不可执行，请检查安装包完整性与文件权限')
-                command = [str(bundled)]
-            else:
-                script = CODE_ROOT / 'decklab_mcp.py'
-                if not script.is_file():
-                    raise RuntimeError('MCP 入口脚本缺失，请检查安装包完整性')
-                command = [override or sys.executable, str(script)]
+            script = CODE_ROOT / 'decklab_mcp.py'
+            if not script.is_file():
+                raise RuntimeError('MCP 入口脚本缺失，请检查安装包完整性')
+            command = [override or sys.executable, str(script)]
         return command + ['--url', self.control_url, '--transport', 'streamable-http',
                           '--host', '127.0.0.1', '--port', '0', '--ready-file', str(ready),
                           '--parent-pid', str(os.getpid())]
@@ -193,8 +211,10 @@ class MCPHost:
     def _start(self):
         if self._closed:
             return False
-        if self.process is not None and self.process.poll() is None and self._target:
-            return True
+        if self.process is not None:
+            if self.process.poll() is None and self._target:
+                return True
+            self._stop_worker()
         self._stop_worker()
         if os.environ.get('DECKLAB_MCP_ENABLED', '1') == '0':
             self.error = '服务端 MCP 已停用'
@@ -223,7 +243,17 @@ class MCPHost:
         if os.name == 'nt':
             options['creationflags'] = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         try:
-            self.process = subprocess.Popen(self._command(ready), **options)
+            gateway = self._native_gateway()
+            if gateway:
+                from .native_mcp import NativeBridge
+                self._bridge = NativeBridge(self.control_url)
+                self.proxy_secret = secrets.token_urlsafe(32)
+                environment.update(self._bridge.environment(), DECKLAB_MCP_GATEWAY_KEY=self.proxy_secret)
+                options['stdin'] = subprocess.PIPE
+                command = [str(gateway), '--ready-file', str(ready)]
+            else:
+                command = self._command(ready)
+            self.process = subprocess.Popen(command, **options)
             self._log.attach(self.process.stdout)
             deadline = time.monotonic() + self.startup_timeout
             probe_status = None
@@ -324,11 +354,17 @@ class MCPHost:
                 except OSError:
                     pass
                 process.wait(timeout=5)
+            if process.stdin is not None:
+                process.stdin.close()
             if self._log is not None:
                 self._log.write('MCP worker exited with code %s\n' % process.returncode)
         if self._log is not None:
             self._last_log_tail = self._log.close()
             self._log = None
+        self.proxy_secret = ''
+        if self._bridge is not None:
+            self._bridge.close()
+            self._bridge = None
         if self._temporary is not None:
             self._temporary.cleanup()
             self._temporary = None

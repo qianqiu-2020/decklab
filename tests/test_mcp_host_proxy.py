@@ -1,4 +1,4 @@
-"""Remote MCP shares the control origin, never its owner credentials or JSON rewrites."""
+"""Remote MCP authenticates at the control origin without rewriting tool payloads."""
 import base64
 import io
 import json
@@ -51,7 +51,7 @@ class MCPProxyTests(unittest.TestCase):
         return SimpleNamespace(status=status, read=stream.read,
                                getheader=lambda name, default=None: fields.get(name, default))
 
-    def test_only_current_revocable_grants_can_reach_mcp_even_in_open_or_loopback_modes(self):
+    def test_only_current_revocable_grants_can_reach_plain_http_mcp(self):
         cookie_handler = self.handler()
         share = cookie_handler._new_share()
         credentials = ({}, {'Authorization': 'Bearer owner-secret'},
@@ -70,12 +70,50 @@ class MCPProxyTests(unittest.TestCase):
                     self.assertNotIn(b'owner-secret', body)
                     upstream.assert_not_called()
 
+    def test_native_https_requires_an_explicit_configured_owner_bearer_for_owner_tools(self):
+        for headers, expected in (
+                ({'Authorization': 'Bearer owner-secret'}, 200),
+                ({'Authorization': 'Bearer invalid', 'X-DeckLab-MCP-Owner': '1'}, 401),
+                ({'Cookie': 'decklab_share=' + self.handler()._new_share()}, 401),
+                ({}, 401)):
+            with self.subTest(header_names=list(headers)):
+                handler = self.handler(headers=headers)
+                handler.connection = mock.Mock(spec=control.ssl.SSLSocket)
+                handler.trust_loopback = True
+                connection = mock.Mock()
+                connection.getresponse.return_value = self.reply()
+                with mock.patch.object(control.http.client, 'HTTPConnection', return_value=connection):
+                    status, _ = self.run_handler(handler)
+                self.assertEqual(status, expected)
+                if expected == 200:
+                    forwarded = connection.request.call_args.kwargs['headers']
+                    self.assertEqual(forwarded['X-DeckLab-MCP-Owner'], '1')
+                else:
+                    connection.request.assert_not_called()
+
+    def test_proxy_accepts_configured_https_origin_without_trusting_forwarded_host_or_tls(self):
+        origin = 'https://station.example.test'
+        with mock.patch.object(control, 'PUBLIC_ORIGIN', origin):
+            for authority, source, expected in (
+                    ('station.example.test', origin, 200), ('station.example.test:443', origin + ':443', 200),
+                    ('station.example.test', 'http://station.example.test', 403),
+                    ('station.example.test:9443', origin + ':9443', 403), ('other.example.test', origin, 403)):
+                handler = self.handler()
+                handler.headers.update({'Host': authority, 'Origin': source, 'X-Forwarded-Host': 'station.example.test'})
+                with self.subTest(authority=authority, source=source), mock.patch.object(control.http.client, 'HTTPConnection') as peer:
+                    peer.return_value.getresponse.return_value = self.reply()
+                    self.assertEqual(self.run_handler(handler)[0], expected)
+            handler = self.handler(headers={'Host': 'station.example.test', 'Authorization': 'Bearer owner-secret',
+                                            'X-Forwarded-Proto': 'https'})
+            self.assertEqual(self.run_handler(handler)[0], 401)
+
     def test_jsonrpc_body_and_grant_are_forwarded_without_api_actor_or_scope_rewriting(self):
         body = b'{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"list_devices"}}'
         handler = self.handler(body=body)
         handler.headers.update({'Accept': 'application/json, text/event-stream',
             'MCP-Protocol-Version': '2025-06-18', 'Mcp-Session-Id': 'session-id',
-            'X-DeckLab-Actor': 'web', 'Cookie': 'decklab_share=secret', 'X-Forwarded-For': 'remote'})
+            'X-DeckLab-Actor': 'web', 'Cookie': 'decklab_share=secret', 'X-Forwarded-For': 'remote',
+            'X-DeckLab-MCP-Owner': '1'})
         connection = mock.Mock()
         connection.getresponse.return_value = self.reply(headers={'MCP-Protocol-Version': '2025-06-18'})
         with mock.patch.object(control.http.client, 'HTTPConnection', return_value=connection) as factory:
@@ -92,6 +130,7 @@ class MCPProxyTests(unittest.TestCase):
         self.assertEqual(headers['mcp-session-id'], 'session-id')
         self.assertNotIn('cookie', headers)
         self.assertNotIn('x-decklab-actor', headers)
+        self.assertNotIn('x-decklab-mcp-owner', headers)
         self.assertNotIn('x-forwarded-for', headers)
         connection.close.assert_called_once()
 

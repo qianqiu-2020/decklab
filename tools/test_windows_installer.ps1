@@ -1,5 +1,6 @@
 #Requires -Version 5.1
-# Run on a clean Windows builder only. No host is started and no COM port is opened.
+# Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
+param([switch]$Station)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
@@ -7,7 +8,9 @@ if (Test-Path $key) { throw 'Use a clean test account; an existing decklab insta
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $versionSource = Get-Content -LiteralPath (Join-Path $root 'decklab_core\version.py') -Raw
 if ($versionSource -notmatch "__version__\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'") { throw 'Version missing.' }
-$setup = Join-Path $root "dist\decklab-$($Matches[1])-windows-x64-setup.exe"
+$version = $Matches[1]
+$prefix = if ($Station) { "decklab-$version-station" } else { "decklab-$version" }
+$setup = Join-Path $root "dist\$prefix-windows-x64-setup.exe"
 $target = Join-Path $env:TEMP ('decklab installer test ' + [guid]::NewGuid().ToString('N'))
 $uninstaller = Join-Path $target 'unins000.exe'
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DeckLab.lnk'
@@ -127,9 +130,12 @@ try {
             throw "Shortcut still references a program/default icon: $($shortcut.IconLocation)"
         }
     }
-    $verification = Join-Path $root 'dist\windows-install-verification.json'
+    $receipt = if ($Station) { 'windows-station-install-verification.json' } else { 'windows-install-verification.json' }
+    $verification = Join-Path (Join-Path $root 'dist') $receipt
+    $extra = @()
+    if ($Station) { $extra = @('--station-desktop', (Join-Path $root "dist\decklab-$version-desktop-windows-amd64.zip")) }
     $python = Join-Path $root 'build\windows-venv\Scripts\python.exe'
-    & $python (Join-Path $root 'tools\verify_windows_install.py') $target $setup $bundle $verification
+    & $python (Join-Path $root 'tools\verify_windows_install.py') $target $setup $bundle $verification @extra
     if ($LASTEXITCODE -ne 0) { throw 'Installed distribution content verification failed.' }
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw 'Uninstall failed.' }

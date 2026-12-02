@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import sys
 import threading
@@ -20,19 +21,24 @@ class MaintenancePolicy:
     retention_days: int = 0
     min_free_mb: int = 1024
     min_free_percent: int = 5
+    keep_marked: bool = True
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, environ=None):
+        environ = os.environ if environ is None else environ
         values = []
         for name, default, maximum in (
                 ('DECKLAB_LOG_RETENTION_DAYS', 0, 36500),
                 ('DECKLAB_DISK_MIN_FREE_MB', 1024, 1048576),
                 ('DECKLAB_DISK_MIN_FREE_PERCENT', 5, 100)):
-            raw = os.environ.get(name, str(default))
+            raw = environ.get(name, str(default))
             if not re.fullmatch(r'\d+', raw) or not 0 <= int(raw) <= maximum:
                 raise ValueError('%s must be an integer between 0 and %d' % (name, maximum))
             values.append(int(raw))
-        return cls(*values)
+        keep_marked = environ.get('DECKLAB_LOG_RETENTION_KEEP_MARKED', '1')
+        if keep_marked not in ('0', '1'):
+            raise ValueError('DECKLAB_LOG_RETENTION_KEEP_MARKED must be 0 or 1')
+        return cls(*values, keep_marked=keep_marked == '1')
 
 
 def usb_serial_warnings(sys_usb=Path('/sys/bus/usb/devices'), udev_data=Path('/run/udev/data')):
@@ -84,12 +90,28 @@ class LogMaintenance:
 
     def snapshot(self):
         with self._lock:
-            return dict(self.last_result, last_run=self.last_run, retention_days=self.policy.retention_days)
+            return dict(self.last_result, last_run=self.last_run, retention_days=self.policy.retention_days,
+                        keep_marked=self.policy.keep_marked)
 
     def run_due(self, manager, root):
         if not self.policy.retention_days or time.time() - self.last_run < 3600:
             return
         self.prune(manager, root)
+
+    @staticmethod
+    def _marked_files(store, device, directory, cache):
+        marks = set(store.log_aliases(device.serial))
+        cached = cache.get(device.serial)
+        if cached is not None and cached[:2] == (directory, marks):
+            return cached[2]
+        files = {name for kind, name in marks if kind == 'file'}
+        boot_ids = {name for kind, name in marks if kind == 'boot'}
+        if boot_ids:
+            for boot in device.boot_epochs(directory=directory):
+                if boot['id'] in boot_ids:
+                    files.update(part['file'] for part in boot['parts'])
+        cache[device.serial] = (directory, marks, files)
+        return files
 
     def prune(self, manager, root, now=None):
         """Enumerate outside writer locks; validate/protect each deletion inside them."""
@@ -99,6 +121,9 @@ class LogMaintenance:
             return result
         cutoff = now - self.policy.retention_days * 86400
         cutoff_day = datetime.fromtimestamp(cutoff).date()
+        root = os.path.abspath(root)
+        mark_store = getattr(manager, 'store', None) if self.policy.keep_marked else None
+        mark_cache = {}
         protected_boot = set()
         unknown_boot_dirs = set()
         # A running boot can span many daily files. Preserve its indexed ranges,
@@ -147,6 +172,12 @@ class LogMaintenance:
                     # Keep the same order and hold locks only for one candidate, not directory walks.
                     with manager.lock, ExitStack() as locks:
                         devices = manager.all_devices()
+                        if mark_store is not None and name.startswith('serial-'):
+                            device = next((d for d in devices if d.serial
+                                           and os.path.join(root, d.board.archive_path) == directory), None)
+                            if device is not None and name in self._marked_files(
+                                    mark_store, device, directory, mark_cache):
+                                continue
                         registries = {id(d._sessions): d._sessions for d in devices}
                         for registry in sorted(registries.values(), key=id):
                             locks.enter_context(registry.lock)
@@ -170,7 +201,7 @@ class LogMaintenance:
                     continue  # Renamed/promoted after enumeration.
                 except ValueError:
                     continue  # Unknown/invalid dated filenames are never guessed.
-                except OSError:
+                except (OSError, sqlite3.Error):
                     result['errors'] += 1
         with self._lock:
             self.last_run, self.last_result = now, result

@@ -16,6 +16,11 @@ and start DeckLab from the Start menu. Open `http://127.0.0.1:8898/` on that
 computer. For access from another computer, use the authenticated LAN address
 shown by DeckLab.
 
+To connect an AI client, open **AI access** on the board page, choose the grant
+scope and configure the client with the displayed Streamable HTTP `/mcp` URL
+and Bearer token. A client on another computer needs an address it can reach.
+[MCP setup and migration](docs/modules/mcp.md)
+
 Connect a board's serial adapter to capture its console. Connect its USB flashing
 cable as well if you need to load an image. The two links are independently
 identified because they can appear at different times and serve different

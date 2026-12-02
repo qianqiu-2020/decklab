@@ -34,7 +34,12 @@ Choose 中文 / English in the interface without reconnecting terminals.
   offset and SHA-256 checks against an in-memory board protocol adapter.
 - Open the same terminal in two browser tabs to observe shared output.
 
-Agents can use the same client and skill workflow as a real host:
+With the MCP runtime installed on the demo host, open a simulated board's
+**AI access** dialog, create a grant and configure the client on that host with
+`http://127.0.0.1:8899/mcp` and the issued Bearer token. Call `list_devices`
+to check the visible boards.
+
+For command-line access to the same demo, use the reference CLI.
 
 ```sh
 python3 decklabctl.py --url http://127.0.0.1:8899 devices

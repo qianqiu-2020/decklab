@@ -26,6 +26,7 @@ def _digest(data):
 
 
 class DemoDevice(Device):
+    simulated = True
     def __init__(self, key, manager, record):
         super().__init__(key, 'demo://' + key, manager, record)
         self.fd = object() if record else None
@@ -280,6 +281,8 @@ class DemoSession(DemoDevice):
 
 
 class DemoManager(Manager):
+    simulated = True
+
     def __init__(self, store):
         super().__init__(store, profiles=ProfileBook({'profiles': {
             'demo': {'auto_configure_ssh': False}}, 'default': 'demo'}))

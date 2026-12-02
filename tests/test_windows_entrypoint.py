@@ -2,6 +2,7 @@
 import builtins
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import runpy
@@ -13,13 +14,39 @@ import unittest
 from unittest import mock
 
 from decklab_core import admin
-import decklab_mcp
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class WindowsEntrypointTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which('powershell.exe') or shutil.which('pwsh'), 'requires PowerShell')
+    def test_installer_rejects_other_edition_even_when_old_channel_file_is_lost(self):
+        probe = ROOT / 'packaging/windows-install-edition.ps1'
+        shell = shutil.which('powershell.exe') or shutil.which('pwsh')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            resources = root / '_internal'
+            resources.mkdir()
+            for old in ('community', 'internal'):
+                files = {'decklab.exe': {}}
+                if old == 'internal':
+                    files['_internal/update-channel.json'] = {}
+                (root / 'bundle-manifest.json').write_text(json.dumps({
+                    'schema': 1, 'scope': 'complete-distribution-files', 'files': files}))
+                for packaged in (False, True):
+                    marker = resources / 'release-edition.txt'
+                    if packaged:
+                        marker.write_text(old)
+                    else:
+                        marker.unlink(missing_ok=True)
+                    for new in ('community', 'internal'):
+                        result = subprocess.run([shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                                 '-File', str(probe), '-InstallDir', tmp, '-Edition', new],
+                                                capture_output=True, timeout=20)
+                        with self.subTest(old=old, new=new, marker=packaged):
+                            self.assertEqual(result.returncode == 0, old == new, result.stderr)
+
     @unittest.skipUnless(sys.platform == 'win32', 'requires Windows PowerShell')
     def test_upgrade_fences_running_host_in_another_windows_session(self):
         command = """
@@ -115,20 +142,17 @@ public class Fixture {
         with redirect_stderr(io.StringIO()):
             self.assertEqual(self.run_admin(['not-an-admin-command']), 2)
 
-    def test_mcp_dispatch_preserves_arguments_without_loading_com_host(self):
-        arguments = ['--transport', 'streamable-http', '--url', 'http://127.0.0.1:8898',
-                     '--host', '127.0.0.1', '--port', '18899']
-        received = []
-        with mock.patch.object(decklab_mcp, 'main', side_effect=lambda: received.extend(sys.argv[1:])):
-            self.assertIsNone(self.run_dispatch('mcp', arguments))
-        self.assertEqual(received, arguments)
+    def test_desktop_worker_starts_without_loading_com_host(self):
+        with mock.patch('decklab_core.desktop_providers.worker_main', return_value=0) as worker:
+            self.assertEqual(self.run_dispatch('desktop-worker', []), 0)
+        worker.assert_called_once_with()
 
-    def test_mcp_help_never_starts_a_collector_or_creates_storage(self):
-        output = io.StringIO()
-        with redirect_stdout(output):
-            self.assertEqual(self.run_dispatch('mcp', ['--help']), 0)
-        self.assertIn('streamable-http', output.getvalue())
-
+    def test_desktop_worker_reports_missing_optional_component(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(sys, 'frozen', True, create=True), \
+                mock.patch.object(sys, 'executable', str(Path(directory) / 'decklab.exe')):
+            message = self.run_dispatch('desktop-worker', [])
+        self.assertIn('desktop component is missing', message)
 
 
 class WindowsSplitRoleTests(unittest.TestCase):

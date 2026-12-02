@@ -12,6 +12,18 @@ ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) el
 os.environ.setdefault('DECKLAB_BASE', str(ROOT / 'data'))
 os.environ.setdefault('DECKLAB_STATIC', str(getattr(sys, '_MEIPASS', ROOT)))
 
+# Private installers may supply URL defaults as packaged data, separate from
+# saved user settings. Load before the application snapshots its environment.
+station_defaults = Path(os.environ['DECKLAB_STATIC']) / 'station-defaults.json'
+if station_defaults.is_file():
+    import json
+
+    with station_defaults.open(encoding='utf-8-sig') as source:
+        defaults = json.load(source)
+    for name in ('DECKLAB_DEVICE_AGENT_URL', 'DECKLAB_IMAGE_INTERNAL_BROWSE'):
+        if name in defaults:
+            os.environ.setdefault(name, defaults[name])
+
 # Demo chooses isolated storage before application configuration is imported.
 if len(sys.argv) > 1 and sys.argv[1] == 'demo':
     import decklab_demo
@@ -28,12 +40,15 @@ if len(sys.argv) > 1 and sys.argv[1] == 'update':
     from decklab_core.updates import main as update_main
     raise SystemExit(update_main(sys.argv[2:]))
 
-# The bundled MCP worker is a separate process and must never discover COM
-# ports or create a second collector. The public host proxies /mcp to it.
-if len(sys.argv) > 1 and sys.argv[1] == 'mcp':
-    import decklab_mcp
-    sys.argv.pop(1)
-    raise SystemExit(decklab_mcp.main())
+# A desktop worker shares the host interpreter without starting a COM collector.
+if len(sys.argv) > 1 and sys.argv[1] == 'desktop-worker':
+    if getattr(sys, 'frozen', False):
+        libraries = ROOT / 'desktop-component' / '_internal'
+        if not libraries.is_dir():
+            raise SystemExit('The DeckLab desktop component is missing; install the matching desktop package.')
+        sys.path.insert(0, str(libraries))
+    from decklab_core.desktop_providers import worker_main
+    raise SystemExit(worker_main())
 
 # Split-node roles dispatch before importing or constructing WindowsManager.
 if len(sys.argv) > 1 and sys.argv[1] in ('web', 'backend'):
@@ -50,6 +65,7 @@ if len(sys.argv) > 1 and sys.argv[1] in ('web', 'backend'):
     raise SystemExit(role_main())
 
 import argparse
+from contextlib import contextmanager
 import threading
 import webbrowser
 
@@ -60,7 +76,7 @@ if SETTINGS.effective()['environment'].get('BACKEND_URL'):
     # when an operator uses the ordinary desktop shortcut.
     from decklab_core.control_server import main as remote_main
     raise SystemExit(remote_main())
-from decklab_core.settings_restart import SettingsActivation, configure_collector, preflight_listener, preflight_storage, reexecute
+from decklab_core.settings_restart import SettingsActivation, configure_collector, idle_collector, preflight_listener, preflight_storage, reexecute
 from decklab_core.control_server import (ControlHandler, configured_agent_tokens,
                                          RevocationReconciler, collector_connection)
 from decklab_core.agent_grants import AgentGrantStore, attach_agent_grants
@@ -71,7 +87,9 @@ from decklab_core.httpd import BoundedThreadingTCPServer, WebTCPServer
 from decklab_core.storage import Store
 from decklab_core.windows_manager import WindowsManager
 from decklab_core.profiles import ProfileBook
+from decklab_core.web_settings import SettingsError
 from decklab_core.mcp_host import MCPHost, local_control_url
+from decklab_core.fleet_web import fleet_registration
 
 
 def main():
@@ -105,6 +123,54 @@ def main():
                 attach_agent_grants(manager, grants)
                 collector.manager = manager
                 configure_collector(collector, SETTINGS)
+                from decklab_core.updates import interactive_windows_desktop
+                if getattr(sys, 'frozen', False) and interactive_windows_desktop():
+                    from decklab_core.updates import (check_update, desktop_package, install_windows,
+                                                      install_windows_desktop, package_for_version)
+                    update_lock = threading.Lock()
+
+                    @contextmanager
+                    def start_update_when_idle():
+                        with idle_collector(collector, task_message='后台任务仍在运行，请结束后再升级'):
+                            yield
+                            collector.update_installing = True
+                            manager.tasks._closing = True
+
+                    def wait_for_setup(setup, version):
+                        try:
+                            code = setup.wait()
+                            if code:
+                                control.update_install_failure = {'version': version, 'exit_code': code}
+                        finally:
+                            # Setup can be cancelled while this instance is still running.
+                            with collector.configuration_gate, manager.tasks._lock:
+                                collector.update_installing = False
+                                if not manager.stopping.is_set():
+                                    manager.tasks._closing = False
+                            update_lock.release()
+
+                    def open_update_installer(version, *, desktop=False):
+                        if not update_lock.acquire(blocking=False):
+                            raise SettingsError('已有更新正在下载或安装', 409)
+                        try:
+                            control.update_install_failure = None
+                            package = (desktop_package(version, 'windows') if desktop else
+                                       package_for_version(check_update(target='windows'), version))
+                            if desktop and package['name'].endswith('.zip'):
+                                install_windows_desktop(package, version)
+                                update_lock.release()
+                                return 'installed'
+                            with idle_collector(collector, task_message='后台任务仍在运行，请结束后再升级'):
+                                pass
+                            setup = install_windows(package, install_dir=ROOT,
+                                                    language=read_ui_language(BASE),
+                                                    launch_context=start_update_when_idle)
+                        except BaseException:
+                            update_lock.release()
+                            raise
+                        threading.Thread(target=wait_for_setup, args=(setup, version), daemon=True).start()
+
+                    control.open_update_installer = open_update_installer
                 control.settings_revision = collector.settings_revision
                 control.settings_restart_revision = collector.settings_restart_revision
                 receipt = control.settings_activation_log = SettingsActivation(SETTINGS, 'web', control.settings_revision)
@@ -118,7 +184,6 @@ def main():
                         with collector.configuration_gate:
                             receipt.phase('checking-collector-idle')
                             if collector.configuration_posts:
-                                from decklab_core.web_settings import SettingsError
                                 raise SettingsError('还有 API 操作未完成，请稍后重试', 423)
                             result = collector.activate_settings(revision)
                             collector.activation_reply.set()
@@ -159,7 +224,8 @@ def main():
                 if not args.no_browser:
                     webbrowser.open(url)
                 try:
-                    with https_listener(control, BASE):
+                    with fleet_registration(control, BASE, lambda timeout: collector_connection(
+                            collector.server_address, timeout=timeout)), https_listener(control, BASE):
                         control.serve_forever()
                 except KeyboardInterrupt:
                     pass

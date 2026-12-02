@@ -47,6 +47,8 @@ def main():
         grants = attach_agent_grants(manager, os.path.join(BASE, 'agent-grants.sqlite3'))
         httpd.manager = manager
         configure_collector(httpd, SETTINGS)
+        from .linux_update import COLLECTOR_SOCKET
+        httpd.local_package_updates = args.socket == COLLECTOR_SOCKET
         scanner = threading.Thread(target=manager.loop, daemon=True)
         scanner.start()
         signal.signal(signal.SIGTERM,

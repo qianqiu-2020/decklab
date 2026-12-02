@@ -11,6 +11,7 @@ import tempfile
 import threading
 
 from .request_json import load_object
+from .network import station_https_origin
 
 
 class SettingsError(ValueError):
@@ -24,14 +25,15 @@ DEFAULTS = {
     'BACKEND_BIND': '127.0.0.1', 'BACKEND_PORT': '8899', 'BACKEND_CERT': '', 'BACKEND_KEY': '',
     'BASE': '', 'STATIC': '', 'SOCKET': '', 'HANDOFF': '', 'BY_PATH': '',
     'RESCUE_BIN': '/usr/local/sbin/decklab-rescue.sh', 'PORT': '8898', 'HTTPS_PORT': '8443',
-    'BIND': '127.0.0.1', 'AUTH_TOKEN': '', 'AGENT_TOKENS_FILE': '',
+    'BIND': '127.0.0.1', 'PUBLIC_ORIGIN': '', 'AUTH_TOKEN': '', 'AGENT_TOKENS_FILE': '',
     'TRUST_LOOPBACK': '0', 'MCP_ENABLED': '1', 'MCP_PYTHON': '',
     'MCP_ALLOWED_HOSTS': '', 'BAUD': '115200', 'DATA_BITS': '8', 'PARITY': 'N',
     'STOP_BITS': '1', 'FLOW_CONTROL': 'none', 'NEWLINE': 'auto',
     'SSH_USER': 'root', 'SSH_PASSWORD': 'bianbu', 'CONSOLE_USER': '',
     'CONSOLE_PASSWORD': '', 'PROBE': 'linux', 'PROBE_COMMAND': '',
     'AUTO_CONFIGURE_SSH': '1', 'PROFILES': '', 'HARDWARE': '', 'FLASH': '', 'DESKTOP': '',
-    'FLASH_EXECUTOR': '', 'FLASH_LOADERS': '', 'FLASH_USB2_PORTS': '', 'LOG_RETENTION_DAYS': '0', 'DISK_MIN_FREE_MB': '1024',
+    'FLASH_EXECUTOR': '', 'FLASH_LOADERS': '', 'FLASH_K3_USB_SPEED': 'auto', 'FLASH_USB2_PORTS': '',
+    'LOG_RETENTION_DAYS': '0', 'LOG_RETENTION_KEEP_MARKED': '1', 'DISK_MIN_FREE_MB': '1024',
     'TEAM_CATALOGUE_URL': '', 'TEAM_CATALOGUE_TOKEN': '',
     'IMAGE_INTERNAL_BROWSE': '', 'IMAGE_INTERNAL_DOWNLOAD': '',
     'DISK_MIN_FREE_PERCENT': '5', 'TRANSFER_MAX_FILES': '128',
@@ -49,12 +51,12 @@ DOCUMENT_LIMITS = {'profiles': 65536, 'hardware': 512 * 1024, 'desktop': 65536,
 CHOICES = {'PARITY': ['N', 'E', 'O'], 'DATA_BITS': ['5', '6', '7', '8'],
            'STOP_BITS': ['1', '2'], 'FLOW_CONTROL': ['none', 'rtscts', 'xonxoff'],
            'NEWLINE': ['auto', 'cr', 'lf', 'crlf'], 'PROBE': ['linux', 'custom', 'manual'],
-           'MCP_ENABLED': ['0', '1'], 'TRUST_LOOPBACK': ['0', '1'],
-           'AUTO_CONFIGURE_SSH': ['0', '1', 'false', 'true']}
+           'MCP_ENABLED': ['0', '1'], 'TRUST_LOOPBACK': ['0', '1'], 'LOG_RETENTION_KEEP_MARKED': ['0', '1'],
+           'AUTO_CONFIGURE_SSH': ['0', '1', 'false', 'true'], 'FLASH_K3_USB_SPEED': ['auto', 'usb2']}
 CHOICES['UI_LANGUAGE'] = ['auto', 'en', 'zh-CN']
-LIVE_FIELDS = {'TEAM_CATALOGUE_URL', 'TEAM_CATALOGUE_TOKEN', 'FLASH_USB2_PORTS'}
+LIVE_FIELDS = {'TEAM_CATALOGUE_URL', 'TEAM_CATALOGUE_TOKEN', 'FLASH_K3_USB_SPEED', 'FLASH_USB2_PORTS'}
 SENSITIVE = {'TEAM_CATALOGUE_TOKEN', 'BACKEND_TOKEN', 'AUTH_TOKEN', 'SSH_PASSWORD', 'CONSOLE_PASSWORD'}
-CONTROL = {'BACKEND_URL', 'BACKEND_TOKEN', 'BACKEND_CA', 'PORT', 'HTTPS_PORT', 'BIND', 'AUTH_TOKEN', 'AGENT_TOKENS_FILE', 'TRUST_LOOPBACK',
+CONTROL = {'BACKEND_URL', 'BACKEND_TOKEN', 'BACKEND_CA', 'PORT', 'HTTPS_PORT', 'BIND', 'PUBLIC_ORIGIN', 'AUTH_TOKEN', 'AGENT_TOKENS_FILE', 'TRUST_LOOPBACK',
            'MCP_ENABLED', 'MCP_PYTHON', 'MCP_ALLOWED_HOSTS', 'STATIC', 'UI_LANGUAGE', 'SHARE_SECONDS'}
 SHARED = {'BASE', 'SOCKET'}
 PATHS = {'BACKEND_CA', 'BACKEND_CERT', 'BACKEND_KEY', 'BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH', 'RESCUE_BIN',
@@ -112,12 +114,14 @@ def _restore(value, old):
     return value
 
 
-def _atomic(path, data):
+def _atomic(path, data, *, mode=0o600):
     path = Path(path)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix='.settings-', dir=path.parent)
     try:
         with os.fdopen(descriptor, 'wb') as target:
+            if mode != 0o600:
+                os.fchmod(target.fileno(), mode)
             target.write(data)
             target.flush()
             os.fsync(target.fileno())
@@ -252,6 +256,10 @@ class WebSettings:
         merged, docs = document['environment'], document['documents']
         from .image_catalog import configured_sources
         from .tasks import TaskError
+        try:
+            station_https_origin(merged['PUBLIC_ORIGIN'])
+        except ValueError as error:
+            raise SettingsError(str(error)) from error
         try:
             if merged['TEAM_CATALOGUE_URL'] or merged['TEAM_CATALOGUE_TOKEN']:
                 from .team_cases import TeamCases

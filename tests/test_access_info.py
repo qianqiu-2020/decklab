@@ -2,6 +2,7 @@ import io
 import contextlib
 import threading
 import json
+from http.client import HTTPConnection
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,6 +13,38 @@ from decklab_core.access_info import links, read_environment
 
 
 class AccessTests(unittest.TestCase):
+    def test_installed_cli_uses_running_public_origin_and_authenticates_locally(self):
+        from urllib.parse import urlsplit
+        from decklab_core import control_server
+        from test_connection_access import protected_connection, api_request
+        origin = 'https://station.example.test:9443'
+        with patch.object(control_server, 'PUBLIC_ORIGIN', origin), protected_connection() as fixture, \
+                tempfile.TemporaryDirectory() as directory:
+            public = {'Host': 'station.example.test:9443', 'X-Forwarded-Host': 'unknown.example.test'}
+            status, access = api_request(fixture.url, '/api/access', fixture.owner_token, headers=public)
+            self.assertEqual(status, 200)
+            self.assertEqual(access['public_origin'], origin)
+            self.assertTrue(access['share_host_allowed'])
+            status, access = api_request(fixture.url, '/api/access', fixture.owner_token,
+                                        headers={'Host': 'unknown.example.test', 'X-Forwarded-Host': public['Host']})
+            self.assertEqual(status, 200)
+            self.assertFalse(access['share_host_allowed'])
+            self.assertEqual(access['public_origin'], origin)
+            result = links({'DECKLAB_BASE': directory, 'DECKLAB_PORT': str(urlsplit(fixture.url).port),
+                            'DECKLAB_AUTH_TOKEN': fixture.owner_token})
+            self.assertEqual(len(result['urls']), 1)
+            self.assertTrue(result['urls'][0].startswith(origin + '/share/'))
+            self.assertNotIn(fixture.owner_token, str(result))
+            connection = HTTPConnection('127.0.0.1', urlsplit(fixture.url).port, timeout=2)
+            try:
+                connection.request('GET', urlsplit(result['urls'][0]).path, headers=public)
+                reply = connection.getresponse()
+                self.assertEqual(reply.status, 303)
+                self.assertTrue(reply.getheader('Set-Cookie').startswith('decklab_tls_share='))
+                self.assertIn('; Secure', reply.getheader('Set-Cookie'))
+            finally:
+                connection.close()
+
     def test_access_response_exposes_running_web_version_without_credentials(self):
         from decklab_core import __version__
         from test_connection_access import protected_connection, api_request

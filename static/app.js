@@ -3,40 +3,58 @@
   var UI = window.DeckLabUI, $ = UI.byId, fmt = UI.formatBytes, ago = UI.age, copyText = UI.copyText;
   var fetch = UI.fetch;
   function ownsInput(owner) { return owner && owner.scope !== 'board' && owner.actor === 'web' && owner.client_id === UI.clientId; }
-  var boardRecoveryAuthorized = false;
-  var updateCheckPending = false;
+  var boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
+  var updateCheckPending = false, updateInstallPending = false, localUpdateVersion = '', installingUpdateVersion = '';
+  var linuxUpdate = false;
   function checkUpdate() {
-    if (updateCheckPending) return;
+    if (updateCheckPending || updateInstallPending || installingUpdateVersion) return;
     updateCheckPending = true;
-    var check = $('update-check'), status = $('update-status'), install = $('update-install'), link = $('update-release');
+    localUpdateVersion = '';
+    var check = $('update-check'), status = $('update-status'), install = $('update-install');
+    var notes = $('update-notes'), notesBody = $('update-notes-body');
     check.disabled = true;
-    install.hidden = link.hidden = true;
-    status.textContent = '正在检查 GitHub 更新…';
+    install.hidden = notes.hidden = true;
+    $('update-install-status').hidden = true;
+    notesBody.textContent = '';
+    status.textContent = '正在检查更新…';
     fetch('/api/update-check', { cache: 'no-store' }).then(async function (response) {
       var update = await response.json();
       if (!response.ok) throw new Error(update.error || '检查更新失败');
       var translate = window.DeckLabI18n ? window.DeckLabI18n.translate : function (text) { return text; };
       var format = /^[0-9]{1,6}(?:\.[0-9]{1,6}){2}$/;
       if (!format.test(update.latest) || !format.test(update.current)) throw new Error('检查更新失败');
-      var project = 'https://github.com/qianqiu-2020/decklab/releases';
-      link.href = project + '/tag/v' + update.latest;
-      link.hidden = false;
-      status.textContent = translate('当前版本') + ' v' + update.current + ' · ' + translate('GitHub 正式版') + ' v' + update.latest;
+      var secureURL = /^https:\/\/[^\s]+$/;
+      if (typeof update.notes === 'string' && update.notes.trim()) {
+        var markdown = window.markdownit?.({html:false, linkify:false}).disable(['link', 'autolink', 'image']);
+        if (markdown) notesBody.innerHTML = markdown.render(update.notes);
+        else notesBody.textContent = update.notes;
+        notes.hidden = false;
+      }
+      var release = update.channel === 'nexus' ? 'Nexus 内部版' : 'GitHub 正式版';
+      status.textContent = translate('当前版本') + ' v' + update.current + ' · ' + translate(release) + ' v' + update.latest;
       if (!update.available) {
         status.textContent += ' · ' + translate('暂无更新');
         return;
       }
       var windows = update.platform === 'windows';
-      if (!update.package || !['windows', 'linux'].includes(update.platform)) {
+      if (!update.package || typeof update.package.url !== 'string' || !secureURL.test(update.package.url)
+          || !['windows', 'linux'].includes(update.platform)) {
         status.textContent += ' · ' + translate('当前平台暂无可校验的安装包');
         return;
       }
-      var filename = windows ? 'decklab-' + update.latest + '-windows-x64-setup.exe' : 'decklab_' + update.latest + '_amd64.deb';
-      $('update-download').href = project + '/download/v' + update.latest + '/' + filename;
-      $('update-command').textContent = (windows ? '.\\decklab.exe update ' : 'sudo decklab-update ') + update.latest;
-      $('update-instructions').textContent = windows
-        ? '在 DeckLab 安装目录打开 PowerShell，运行下方命令。安装器会提示管理员确认。'
-        : '在控制机终端运行下方命令，校验安装包后会升级现有 Debian 包。';
+      $('update-download').href = update.package.url;
+      var oneClick = update.local_install === true;
+      $('update-open-installer').hidden = !oneClick;
+      $('update-command-row').hidden = $('update-copy').hidden = windows || oneClick;
+      $('update-command').textContent = windows ? '' : 'sudo decklab-update ' + update.latest;
+      if (oneClick) {
+        localUpdateVersion = update.latest;
+        $('update-instructions').textContent = '下载安装后，DeckLab 会自动重新启动。';
+      } else if (windows) {
+        $('update-instructions').textContent = '在运行 DeckLab 的 Windows 控制机下载，从浏览器的下载列表打开安装包。';
+      } else {
+        $('update-instructions').textContent = '在控制机终端运行下方命令，校验安装包后会升级现有 Debian 包。';
+      }
       install.hidden = false;
     }).catch(function (error) { status.textContent = error.message; }).finally(function () {
       updateCheckPending = false;
@@ -48,33 +66,102 @@
     checkUpdate();
   });
   $('update-check').addEventListener('click', checkUpdate);
+  $('update-open-installer').addEventListener('click', async function () {
+    if (!localUpdateVersion || updateCheckPending || updateInstallPending || installingUpdateVersion) return;
+    updateInstallPending = true;
+    var open = $('update-open-installer'), check = $('update-check'), status = $('update-install-status');
+    open.disabled = check.disabled = true;
+    status.hidden = false;
+    status.textContent = '正在下载并校验安装包…';
+    try {
+      var response = await window.fetch('/api/update-install', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({version:localUpdateVersion})});
+      var result = await response.json();
+      if (!response.ok || !['installer-opened', 'install-started'].includes(result.state)) throw new Error(result.error || '启动更新失败');
+      installingUpdateVersion = localUpdateVersion;
+      linuxUpdate = result.state === 'install-started';
+      if (!linuxUpdate) status.textContent = '正在安装更新，DeckLab 将自动重新启动。';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      updateInstallPending = false;
+      open.disabled = check.disabled = Boolean(installingUpdateVersion);
+    }
+  });
   $('update-close').addEventListener('click', function () { $('update-dialog').close(); });
   $('update-copy').addEventListener('click', function () { copyText($('update-command').textContent); });
-  fetch('/api/access', {cache: 'no-store'}).then(function (response) { return response.json(); }).then(function (access) {
-    if (typeof access.version === 'string' && /^[0-9][A-Za-z0-9.+~_-]{0,79}$/.test(access.version)) {
-      $('decklab-version').textContent = 'v' + access.version;
-      $('decklab-version').dataset.i18nIgnore = '';
+  var pageVersion = '', accessLoaded = false, accessPending = false;
+  var refreshNotice = $('web-refresh-notice'), refreshVersion = $('web-refresh-version');
+  $('web-refresh-page').addEventListener('click', function () { window.location.reload(); });
+  async function refreshAccess() {
+    if (accessPending) return;
+    accessPending = true;
+    var controller = new AbortController();
+    var timeout = setTimeout(function () { controller.abort(); }, 8000);
+    try {
+      var response = await fetch('/api/access', {cache: 'no-store', signal: controller.signal});
+      if (!response.ok) return;
+      var access = await response.json();
+      var version = access.package_version || access.version;
+      if (typeof version === 'string' && /^[0-9][A-Za-z0-9.+~_-]{0,79}$/.test(version)) {
+        if (!pageVersion) {
+          pageVersion = version;
+          $('decklab-version').textContent = 'v' + pageVersion;
+          $('decklab-version').dataset.i18nIgnore = '';
+        }
+        var changed = version !== pageVersion;
+        if (changed && refreshVersion.textContent !== 'v' + version) refreshVersion.textContent = 'v' + version;
+        refreshNotice.hidden = !changed;
+      }
+      if (installingUpdateVersion) {
+        var receipt = access.update_install_status;
+        var failed = access.update_install_failure?.version === installingUpdateVersion;
+        var updated = linuxUpdate ?
+          access.version === installingUpdateVersion && receipt?.version === installingUpdateVersion && receipt.state === 'installed' :
+          version === installingUpdateVersion;
+        if (updated || failed) {
+          $('update-install-status').textContent = updated ? '更新已安装。' :
+            (access.update_install_failure.error || '更新未完成，可以重试或下载安装包。');
+          installingUpdateVersion = '';
+          $('update-open-installer').disabled = $('update-check').disabled = false;
+          $('update-open-installer').hidden = updated;
+        } else if (linuxUpdate && receipt?.version === installingUpdateVersion && receipt.state === 'installing') {
+          $('update-install-status').textContent = '正在安装更新，DeckLab 将自动重新启动。';
+        }
+      }
+      if (accessLoaded) return;
+      accessLoaded = true;
+      boardRecoveryAuthorized = access.board_recovery_authorized === true;
+      desktopPreviewAuthorized = access.desktop_preview_enabled === true;
+      $('b-usb-topology').hidden = access.usb_topology_enabled !== true;
+      if (boardControl) boardControl.refresh(terminalView.current);
+      if (desktop) desktop.refresh(terminalView.current);
+      if (isCurrent(terminalView.current)) setInputMode(terminalView.current);
+    } catch (_) {
+      // A temporary disconnect during an upgrade should leave the current view intact.
+    } finally {
+      clearTimeout(timeout);
+      accessPending = false;
     }
-    boardRecoveryAuthorized = access.board_recovery_authorized === true;
-    if (boardControl && terminalView) boardControl.refresh(terminalView.current);
-    if (terminalView && isCurrent(terminalView.current)) setInputMode(terminalView.current);
-  }).catch(function () { /* Missing authorization never enables recovery. */ });
+  }
   var curSid = 'serial';              // serial、sshN 或本地只读 log:* 标签
   var sessions = [{ sid: 'serial', kind: 'serial' }];
   var sessionPage = 0, eventPage = 0;
   var recordsTab = 'logs';
   var historyTabs = ['logs', 'sessions', 'events'];
-  var toolPanels = {inputs: '输入导航', commands: '常用命令', tasks: '后台任务'};
-  var panelTriggers = {history: 'b-records', inputs: 'b-command-nav', commands: 'b-commands', tasks: 'b-tasks'};
+  var toolPanels = {inputs: '输入导航', commands: '常用命令', tasks: '后台任务', usage: '性能历史'};
+  var panelTriggers = {history: 'b-records', inputs: 'b-command-nav', commands: 'b-commands', tasks: 'b-tasks', usage: 'b-usage'};
   var ACTIVITY_PAGE_SIZE = 10;
   var takenOver = {};
   var deviceDirectory = window.DeckLabDevices.create({
-    byId: $, fetch: fetch, formatBytes: fmt, age: ago,
+    byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
-    open: select, renderInfo: function (info) { checkIdentityAssociation(); checkProbeSettings(); checkSshCredentials(); renderInfo(info); },
+    open: select, renderInfo: function (info, board) { checkIdentityAssociation(); checkProbeSettings(); checkSshCredentials(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
-    updateInputOwner: updateInputOwner
+    updateInputOwner: updateInputOwner, showUsage: function (key) {
+      select(key); recordsTab = 'usage'; setRecordsOpen(true);
+    }, updateUsageHistory: updateUsageHistory
   });
   var pollDevices = deviceDirectory.poll, markSelected = deviceDirectory.markSelected, adoptKey = deviceDirectory.adopt;
   var terminalView = window.DeckLabTerminalView.create({
@@ -86,6 +173,7 @@
     onSelect: function (key, sid) {
       if (diagnostics) diagnostics.selectionChanged();
       closeIdentityAssociation(); closeProbeSettings(); closeSshCredentials(); deviceDirectory.selectionChanged(key); curSid = sid;
+      if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     },
     clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
     clearCommandDecorations: function (ctx) { clearCommandDecorations(ctx); },
@@ -101,7 +189,10 @@
       if (board) board.input_owner = owner;
     }
   });
-  var isCurrent = terminalView.isCurrent, createView = terminalView.create, disposeView = terminalView.dispose;
+  window.DeckLabDevices.bindUsbTopology($, fetch, select);
+  var isCurrent = terminalView.isCurrent;
+  function createView(key, sid) { archives.closePreview(); return terminalView.create(key, sid); }
+  function disposeView() { archives.closePreview(); terminalView.dispose(); }
   var resizeTerm = terminalView.resize, redrawTerminal = terminalView.redraw;
   var writeTerminalPayload = terminalView.write, startStream = terminalView.start, send = terminalView.send;
   var terminalNavigation = window.DeckLabTerminalNavigation.create({
@@ -119,11 +210,13 @@
     getView: function () { return terminalView.current; },
     logsVisible: function () { return !$('d-records').hidden && recordsTab === 'logs'; },
     openLogs: function () { recordsTab = 'logs'; setRecordsOpen(true); },
-    openArchive: openArchivedLog, searchTerminal: searchTerminal
+    openArchive: openArchivedLog,
+    canEdit: function () { return boardRecoveryAuthorized; }
   });
   var loadLogs = archives.load, searchBootLogs = archives.search, clearBootSearch = archives.clearSearch;
   var diagnostics = window.DeckLabDiagnostics.create({
-    byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText
+    byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText,
+    controllerName:terminalControllerName
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   window.DeckLabSettings?.setActivationDetails(diagnostics.activation);
@@ -158,7 +251,7 @@
     }
   });
   var adbUI = window.DeckLabTasks.createAdb({
-    byId: $, fetch: fetch, clientId: UI.clientId,
+    byId: $, fetch: fetch,
     getView: function () { return terminalView.current; },
     boardLabel: function (ctx) { return deviceDirectory.find(ctx.key)?.label || ctx.key; },
     notice: function (message) { $('d-status').textContent = message; },
@@ -199,12 +292,35 @@
     onTask: function () { taskUI.refresh(); }
   });
   var desktop = window.DeckLabDesktop && window.DeckLabDesktop.create({byId:$,fetch:fetch,
-    canQuickConnect:function () { return boardRecoveryAuthorized; },
+    isOwner:function () { return boardRecoveryAuthorized; },
+    canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
     prepareSetup:function () { closeSshCredentials(); selectSetupSerial(); },getView:function () { return terminalView.current; }});
   window.DeckLabShareSelection = function () {
     return deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0] || null;
   };
+
+  function ownsTerminalControl(controller) {
+    return controller?.actor === 'web' && controller.client_id === UI.clientId;
+  }
+
+  function terminalControllerName(controller) {
+    var translate = window.DeckLabI18n?.translate || (text => text);
+    if (!controller) return translate('空闲');
+    var actor = controller.actor || '';
+    if (actor === 'web') return translate(ownsTerminalControl(controller) ? '当前页面' : '网页客户端')
+      + (controller.client_id ? ' · ' + controller.client_id.slice(-6) : '');
+    if (actor.startsWith('device-agent/')) return translate('设备助手') + ' · ' + actor.slice(-6);
+    return actor;
+  }
+
+  function sessionActionError(result) {
+    var detail = result.error || '终端操作失败';
+    if (result.terminal_state?.controller) {
+      detail += ' · ' + terminalControllerName(result.terminal_state.controller);
+    }
+    return detail;
+  }
 
   function setInputMode(ctx) {
     ['b-serial-size', 'd-in', 'd-kbd', 'd-slow-paste', 'b-send', 'b-cr', 'b-ctrlc', 'b-paste'].forEach(function (id) {
@@ -213,13 +329,32 @@
     $('input-options-trigger').hidden = ctx.sid !== 'serial';
     $('slow-paste-option').hidden = ctx.sid !== 'serial';
     $('b-takeover').hidden = !ctx.canTakeover;
+    $('b-takeover').disabled = !!ctx.controlPending;
+    var sharedSession = ctx.kind === 'adb' || ctx.kind === 'ssh';
+    var serialController = ctx.sid === 'serial' && ctx.inputOwner?.scope !== 'board' ? ctx.inputOwner : null;
+    $('terminal-control-owner').hidden = !(sharedSession && ctx.sessionController !== undefined || serialController);
+    if (!$('terminal-control-owner').hidden) {
+      var title = serialController ? '串口控制者' : ctx.kind.toUpperCase() + ' 控制者';
+      if ($('terminal-control-label').textContent !== title) $('terminal-control-label').textContent = title;
+      var name = terminalControllerName(serialController || ctx.sessionController);
+      if ($('terminal-controller').textContent !== name) $('terminal-controller').textContent = name;
+    }
+    var release = $('b-release-session');
+    release.hidden = !sharedSession || !ctx.releaseSupported || !ownsTerminalControl(ctx.sessionController);
+    release.disabled = !!ctx.controlPending;
+    var origin = sessions.find(session => session.sid === ctx.sid)?.actor;
+    var handBack = ctx.returnController || (ctx.returnController === undefined && origin && origin !== 'web' ? {actor:origin} : null);
+    $('release-session-label').textContent = handBack ? (handBack.actor === 'web' ? '交还原操作者' : '交还 Agent') : '释放终端控制权';
+    $('release-session-icon').setAttribute('href', '/static/icons.svg#i-' + (handBack ? 'switch' : 'lock-open'));
+    release.title = handBack ? '将此会话的输入控制权交回原操作者' : '释放此会话的输入控制权，保留会话和输出';
     $('b-input-owner').hidden = ctx.sid !== 'serial';
     var owner = ctx.inputOwner;
     var boardOwner = owner && owner.scope === 'board';
     $('b-input-owner').disabled = !!ctx.ownerPending || !!boardOwner && !boardRecoveryAuthorized;
-    $('input-owner-label').textContent = boardOwner ? '恢复执行占用' : !owner ? '占用输入' : ownsInput(owner) ? '释放输入' : '接管输入';
+    $('input-owner-label').textContent = boardOwner ? '恢复执行占用' : !owner ? '占用输入'
+      : !ownsInput(owner) ? '接管输入' : owner.return_controller ? '交还原操作者' : '释放输入';
     $('input-owner-icon').setAttribute('href', '/static/icons.svg#i-' + (boardOwner || ownsInput(owner) ? 'lock-open' : 'lock'));
-    var ownerName = owner && owner.actor === 'web' ? ownsInput(owner) ? '当前页面' : '另一网页客户端' : owner && owner.actor;
+    var ownerName = owner && terminalControllerName(owner);
     $('b-input-owner').title = boardOwner ? boardRecoveryAuthorized
       ? '板级执行占用；核实原操作已停止后才能人工恢复'
       : '需要主访问身份恢复执行占用；输出仍可查看'
@@ -247,9 +382,14 @@
     }
   }
 
-  function searchTerminal(direction) {
-    if ($('terminal-search-scope').value === 'boots') { searchBootLogs(0); return; }
-    terminalNavigation.search(direction);
+  function searchTerminal(direction, includeArchiveOnMiss = false) {
+    var query = $('terminal-search').value.trim();
+    var found = archives.searchPreview(query, direction);
+    if (found === null) found = terminalNavigation.search(direction);
+    if (includeArchiveOnMiss && query && !found) {
+      $('terminal-search-status').textContent = '当前未匹配，正在搜索全部启动日志…';
+      archives.searchAll(query);
+    }
   }
 
   /* ---------- 复制 / 粘贴 ----------
@@ -369,7 +509,7 @@
   }, true);
 
   /* ---------- 设备列表 ---------- */
-  function select(key) {
+  function select(key, followLink = false) {
     // Slow paste is a workaround for one firmware input path, not a board-wide
     // default.  Keep it only while staying on the same selected board.
     if (key !== deviceDirectory.selected) { $('d-slow-paste').checked = false; clearBootSearch(); }
@@ -400,16 +540,19 @@
     loadActivity();
     taskUI.refresh();
     loadCommands();
+    if (recordsTab === 'inputs' && !$('d-records').hidden) loadCommandHistory(0);
     deviceDirectory.rememberInfo(d);
     resizeTerm();
     loadLogs();
-    renderInfo(d && d.info);
+    renderInfo(d && d.info, d);
     markSelected();                    // 高亮立刻跟上,不等轮询
     renderTabs();
     loadSessions();
     // 关键:作废在途请求并立刻开新轮询。否则旧请求还挂在上一台设备上长轮询(最多 15s),
     // 切过去就得干等它返回 —— 这正是"切设备很慢"的原因。
     startStream(ctx);
+    updateUsageHistory(d);
+    if (followLink) archives.openLink(ctx);
   }
 
   function switchSession(sid) {
@@ -432,6 +575,50 @@
     else startStream(ctx);
     if ($('d-term').scrollIntoView) $('d-term').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  var closingSessions = false;
+  function canCloseSession(session) {
+    if (session.kind === 'log') return true;
+    if (!['ssh', 'adb'].includes(session.kind)) return false;
+    var view = terminalView.current;
+    var controller = view?.sid === session.sid && view.sessionController !== undefined
+      ? view.sessionController : session.terminal_state?.controller;
+    if (controller !== undefined) return ownsTerminalControl(controller);
+    return !session.actor || session.actor === 'web' || takenOver[session.sid];
+  }
+
+  async function closeSessions(ctx, targets) {
+    if (closingSessions || !isCurrent(ctx) || !targets.length) return;
+    closingSessions = true;
+    ctx.sessionsSeq++;
+    renderTabs();
+    var closed = new Set(), failures = [];
+    try {
+      // A delayed per-session response may arrive after changing tabs. Only
+      // apply it to the board and attachment that issued the operation.
+      await Promise.all(targets.map(async function (session) {
+        if (session.kind === 'log') { closed.add(session.sid); return; }
+        try {
+          var reply = await fetch('/api/session-close', {method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({key:ctx.key, serial:ctx.serial, connection_id:ctx.connectionId, sid:session.sid})});
+          var data = await reply.json();
+          if (!data.ok && reply.status !== 404) throw new Error(sessionActionError(data));
+          closed.add(session.sid);
+        } catch (error) { failures.push(error.message); }
+      }));
+    } finally {
+      closingSessions = false;
+      var current = terminalView.current;
+      if (!isCurrent(current)) return;
+      if (ctx.key !== current.key || ctx.serial !== current.serial || ctx.connectionId !== current.connectionId) {
+        renderTabs(); return;
+      }
+      current.sessionsSeq++;
+      sessions = sessions.filter(function (session) { return !closed.has(session.sid); });
+      if (closed.has(curSid)) switchSession('serial'); else renderTabs();
+      if (failures.length) $('d-status').textContent = '未能关闭 ' + failures.length + ' 个会话 · ' + failures[0];
+    }
+  }
+
   function renderTabs() {
     var ctx = terminalView.current;
     if (!isCurrent(ctx)) return;
@@ -442,7 +629,7 @@
       b.type = 'button';
       b.className = (s.sid === curSid ? 'on' : '');
       b.dataset.kind = s.kind;
-      b.textContent = s.kind === 'adb' ? 'ADB · ' + s.sid.slice(-6) : s.kind === 'serial' ? '串口'
+      b.textContent = s.kind === 'adb' ? 'ADB · ' + (s.actor?.startsWith('device-agent/') ? '设备助手 · ' : '') + s.sid.slice(-6) : s.kind === 'serial' ? '串口'
         : (s.kind === 'log' ? s.label : ('SSH ' + (s.actor ? s.actor + ' · ' : '') + (s.ip || s.sid)));
       var readonly = s.kind === 'log' || (s.sid === ctx.sid && ctx.readonly)
         || (s.sid !== ctx.sid && s.actor && s.actor !== 'web' && !takenOver[s.sid]);
@@ -452,36 +639,20 @@
         : (s.kind === 'log' ? '归档日志快照，只读显示在终端中'
           : (s.persistent ? 'agent 持久 SSH 会话；同一 agent 后续命令复用此标签，直到手动关闭'
                            : 'SSH 会话，独立记录到 ssh-*.log'));
+      var controller = s.sid === ctx.sid && ctx.sessionController !== undefined
+        ? ctx.sessionController : s.terminal_state?.controller;
+      if (controller) b.title += ' · ' + terminalControllerName(controller);
       b.addEventListener('click', function () { if (isCurrent(ctx)) switchSession(s.sid); });
       bar.appendChild(b);
-      if (s.kind === 'log' || (['ssh', 'adb'].includes(s.kind) &&
-          (!s.actor || s.actor === 'web' || s.persistent))) {
+      if (canCloseSession(s) || ['ssh', 'adb'].includes(s.kind) && s.persistent) {
         var x = document.createElement('button');
         x.type = 'button'; x.className = 'x'; x.textContent = '×';
         x.title = s.kind === 'adb' ? '关闭 ADB 会话' : s.kind === 'log' ? '关闭这个归档标签'
           : (s.persistent ? '关闭这个 agent 持久 SSH 会话' : '关闭这条 SSH 会话');
+        x.disabled = closingSessions;
         x.addEventListener('click', function (e) {
           e.stopPropagation();
-          if (!isCurrent(ctx)) return;
-          if (s.kind === 'log') {
-            sessions = sessions.filter(function (y) { return y.sid !== s.sid; });
-            if (curSid === s.sid) switchSession('serial'); else renderTabs();
-            return;
-          }
-          ctx.sessionsSeq++;
-          fetch('/api/session-close', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: ctx.key, serial: ctx.serial, sid: s.sid }) })
-            .then(function (r) { return r.json(); })
-            .then(function (d) {
-              if (!isCurrent(ctx)) return;
-              if (!d.ok) throw new Error(d.error || '关闭失败');
-              ctx.sessionsSeq++;
-              sessions = sessions.filter(function (y) { return y.sid !== s.sid; });
-              if (curSid === s.sid) switchSession('serial'); else renderTabs();
-            })
-            .catch(function (e) {
-              if (isCurrent(ctx)) $('d-status').textContent = ' 关闭失败：' + e.message;
-            });
+          closeSessions(ctx, [s]);
         });
         bar.appendChild(x);
       }
@@ -494,6 +665,16 @@
     adb.addEventListener('click', function () { connectAdb(ctx); });
     bar.appendChild(adb);
     var sp = document.createElement('span'); sp.className = 'sp';
+    var closable = sessions.filter(canCloseSession);
+    if (closable.length > 1) {
+      var closeAll = document.createElement('button');
+      closeAll.type = 'button'; closeAll.className = 'session-close-all';
+      closeAll.textContent = '关闭全部会话';
+      closeAll.title = '关闭当前板卡的可操作终端和归档标签，保留串口和日志';
+      closeAll.disabled = closingSessions;
+      closeAll.addEventListener('click', function () { closeSessions(ctx, closable); });
+      sp.appendChild(closeAll);
+    }
     var add = document.createElement('button');
     add.type = 'button'; add.textContent = '+ SSH 会话';
     add.disabled = !!ctx.connecting;
@@ -574,6 +755,8 @@
   }
   function closeSshCredentials() {
     sshCredentials = null;
+    $('ssh-root-adb-preview').hidden = true;
+    $('ssh-root-adb-script').textContent = '';
     $('ssh-credentials-password').value = '';
     $('ssh-credentials-user').value = '';
     $('ssh-credentials-saved-status').textContent = '';
@@ -695,11 +878,20 @@
       if (!response.ok) throw new Error();
       var command = await response.text();
       if (sshCredentials !== state || !sshConnectionCurrent(state.ctx, state.connectionId)) return;
-      closeSshCredentials();
-      adbUI.open(null, command);
+      $('ssh-root-adb-script').textContent = command;
+      $('ssh-root-adb-preview').hidden = false;
     } catch (_) {
       if (sshCredentials === state) $('ssh-root-copy-status').textContent = '无法读取配置命令，请重试。';
     }
+  });
+  $('ssh-root-adb-copy').addEventListener('click', function () {
+    var state = sshCredentials;
+    var script = $('ssh-root-adb-script').textContent;
+    if (!script || !state || !sshConnectionCurrent(state.ctx, state.connectionId)) return;
+    var bytes = new TextEncoder().encode(script);
+    var command = "printf %s '" + btoa(String.fromCharCode(...bytes)) + "' | base64 -d | sh";
+    $('ssh-root-copy-status').textContent = copyText(command, true)
+      ? '已复制，请在本板 ADB 会话中核对后执行' : '复制失败，请手动选择命令';
   });
   ['passwd', 'edit', 'config', 'restart', 'check'].forEach(function (name) {
     if (name !== 'config') $('ssh-root-stage-' + name).addEventListener('click', function () {
@@ -735,7 +927,7 @@
       .catch(function () {});
   }
 
-  function openArchivedLog(ctx, name, label, url) {
+  function openArchivedLog(ctx, name, label, url, anchor, searchQuery = '') {
     if (!isCurrent(ctx)) return;
     var sid = 'log:' + name;
     var archived = sessions.filter(function (s) { return s.sid === sid; })[0];
@@ -744,49 +936,63 @@
                    loaded: false, payload: null };
       sessions.push(archived);
     }
-    switchSession(sid);
+    archived.anchor = anchor || null;
+    archived.searchQuery = searchQuery;
+    if (curSid === sid && (anchor || searchQuery)) loadArchivedLog(ctx, archived);
+    else switchSession(sid);
   }
 
   function loadArchivedLog(ctx, archived) {
     if (!isCurrent(ctx) || !archived || archived.kind !== 'log') return;
     if (archived.loaded && archived.payload) {
+      ctx.archiveSearchQuery = archived.searchQuery || '';
       writeTerminalPayload(ctx, archived.payload);
       $('d-status').textContent = archived.status;
       return;
     }
-    $('d-status').textContent = ' 正在读取只读归档 ' + archived.name + '…';
-    fetch(archived.url || ('/api/log?key=' + encodeURIComponent(ctx.key)
+    var url = archived.url || ('/api/log?key=' + encodeURIComponent(ctx.key)
       + '&serial=' + encodeURIComponent(ctx.serial || '')
-      + '&file=' + encodeURIComponent(archived.name) + '&full=1'))
-      .then(function (r) { return r.json(); }).then(function (d) {
+      + '&file=' + encodeURIComponent(archived.name));
+    archives.openPreview(ctx, url, archived.anchor, function (d) {
         if (!isCurrent(ctx) || curSid !== archived.sid) return;
         if (d.error) throw new Error(d.error);
         archived.loaded = true;
         archived.payload = { data_b64: d.data_b64, data: d.data };
         archived.status = ' 只读归档 · 字节 ' + d.start_off + '–' + d.off + ' / ' + d.size
           + (d.more ? '（内容未读完）' : '（完整文件）');
+        ctx.archiveSearchQuery = archived.searchQuery || '';
         writeTerminalPayload(ctx, archived.payload);
         $('d-status').textContent = archived.status;
-      }).catch(function (e) {
-        if (isCurrent(ctx) && curSid === archived.sid) $('d-status').textContent = ' 读取归档失败：' + e.message;
-      });
+      }, archived.searchQuery);
   }
 
-  function loadCommands() {
+  function commandArchiveConnection(ctx) {
+    return !ctx.serial && ctx.archiveConnection ? '&archive_connection=' + encodeURIComponent(ctx.archiveConnection) : '';
+  }
+  function loadCommands(includeArchive = !$('d-records').hidden && recordsTab === 'commands') {
     var ctx = terminalView.current;
     if (!isCurrent(ctx)) return;
+    var seq = ctx.commandsSeq = (ctx.commandsSeq || 0) + 1;
     fetch('/api/commands?key=' + encodeURIComponent(ctx.key)
-      + '&serial=' + encodeURIComponent(ctx.serial || ''), { cache: 'no-store' })
+      + '&serial=' + encodeURIComponent(ctx.serial || '')
+      + (includeArchive ? '&view=frequent' + commandArchiveConnection(ctx) : ''), { cache: 'no-store' })
       .then(function (response) { return response.json(); })
       .then(function (data) {
-        if (!isCurrent(ctx) || (data.key && data.key !== ctx.key)) return;
+        if (!isCurrent(ctx) || seq !== ctx.commandsSeq || (data.key && data.key !== ctx.key)) return;
+        if (data.error) throw new Error(data.error);
         var box = $('d-commands'); box.textContent = '';
         var commands = data.commands || [];
         if (!commands.length) { box.textContent = '（还没有可复用的命令）'; return; }
         commands.forEach(function (entry) {
           var button = document.createElement('button'); button.type = 'button';
           button.className = 'command-chip';
-          button.textContent = entry.command + (entry.use_count > 1 ? '  ×' + entry.use_count : '');
+          var command = document.createElement('code'); command.className = 'command-text';
+          command.setAttribute('data-i18n-ignore', ''); command.textContent = entry.command;
+          button.appendChild(command);
+          if (entry.use_count > 1) {
+            var count = document.createElement('span'); count.className = 'command-use-count';
+            count.textContent = '×' + entry.use_count; button.appendChild(count);
+          }
           button.title = '填入命令输入框';
           button.addEventListener('click', function () {
             // Commands belong to the board, not the terminalView.current that loaded them.
@@ -802,9 +1008,70 @@
           box.appendChild(button);
         });
       }).catch(function (error) {
-        if (isCurrent(ctx)) $('d-commands').textContent = '读取命令历史失败：' + error.message;
+        if (isCurrent(ctx) && seq === ctx.commandsSeq) $('d-commands').textContent = '读取命令历史失败：' + error.message;
       });
   }
+
+  var commandHistorySeq = 0, commandHistoryOffset = 0, commandHistoryPageSize = 30;
+  async function loadCommandHistory(offset) {
+    var ctx = terminalView.current;
+    if (!isCurrent(ctx)) return;
+    var seq = ++commandHistorySeq, scope = commandArchiveConnection(ctx);
+    var list = $('d-command-history'), status = $('command-history-status');
+    function currentHistory() {
+      var view = terminalView.current;
+      return seq === commandHistorySeq && recordsTab === 'inputs' && !$('d-records').hidden
+        && view?.key === ctx.key && view.serial === ctx.serial && commandArchiveConnection(view) === scope;
+    }
+    commandHistoryOffset = offset;
+    list.textContent = '';
+    status.textContent = '正在读取归档命令…';
+    $('command-history-pager').hidden = true;
+    try {
+      var params = new URLSearchParams({key:ctx.key,serial:ctx.serial || '',view:'history',offset,limit:commandHistoryPageSize});
+      var response = await fetch('/api/commands?' + params + scope, {cache:'no-store'});
+      var data = await response.json();
+      if (!currentHistory()) return;
+      if (data.error) throw new Error(data.error);
+      if (!data.commands.length && offset && data.total <= offset) {
+        loadCommandHistory(Math.max(0, Math.ceil(data.total / commandHistoryPageSize) - 1) * commandHistoryPageSize);
+        return;
+      }
+      status.textContent = data.commands.length ? '' : '归档中暂无可识别的命令';
+      $('command-history-pager').hidden = data.total <= commandHistoryPageSize;
+      $('command-history-position').textContent = (offset + 1) + '–' + (offset + data.commands.length) + ' / ' + data.total;
+      $('command-history-prev').disabled = offset === 0;
+      $('command-history-next').disabled = offset + data.commands.length >= data.total;
+      data.commands.forEach(function (entry) {
+        var button = document.createElement('button'); button.type = 'button';
+        button.className = 'command-nav-item command-history-item';
+        var command = document.createElement('code'); command.className = 'command-text';
+        command.setAttribute('data-i18n-ignore', ''); command.textContent = entry.command;
+        var meta = document.createElement('small'); meta.className = 'command-history-meta';
+        var source = document.createElement('span'); source.className = 'command-history-source';
+        source.textContent = {serial:'串口',ssh:'SSH',adb:'ADB'}[entry.kind] || '';
+        if (entry.repeat_count > 1) {
+          var repeats = document.createElement('span'); repeats.className = 'command-use-count';
+          repeats.textContent = '×' + entry.repeat_count; meta.appendChild(repeats);
+        }
+        var time = document.createElement('time'); time.textContent = entry.at || '';
+        meta.appendChild(source); meta.appendChild(time);
+        button.appendChild(command); button.appendChild(meta);
+        button.addEventListener('click', function () {
+          if (currentHistory()) archives.openCommand(terminalView.current, entry);
+        });
+        list.appendChild(button);
+      });
+    } catch (error) {
+      if (currentHistory()) status.textContent = '读取命令历史失败：' + error.message;
+    }
+  }
+  $('command-history-prev').addEventListener('click', function () {
+    loadCommandHistory(Math.max(0, commandHistoryOffset - commandHistoryPageSize));
+  });
+  $('command-history-next').addEventListener('click', function () {
+    loadCommandHistory(commandHistoryOffset + commandHistoryPageSize);
+  });
 
   function setPager(prefix, page, total, count) {
     var pages = Math.max(1, Math.ceil(total / ACTIVITY_PAGE_SIZE));
@@ -816,7 +1083,8 @@
 
   function activityMeta(timestamp, actor, result) {
     var line = document.createElement('div'); line.className = 'activity-meta';
-    var who = document.createElement('span'); who.className = 'actor'; who.textContent = actor || 'service';
+    var who = document.createElement('span'); who.className = 'actor';
+    who.textContent = actor?.startsWith('device-agent/') ? '设备助手' : actor || 'service';
     var when = document.createElement('span');
     when.textContent = ' · ' + new Date(timestamp * 1000).toLocaleString(document.documentElement.lang || undefined)
       + (result ? ' · ' + result : '');
@@ -899,6 +1167,7 @@
           'boot-marker-initialized': '初始化 /boot 标记',
           rescue: '串口自愈', 'ssh-enable': '启用 SSH', 'session-takeover': '人工介入终端',
           'ssh-auto-config': '自动配置 SSH', 'switch-armed': '准备更换设备' };
+        actionNames['session-release'] = '释放终端控制权';
         (d.events || []).forEach(function (entry) {
           var row = document.createElement('div'); row.className = 'activity-row';
           var main = document.createElement('div'); main.className = 'activity-main';
@@ -924,10 +1193,12 @@
   $('activity-next').addEventListener('click', function () { sessionPage++; loadActivity(); });
   $('event-prev').addEventListener('click', function () { if (eventPage) { eventPage--; loadActivity(); } });
   $('event-next').addEventListener('click', function () { eventPage++; loadActivity(); });
+  $('terminal-search-current').addEventListener('click', function () { searchTerminal(1, true); });
+  $('terminal-search-boots').addEventListener('click', searchBootLogs);
   $('terminal-search-next').addEventListener('click', function () { searchTerminal(1); });
   $('terminal-search-prev').addEventListener('click', function () { searchTerminal(-1); });
   $('b-serial-size').addEventListener('click', terminalView.syncSerialSize);
-  $('b-redraw').addEventListener('click', redrawTerminal);
+  $('b-redraw').addEventListener('click', function () { if (!archives.refreshPreview()) redrawTerminal(); });
   function setDevicePaneCollapsed(collapsed) {
     $('workspace').classList.toggle('pane-collapsed', collapsed);
     var toggle = $('b-device-pane');
@@ -959,11 +1230,6 @@
     setTerminalExpanded(!document.body.classList.contains('terminal-max'));
     setTimeout(resizeTerm, 0);
   });
-  $('terminal-search-scope').addEventListener('change', function () {
-    $('terminal-search').placeholder = $('terminal-search-scope').value === 'boots'
-      ? '搜索全部启动日志 · Enter' : '搜索终端 · Ctrl+F';
-    $('terminal-search-status').textContent = '';
-  });
   $('terminal-search').addEventListener('input', function () {
     if (terminalView.current) { terminalView.current.searchQuery = ''; terminalView.current.searchMatch = -1; terminalView.current.term.clearSelection(); }
     $('terminal-search-status').textContent = '';
@@ -971,7 +1237,8 @@
   $('terminal-search').addEventListener('keydown', function (event) {
     if (event.key === 'Enter') {
       if (event.preventDefault) event.preventDefault();
-      searchTerminal(event.shiftKey ? -1 : 1);
+      if (event.ctrlKey || event.metaKey) searchBootLogs();
+      else searchTerminal(event.shiftKey ? -1 : 1, true);
     } else if (event.key === 'Escape') {
       if (event.preventDefault) event.preventDefault();
       clearTerminalSearch(true);
@@ -1015,15 +1282,78 @@
     if (name === 'logs') loadLogs();
     if (name === 'sessions' || name === 'events') loadActivity();
     if (name === 'tasks') taskUI.refresh();
-    if (name === 'inputs' && terminalView.current) renderCommandNav(terminalView.current);
+    if (name === 'usage') updateUsageHistory(deviceDirectory.find(deviceDirectory.selected));
+    if (name === 'inputs' && terminalView.current) {
+      renderCommandNav(terminalView.current);
+      loadCommandHistory(0);
+    }
+    if (name === 'commands') loadCommands(true);
   }
   function setRecordsOpen(open) {
+    if (open && $('d-records').hidden) document.dispatchEvent(new Event('decklab:before-sidebar-open'));
     $('d-records').hidden = !open;
     $('console-layout').classList.toggle('records-open', open);
     if (open) setRecordsTab(recordsTab);
     else syncPanelTriggers();
-    setTimeout(resizeTerm, 0);
   }
+  var recordsResize = $('records-resize'), recordsLayout = $('console-layout');
+  var recordsWidthKey = 'decklab-records-width', recordsDrag = null;
+  function recordsWidthLimit() {
+    return Math.max(300, Math.floor(recordsLayout.clientWidth - 260));
+  }
+  function setRecordsWidth(width) {
+    var limit = recordsWidthLimit();
+    width = Math.round(Math.max(300, Math.min(limit, width)));
+    recordsLayout.style.setProperty('--records-width', width + 'px');
+    recordsResize.setAttribute('aria-valuemin', '300');
+    recordsResize.setAttribute('aria-valuemax', String(limit));
+    recordsResize.setAttribute('aria-valuenow', String(width));
+    return width;
+  }
+  function saveRecordsWidth(width) {
+    try { localStorage.setItem(recordsWidthKey, String(width)); } catch (_) {}
+  }
+  try {
+    var savedRecordsWidth = Number(localStorage.getItem(recordsWidthKey));
+    if (savedRecordsWidth >= 300 && Number.isFinite(savedRecordsWidth)) {
+      recordsLayout.style.setProperty('--records-width', savedRecordsWidth + 'px');
+    }
+  } catch (_) {}
+  recordsResize.addEventListener('focus', function () {
+    recordsResize.setAttribute('aria-valuemin', '300');
+    recordsResize.setAttribute('aria-valuemax', String(recordsWidthLimit()));
+    recordsResize.setAttribute('aria-valuenow', String($('d-records').offsetWidth));
+  });
+  recordsResize.addEventListener('pointerdown', function (event) {
+    if (event.button !== 0 || recordsDrag) return;
+    recordsDrag = {id:event.pointerId, x:event.clientX, width:$('d-records').offsetWidth};
+    recordsResize.setPointerCapture(event.pointerId);
+    recordsResize.classList.toggle('dragging', true);
+    event.preventDefault();
+  });
+  recordsResize.addEventListener('pointermove', function (event) {
+    if (recordsDrag?.id !== event.pointerId) return;
+    recordsDrag.lastWidth = setRecordsWidth(recordsDrag.width + recordsDrag.x - event.clientX);
+  });
+  function endRecordsResize(event) {
+    if (recordsDrag?.id !== event.pointerId) return;
+    if (event.type === 'pointerup' && recordsDrag.lastWidth) saveRecordsWidth(recordsDrag.lastWidth);
+    recordsDrag = null;
+    recordsResize.classList.toggle('dragging', false);
+  }
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (type) {
+    recordsResize.addEventListener(type, endRecordsResize);
+  });
+  recordsResize.addEventListener('keydown', function (event) {
+    var width = $('d-records').offsetWidth;
+    if (event.key === 'ArrowLeft') width += 32;
+    else if (event.key === 'ArrowRight') width -= 32;
+    else if (event.key === 'Home') width = 300;
+    else if (event.key === 'End') width = recordsWidthLimit();
+    else return;
+    event.preventDefault();
+    saveRecordsWidth(setRecordsWidth(width));
+  });
   function toggleRecordsTab(name) {
     if (!$('d-records').hidden && (recordsTab === name || (name === 'logs' && recordsGroup() === 'history'))) {
       setRecordsOpen(false);
@@ -1031,6 +1361,10 @@
       recordsTab = name;
       setRecordsOpen(true);
     }
+  }
+  function updateUsageHistory(board) {
+    if ($('d-records').hidden || recordsTab !== 'usage') return;
+    deviceDirectory.renderUsageHistory(board);
   }
   historyTabs.forEach(function (tab, index) {
     var button = $('record-tab-' + tab);
@@ -1093,12 +1427,12 @@
     });
   });
   $('b-tasks').addEventListener('click', function () { toggleRecordsTab('tasks'); });
-  $('b-adb-command').addEventListener('click', function () { adbUI.open(); });
+  $('b-usage').addEventListener('click', function () { toggleRecordsTab('usage'); });
   $('b-records').addEventListener('click', function () { toggleRecordsTab('logs'); });
   $('b-records-close').addEventListener('click', function () {
     var group = recordsGroup();
     setRecordsOpen(false);
-    $(group === 'inputs' || group === 'commands' ? 'terminal-tools-trigger' : panelTriggers[group]).focus();
+    $(['inputs', 'commands', 'usage'].includes(group) ? 'terminal-tools-trigger' : panelTriggers[group]).focus();
   });
   /* ---------- 动作 ---------- */
   $('b-send').addEventListener('click', function () {
@@ -1112,13 +1446,13 @@
   $('b-ctrlc').addEventListener('click', function () { if (deviceDirectory.selected) send('\x03'); });
   $('b-takeover').addEventListener('click', function () {
     var ctx = terminalView.current;
-    if (!isCurrent(ctx) || !ctx.canTakeover) return;
+    if (!isCurrent(ctx) || !ctx.canTakeover || ctx.controlPending) return;
     fetch('/api/session-takeover', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: ctx.key, serial: ctx.serial, sid: ctx.sid, actor: 'web' }) })
       .then(function (response) { return response.json(); })
       .then(function (result) {
         if (!isCurrent(ctx)) return;
-        if (!result.ok) throw new Error(result.error || '介入失败');
+        if (!result.ok) throw new Error(sessionActionError(result));
         terminalView.updateState(ctx, result);
         if (typeof result.terminal_writable !== 'boolean') {
           ctx.readonly = false; ctx.canTakeover = false;
@@ -1127,10 +1461,39 @@
         setInputMode(ctx);
         renderTabs();
         terminalView.resize();
-        $('d-status').textContent = ' 已介入终端会话，输入和输出继续记录';
+        $('d-status').textContent = (ctx.kind === 'adb' ? '已接管 ADB 输入' : '已接管 SSH 输入') + '，输入和输出继续记录';
       }).catch(function (error) {
         if (isCurrent(ctx)) $('d-status').textContent = ' 介入失败：' + error.message;
       });
+  });
+  $('b-release-session').addEventListener('click', async function () {
+    var ctx = terminalView.current;
+    if (!isCurrent(ctx) || ctx.controlPending || !ctx.releaseSupported
+        || !ownsTerminalControl(ctx.sessionController)) return;
+    ctx.controlPending = true;
+    ctx.inputQueue = [];
+    setInputMode(ctx);
+    try {
+      var response = await fetch('/api/session-release', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({key:ctx.key, serial:ctx.serial, connection_id:ctx.connectionId, sid:ctx.sid,
+          control_revision:ctx.controllerRevision})});
+      var result = await response.json();
+      if (!isCurrent(ctx)) return;
+      if (!result.ok) {
+        loadSessions();
+        throw new Error(sessionActionError(result));
+      }
+      takenOver[ctx.sid] = false;
+      terminalView.updateState(ctx, result);
+      renderTabs();
+      var controller = result.terminal_state?.controller;
+      $('d-status').textContent = controller ? '已交还输入控制权 · ' + terminalControllerName(controller) : '已释放终端控制权';
+    } catch (error) {
+      if (isCurrent(ctx)) $('d-status').textContent = error.message;
+    } finally {
+      ctx.controlPending = false;
+      if (isCurrent(ctx)) setInputMode(ctx);
+    }
   });
   $('d-name').addEventListener('click', function () {
     var ctx = terminalView.current;
@@ -1276,7 +1639,9 @@
       updateInputOwner(ctx, result.input_owner);
       var board = deviceDirectory.items.find(function (entry) { return entry.key === ctx.key; });
       if (board) board.input_owner = result.input_owner;
-      $('d-status').textContent = release ? '已恢复共享串口输入' : '已占用串口输入；其他人仍可查看输出';
+      $('d-status').textContent = release ? (result.input_owner
+        ? '已交还串口输入 · ' + terminalControllerName(result.input_owner) : '已恢复共享串口输入')
+        : '已占用串口输入；其他人仍可查看输出';
     }).catch(function (error) {
       if (isCurrent(ctx)) $('d-status').textContent = error.message;
     }).finally(function () {
@@ -1401,15 +1766,26 @@
         updateProbeCommand();
       });
   });
-  function renderInfo(info) {
+  function renderInfo(info, board) {
     if (boardControl) boardControl.refresh(terminalView.current);
     if (desktop) desktop.refresh(terminalView.current);
     var box = $('d-info');
-    if (!info || (!info.serial && !info.hostname && !(info.ips || []).length && !info.raw)) {
+    info = info || {};
+    var selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
+    var wiring = deviceDirectory.renderWiring(selected);
+    var links = window.DeckLabBoardLinks.render(selected && selected.links);
+    if (!links && !wiring && !info.serial && !info.hostname && !(info.ips || []).length && !info.raw) {
       box.hidden = true; $('b-info').disabled = true; return;
     }
     box.hidden = false; $('b-info').disabled = false;
     box.textContent = '';
+    if (wiring) {
+      var connections = document.createElement('div');
+      connections.className = 'device-info-wiring';
+      connections.appendChild(wiring);
+      box.appendChild(connections);
+    }
+    if (links) box.appendChild(links);
     var sources = { 'eeprom-onie': '板载 EEPROM（ONIE TLV 0x23）',
       'uboot-injected': '板载 EEPROM（U-Boot 注入）',
       'usb-link': 'USB 刷机线配对（编号由 USB 读取）',
@@ -1574,18 +1950,22 @@
   deviceSearch.addEventListener('input', syncStatusFilters);
   deviceFilter.addEventListener('change', syncStatusFilters);
   syncStatusFilters();
-  $('b-close').addEventListener('click', function () {
+  function showDirectory() {
+    if ($('detail').hidden) { deviceSearch.focus(); return; }
     diagnostics.selectionChanged();
     if (boardControl) boardControl.close();
     if (desktop) desktop.close();
     closeIdentityAssociation(); closeSshCredentials();
     disposeView(); deviceDirectory.selectionChanged(null); $('detail').hidden = true;
+    if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     $('workspace').classList.toggle('selected', false);
     document.body.classList.toggle('detail-open', false);
     setTerminalExpanded(false);
     markSelected(); pollDevices();
     $('device-search').focus();
-  });
+  }
+  $('b-close').addEventListener('click', showDirectory);
+  $('b-home').addEventListener('click', showDirectory);
 
   window.DeckLabDevices.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position) && terminalView.current) terminalView.current.term.focus();
@@ -1595,5 +1975,11 @@
     pollDevices();
     if (flashing) flashing.refreshUSB();
   }, 3000);
+  refreshAccess();
+  function checkVisibleVersion() {
+    if (document.visibilityState === 'visible') refreshAccess();
+  }
+  setInterval(checkVisibleVersion, 20000);
+  document.addEventListener('visibilitychange', checkVisibleVersion);
   archives.startRefresh();
 })();

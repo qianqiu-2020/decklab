@@ -68,7 +68,7 @@ RE_IDLE_SHELL_PROMPT = (
 STOCK_OS_IDS = frozenset(('buildroot', 'bianbu', 'debian'))
 _OS_CONSOLE_BANNER = re.compile(
     r'(?im)(?:^|(?<=\r))(?:Welcome to )?(?:(Debian) GNU/Linux [0-9][^\r\n]*|'
-    r'(Bianbu) [0-9][^\r\n]*|(Buildroot)(?: [0-9][^\r\n]*)?[ \t]*(?=[\r\n]|$))')
+    r'(Bianbu|Ubuntu) [0-9][^\r\n]*|(Buildroot)(?: [0-9][^\r\n]*)?[ \t]*(?=[\r\n]|$))')
 
 
 def stock_os_id(value):
@@ -81,7 +81,7 @@ def stock_os_id(value):
 
 def console_os_id(text):
     matches = list(_OS_CONSOLE_BANNER.finditer(text))
-    return stock_os_id(next(value for value in matches[-1].groups() if value)) if matches else ''
+    return next(value.lower() for value in matches[-1].groups() if value) if matches else ''
 
 
 def parse_probe(raw, strict=True):

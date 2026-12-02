@@ -16,6 +16,7 @@ import secrets
 import socket
 import ssl
 import sqlite3
+import stat
 import threading
 import time
 from http.cookies import SimpleCookie
@@ -29,12 +30,22 @@ from .agent_grants import AgentGrantStore
 from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import WebTCPServer
-from .network import ip_address, lan_hosts, url_host
+from .network import ip_address, lan_hosts, station_https_origin, url_host
 from . import __version__
+from .version import installation_version
 from .results import response as api_response
 from .request_json import load_object
 from .mcp_host import MCPHost, local_control_url
+from .fleet_web import fleet_registration, fleet_settings
 from .backend_link import BackendLink
+
+
+VISUAL_CASE_ROUTES = frozenset(('/api/visual-case-catalog', '/api/visual-case-run',
+                               '/api/visual-case-screenshot', '/api/visual-case-replay'))
+VISUAL_CASE_DEFINITION = '/api/visual-case-definition'
+AGENT_GET_ROUTES = VISUAL_CASE_ROUTES | {'/api/device-agent', '/api/device-agent/chats', '/api/device-agent/frame'}
+AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', '/api/device-agent/check',
+                              '/api/board-agent', '/api/board-visual-test', '/api/visual-case-run', VISUAL_CASE_DEFINITION))
 
 
 def configured_agent_tokens(path, primary_token):
@@ -138,7 +149,8 @@ class RevocationReconciler:
 
 
 def _mcp_authority(value):
-    if not isinstance(value, str) or not value or any(char.isspace() for char in value) or value.endswith(':'):
+    if not isinstance(value, str) or not re.fullmatch(
+            r'(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?', value, re.I | re.ASCII):
         raise ValueError('invalid public MCP authority')
     parsed = urlparse('//' + value)
     if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment or not parsed.hostname:
@@ -154,12 +166,26 @@ def _mcp_authority(value):
     return host, port
 
 
+PUBLIC_ORIGIN = station_https_origin(os.environ.get('DECKLAB_PUBLIC_ORIGIN', ''))
+
+
+def _public_https_authority(authority):
+    if not PUBLIC_ORIGIN:
+        return False
+    # HTTP authorities may spell out the default HTTPS port.
+    host, port = _mcp_authority(authority)
+    expected = urlparse(PUBLIC_ORIGIN)
+    return (host, port or 443) == (expected.hostname, expected.port or 443)
+
+
 def public_mcp_host_allowed(server, authority):
     """Keep SDK DNS-rebinding protection at the public reverse-proxy boundary."""
     if server is None:
         return False
     try:
         requested = _mcp_authority(authority)
+        if _public_https_authority(authority):
+            return True
     except ValueError:
         return False
     checked_at = time.monotonic()
@@ -208,6 +234,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     server_version = 'decklab-control/' + __version__
     collector_socket = SOCKET
     collector_link = None
+    agent_socket = None
     static_root = STATIC
     auth_token = AUTH_TOKEN
     agent_tokens = {}
@@ -216,7 +243,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     share_seconds = SHARE_SECONDS
     default_language = ''
     settings = None
-    allowed_static = frozenset(('/static/i18n.js', '/static/app.js', '/static/settings.js', '/static/titanx-setup.js', '/static/file-transfer.js', '/static/flashing.js', '/static/image-store.js', '/static/image-workspaces.js', '/static/boot-compare.js', '/static/share.js', '/static/ui-common.js', '/static/terminal-policy.js', '/static/serial-progress.js', '/static/terminal-navigation.js', '/static/terminal-view.js', '/static/archives.js', '/static/devices.js', '/static/tasks.js', '/static/diagnostics.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js', '/static/desktop.js',
+    allowed_static = frozenset(('/static/i18n.js', '/static/app.js', '/static/settings.js', '/static/titanx-setup.js', '/static/file-transfer.js', '/static/flashing.js', '/static/image-store.js', '/static/image-workspaces.js', '/static/boot-compare.js', '/static/share.js', '/static/ui-common.js', '/static/terminal-policy.js', '/static/serial-progress.js', '/static/shell-highlight.js', '/static/terminal-navigation.js', '/static/terminal-view.js', '/static/archives.js', '/static/board-links.js', '/static/devices.js', '/static/tasks.js', '/static/diagnostics.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js', '/static/desktop.js',
+                                '/static/device-agent.js', '/vendor/markdown-it/markdown-it.min.js',
                                 '/static/root-ssh-policy.sh', '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg', '/static/icons-LICENSE.txt', '/vendor/xterm.js',
                                 '/vendor/xterm.css', '/vendor/addon-fit.js', '/vendor/ace/ace.js',
                                 '/vendor/ace/mode-json.js', '/vendor/ace/mode-yaml.js',
@@ -228,22 +256,16 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         allowed_static |= frozenset(('/vendor/novnc/source.json',))
     except (OSError, ValueError, KeyError, TypeError):
         pass  # Other services remain usable; packaging verifies the asset set.
-    public_agent_files = frozenset(('/decklabctl.py', '/decklab_mcp.py', '/requirements-mcp.txt',
-                                   '/pyproject.toml', '/skills/decklab-board/SKILL.md'))
     agent_denied_posts = frozenset(('/api/label', '/api/switch-mode', '/api/rescue',
-                                    '/api/ssh-enable', '/api/session-takeover', '/api/probe-settings', '/api/flash-recovery',
+                                    '/api/ssh-enable', '/api/session-takeover', '/api/session-release', '/api/probe-settings', '/api/flash-recovery',
                                     '/api/flash-calibrate'))
 
     def guess_type(self, path):
         route = urlparse(self.path).path
         if route.startswith('/vendor/novnc/') and route.endswith('.js'):
             return 'text/javascript; charset=utf-8'
-        if route == '/skills/decklab-board/SKILL.md':
-            return 'text/markdown; charset=utf-8'
-        if route in ('/decklabctl.py', '/decklab_mcp.py'):
+        if route == '/decklabctl.py':
             return 'text/x-python; charset=utf-8'
-        if route in ('/requirements-mcp.txt', '/pyproject.toml'):
-            return 'text/plain; charset=utf-8'
         return super().guess_type(path)
 
     def _json(self, code, payload):
@@ -265,12 +287,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return False
         if not self.auth_token:
             return True
-        if self.trust_loopback and not value:
-            try:
-                if ip_address(self.client_address[0]).is_loopback:
-                    return True
-            except (AttributeError, ValueError, IndexError):
-                pass
+        if self.trust_loopback and not value and self._direct_loopback_origin():
+            return True
         supplied = ''
         if value.startswith('Bearer '):
             supplied = value[7:]
@@ -296,14 +314,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         value = self.headers.get('Authorization', '')
         if value.startswith('Bearer ') and self._valid_share(value[7:]):
             return True
-        cookie = SimpleCookie()
-        try:
-            cookie.load(self.headers.get('Cookie', ''))
-            name = self._share_cookie_name()
-            session = cookie.get(name) or cookie.get(name.replace('decklab_', 'seriald_', 1))
-        except Exception:
-            session = None
-        return bool(session and self._valid_share(session.value))
+        return self._browser_share()
 
     def _agent_share_authorized(self):
         """Human browser collaborators may delegate board access to agents."""
@@ -314,6 +325,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         value = self.headers.get('Authorization', '')
         if value.startswith('Bearer '):
             return self._valid_share(value[7:])
+        return self._browser_share()
+
+    def _browser_share(self):
         cookie = SimpleCookie()
         try:
             cookie.load(self.headers.get('Cookie', ''))
@@ -358,7 +372,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return False
 
     def _share_cookie_name(self):
-        return 'decklab_tls_share' if isinstance(getattr(self, 'connection', None), ssl.SSLSocket) else 'decklab_share'
+        tls = isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
+        try:
+            tls = tls or _public_https_authority(self.headers.get('Host', ''))
+        except ValueError:
+            pass
+        return 'decklab_tls_share' if tls else 'decklab_share'
 
     def _accept_share(self, token):
         if not self._valid_share(token):
@@ -396,6 +415,539 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if len(body) != length:
             raise ValueError('incomplete body')
         return load_object(body)
+
+    def _direct_loopback_origin(self):
+        if (self.headers.get('Sec-Fetch-Site') == 'cross-site'
+                or any(key.lower() == 'forwarded' or key.lower().startswith('x-forwarded-') for key in self.headers)):
+            return None
+        try:
+            if not ip_address(self.client_address[0]).is_loopback:
+                return None
+            target, port = self.connection.getsockname()[:2]
+            if not ip_address(target).is_loopback:
+                return None
+            authority = self.headers.get('Host', '')
+            host, host_port = _mcp_authority(authority)
+            scheme = 'https' if isinstance(self.connection, ssl.SSLSocket) else 'http'
+            default_port = 443 if scheme == 'https' else 80
+            if host not in ('localhost', '127.0.0.1', '::1') or (host_port or default_port) != port:
+                return None
+            origin = scheme + '://' + authority
+            if self.headers.get('Origin', origin) != origin:
+                return None
+            return origin
+        except (AttributeError, OSError, ValueError, IndexError):
+            return None
+
+    def _local_update_origin(self):
+        available = getattr(self.server, 'update_installer_available', None)
+        if not callable(getattr(getattr(self, 'server', None), 'open_update_installer', None)) or not self._owner_authorized():
+            return None
+        if available is not None and not available():
+            return None
+        return self._direct_loopback_origin()
+
+    def _open_update_installer(self, *, desktop=False):
+        origin = self._local_update_origin()
+        if origin is None or self.headers.get('Origin') != origin:
+            return self._json(403, {'error': '请在控制机本机的 DeckLab 网页更新'})
+        try:
+            if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
+                raise ValueError('expected JSON')
+            payload = self._small_json_body(limit=128)
+            if payload.keys() != {'version'}:
+                raise ValueError('expected exact version')
+            from .updates import version_key
+            version_key(payload['version'])
+        except (ValueError, UnicodeDecodeError):
+            return self._json(400, {'error': '无效的安装器版本'})
+        from .updates import UpdateError
+        try:
+            if desktop:
+                from .updates import desktop_installed, platform_name, station_profile
+                if (self.collector_link or payload['version'] != __version__ or not station_profile()
+                        or desktop_installed(platform_name())):
+                    raise UpdateError('当前工位无需安装此桌面组件')
+                state = self.server.open_update_installer(payload['version'], desktop=True)
+            else:
+                state = self.server.open_update_installer(payload['version'])
+        except SettingsError as error:
+            return self._json(error.status, {'error': str(error)})
+        except UpdateError as error:
+            return self._json(409, {'error': str(error)})
+        except OSError:
+            return self._json(503, {'error': '无法下载或启动自动更新，请下载安装包手动安装'})
+        return self._json(200, {'ok': True, 'state': state if isinstance(state, str) else 'installer-opened'})
+
+    def _private_web_authorized(self):
+        if not self._owner_authorized():
+            return False
+        if self.auth_token or self._direct_loopback_origin():
+            return True
+        return self._tailscale_owner_authorized()
+
+    def _tailscale_owner_authorized(self):
+        """Opt-in private Web access over the direct Tailnet listener address."""
+        if self.headers.get('Authorization') or self.headers.get('Sec-Fetch-Site') == 'cross-site':
+            return False
+        try:
+            source = ip_address(self.client_address[0])
+            target, port = self.connection.getsockname()[:2]
+            target = ip_address(target)
+            family = ipaddress.ip_network('100.64.0.0/10' if target.version == 4 else 'fd7a:115c:a1e0::/48')
+            if source not in family or target not in family:
+                return False
+            scheme = 'https' if isinstance(self.connection, ssl.SSLSocket) else 'http'
+            authority = url_host(str(target)) + (f':{port}' if port != (443 if scheme == 'https' else 80) else '')
+            if self.headers.get('Host') != authority or (origin := self.headers.get('Origin')) and origin != f'{scheme}://{authority}':
+                return False
+            with (Path(BASE) / 'tailscale-owner.json').open('rb') as stream:
+                owner = load_object(stream.read(2049))
+            if owner.get('address') != str(target) or type(owner.get('user_id')) is not int or owner['user_id'] <= 0:
+                return False
+            connection = UnixHTTPConnection('/var/run/tailscale/tailscaled.sock', timeout=1)
+            try:
+                connection.request('GET', '/localapi/v0/whois?' + urlencode({'addr': str(source)}),
+                                   headers={'Host': 'local-tailscaled.sock'})
+                reply = connection.getresponse()
+                if reply.status != 200:
+                    return False
+                identity = load_object(reply.read(256 * 1024 + 1))
+            finally:
+                connection.close()
+            return identity.get('UserProfile', {}).get('ID') == owner['user_id'] and not identity.get('Node', {}).get('Tags')
+        except (AttributeError, OSError, ValueError, http.client.HTTPException):
+            return False
+
+    def _agent_route(self, route, *, write=False):
+        if self.agent_socket is not None:
+            return self._agent_execution_proxy(write)
+        if route in VISUAL_CASE_ROUTES or route == VISUAL_CASE_DEFINITION:
+            return self._visual_case_runs(route, write=write)
+        if route in ('/api/device-agent/chats', '/api/device-agent/frame'):
+            return self._device_agent_chats(route)
+        if route == '/api/device-agent/check':
+            return self._device_agent_check()
+        scope = {'/api/board-agent': 'diagnostics', '/api/board-visual-test': 'visual'}.get(route, 'owner')
+        return self._device_agent_request(write=write, scope=scope, configure=route == '/api/device-agent/config')
+
+    def _agent_execution_proxy(self, write):
+        owner = self._private_web_authorized()
+        grant = self._agent_grant()
+        if not owner and (not grant or grant['scope'] != 'device'):
+            return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
+        # This identity assertion only crosses the owner-only Unix socket. It
+        # never comes from caller headers. Scoped grants are checked again there.
+        headers = {'X-DeckLab-Runner-Owner': '1'} if owner else {'Authorization': self.headers['Authorization']}
+        body = None
+        if write:
+            length = self.headers.get('Content-Length', '0')
+            limit = 32768 if urlparse(self.path).path == VISUAL_CASE_DEFINITION else 16384
+            if self.headers.get('Transfer-Encoding') or not length.isdecimal() or len(length) > 5 or int(length) > limit:
+                return self._json(400, {'error': '设备助手请求大小无效'})
+            try:
+                body = self.rfile.read(int(length))
+            except OSError:
+                return self._json(400, {'error': '设备助手请求不完整'})
+            if len(body) != int(length):
+                return self._json(400, {'error': '设备助手请求不完整'})
+            headers['Content-Type'] = self.headers.get('Content-Type', '')
+        connection = UnixHTTPConnection(self.agent_socket, timeout=145 if write else 20)
+        started_reply = False
+        try:
+            connection.request(self.command, self.path, body=body, headers=headers)
+            response = connection.getresponse()
+            self.send_response(response.status)
+            for name in ('Content-Type', 'Content-Length', 'Cache-Control'):
+                if (value := response.getheader(name)) is not None:
+                    self.send_header(name, value)
+            started_reply = True
+            self.end_headers()
+            while chunk := response.read(64 * 1024):
+                self.wfile.write(chunk)
+        except (OSError, http.client.HTTPException):
+            if started_reply:
+                self.close_connection = True
+            else:
+                return self._json(503, {'error': '设备助手执行服务未返回结果，请查看原运行记录'})
+        finally:
+            connection.close()
+
+    def _png(self, image):
+        self.send_response(200)
+        self.send_header('Content-Type', 'image/png')
+        self.send_header('Content-Length', str(len(image)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        try:
+            self.wfile.write(image)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+
+    def _device_agent_chats(self, route):
+        from .device_agent_chats import ChatError, chat_store
+        from .visual_suites import visual_suites
+        if not self._private_web_authorized():
+            return self._json(403, {'error': '只有主访问凭证可以查看设备助手会话'})
+        try:
+            query = dict(parse_qsl(urlparse(self.path).query))
+            chats = chat_store(BASE)
+            if route == '/api/device-agent/frame':
+                chat_id, turn_id, frame_id = (query.get(key) for key in ('chat_id', 'turn_id', 'frame_id'))
+                try:
+                    image = chats.frame(chat_id, turn_id, frame_id)
+                except ChatError as error:
+                    if error.status != 404 or not chat_id or not turn_id or not frame_id:
+                        raise
+                    service = visual_suites(BASE)
+                    _, frames = service.archive(chat_id)
+                    evidence = frames.get(turn_id, {}).get(frame_id)
+                    if not evidence:
+                        raise
+                    image = service.screenshot(chat_id, evidence['case_id'], 'web', evidence.get('before'))
+                return self._png(image)
+            before = query.get('before', '')
+            if 'chat_id' not in query:
+                return self._json(200, chats.list(before, query.get('q', ''), query.get('source', '')))
+            chat_id = query['chat_id']
+            # Read the suite first so its terminal state cannot arrive ahead of the final archived turn.
+            run_state, saved = visual_suites(BASE).archive(chat_id)
+            data = chats.detail(chat_id, before)
+            if run_state and data['chat']['source'] == 'visual':
+                data['visual_run_state'] = run_state
+                for turn in data['turns']:
+                    if turn['id'] in saved:
+                        turn['recorded_frames'] = {key: row['frame'] for key, row in saved[turn['id']].items()}
+            return self._json(200, data)
+        except ChatError as error:
+            return self._json(error.status, {'error': str(error)})
+        except (OSError, sqlite3.Error):
+            return self._json(503, {'error': '设备助手会话记录暂不可用'})
+
+    def _visual_case_runs(self, route, write=False, *, history=None):
+        from .device_agent import AgentError, BoardTools, configuration
+        from .device_agent_chats import ChatError
+        from .visual_suites import catalogue, draft_case, visual_suites
+
+        owner = self._private_web_authorized()
+        grant = self._agent_grant()
+        if not self.grant_store or not owner and (not grant or grant['scope'] != 'device'):
+            return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
+        principal = 'web' if owner else grant['actor']
+        service = visual_suites(BASE)
+        try:
+            if history is not None:
+                serial = history['serial']
+                if not owner and grant['serial'] != serial:
+                    return self._json(403, {'error': '只能查看授权板卡的图形执行记录'})
+                return self._json(200, service.history(serial, history.get('before'),
+                                                       archived=self.agent_socket is not None))
+            query = dict(parse_qsl(urlparse(self.path).query))
+            if route == '/api/visual-case-catalog':
+                return self._json(200, catalogue(BASE))
+            if route == VISUAL_CASE_DEFINITION:
+                if not owner:
+                    return self._json(403, {'error': '需要主访问权限才能管理图形用例'})
+                if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
+                    return self._json(400, {'error': '需要 application/json 请求'})
+                payload = self._small_json_body(32768)
+                if payload.get('action') == 'draft':
+                    return self._json(200, draft_case(payload))
+                if payload.get('action') == 'save':
+                    return self._json(200, service.save_case(payload))
+                return self._json(400, {'error': '未知的图形用例操作'})
+            if route == '/api/visual-case-screenshot':
+                image = service.screenshot(query.get('run_id'), query.get('case_id'), principal, query.get('before'))
+                return self._png(image)
+            if route == '/api/visual-case-replay':
+                result = service.replay(query.get('run_id'), query.get('case_id'), None if owner else grant['serial'],
+                                        query.get('frame_id'), raw=query.get('format') == 'png')
+                return self._png(result) if isinstance(result, bytes) else self._json(200, result)
+            if not write:
+                if 'serial' in query:
+                    if not owner:
+                        return self._json(403, {'error': '需要主访问权限才能查看执行记录'})
+                    return self._json(200, service.history(query['serial'], query.get('before')))
+                return self._json(200, service.status(query.get('run_id'), principal))
+            if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
+                return self._json(400, {'error': '需要 application/json 请求'})
+            payload = self._small_json_body(4096)
+            key, generation = payload.get('key'), payload.get('connection_id')
+            if (not isinstance(key, str) or not 1 <= len(key) <= 256
+                    or not isinstance(generation, str) or not 1 <= len(generation) <= 80):
+                return self._json(400, {'error': '请选择在线板卡及当前连接'})
+            tools = BoardTools(self._collector_connection, key, generation, False,
+                               serial=grant['serial'] if grant else '')
+            board = tools.selected_board()
+            if not board or not board.get('serial'):
+                return self._json(409, {'error': '板卡身份或当前连接已变化'})
+            bearer = None if owner else self.headers['Authorization'][7:]
+            result = service.start(payload, principal, board, self._collector_connection, self.grant_store,
+                                   bearer, self._close_revoked_sessions, configuration())
+            return self._json(202, result)
+        except (ChatError, AgentError) as error:
+            return self._json(error.status, {'error': str(error)})
+        except (ValueError, UnicodeError):
+            return self._json(400, {'error': '图形用例请求无效'})
+        except (OSError, sqlite3.Error):
+            return self._json(503, {'error': '图形用例记录暂不可用'})
+
+    def _visual_login_account(self, write=False):
+        from .device_agent import AgentError, BoardTools
+        from .visual_login import load_account, public_account, save_account
+        from .visual_suites import visual_suites
+
+        if not self._private_web_authorized():
+            return self._json(403, {'error': '只有主访问凭证可以设置专用登录账号'})
+        try:
+            if write and self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
+                return self._json(400, {'error': '需要 application/json 请求'})
+            data = self._small_json_body() if write else dict(parse_qsl(urlparse(self.path).query))
+            key, connection = data.get('key'), data.get('connection_id')
+            if (not isinstance(key, str) or not 1 <= len(key) <= 256
+                    or not isinstance(connection, str) or not 1 <= len(connection) <= 80):
+                return self._json(400, {'error': '请选择在线板卡及当前连接'})
+            board = BoardTools(self._collector_connection, key, connection, False).selected_board()
+            if not board or not board.get('serial'):
+                return self._json(409, {'error': '板卡身份或当前连接已变化'})
+            if write and data.get('password') and not (
+                    isinstance(self.connection, ssl.SSLSocket) or self._direct_loopback_origin()):
+                return self._json(403, {'error': '请通过 HTTPS 或控制机本机页面保存口令'})
+            serial = board['serial']
+            with visual_suites(BASE).lock:
+                account = load_account(BASE, serial)
+                if write:
+                    action = data.get('action')
+                    if action == 'remove':
+                        account = None
+                    elif action == 'save':
+                        username, password = data.get('username'), data.get('password')
+                        if password == '' and account and username == account['username']:
+                            password = account['password']
+                        account = dict(username=username, password=password, allow_mcp=data.get('allow_mcp', False))
+                    else:
+                        return self._json(400, {'error': '请选择保存或移除账号'})
+                    save_account(BASE, serial, account)
+            return self._json(200, public_account(account))
+        except AgentError as error:
+            return self._json(error.status, {'error': str(error)})
+        except (ValueError, UnicodeError):
+            return self._json(400, {'error': '专用登录账号配置请求无效'})
+        except (OSError, http.client.HTTPException):
+            return self._json(503, {'error': '专用登录账号配置暂不可用'})
+
+    def _device_agent_check(self):
+        from .device_agent import (AgentError, BoardTools, ModelServiceError, check_visual_model,
+                                   configuration, model_settings, runtime_state)
+
+        grant = self._agent_grant()
+        if not self._private_web_authorized() and (not grant or grant['scope'] != 'device'):
+            return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self._json(400, {'error': '需要 application/json 请求'})
+        try:
+            payload = self._small_json_body(2048)
+            if grant:
+                key, generation = payload.get('key'), payload.get('connection_id')
+                if not isinstance(key, str) or not 1 <= len(key) <= 256 \
+                        or not isinstance(generation, str) or not 1 <= len(generation) <= 80:
+                    raise ValueError
+        except (ValueError, UnicodeDecodeError):
+            return self._json(400, {'error': '图形模型检查请求无效'})
+        try:
+            if grant:
+                tools = BoardTools(self._collector_connection, key, generation, False, serial=grant['serial'],
+                                   authorized=self._agent_grant)
+                if tools.selected_board() is None:
+                    return self._json(404, {'error': '板卡不在授权范围内或连接已变化'})
+                tools.check_grant()
+            config = configuration()
+            runtime = runtime_state(config, wait=5) if config or model_settings()[1] else 'unconfigured'
+            if runtime != 'ready':
+                return self._json(200, {'ready': False, 'runtime': runtime,
+                                        'answer': '设备助手运行环境未就绪，请核对模型设置和 Docker 状态'})
+            check_visual_model(config)
+        except ModelServiceError as error:
+            return self._json(200, {'ready': False, 'runtime': 'ready', 'model_error': error.details,
+                                    'answer': str(error)})
+        except AgentError as error:
+            return self._json(error.status, {'error': str(error)})
+        return self._json(200, {'ready': True, 'runtime': 'ready', 'answer': '已验证图片读取和工具调用'})
+
+    def _device_agent_request(self, write=False, *, scope='owner', configure=False):
+        from .device_agent import (AgentError, BoardTools, DESKTOP_MODES, DesktopTurn, ModelServiceError, configuration,
+                                   configuration_status, run, runtime_state, save_model_settings)
+
+        delegated, reserved = scope != 'owner', scope == 'visual'
+        grant = self._agent_grant() if delegated else None
+        if delegated and (not grant or grant['scope'] != 'device'):
+            return self._json(403, {'error': '此调用需要该板卡的设备授权'})
+        if not delegated and not self._private_web_authorized():
+            return self._json(403, {'error': '只有主访问凭证可以使用设备助手'})
+        if not write:
+            return self._json(200, {**configuration_status(configuration()), 'board_commands': True, 'terminal_observe': True})
+        if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
+            return self._json(400, {'error': '需要 application/json 请求'})
+        if configure:
+            try:
+                save_model_settings(self._small_json_body(8192))
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {'error': '请填写有效的 HTTPS 模型地址和 API Key。更换服务时请重新填写 Key。'})
+            except OSError:
+                return self._json(500, {'error': '控制机未能保存设备助手配置'})
+            return self._json(200, {**configuration_status(configuration(), retry=True), 'board_commands': True,
+                                    'terminal_observe': True})
+        config = configuration()
+        runtime = runtime_state(config, wait=5 if reserved else 0) if config else 'unavailable'
+        if runtime != 'ready':
+            message = ('Hermes 容器尚未就绪，请在设备助手的模型设置中查看状态' if config else
+                       '控制机尚未配置设备助手，或未安装 Docker')
+            if reserved:
+                return self._json(200, {'verdict': 'INCONCLUSIVE', 'answer': message, 'tools': [],
+                                        'desktop_cleanup_confirmed': True, 'runtime_error': runtime})
+            return self._json(503, {'error': message})
+        try:
+            payload = self._small_json_body(16384)
+            message = payload.get('message')
+            key = payload.get('key', '')
+            generation = payload.get('connection_id', '')
+            share = payload.get('share_serial', False)
+            desktop_mode = payload.get('desktop', 'none')
+            allow_visual_cases = payload.get('allow_visual_cases', False)
+            allow_board_commands = payload.get('allow_board_commands', False)
+            share_terminal = payload.get('share_terminal', False)
+            assertion = payload.get('assertion', '')
+            chat_id = payload.get('chat_id')
+            run_title = payload.get('run_title')
+            turn_id = payload.get('request_id')
+            include_screenshot = payload.get('include_screenshot', False)
+            initial_setup = payload.get('initial_setup', False)
+            stream_answer = payload.get('stream_answer', False)
+            proof = payload.get('execution_lease') if reserved else None
+            if (not isinstance(message, str) or not 1 <= len(message.strip()) <= 2000
+                    or not isinstance(key, str) or len(key) > 256
+                    or not isinstance(generation, str) or len(generation) > 80 or type(share) is not bool
+                    or not isinstance(desktop_mode, str) or desktop_mode not in DESKTOP_MODES
+                    or type(allow_visual_cases) is not bool
+                    or type(allow_board_commands) is not bool
+                    or type(share_terminal) is not bool
+                    or (allow_board_commands or share_terminal) and (delegated or assertion or not (key and generation))
+                    or allow_visual_cases and (delegated or assertion
+                                               or not (key and generation and self.grant_store))
+                    or delegated and not (key and generation)
+                    or scope == 'diagnostics' and (desktop_mode != 'none' or assertion)
+                    or desktop_mode != 'none' and not (key and generation and self.grant_store)
+                    or not isinstance(assertion, str) or len(assertion) > 2000
+                    or assertion and (not assertion.strip() or desktop_mode == 'none')
+                    or type(include_screenshot) is not bool or include_screenshot and not reserved
+                    or type(initial_setup) is not bool or initial_setup and not reserved
+                    or type(stream_answer) is not bool or stream_answer and (delegated or assertion)
+                    or run_title is not None and (not reserved or chat_id is None or not isinstance(run_title, str)
+                                                  or not 1 <= len(run_title.strip()) <= 80)
+                    or delegated and (turn_id is not None or chat_id is not None and not reserved)
+                    or reserved and (not isinstance(proof, dict) or not assertion or share)):
+                raise ValueError
+        except (ValueError, UnicodeDecodeError):
+            return self._json(400, {'error': '设备助手请求无效'})
+        tools = BoardTools(self._collector_connection, key, generation, share,
+                           serial=grant['serial'] if grant else '',
+                           authorized=self._agent_grant if grant else None)
+        from .device_agent_chats import ChatError, chat_store
+        import uuid
+        try:
+            board = tools.selected_board() if key and generation else None
+            if key and board is None:
+                raise ChatError('原板卡连接已改变，请重新选择在线设备')
+            if allow_board_commands:
+                if not board.get('serial'):
+                    raise ChatError('执行命令需要已识别的板卡')
+                tools.command_serial = board['serial']
+            if share_terminal:
+                if not board.get('serial'):
+                    raise ChatError('旁观终端需要已识别的板卡')
+                tools.terminal_serial = board['serial']
+            if allow_visual_cases and not board.get('serial'):
+                raise ChatError('启动图形用例需要已识别的板卡')
+            binding = (board.get('serial') or key + '@' + generation) if board else ''
+            if reserved:
+                binding = binding + ':' + grant['actor']
+            target = (board.get('label') or board.get('hostname') or key) if board else ''
+            chat_id = uuid.uuid4().hex if chat_id is None else chat_id
+            turn_id = uuid.uuid4().hex if turn_id is None else turn_id
+            chats = chat_store(BASE)
+            source = 'visual' if assertion else 'diagnostics' if delegated else 'web'
+            existing, history = chats.begin(chat_id, turn_id, source, target, binding, message.strip(), title=run_title)
+            if existing is not None:
+                return self._json(202 if existing['state'] == 'running' else 200,
+                                  {'chat_id': chat_id, 'turn_id': turn_id, 'turn': existing})
+            if allow_board_commands:
+                tools.command_actor = 'device-agent/' + chat_id
+        except (ChatError, AgentError) as error:
+            return self._json(error.status, {'error': str(error)})
+        except (OSError, sqlite3.Error):
+            return self._json(503, {'error': '设备助手会话记录暂不可用'})
+
+        if allow_visual_cases:
+            from .visual_suites import chat_tools
+            tools.visual_library = chat_tools(BASE, board, turn_id, self._collector_connection, self.grant_store,
+                                              self._close_revoked_sessions, config)
+        if desktop_mode != 'none':
+            tools.desktop = DesktopTurn(tools, desktop_mode, self.grant_store, self._close_revoked_sessions,
+                                        grant=grant, execution_lease=proof, include_screenshot=include_screenshot)
+        opened = False
+        last_preview = 0
+
+        def save_partial(text):
+            nonlocal last_preview
+            if not text:
+                last_preview = 0
+                return
+            now = time.monotonic()
+            if now - last_preview >= .18:
+                last_preview = now
+                chats.partial_answer(turn_id, text.replace(config[4], '…') if config[4] else text)
+
+        try:
+            if scope == 'diagnostics' and tools.selected_board() is None:
+                raise AgentError('板卡不在授权范围内或连接已变化', 404)
+            if reserved:
+                tools.desktop.open_reserved(initial_setup)
+                opened = True
+            result, status = run(config, message.strip(), tools, assertion.strip(), history=history,
+                                 on_event=lambda event: chats.event(turn_id, event),
+                                 on_frame=lambda frame, image: chats.save_frame(turn_id, frame, image),
+                                 **({'on_output': save_partial} if stream_answer else {})), 200
+        except AgentError as error:
+            if opened:
+                result, status = {'verdict': 'INCONCLUSIVE', 'answer': str(error), 'tools': tools.events}, 200
+            else:
+                result, status = {'error': str(error), 'tools': tools.events}, error.status
+            if isinstance(error, ModelServiceError):
+                result['model_error'] = error.details
+        except (OSError, sqlite3.Error):
+            result, status = {'error': '设备助手未能保存本轮工具回执', 'tools': tools.events}, 503
+        finally:
+            cleanup = tools.desktop.close() if tools.desktop else None
+        if initial_setup and not opened and status == 409 and cleanup is True:
+            result = {'verdict': 'INCONCLUSIVE', 'answer': result['error'], 'tools': tools.events}
+            status = 200
+        if cleanup is not None:
+            result['desktop_cleanup_confirmed'] = cleanup
+            if not cleanup and 'verdict' in result:
+                result['verdict'] = 'INCONCLUSIVE'
+        if reserved:
+            result['agent_runtime'] = {'model': config[2], 'image': config[1]}
+        if reserved and tools.desktop.include_screenshot:
+            if tools.desktop.screenshot is not None:
+                result['screenshot'] = tools.desktop.screenshot
+            if tools.desktop.intermediate_screenshots:
+                result['screenshots_before_input'] = tools.desktop.intermediate_screenshots
+        try:
+            chats.finish(turn_id, result, status)
+        except (OSError, sqlite3.Error):
+            result['history_error'] = '远程操作已结束，会话记录写入失败'
+        result.update(chat_id=chat_id, turn_id=turn_id)
+        return self._json(status, result)
 
     def _settings_request(self, write=False):
         if not self._owner_authorized():
@@ -471,6 +1023,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return
             if action not in ('preview', 'save'):
                 raise SettingsError('未知配置操作')
+            incoming = payload.get('configuration')
+            env = incoming.get('environment') if isinstance(incoming, dict) else None
+            if isinstance(env, dict) and 'PUBLIC_ORIGIN' in env:
+                if (env['PUBLIC_ORIGIN'] != self.settings.effective()['environment']['PUBLIC_ORIGIN']
+                        and (not self._private_web_authorized() or
+                             (not self.headers.get('Authorization') and self._browser_share()))):
+                    raise SettingsError('请从工位本机或使用主访问凭证设置工位对外地址', 403)
             if self.collector_link:
                 from .remote_settings import validate_scope
                 validate_scope(self.settings, 'web', payload.get('configuration'))
@@ -521,16 +1080,20 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _mcp_proxy(self):
         """Forward MCP unchanged; the ordinary API actor rewrite is inapplicable.
 
-        Even open-access and trusted-loopback hosts require an explicit current
-        agent grant here. The worker and every tool API call validate that same
-        credential again; no browser cookie or owner authority is forwarded.
+        Shared credentials keep their grant scope. Native HTTPS also accepts
+        an explicit configured owner Bearer. Browser cookies, open access and
+        trusted loopback do not supply owner credentials for this endpoint.
         """
-        if not self._agent_grant():
+        authorization = self.headers.get('Authorization', '')
+        owner = (bool(self.auth_token) and authorization.startswith('Bearer ')
+                 and isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
+                 and self._owner_authorized())
+        if not owner and not self._agent_grant():
             self.send_response(401)
             self.send_header('WWW-Authenticate', 'Bearer')
             self.send_header('Content-Type', 'application/json')
             self.send_header('Cache-Control', 'no-store')
-            body = b'{"error":"a current agent grant is required","code":"unauthorized"}'
+            body = b'{"error":"a current agent grant or HTTPS owner Bearer is required","code":"unauthorized"}'
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -549,6 +1112,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': 'invalid MCP Origin'})
             if (source.scheme not in ('http', 'https') or source.username or source.password
                     or source.netloc.lower() != self.headers.get('Host', '').lower()
+                    or (_public_https_authority(source.netloc) and source.scheme != 'https')
                     or source.path not in ('', '/') or source.query or source.fragment):
                 return self._json(403, {'error': 'MCP Origin does not match the public service'})
         host = getattr(getattr(self, 'server', None), 'mcp_host', None)
@@ -571,7 +1135,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {'error': 'incomplete body'})
             headers = {name: self.headers[name] for name in (
                 'Authorization', 'Content-Type', 'Accept', 'MCP-Protocol-Version',
-                'Mcp-Session-Id', 'Last-Event-ID') if self.headers.get(name) is not None}
+                'Mcp-Session-Id', 'Last-Event-ID', 'Mcp-Method', 'Mcp-Name') if self.headers.get(name) is not None}
+            if owner:
+                headers['X-DeckLab-MCP-Owner'] = '1'
+            if getattr(host, 'proxy_secret', ''):
+                headers['X-DeckLab-Gateway-Key'] = host.proxy_secret
             if length:
                 headers['Content-Length'] = str(length)
             connection = http.client.HTTPConnection(*target, timeout=3620)
@@ -610,7 +1178,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         headers_sent = False
         try:
             route = urlparse(self.path).path
-            if route in ('/api/backend-settings', '/api/settings-health', '/api/settings-activate'):
+            if (route in ('/api/backend-settings', '/api/settings-health', '/api/settings-activate', '/api/local-update-lease')
+                    or route.startswith('/api/desktop/reserved-')):
                 return self._json(404, {'error': 'not found'})
             grant = self._agent_grant()
             if self.headers.get('Authorization', '').startswith(BEARER_GRANT_PREFIXES) and grant is None:
@@ -626,6 +1195,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '只有管理员可以管理工位接线'})
             if route in ('/api/desktop/quick-open', '/api/desktop/login-stage') and not self._owner_authorized():
                 return self._json(403, {'error': '自动连接仅限网页主操作者'})
+            if route == '/api/desktop/preview' and not self._private_web_authorized():
+                return self._json(403, {'error': '旁观桌面仅限网页主操作者'})
             if agent_actor and route == '/api/desktop/configure':
                 return self._json(403, {'error': '只有网页操作者可以配置桌面连接'})
             if agent_actor and route == '/api/probe-settings':
@@ -645,6 +1216,19 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             body = self.rfile.read(length) if length else None
             if length and len(body) != length:
                 return self._json(400, {'error': 'incomplete body'})
+            if self.command == 'POST' and route == '/api/flash-target' and not self._owner_authorized():
+                try:
+                    if load_object(body or b'').get('action') in ('eeprom-read', 'eeprom-save'):
+                        return self._json(403, {'error': '板载身份维护需要主访问身份'})
+                except (ValueError, AttributeError):
+                    return self._json(400, {'error': 'bad json'})
+            if (self.command == 'POST' and route == '/api/desktop/input'
+                    and not self._private_web_authorized()):
+                try:
+                    if load_object(body or b'').get('action') == 'secret':
+                        return self._json(403, {'error': '口令输入仅限控制机主访问身份'})
+                except (ValueError, AttributeError):
+                    return self._json(400, {'error': 'bad json'})
             if self.command == 'POST' and route == '/api/task-start' and not self._owner_authorized():
                 try:
                     task_payload = load_object(body or b'')
@@ -661,8 +1245,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(400, {'error': 'bad json'})
             if self.command == 'POST' and route == '/api/task-recovery' and not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问身份可以确认任务恢复'})
+            if self.command == 'POST' and route == '/api/session-release' and not (grant or self._owner_authorized()):
+                return self._json(403, {'error': '释放共享终端需要主访问身份或设备授权'})
             if self.command == 'POST' and route in (
-                    '/api/session-send', '/api/session-resize', '/api/session-close', '/api/session-takeover'):
+                    '/api/session-send', '/api/session-resize', '/api/session-close', '/api/session-takeover', '/api/session-release'):
                 if (not grant and not self._owner_authorized()) or (grant and grant['scope'] == 'connection'):
                     if str(load_object(body or b'').get('sid', '')).startswith('adb'):
                         return self._json(403, {'error': 'ADB 终端需要主访问身份或板卡授权'})
@@ -844,7 +1430,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(ca)
             return
-        if route in self.public_agent_files:
+        if route == '/decklabctl.py':
             return super().do_GET()
         if self._require_auth():
             return
@@ -853,12 +1439,43 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return proxy(self)
         if route == '/api/settings':
             return self._settings_request()
+        if route == '/api/fleet-node':
+            return fleet_settings(self)
+        if route == '/api/visual-case-run':
+            query = dict(parse_qsl(urlparse(self.path).query, keep_blank_values=True))
+            if 'serial' in query:
+                # History is a read of the saved run files. It is available even
+                # while the independently deployed executor is on an older build.
+                return self._visual_case_runs(route, history=query)
+        if route in AGENT_GET_ROUTES:
+            return self._agent_route(route)
+        if route == '/api/visual-login-account':
+            return self._visual_login_account()
+        if route == '/api/components/desktop':
+            if not self._owner_authorized():
+                return self._json(403, {'error': '只有主访问身份可以管理工位组件'})
+            if self.collector_link:
+                return self._json(409, {'error': '请在运行采集器的工位安装同版本桌面组件'})
+            from .updates import UpdateError, desktop_installed, desktop_package, platform_name, station_profile
+            try:
+                target = platform_name()
+                if not station_profile() or desktop_installed(target):
+                    return self._json(200, {'needed': False})
+                if dict(parse_qsl(urlparse(self.path).query)).get('status') == '1':
+                    return self._json(200, {'needed': True, 'version': __version__})
+                package = desktop_package(__version__, target)
+                return self._json(200, {'needed': True, 'version': __version__, 'platform': target,
+                                        'local_install': self._local_update_origin() is not None, 'package': package})
+            except UpdateError as error:
+                return self._json(503, {'error': str(error)})
         if route == '/api/update-check':
             if not self._owner_authorized():
                 return self._json(403, {'error': '需要主访问凭证才能检查更新'})
             from .updates import UpdateError, check_update
             try:
-                return self._json(200, check_update())
+                update = check_update()
+                update['local_install'] = update['platform'] in ('linux', 'windows') and self._local_update_origin() is not None
+                return self._json(200, update)
             except UpdateError as error:
                 return self._json(503, {'error': str(error)})
         if route == '/api/team-test-cases':
@@ -867,6 +1484,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if not grant or grant['scope'] not in ('device', 'all'):
                     return self._json(403, {'error': '读取团队用例需要已登记板卡的授权'})
             return self._proxy()
+        if route in ('/api/usb-topology', '/api/usb-throughput'):
+            if not self._owner_authorized():
+                return self._json(403, {'error': '查看控制机 USB 拓扑需要主访问凭证'})
+            return self._proxy()
         if route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases'):
             if not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})
@@ -874,15 +1495,38 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/settings-health':
             return self._json(404, {'error': 'not found'})
         if route == '/api/access':
+            update_failure = getattr(self.server, 'update_install_failure', None)
+            update_status = getattr(self.server, 'linux_update_status', None)
+            update_progress = None
+            if update_status is not None and self._local_update_origin():
+                receipt = update_status()
+                if receipt.get('state') == 'failed':
+                    update_failure = {key: receipt[key] for key in ('version', 'exit_code', 'error') if key in receipt}
+                elif receipt:
+                    update_progress = {key: receipt[key] for key in ('version', 'state') if key in receipt}
+            tls = isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
+            scheme = 'https' if tls else 'http'
+            listener_port = getattr(self.server, 'server_address', ('', 8898))[1]
+            if tls:
+                listener_port = getattr(self.server, 'https_port', listener_port)
             return self._json(200, {'version': __version__,
+                                    'package_version': installation_version(self.static_root),
                                     'share_enabled': bool(self.auth_token and self._owner_authorized()),
                                     'board_recovery_authorized': self._owner_authorized(),
+                                    'usb_topology_enabled': self._owner_authorized(),
+                                    'desktop_preview_enabled': self._private_web_authorized(),
                                     'settings_enabled': bool(self.settings and self._owner_authorized()),
                                     'agent_share_enabled': bool(self._agent_share_authorized() and self.grant_store),
                                     'open_access': not bool(self.auth_token),
                                     'loopback_open': bool(self.trust_loopback),
                                     'default_language': self.default_language,
-                                    'lan_hosts': lan_hosts(), **self._mcp_status()})
+                                    'public_origin': PUBLIC_ORIGIN,
+                                    'local_origin': f'{scheme}://127.0.0.1:{listener_port}',
+                                    'share_host_allowed': public_mcp_host_allowed(self.server, self.headers.get('Host', '')),
+                                    'lan_hosts': lan_hosts(), **self._mcp_status(),
+                                    **({'update_install_status': update_progress} if update_progress else {}),
+                                    **({'update_install_failure': update_failure}
+                                       if update_failure and self._local_update_origin() else {})})
         if route == '/api/agent-grants':
             if not self._agent_share_authorized() or not self.grant_store:
                 return self._json(403, {'error': '需要有效的网页访问凭证才能管理 Agent 授权'})
@@ -911,9 +1555,22 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if self._require_auth():
             return
         route = urlparse(self.path).path
+        if route == '/api/components/desktop/install':
+            return self._open_update_installer(desktop=True)
+        if route == '/api/update-install':
+            return self._open_update_installer()
         if route == '/api/settings':
             return self._settings_request(write=True)
-        if route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases'):
+        if route == '/api/fleet-node':
+            return fleet_settings(self, write=True)
+        if route in AGENT_POST_ROUTES:
+            update_status = getattr(self.server, 'linux_update_status', None)
+            if update_status is not None and update_status().get('state') == 'installing':
+                return self._json(423, {'error': 'DeckLab 正在安装更新'})
+            return self._agent_route(route, write=True)
+        if route == '/api/visual-login-account':
+            return self._visual_login_account(write=True)
+        if route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases', '/api/log-alias'):
             if not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
@@ -974,22 +1631,78 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
     def translate_path(self, path):
         route = urlparse(path).path.lstrip('/')
-        if route == 'skills/decklab-board/SKILL.md':
-            language = dict(parse_qsl(urlparse(path).query)).get('lang', 'en')
-            if language == 'zh-CN':
-                route = 'skills/decklab-board/SKILL.zh-CN.md'
         return os.path.join(self.static_root, *route.split('/'))
 
     def end_headers(self):
         if urlparse(self.path).path.startswith('/vendor/novnc/'):
             self.send_header('Cache-Control', 'no-cache, must-revalidate')
         if urlparse(self.path).path in ('/', '', '/index.html', '/static/i18n.js', '/static/app.js', '/static/settings.js', '/static/titanx-setup.js', '/static/file-transfer.js', '/static/flashing.js', '/static/image-store.js', '/static/image-workspaces.js', '/static/boot-compare.js', '/static/share.js', '/static/ui-common.js',
-                                        '/static/terminal-policy.js', '/static/serial-progress.js', '/static/terminal-navigation.js', '/static/terminal-view.js', '/static/archives.js', '/static/devices.js', '/static/tasks.js', '/static/diagnostics.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js', '/static/desktop.js', '/static/root-ssh-policy.sh', '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg'):
+                                        '/static/terminal-policy.js', '/static/serial-progress.js', '/static/shell-highlight.js', '/static/terminal-navigation.js', '/static/terminal-view.js', '/static/archives.js', '/static/board-links.js', '/static/devices.js', '/static/tasks.js', '/static/diagnostics.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js', '/static/desktop.js', '/static/device-agent.js', '/static/root-ssh-policy.sh', '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg'):
             self.send_header('Cache-Control', 'no-cache, must-revalidate')
         super().end_headers()
 
     def log_message(self, fmt, *args):
         pass
+
+
+class AgentExecutionHandler(ControlHandler):
+    """The private execution endpoint. Web credentials stay at the public edge."""
+
+    def _private_web_authorized(self):
+        return self.headers.get('X-DeckLab-Runner-Owner') == '1'
+
+    def _execute_request(self, routes, write=False):
+        route = urlparse(self.path).path
+        if route not in routes:
+            return self._json(404, {'error': 'not found'})
+        if not self._private_web_authorized() and not self._agent_grant():
+            return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
+        return self._agent_route(route, write=write)
+
+    def do_GET(self):
+        return self._execute_request(AGENT_GET_ROUTES)
+
+    def do_POST(self):
+        return self._execute_request(AGENT_POST_ROUTES, write=True)
+
+    def do_HEAD(self):
+        return self.send_error(404)
+
+    do_DELETE = do_HEAD
+
+
+def serve_agent_execution(path):
+    from .httpd import BoundedThreadingUnixServer
+
+    address = Path(path)
+    parent = address.parent.stat()
+    if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise ValueError('the Agent socket directory must be private to the service user')
+    try:
+        existing = address.lstat()
+    except FileNotFoundError:
+        existing = None
+    if existing is not None:
+        if not stat.S_ISSOCK(existing.st_mode):
+            raise ValueError('the Agent socket path contains a non-socket file')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(1)
+            try:
+                probe.connect(str(address))
+            except ConnectionRefusedError:
+                address.unlink()
+            else:
+                raise RuntimeError('Agent execution service already active')
+    with BoundedThreadingUnixServer(str(address), AgentExecutionHandler) as server:
+        address.chmod(0o600)
+        signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+        print('decklab Agent execution on unix:%s' % address, flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            address.unlink(missing_ok=True)
 
 
 def main():
@@ -1002,6 +1715,9 @@ def main():
     parser.add_argument('--bind', dest='named_bind')
     parser.add_argument('--no-browser', action='store_true')
     parser.add_argument('--require-backend', action='store_true', help='require a remote HTTPS backend; never use a local collector')
+    agent = parser.add_mutually_exclusive_group()
+    agent.add_argument('--agent-socket', help='forward Agent execution requests to this private Unix socket')
+    agent.add_argument('--serve-agent', help='serve only Agent execution requests on this private Unix socket')
     args = parser.parse_args()
     args.port = args.named_port or args.port
     args.bind = args.named_bind or args.bind
@@ -1010,6 +1726,7 @@ def main():
     args.bind = saved_environment.get('BIND', args.bind)
     SETTINGS.environment.update({'DECKLAB_PORT': str(args.port), 'DECKLAB_BIND': args.bind})
     ControlHandler.collector_socket = SOCKET
+    ControlHandler.agent_socket = args.agent_socket
     backend_url = os.environ.get('DECKLAB_BACKEND_URL', '')
     if args.require_backend and not backend_url:
         parser.error('Web node requires DECKLAB_BACKEND_URL')
@@ -1026,6 +1743,8 @@ def main():
     except ValueError:
         parser.error('invalid DECKLAB_AGENT_TOKENS_FILE or missing DECKLAB_AUTH_TOKEN')
     try:
+        if args.serve_agent:
+            return serve_agent_execution(args.serve_agent)
         with WebTCPServer((args.bind, args.port), ControlHandler) as server:
             reconciler = RevocationReconciler(ControlHandler.grant_store,
                 lambda timeout: collector_connection(ControlHandler.collector_socket,
@@ -1034,6 +1753,11 @@ def main():
             if ControlHandler.collector_link is None:
                 configure_control(server, SETTINGS, SOCKET,
                                   lambda target: UnixHTTPConnection(target, timeout=5))
+                from . import linux_update
+                if SOCKET == linux_update.COLLECTOR_SOCKET:
+                    server.open_update_installer = linux_update.request_install
+                    server.update_installer_available = linux_update.installer_available
+                    server.linux_update_status = linux_update.status
             else:
                 from .remote_settings import configure_remote_control
                 configure_remote_control(server, SETTINGS)
@@ -1043,7 +1767,8 @@ def main():
                     lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
                 print('decklab control on http://%s:%d/' % (url_host(args.bind), server.server_address[1]), flush=True)
                 try:
-                    with https_listener(server, BASE):
+                    with fleet_registration(server, BASE, lambda timeout: collector_connection(
+                            ControlHandler.collector_socket, ControlHandler.collector_link, timeout)), https_listener(server, BASE):
                         server.serve_forever()
                 except KeyboardInterrupt:
                     pass

@@ -199,7 +199,8 @@ class MCPHostTests(IsolatedMCPHostTestCase):
             self.assertIn(str(Path('/tmp/readiness.json')), command)
             self.assertEqual(command[-2:], ['--parent-pid', str(os.getpid())])
         with mock.patch.object(sys, 'frozen', True, create=True):
-            self.assertEqual(host._command(Path('/tmp/status'))[:2], [sys.executable, 'mcp'])
+            with self.assertRaisesRegex(RuntimeError, '缺少内置 MCP 网关'):
+                host._native_gateway()
 
 
 @unittest.skipUnless(decklab_mcp.MCPServer is not None, 'optional server-side MCP SDK is not installed')

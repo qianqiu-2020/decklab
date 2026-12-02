@@ -186,7 +186,7 @@ class RevocationTests(unittest.TestCase):
         session.takeovers = {actor}
         session.fd, session.closed = 42, False
         session.terminal = SimpleNamespace(lock=threading.RLock(), controller={'actor': actor, 'client_id': ''},
-                                           control_revision=0, control=lambda *_: True)
+                                           return_controller=None, control_revision=0, control=lambda *_: True)
         session._send = mock.Mock()
         backend.block_actor(actor, 1)
         session.revoke_actor(actor)

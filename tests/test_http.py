@@ -1,11 +1,13 @@
 """HTTP 行为只调用 Handler 方法和内存流,不监听端口也不接触真实串口。"""
 import base64
+from datetime import datetime, timedelta
 import importlib.util
 import io
 import json
 import pathlib
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -24,6 +26,7 @@ class HandlerTests(unittest.TestCase):
     def setUp(self):
         self.manager = Manager()
         self.manager.store = mock.Mock()
+        self.manager.store.log_aliases.return_value = {}
         self.device = mock.Mock(key='board-key', serial='SN1', dev='/fake/ttyUSB0', terminal=None)
         self.device.sessions_lock = threading.RLock()
         self.device.file_transfer.active = False
@@ -50,6 +53,7 @@ class HandlerTests(unittest.TestCase):
 
     def control_handler(self, path):
         handler = control.ControlHandler.__new__(control.ControlHandler)
+        handler.server = SimpleNamespace()
         handler.path = path
         handler.headers = {}
         handler.rfile = io.BytesIO()
@@ -70,9 +74,28 @@ class HandlerTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'unrelated error'):
             handler._json(200, {})
 
+    def test_board_usage_history_requires_matching_board_and_accepts_offline_archives(self):
+        self.device.present = False
+        route = '/api/board-usage-history?key=board-key'
+        payload = {'start': 1, 'end': 2, 'usage': {}}
+        with mock.patch.object(self.manager.board_usage, 'history_window', return_value=payload) as history:
+            handler = self.handler(route + '&serial=SN1&range=week')
+            handler.do_GET()
+            self.assertEqual(self.result(handler), (200, dict(payload, key='board-key')))
+            history.assert_called_once_with('SN1', 'week')
+        for query, headers, status in (
+                ('&serial=SN2&range=week', {}, 404),
+                ('&range=arbitrary', {}, 400),
+                ('&range=week', {'X-DeckLab-Connection': 'scoped'}, 403)):
+            handler = self.handler(route + query, headers=headers)
+            handler.do_GET()
+            self.assertEqual(self.result(handler)[0], status)
+
     def test_boot_search_validates_query_and_pagination(self):
         self.device.label = 'board-key'
-        for query in ('q=', 'q=' + 'x' * 201, 'q=panic&offset=-1', 'q=panic&limit=51'):
+        for query in ('q=', 'q=' + 'x' * 201, 'q=panic&offset=-1', 'q=panic&limit=51', 'q=panic&count=2',
+                      'q=panic&since=2026-09-31T08:00', 'q=panic&until=2026-09-20T08:00Z',
+                      'q=panic&since=2026-09-20T09:00&until=2026-09-20T08:00'):
             handler = self.handler('/api/boot-search?key=board-key&' + query)
             handler.do_GET()
             self.assertEqual(self.result(handler)[0], 400)
@@ -83,6 +106,33 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(self.result(handler)[0], 200)
         self.assertEqual(self.result(handler)[1]['serial'], 'SN1')
         search.assert_called_once_with(self.device.stable_dir.return_value, [], 'panic', 20, 20)
+
+    def test_boot_search_forwards_inclusive_local_times_with_a_direct_offset(self):
+        self.device.label = 'board-key'
+        self.device.boot_epochs.return_value = []
+        handler = self.handler('/api/boot-search?key=board-key&q=panic&offset=120&count=1'
+                               '&since=2026-09-20T08%3A00&until=2026-09-20T09%3A00%3A34')
+        payload = {'results': [], 'more': False, 'total': 36}
+        with mock.patch.object(sd, 'search_epochs', return_value=payload) as search:
+            handler.do_GET()
+        self.assertEqual(self.result(handler)[0], 200)
+        search.assert_called_once_with(self.device.stable_dir.return_value, [], 'panic', 120, 20,
+                                       since='2026-09-20 08:00:00', until='2026-09-20 09:00:34', count_all=True)
+
+    def test_recent_boot_search_uses_collector_time_and_returns_effective_bounds(self):
+        self.device.label = 'board-key'
+        self.device.boot_epochs.return_value = []
+        before = datetime.now().replace(microsecond=0)
+        handler = self.handler('/api/boot-search?key=board-key&q=panic&recent=1')
+        with mock.patch.object(sd, 'search_epochs', return_value={'results': [], 'total': 0}) as search:
+            handler.do_GET()
+        status, data = self.result(handler)
+        self.assertEqual(status, 200)
+        since, until = (datetime.fromisoformat(data['bounds'][name]) for name in ('since', 'until'))
+        self.assertLessEqual(before, until)
+        self.assertLessEqual(until, datetime.now())
+        self.assertEqual(until - since, timedelta(days=1))
+        self.assertEqual(search.call_args.kwargs, {'since': since.isoformat(sep=' '), 'until': until.isoformat(sep=' ')})
 
     def test_boot_compare_reads_two_archived_epochs(self):
         boot = {'id': 'boot-one', 'size': 16, 'started': '2026-09-20 08:00:00',
@@ -141,9 +191,16 @@ class HandlerTests(unittest.TestCase):
         handler.send_response.assert_called_once_with(200)
         self.assertEqual(handler.wfile.getvalue(), expected)
 
+    def test_shell_highlighting_asset_is_served(self):
+        handler = self.control_handler('/static/shell-highlight.js')
+        handler._require_auth = mock.Mock(return_value=False)
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(200)
+        self.assertEqual(handler.wfile.getvalue(), (ROOT / 'static/shell-highlight.js').read_bytes())
+
     def test_page_responses_forbid_heuristic_caching(self):
         # end_headers 里的判断按 self.path 走,两个入口都必须带上 no-cache。
-        for path in ('/', '', '/index.html', '/static/terminal-navigation.js', '/static/icons.svg',
+        for path in ('/', '', '/index.html', '/static/terminal-navigation.js', '/static/shell-highlight.js', '/static/icons.svg',
                      '/static/decklab.svg', '/static/decklab.png'):
             handler = self.control_handler(path)
             # self.handler() 把 end_headers 换成了 Mock,这里要显式调类上的真实现。
@@ -670,43 +727,24 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(self.result(handler)[1]['closed_sessions'], 1)
         self.device.close_session.assert_called_once_with('ssh1')
 
-    def test_agent_skill_and_cli_are_self_hosted_without_login(self):
-        for route in ('/decklabctl.py', '/skills/decklab-board/SKILL.md',
-                      '/skills/decklab-board/SKILL.md?lang=en',
-                      '/skills/decklab-board/SKILL.md?lang=zh-CN'):
+    def test_cli_is_self_hosted_and_legacy_agent_files_are_not_published(self):
+        handler = self.control_handler('/decklabctl.py')
+        handler.auth_token = 'owner-secret'
+        handler.do_GET()
+        self.assertEqual(handler.send_response.call_args.args[0], 200)
+        self.assertIn('charset=utf-8', dict(call.args for call in handler.send_header.call_args_list)['Content-type'])
+        self.assertEqual(handler.wfile.getvalue(), (ROOT / 'decklabctl.py').read_bytes())
+        for route in ('/skills/decklab-board/SKILL.md', '/skills/seriald-board/SKILL.md',
+                      '/decklab_mcp.py', '/requirements-mcp.txt', '/pyproject.toml', '/private.py'):
             with self.subTest(route=route):
                 handler = self.control_handler(route)
                 handler.auth_token = 'owner-secret'
                 handler.do_GET()
-                self.assertEqual(handler.send_response.call_args.args[0], 200)
-                self.assertTrue(handler.wfile.getvalue())
-                content_type = [call.args[1] for call in handler.send_header.call_args_list
-                                if call.args[0].lower() == 'content-type']
-                self.assertEqual(len(content_type), 1)
-                self.assertIn('charset=utf-8', content_type[0])
-                source = ('skills/decklab-board/SKILL.zh-CN.md' if 'lang=zh-CN' in route
-                          else route.split('?', 1)[0].lstrip('/'))
-                self.assertEqual(handler.wfile.getvalue(), (ROOT / source).read_bytes())
-                if '/SKILL.md' in route:
-                    text = handler.wfile.getvalue().decode('utf-8')
-                    self.assertIn('boot-log --latest', text)
-
-    def test_mcp_source_downloads_are_explicit_utf8_public_routes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for name in ('decklab_mcp.py', 'requirements-mcp.txt', 'pyproject.toml'):
-                payload = ('# fixture ' + name + ' 中文\n').encode()
-                pathlib.Path(directory, name).write_bytes(payload)
-                handler = self.control_handler('/' + name)
-                handler.static_root, handler.auth_token = directory, 'owner-secret'
+                self.assertEqual(self.result(handler)[0], 401)
+                handler = self.control_handler(route)
+                handler.auth_token = ''
                 handler.do_GET()
-                self.assertEqual(handler.send_response.call_args.args[0], 200)
-                self.assertEqual(handler.wfile.getvalue(), payload)
-                content_type = dict(call.args for call in handler.send_header.call_args_list)['Content-type']
-                self.assertIn('charset=utf-8', content_type)
-            unlisted = self.control_handler('/private.py')
-            unlisted.auth_token = 'owner-secret'
-            unlisted.do_GET()
-            self.assertEqual(self.result(unlisted)[0], 401)
+                self.assertEqual(self.result(handler)[0], 404)
 
     def test_revocation_between_authentication_and_proxy_never_drops_agent_scope(self):
         store = AgentGrantStore(':memory:')
@@ -727,8 +765,17 @@ class HandlerTests(unittest.TestCase):
         local.auth_token = 'secret'
         local.trust_loopback = True
         local.client_address = ('127.0.0.1', 12345)
+        local.headers = {'Host': 'localhost:8898'}
+        local.connection = mock.Mock()
+        local.connection.getsockname.return_value = ('127.0.0.1', 8898)
         local.do_GET()
         self.assertEqual(local.send_response.call_args.args[0], 200)
+        for override in ({'Forwarded': 'for=192.0.2.10'}, {'X-Forwarded-Host': 'other.example.test'},
+                         {'Sec-Fetch-Site': 'cross-site'},
+                         {'Host': 'station.example.test'}, {'Origin': 'https://other.example.test'},
+                         {'Host': 'localhost:9999'}):
+            local.headers = {'Host': 'localhost:8898', **override}
+            self.assertFalse(local._owner_authorized())
 
         remote = self.control_handler('/healthz')
         remote.auth_token = 'secret'

@@ -72,12 +72,16 @@ class WebTLSTests(unittest.TestCase):
             with socket.socket() as free:
                 free.bind(('127.0.0.1', 0))
                 port = free.getsockname()[1]
-            with patch.dict(os.environ, DECKLAB_HTTPS_PORT=str(port), DECKLAB_HTTPS_CERT='', DECKLAB_HTTPS_KEY=''):
+            with patch.dict(os.environ, DECKLAB_HTTPS_PORT=str(port), DECKLAB_HTTPS_CERT='', DECKLAB_HTTPS_KEY='',
+                            DECKLAB_PUBLIC_ORIGIN=f'https://station.example.test:{port}'):
                 with https_listener(server, folder):
                     self.assertEqual(server.https_status, {'state': 'active', 'port': port, 'certificate': 'decklab-local'})
                     trust = server.https_ca
                     context = ssl.create_default_context(cadata=trust)
                     context.verify_flags |= ssl.VERIFY_X509_STRICT
+                    with socket.create_connection(('127.0.0.1', port), timeout=3) as sock:
+                        with context.wrap_socket(sock, server_hostname='station.example.test') as secured:
+                            self.assertIn(('DNS', 'station.example.test'), secured.getpeercert()['subjectAltName'])
                     for conn in (http.client.HTTPConnection(*server.server_address, timeout=3),
                                  http.client.HTTPSConnection("127.0.0.1", port, context=context, timeout=3)):
                         try:

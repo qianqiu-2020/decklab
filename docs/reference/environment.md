@@ -8,6 +8,8 @@ HTTP 默认端口为 8898，HTTPS 默认端口为 8443。两者使用同一监�
 
 可通过「系统配置 → 访问与共享 → 高级访问设置」或环境变量 `DECKLAB_HTTPS_PORT` 指定内置 HTTPS 端口。使用外部代理时，将内置 HTTPS 端口设为 0，避免重启后两者争用端口。使用组织证书时，同时设置 `DECKLAB_HTTPS_CERT` 和 `DECKLAB_HTTPS_KEY` 为证书链和私钥的 PEM 文件路径，并允许 Web 服务账号读取。HTTPS 启动失败会在服务日志记录原因，HTTP 继续可用。
 
+在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」填写同事能访问的 HTTPS 地址，例如 `https://station.example.test`。保存并应用 Web 配置后，设备、日志行、MCP 和安装器的分享链接使用这个地址。留空时使用局域网地址。同机的 MCP 客户端仍可选择「本机」。地址需要解析到该工位或其 HTTPS 代理，客户端需信任站点证书。
+
 ## Web settings, export and import
 
 Open **系统配置 / System settings** using the primary Web credential. Choose
@@ -89,6 +91,11 @@ from two collectors.
 
 ### Host paths, listening and authentication
 
+The native MCP launcher generates `DECKLAB_MCP_BRIDGE_URL`,
+`DECKLAB_MCP_BRIDGE_KEY` and `DECKLAB_MCP_GATEWAY_KEY` for its private child
+process. They are local to one running service. Do not configure them in client
+settings, publish them in the Web UI, or copy them into a service environment.
+
 | Variable | Default / behavior |
 | --- | --- |
 | `DECKLAB_BASE` | Source Linux checkout root; Windows entry point uses adjacent `data/`; installed Ubuntu uses `/data/decklab-data` |
@@ -104,13 +111,21 @@ from two collectors.
 | `DECKLAB_TEST_PLATFORM_TOKEN_FILE` | Path to the catalogue service credential readable by the collector |
 | `DECKLAB_TEST_PLATFORM_BOARDS_FILE` | Path to the hardware serial to test workstation mapping required for execution. See [mapping format](../modules/platform-integration.md#团队用例与测试工位) |
 | `DECKLAB_AGENT_TOKENS_FILE` | Optional JSON actor/token map; requires primary authentication; Linux and Windows |
+| `DECKLAB_DEVICE_AGENT_IMAGE` | Optional local Docker image override. The default is built on first use from the pinned Hermes image and the bundled worker |
+| `DECKLAB_DEVICE_AGENT_MODEL` | Optional model override for the device assistant, defaults to `deepseek-flash` |
+| `DECKLAB_DEVICE_AGENT_URL` | Fallback HTTPS Chat Completions base address or full endpoint. Web settings take precedence |
+| `DECKLAB_DEVICE_AGENT_KEY` | Fallback model credential. The Web service holds the active key and sends it only to the configured model endpoint |
+| `DECKLAB_DEVICE_AGENT_HTTPS_PROXY` | Optional loopback HTTP CONNECT proxy for model requests, for example `http://127.0.0.1:3128`. DeckLab validates the model endpoint's HTTPS certificate through the tunnel |
+| `DECKLAB_TITANX_CASE_IMAGES` | Space-separated local Linux Docker image names allowed for optional container cases. Set in the Edge process environment. See [Docker case setup](../modules/titanx-workbench.md#按用例选择-docker-环境) |
 | `DECKLAB_TRUST_LOOPBACK` | Windows-only, exact value `1` allows credential-free loopback access; LAN authenticated launcher enables it. Linux control does not read it |
 | `DECKLAB_MCP_ENABLED` | Enabled by default; Debian 1.7.1+ and Windows packages include the server runtime. `0` disables the integrated `/mcp` endpoint |
 | `DECKLAB_MCP_PYTHON` | Advanced/source setting: absolute Python executable containing the MCP SDK. An explicit value overrides the Debian bundled worker; normally leave unset. Windows frozen packages use their own MCP entry point. No client installation is required |
 | `DECKLAB_MCP_ALLOWED_HOSTS` | Optional comma-separated public `hostname:port` authorities for MCP behind a proxy; local hostnames, loopback and local LAN addresses are discovered automatically. A port wildcard such as `decklab.example:*` is allowed; a wildcard hostname is not |
+| `DECKLAB_PUBLIC_ORIGIN` | Optional external HTTPS origin of this Web station, e.g. `https://station.example.test:9443`. Sharing uses its exact host and port. No path, credentials or query. |
 | `DECKLAB_UI_LANGUAGE` | auto, en or zh-CN; auto follows the installer; browser choice takes precedence |
 | `DECKLAB_SHARE_SECONDS` | 86400; new webpage share-link lifetime, 60–2592000 seconds |
 | `DECKLAB_SCROLLBACK` | 262144; real-time per-stream cache bytes, 4096–16777216; byte cursors stay absolute |
+| `DECKLAB_LOG_RETENTION_KEEP_MARKED` | `1` preserves archives with aliases and all files in a boot with an alias. `0` applies the retention age to marked archives |
 | `DECKLAB_SSH_LIMIT` | 8; per-device SSH session limit, 1–128 |
 | `DECKLAB_SSH_IDLE` | 1800; idle SSH expiry, 60–86400 seconds |
 
@@ -119,6 +134,8 @@ Linux listener/auth/MCP changes; restart collector for collector configuration.
 Windows uses one host process and requires restart. Authenticated-loopback mode
 trusts the direct peer address, so do not route untrusted proxy traffic through
 that bypass. See [installation](../operations/install-linux.md) and [Windows launchers](../operations/install-windows.md).
+
+In open access mode, private Web routes such as the device assistant are local by default. A Linux station using Tailscale can opt in by creating `tailscale-owner.json` in `DECKLAB_BASE`, with the station's exact Tailscale `address` and the approved numeric Tailscale `user_id`, for example `{"address":"<TAILSCALE_IP>","user_id":42}`. Open the numeric station address in the browser. DeckLab queries the local Tailscale daemon for the connecting address and checks the user and request origin. LAN requests, other users and tagged nodes cannot gain this access. The file must be writable only by station administrators and readable by the DeckLab Web service. Removing it revokes this access without a restart. Model settings and board credentials stay on the station.
 
 The Debian MCP worker is installed under `/usr/lib/decklab/mcp-runtime/` and
 does not depend on the system Python SDK. Without an explicit Python override,
@@ -440,6 +457,12 @@ are `DECKLAB_BACKEND_BIND`, `DECKLAB_BACKEND_PORT`, `DECKLAB_BACKEND_CERT` and
 `DECKLAB_FLASH_LOADERS` optionally names a backend-local manifest for prebuilt
 RAM-only FSBL/U-Boot files; the package default is `flash-loaders/manifest.json`.
 The backend verifies the chip family and SHA-256 before staging either file.
+
+Set `DECKLAB_FLASH_K3_USB_SPEED` to `auto` (default, request USB 3.0) or
+`usb2` (skip the request) for K3 loading from BootROM. The saved Web setting
+takes precedence and applies to subsequent loader preparation on the backend.
+`DECKLAB_FLASH_USB2_PORTS` lists dot-separated USB paths, separated by commas,
+that use USB 2.0 even when the station prefers USB 3.0.
 
 `DECKLAB_DESKTOP` selects the server-owned desktop configuration JSON. The Web `desktop` document uses the same schema and overrides that path; see [desktop sessions](../modules/remote-desktop.md). It binds native VNC/RDP or a fixed helper to a registered serial, with private connection credentials and optional original-console reservation.
 

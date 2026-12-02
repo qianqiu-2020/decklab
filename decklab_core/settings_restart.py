@@ -138,6 +138,30 @@ def activation_status(server):
     return receipt.record if receipt is not None else getattr(server, 'settings_activation', {'state': 'idle'})
 
 
+@contextmanager
+def idle_collector(server, *, allowed_posts=0, task_message='后台任务仍在运行，请结束后再应用配置'):
+    manager = server.manager
+    tasks = manager.tasks
+    with server.configuration_gate, tasks._lock:
+        if server.configuration_posts > allowed_posts:
+            raise SettingsError('还有 API 操作未完成，请稍后重试', 423)
+        if tasks._active or tasks._closing:
+            raise SettingsError(task_message, 423)
+        from .board_maintenance import maintenance_for
+        maintenance = maintenance_for(manager)
+        if maintenance is not None and maintenance.holds():
+            raise SettingsError('存在刷机占用或恢复保留，请先处理', 423)
+        for device in manager.all_devices():
+            transactions = getattr(device, 'transactions', None)
+            if transactions is not None and (transactions.snapshot() or transactions.ownership()):
+                raise SettingsError('串口有进行中的操作或输入占用，请先释放', 423)
+            if getattr(getattr(device, 'file_transfer', None), 'active', False):
+                raise SettingsError('文件传输仍在运行', 423)
+            if getattr(getattr(device, 'sessions', None), 'pending', 0):
+                raise SettingsError('SSH 仍在建立连接', 423)
+        yield
+
+
 def configure_collector(server, settings, *, public_backend=False):
     snapshot = settings.snapshot()
     server.settings_revision = snapshot['revision']
@@ -169,23 +193,7 @@ def configure_collector(server, settings, *, public_backend=False):
         # Count in-flight writes without serializing unrelated device commands.
         # Task admission is locked so a queued flasher cannot slip past the check.
         stage('checking-collector-idle')
-        with server.configuration_gate, tasks._lock:
-            if server.configuration_posts > 1:
-                raise SettingsError('还有 API 操作未完成，请稍后重试', 423)
-            if tasks._active or tasks._closing:
-                raise SettingsError('后台任务仍在运行，请结束后再应用配置', 423)
-            from .board_maintenance import maintenance_for
-            maintenance = maintenance_for(manager)
-            if maintenance is not None and maintenance.holds():
-                raise SettingsError('存在刷机占用或恢复保留，请先处理', 423)
-            for device in manager.all_devices():
-                transactions = getattr(device, 'transactions', None)
-                if transactions is not None and (transactions.snapshot() or transactions.ownership()):
-                    raise SettingsError('串口有进行中的操作或输入占用，请先释放', 423)
-                if getattr(getattr(device, 'file_transfer', None), 'active', False):
-                    raise SettingsError('文件传输仍在运行', 423)
-                if getattr(getattr(device, 'sessions', None), 'pending', 0):
-                    raise SettingsError('SSH 仍在建立连接', 423)
+        with idle_collector(server, allowed_posts=1):
             tasks._closing = True
             server.restart_requested = True
             manager.stopping.set()

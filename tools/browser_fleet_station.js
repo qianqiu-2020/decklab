@@ -1,0 +1,105 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const path = require('node:path');
+
+// Register through the workstation Web UI and verify which boards the real center receives.
+module.exports = async function checkFleetStation({address, profile, evaluate, rpc, until}) {
+  const fixture = [
+    'import json, sys',
+    'from decklab_fleet.http import FleetHTTP',
+    'from decklab_fleet.store import FleetStore',
+    'store = FleetStore(sys.argv[1])',
+    'with FleetHTTP(("127.0.0.1", 0), store) as server:',
+    '    print(json.dumps({"port": server.server_port, "invite": store.invite("demo", "personal"), "token": store.project_token("demo")}), flush=True)',
+    '    server.serve_forever()',
+  ].join('\n');
+  const center = spawn(process.env.PYTHON || 'python3', ['-c', fixture, path.join(profile, 'center.sqlite3')], {
+    cwd:path.resolve(__dirname, '..'), stdio:['ignore', 'pipe', 'ignore'],
+  });
+  let ready = '';
+  center.stdout.on('data', chunk => { ready += chunk; });
+  try {
+    await until(() => ready.includes('\n'), 'start temporary resource scheduler');
+    const {port, invite, token} = JSON.parse(ready);
+    const origin = 'http://127.0.0.1:' + port;
+    const pane = '#settings-panel-fleet';
+    const wait = (condition, label) => until(() => evaluate(condition), label);
+    const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+    const resources = async () => {
+      const response = await fetch(origin + '/api/fleet/resources', {headers:{Authorization:'Bearer ' + token}});
+      assert.equal(response.status, 200);
+      return (await response.json()).resources;
+    };
+    const state = async () => (await fetch(address + 'api/fleet-node')).json();
+    const apply = () => click(pane + ' button[type=submit]');
+    const feedback = async text => {
+      const read = () => evaluate('document.querySelector("#settings-panel-fleet [role=status]").textContent');
+      try { await until(async () => await read() === text, text); }
+      catch (error) { throw new Error(error.message + ' (status: ' + await read() + ')'); }
+    };
+    await click('#b-settings');
+    await wait('document.querySelector(".settings-dialog")?.open', 'open real workstation settings');
+    await click('#settings-tab-fleet');
+    await wait('document.querySelector("#settings-panel-fleet input[type=password]") !== null', 'show station registration');
+    await evaluate(`DeckLabI18n.setLocale("en");`);
+    await wait('document.querySelector("#settings-tab-fleet").textContent === "Resource sharing"', 'English resource sharing tab');
+    assert.equal(await evaluate('document.querySelector(".settings-footer").checkVisibility()'), false);
+    await evaluate(`(() => {const fields=document.querySelectorAll("#settings-panel-fleet input");
+      fields[0].value=${JSON.stringify(origin)}; fields[1].value="Sample 工位名称"; fields[2].value="bad";})()`);
+    await apply();
+    await feedback('Enter a valid scheduler registration code.');
+    await evaluate('document.querySelector("#settings-panel-fleet input[type=password]").value=' + JSON.stringify(invite));
+    await apply();
+    await feedback('Station registered');
+    assert.equal(await evaluate('document.querySelector("#settings-panel-fleet strong").textContent'), 'Sample 工位名称');
+    assert.equal((await state()).share_all, false);
+    assert.deepEqual(await resources(), []);
+    const board = pane + ' input[value=DEMO-002]';
+    await click(board);
+    await apply();
+    await feedback('Sharing settings saved');
+    await until(async () => {
+      const list = await resources();
+      return list.length === 1 && list[0].serial === 'DEMO-002' && list[0].available && !list[0].paused;
+    }, 'selected board is available in the scheduler');
+    await click(pane + ' form > label:first-of-type input');
+    await apply();
+    await until(async () => {
+      const list = await resources();
+      return list.length === 1 && list[0].serial === 'DEMO-002' && list[0].paused && !list[0].available;
+    }, 'pausing suspends new allocations for this board');
+    await wait('document.querySelector("#settings-panel-fleet form")?.inert === false && document.querySelector("#settings-panel-fleet time")', 'show last successful sync');
+    await click('.settings-header button:last-child');
+    await wait('!document.querySelector(".settings-dialog")', 'close saved station settings');
+    await click('#b-settings');
+    await wait('document.querySelector(".settings-dialog")?.open', 'reopen station settings');
+    await click('#settings-tab-fleet');
+    await wait('document.querySelector("#settings-panel-fleet input[value=DEMO-002]")?.checked', 'persist selected device');
+    assert.ok(await evaluate('document.querySelector("#settings-panel-fleet form > label:first-of-type input").checked'));
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:true});
+    assert.ok(await evaluate('document.querySelector("#settings-panel-fleet").scrollWidth <= document.querySelector("#settings-panel-fleet").clientWidth'));
+    await click(pane + ' form > label:first-of-type input');
+    await click(pane + ' form > label:nth-of-type(2) input');
+    assert.ok(await evaluate('document.querySelector("#settings-panel-fleet fieldset").disabled'));
+    assert.ok(await evaluate('Array.from(document.querySelectorAll("#settings-panel-fleet fieldset input")).every(input => input.checked)'));
+    await click(pane + ' form > label:nth-of-type(2) input');
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#settings-panel-fleet fieldset input:checked"), input => input.value)'), ['DEMO-002']);
+    await click(pane + ' form > label:nth-of-type(2) input');
+    await apply();
+    await until(async () => {
+      const list = await resources();
+      return ['DEMO-001', 'DEMO-002'].every(sn => list.some(r => r.serial === sn && r.available && !r.paused));
+    }, 'resume and include all online boards');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    await wait('document.querySelector("#settings-tab-fleet").textContent === "资源共享"', 'Chinese tab');
+    await click('.settings-header button:last-child');
+    await wait('!document.querySelector(".settings-dialog")', 'close resource sharing');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1440, height:960, deviceScaleFactor:1, mobile:false});
+    console.log('ok - workstation Web registration, board selection, pause/resume, persisted settings, mobile viewport and translation');
+  } finally {
+    const stopped = new Promise(resolve => center.once('exit', resolve));
+    if (center.exitCode === null && center.signalCode === null) { center.kill('SIGTERM'); await stopped; }
+  }
+};

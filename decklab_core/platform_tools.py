@@ -5,6 +5,11 @@ import shutil
 import sys
 
 
+# A numeric loopback hostname is treated as remote by the ADB client, which
+# then refuses to start its local server on a fresh workstation.
+LOCAL_ADB_SOCKET = 'tcp:5037'
+
+
 def adb_executable():
     if sys.platform == 'win32':
         root = Path(sys.executable).resolve().parent

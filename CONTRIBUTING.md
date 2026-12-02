@@ -24,7 +24,7 @@ lists current guides; Git history retains completed plans and old investigations
   `app.js` connects them through injected callbacks. Keep stale-view/request
   checks when adding asynchronous work.
 - `vendor/`: bundled terminal libraries; do not patch them for application changes.
-- `decklabctl.py`, `skills/`: standalone client and agent guidance.
+- `decklabctl.py` provides the command-line client. AI clients use the control host's Streamable HTTP endpoint, documented in [MCP access](docs/modules/mcp.md).
 - `tests/`, `tools/`, `packaging/`: regression checks and release tooling.
 
 ## Development checks

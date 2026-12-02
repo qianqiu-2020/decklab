@@ -15,7 +15,7 @@
 <body>
 <div class="wrap">
   <div class="top">
-    <h1><img class="brand-logo" src="/static/decklab.svg" width="32" height="32" alt="">DeckLab</h1>
+    <h1><button id="b-home" class="brand-home" type="button" aria-label="返回设备工作台" title="返回设备工作台"><img class="brand-logo" src="/static/decklab.svg" width="32" height="32" alt="">DeckLab</button></h1>
     <button id="decklab-version" type="button" class="mono" aria-label="检查 DeckLab 更新"
       title="检查 DeckLab 更新" aria-haspopup="dialog">版本未知</button>
     <button id="b-image-store" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-building-store"/></svg>镜像商店</button>
@@ -26,9 +26,14 @@
     </div>
     <button id="b-shortcuts" type="button" aria-haspopup="dialog" aria-controls="device-shortcuts"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-keyboard"/></svg>快捷键</button>
     <button id="b-settings" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg>系统配置</button>
+    <button id="b-device-agent" type="button" aria-controls="device-agent" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-robot"/></svg>设备助手</button>
     <select id="language-select" aria-label="Language / 语言" title="Language / 语言" data-language-select data-i18n-ignore><option value="zh-CN">中文</option><option value="en">English</option></select>
     <span id="share-status" role="status"></span>
     <button class="conn" id="b-system-diagnostics" type="button" title="运行状态" aria-haspopup="dialog"><span class="dot" id="conn-dot"></span><span id="conn-txt">连接中…</span></button>
+  </div>
+  <div id="web-refresh-notice" class="web-refresh-notice" hidden>
+    <span role="status"><span>DeckLab 服务端已更新</span> <span id="web-refresh-version" data-i18n-ignore></span></span>
+    <button id="web-refresh-page" type="button">刷新页面</button>
   </div>
   <div class="directory-heading">
     <h2>设备工作台</h2>
@@ -37,15 +42,17 @@
     <button type="button" data-filter="offline" aria-pressed="false"><strong id="count-history">0</strong><span>历史设备</span></button>
     <button type="button" data-filter="pending" aria-pressed="false"><strong id="count-pending">0</strong><span>待识别串口</span></button>
   </div>
+    <span class="directory-order-hint" title="长按设备可拖动，键盘聚焦后可用 Alt+↑ 或 Alt+↓ 排序">长按拖动设备</span>
   </div>
   <div class="workspace" id="workspace">
   <div class="device-pane" id="device-pane">
   <h2 class="pane-head">设备列表</h2>
   <div class="toolbar">
-    <input id="device-search" type="search" placeholder="搜索标签、序列号、主机名或串口位置" aria-label="搜索设备">
+    <input id="device-search" type="search" placeholder="搜索设备或 USB 位置" aria-label="搜索设备">
     <select id="device-filter" aria-label="设备状态"><option value="all">全部设备</option><option value="active">待识别＋在线</option><option value="pending">待识别</option><option value="online">在线</option><option value="offline">历史 / 离线</option></select>
     <select id="device-sort" aria-label="设备排序"><option value="status">状态优先</option><option value="manual">手动排序</option></select>
     <button id="device-clear-filters" type="button" hidden>清除筛选</button>
+    <button id="b-usb-topology" type="button" aria-haspopup="dialog" aria-controls="usb-topology-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>USB 拓扑</button>
     <button id="b-home-flash-menu" type="button" class="menu-trigger" popovertarget="home-flash-menu" aria-controls="home-flash-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-tools"/></svg>刷机与启动</button>
     <div id="home-flash-menu" class="action-menu" popover aria-label="刷机与启动">
       <button id="b-flash-discover" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-database-import"/></svg>刷机工作区</button>
@@ -63,7 +70,7 @@
       <code data-i18n-ignore>sudo systemctl mask --runtime --now brltty-udev.service</code>
     </div>
   </details>
-  <div class="directory-columns" aria-hidden="true"><span>开发板</span><span>连接信息</span><span>最近输出</span><span>排序</span></div>
+  <div class="directory-columns" aria-hidden="true"><span>开发板</span><span>连接信息</span><span>最近输出</span><span>资源用量</span></div>
   <div class="grid" id="grid"><p class="empty">正在扫描串口…</p></div>
   </div>
   <div class="detail" id="detail" hidden>
@@ -78,12 +85,12 @@
         <button type="button" class="menu-trigger" popovertarget="device-menu" aria-controls="device-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-devices"/></svg>设备</button>
         <div id="device-menu" class="action-menu" popover aria-label="设备">
           <button id="b-info" type="button" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-info"/></svg>设备信息</button>
-          <button id="b-device-diagnostics" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-radar"/></svg>设备诊断</button>
           <button id="b-identify" type="button" title="自动登录并读取板子序列号 / IP / sshd"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-scan"/></svg>识别设备</button>
-          <button id="b-probe-settings" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-radar"/></svg>探测设置</button>
           <button id="b-device-share" type="button" hidden title="链接默认打开此设备；网页授权仍可访问全部设备"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-link"/></svg>此设备链接（全站权限）</button>
           <hr>
+          <button id="b-probe-settings" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-adjustments-horizontal"/></svg>探测设置</button>
           <button id="b-rescue" type="button" title="执行 USB 软解绑与重新绑定，会暂时中断该设备连接"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>重新连接串口</button>
+          <button id="b-device-diagnostics" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-radar"/></svg>设备诊断</button>
         </div>
         <button id="b-switch" type="button" title="在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-switch"/></svg>换板</button>
         <div class="board-operations">
@@ -102,11 +109,17 @@
       </div>
     </div>
     <div id="device-share-status" class="terminal-status" role="status"></div>
-    <div class="session-bar"><div class="tabs" id="d-tabs"></div><button id="b-desktop" type="button" role="tab" aria-controls="desktop-panel" aria-selected="false" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-desktop"/></svg>桌面</button></div>
+    <div class="session-bar"><div class="tabs" id="d-tabs"></div><div class="desktop-entry" id="desktop-entry" hidden><button id="b-desktop-observe" type="button" aria-controls="desktop-panel" aria-pressed="false" hidden>旁观桌面</button><button id="b-desktop" type="button" aria-controls="desktop-panel" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-desktop"/></svg>桌面</button></div></div>
     <div class="info" id="d-info" hidden></div>
-    <section id="desktop-panel" class="desktop-panel" role="tabpanel" aria-labelledby="b-desktop" hidden>
+    <section id="desktop-panel" class="desktop-panel" aria-labelledby="desktop-title" hidden>
       <div class="desktop-toolbar">
-        <div class="desktop-heading"><strong id="desktop-title">远程桌面</strong><span id="desktop-meta" data-i18n-ignore></span></div>
+        <div class="desktop-heading" id="desktop-drag-handle"><strong id="desktop-title">远程桌面</strong><span id="desktop-meta" data-i18n-ignore></span></div>
+        <div class="desktop-actions">
+          <button id="desktop-float" type="button" aria-pressed="false">悬浮</button>
+          <button id="desktop-close" type="button">收起桌面</button>
+        </div>
+      </div>
+      <div id="desktop-control-bar" class="desktop-control-bar">
         <div class="desktop-actions">
           <button id="desktop-settings" type="button" hidden>连接设置</button>
           <span id="desktop-session-actions" class="desktop-actions">
@@ -116,13 +129,22 @@
           <button id="desktop-replace" type="button" hidden>断开原连接并连接</button>
           <button id="desktop-disconnect" type="button">断开连接</button>
           </span>
-          <button id="desktop-close" type="button">返回终端</button>
         </div>
       </div>
       <div id="desktop-login-guide" class="log-note" hidden>
         <span id="desktop-login-stage" role="status"></span>
         <button id="desktop-move-wizard" type="button" hidden>只看到壁纸？将向导移到远程屏</button>
       </div>
+      <section id="desktop-component" class="desktop-component" aria-label="桌面组件" hidden>
+        <p id="desktop-component-status" role="status"></p>
+        <div class="desktop-actions">
+          <button id="desktop-component-install" class="pri" type="button" hidden>在此工位安装</button>
+          <a id="desktop-component-download" target="_blank" rel="noopener noreferrer" hidden></a>
+          <button id="desktop-component-reconnect" type="button" hidden>重新连接桌面</button>
+        </div>
+        <code id="desktop-component-digest" hidden></code>
+        <code id="desktop-component-command" hidden></code>
+      </section>
       <details id="desktop-error" class="desktop-error" hidden>
         <summary>连接错误详情</summary>
         <pre id="desktop-error-details" data-i18n-ignore></pre>
@@ -132,6 +154,10 @@
       <div id="desktop-screen" class="desktop-screen">
         <canvas id="desktop-image" width="640" height="480" tabindex="0" role="application" aria-label="远程桌面，点击画面后使用鼠标和键盘"></canvas>
         <div id="desktop-overlay" class="desktop-overlay">连接后显示远程桌面</div>
+      </div>
+      <div id="desktop-preview" class="desktop-preview" hidden>
+        <img id="desktop-preview-image" alt="正在旁观的远程桌面画面" hidden>
+        <span id="desktop-preview-status" role="status">等待此设备的桌面会话…</span>
       </div>
       <div id="desktop-input-tools" class="desktop-input-tools">
         <span id="desktop-status" role="status" aria-live="polite">点击画面后控制桌面</span>
@@ -157,24 +183,28 @@
     </section>
     <div class="terminal-tools">
       <div class="terminal-search-tools" role="search" aria-label="终端内容搜索">
-        <label for="terminal-search" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg></label>
-        <select id="terminal-search-scope" aria-label="搜索范围"><option value="terminal">当前终端</option><option value="boots">全部启动日志</option></select>
-        <input id="terminal-search" type="text" placeholder="搜索终端 · Ctrl+F" aria-label="搜索终端内容" title="按 Enter 搜索，Esc 清空" autocomplete="off" spellcheck="false">
-        <button id="terminal-search-prev" type="button" title="上一个匹配（Shift+Enter）" aria-label="上一个匹配">↑</button>
-        <button id="terminal-search-next" type="button" title="下一个匹配（Enter）" aria-label="下一个匹配">↓</button>
+        <input id="terminal-search" type="text" placeholder="搜索关键词 · Ctrl+F" aria-label="搜索关键词" autocomplete="off" spellcheck="false">
+        <div class="terminal-search-actions">
+          <button id="terminal-search-current" class="terminal-search-scope-button" type="button" aria-label="搜索当前终端" title="搜索当前终端（Enter）"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search-terminal"/></svg></button>
+          <button id="terminal-search-boots" class="terminal-search-scope-button" type="button" aria-label="搜索全部启动日志" title="搜索全部启动日志（Ctrl+Enter）"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search-archive"/></svg></button>
+          <button id="terminal-search-prev" type="button" title="上一个匹配（Shift+Enter）" aria-label="上一个匹配">↑</button>
+          <button id="terminal-search-next" type="button" title="下一个匹配（Enter）" aria-label="下一个匹配">↓</button>
+        </div>
       </div>
       <span id="terminal-search-status"></span>
       <div class="terminal-nav-tools" aria-label="侧栏导航">
         <button id="b-records" type="button" aria-expanded="false" aria-pressed="false" aria-controls="d-records" title="查看串口日志、终端会话和操作记录"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-log"/></svg>历史日志</button>
         <button id="b-boot-compare" type="button" title="比较同一块或不同开发板的两次启动日志"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-file-diff"/></svg>启动对比</button>
         <button id="b-tasks" type="button" aria-controls="d-records" aria-expanded="false" title="查看后台任务进度与结果"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-list-check"/></svg>任务</button>
-        <button id="b-adb-command" type="button" title="通过 USB 调试连接执行板端命令"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-usb"/></svg>ADB 命令</button>
       </div>
       <div class="terminal-extra-tools" aria-label="终端工具">
+        <button id="archive-live-follow" type="button" hidden>暂停跟随</button>
+        <button id="archive-copy-line" type="button" hidden disabled title="收件人通过已有的 DeckLab 网页权限访问">复制此行链接</button>
         <button id="b-file-transfer" type="button" title="通过串口上传、下载或在开发板之间复制文件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-transfer"/></svg>文件传输</button>
         <button type="button" id="terminal-tools-trigger" class="menu-trigger" popovertarget="terminal-view-menu" aria-controls="terminal-view-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-adjustments-horizontal"/></svg>终端工具</button>
         <div id="terminal-view-menu" class="action-menu" popover aria-label="终端工具">
-          <button id="b-command-nav" type="button" aria-controls="d-records" aria-expanded="false" aria-pressed="false" title="在当前终端缓冲中按 shell 命令跳转"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-command"/></svg>输入导航</button>
+          <button id="b-command-nav" type="button" aria-controls="d-records" aria-expanded="false" aria-pressed="false" title="跳转到当前终端或归档中的 shell 命令"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-command"/></svg>输入导航</button>
+          <button id="b-usage" type="button" aria-controls="d-records" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-cpu-2"/></svg>性能历史</button>
           <button id="b-commands" type="button" aria-controls="d-records" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-bookmark"/></svg>常用命令</button>
           <hr>
           <label class="terminal-font-option" for="terminal-font-size">终端字号
@@ -197,7 +227,20 @@
     <div class="console-main">
       <div id="d-size-status" class="terminal-size-status" role="status"></div>
       <div id="d-clipboard-status" class="terminal-size-status terminal-clipboard-status" role="status"></div>
-      <div class="termhost" id="d-term"></div>
+      <div class="terminal-scroll"><div class="termhost" id="d-term"></div></div>
+      <div id="archive-content" class="archive-content" hidden>
+        <div id="d-archive" class="archive-preview" tabindex="0" aria-label="归档日志预览" hidden>
+          <button id="archive-earlier" type="button" hidden>更早日志</button>
+          <div id="archive-pages"></div>
+          <button id="archive-later" type="button" hidden>后续日志</button>
+        </div>
+        <div id="archive-position" class="archive-position" hidden>
+          <input id="archive-position-seek" type="range" min="0" max="10000" step="1" value="0"
+            aria-label="整份日志位置" aria-orientation="vertical" aria-controls="d-archive" title="拖动跳转到整份日志中的任意位置">
+          <output id="archive-position-value" for="archive-position-seek">0%</output>
+        </div>
+      </div>
+      <input id="archive-copy-fallback" readonly hidden aria-label="日志定位链接" data-i18n-ignore>
       <div class="sendrow">
         <label class="chk"><input type="checkbox" id="d-kbd" checked> 键盘直通</label>
         <input type="text" id="d-in" aria-label="终端整行输入" placeholder="或在此整行输入后回车" autocomplete="off" spellcheck="false">
@@ -211,7 +254,9 @@
           <label class="chk"><input type="checkbox" id="d-right-paste" checked> 右键粘贴</label>
           <label class="chk" id="slow-paste-option" title="GRUB/固件接管串口输入后若批量粘贴丢字，可逐字符发送"><input type="checkbox" id="d-slow-paste"> 固件慢速粘贴</label>
         </div>
-        <button id="b-takeover" type="button" hidden title="获得此共享终端会话的输入与尺寸控制权，并记录介入事件">介入此会话</button>
+        <button id="b-takeover" type="button" hidden title="获得此共享终端会话的输入与尺寸控制权，并记录介入事件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-lock"/></svg>介入此会话</button>
+        <button id="b-release-session" type="button" hidden><svg class="icon" aria-hidden="true"><use id="release-session-icon" href="/static/icons.svg#i-lock-open"/></svg><span id="release-session-label">释放终端控制权</span></button>
+        <span id="terminal-control-owner" class="log-note" role="status" hidden><span id="terminal-control-label">控制者</span> <strong id="terminal-controller"></strong></span>
       </div>
       <div class="hint" id="d-hint" hidden></div>
     </div>
@@ -232,7 +277,11 @@
         <summary>需要 root 密码登录？</summary>
         <p>普通 SSH 用户可直接连接。需要 root 密码登录时，先在板上启用对应策略，再到上方验证并保存账号。</p>
         <p>Debian / Ubuntu 已运行 OpenSSH 时，优先使用本板已授权的 USB ADB。ADB 无需输入板端账号密码，配置命令需要 root 或免密 sudo。点击后可预览命令，执行时会检查配置并重新加载 SSH 服务，沿用已有 root 密码。</p>
-        <button id="ssh-root-adb" type="button">在 ADB 命令中打开配置</button>
+        <button id="ssh-root-adb" type="button">预览 ADB 配置命令</button>
+        <div id="ssh-root-adb-preview" hidden>
+          <pre id="ssh-root-adb-script" data-i18n-ignore></pre>
+          <button id="ssh-root-adb-copy" type="button">复制到剪贴板</button>
+        </div>
         <p>没有可用的 ADB 时，在串口用该镜像提供的 root 账号密码或有 sudo 权限的账号登录。已是 root 时省略 sudo，编辑器可用 vi。仅在需要设置新密码时执行第一步。</p>
         <p>请分步执行，完成当前命令的密码输入并返回 shell 后，再执行下一步。不要将整份指引一次性粘贴到串口。</p>
         <div class="ssh-root-step"><strong>1. 设置 root 密码</strong><button id="ssh-root-stage-passwd" type="button">填入串口</button><button id="ssh-root-copy-passwd" type="button">复制改密命令</button></div>
@@ -256,11 +305,11 @@ PasswordAuthentication yes</code></pre>
         <div class="desktop-detection"><strong>远程桌面设置</strong><button type="button" id="desktop-setup-close">关闭</button><button id="desktop-detect" type="button">重新检测</button><span id="desktop-detect-status" role="status"></span></div>
         <label id="desktop-services-field" hidden>发现的服务<select id="desktop-services"><option value="">手工填写</option></select></label>
         <div class="desktop-connection-fields">
-          <label>协议<select id="desktop-protocol"><option value="rdp">RDP</option><option value="vnc">VNC</option></select></label>
-          <label>主机或 IP<input id="desktop-host" autocomplete="off" spellcheck="false" required></label>
-          <label>端口<input id="desktop-port" type="number" min="1" max="65535" value="3389" required></label>
+          <label>连接方式<select id="desktop-protocol"><option value="rdp">RDP（网络）</option><option value="rdp-usb">RDP（USB）</option><option value="vnc">VNC（网络）</option><option value="wayvnc-usb">WayVNC（USB）</option></select></label>
+          <label id="desktop-host-field">主机或 IP<input id="desktop-host" autocomplete="off" spellcheck="false" required></label>
+          <label id="desktop-port-field">端口<input id="desktop-port" type="number" min="1" max="65535" value="3389" required></label>
           <label id="desktop-user-field">用户名<input id="desktop-user" autocomplete="off" spellcheck="false"></label>
-          <label>密码<input id="desktop-password" type="password" autocomplete="new-password"></label>
+          <label id="desktop-password-field">密码<input id="desktop-password" type="password" autocomplete="new-password"></label>
         </div>
         <details id="desktop-certificate-field">
           <summary>证书校验</summary>
@@ -277,6 +326,8 @@ PasswordAuthentication yes</code></pre>
         <label class="desktop-check"><input id="desktop-agent" type="checkbox">允许持有该设备授权的 AI 使用桌面</label>
         <div class="desktop-connection-footer"><button id="desktop-save-connect" class="pri" type="submit">保存并连接</button><span id="desktop-connection-status" role="status"></span></div>
       </form>
+    <div id="records-resize" class="records-resize" role="separator" tabindex="0" aria-orientation="vertical"
+      aria-label="调整记录侧栏宽度" aria-controls="d-records" title="拖动调整记录侧栏宽度"></div>
     <section class="records" id="d-records" hidden>
       <div class="records-title">
         <div class="records-tabs" id="history-tabs" role="tablist" aria-label="历史日志">
@@ -289,14 +340,44 @@ PasswordAuthentication yes</code></pre>
         <button id="b-records-close" class="icon-button" type="button" title="关闭侧栏" aria-label="关闭侧栏"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-close"/></svg></button>
       </div>
       <div class="records-panel" id="record-panel-logs" role="tabpanel" aria-labelledby="record-tab-logs">
-        <div id="archive-connections" class="archive-picker" hidden></div>
-        <section id="boot-search-results" class="boot-search-results" hidden aria-label="全部启动日志搜索结果"><div id="boot-search-summary" role="status"></div><div id="boot-search-matches"></div><div class="pager"><button id="boot-search-prev" type="button">上一页</button><button id="boot-search-next" type="button">下一页</button><button id="boot-search-close" type="button">关闭搜索</button></div></section>
-        <div class="logs" id="d-logs"></div>
-        <div id="log-location" class="archive-location"></div>
+        <div class="archive-navigator">
+          <div id="archive-connections" class="archive-picker" hidden></div>
+          <input id="archive-filter" type="search" placeholder="搜索别名、日期或文件名" aria-label="筛选归档日志">
+          <div class="logs" id="d-logs"></div>
+          <div id="log-location" class="archive-location"></div>
+        </div>
+        <section id="boot-search-results" class="boot-search-results" hidden aria-label="全部启动日志搜索结果">
+          <div class="boot-search-heading"><strong>搜索结果</strong><button id="boot-search-close" type="button">关闭搜索</button></div>
+          <form id="boot-search-filter" class="boot-search-filter" aria-label="按采集时间筛选">
+            <div class="boot-search-times">
+              <label>开始时间<input id="boot-search-since" type="datetime-local" step="1"></label>
+              <label>结束时间<input id="boot-search-until" type="datetime-local" step="1"></label>
+            </div>
+            <div class="boot-search-actions"><small>采集器本地时间</small><button type="submit">应用时间</button><button id="boot-search-reset-time" type="button">不限时间</button></div>
+          </form>
+          <div id="boot-search-summary" role="status"></div>
+          <form id="boot-search-pager" class="boot-search-actions boot-search-pager" aria-label="启动日志搜索分页" hidden>
+            <button id="boot-search-prev" type="button">上一页</button>
+            <button id="boot-search-next" type="button">下一页</button>
+            <label>页码 <input id="boot-search-page" type="number" min="1" step="1" required></label>
+            <button type="submit">跳转</button>
+          </form>
+          <div id="boot-search-matches"></div>
+        </section>
       </div>
       <div class="records-panel" id="record-panel-inputs" role="region" aria-labelledby="records-heading" hidden>
         <div class="command-nav-controls"><button id="command-nav-prev" type="button">↑ 上一条</button><span id="command-nav-count">0 条</span><button id="command-nav-next" type="button">下一条 ↓</button></div>
         <div class="command-nav-list" id="d-command-nav"></div>
+        <section class="command-history" aria-labelledby="command-history-heading">
+          <h3 id="command-history-heading">归档中的命令</h3>
+          <p id="command-history-status" class="log-note" role="status"></p>
+          <div id="d-command-history" class="command-nav-list"></div>
+          <div id="command-history-pager" class="command-nav-controls" hidden>
+            <button id="command-history-prev" type="button">较新</button>
+            <span id="command-history-position"></span>
+            <button id="command-history-next" type="button">更早</button>
+          </div>
+        </section>
       </div>
       <div class="records-panel" id="record-panel-sessions" role="tabpanel" aria-labelledby="record-tab-sessions" hidden>
         <label>连接方式 <select id="activity-kind"><option value="">全部</option><option value="adb">USB ADB</option><option value="ssh">SSH</option></select></label>
@@ -316,23 +397,98 @@ PasswordAuthentication yes</code></pre>
         <p class="log-note">点击命令填入输入框，按回车发送。</p>
         <div class="commands" id="d-commands"></div>
       </div>
+      <div class="records-panel" id="record-panel-usage" role="region" aria-labelledby="records-heading" hidden>
+        <div id="d-usage-history" class="usage-history"></div>
+      </div>
     </section>
     </div>
   </div>
+<aside id="device-agent" class="device-agent" aria-labelledby="device-agent-title" hidden>
+  <header><div><h2 id="device-agent-title">设备助手</h2><p id="device-agent-target" class="log-note"></p></div>
+    <nav aria-label="设备助手会话">
+      <button id="device-agent-history-toggle" type="button" aria-controls="device-agent-history" aria-expanded="false">会话</button>
+      <button id="device-agent-new" type="button">新建</button>
+      <button id="device-agent-close" class="icon-button" type="button" aria-label="关闭设备助手"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-close"/></svg></button>
+    </nav>
+  </header>
+  <details id="device-agent-config" class="device-agent-config">
+    <summary>模型设置</summary>
+    <form id="device-agent-config-form">
+      <label for="device-agent-url">DeepSeek API 地址</label>
+      <input id="device-agent-url" type="url" placeholder="https://api.deepseek.com" autocomplete="off" required>
+      <label for="device-agent-key">API Key</label>
+      <input id="device-agent-key" type="password" autocomplete="new-password" maxlength="4096">
+      <p id="device-agent-runtime" class="log-note" role="status"></p>
+      <div class="device-agent-controls"><button id="device-agent-check" type="button" disabled>检查图形模型</button><button id="device-agent-save" type="submit" class="pri">保存</button></div>
+    </form>
+  </details>
+  <section id="device-agent-restricted" class="device-agent-history" aria-label="设备助手访问权限" hidden>
+    <p id="device-agent-access-message" class="device-agent-empty" role="status"></p>
+    <button id="device-agent-retry" type="button">重新检查</button>
+  </section>
+  <section id="device-agent-history" class="device-agent-history" aria-label="所有会话" hidden>
+    <label class="sr-only" for="device-agent-search">搜索会话</label>
+    <input id="device-agent-search" type="search" placeholder="搜索会话或设备" maxlength="100">
+    <label class="sr-only" for="device-agent-source">会话类型</label>
+    <select id="device-agent-source">
+      <option value="">全部会话</option>
+      <option value="web">设备助手对话</option>
+      <option value="visual">图形用例执行</option>
+      <option value="diagnostics">外部诊断</option>
+    </select>
+    <div id="device-agent-chat-list"></div>
+    <p id="device-agent-list-status" class="log-note" role="status"></p>
+    <button id="device-agent-more-chats" type="button" hidden>更多会话</button>
+  </section>
+  <section id="device-agent-log" class="device-agent-log" aria-label="聊天记录"></section>
+  <form id="device-agent-form">
+    <label class="sr-only" for="device-agent-message">给设备助手发消息</label>
+    <textarea id="device-agent-message" maxlength="2000" rows="2" placeholder="询问设备状态或描述要排查的问题" required></textarea>
+    <details id="device-agent-permissions" class="device-agent-permissions">
+      <summary>本轮权限</summary>
+      <label class="device-agent-share" title="命令输出会发送给模型"><input id="device-agent-commands" type="checkbox">允许本轮在当前板卡运行命令</label>
+      <p id="device-agent-command-upgrade" class="log-note" hidden>执行服务升级后可用板端命令</p>
+      <label class="device-agent-share"><input id="device-agent-serial" type="checkbox">允许本轮将所选设备的串口片段发给模型</label>
+      <label class="device-agent-desktop" for="device-agent-desktop">图形操作
+        <select id="device-agent-desktop">
+          <option value="none">不使用桌面</option>
+          <option value="observe">允许向模型共享截图</option>
+          <option value="interact">允许截图、点击和按键</option>
+        </select>
+      </label>
+      <label class="device-agent-share"><input id="device-agent-cases" type="checkbox">允许启动用例库中的图形用例</label>
+    </details>
+    <div class="device-agent-controls"><span id="device-agent-status" role="status"></span><button id="device-agent-send" class="pri" type="submit">发送</button></div>
+  </form>
+</aside>
   </div>
 </div>
+<dialog id="device-agent-replay" class="identity-association-dialog device-agent-replay" aria-labelledby="device-agent-replay-title">
+  <div class="agent-share-head"><strong id="device-agent-replay-title">图形执行回放</strong><form method="dialog"><button type="submit">关闭</button></form></div>
+  <div class="device-agent-replay-screen">
+    <canvas id="device-agent-replay-image" role="img" hidden></canvas>
+    <span id="device-agent-replay-placeholder" class="log-note" role="status"></span>
+  </div>
+  <div class="device-agent-replay-controls">
+    <button id="device-agent-replay-previous" type="button">上一帧</button>
+    <button id="device-agent-replay-play" type="button" class="pri">播放</button>
+    <button id="device-agent-replay-next" type="button">下一帧</button>
+    <input id="device-agent-replay-seek" type="range" min="0" value="0" aria-label="回放画面">
+    <span id="device-agent-replay-position" data-i18n-ignore></span>
+  </div>
+  <section class="device-agent-replay-caption" aria-live="polite">
+    <strong id="device-agent-replay-step"></strong>
+    <p id="device-agent-replay-decision" data-i18n-ignore></p>
+    <p id="device-agent-replay-facts" class="log-note" data-i18n-ignore></p>
+  </section>
+  <details id="device-agent-replay-events" class="device-agent-trace device-agent-replay-events">
+    <summary id="device-agent-replay-event-count"></summary>
+    <ol id="device-agent-replay-event-list"></ol>
+  </details>
+</dialog>
 <dialog id="adb-command-dialog" class="identity-association-dialog adb-command-dialog" aria-labelledby="adb-command-title">
-  <div class="agent-share-head"><strong id="adb-command-title">ADB 命令</strong><form method="dialog"><button type="submit">关闭</button></form></div>
+  <div class="agent-share-head"><strong id="adb-command-title">命令回执</strong><form method="dialog"><button type="submit">关闭</button></form></div>
   <p id="adb-command-board" class="log-note"></p>
-  <form id="adb-command-form">
-    <label for="adb-command-input">板端命令</label>
-    <textarea id="adb-command-input" rows="4" spellcheck="false" required maxlength="2048" placeholder="例如 uname -a"></textarea>
-    <p class="log-note">命令和输出会进入任务记录。请勿填入密码或密钥。</p>
-    <div class="adb-command-actions">
-      <label>等待回执 <input id="adb-command-timeout" type="number" min="1" max="3600" value="60" required> 秒</label>
-      <button class="pri" id="adb-command-run" type="submit">执行命令</button>
-    </div>
-  </form>
   <p id="adb-command-status" class="log-note" role="status"></p>
   <section id="adb-command-receipt" hidden>
     <details id="adb-command-original" open><summary>原命令</summary><pre id="adb-command-text" data-i18n-ignore></pre></details>
@@ -348,6 +504,40 @@ PasswordAuthentication yes</code></pre>
       <pre id="adb-command-serial-output" data-i18n-ignore></pre>
     </section>
   </section>
+</dialog>
+<dialog id="usb-topology-dialog" class="board-tests-dialog usb-topology-dialog" aria-labelledby="usb-topology-title">
+  <header class="board-tests-head">
+    <h2 id="usb-topology-title">USB 拓扑</h2>
+    <div class="usb-topology-actions">
+      <button id="usb-throughput-toggle" type="button" aria-pressed="false" disabled>实时测速</button>
+      <button id="usb-topology-refresh" type="button">刷新</button>
+      <button id="usb-topology-close" type="button">关闭</button>
+    </div>
+  </header>
+  <div class="board-tests-body">
+    <div class="usb-topology-toolbar">
+      <div class="is-tabs" role="group" aria-label="USB 拓扑视图">
+        <button id="usb-topology-physical-view" type="button" aria-pressed="true" aria-controls="usb-topology-physical">物理接线</button>
+        <button id="usb-topology-linux-view" type="button" aria-pressed="false" aria-controls="usb-topology-tree">Linux 总线（lsusb -t）</button>
+      </div>
+      <label class="usb-topology-filter"><input id="usb-topology-managed" type="checkbox">只看 DeckLab 相关分支</label>
+    </div>
+    <p id="usb-topology-status" role="status"></p>
+    <p id="usb-throughput-status" role="status" hidden></p>
+    <details class="usb-topology-path-help">
+      <summary>怎么看 USB 路径</summary>
+      <p>例如 3-4.4.1 是从总线 3 的主机 4 号口出发，再走一级集线器的 4 号口和下一级集线器的 1 号口。</p>
+      <p>集线器也是 USB 设备。设备地址由主机临时分配，重新枚举时可能变化。</p>
+    </details>
+    <div id="usb-topology-physical" hidden>
+      <ul id="usb-topology-connections" class="usb-topology-card-list"></ul>
+      <details id="usb-topology-other" hidden>
+        <summary>其他 USB 连接</summary>
+        <ul id="usb-topology-other-devices"></ul>
+      </details>
+    </div>
+    <div id="usb-topology-tree" hidden></div>
+  </div>
 </dialog>
 <dialog id="device-shortcuts" class="identity-association-dialog" aria-labelledby="shortcuts-title">
   <div class="agent-share-head"><strong id="shortcuts-title">设备快捷键</strong><button id="shortcuts-close" type="button">关闭</button></div>
@@ -466,7 +656,57 @@ PasswordAuthentication yes</code></pre>
     <div class="case-toolbar"><div class="board-tests-sources is-tabs" role="group" aria-label="用例来源">
       <button type="button" id="board-tests-local-tab" aria-pressed="true">本地用例</button>
       <button type="button" id="board-tests-team-tab" aria-pressed="false">TitanX 团队用例</button>
+      <button type="button" id="board-tests-visual-tab" aria-pressed="false">图形用例</button>
     </div><button type="button" id="titanx-setup-open" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg>工位接入</button></div>
+    <section id="board-tests-visual" hidden>
+      <div class="board-tests-form board-tests-visual-controls">
+        <label class="ft-field">阶段<select id="board-tests-visual-stage"><option value="desktop">已登录桌面</option><option value="setup">首次设置</option><option value="login">登录与锁屏</option><option value="post-setup">登录与桌面整组</option></select></label>
+        <label class="ft-field">图形用例<select id="board-tests-visual-case"></select></label>
+        <button type="button" id="board-tests-visual-run" class="pri" disabled>运行图形用例</button>
+        <button type="button" id="board-tests-visual-archive" hidden>查看会话归档</button>
+      </div>
+      <div class="board-tests-sources" role="group" aria-label="管理图形用例">
+        <button type="button" id="board-tests-visual-create">新建用例</button>
+        <button type="button" id="board-tests-visual-history">执行记录</button>
+        <button type="button" id="board-tests-visual-reload">刷新目录</button>
+      </div>
+      <details id="board-tests-visual-definition" hidden><summary>用例详情</summary>
+        <p id="board-tests-visual-steps"></p><p id="board-tests-visual-assertion"></p>
+        <button type="button" id="board-tests-visual-edit">修改用例</button>
+      </details>
+      <form id="board-tests-visual-editor" class="visual-case-editor" hidden>
+        <label class="ft-field">测试描述<textarea name="description" rows="2" maxlength="3000" placeholder="例如，打开浏览器到哔哩哔哩，播放《三国演义》，确认播放进度前进"></textarea></label>
+        <button type="button" id="board-tests-visual-draft">生成或优化草稿</button>
+        <label class="ft-field">用例名称<input name="title" required maxlength="120"></label>
+        <label class="ft-field">执行步骤<textarea name="steps" rows="4" required maxlength="2000"></textarea></label>
+        <label class="ft-field">通过与失败判据<textarea name="assertion" rows="3" required maxlength="2000"></textarea></label>
+        <div class="visual-login-actions"><button type="submit" class="pri">保存用例</button><button type="button" id="board-tests-visual-cancel">取消</button></div>
+        <p id="board-tests-visual-editor-status" role="status"></p>
+      </form>
+      <section id="board-tests-visual-history-panel" aria-label="图形用例执行记录" hidden>
+        <p id="board-tests-visual-history-status" role="status"></p>
+        <ul id="board-tests-visual-history-list" class="board-tests-team-list"></ul>
+        <button type="button" id="board-tests-visual-history-more" hidden>更早的记录</button>
+      </section>
+      <label id="board-tests-visual-camera-field" class="ft-check" hidden><input id="board-tests-visual-camera" type="checkbox">相机已连接且只对准测试卡</label>
+      <details id="board-tests-visual-login" hidden>
+        <summary id="board-tests-visual-login-summary">配置专用登录账号</summary>
+        <p>GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。</p>
+        <form id="board-tests-visual-login-form" class="board-tests-form">
+          <label class="ft-field">测试用户名<input id="board-tests-visual-login-user" autocomplete="off" maxlength="32" required></label>
+          <label class="ft-field">板端口令<input id="board-tests-visual-login-password" type="password" autocomplete="new-password" maxlength="256"></label>
+          <label class="ft-check"><input id="board-tests-visual-login-mcp" type="checkbox">允许设备助手和已授权的 MCP 客户端运行此板的登录用例</label>
+          <div class="visual-login-actions">
+            <button type="submit" id="board-tests-visual-login-save">保存账号</button>
+            <button type="button" id="board-tests-visual-login-remove" hidden>移除账号</button>
+          </div>
+        </form>
+        <p id="board-tests-visual-login-status" role="status"></p>
+      </details>
+      <p id="board-tests-visual-status" role="status"></p>
+      <button type="button" id="board-tests-visual-copy-run" hidden>复制运行编号</button>
+      <ul id="board-tests-visual-results" class="board-tests-team-list"></ul>
+    </section>
     <section id="board-tests-team" hidden>
       <form id="board-tests-team-search" class="team-search">
         <label class="ft-field">用例组<select id="board-tests-team-group"><option value="">全部用例</option></select></label>
@@ -548,10 +788,22 @@ PasswordAuthentication yes</code></pre>
   <p id="board-control-target" data-i18n-ignore></p>
   <button type="button" id="board-slot-bind" hidden>绑定控制槽位</button>
   <div id="board-control-actions" role="group" aria-label="电源与启动">
-    <button id="board-control-reset" type="button" title="复位板子" aria-label="复位板子" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-refresh"/></svg></button>
-    <button id="board-control-enter-download" type="button" title="进入下载模式" aria-label="进入下载模式" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-usb"/></svg></button>
-    <button id="board-control-power-on" type="button" title="上电" aria-label="上电" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg></button>
-    <button id="board-control-power-off" type="button" title="断电" aria-label="断电" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power-off"/></svg></button>
+    <button id="board-control-reset" type="button" hidden>
+      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-refresh"/></svg>
+      <span>复位板子</span>
+    </button>
+    <button id="board-control-enter-download" type="button" hidden>
+      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-usb"/></svg>
+      <span>进入下载模式</span>
+    </button>
+    <button id="board-control-power-on" type="button" hidden>
+      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power"/></svg>
+      <span>上电</span>
+    </button>
+    <button id="board-control-power-off" type="button" hidden>
+      <svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-power-off"/></svg>
+      <span>断电</span>
+    </button>
   </div>
   <p id="board-control-status" role="status"></p>
 </dialog>
@@ -597,6 +849,11 @@ PasswordAuthentication yes</code></pre>
     <div id="is-variants" class="is-tabs is-variants" aria-label="镜像变体"></div>
   </section>
   <nav id="is-path" class="is-path" aria-label="镜像目录"></nav>
+  <div id="is-local-filters" class="is-local-filters" hidden>
+    <select id="is-local-chip" aria-label="筛选已下载镜像的芯片"></select>
+    <select id="is-local-os" aria-label="筛选已下载镜像的系统"></select>
+    <select id="is-local-variant" aria-label="筛选已下载镜像的变体"></select>
+  </div>
   <div id="is-list" class="is-list"></div>
   <p id="is-status" class="log-note" role="status"></p><div id="is-downloads" class="log-note" role="status"></div>
   <details id="is-task-history" class="fl-details">
@@ -635,7 +892,9 @@ PasswordAuthentication yes</code></pre>
       </div>
       <div class="fl-current-source"><span id="fl-source-summary" role="status">尚未选择镜像</span><button id="fl-download-cancel" type="button" hidden>取消镜像下载</button><button id="fl-source-clear" type="button" hidden>清除选择</button></div>
       <div id="fl-image-transfer" hidden>
-        <div id="fl-image-transfer-text"></div>
+        <div class="fl-image-transfer-head">
+          <div id="fl-image-transfer-text"></div><button id="fl-upload-cancel" type="button" hidden>取消上传</button>
+        </div>
         <progress id="fl-image-transfer-progress" aria-labelledby="fl-image-transfer-text"></progress>
       </div>
       <details id="fl-image-tools" class="fl-details fl-more" hidden><summary>镜像文件管理</summary>
@@ -657,11 +916,11 @@ PasswordAuthentication yes</code></pre>
           <button id="fl-firmware-choose" type="button">从镜像库选择</button>
           <button id="fl-firmware-only" type="button" hidden>仅刷配套固件</button>
         </div>
-        <small id="fl-firmware-status" role="status"></small><button id="fl-firmware-retry" type="button" hidden>重试准备配套固件</button>
+        <small id="fl-firmware-status" role="status"></small><button id="fl-firmware-cancel" type="button" hidden>取消固件准备</button><button id="fl-firmware-retry" type="button" hidden>重试准备配套固件</button>
       </div>
       <p id="fl-chip-warning" role="status" hidden></p>
       <section id="fl-image-preparation" hidden aria-live="polite">
-        <div class="fl-preparation-head"><div><strong id="fl-image-preparation-status"></strong><span id="fl-image-preparation-bytes"></span><button type="button" id="fl-image-error-copy" hidden>复制错误详情</button></div><button id="fl-image-preparation-cancel" type="button" hidden>取消准备</button><button id="fl-image-preparation-retry" type="button" hidden>重新准备镜像</button></div>
+        <div class="fl-preparation-head"><div><strong id="fl-image-preparation-status"></strong><span id="fl-image-preparation-bytes"></span><button type="button" id="fl-image-error-copy" hidden>复制错误详情</button></div><button id="fl-image-preparation-cancel" type="button" hidden>取消镜像准备</button><button id="fl-image-preparation-retry" type="button" hidden>重新准备镜像</button></div>
         <progress id="fl-image-preparation-progress" max="100" aria-label="镜像准备进度"></progress>
         <div id="fl-image-overall" hidden><p id="fl-image-overall-text"></p><ol id="fl-image-stages"></ol></div>
         <details id="fl-image-information-details" class="fl-details" hidden><summary>镜像布局</summary><div id="fl-image-information"></div></details>
@@ -683,6 +942,20 @@ PasswordAuthentication yes</code></pre>
       <p id="fl-storage-limit" class="fl-hint" hidden></p>
     </div>
     <div id="fl-target-picker" class="fl-discovery"><label class="ft-field">下载模式设备<select id="fl-device" aria-label="选择下载模式设备"></select></label></div>
+    <details id="fl-identity" class="fl-details"><summary>修改板载序列号或 MAC</summary>
+      <p id="fl-identity-location" class="fl-hint"></p>
+      <button id="fl-identity-read" type="button">读取板载身份</button>
+      <div id="fl-identity-editor" hidden>
+        <p id="fl-identity-current" class="log-note" data-i18n-ignore></p>
+        <div class="fl-discovery">
+          <label class="ft-field">修改字段<select id="fl-identity-field"><option value="serial">板卡序列号</option><option value="mac">以太网基础 MAC</option></select></label>
+          <label class="ft-field">新值<input id="fl-identity-value" type="text" autocomplete="off" spellcheck="false" maxlength="32" aria-describedby="fl-identity-current fl-identity-hint"></label>
+        </div>
+        <button id="fl-identity-save" class="pri" type="button">确认修改</button>
+        <span id="fl-identity-hint" class="log-note" role="status"></span>
+      </div>
+      <p id="fl-identity-status" class="log-note" role="status"></p>
+    </details>
     <div id="fl-fast-connect" class="ft-actions" hidden>
       <button id="fl-fast-bind" type="button" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-usb"/></svg>绑定控制槽位</button>
     </div>
@@ -691,9 +964,10 @@ PasswordAuthentication yes</code></pre>
       <label class="ft-field">目标系统盘<select id="fl-fast-storage"><option value="auto">自动选择（仅在只有一块盘时）</option></select></label>
       <button id="fl-fast-read-disks" type="button">读取磁盘列表</button>
     </div>
+    <button id="fl-fast-manual-disks" type="button" aria-expanded="false" aria-controls="fl-fast-storage" hidden>手动指定槽位</button>
     <p id="fl-fast-disk-status" class="fl-hint" role="status" hidden></p>
       <div class="fl-read-action"><button id="fl-read-nor" type="button" disabled>读取设备存储</button></div>
-    <details id="fl-storage-details" class="fl-details"><summary>板上已有内容与备份</summary>
+    <details id="fl-storage-details" class="fl-details"><summary id="fl-storage-summary">板上已有内容与备份</summary>
       <span id="fl-read-status" role="status" hidden></span>
       <div id="fl-live-gpt" hidden></div>
       <div class="fl-board-media" aria-label="板上介质">
@@ -717,16 +991,17 @@ PasswordAuthentication yes</code></pre>
     </details>
     <button id="fl-discover" class="icon-button" type="button" title="重新检测 USB" aria-label="重新检测 USB" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-refresh"/></svg></button>
   </section>
-      <section id="fl-fast" class="fl-section" aria-label="系统包 URL" hidden>
+      <section id="fl-fast" class="fl-section" aria-label="镜像包 URL" hidden>
         <div class="fl-discovery">
-          <label class="ft-field">系统包 URL<input id="fl-fast-url" type="url" spellcheck="false" placeholder="https://…/Debian-13-GNOME-K3-….tar.gz"></label>
+          <label class="ft-field">镜像包 URL<input id="fl-fast-url" type="url" spellcheck="false" placeholder="https://…/Debian-13-GNOME-K3-….tar.gz"></label>
           <button id="fl-fast-store" type="button">镜像商店</button>
         </div>
-        <p class="fl-hint">边下载边写入，重建 GPT 并覆盖目标系统盘。包内 NOR 固件会跳过。</p>
-        <div class="ft-actions">
-          <p id="fl-fast-firmware" class="fl-hint" data-i18n-ignore hidden></p>
-          <button id="fl-fast-normal" type="button">改用普通刷机更新固件</button>
+        <div class="ft-actions" role="group" aria-label="写入介质">
+          <label class="ft-check"><input id="fl-fast-system" type="checkbox" checked>系统盘和启动区</label>
+          <label class="ft-check"><input id="fl-fast-nor" type="checkbox">NOR 启动固件</label>
         </div>
+        <p class="fl-hint">系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。</p>
+        <label class="ft-check"><input id="fl-fast-verify-archive" type="checkbox">核对镜像源的整包摘要（写入后完成校验）</label>
       </section>
   <section id="fl-write-section" class="fl-section" aria-labelledby="fl-replace-title">
     <h3 id="fl-replace-title">写入目标与方式</h3>
@@ -763,6 +1038,7 @@ PasswordAuthentication yes</code></pre>
       <progress id="fl-stream-read-bar" max="1" aria-label="压缩包读取进度"></progress>
       <div class="fl-progress-heading"><strong id="fl-stream-write-title">当前分区写入</strong><span id="fl-stream-write-count"></span></div>
       <progress id="fl-stream-write-bar" max="1" aria-label="当前分区写入进度"></progress>
+      <span id="fl-stream-write-rate" class="fl-hint" hidden></span>
     </div>
     <div id="fl-write-partition" hidden><div class="fl-progress-heading"><strong id="fl-write-target"></strong><span id="fl-write-count"></span></div>
       <progress id="fl-partition-progress" max="1" value="0" aria-label="当前分区写入进度"></progress>
@@ -793,7 +1069,7 @@ PasswordAuthentication yes</code></pre>
     <p id="fl-event-status" role="status"></p>
   </details>
   </div>
-  <div class="ft-actions fl-actions"><div class="fl-messages"><p id="fl-status" role="status"></p><p id="fl-task-status" role="status"></p></div><button id="fl-edit" type="button" hidden>返回修改</button><button id="fl-new" type="button" hidden>准备下一次刷写</button><label id="fl-target-storage-field" hidden>目标系统盘 <select id="fl-target-storage"></select></label><div id="fl-confirm-options"><label>回读校验 <select id="fl-verify"><option value="none" selected>关闭</option><option value="if-supported">能力支持时校验</option><option value="required">必须通过</option></select></label><label><input type="checkbox" id="fl-reset-after">刷完自动复位</label></div><button id="fl-fast-start" class="pri" type="button" hidden disabled>确认覆盖并刷写</button><button id="fl-ram-boot" class="pri" type="button" hidden>从镜像内存启动</button><button id="fl-plan" class="pri" type="button">预览写入范围</button><button id="fl-reenter" type="button" hidden>重新进入下载模式</button><button id="fl-stream-use-normal" class="pri" type="button" hidden>下载镜像并改用普通刷机</button><button id="fl-recover" type="button" hidden>查询原任务</button><button id="fl-skip-verify" type="button" hidden>跳过剩余校验</button><button id="fl-cancel" type="button" disabled>取消刷机</button><button id="fl-select" class="pri" type="button" hidden>确认分区并继续</button><button id="fl-start" class="pri" type="button" disabled>开始刷写</button></div>
+  <div class="ft-actions fl-actions"><div class="fl-messages"><p id="fl-status" role="status"></p><p id="fl-task-status" role="status"></p></div><button id="fl-edit" type="button" hidden>返回修改</button><button id="fl-new" type="button" hidden>准备下一次刷写</button><label id="fl-target-storage-field" hidden>目标系统盘 <select id="fl-target-storage"></select></label><div id="fl-confirm-options"><label>回读校验 <select id="fl-verify"><option value="none" selected>关闭</option><option value="if-supported">能力支持时校验</option><option value="required">必须通过</option></select></label><label><input type="checkbox" id="fl-reset-after">刷完自动复位</label></div><button id="fl-fast-start" class="pri" type="button" hidden disabled>确认覆盖并刷写</button><button id="fl-ram-boot" class="pri" type="button" hidden>从镜像内存启动</button><button id="fl-plan" class="pri" type="button">预览写入范围</button><button id="fl-reenter" type="button" hidden>重新进入下载模式</button><button id="fl-stream-use-builtin" class="pri" type="button" hidden>使用内置分区表</button><button id="fl-stream-use-normal" type="button" hidden>下载镜像并改用普通刷机</button><button id="fl-recover" type="button" hidden>查询原任务</button><button id="fl-skip-verify" type="button" hidden>跳过剩余校验</button><button id="fl-cancel" type="button" disabled>取消刷机</button><button id="fl-select" class="pri" type="button" hidden>确认分区并继续</button><button id="fl-start" class="pri" type="button" disabled>开始刷写</button></div>
 </dialog>
 <dialog id="fl-history-dialog" class="identity-association-dialog" aria-labelledby="fl-history-title">
   <header class="ft-head"><strong id="fl-history-title">控制机刷机记录</strong><button id="fl-history-close" type="button">关闭</button></header>
@@ -805,6 +1081,7 @@ PasswordAuthentication yes</code></pre>
   <div class="agent-share-head"><strong id="fl-reenter-title">重新进入下载模式？</strong></div>
   <p id="fl-reenter-board" data-i18n-ignore></p>
   <p id="fl-reenter-description">原任务尚未写入。确认后将重启此板并等待 USB 重新连接，镜像选择会保留。</p>
+  <label id="fl-builtin-layout-field" class="ft-field" hidden>内置分区表 <select id="fl-builtin-layout-choice"></select></label>
   <div class="ft-actions"><button id="fl-reenter-cancel" type="button" autofocus>稍后</button><button id="fl-reenter-submit" class="pri" type="button">立即进入下载模式</button></div>
 </dialog>
 <dialog id="image-workspace-dialog" class="ft-dialog" aria-labelledby="iw-title">
@@ -812,7 +1089,8 @@ PasswordAuthentication yes</code></pre>
   <details id="iw-location" class="iw-location">
     <summary>控制机路径</summary>
     <label class="ft-field"><input id="iw-directory" aria-label="控制机路径" type="text" spellcheck="false" placeholder="镜像包或解压目录的绝对路径"></label>
-    <div class="fl-source-actions"><button id="iw-browse" type="button">浏览控制机</button><button id="iw-copy" type="button">复制路径</button><button id="iw-import" type="button">导入</button></div>
+    <div class="fl-source-actions"><button id="iw-browse" type="button">浏览控制机</button><button id="iw-copy" type="button">复制路径</button><button id="iw-import" type="button">导入路径</button></div>
+    <p id="iw-import-hint" class="log-note" hidden>内存启动请选择原始镜像包。</p>
     <div id="iw-directories" class="iw-directories" hidden></div>
   </details>
   <div id="iw-status-row" class="iw-status-row"><p id="iw-status" role="status"></p><button id="iw-cancel" type="button" hidden>取消准备</button></div>
@@ -834,6 +1112,15 @@ PasswordAuthentication yes</code></pre>
   </div>
   <div class="iw-footer"><button id="iw-fork" type="button">创建可编辑副本</button></div>
 </dialog>
+<dialog id="archive-alias-dialog" class="identity-association-dialog" aria-labelledby="archive-alias-title">
+  <header class="agent-share-head"><strong id="archive-alias-title">日志别名</strong>
+    <form method="dialog"><button type="submit">关闭</button></form></header>
+  <form id="archive-alias-form">
+    <label class="ft-field">别名<input id="archive-alias-name" maxlength="80" autocomplete="off" placeholder="例如 RC3 第 11 次唤醒"></label>
+    <div class="ft-actions"><button id="archive-alias-save" type="submit" class="pri">保存</button></div>
+    <p id="archive-alias-status" class="log-note" role="status"></p>
+  </form>
+</dialog>
 <dialog id="diagnostics-dialog" class="agent-share-dialog" aria-labelledby="diagnostics-title">
   <div class="agent-share-head"><strong id="diagnostics-title">诊断详情</strong><button id="diagnostics-close" type="button">关闭</button></div>
   <p id="diagnostics-status" role="status"></p>
@@ -846,15 +1133,20 @@ PasswordAuthentication yes</code></pre>
 <dialog id="update-dialog" class="agent-share-dialog" aria-labelledby="update-title">
   <div class="agent-share-head"><strong id="update-title">DeckLab 更新</strong><button id="update-close" type="button">关闭</button></div>
   <p id="update-status" role="status"></p>
+  <section id="update-notes" class="update-notes" aria-labelledby="update-notes-title" hidden>
+    <h3 id="update-notes-title">发布说明</h3>
+    <div id="update-notes-body" class="device-agent-markdown" data-i18n-ignore></div>
+  </section>
   <section id="update-install" hidden>
     <p>请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。</p>
     <p id="update-instructions"></p>
-    <p><code id="update-command" data-i18n-ignore></code></p>
-    <div class="agent-share-actions"><button id="update-copy" type="button">复制安装命令</button>
+    <p id="update-command-row" hidden><code id="update-command" data-i18n-ignore></code></p>
+    <div class="agent-share-actions"><button id="update-open-installer" class="pri" type="button" hidden>立即更新</button>
+      <button id="update-copy" type="button" hidden>复制安装命令</button>
       <a id="update-download" rel="noopener noreferrer">下载安装包</a></div>
+    <p id="update-install-status" role="status" hidden></p>
   </section>
-  <div class="agent-share-actions"><button id="update-check" type="button">检查更新</button>
-    <a id="update-release" target="_blank" rel="noopener noreferrer" hidden>查看发布说明</a></div>
+  <div class="agent-share-actions"><button id="update-check" type="button">检查更新</button></div>
 </dialog>
 <dialog id="probe-settings-dialog" class="probe-settings-dialog" aria-labelledby="probe-settings-title">
   <div class="agent-share-head"><strong id="probe-settings-title">探测设置</strong><button id="probe-settings-close" type="button">关闭</button></div>
@@ -882,26 +1174,14 @@ PasswordAuthentication yes</code></pre>
     <label>连接位置<select id="agent-share-address-mode"><option value="local">本机</option><option value="lan">局域网</option></select></label>
     <label>Agent 可访问的服务地址<input id="agent-share-url" type="url" spellcheck="false" placeholder="http://上位机IP:8898"></label>
   </div>
-  <label class="agent-share-format">接入方式<select id="agent-share-format"><option value="mcp">远程 MCP（推荐）</option><option value="stdio">本地 stdio（兼容方式）</option><option value="cli">CLI 接入指引</option></select></label>
-  <p id="agent-share-setup">客户端无需安装适配器。将 MCP 服务地址和令牌填入客户端，或复制下方 JSON 配置。不同客户端的配置格式可能不同。</p>
-  <div id="agent-share-mcp-remote">
-    <label class="agent-share-launcher">MCP 服务地址<input id="agent-share-endpoint" type="url" readonly spellcheck="false" aria-label="MCP 服务地址" data-i18n-ignore></label>
-    <p id="agent-share-mcp-status" role="status"></p>
+  <p>在客户端选择 Streamable HTTP，填入下方地址。生成授权后，将配置中的 Bearer 令牌保存到客户端凭据设置。</p>
+  <div class="agent-share-endpoint">
+    <label class="agent-share-launcher">MCP 服务地址<input id="agent-share-endpoint" type="url" readonly spellcheck="false" data-i18n-ignore></label>
+    <button id="agent-share-copy-endpoint" type="button" disabled>复制地址</button>
   </div>
-  <div id="agent-share-mcp-options" hidden>
-    <label class="agent-share-launcher">MCP 可执行文件<input id="agent-share-command" type="text" value="decklab-mcp" spellcheck="false" autocomplete="off" aria-label="MCP 可执行文件"></label>
-    <details class="agent-share-install"><summary>首次安装：使用独立 Python 环境</summary>
-      <p>先下载 DeckLab 源码，并将下方源码目录替换为实际路径。最后一行显示应填写的可执行文件路径。</p>
-      <p>Linux / macOS</p><pre><code>python3 -m venv "$HOME/.local/share/decklab-mcp"
-"$HOME/.local/share/decklab-mcp/bin/python" -m pip install /path/to/decklab
-echo "$HOME/.local/share/decklab-mcp/bin/decklab-mcp"</code></pre>
-      <p>Windows PowerShell</p><pre><code>py -3 -m venv "$env:LOCALAPPDATA\decklab-mcp"
-&amp; "$env:LOCALAPPDATA\decklab-mcp\Scripts\python.exe" -m pip install C:\path\to\decklab
-Join-Path $env:LOCALAPPDATA 'decklab-mcp\Scripts\decklab-mcp.exe'</code></pre>
-    </details>
-  </div>
+  <p id="agent-share-mcp-status" role="status"></p>
   <div class="agent-share-actions"><button class="pri" id="agent-share-create" type="button">生成并复制</button><button id="agent-share-copy" class="pri" type="button" hidden disabled>再次复制</button><span id="agent-share-status" role="status"></span></div>
-  <textarea id="agent-share-text" hidden readonly spellcheck="false" aria-label="Agent 接入配置" placeholder="生成后在此显示 MCP 配置或 CLI 指引" data-i18n-ignore></textarea>
+  <textarea id="agent-share-text" hidden readonly spellcheck="false" aria-label="Agent 接入配置" data-i18n-ignore></textarea>
   <div class="agent-share-head agent-share-list-head"><strong>全站已有授权</strong><button id="agent-share-refresh" type="button">刷新</button></div>
   <div id="agent-share-grants" class="agent-share-grants"></div>
 </dialog>
@@ -927,9 +1207,11 @@ Join-Path $env:LOCALAPPDATA 'decklab-mcp\Scripts\decklab-mcp.exe'</code></pre>
 <script src="/static/settings.js"></script>
 <script src="/static/terminal-policy.js"></script>
 <script src="/static/serial-progress.js"></script>
+<script src="/static/shell-highlight.js"></script>
 <script src="/static/terminal-navigation.js"></script>
 <script src="/static/terminal-view.js"></script>
 <script src="/static/archives.js"></script>
+<script src="/static/board-links.js"></script>
 <script src="/static/devices.js"></script>
 <script src="/static/tasks.js"></script>
 <script src="/static/diagnostics.js"></script>
@@ -944,5 +1226,7 @@ Join-Path $env:LOCALAPPDATA 'decklab-mcp\Scripts\decklab-mcp.exe'</code></pre>
 <script src="/static/boot-compare.js"></script>
 <script src="/static/share.js"></script>
 <script src="/static/app.js"></script>
+<script src="/vendor/markdown-it/markdown-it.min.js"></script>
+<script src="/static/device-agent.js"></script>
 </body>
 </html>

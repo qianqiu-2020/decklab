@@ -6,6 +6,16 @@ private loopback collector. Both expose the following operations through control
 The standalone `decklabctl.py` is the reference client; run its `--help` for CLI
 options. API version and optional features come from `GET /api/capabilities`.
 
+## Workstation sharing and the optional resource center
+
+On a workstation, `GET /api/fleet-node` shows registration and the local sharing
+selection to its administrator. A same-origin JSON `POST /api/fleet-node`
+enrolls the station with a one-time code or saves a new selection against the
+observed revision. Registration credentials are never returned. The separate
+center accepts `POST /api/fleet/enroll` and `POST /api/fleet/sync` from stations.
+Projects use the center's `/mcp` or `/api/fleet/resources` and
+`/api/fleet/allocations`. [Center deployment and usage](../modules/fleet.md)
+
 ## ADB discovery rounds
 
 Collectors with `hardware.adb_discovery_scan` support shared discovery.
@@ -188,10 +198,16 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | Method and route | Parameters / behavior |
 | --- | --- |
 | GET `/healthz` | Control-process health, not proof of board health |
-| GET `/api/update-check` | Primary Web credential. Returns the current and latest stable GitHub versions and matching versioned installer metadata. The controller performs the request. |
+| GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. In a split deployment, use the collector workstation. |
+| POST `/api/components/desktop/install` | Same-origin loopback and primary credential. Accepts only `{ "version": "…" }`. Linux installs the matching Debian add-on. Windows installs the matching desktop ZIP or opens the verified full installer when needed. |
+| GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, exact installer metadata, and whether this browser can open the installer locally. |
+| POST `/api/update-install` | Requires primary Web access and a same-origin page on the host's loopback interface. Takes only `{ "version": "…" }`. An interactive Windows host returns `installer-opened`. A packaged Linux station with the local update service returns `install-started`. The local `/api/access` response reports the running version, any update failure and, on Linux, the installation state for the requested version. |
+
+The Linux updater holds a short-lived installation lease over the private collector socket via `GET /api/local-update-lease`. Only a local root process can acquire it.
 | GET `/api/health` | Collector uptime, version, device counts, disk and logging status; unavailable to single-board grants |
 | GET `/api/capabilities` | Protocol version/features; no board commands |
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection |
+| GET `/api/board-usage-history?key=…&serial=…&range=week` | Read retained resource samples for one known board, including offline boards. Range is `hour` (default), `day` or `week`. Returns Unix-second `start` and `end` bounds and `usage.trend` if data exists. Requires board-level access. |
 | GET `/api/sessions` | `key`, `serial`; serial plus SSH sessions |
 | GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll |
 | GET `/api/serial` | Serial-only cursor read, same byte semantics |
@@ -232,14 +248,19 @@ suppress automatic replies, including DSR, DA and terminal-mode queries.
 `off=0` returns an immediate buffered snapshot. A cursor at the current end can
 long-poll for up to 15 seconds while the stream is alive; there is no public
 `wait` parameter. `/api/operation` and `/api/hardware` require `key` and support
-expected `serial`, like session routes. `/api/commands` returns at most 20 entries.
+expected `serial`, like session routes. `/api/commands` returns at most 20 frequent entries by default.
 
 Board controls use existing `POST /api/task-start` kinds `hardware-reset`,
 `hardware-power-on`, `hardware-power-off` and `hardware-enter-download`.
 Only administrator-configured actions are accepted; clients cannot supply a BMC
 address, target mapping, credential, reset type or helper arguments. The BMC
 provider's outbound `/api/v1/login` belongs to the configured BMC service, not
-DeckLab's public API. See [control adapters](../modules/hardware-control.md#板卡控制适配).
+DeckLab's public API. For Redfish systems the optional `management` field on
+`/api/devices` includes the verified resource ID, BMC reachability, sampled
+power state, supported power actions and check time. A server can be powered
+off and available for a power-on task without any UART attachment. Use
+`/api/hardware` to check the actions available to the authenticated caller.
+See [control adapters](../modules/hardware-control.md).
 
 A caller with the current board execution lease can set
 `resolve_flash_target=true` on `hardware-enter-download` with a stable
@@ -266,6 +287,56 @@ prove board responsiveness. Internal setup, probe and transfer echoes are hidden
 from managed screens and serial archives; raw session cursors remain available
 for protocol clients.
 
+`recent_output` contains up to three live serial text lines and their host
+capture timestamps. `system_usage` contains a read-only Linux resource sample
+when available, with `sampled_at`, `source` (`adb`, `ssh` or `serial`), CPU
+percentage, and memory and root filesystem usage. Capacity fields use KiB.
+The optional `cpu_cores` object gives average used cores, online core count and
+recognized models. Each model includes `name`, `count` and, when measured,
+`used` equivalent cores and `percent` of that model's online capacity. `trend`
+is a bounded, collector-local one-hour series of
+`[sampled_at, cpu_percent, memory_percent, disk_percent]` with an optional fifth
+object mapping CPU model names to utilization percentages. Missing metrics use
+null values, and missing CPU models are omitted from that object.
+
+`usb_wiring` lists available `serial`, `adb` and `flash` observations for the
+collector's host. Rows may include a USB `path` (for example `3-4.2`) and
+`speed_mbps`. When the current USB enumeration is unverified, ADB and flash
+retain the most recently verified path as `last_verified`. `registered`
+means the path was supplied in configuration. `unverified` indicates that
+no path is recorded. A directory poll only reads host information. A fresh
+`adb_binding=1` request verifies ADB separately and records the confirmed
+USB path by board serial.
+
+`GET /api/usb-topology` is available to the owner. It reads the USB tree on
+the Linux or Windows collector and returns `available`, `buses` and `recorded`.
+On Windows, `platform` is `windows` and each bus represents a root hub.
+Bus entries contain nested `children`. USB device entries include their
+physical path, enumeration number, current enumeration `instance`, drivers, speed and current DeckLab
+`bindings`. Connections that need a fresh verification appear in `recorded`.
+The optional `port_protocols` map gives the known signaling class by USB port
+path. Values 12, 480, and 5000 denote full speed, high speed, and SuperSpeed or
+higher. The device's negotiated `speed_mbps` is reported separately.
+The `physical` list groups root device paths by the kernel's Type-C connector.
+It includes network interfaces on each group, estimated downstream hub ports
+when consistent across companion branches, and directly attached managed serial
+ports.
+The `slots` array on a paired hub contains the relative port, its companion USB
+paths and the occupied device path, if any. Opening the owner topology can
+read board identity over currently available ADB sessions. An enumerated
+ADB interface can report `adb_state` without a verified board binding.
+
+`GET /api/usb-throughput` is available to the owner on a Linux or Windows collector. It
+samples one second of completed USB transfers on demand and returns
+`available`, `dropped` and a `devices` object keyed by USB path. Each entry
+includes the current `instance` and separate `tx_bytes_per_second` (host to
+device) and `rx_bytes_per_second` (device to host). Use entries whose instance
+matches the topology snapshot. A concurrent read can return `pending: true`.
+An unavailable monitor returns `available: false` with a reason.
+On Windows, USB UCX tracing requires administrator or performance logging
+permissions. A connected endpoint without a verified trace mapping is marked
+`supported: false` and carries no rates.
+
 Device snapshots also include `ssh_settings={saved,user}`. `saved` indicates
 whether this device has reusable server-side SSH credentials; `user` is the
 saved username, or the configured profile username when no credentials are
@@ -280,18 +351,36 @@ triples, without a separate top-level `key`.
 
 | GET route | Additional parameters / result |
 | --- | --- |
-| `/api/logs` | File list and detected boots with stable IDs. With `task_window=<task ID>`, reads a bounded raw-serial excerpt from up to five minutes before the referenced task's last update, for a board that belongs to the task. |
-| `/api/log` | `file`; default last 64 KiB, or `off` for 64 KiB pages; `full=1` reads the full snapshot, `download=1` streams attachment |
-| `/api/boot-log` | `id` from the boots list; complete currently archived boot, including cross-day parts |
-| `/api/boot-search` | `q` (1–200 characters after trimming), `offset=0`, `limit=20` (1–50); case-insensitive search across archived boots |
+| `/api/logs` | File list and detected boots with stable IDs and their saved aliases. With `task_window=<task ID>`, reads a bounded raw-serial excerpt from up to five minutes before the referenced task's last update, for a board that belongs to the task. |
+| `/api/log` | `file`; default last 64 KiB, or `off` for 64 KiB pages; `full=1` reads the full snapshot, `download=1` streams attachment. With `view=lines`, return a bounded window around `off`. With `view=preview`, return at most 128 rows from a bounded byte window, and provide `previous` and `next` cursors. |
+| `/api/boot-log` | `id` from the boots list; complete currently archived boot, including cross-day parts. With `view=preview`, page through parts using the returned `file`, `off`, and optional `before` cursor fields. |
+| `/api/boot-search` | `q` (1–200 characters after trimming), `offset=0`, `limit=20` (1–50), optional `since`, `until`, `recent=1`, `count=1`, `anchor_file`, `anchor_off`; case-insensitive search across archived boots |
 | `/api/activity` | `session_offset=0`, `event_offset=0`, `limit=50` (1–50); independent history pages. With `capture=1`, return recent serial capture and archive boundaries. |
-| `/api/commands` | Recently recorded commands for this board |
+| `/api/commands` | Recorded commands by default. `view=frequent` includes commands found in retained serial, SSH and ADB logs. `view=history` returns recognized user shell echoes with `file`, byte `off`, `kind`, `at` and `repeat_count`, newest first. Repeats in the same file are grouped before pagination; `total` counts groups and `off` points to the most recent echo. Use `offset=0` and `limit=20` (1–50) for history pages. |
 | `/api/boot-compare` | `left_key`, `left_serial`, `left_id`, `right_key`, `right_serial`, `right_id` |
+
+Both archive preview routes return `range.start`, `range.end`, and `range.size` in bytes across the selected file or boot. Use `view=preview&seek=<byte position>` for a direct jump. Positions near a line boundary are aligned to the beginning of the line. Seeking to the end reads the final page.
+
+Boot search applies the optional inclusive bounds to each line's collector-local timestamp. Use `YYYY-MM-DDTHH:MM[:SS]`. When a bound is set, lines without a collector timestamp are excluded. Results include the capture timestamp (`at`) and file position for opening the matching line. With `count=1`, `total` gives the exact match count on every page. With the default `count=0`, search can stop after the next match beyond the requested page and returns `total` if it reached the end.
+
+Search results run from newest to oldest. `recent=1` without explicit bounds selects the preceding 24 hours and returns the effective collector-local values in `bounds`. Pass the first match's `file` and `file_off` as `anchor_file` and `anchor_off` on subsequent pages and in count requests to keep new entries out of the displayed result sequence.
+
+Use `view=preview&complete=auto` on the initial request to receive small files or boots in one response. A complete response has `complete: true` and includes each row's `file` and `archive_off`, its byte position within the viewed archive. Archives over 512 KiB or 4096 rows use the regular paging cursors.
+
+`GET /api/log?key=…&serial=…&view=live` returns a bounded tail of the latest serial archive for an identified board. Rows include file-relative byte offsets and are shareable as soon as the collector writes them. The archive file and offset still address the same row after it leaves this tail. Connection-only credentials cannot access the shareable board archive.
+
+History listings identify the active entries with `current_serial_log` and `current_boot`. Preview requests use `tail=1` for the newest page and `after=<range.end>` for appended bytes across days. The response's `current` field indicates whether the requested archive is still the active entry.
 
 Boot comparison uses two explicit identities; single-board grants cannot compare
 another board. It limits each side to 4 MiB / 12000 lines and at most 1500 diff
 context rows. Full boot retrieval has no such comparison limit. The newest boot
 ID means the newest detected boundary, not necessarily a currently running board.
+
+An owner can submit `POST /api/log-alias` with `key`, `serial`, `kind`
+(`file` or `boot`), `name` (the original filename or boot ID), and `alias`
+(up to 80 characters, or empty to clear). Aliases leave file and boot IDs intact.
+Copied web links carry the board identity, filename, and byte offset in the URL
+fragment and use existing web authentication.
 
 ### Durable serial command receipt
 
@@ -318,13 +407,14 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | POST route | Main additional fields |
 | --- | --- |
 | `/api/send` | `data`; literal serial input |
-| `/api/session-send` | `sid`, `data`; serial or SSH input |
+| `/api/session-send` | `sid`, `data`; serial, SSH or ADB input |
 | `/api/adb-connect` | Open an interactive USB shell for the selected board and current connection. Returns its session ID in `sid`. |
 | `/api/ssh-connect` | Optional `title`, `ssh_user`, `ssh_password`; returns sid, session persistence policy and credential-save status; authentication rejection uses `code=ssh-authentication-failed` and nonsecret `ssh_user` |
 | `/api/session-resize` | `sid`, `cols`, `rows`; serial also requires `observed_off`, with optional `automatic` boolean, `presentation` boolean and per-page `client_id` |
 | `/api/session-close` | `sid` |
 | `/api/session-result` | `sid`, `completed`, `exit_code`; records command outcome |
-| `/api/session-takeover` | `sid`; take control of shared SSH input and dimensions |
+| `/api/session-takeover` | `sid`; take control of shared SSH or ADB input and dimensions |
+| `/api/session-release` | `sid` and current `control_revision`; the current controller returns input to the recorded original operator, or frees it when no original operator was identified |
 | `/api/input-claim` | Default: optional human `takeover=true` for console ownership. `scope="board"`, optional `ttl=300` (30–3600) claims collector-scoped execution ownership |
 | `/api/input-renew` | `ttl` and `execution_lease={id,generation,token}` for an existing board lease |
 | `/api/input-release` | Console ownership `id`, or the original board `execution_lease`; recovery additionally requires `process_stopped_confirmed=true` and a reason |
@@ -345,6 +435,8 @@ available for another caller. A primary human credential can recover a lost
 proof with `/api/input-release`, `scope="board"`, `expected_generation`,
 `process_stopped_confirmed=true` and a reason after verifying the original
 execution stopped. This does not prove the board's final contents or boot state.
+Pass `scope=serial` to read the owner visible to the serial terminal, including
+any active board reservation that takes precedence over the terminal owner.
 
 MCP exposes `claim_board`, `renew_board`, `release_board` and `get_input_owner`.
 Its bounded in-memory credential cache is keyed by the authenticated Bearer and
@@ -478,7 +570,12 @@ not the flash target. Other connection-bound operations keep their existing guar
 | Method and route | Parameters / behavior |
 | --- | --- |
 | GET `/api/flash-discover` | Human-only USB download-device discovery; returns candidate target IDs and observed target generations, without resetting or writing storage |
-| POST `/api/flash-stream` | Human-only fast mode for a detected K3 target: `target_id`, `target_generation`, `url` (`.tar.gz`/`.tgz`/`.tar`), optional `sha256`, `system_storage` (`auto` or `nvme:N`/`scsi:N`), `reset_after`, `memory_budget`, `request_id`. Streams, decompresses and writes in executor memory; writes the package GPT first; returns a durable `flash` task with `operation: stream` |
+| POST `/api/flash-stream` | Fast media write for a detected K1/K3 target. Accepts `target_id`, `target_generation`, `url` (`.tar.gz`, `.tgz`, `.tar` or `.zip`), `system_storage`, `reset_after`, `memory_budget`, and `request_id`. Set `media` to a list containing `system`, `nor`, or both. The default is `["system"]`. The executor uses the package's corresponding GPT and MTD tables. `system_storage` can identify an explicit device such as `usb:0` and is ignored for NOR-only writes. `result.media_written` reports the actual devices and byte ranges. ZIP requires HTTP Range. Optional `verify_archive: true` resolves a repository digest, or an explicit `sha256` pins the expected digest. Whole-archive verification completes during the same write pass, before any requested reset. Returns a durable `flash` task with `operation: stream` |
+| POST `/api/flash-stream` with `builtin_layout_from` | Retry a legacy tar fast flash whose `flash.builtin_layout.choices` lists layouts for all media selected from the same image. Submit the original task ID, the same `target_id` and `target_generation`, and a fresh `request_id`. Set `builtin_layout_sha256` to a listed choice, or omit it to use `recommended_sha256` when available. The retry inherits the image URL, selected media, target disk, and reset behavior. A successful retry reports `layout_source: builtin` and `verify_result: pinned-archive` |
+
+Fast flash reports compressed archive bytes in `progress.stream.read` and confirmed
+partition bytes in `progress.stream.write`. The write sample includes
+`bytes_per_second` once a rate can be measured.
 | POST `/api/flash-calibrate` | Human-only measurement for a detected K3 target: `target_id`, `target_generation`, optional `system_storage`, `measure_write` (default `true`: reads 128 MiB and writes the same bytes back), `request_id`. Returns a durable `flash` task with `operation: calibrate`; its `flash.configuration` holds the measured rates and the chosen configuration (`tuning`), which later flashes of this USB port use. `action: forget` instead removes this port's configuration and returns the one now in effect. `GET /api/flash-capabilities` reports `calibrate_supported` and `flash_configuration` |
 | POST `/api/flash-target` | Select `target_id` and expected `target_generation`; reads supported device identity/layout information and rejects a changed or ambiguous target. A board-scoped agent needs an already identified target for its board and the matching execution lease if the board is occupied |
 | GET `/api/flash-capabilities` | `key`, expected `serial`; configured execution location, supported modes and ready artifacts. With `resolve_target=1`, refresh USB presence and return `automatic_target` for the uniquely identified download target of this board. No reset, USB identity probe or storage write |
@@ -495,8 +592,10 @@ For the URL flashing disk picker, `kind=nor-backup` accepts `read_system: true` 
 `inventory_only: true` from the owner. The same preparation checks the USB board
 and, when required, loads the RAM environment. The task completes with the disk
 list in `flash.storage_inventory` and the accepted USB generation in
-`result.target_generation`. It skips the NOR
-backup and filesystem metadata sampling and does not wait for a write selection.
+`result.target_generation`. Set `include_versions: true` together with
+`inventory_only: true` to sample filesystem and system-version metadata.
+Both variants skip the NOR backup, release the target when the read ends, and
+do not wait for a write selection.
 
 NOR workspaces expose `flash.nor_before` and `flash.nor_after` with scoped download
 artifact IDs and bounded partition content metadata. Versions are embedded fields
@@ -609,6 +708,252 @@ shell commands are handled internally; API `data_b64` represents original bytes.
 Uploads may require smaller chunks when encoded commands exceed the board's
 terminal line limit. Task-based clients handle this adaptation automatically.
 
+## Browser device assistant
+
+`GET /api/device-agent` returns `available`, `configured`, `url`, and
+the Hermes container's `runtime` state. `POST /api/device-agent/config`
+accepts a model service `url` and `key`. A blank `key` retains the credential
+only for the same HTTPS origin. Responses never include the API key.
+These endpoints require the main Web credential, or loopback access on an
+instance that has no access credential set. DeckLab prepares the local Linux
+container after configuration.
+
+`POST /api/device-agent/check` checks the configured model with a generated
+image and one expected tool call. The main Web credential may send an empty
+JSON object. A device grant supplies its `key` and current `connection_id`.
+The reply reports `ready`, `runtime`, `answer` and a sanitized `model_error`
+on model failure. The check sends no board content and needs no execution lease.
+The MCP tool `check_board_visual_agent` exposes the same check for automation.
+
+`POST /api/device-agent` accepts a `message` and optional `key`, `connection_id`
+and `share_serial`. It returns `answer` and the tools called during this turn.
+With `share_serial=true`, the exact selected connection may contribute up to
+4 KiB of recent serial output to the configured model. Device inventory is
+available through a tool. Requests use the instance's primary Web credential.
+
+Send a 32-character lowercase hexadecimal `chat_id` and `request_id` to
+continue a Web chat and identify one turn. Repeating that turn returns its
+existing state. Further messages in a board chat use the same physical board,
+with its current connection. A fresh Web chat can omit both identifiers.
+Set `stream_answer: true` on a Web chat to receive updates in the saved turn's
+`answer` while its `state` is `running`. The final answer replaces the preview.
+Providers that only return a complete reply can still be used.
+
+For an owner chat, set `allow_board_commands: true` with the selected board's
+`key` and current `connection_id`. The assistant can submit a shell command on
+that identified board through the collector and return its channel, exit code,
+output and session or task ID. Assistant ADB commands run in a shared terminal
+visible in the normal ADB tab and its session archive. Automatic selection tries SSH, ADB, then serial when
+the prior attempt is confirmed to have issued no command. An unknown outcome
+is reported using the original session, task or request ID. Diagnostic grants and
+graphical test executors do not receive this tool.
+The owner Web sidebar enables command execution, recent serial output, desktop
+interaction and registered graphical runs by default when a board is selected.
+Each may be disabled for an individual message.
+Set `share_terminal: true` to let the owner assistant read recent output from an
+identified board's live ADB or SSH terminal. This setting also works with board
+commands disabled. The owner Web sidebar enables terminal observation for an
+identified board. While another operator controls input, the assistant can read
+recent serial, ADB, or SSH output and check who controls the session. A pending
+command stays unsent while control is held elsewhere. An authorized assistant can
+explicitly claim terminal input when the user's task requires it and release
+its own claim to return input to the original operator.
+
+`GET /api/device-agent/chats` lists Web chats, delegated diagnostic turns and
+graphical test runs for the current DeckLab instance. Use `q` to filter titles
+or target names and `source` (`web`, `visual`, or `diagnostics`) to filter by role.
+Pass the returned `next` as `before` for the next page.
+With `chat_id` the endpoint returns conversation turns and tool events, including
+while a turn runs. Pass `previous` as `before` for earlier messages in that
+conversation. These records require the main Web credential. The records
+contain prompts, answers and redacted tool receipts, and exclude raw tool
+responses, image bytes and typed input. A step can include `decision`, a
+short description supplied by the executing model. A saved capture advertises
+`replay_frame` and the original dimensions. The `frame_id` on an input receipt
+identifies the exact capture from which the coordinates were chosen.
+`GET /api/device-agent/frame?chat_id=…&turn_id=…&frame_id=…` returns the saved
+PNG with the same owner authorization. Each turn can retain up to 24 MiB of
+PNG data. Older steps and captures beyond the limit may lack replay frames.
+Each model exchange also records its duration and completion or failure. A
+failed exchange reports the transport failure or upstream HTTP status with
+fixed guidance. Upstream error bodies and credentials are excluded.
+
+`desktop` defaults to `none`. With `observe` or `interact`, the request pins an
+online board's `key` and `connection_id` and uses its configured Agent-enabled
+desktop. `observe` can share screenshots with the configured model.
+`interact` can also send clicks and named keys against the latest screenshot.
+Input traces include the original `request_id` and task `id` when known.
+For an assistant turn that submits a registered graphical run, set
+`allow_visual_cases=true` with `desktop=none` and the identified board's current
+`key` and `connection_id`. DeckLab starts the same background run used by the
+case library and external MCP. The assistant turn records the returned run ID.
+Optional `assertion` (up to 2000 characters) turns either desktop mode into a
+graphical test with `verdict` equal to `PASS`, `FAIL`, or `INCONCLUSIVE`.
+The verdict requires a screenshot after the last input, if any. Interactive
+tests also require a confirmed input. Desktop runs report
+`desktop_cleanup_confirmed` once a session grant was issued.
+The graphical test runner receives only the selected desktop's tools and a
+verdict tool. Each graphical run has a separate, read-only archive.
+
+`POST /api/board-agent` delegates a diagnostic turn to the same assistant. Use
+a device-scoped bearer grant and the selected board's current `key` and
+`connection_id`. Send `message` and optionally `share_serial` (default `false`).
+The assistant sees that board only. This route uses cached device status and,
+when shared, recent UART output. It returns `answer` and `tools`.
+
+`POST /api/board-visual-test` runs the same visual assertion from a scheduled
+job. It requires a device-scoped bearer grant, the board's current `key` and
+`connection_id`, and the `execution_lease` from a successful board-scope
+`/api/input-claim`. Send `message`, `assertion` and `desktop` (`observe` or
+`interact`). DeckLab holds a separate desktop session for the round and
+checks the occupation before each screenshot and input. The response contains
+the verdict, tool receipts and desktop cleanup status. The caller retains
+responsibility for releasing the occupation at the end of the job.
+Set `initial_setup: true` to require the GNOME initial-setup desktop verified
+over USB. This uses the board's existing Agent desktop authorization, obtains
+temporary connection settings from the verified board, and rejects other login
+stages. The saved desktop connection stays available for tests after login.
+To archive consecutive cases as one conversation, reuse a fresh 32-character
+lowercase hexadecimal `chat_id` for the batch. The first request may set
+`run_title`. DeckLab accepts later cases only from the same board and device
+grant. Each visual case starts with fresh model conversation history. Its
+response includes the configured model and image reference in `agent_runtime`.
+When the model request fails, the result includes `model_error.code`, with
+values `timeout`, `dns`, `tls`, `connection`, `proxy-config`, `invalid-response`, or `http`.
+An `http` error includes the provider's numeric status in
+`model_error.http_status`. This lets a batch detect a common provider failure
+before retrying additional cases.
+If the local runtime remains unavailable after a short readiness wait, the
+result contains `runtime_error` and confirms that no desktop session was opened.
+A caller that requests `include_screenshot=true` receives `screenshot.frame`
+and `screenshot.png_base64` for the latest capture, when available. Input
+invalidates the preceding capture as the final image. The response can also
+include up to four input observations in `screenshots_before_input`, with at
+most 6 MiB of aggregate Base64 data for those observations. Each input trace
+includes the associated `frame_id` and action. Named keys and key combinations
+can appear in receipts. Typed text and individual printable keys are omitted.
+All evidence inherits the authorization of the same board and execution lease.
+The collector's `/api/desktop/reserved-close` is internal to the broker and
+allows cleanup of that round's session even when the board disconnects.
+
+The MCP tools `diagnose_board` and `run_board_visual_test` use these routes.
+They need the current `connection_id` from `list_devices`. For a graphical test,
+use `claim_board` in the same MCP service or supply the job's existing lease
+proof. The tool defaults to `observe`. Use `interact` for authorized input.
+
+If the response to an interactive test is lost, inspect the board's current
+desktop and task receipts before deciding whether to run it again.
+
+Example graphical test body. Get the board key and current connection from
+`GET /api/devices`.
+
+```json
+{
+  "message": "Open the settings menu and inspect the page title.",
+  "assertion": "The settings screen displays the Network tab.",
+  "key": "board-example",
+  "connection_id": "current-connection-id",
+  "desktop": "interact"
+}
+```
+
+### Registered graphical cases
+
+`GET /api/visual-case-catalog` returns the registered `gui_checks` and their
+revision. The station loads `visual-cases.json` from its runtime data directory,
+then checks the Linux system configuration folder and the installer catalogue.
+Each case has a unique `id` for selection and archived evidence. Each case with
+`session: "login"` must also declare its GNOME action in `login_action`.
+Setup and desktop cases omit this field.
+
+| `login_action` | What the runner verifies |
+| --- | --- |
+| `reject-password` | GDM rejects an incorrect password and leaves the greeter active. |
+| `sign-in` | The configured test account signs in and reaches an active desktop. |
+| `lock-unlock` | The session locks, then the test account unlocks the same desktop. |
+| `logout-login` | The account logs out and signs in to a new session. |
+
+The group runs these actions in table order before running desktop cases.
+Organizations can keep their existing case IDs when adding `login_action` to their catalogue.
+
+The catalogue includes station-managed custom desktop cases. `POST /api/visual-case-definition`
+is private Web access. `action=draft` accepts `description` and optional current
+`title`, `steps` and `assertion` in a `current` object. `action=save` saves the three
+reviewed fields. Include `case_id` and `version` to update a custom case. Custom cases
+run by exact ID and do not alter the bundled release groups.
+`POST /api/visual-case-run` starts a background run under a board occupation.
+Send the board `key` and current `connection_id`, the catalogue `revision`,
+the `stage` (`setup`, `desktop`, `login`, or `post-setup`), and a new lowercase hexadecimal
+32-character `run_id`. Omit `case_id` to select the entire stage.
+An existing device-granted scheduler can pass its `execution_lease` for one
+desktop case. The runner verifies and reuses that proof. The scheduler owns release
+and can resume it after a terminal response with `lease_reusable=true`.
+Set `camera_test_card=true` only after confirming that the camera is connected
+and aimed solely at the test card. A desktop case with a media sample uses the
+catalogue's `media_test_user`, the account's live GNOME session, and the pinned
+samples installed on the station. Preparation checks the original files,
+uploads missing samples, and compares the board's SHA-256 readback before
+the Agent uses a sample. The run records these operations under `media`.
+If the first read-only ADB request is rejected before execution, preparation
+can use UART on the same board and lease. The receipt records the boot ID and
+command transport. Unknown command results keep the original lease for review.
+`GET /api/visual-case-run?run_id=…` reads the original run. Use the same ID
+after a transport error. Results record requirements, case definitions, model,
+verdicts, screenshot references, and the board release outcome. The runner
+archives Agent cases in one chat using the run ID. Prerequisite-dependent
+cases report `INCONCLUSIVE` when their runner or hardware is unavailable.
+Private Web clients can use `GET /api/visual-case-run?serial=…` for the board's
+history and pass the returned `next` value as `before` for older results.
+`GET /api/visual-case-screenshot?run_id=…&case_id=…` returns the final PNG
+with the same authorization as the run. The owner and the device grant that
+started a run can read that run.
+Add `before=1` through `before=4` to fetch a frame recorded before input.
+The case's `input_observations` array identifies the available frames.
+
+`GET /api/visual-case-replay?run_id=…&case_id=…` returns the case instructions,
+assertion, result and ordered execution steps. Supply `frame_id` for one
+archived PNG as `png_base64` plus its dimensions and ID. The `frames` map
+lists the available image IDs. For existing runs, DeckLab reuses retained
+evidence when its frame ID matches. The MCP tool
+`get_visual_case_replay` returns the same step data and sends a requested
+PNG as image content. The primary credential and device-scoped grants for the
+recorded board can review a registered case, including runs started in the
+Web UI. A case result is readable once archived. This endpoint reads stored
+data and has no desktop or board side effects.
+With `frame_id` and `format=png`, the HTTP endpoint returns the archived PNG directly.
+
+`GET /api/visual-login-account?key=…&connection_id=…` returns the configured
+test username, `password_saved`, and `allow_mcp` for the selected board.
+`POST /api/visual-login-account` takes the same board identity fields.
+Use `action="save"` with `username`, `password` and optional `allow_mcp`.
+An empty password reuses the saved password when the username matches.
+Use `action="remove"` to remove the account. Only the primary access
+credential can manage this configuration. Use HTTPS or the control host's
+loopback interface when supplying a new password.
+
+For `stage="login"` the local executor verifies the USB-bound GNOME System
+Login endpoint, uses the saved account and checks actual session and GDM
+state. The run retains screenshots and operation receipts. It keeps the
+password local to the board input path. The device assistant and device MCP
+grants can launch this stage when the owner enables `allow_mcp` for the board.
+
+`stage="post-setup"` runs all registered login and desktop cases under the same
+board occupation and archive. Omit `case_id`. Start with the dedicated GNOME
+account signed out. The desktop cases reuse the RDP connection authenticated
+by the login stage. `login.desktop_handoff` records its boot and session IDs.
+The runner checks the original GNOME session before each desktop case. Media
+preparation checks the same boot and session before writing. An unconfirmed
+desktop input stops the run and keeps the board occupation for reconciliation.
+Setup and combined runs record the installed package-set digest, kernel
+release, and boot ID before and after the cases in `release_identity`.
+The board-command task IDs let the caller retrieve both original readbacks.
+The run records an identity error when a readback fails or the values change.
+
+The matching MCP tools are `list_visual_cases`, `start_visual_case_run`,
+and `get_visual_case_run`.
+
+## Web sharing and Agent grants
+
 Control owns GET `/api/access`, `/api/agent-grants` and POST `/api/agent-share`,
 `/api/agent-revoke`, `/api/share-link`. Agent grants cannot mint further grants.
 Authenticated browser-share recipients can manage agent grants; creating a
@@ -619,7 +964,7 @@ and command examples; do not call the collector's internal revocation endpoint.
 
 | Control route | Payload / response |
 | --- | --- |
-| GET `/api/access` | `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open`, `lan_hosts`, `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`; UI capability hints and host language default |
+| GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open`, `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`; UI capability hints and host language default |
 | GET `/api/agent-grants` | `grants` metadata, at most 200 newest rows; includes revoked rows and never returns token secrets |
 | POST `/api/agent-share` | `scope=all`, `device`, or `connection`; device scope requires nonempty `serial` (at most 128 characters); connection scope requires live `key` and expected `connection_id`; returns `token` once and `grant` metadata |
 | POST `/api/agent-revoke` | Grant `id` (16 lowercase hex characters); returns `id`, `revocation_generation`, `sessions_closed` and `revocation_pending`; repeat calls query/reconcile the same revocation |
@@ -688,9 +1033,8 @@ hardware-identity validation, duplicate checks and human archive-association
 rules; missing metadata never fabricates a serial. Arbitrary non-POSIX consoles
 can use manual mode and the raw terminal instead.
 
-The hosted client `/decklabctl.py` and skill `/skills/decklab-board/SKILL.md` are
-public downloads. Skill content defaults to English; `?lang=zh-CN` selects
-Chinese, and `?lang=en` explicitly selects English. Both return UTF-8 Markdown.
+The reference CLI is available for download at `/decklabctl.py`. AI clients
+connect to the Streamable HTTP endpoint at `/mcp` using a Bearer token.
 `/healthz` and API routes require the selected access mode's
 credential. Browser share links last 24 hours; agent grants default to no expiry
 and remain revocable. Query parameters are URL-encoded; POST JSON uses actual
@@ -700,9 +1044,10 @@ booleans, not strings such as `"true"`.
 
 `/mcp` is the same-origin Streamable HTTP endpoint, independently of the
 `/api/*` JSON API. It accepts MCP protocol messages without rewriting their
-actor or JSON-RPC fields. Every caller supplies its own revocable Agent Bearer
-grant; owner passwords, browser share cookies and anonymous access do not grant
-MCP access. The SDK runs on a private loopback endpoint managed by control.
+actor or JSON-RPC fields. Board clients use a revocable Agent Bearer grant.
+Trusted owner clients can use the configured primary Bearer token on the
+built-in HTTPS listener. Browser cookies and anonymous access are excluded.
+The SDK runs on a private loopback endpoint managed by control.
 `mcp_enabled` reports current server availability; when unavailable, terminal
 and log API access continue. Clients only configure the public URL and token.
 See [MCP deployment and client configuration](../modules/mcp.md).
@@ -774,11 +1119,22 @@ to Agent tokens. Downloading never prepares or writes a board.
 
 `GET /api/desktop/sessions?key=...&serial=...` reports configured support, display and managed sessions. Owner responses also include redacted connection metadata and the existing settings revision for the device connection form. `POST /api/desktop/discover` identifies VNC/RDP on at most four known board IPs and fixed ports, without authentication or graphical input. The human owner may instead supply an explicit `host`, `port`, and `provider`. An RDP request for 3389 or 3390 checks both ports on that host; custom RDP ports and VNC check only the supplied port. Agent grants cannot choose arbitrary targets. `POST /api/desktop/configure` is owner-only and saves the selected device into the existing private desktop settings document with revision checking, preserving other devices and original reservation constraints. It applies that binding without restarting the collector; an active graphical session must first be explicitly closed. Newly observed RDP pins are saved only by the owner configure action. New Web connections default to accepting the current certificate for the selected endpoint. Choosing fixed SHA-256 enables fingerprint checking on subsequent connections. Discovery alone never saves trust. Passwords and credential-bearing URLs are never returned. `POST /api/desktop/open` uses the same board selector and opens one server-managed native connection. `GET /api/desktop/frame` adds `sid` and the Web `client_id`, and returns PNG plus frame ID, dimensions, scale, display kind and capture time. Connection-scoped Agent grants are denied.
 
+`POST /api/desktop/configure` also accepts `transport: "usb"` with `provider: "rdp"` for Debian GNOME or `provider: "vnc"` for Bianbu LXQt. Omit host, port, credentials and certificate settings for USB. On open, DeckLab discovers the board-local service over a verified USB ADB connection. For USB RDP it pins the certificate read from the board for that session. Session metadata includes the actual `provider` and `transport`.
+
+`GET /api/desktop/preview` requires the main Web credential and `key`, `serial`, and the active `connection_id`. On an instance without a credential, the route accepts only loopback requests. It reads the existing session and returns `state` (`waiting`, `busy` or `watching`). `watching` includes `png_base64` and the active session's `provider` and `transport`. The response contains no frame ID or session ID and preserves the session owner's observation and input state.
+
 `POST /api/desktop/quick-open` is the Web owner's automatic connection entry.
 For supported images it uses a verified USB ADB connection to identify the board
 and its desktop setup state. See [remote desktop setup](../modules/remote-desktop.md).
 
+Send `system_login: true` to require the verified system remote login entry,
+even when the saved desktop targets an already signed-in desktop. The setup
+still checks the board identity, connection, and reservation. An unavailable
+system login returns 409. The saved desktop remains available for later use.
+
 `POST /api/desktop/input` requires `sid`, `frame_id`, `request_id`, `action` and its parameters: click `{x,y,button}`, scroll `{x,y,steps}` (positive down), key `{keys}`, or text `{text}`. It returns 202 and the original task. Poll `/api/task`; input delivery does not prove application effect. Mode/attachment changes invalidate observations; uncertain input requires a new observation, never a new write request. Typed text/images are not stored in task history.
+
+The owner can use `action: "secret"` with `{text}` on a certificate-pinned FreeRDP system-login session opened by the same `client_id`. This sends keyboard input without clipboard transfer. Use it only after confirming the target's password prompt. Agent grants and the MCP tool cannot request this action. Neither the typed value nor an unkeyed digest of it is kept in the task record.
 
 `POST /api/desktop/close` closes the attachment and releases its input ownership. Human Web access may explicitly set `takeover:true` to disconnect the exact old session after reviewing its board/display; Agent access cannot close another grant's session. Browser JSON POSTs use the common per-page `client_id`; frame GETs pass that ID explicitly.
 
@@ -821,3 +1177,5 @@ of request-ID replay. Disconnect/revocation releases input; unconfirmed input
 or cleanup closes the native connection. Summaries omit keys, text and images.
 
 Managed external devices query the **original console**, not DeckLab, at `GET /api/ops/v1/devices`; activity updates go to that console's `/api/ops/v1/devices/<device>/reservations/<lease>`. These are integration dependencies, not additional DeckLab public routes. See [desktop configuration and reservation boundaries](../modules/remote-desktop.md).
+
+主访问身份可以对 `POST /api/flash-target` 提交 `action=eeprom-read` 或 `eeprom-save`，通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。

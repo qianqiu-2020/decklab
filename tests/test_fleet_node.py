@@ -1,0 +1,398 @@
+"""Outbound work delivery with real collector routes, SQLite leases and an isolated fake serial writer."""
+import base64
+import io
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+from urllib.parse import urlsplit
+
+from decklab_core import web
+from decklab_core.board_ownership import ownership_for
+from decklab_core.devices import Manager
+from decklab_core.fleet_node import FleetNode, center_origin
+from decklab_core.fleet_node_execution import FleetError, StationExecutor
+from decklab_core.storage import Store
+
+
+class Collector:
+    def __init__(self, manager, devices):
+        self.manager = manager
+        self.devices = devices
+        self.calls = []
+        self.lose_after = ''
+        self.strip_fleet_header = False
+
+    def connection(self, timeout):
+        def send(method, route, body, headers):
+            path = urlsplit(route).path
+            self.calls.append((path, method))
+            if path == '/api/devices':
+                result, status = json.dumps({'devices': self.devices}).encode(), 200
+            else:
+                handler = web.Handler.__new__(web.Handler)
+                handler.server = SimpleNamespace(manager=self.manager)
+                handler.headers = {**headers, 'Content-Length': str(len(body or b''))}
+                if self.strip_fleet_header:
+                    handler.headers.pop('X-DeckLab-Fleet', None)
+                handler.path = route
+                handler.rfile, handler.wfile = io.BytesIO(body or b''), io.BytesIO()
+                handler.send_response = mock.Mock()
+                handler.send_header, handler.end_headers = mock.Mock(), mock.Mock()
+                if method == 'POST':
+                    handler.do_POST()
+                else:
+                    handler.do_GET()
+                status = handler.send_response.call_args.args[0]
+                result = handler.wfile.getvalue()
+            if path == self.lose_after:
+                self.lose_after = ''
+                raise TimeoutError()
+            conn.getresponse = lambda: SimpleNamespace(status=status, read=io.BytesIO(result).read)
+        conn = SimpleNamespace(request=send, close=lambda: None)
+        return conn
+
+
+class FleetNodeTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.store = Store(str(self.base / 'registry.sqlite3'))
+        self.addCleanup(self.store.close)
+        self.store.bind({'serial': 'FLEET-TEST', 'serial_source': 'eeprom-onie', 'identity_status': 'confirmed'},
+                        'fake-usb', 'fake-tty', 'board')
+        self.manager = Manager(self.store)
+        self.addCleanup(self.manager.close)
+        self.device = self.manager.resolve('board')
+        self.device.fd, self.device.present = 98765, True
+        self.sn, self.cid = self.device.serial, self.device.connection_id
+        self.rows = [{'key': 'board', 'serial': self.sn, 'connection_id': self.cid, 'alive': True,
+                      'info': {'identity_status': 'confirmed', 'model': 'Example A'}}]
+        self.collector = Collector(self.manager, self.rows)
+        self.enroll_calls = []
+        def transport(url, route, token, body):
+            self.enroll_calls.append((url, route, token, body))
+            return {'node_id': 'f' * 32}
+        self.node = FleetNode(self.base, self.collector.connection, transport=transport)
+        self.addCleanup(self.node.close)
+        self.node.start = lambda: self.node
+        self.aid = secrets.token_hex(16)
+        self.invite = secrets.token_urlsafe(32)
+
+    def register(self):
+        self.node.enroll('https://center.example.test', self.invite, 'Test station')
+        self.node.configure(paused=False, share_all=False, shared_serials=[self.sn], revision=1)
+        self.executor = StationExecutor(self.node._db, self.collector.connection, self.node._lock)
+
+    def cmd(self, op, args=None):
+        return {'command_id': secrets.token_hex(16), 'allocation_id': self.aid, 'resource_id': self.sn,
+                'serial': self.sn, 'connection_id': self.cid, 'kind': op, 'args': args or {}}
+
+    def send(self, cmd):
+        return self.executor.process(cmd, self.node._config_locked)
+
+    def claim(self, cap=None):
+        return self.cmd('claim', {'ttl': 90, 'project': 'test', 'capabilities': cap or ['serial']})
+
+    def test_idle_install_without_db_and_registration_retry_same_private_secret(self):
+        self.assertFalse(self.node.start().snapshot()['enrolled'])
+        self.assertFalse(self.node.path.exists())
+        deliver = self.node.transport
+        def lost(*args):
+            deliver(*args)
+            raise FleetError('unknown', 502)
+        self.node.transport = lost
+        with self.assertRaises(FleetError):
+            self.node.enroll('https://center.example.test', self.invite, 'Test station')
+        self.node.transport = deliver
+        self.register()
+        self.assertEqual(self.enroll_calls[0], self.enroll_calls[1])
+        self.assertNotIn(self.invite, self.node.path.read_bytes().decode('ascii', 'ignore'))
+        self.assertNotIn('token', self.node.snapshot())
+        if os.name == 'posix':
+            self.assertEqual(self.node.path.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(FleetError) as stale:
+            self.node.configure(paused=True, share_all=True, shared_serials=[], revision=1)
+        self.assertEqual(stale.exception.status, 409)
+        self.assertFalse(self.node.snapshot()['share_all'])
+
+    def test_unverified_and_duplicate_serials_stay_private(self):
+        self.register()
+        self.rows.append({**self.rows[0], 'serial': 'SECRET'})
+        self.assertEqual([r['id'] for r in self.executor.inventory(self.node.snapshot())], [self.sn])
+        self.rows.append(dict(self.rows[0]))
+        self.assertEqual(self.executor.inventory(self.node.snapshot()), [])
+        self.rows.pop()
+        self.rows[0]['info']['identity_status'] = 'provisional'
+        self.assertEqual(self.executor.inventory(self.node.snapshot()), [])
+
+    def test_replicas_compare_revision_under_the_same_config_lock(self):
+        other = FleetNode(self.base, self.collector.connection, transport=self.node.transport)
+        self.addCleanup(other.close)
+        self.register()
+        revision = other.snapshot()['revision']
+        def edit(pair):
+            instance, name = pair
+            try:
+                instance.configure(revision=revision, paused=False, share_all=False, shared_serials=[name])
+                return 'saved'
+            except FleetError as error:
+                return error.status
+        with ThreadPoolExecutor(2) as workers:
+            results = list(workers.map(edit, [(other, 'A'), (self.node, 'B')]))
+        self.assertCountEqual(results, ['saved', 409])
+        self.assertEqual(self.node.snapshot()['revision'], revision + 1)
+        self.assertEqual(self.node.snapshot()['shared_serials'], other.snapshot()['shared_serials'])
+
+    def test_acknowledged_transcript_outbox_expires_but_keeps_command_identity(self):
+        self.register()
+        self.node.transport = lambda *args: {'commands': []}
+        cmd = self.cmd('terminal-read', {'session_id': 'serial'})
+        with mock.patch.object(self.executor, 'execute', return_value={'data_b64': 'YWJj'}):
+            read = self.send(cmd)
+        self.node.sync()
+        with self.node._db:
+            self.node._db.execute('UPDATE commands SET acknowledged=? WHERE id=?',
+                                  (int(time.time()) - 901, cmd['command_id']))
+        self.node.sync()
+        expired = self.send(cmd)
+        self.assertEqual(expired['command_id'], read['command_id'])
+        self.assertEqual(expired['result'], {'expired': True})
+
+    def test_real_collector_lease_is_atomic_and_recovery_visible_after_lost_receipt(self):
+        self.register()
+        claim = self.claim()
+        self.collector.lose_after = '/api/input-claim'
+        receipt = self.send(claim)
+        self.assertEqual(receipt['status'], 'ok', receipt)
+        self.assertNotIn('token', json.dumps(receipt))
+        owner = ownership_for(self.manager).current(self.sn)
+        self.assertTrue(owner['actor'].startswith('fleet/test/'))
+        self.assertEqual(self.send(claim), receipt)
+        self.assertEqual(self.collector.calls.count(('/api/input-claim', 'POST')), 1)
+        # Failure after collector COMMIT but before persisting our receipt.
+        with self.node._db:
+            self.node._db.execute('UPDATE commands SET receipt=NULL WHERE id=?', (claim['command_id'],))
+        self.assertEqual(self.send(claim), receipt)
+        self.assertEqual(ownership_for(self.manager).current(self.sn), owner)
+        self.assertEqual(self.send(self.cmd('release'))['status'], 'ok')
+        self.assertIsNone(ownership_for(self.manager).current(self.sn))
+        self.assertEqual(self.send(self.claim())['status'], 'unknown')
+        self.assertIsNone(ownership_for(self.manager).current(self.sn))
+
+    def test_collector_blocks_claim_proof_over_public_proxy(self):
+        self.register()
+        self.collector.strip_fleet_header = True
+        self.assertEqual(self.send(self.claim())['status'], 'failed')
+        self.assertIsNone(ownership_for(self.manager).current(self.sn))
+
+    def test_stale_identity_or_local_busy_cannot_allocate(self):
+        self.register()
+        cmd = self.claim()
+        cmd['connection_id'] = 'old'
+        self.assertEqual(self.send(cmd)['status'], 'failed')
+        first = ownership_for(self.manager).claim(self.sn, 'other')
+        self.assertEqual(self.send(self.claim())['status'], 'busy')
+        self.assertEqual(ownership_for(self.manager).current(self.sn)['id'], first['input_owner']['id'])
+        self.assertIsNone(self.node._db.execute('SELECT 1 FROM allocations WHERE id=?', (self.aid,)).fetchone())
+
+    def test_flash_import_preview_and_commit_once_on_allocation(self):
+        from email.message import Message
+        from decklab_core.flash_runner import FlashBook
+        from test_flash_integration import FakeFlashExecutor
+
+        self.register()
+        self.manager.flash_executor = FakeFlashExecutor()
+        self.manager.flash_book = FlashBook({'boards': {self.sn: {
+            'binding_revision': 7, 'profile': 'fixture-board', 'profile_data': {},
+            'console': {'provider': 'none'},
+            'flash': {'argv': [sys.executable], 'endpoint': 'fixture-disk', 'allow_agent': True,
+                      'device': {'port_path': [1, 4]}}}}})
+        self.assertIn('flash', self.executor.inventory(self.node.snapshot())[0]['capabilities'])
+        self.assertEqual(self.send(self.claim(['flash']))['status'], 'ok')
+        def start(kind, **params):
+            return self.cmd('task-start', {'kind': kind, 'params': params})
+        def finish(cmd):
+            submitted = self.send(cmd)
+            self.assertEqual(submitted['status'], 'ok', submitted)
+            tid = submitted['result']['task_id']
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                reply = self.send(self.cmd('task-get', {'task_id': tid}))
+                self.assertEqual(reply['status'], 'ok', reply)
+                task = reply['result']
+                if task['state'] not in ('running', 'queued'):
+                    self.assertEqual(task['state'], 'completed', task)
+                    return task
+                time.sleep(.01)
+            self.fail('simulated task did not finish')
+
+        disallowed = ('https://other.example.test/k3/test.bin',
+                      'https://images.example.test/repository/image/k3/%252e%252e/secret.bin')
+        conf = {'DECKLAB_IMAGE_INTERNAL_BROWSE': 'https://images.example.test'}
+        with mock.patch.dict(os.environ, conf), mock.patch('decklab_core.image_download.ImageConnection') as transport:
+            for url in disallowed:
+                self.assertEqual(self.send(start('image-download', url=url))['status'], 'failed')
+            transport.assert_not_called()
+            url = 'https://images.example.test/repository/image/k3/fixture.bin'
+            resp = transport.return_value.getresponse.return_value
+            resp.status = 302
+            resp.getheader.side_effect = lambda key, default=None: disallowed[0] if key == 'Location' else default
+            redir = self.send(start('image-download', url=url))
+            tid = redir['result']['task_id']
+            for _ in range(500):
+                rejected = self.send(self.cmd('task-get', {'task_id': tid}))['result']
+                if rejected.get('state') == 'failed':
+                    break
+                time.sleep(.01)
+            self.assertEqual(rejected.get('state'), 'failed')
+            self.assertEqual(transport.call_count, 1)
+            resp.status, resp.headers = 200, Message()
+            resp.headers['Content-Length'] = '4'
+            resp.getheader.side_effect = resp.headers.get
+            resp.read.side_effect = io.BytesIO(b'data').read
+            download = start('image-download', url=url)
+            artifact = finish(download)['result']['artifact']['id']
+            self.assertEqual(self.send(start('image-download', url=url))['result']['task_id'],
+                             self.send(download)['result']['task_id'])
+        caps = self.send(self.cmd('flash-capabilities'))['result']
+        self.assertEqual(caps['artifacts'][0]['id'], artifact)
+        self.assertEqual(caps['binding_revision'], 7)
+        self.assertEqual(self.send(start('flash', plan_id='a' * 24, binding_revision=7))['status'], 'failed')
+        plan = finish(start('flash-preview', artifact_id=artifact, mode='partitions',
+                            selections=[{'storage': 'nvme', 'partition': 'rootfs'}]))['result']['plan']
+        self.assertEqual(self.manager.flash_executor.executions, [])
+        self.assertEqual(plan['writes'][0]['storage'], 'nvme')
+        for injected in ({'target_id': 'a' * 24}, {'actor': 'web'}, {'connection_id': 'other'}):
+            self.assertEqual(self.send(start('flash', plan_id=plan['id'], binding_revision=7, **injected))['status'], 'failed')
+        self.assertEqual(self.send(start('flash', plan_id=plan['id'], binding_revision=8))['status'], 'failed')
+        self.collector.lose_after = '/api/task-start'
+        commit = start('flash', plan_id=plan['id'], binding_revision=7)
+        self.assertEqual(finish(commit)['state'], 'completed')
+        self.assertEqual(finish(commit)['state'], 'completed')
+        self.assertEqual(len(self.manager.flash_executor.executions), 1)
+        # Some loaders inspect storage after preparation, then wait for a
+        # second selection on the same task and original board reservation.
+        actor = ownership_for(self.manager).current(self.sn)['actor']
+        image = self.manager.artifacts.create('upload', 'second.bin', 4, actor, self.sn)['id']
+        self.manager.artifacts.append(image, 0, b'data', actor, self.sn)
+        self.manager.artifacts.seal(image, actor, self.sn)
+        plan = finish(start('flash-preview', artifact_id=image, mode='partitions'))['result']['plan']
+        operation = start('flash', plan_id=plan['id'], binding_revision=7)
+        tid = self.send(operation)['result']['task_id']
+        for _ in range(200):
+            current = self.send(self.cmd('task-get', {'task_id': tid}))['result']
+            if current['progress'].get('phase') == 'awaiting-selection':
+                break
+            time.sleep(.01)
+        layout = current['flash']['inspection']['layout_digest']
+        args = {'task_id': tid, 'layout_digest': layout}
+        selected = self.send(self.cmd('flash-selection', {**args, 'preview': True, 'selections': [
+            {'storage': 'nvme', 'partition': 'rootfs', 'artifact_id': image}]}))
+        self.assertEqual(selected['status'], 'ok', selected)
+        self.assertEqual(len(self.manager.flash_executor.executions), 1)
+        selection = self.cmd('flash-selection', {**args, 'preview': False, 'plan_id': selected['result']['plan']['id']})
+        self.collector.lose_after = '/api/flash-selection'
+        confirmed = self.send(selection)
+        self.assertEqual(confirmed['status'], 'ok', confirmed)
+        self.assertEqual(self.send(selection), confirmed)
+        self.assertEqual(finish(operation)['state'], 'completed')
+        self.assertEqual(len(self.manager.flash_executor.executions), 2)
+        self.assertEqual(self.send(self.cmd('release'))['status'], 'ok')
+
+    def test_session_input_not_repeated_after_crash_and_cannot_escape_board(self):
+        self.register()
+        self.assertEqual(self.send(self.claim())['status'], 'ok')
+        self.assertEqual(self.send(self.cmd('terminal-open', {'channel': 'ssh'}))['status'], 'failed')
+        receipt = self.send(self.cmd('terminal-open', {'channel': 'serial'}))
+        self.assertEqual(receipt['result']['session_id'], 'serial', receipt)
+        write = self.cmd('terminal-write', {'session_id': 'serial', 'text': 'whoami\n'})
+        with mock.patch.object(self.device, '_write', return_value=(True, '')) as effect:
+            one = self.send(write)
+            self.assertEqual(one['status'], 'ok', one)
+            self.assertEqual(self.send(write), one)
+            self.assertEqual(effect.call_count, 1)
+            with self.node._db:
+                self.node._db.execute('UPDATE commands SET receipt=NULL WHERE id=?', (write['command_id'],))
+            self.assertEqual(self.send(write)['status'], 'unknown')
+            self.assertEqual(effect.call_count, 1)
+        wrong = self.cmd('terminal-read', {'session_id': 'serial'})
+        wrong['resource_id'] = 'other-board'
+        self.assertEqual(self.send(wrong)['status'], 'failed')
+        self.assertEqual(self.send(self.cmd('release'))['status'], 'busy')
+        self.assertEqual(self.send(self.cmd('terminal-close', {'session_id': 'serial'}))['status'], 'ok')
+        self.assertEqual(self.send(self.cmd('release'))['status'], 'busy')
+
+    def test_pause_and_expired_delivery_never_claim(self):
+        self.register()
+        self.node.configure(revision=2, paused=True, share_all=True, shared_serials=[])
+        self.assertEqual(self.send(self.claim())['status'], 'busy')
+        cmd = self.claim()
+        cmd['valid_until'] = int(time.time()) - 1
+        self.assertEqual(self.send(cmd)['result']['code'], 'not-issued')
+        self.assertEqual(self.collector.calls.count(('/api/input-claim', 'POST')), 0)
+
+    def test_delayed_minimum_lease_expires_at_original_deadline(self):
+        self.register()
+        claim = self.claim()
+        claim['args']['ttl'] = 30
+        claim['valid_until'] = int(time.time()) + 17
+        reply = self.send(claim)
+        self.assertEqual(reply['status'], 'ok')
+        self.assertEqual(ownership_for(self.manager).current(self.sn)['expires'], claim['valid_until'])
+
+    def test_serial_offsets_start_at_open_and_survive_restarts(self):
+        self.register()
+        self.device.history_loaded = True
+        self.device.buf.extend(b'before this allocation\n')
+        self.assertEqual(self.send(self.claim())['status'], 'ok')
+        self.assertEqual(self.send(self.cmd('terminal-open', {'channel': 'serial'}))['status'], 'ok')
+        self.device.buf.extend(b'first\n')
+        self.executor = StationExecutor(self.node._db, self.collector.connection, self.node._lock)
+        self.assertEqual(self.send(self.cmd('terminal-open', {'channel': 'serial'}))['status'], 'ok')
+        def read(offset=0):
+            reply = self.send(self.cmd('terminal-read', {'session_id': 'serial', 'offset': offset}))
+            self.assertEqual(reply['status'], 'ok', reply)
+            data = reply['result']
+            return base64.b64decode(data['data_b64']), data['off']
+        self.assertEqual(read(), (b'first\n', 6))
+        self.device.buf.extend(b'second\n')
+        self.assertEqual(read(6), (b'second\n', 13))
+        # On upgrade older rows have no visibility boundary. Their first read
+        # starts a new cursor that subsequent calls preserve.
+        with self.node._db:
+            self.node._db.execute('UPDATE terminals SET start_offset=NULL')
+        self.assertEqual(read(), (b'', 0))
+        self.device.buf.extend(b'new\n')
+        self.assertEqual(read(), (b'new\n', 4))
+
+    def test_expiry_while_fetching_console_discards_read(self):
+        self.register()
+        self.assertEqual(self.send(self.claim())['status'], 'ok')
+        self.assertEqual(self.send(self.cmd('terminal-open', {'channel': 'serial'}))['status'], 'ok')
+        request = self.executor.request
+        def expire_after_read(path, *args, **kwargs):
+            result = request(path, *args, **kwargs)
+            if path == '/api/session':
+                with self.store.db:
+                    self.store.db.execute('UPDATE board_input_owners SET expires=0 WHERE serial=?', (self.sn,))
+            return result
+        with mock.patch.object(self.executor, 'request', side_effect=expire_after_read):
+            receipt = self.send(self.cmd('terminal-read', {'session_id': 'serial'}))
+        self.assertEqual(receipt['result']['code'], 'stale-lease', receipt)
+        self.assertNotIn('data_b64', receipt['result'])
+
+    def test_origin_rejects_credentials_downgrade_and_embedded_paths(self):
+        for bad in ('http://center.example.test', 'https://u:p@example.test', 'https://example.test/x', 'file:///tmp',
+                    'https://example.test/?password=x', 'https://example.test/#fragment'):
+            with self.subTest(bad=bad), self.assertRaises(FleetError):
+                center_origin(bad)
+        self.assertEqual(center_origin('http://127.0.0.1:8898/'), 'http://127.0.0.1:8898')

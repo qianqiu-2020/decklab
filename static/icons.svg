@@ -7,6 +7,13 @@
 <symbol id="i-search" viewBox="0 0 24 24"><path stroke="none" d="M0 0h24v24H0z" fill="none"/>
   <path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0" />
   <path d="M21 21l-6 -6" /></symbol>
+<symbol id="i-search-terminal" viewBox="0 0 24 24">
+  <circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M8 7l3 3-3 3"/>
+</symbol>
+<symbol id="i-search-archive" viewBox="0 0 24 24">
+  <path d="M14 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9l3 3v4M8 8h4m-4 4h3"/>
+  <circle cx="16" cy="15" r="3.5"/><path d="m18.5 17.5 3 3"/>
+</symbol>
 <symbol id="i-log" viewBox="0 0 24 24"><path stroke="none" d="M0 0h24v24H0z" fill="none"/>
   <path d="M14 3v4a1 1 0 0 0 1 1h4" />
   <path d="M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2z" />

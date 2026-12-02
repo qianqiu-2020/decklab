@@ -421,9 +421,10 @@ systemd、Python 3 和可写的板端串口。用例库默认读取已在线的 
 }
 ```
 
-- `reboot-aging` 用于 K3 Pico-ITX 的 NOR → UFS → Debian。要求 Kingston
-  TY7B-128、UFS EFI 启动项和实际 UFS 根盘，逐轮核对新启动编号、固件、
-  ESP 和根盘与起始状态一致，并从串口核对 NOR 启动记录。
+- `reboot-aging` 用于 K3 Pico-ITX 和 CoM260 IFX 的 NOR → UFS → Debian。
+  Pico-ITX 要求 Kingston TY7B-128。CoM260 IFX 提供可确认板型的设备树和唯一串口
+  时会在用例库自动出现。两种板都要求 UFS EFI 启动项和实际 UFS 根盘，逐轮核对
+  新启动编号、板型、固件、盘型号、ESP 和根盘，并从串口核对 NOR 启动记录。
 - `rtc-wake` 要求 Linux 已选中 deep。K1 可读 PMIC RTC 专用中断计数，K3 读取
   `rtc0` 设备自身的唤醒事件计数。带多个设备的共享中断不能作为 RTC 的证据。
   板端进程用 RTC 闹钟、串口布防标记、同一次启动内的挂起日志与唤醒计数共同取证，

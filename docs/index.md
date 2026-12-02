@@ -23,6 +23,7 @@
 | [Agent 接入](modules/agent-access.md) · [MCP](modules/mcp.md) · [平台集成](modules/platform-integration.md) | 授权、工具调用和共享执行记录 |
 | [TitanX 接入](modules/titanx-integration.md) | 接管板卡、旁观测试、失败后跳转排查与复测、上位机 Agent 图形测试 |
 | [分离部署](modules/distributed-nodes.md) | 把浏览器入口和设备所在的硬件节点部署在不同主机 |
+| [中心调度与工位共享](modules/fleet.md) | 注册工位、选择共享设备、从 CI 或 Agent 申请和释放资源 |
 
 ## 接口、开发与发布
 

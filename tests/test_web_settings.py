@@ -31,6 +31,21 @@ class SettingsTests(unittest.TestCase):
     def save(self, document, preview=False):
         return self.settings.save(document, self.settings.snapshot()['revision'], preview)
 
+    def test_os_credentials_are_masked_and_retained_when_saving_an_existing_row(self):
+        profiles = {'login_defaults': {'debian': {'ssh_user':'test-board', 'ssh_password':'fixture-password'}}}
+        self.save({'version': 1, 'documents': {'profiles': profiles}})
+        public = self.settings.snapshot()
+        editable = public['configuration']['documents']['profiles']
+        self.assertEqual(editable['login_defaults']['debian']['ssh_password'], REDACTED)
+        editable['login_defaults']['debian']['ssh_user'] = 'another-user'
+        self.save({'version': 1, 'documents': {'profiles': editable}})
+        with mock.patch.dict(os.environ, {}, clear=True):
+            from decklab_core.profiles import ProfileBook
+            load_environment(self.path)
+            book = ProfileBook.from_env()
+            profile = book.login_profile(book.resolve(), 'debian')
+            self.assertEqual((profile.ssh_user, profile.ssh_password), ('another-user', 'fixture-password'))
+
     def test_team_catalogue_is_live_and_token_stays_private(self):
         from decklab_core.team_cases import TeamCases
         origin = 'https://platform.example.test'
@@ -58,6 +73,32 @@ class SettingsTests(unittest.TestCase):
         names = re.findall(r"'([A-Z][A-Z0-9_]*)'", groups)
         self.assertEqual(len(names), len(set(names)), 'a field must have one settings location')
         self.assertEqual(set(names), {field['name'] for field in self.settings.snapshot()['fields']})
+
+    def test_public_origin_accepts_only_https_origins_and_is_web_scoped(self):
+        from decklab_core.network import station_https_origin
+        field = next(item for item in self.settings.snapshot()['fields'] if item['name'] == 'PUBLIC_ORIGIN')
+        self.assertEqual(field['restart'], 'control')
+        self.assertEqual(station_https_origin(''), '')
+        for configured, expected in [('https://Station.example.test:443/', 'https://station.example.test'),
+                                     ('https://[2001:db8::1]:9443', 'https://[2001:db8::1]:9443')]:
+            self.assertEqual(station_https_origin(configured), expected)
+            self.save(self.patch(PUBLIC_ORIGIN=configured))
+        for invalid in ('http://station.example.test', 'https://station.example.test/a', 'https://user@host',
+                        'https://host/#', 'https://host/?', 'https://bad host', 'https://host:0',
+                        'https://host:99999', 'https://x..test', 'https://0x7f000001', 'https://host\\other'):
+            with self.subTest(invalid=invalid), self.assertRaises(SettingsError):
+                self.save(self.patch(PUBLIC_ORIGIN=invalid))
+
+    def test_k3_usb_speed_is_a_live_hardware_setting(self):
+        before = self.settings.snapshot()
+        self.assertEqual(before['configuration']['environment']['FLASH_K3_USB_SPEED'], 'auto')
+        self.save(self.patch(FLASH_K3_USB_SPEED='usb2'))
+        after = self.settings.snapshot()
+        self.assertEqual(after['configuration']['environment']['FLASH_K3_USB_SPEED'], 'usb2')
+        self.assertEqual(after['restart_revision'], before['restart_revision'])
+        self.assertNotEqual(after['revision'], before['revision'])
+        with self.assertRaises(SettingsError):
+            self.save(self.patch(FLASH_K3_USB_SPEED='usb3-only'))
 
     def test_redacted_round_trip_preserves_all_secrets_and_changes_other_values(self):
         self.save({'version': 1, 'environment': {'AUTH_TOKEN': 'owner-password'}, 'documents': {
@@ -124,6 +165,13 @@ class SettingsTests(unittest.TestCase):
             self.save(document)
         self.assertEqual(self.settings.effective()['documents']['hardware'], document['documents']['hardware'])
 
+    def test_retention_days_and_marked_archive_choice_can_be_saved_together(self):
+        document = self.patch(LOG_RETENTION_DAYS='30', LOG_RETENTION_KEEP_MARKED='0')
+        self.save(document)
+        active = self.settings.effective()['environment']
+        self.assertEqual(active['LOG_RETENTION_DAYS'], '30')
+        self.assertEqual(active['LOG_RETENTION_KEEP_MARKED'], '0')
+
     def test_invalid_input_and_preview_leave_original_file_unchanged(self):
         self.save(self.patch(PORT='9000'))
         before = self.path.read_bytes()
@@ -131,6 +179,7 @@ class SettingsTests(unittest.TestCase):
                          self.patch(STOP_BITS='3'), self.patch(MCP_ENABLED='no'),
                          self.patch(PROBE='custom', PROBE_COMMAND='echo x', AUTO_CONFIGURE_SSH='1'),
                          self.patch(SSH_USER='-bad'), self.patch(LOG_RETENTION_DAYS='36501'),
+                         self.patch(LOG_RETENTION_KEEP_MARKED='2'),
                          self.patch(TRANSFER_MAX_FILES='0'), self.patch(UNKNOWN='x'),
                          {'version': 1, 'documents': {'hardware': {'boards': {'test': {'unknown': {}}}}}},
                          {'version': 1, 'documents': {'flash': {'boards': {'test': {}}}}},
@@ -258,6 +307,15 @@ class SettingsHTTPTests(unittest.TestCase):
 
     def result(self, handler):
         return handler.send_response.call_args.args[0], json.loads(handler.wfile.getvalue())
+
+    def test_public_origin_needs_admin_even_on_an_open_lan(self):
+        handler = self.handler({'action': 'save', 'revision': self.settings.snapshot()['revision'],
+                                'configuration': self.patch(PUBLIC_ORIGIN='https://station.example.test')},
+                               authorization='')
+        handler.auth_token = ''
+        handler.do_POST()
+        self.assertEqual(self.result(handler)[0], 403)
+        self.assertEqual(self.settings.effective()['environment']['PUBLIC_ORIGIN'], '')
 
     def test_owner_can_preview_save_export_and_see_restart_state(self):
         handler = self.handler()

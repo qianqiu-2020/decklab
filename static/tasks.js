@@ -38,7 +38,8 @@
     'sending-board-control':'交付控制请求', 'board-controller-acknowledged':'收到控制器回执',
     'board-control-finished':'控制请求结束', 'recording-existing-usb-targets':'记录操作前的 USB 设备',
     'checking-usb-identity':'等待新 USB 连接并核对串口关联', 'reading-board-serial':'读取板载序列号',
-    'board-usb-identity-verified':'已核对板卡的 USB 和串口'};
+    'board-usb-identity-verified':'已核对板卡的 USB 和串口',
+    'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
   function phaseLabel(phase) { return Object.hasOwn(stages, phase) ? stages[phase] : ''; }
   function active(task) { return task.state === 'queued' || task.state === 'running'; }
   function adbRecoverable(task, ctx) {
@@ -148,7 +149,8 @@
     function render(tasks, ctx, selected, more) {
       var box = $('d-tasks'); box.textContent = '';
       tasks.forEach(function (task) {
-        var row = document.createElement('div'); row.className = 'activity-row';
+        var row = document.createElement('div'); row.className = 'activity-row task-card';
+        var actions = document.createElement('div'); actions.className = 'task-card-actions';
         var main = document.createElement('div'); main.className = 'activity-main';
         var title = document.createElement('strong');
         title.textContent = (names[task.kind] || task.kind) + ' · ' + (states[task.state] || task.state);
@@ -160,12 +162,12 @@
         if ((task.kind === 'board-test' || task.kind === 'team-plan') && options.openBoardTest) {
           var testResult = document.createElement('button'); testResult.type = 'button'; testResult.textContent = '查看轮次';
           testResult.addEventListener('click', function () { if (sameSelection(selected)) options.openBoardTest(task); });
-          row.appendChild(testResult);
+          actions.appendChild(testResult);
         }
         if (options.openAdbReceipt && (['adb-command','ssh-command','serial-command'].includes(task.kind) || task.result?.adb_receipt)) {
           var receipt = document.createElement('button'); receipt.type = 'button'; receipt.textContent = task.kind === 'serial-command' ? '串口回执' : task.kind === 'ssh-command' ? 'SSH 回执' : 'ADB 回执';
           receipt.addEventListener('click', function () { if (sameSelection(selected)) options.openAdbReceipt(task); });
-          row.appendChild(receipt);
+          actions.appendChild(receipt);
         }
         if (active(task)) {
           var progress = document.createElement('progress'); progress.className = 'task-progress';
@@ -184,7 +186,7 @@
         if (['flash','flash-inspect','flash-preview','ram-boot'].includes(task.kind) && options.openFlash) {
           var inspect = document.createElement('button'); inspect.type = 'button'; inspect.textContent = '查看刷机';
           inspect.addEventListener('click', function () { if (sameSelection(selected)) options.openFlash(task); });
-          row.appendChild(inspect);
+          actions.appendChild(inspect);
         }
         if (active(task)) {
           var cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = task.cancel_requested ? '已请求取消' : '取消';
@@ -198,12 +200,12 @@
                 if (sameSelection(selected)) { $('task-status').textContent = error.message; cancel.disabled = false; }
               });
           });
-          row.appendChild(cancel);
+          actions.appendChild(cancel);
         } else if (options.retryADB && adbRecoverable(task, ctx)) {
           var recover = document.createElement('button'); recover.type = 'button';
           recover.textContent = '重启 ADB 服务并重连';
           recover.addEventListener('click', function () { if (sameSelection(selected)) options.retryADB(task); });
-          row.appendChild(recover);
+          actions.appendChild(recover);
         } else if (task.kind === 'ssh-connect' && task.state === 'failed' && task.result
             && task.result.code === 'ssh-authentication-failed' && options.retrySSH) {
           var retry = document.createElement('button'); retry.type = 'button';
@@ -218,7 +220,7 @@
           }
           retry.disabled = !matchesConnection();
           retry.addEventListener('click', function () { if (matchesConnection()) options.retrySSH(task); });
-          row.appendChild(retry);
+          actions.appendChild(retry);
         } else if (task.state === 'completed' && task.result && task.result.artifact_id) {
           var download = document.createElement('a'); download.className = 'log-download';
           download.textContent = '下载文件'; download.download = task.result.name || '';
@@ -228,11 +230,11 @@
           download.addEventListener('click', function (event) {
             if (!sameSelection(selected) && event.preventDefault) event.preventDefault();
           });
-          row.appendChild(download);
+          actions.appendChild(download);
         } else if (task.state === 'completed' && task.result && task.result.sid) {
           var open = document.createElement('button'); open.type = 'button'; open.textContent = '打开会话';
           open.addEventListener('click', function () { if (sameSelection(selected)) options.openSession(task); });
-          row.appendChild(open);
+          actions.appendChild(open);
         }
         if (options.openDetails) {
           var details = document.createElement('button'); details.type = 'button'; details.textContent = '任务详情';
@@ -240,8 +242,9 @@
           details.addEventListener('click', function () {
             if (sameSelection(selected)) options.openDetails(ctx, task.id);
           });
-          row.appendChild(details);
+          actions.appendChild(details);
         }
+        row.appendChild(actions);
         box.appendChild(row);
       });
       if (!tasks.length) box.textContent = '尚无后台任务；任务结果在刷新或重新打开页面后仍可查看。';
@@ -279,7 +282,7 @@
   }
   function createAdb(options) {
     var $ = options.byId, client = createClient(options.fetch);
-    var dialog = $('adb-command-dialog'), form = $('adb-command-form'), status = $('adb-command-status');
+    var dialog = $('adb-command-dialog'), status = $('adb-command-status');
     var panel = $('adb-command-receipt'), serialPanel = $('adb-command-serial');
     var recover = $('adb-command-recover'), context = null, task = null, generation = 0;
     var labels = {checking:'正在核对 USB 和板卡身份', exited:'已收到退出回执',
@@ -287,6 +290,7 @@
       cancelled:'已停止等待，板端结果未知', unconfirmed:'未收到完整回执，请查看串口',
       rejected:'命令未执行', unavailable:'执行通道暂不可用'};
     var decoder, serialOffset, serialBusy;
+    function translate(text) { return global.DeckLabI18n ? global.DeckLabI18n.translate(text) : text; }
     function current(seq) {
       var view = options.getView();
       return seq === generation && dialog.open && view && context && view.serial === context.serial && view.key === context.key;
@@ -296,8 +300,9 @@
     }
     function output(value, channel) {
       var text = value[channel] || '';
-      if (value[channel + '_truncated_bytes']) text += '\n… 省略 ' + value[channel + '_truncated_bytes'] + ' 字节';
-      return text || '（无输出）';
+      if (value[channel + '_truncated_bytes']) text += '\n… ' + translate('省略 {bytes} 字节')
+        .replace('{bytes}', value[channel + '_truncated_bytes']);
+      return text || translate('（无输出）');
     }
     function showText(id, value) {
       var element = $(id);
@@ -320,7 +325,7 @@
       var receiptState = task.state === 'interrupted' && latest.state === 'running' ? 'unconfirmed' : latest.state;
       status.textContent = [latest.started_at && new Date(latest.started_at * 1000).toLocaleString(),
         latest.round && '第 ' + latest.round + ' 轮启动回执', (task.kind === 'serial-command' && receiptState === 'checking' ? '正在核对串口和板卡身份'
-          : receiptState === 'running' ? '等待' + transport + '回执'
+          : receiptState === 'running' ? '等待 ' + transport + ' 回执'
           : receiptState === 'disconnected' ? transport + ' 已断开，板端结果未知' : labels[receiptState]) || states[task.state],
         Number.isInteger(latest.exit_code) && '板端退出码 ' + latest.exit_code,
         !Number.isInteger(latest.exit_code) && Number.isInteger(latest.ssh_exit_code ?? latest.adb_exit_code)
@@ -328,7 +333,6 @@
         task.error, '任务 ' + task.id].filter(Boolean).join(' · ');
     }
     function show(record, seq) {
-      form.hidden = true;
       $('adb-command-original').open = ['adb-command', 'ssh-command', 'serial-command'].includes(record.kind);
       render(record);
       if (active(record)) client.watch(record, context, function (latest) {
@@ -337,59 +341,24 @@
         if (current(seq) && active(task)) status.textContent = error.message;
       });
     }
-    function open(record, initialCommand) {
+    function open(record) {
       var view = options.getView();
-      if (!view || !view.serial || (!view.connectionId && !record)) {
+      if (!view || !view.serial || !record) {
         options.notice('请先连接并识别板卡的串口');
         return;
       }
       context = {key: view.key, serial: view.serial, connectionId: view.connectionId};
       var seq = ++generation;
       task = null; decoder = null; serialOffset = null; serialBusy = false;
-      panel.hidden = true; serialPanel.hidden = true; form.hidden = !!record;
-      $('adb-command-title').textContent = record?.kind === 'serial-command' ? '串口命令回执' : record?.kind === 'ssh-command' ? 'SSH 命令回执' : 'ADB 命令';
+      panel.hidden = true; serialPanel.hidden = true;
+      $('adb-command-title').textContent = record.kind === 'serial-command' ? '串口命令回执' : record.kind === 'ssh-command' ? 'SSH 命令回执' : 'ADB 命令回执';
       $('adb-command-board').textContent = options.boardLabel(view) + ' · SN ' + view.serial;
-      $('adb-command-input').value = initialCommand || ''; $('adb-command-run').disabled = false;
       $('adb-command-read-serial').textContent = '查看本次串口';
       $('adb-command-serial-output').textContent = ''; status.textContent = '';
       if (!dialog.open) dialog.showModal();
-      if (record) show(record, seq);
-      else $('adb-command-input').focus();
+      show(record, seq);
     }
     dialog.addEventListener('close', function () { if (!dialog.open) ++generation; });
-    form.addEventListener('submit', function (event) {
-      event.preventDefault();
-      var seq = generation, view = options.getView(), run = $('adb-command-run');
-      if (!current(seq) || run.disabled) return;
-      if (view.connectionId !== context.connectionId) {
-        status.textContent = '串口连接已变化，请重新打开 ADB 命令。';
-        return;
-      }
-      var command = $('adb-command-input').value;
-      if (!command.trim()) return;
-      var id = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (n) {
-        return n.toString(16).padStart(2, '0');
-      }).join('');
-      run.disabled = true; status.textContent = '正在提交 · 请求 ' + id;
-      var lookup = '/api/task?request_id=' + id + boardQuery();
-      client.request('/api/task-start', {kind:'adb-command', key:context.key, serial:context.serial,
-        connection_id:context.connectionId, client_id:options.clientId, request_id:id,
-        command:command, timeout:Number($('adb-command-timeout').value)})
-        .catch(function (error) {
-          if (error.status > 0 && error.status < 500 && error.status !== 408) throw error;
-          return client.request(lookup).catch(function () {
-            var unknown = new Error('未确认提交结果。请在任务中查询原请求 ' + id);
-            unknown.submissionUnknown = true; throw unknown;
-          });
-        }).then(function (response) {
-          options.refresh();
-          if (current(seq)) show(response.task, seq);
-        }).catch(function (error) {
-          if (!current(seq)) return;
-          status.textContent = error.message;
-          run.disabled = !!error.submissionUnknown;
-        });
-    });
     $('adb-command-read-serial').addEventListener('click', function () {
       var seq = generation, button = $('adb-command-read-serial');
       var latest = task && task.result && (task.result.serial_receipt || task.result.ssh_receipt || task.result.adb_receipt);
@@ -419,7 +388,7 @@
     });
     recover.addEventListener('click', function () {
       if (!current(generation) || recover.hidden || recover.disabled) return;
-      var reason = global.prompt('确认原板端操作已停止后，填写判断依据。');
+      var reason = global.prompt(translate('确认原板端操作已停止后，填写判断依据。'));
       if (!reason || !reason.trim()) return;
       var seq = generation;
       recover.disabled = true;

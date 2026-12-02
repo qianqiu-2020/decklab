@@ -7,15 +7,28 @@ DeckLab 把浏览器上的操作交给连接开发板的控制机。浏览器发
 ```mermaid
 flowchart LR
     Browser[浏览器] -->|HTTP 或 HTTPS| Web[Web 和 HTTP API]
-    Clients[CLI 与 MCP 客户端] --> Web
+    CLI[CLI] --> Web
+    Clients[MCP 客户端] -->|/mcp| Web
+    Web -->|受控回环| Gateway[Go MCP 网关]
+    Gateway -->|已授权工具调用| Web
     Web -->|本机套接字或受认证的 HTTPS| Backend[硬件后端]
+    Web -->|Linux 私有套接字| Agent[Agent 和图形用例执行]
+    Agent -->|板卡占用和操作任务| Backend
+    Agent --> RunFiles[对话和用例回放归档]
     Backend -->|UART、USB、SSH、ADB| Board[开发板]
     Backend --> Files[设备数据库、任务和归档]
     Backend --> Flasher[刷机执行器]
     Flasher -->|Fastboot| Board
+    Web -->|工位主动登记、同步与领取任务| Center[可选的资源调度中心]
 ```
 
 在 Linux 单机部署中，Web 和采集服务通过本机套接字通信。在 Windows 单机部署中，主程序管理私有回环连接。分离部署时 Web 节点使用固定 HTTPS 地址、信任的证书和节点令牌访问后端。[分离部署](distributed-nodes.md)
+
+Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形用例运行。Web 核对访问凭证并转发，执行服务用原运行编号写入归档。每次板端输入、串口命令和文件准备仍由硬件后端的任务和占用接口处理。Web 重启后可以按原编号继续查询。
+
+执行服务常驻，每轮 Hermes 对话用完即销毁容器。聊天消息、流式回复、步骤回执和聊天回放截图保存在 `DECKLAB_BASE/device-agent-chats.sqlite3`。图形用例的运行状态、结果和执行产物保存在 `DECKLAB_BASE/visual-runs/<run_id>/`。Web 按授权直接读取图形执行历史。
+
+外部 Agent 和同机 MCP 客户端都连接工位网页提供的 `/mcp`。Web 校验访问凭据，Go 网关处理 Streamable HTTP 协议，调用原有的板卡工具。工位的 MCP 服务可独立于桌面组件运行。Hermes 容器也使用 HTTP MCP，地址指向容器自己的回环接口，设备助手和图形执行器各自只能调用该轮获准的工具。
 
 ## 模块职责
 
@@ -23,12 +36,15 @@ flowchart LR
 | --- | --- |
 | 网页界面 | `index.html` 和 `static/` 展示设备、会话、任务和状态，使用统一的 HTTP API |
 | Web 入口 | `decklab_core/control_server.py` 处理 HTTP、访问权限、静态资源和后端转发 |
+| Agent 执行 | `device_agent.py`、`visual_suites.py` 和 `device_agent_chats.py` 运行助手和图形用例，保存运行回执、截图与回放 |
 | 硬件发现 | `devices.py`、`identity.py` 和 `flash_discovery.py` 管理串口枚举、稳定板卡身份和刷机 USB |
+| 板卡控制 | `board_control.py` 将可用动作绑定到目标槽位，`redfish.py` 和 `serial_relay.py` 分别处理机柜管理控制器与串口继电器的动作和回执 |
 | 会话 | `terminal_backend.py`、`sessions*.py`、`adb_session.py` 和 `desktop*.py` 管理共享终端、SSH、ADB 与远程桌面 |
 | 刷机 | `flash_tasks.py`、`flash_runner.py` 将镜像检查、设备探测、计划确认和写入串起来，调用固定执行器 |
 | 任务和占用 | `tasks.py`、`transactions.py` 和 `board_maintenance.py` 保存原请求、状态、进度和资源占用 |
 | 授权和接口 | `agent_grants.py`、`decklabctl.py`、`decklab_mcp.py` 给人和自动化提供受控操作 |
 | 配置和存储 | `web_settings.py`、`storage.py` 和 `schema.py` 管理配置、设备记录和数据库升级 |
+| 多工位调度 | `decklab_fleet/` 保存项目、资源分配和操作记录。`fleet_node.py` 从工位主动同步，`fleet_node_execution.py` 通过原采集器申请占用、执行操作和读取回执 |
 
 ## 请求如何变成板卡操作
 
@@ -38,4 +54,9 @@ flowchart LR
 
 ## 接入现有平台
 
+多个独立工位可以向一个可选的[资源中心](fleet.md)登记。独立中心按项目排队，
+工位核对本地占用后才确认分配。任务、板卡凭据和原始日志仍由工位管理。
+
 上层平台持有自己的台账和调度。DeckLab 用稳定板卡序列号和硬件连接核对执行对象，向集成方返回原任务状态和证据。多主机同时控制一块板时，原平台仍需协调外部占用。完整的请求标识、重连、撤销和恢复约定见[平台集成](platform-integration.md)。
+
+后续如何接入新的硬件通路、逐页迁移 Web 和缩小升级下载，见[板卡链路组件化提案](../development/board-links.md)。

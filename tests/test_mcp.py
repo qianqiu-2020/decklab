@@ -26,6 +26,7 @@ SDK = decklab_mcp.MCPServer is not None
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN_A = 'decklab-ag-' + 'A' * 32
 TOKEN_B = 'decklab-ag-' + 'B' * 32
+OWNER = 'fixture-owner-secret'
 
 
 class FakeAPI(BaseHTTPRequestHandler):
@@ -46,6 +47,10 @@ class FakeAPI(BaseHTTPRequestHandler):
         self.server.calls.append((token, path.path, payload))
         if token not in self.server.active:
             return self.reply(401, {'error': 'invalid grant', 'code': 'unauthorized'})
+        if path.path == '/api/access':
+            return self.reply(200, {'open_access': False, 'share_enabled': token == OWNER})
+        if path.path == '/api/usb-topology' and token == OWNER:
+            return self.reply(200, {'ok': True, 'buses': []})
         if path.path == '/api/capabilities':
             from decklab_core.actions import capabilities
             return self.reply(200, capabilities().payload)
@@ -57,6 +62,10 @@ class FakeAPI(BaseHTTPRequestHandler):
         if path.path == '/api/devices':
             return self.reply(200, {'devices': [{'key': key, 'label': key, 'serial': None if token == TOKEN_A else 'SNB',
                                                 'connection_id': cid, 'online': True}]})
+        if path.path == '/api/visual-case-run' and payload.get('serial') == 'SNB':
+            return self.reply(200, {'runs': [], 'next': ''})
+        if path.path == '/api/flash-stream' and payload.get('target_id'):
+            return self.reply(202, {'task': {'id': 'retry-id', 'request_id': payload['request_id']}})
         if payload.get('key') != key:
             return self.reply(403, {'error': 'scope mismatch', 'code': 'forbidden'})
         if payload.get('connection_id') and payload['connection_id'] != cid:
@@ -71,6 +80,9 @@ class FakeAPI(BaseHTTPRequestHandler):
             data = 'boot line\nsecond\n'.encode()
             return self.reply(200, {'id': payload['id'], 'data': data.decode(),
                                    'data_b64': base64.b64encode(data).decode(), 'size': len(data)})
+        if path.path == '/api/board-usage-history':
+            return self.reply(200, {'start': 0, 'end': 10, 'usage': {'source': 'ssh', 'trend': [
+                [1, 20, 40, 60], [2, 21, 41, 61], [3, 22, 42, 62, {'X100': 24}]]}})
         if path.path == '/api/task-start':
             return self.reply(200, {'task': {'id': 'task1', 'state': 'running', 'kind': payload['kind'],
                 'request_id': payload.get('request_id'), 'outcome': 'issued'}})
@@ -107,6 +119,30 @@ class APICase(unittest.TestCase):
 
 
 class AdapterTests(APICase):
+    def test_assistant_routes_preserve_caller_connection_and_visual_lease(self):
+        adapter = Adapter(Settings(self.url, TOKEN_B))
+        adapter.diagnose_board('board-B', 'connection-B', 'inspect', share_serial=True)
+        self.assertEqual(self.api.calls[-1], (TOKEN_B, '/api/board-agent', {
+            'key': 'board-B', 'serial': 'SNB', 'connection_id': 'connection-B', 'actor': 'decklab-mcp',
+            'message': 'inspect', 'share_serial': True}))
+        with self.assertRaisesRegex(ClientError, 'execution lease'):
+            adapter.run_board_visual_test('board-B', 'connection-B', 'inspect', 'Ready', 'observe')
+        proof = {'id': '0' * 32, 'generation': 1, 'token': '0' * 64}
+        with adapter.execution_scope(proof):
+            adapter.run_board_visual_test('board-B', 'connection-B', 'inspect', 'Ready', 'observe')
+        token, route, body = self.api.calls[-1]
+        self.assertEqual((token, route), (TOKEN_B, '/api/board-visual-test'))
+        self.assertEqual(body['execution_lease'], proof)
+        self.assertEqual(body['connection_id'], 'connection-B')
+        self.assertEqual(body['desktop'], 'observe')
+        self.assertNotIn('initial_setup', body)
+        with adapter.execution_scope(proof):
+            adapter.run_board_visual_test('board-B', 'connection-B', 'inspect setup', 'Ready', 'observe',
+                                          initial_setup=True)
+        self.assertIs(self.api.calls[-1][2]['initial_setup'], True)
+        with self.assertRaisesRegex(ClientError, 'connection changed'):
+            adapter.diagnose_board('board-B', 'connection-old', 'inspect')
+
     def test_capabilities_never_selects_or_touches_a_device(self):
         result = self.adapter.capabilities()
         self.assertEqual(result['contract']['name'], 'decklab-execution')
@@ -242,6 +278,34 @@ class AdapterTests(APICase):
             self.adapter.devices()
         self.assertEqual(caught.exception.status, 401)
 
+    def test_archive_and_diagnostics_tools_keep_exact_board_and_offsets(self):
+        self.adapter.search_boots('board-B', 'warning', offset=40, since='2026-10-01T10:00',
+                                  until='2026-10-01T12:00', count=True, token=TOKEN_B)
+        self.assertEqual(self.api.calls[-1], (TOKEN_B, '/api/boot-search', {
+            'q':'warning', 'offset':'40', 'limit':'20', 'since':'2026-10-01T10:00', 'until':'2026-10-01T12:00',
+            'count':'1', 'key':'board-B', 'serial':'SNB', 'connection_id':'connection-B'}))
+        self.adapter.read_archive_log('board-B', 'serial-20261001.log', 71, token=TOKEN_B)
+        self.assertEqual(self.api.calls[-1][2]['view'], 'lines')
+        self.assertEqual(self.api.calls[-1][2]['off'], '71')
+        self.adapter.archived_commands('board-B', 'history', offset=40, token=TOKEN_B)
+        self.assertEqual(self.api.calls[-1][2]['offset'], '40')
+        history = self.adapter.board_usage_history('board-B', 'week', offset=1, limit=1, token=TOKEN_B)
+        self.assertEqual(history['samples'], [[2, 21, 41, 61]])
+        self.assertEqual((history['total'], history['next_offset']), (3, 2))
+        self.assertEqual(history['usage'], {'source':'ssh'})
+        self.adapter.visual_case_runs('board-B', before='10:fixture', token=TOKEN_B)
+        self.assertEqual(self.api.calls[-1], (TOKEN_B, '/api/visual-case-run', {'before':'10:fixture', 'serial':'SNB'}))
+
+    def test_builtin_stream_retry_only_sends_original_task_scope_and_reviewed_digest(self):
+        target = decklab_mcp.FlashTarget(target_id='1' * 24, target_generation='generation')
+        accepted = self.adapter.confirm_stream_flash_layout(target, '2' * 24, '3' * 64, 'request-123')
+        self.assertEqual(accepted['task']['id'], 'retry-id')
+        self.assertEqual(self.api.calls[-1], (TOKEN_A, '/api/flash-stream', {'actor':'decklab-mcp',
+            'target_id':'1' * 24, 'target_generation':'generation', 'builtin_layout_from':'2' * 24,
+            'builtin_layout_sha256':'3' * 64, 'request_id':'request-123'}))
+        with self.assertRaises(ClientError):
+            self.adapter.confirm_stream_flash_layout(target, '2' * 24, '', 'request-123')
+
     def test_hardware_discovery_and_typed_control_tasks_use_authenticated_api(self):
         self.adapter.hardware('board-B', token=TOKEN_B)
         self.assertEqual(self.api.calls[-1][1], '/api/hardware')
@@ -275,20 +339,22 @@ class StartupFailureTests(unittest.TestCase):
 
 @unittest.skipUnless(SDK, 'optional mcp==2.3.0 SDK is not installed')
 class MCPTransportTests(APICase):
-    def test_official_stdio_client_legacy_initialize_and_current_protocol(self):
-        from mcp import Client as MCPClient, StdioServerParameters
+    def test_official_http_client_legacy_initialize_and_current_protocol(self):
+        from mcp_http_client import mcp_client
 
         async def check(mode):
-            params = StdioServerParameters(command=sys.executable, args=[str(ROOT / 'decklab_mcp.py')],
-                env=dict(os.environ, DECKLAB_URL=self.url, DECKLAB_TOKEN=TOKEN_A))
-            async with MCPClient(params, mode=mode) as client:
+            async with mcp_client(self.url, TOKEN_A, mode=mode) as client:
                 tools = await client.list_tools()
                 names = {tool.name for tool in tools.tools}
                 self.assertTrue({'get_capabilities', 'get_input_owner', 'claim_board', 'renew_board', 'release_board',
                                  'list_devices', 'read_terminal', 'send_input', 'execute_command', 'execute_adb_command', 'start_task',
                                  'get_task', 'cancel_task', 'read_boot', 'hardware_actions', 'list_team_test_cases',
-                                 'get_team_test_case', 'run_team_test_case', 'get_team_test_round'}.issubset(names))
+                                 'get_team_test_case', 'run_team_test_case', 'get_team_test_round',
+                                 'diagnose_board', 'run_board_visual_test'}.issubset(names))
                 schemas = {tool.name: tool.input_schema['properties'] for tool in tools.tools}
+                self.assertTrue({'read_archive_log', 'list_archived_commands', 'get_board_usage_history',
+                                 'list_visual_case_runs', 'confirm_stream_flash_layout'}.issubset(names))
+                self.assertTrue({'since', 'until', 'count'}.issubset(schemas['search_boots']))
                 for name in ('send_input', 'execute_command', 'execute_adb_command', 'start_task', 'desktop_input',
                              'start_flash', 'confirm_flash_selection', 'set_boot_priority'):
                     self.assertIn('execution_lease', schemas[name])
@@ -325,10 +391,6 @@ class MCPTransportTests(APICase):
                     'connection_id': 'connection-A'})
                 self.assertTrue(stale.is_error)
                 self.api.connection_a = 'connection-A'
-                self.api.active.remove(TOKEN_A)
-                revoked = await client.call_tool('list_devices', {})
-                self.assertTrue(revoked.is_error)
-                self.api.active.add(TOKEN_A)
         asyncio.run(check('legacy'))
         asyncio.run(check('auto'))
 
@@ -361,20 +423,39 @@ class MCPTransportTests(APICase):
                             self.fail('HTTP adapter did not become ready')
                         time.sleep(.05)
 
-                async def scoped(token, expected, mode):
-                    async with httpx2.AsyncClient(headers={'Authorization': 'Bearer ' + token}) as http:
+                async def scoped(token, expected, mode, owner=False):
+                    headers = {'Authorization': 'Bearer ' + token}
+                    if owner:
+                        # Simulate the internal marker after the outer TLS listener authenticates.
+                        headers['X-DeckLab-MCP-Owner'] = '1'
+                    async with httpx2.AsyncClient(headers=headers) as http:
                         transport = streamable_http_client(endpoint, http_client=http)
                         async with MCPClient(transport, mode=mode) as client:
                             tools = await client.list_tools()
-                            self.assertIn('send_input', {tool.name for tool in tools.tools})
+                            names = {tool.name for tool in tools.tools}
+                            self.assertTrue({'send_input', 'list_archived_commands', 'list_visual_case_runs'}.issubset(names))
+                            self.assertEqual(decklab_mcp.OWNER_TOOLS & names,
+                                             decklab_mcp.OWNER_TOOLS if owner else set())
+                            usb = await client.call_tool('get_usb_diagnostics', {'view': 'topology'})
+                            self.assertEqual(bool(usb.is_error), not owner)
+                            if owner:
+                                self.assertEqual(usb.structured_content['buses'], [])
                             result = await client.call_tool('list_devices', {})
                             self.assertFalse(result.is_error, repr(result))
                             self.assertEqual(result.structured_content['devices'][0]['key'], expected)
                             return client
 
                 async def concurrent():
+                    self.api.active.add(OWNER)
                     for mode in ('legacy', 'auto'):
-                        await asyncio.gather(scoped(TOKEN_A, 'raw-A', mode), scoped(TOKEN_B, 'board-B', mode))
+                        await asyncio.gather(scoped(TOKEN_A, 'raw-A', mode), scoped(TOKEN_B, 'board-B', mode),
+                                             scoped(OWNER, 'board-B', mode, owner=True))
+                    for token in (TOKEN_A, 'invalid-token'):
+                        async with httpx2.AsyncClient(headers={'Authorization': 'Bearer ' + token,
+                                                                 'X-DeckLab-MCP-Owner': '1'}) as http:
+                            response = await http.post(endpoint, json={'jsonrpc': '2.0', 'id': 1,
+                                                                      'method': 'tools/list'})
+                            self.assertEqual(response.status_code, 401)
                     self.api.active.remove(TOKEN_A)
                     async with httpx2.AsyncClient(headers={'Authorization': 'Bearer ' + TOKEN_A}) as http:
                         response = await http.post(endpoint, json={'jsonrpc': '2.0', 'id': 1,

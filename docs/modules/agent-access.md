@@ -2,9 +2,12 @@
 
 ## 入口
 
-支持远程 MCP 的 AI 客户端可优先使用 [MCP 接入](mcp.md)。网页“AI 授权”默认生成
-URL 和 Bearer 令牌配置，客户端无需安装 Python 或脚本；令牌不必粘进对话。
-适配器由上位机统一运行。原有 CLI、skill 和本地 stdio 作为兼容方式保留。
+AI 客户端通过 Streamable HTTP 连接工位的 `/mcp`。在设备页点「AI 接入」默认授权当前设备，
+在顶栏「全站分享 → AI 授权（全部设备）」默认授权全部设备。确认范围后，将 URL 和
+Bearer 令牌填入客户端的 MCP 设置。切换接入说明语言不需要重新授权。[MCP 配置与旧版迁移](mcp.md)
+
+「连接位置」可选本机或局域网，也可手动填写客户端能访问的地址。客户端与工位在同机时可以使用
+`127.0.0.1`，跨机器推荐使用受信任的 HTTPS 地址。连接后先调用 `list_devices` 核对授权范围。
 未识别的串口也可授权：权限只覆盖当前连接代次，拔插、准备换板后需要重新生成。
 探测失败或操作系统不受支持，不影响原始终端读取、输入和当前连接分享。
 
@@ -13,23 +16,15 @@ MCP 也提供 USB 发现、EEPROM 身份、NOR 备份和系统盘信息、镜像
 未知 USB 发现需要全部设备授权；单设备授权只能访问已核实归属的目标，当前串口连接授权
 不扩展为刷机权限。写入沿用预览、确认、任务去重与回读流程。
 
-使用 [中文 skill](../../skills/decklab-board/SKILL.zh-CN.md) 或
-[English skill](../../skills/decklab-board/SKILL.md)，也可直接调用 `decklabctl`。
-源码环境用 `python3 <源码目录>/decklabctl.py` 替代命令名。客户端只需 Python 3 标准库；
-远程机器复制客户端即可，使用 `DECKLAB_URL` 指向上位机。
-
-顶栏“全站分享 → AI 授权（全部设备）”默认授权全站；设备栏“设备分享 → AI 授权（此设备）”默认只授权当前设备。两者复用同一授权弹窗，可在弹窗中更改范围。
-选择远程 MCP 时页面生成 URL 和独立令牌配置；选择 CLI 兼容方式时才生成自托管下载命令：
-`<服务地址>/decklabctl.py` 与 `<服务地址>/skills/decklab-board/SKILL.md`。
-Skill 下载默认英文；`?lang=en` 或 `?lang=zh-CN` 显式选择语言，均使用 UTF-8。
-网页生成的接入指引和 skill 下载地址跟随界面语言；切换语言不会新建令牌。
-“连接位置”可切换本机 `127.0.0.1` 与探测到的局域网地址；若多网卡选择不合适，
-可直接修改地址输入框。另一台电脑上的 Agent 应使用局域网地址。
-Skill 下载响应明确使用 UTF-8，以便中文指引正确显示。
 令牌默认不限期，网页授权列表可随时撤销；已识别设备令牌绑定序列号，改标签后仍有效。
 未识别设备使用连接令牌，不凭 USB 插口把权限延续给下一块板。
-撤销会拒绝后续 API 请求并关闭该令牌建立的 SSH 会话。开放模式下，其他客户端仍可不带令牌访问，
-因此单设备范围只约束使用该令牌的请求。Agent 应优先用 SSH `exec`，启动、内核及 SSH 故障再用串口 `read`。
+撤销会拒绝后续 API 请求并关闭该令牌建立的 SSH 会话。通过 MCP 访问设备始终需要凭据。
+
+## 使用命令行
+
+人在终端或已有 CI 脚本中可继续使用 `decklabctl`。源码环境用 `python3 <源码目录>/decklabctl.py`
+替代命令名。客户端只需 Python 3 标准库，可从工位的 `/decklabctl.py` 获取。使用
+`DECKLAB_URL` 指向工位的服务根地址，下方命令示例均通过 HTTP API 运行。
 
 ```sh
 export DECKLAB_URL=http://127.0.0.1:8898
@@ -244,3 +239,39 @@ Ctrl-C 请求取消并报告任务 ID；若查询断网，任务不会被自动�
 `allow_agent` 决定。需要独占串口的工具还须设置 `exclusive_serial`；期间只有该串口
 停止采集，日志记录这个空档。工具清理失败时保持暂停，需确认工具已退出后再重启采集器。
 见 [硬件扩展](hardware-control.md) 和 [HTTP 接口](../reference/http-api.md)。
+## 网页设备助手
+
+DeckLab 可在 Windows 和 Linux 上通过本机 Docker 运行设备助手。助手通过窗格读取当前实例的设备状态。勾选串口共享后，本轮可读取同一连接最近 4 KiB 的输出。「会话」可查看网页聊天、诊断和图形测试记录。网页会话可在刷新后继续，自动化会话可查看原结果。打开一轮可查看模型请求和设备工具的状态、耗时及失败原因。
+
+在网页顶部打开「设备助手」，在「模型设置」保存 DeepSeek API 地址和 Key。默认模型为 `deepseek-flash`。首次启用时 Web 服务准备 Hermes 镜像，界面会显示准备状态。首次发送后可在本轮的「请求模型」查看模型服务是否响应。支持 `https://api.deepseek.com`、兼容 HTTPS 服务的基础地址，以及完整的 `/chat/completions` 地址。无密码模式可在控制机本机使用，有密码模式需要主访问凭证。 [DeepSeek 图像输入](https://api-docs.deepseek.com/guides/vision/)
+
+运行 DeckLab Web 的账号需要能调用本机 Docker。Linux 可使用该账号自己的 rootless Docker，Windows 使用 Docker Desktop 的 Linux 容器模式。Windows 和 Linux 共用同一个 Linux 容器镜像。Hermes 通过 MCP 调用当前请求获准使用的 DeckLab 工具。板卡由宿主采集器管理。模型密钥存放在 DeckLab 运行数据目录，Web 服务转发模型请求。[高级配置项](../reference/environment.md#host-paths-listening-and-authentication)
+
+Debian 包的 `decklab-agent-runner.service` 以 `decklab` 系统账号运行。管理员应先确认该账号能访问选定的 Docker 引擎。使用已有的 rootless Docker 时，可在执行服务的 systemd drop-in 中设置 `DOCKER_HOST=unix:///实际的/docker.sock`。Docker Socket 的授权由管理员管理。设备助手的模型设置仍只有地址与 Key。Web 重启时，已提交的对话和用例由执行服务继续运行，可通过原会话或运行编号查看。
+
+选中配置了 `allow_agent` 的板卡，可在发送前给本轮授权截图，或授权截图、点击和按键。截图将交给配置的视觉模型，点击坐标使用原图像素。助手只使用当前连接和自己的桌面会话，已有会话冲突由原操作者处理。输入使用 DeckLab 的任务回执，本轮结束后撤销临时授权并关闭会话。
+
+### 其他 Agent 调用 DeckLab
+
+侧栏直接调用 DeckLab。TitanX 和外部 Agent 可以通过 Streamable HTTP 调用 `/mcp`。DeckLab 核对板卡身份、连接和操作权限。`diagnose_board` 使用网页配置的模型，读取缓存的板卡状态，可按本次请求共享近期串口输出。 [接口与参数](../reference/http-api.md#browser-device-assistant)
+
+在目标板页面打开「AI 接入」，选择「远程 MCP」和当前设备，复制生成的 JSON。填写 Multica 运行时可访问的 DeckLab HTTPS 地址。生成的配置包含 `mcpServers`、`type: http` 和目标板的 Bearer 令牌。可在 Multica 新建或更新 Agent 时使用 `--mcp-config-file` 导入。文件仅供管理员读取。已有其他 MCP 服务时，将 DeckLab 项加入原配置后再导入。 [Multica 的 ACP 和 MCP 配置](https://github.com/multica-ai/multica/blob/main/CLI_AND_DAEMON.md)
+
+派发前，在 Multica 确认目标 Agent 绑定的运行时在线。协调 Agent 代用户派发时，Multica 按最初发起任务的用户核对调用权限。私有设备 Agent 可用于由其所有者发起的委托。验证协作时，在目标诊断任务中核对创建者是协调 Agent、接单者是设备 Agent，并查看接单运行里的 `diagnose_board` 调用及工具回执。运行时显示离线时，在运行时所在的电脑检查 `multica daemon status`。
+
+- **运行用例库中的用例。** 调用 `list_visual_cases` 取得目录修订号，再使用 `start_visual_case_run` 提交单项或整组。DeckLab 自行申请板卡占用并归档，用原运行编号调用 `get_visual_case_run` 查询状态、判定和截图记录。提交时板卡需空闲。
+- **验证临时指定的画面。** 调用方通过 `claim_board` 申请板卡占用，在原占用下调用 `run_board_visual_test` 并读取 `PASS`、`FAIL` 或 `INCONCLUSIVE`、截图和输入回执。完成后通过 `release_board` 归还占用。
+
+在设备的「用例库 → 图形用例」选择一项或一个阶段。也可以在侧栏的「本轮权限」选择「允许启动用例库中的图形用例」，再要求按编号执行。网页、侧栏和外部 MCP 提交给同一个 DeckLab 后台。侧栏返回运行编号，图形用例执行器只接收本项用例的截图、桌面操作和判定工具。会话列表可以筛选设备助手对话、图形用例执行和外部诊断。打开图形用例执行记录后，侧栏随整组运行更新只读的步骤和回执。
+
+在「图形用例」选择用例可查看步骤和判据。可以新建自定义桌面用例，也可以复制内置用例再修改。填写测试描述后可以生成或优化草稿，核对后再保存。自定义用例可单独执行，发版整组沿用内置目录。正在运行的用例保留本次提交时的定义。
+
+「执行记录」按板号列出网页、设备助手、外部 MCP 和 TitanX 提交的运行。选择原运行可查历史判定、关键截图及同一份执行回放。板卡离线时仍可查历史。
+
+在执行步骤中选择「查看回放」逐步播放，或选择「看此步画面」直接定位。点击和拖动标在输入使用的那张原图上，步骤保留操作说明和任务回执。持有该板卡授权的评审 Agent 可用 `get_visual_case_replay` 按运行编号和用例 ID 读取预期结果、步骤和回执，再用 `frame_id` 取回原图。回放读取归档，板卡可离线。
+
+「旁观桌面」目标每秒更新一帧。Agent 正在建立桌面连接或切换用例时，界面会显示等待状态，若已经有画面则保留上一帧。回放按画面切换，预读后续截图。每帧下可展开这段时间内的模型请求、输入操作和执行回执，也可选择要显示的点击或拖动位置。
+
+在「登录与锁屏」阶段，通过「配置专用登录账号」为这块板保存账号。准备 Debian GNOME 远程系统登录，让登录页只列出该测试账号，并退出已有图形用户会话。DeckLab 通过 USB 核验远程入口，再用原会话和 GDM 的状态确认登录、拒绝错误口令、解锁及重新登录。口令只用于控制机的本地执行器。勾选「允许设备助手和已授权的 MCP 客户端运行此板的登录用例」后，聊天和外部 MCP 可以启动同一阶段。正常完成登录或重新登录后，专用账号的板端桌面可供后续图形用例使用。
+
+选择「登录与桌面整组」可以一次运行登录及桌面用例。整组共用一次板卡占用和归档，桌面用例沿用本轮重新登录后的 RDP 连接。运行前退出已有的测试桌面，并核对专用登录账号和媒体用例账号一致。相机就绪时勾选测试卡确认。外部 MCP 使用 `stage="post-setup"`，并省略 `case_id`。

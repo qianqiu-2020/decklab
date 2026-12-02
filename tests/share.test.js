@@ -43,13 +43,15 @@ async function main() {
         grantGate = null;
         await gate;
       }
-      const grant = { id: 'abc123', actor: 'shared-agent/abc123', scope: request.scope,
+      const id = 'fixture-' + active.length;
+      const grant = { id, actor: 'shared-agent/' + id, scope: request.scope,
         serial: request.serial, key: request.key, connection_id: request.connection_id,
         created: 1, expires: null, revoked: null };
       active.push(grant);
       body = { token: 'decklab-ag-secret', grant };
     } else if (route === '/api/agent-revoke') {
-      active[0].revoked = 2;
+      const id = JSON.parse(options.body).id;
+      active.find(grant => grant.id === id).revoked = 2;
       body = { ok: true };
     } else throw new Error('unexpected fetch: ' + route);
     return { ok: true, json: async () => body };
@@ -85,7 +87,10 @@ async function main() {
 
   byId('b-agent-share').click();
   assert.equal(byId('agent-share-scope').value, 'device');
-  assert.equal(byId('agent-share-format').value, 'mcp');
+  assert.equal(byId('agent-share-copy-endpoint').disabled, false);
+  await byId('agent-share-copy-endpoint').click();
+  assert.equal(clipboard.at(-1), 'http://192.0.2.161:8898/mcp');
+  assert.equal(active.length, 0, 'copying the URL must not issue a credential');
   assert.equal(byId('agent-share-address-mode').value, 'lan');
   assert.equal(byId('agent-share-url').value, 'http://192.0.2.161:8898');
   byId('agent-share-address-mode').value = 'local';
@@ -102,17 +107,16 @@ async function main() {
   const request = calls.find(call => call.route === '/api/agent-share');
   assert.deepEqual(JSON.parse(request.options.body), { scope: 'device', serial: 'SN1' });
   const mcp = JSON.parse(byId('agent-share-text').value);
-  assert.deepEqual(mcp, {mcpServers: {decklab: {url: 'http://192.0.2.161:8898/mcp',
+  assert.deepEqual(mcp, {mcpServers: {decklab: {type: 'http', url: 'http://192.0.2.161:8898/mcp',
     headers: {Authorization: 'Bearer decklab-ag-secret'}}}});
-  assert.match(byId('agent-share-setup').textContent, /无需安装/);
-  assert.equal(byId('agent-share-mcp-options').hidden, true);
+  assert.equal(clipboard.at(-1), byId('agent-share-text').value);
   assert.equal(byId('agent-share-endpoint').value, 'http://192.0.2.161:8898/mcp');
   const originalMcpConfig = byId('agent-share-text').value;
-  const grantsBeforeCommandChange = active.length;
+  const grantsBeforeAddressChange = active.length;
   byId('agent-share-url').value = 'https://decklab.example';
   byId('agent-share-url').events.input();
   assert.equal(JSON.parse(byId('agent-share-text').value).mcpServers.decklab.url, 'https://decklab.example/mcp');
-  assert.equal(active.length, grantsBeforeCommandChange, 'editing public host must reuse the grant');
+  assert.equal(active.length, grantsBeforeAddressChange, 'editing public host must reuse the grant');
   byId('agent-share-url').value = 'https://user:secret@decklab.example';
   byId('agent-share-url').events.input();
   assert.equal(byId('agent-share-text').value, '', 'invalid addresses must not leave a stale config to copy');
@@ -121,48 +125,18 @@ async function main() {
   byId('agent-share-url').value = 'http://192.0.2.161:8898';
   byId('agent-share-url').events.input();
   assert.equal(byId('agent-share-text').value, originalMcpConfig);
-  byId('agent-share-format').value = 'stdio';
-  byId('agent-share-format').change();
-  assert.equal(byId('agent-share-mcp-options').hidden, false);
-  const originalStdioConfig = byId('agent-share-text').value;
-  assert.deepEqual(JSON.parse(originalStdioConfig), {mcpServers: {decklab: {command: 'decklab-mcp', args: [], env: {
-    DECKLAB_URL: 'http://192.0.2.161:8898', DECKLAB_TOKEN: 'decklab-ag-secret'}}}});
-  byId('agent-share-command').value = '/home/ai/.local/share/decklab-mcp/bin/decklab-mcp';
-  byId('agent-share-command').events.input();
-  assert.equal(JSON.parse(byId('agent-share-text').value).mcpServers.decklab.command,
-    '/home/ai/.local/share/decklab-mcp/bin/decklab-mcp');
-  assert.equal(active.length, grantsBeforeCommandChange, 'editing launch path must reuse the grant');
-  byId('agent-share-command').value = 'decklab-mcp'; byId('agent-share-command').events.input();
-  assert.equal(byId('agent-share-text').value, originalStdioConfig);
-  byId('agent-share-format').value = 'cli';
-  byId('agent-share-format').change();
   const text = byId('agent-share-text').value;
-  assert.match(text, /decklab-ag-secret/);
-  assert.match(text, /\nexport DECKLAB_URL='http:\/\/192\.0\.2\.161:8898'\n/);
-  assert.match(text, /skills\/decklab-board\/SKILL\.md/);
-  assert.match(text, /SKILL\.md\?lang=zh-CN/);
-  assert.ok(text.indexOf(' exec --command ') < text.indexOf(' read --sid serial'));
-  assert.doesNotMatch(text, /其他客户端仍可无令牌访问/);
+  assert.deepEqual(Object.keys(JSON.parse(text).mcpServers.decklab), ['type', 'url', 'headers']);
   rejectClipboard = true;
   await byId('agent-share-copy').click();
   assert.equal(legacyCopies, 1);
   rejectClipboard = false;
   await byId('agent-share-copy').click();
   assert.equal(clipboard.at(-1), text);
-  const grantsBeforeSwitch = active.length;
-  context.window.DeckLabI18n.locale = 'en';
-  context.window.events['decklab-language-change']();
-  const english = byId('agent-share-text').value;
-  assert.doesNotMatch(english, /[\u4e00-\u9fff]/);
-  assert.match(english, /SKILL\.md\?lang=en/);
-  assert.match(english, /decklab-ag-secret/);
-  assert.ok(english.indexOf(' exec --command ') < english.indexOf(' read --sid serial'));
-  assert.equal(active.length, grantsBeforeSwitch, 'language changes must reuse the existing grant');
-  await byId('agent-share-copy').click();
-  assert.equal(clipboard.at(-1), english);
-  context.window.DeckLabI18n.locale = 'zh-CN';
-  context.window.events['decklab-language-change']();
-  assert.equal(byId('agent-share-text').value, text);
+  const dialogHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8')
+    .match(/<dialog id="agent-share-dialog"[\s\S]+?<\/dialog>/)[0];
+  assert.match(dialogHtml, /Streamable HTTP/);
+  assert.doesNotMatch(dialogHtml, /stdio|pip install|SKILL\.md|agent-share-format/);
   await byId('b-share').click();
   assert.equal(clipboard.at(-1), 'http://192.0.2.161:8898/share/browser-token');
   const sharing = byId('b-device-share').click();
@@ -184,11 +158,7 @@ async function main() {
   assert.deepEqual(JSON.parse(calls.filter(call => call.route === '/api/agent-share').at(-1).options.body),
     {scope: 'connection', key: 'unprovisioned-usb', connection_id: 'fresh-connection'});
   assert.equal(JSON.parse(byId('agent-share-text').value).mcpServers.decklab.headers.Authorization, 'Bearer decklab-ag-secret');
-  const grantCount = active.length;
-  byId('agent-share-format').value = 'cli'; byId('agent-share-format').change();
-  assert.match(byId('agent-share-text').value, /当前串口连接/);
-  assert.doesNotMatch(byId('agent-share-text').value, / exec --command /, 'raw access must not require SSH');
-  assert.equal(active.length, grantCount, 'format changes reuse the current authorization');
+  assert.match(byId('agent-share-hint').textContent, /当前串口连接/);
   selected = {key: 'unprovisioned-usb', label: 'COM5', alive: false, serial: ''};
   byId('b-agent-share').click();
   assert.equal(byId('agent-share-create').disabled, true, 'offline unidentified ports cannot create grants');
@@ -212,13 +182,13 @@ async function main() {
   grantGate = new Promise(resolve => { finishGrant = resolve; });
   const pendingGrant = byId('agent-share-create').click();
   const requestsWhilePending = calls.filter(call => call.route === '/api/agent-share').length;
-  byId('agent-share-format').value = 'cli'; byId('agent-share-format').change();
+  byId('agent-share-address-mode').value = 'local'; byId('agent-share-address-mode').change();
   byId('agent-share-scope').value = 'all'; byId('agent-share-scope').change();
   assert.equal(byId('agent-share-scope').value, 'device', 'pending scope cannot silently change');
   assert.equal(byId('agent-share-create').disabled, true);
   await byId('agent-share-create').click();
   assert.equal(calls.filter(call => call.route === '/api/agent-share').length, requestsWhilePending,
-    'format/address changes cannot duplicate an in-flight grant request');
+    'scope/address changes cannot duplicate an in-flight grant request');
   byId('agent-share-close').click();
   selected = {key: 'board-b', label: 'board-b', serial: 'SERIAL_B'};
   byId('b-agent-share').click();
@@ -252,6 +222,19 @@ async function main() {
   assert.match(byId('agent-share-hint').textContent, /SERIAL_B/);
   selected = { key: 'milkv', label: 'milkv', serial: 'SN1' };
 
+  byId('b-agent-share-all').click();
+  await byId('agent-share-create').click();
+  assert.deepEqual(JSON.parse(calls.filter(call => call.route === '/api/agent-share').at(-1).options.body),
+    {scope: 'all', serial: ''});
+  clipboardGate = new Promise((resolve, reject) => { rejectDeferredClipboard = reject; });
+  const pendingScopeCopy = byId('agent-share-copy').click();
+  const copiesBeforeScopeChange = legacyCopies;
+  byId('agent-share-scope').value = 'device'; byId('agent-share-scope').change();
+  rejectDeferredClipboard(new Error('scope changed'));
+  await pendingScopeCopy;
+  assert.equal(legacyCopies, copiesBeforeScopeChange, 'changing scope clears the old credential before a clipboard fallback');
+  assert.equal(byId('agent-share-text').value, '');
+
   const openElements = {};
   const openById = id => openElements[id] ||= new Element();
   const openCalls = [];
@@ -274,15 +257,47 @@ async function main() {
   assert.deepEqual(openCalls, ['/api/access']);
 
   openById('b-agent-share').click();
-  assert.equal(openById('agent-share-format').value, 'mcp');
+  assert.equal(openById('agent-share-copy-endpoint').disabled, true);
   assert.equal(openById('agent-share-create').disabled, true, 'unavailable server must not offer a fake remote config');
   assert.match(openById('agent-share-mcp-status').textContent, /服务端/);
   await openById('agent-share-create').click();
   assert.equal(openCalls.includes('/api/agent-share'), false, 'missing MCP must fail before minting an unused grant');
-  openById('agent-share-format').value = 'stdio';
-  openById('agent-share-format').change();
-  assert.equal(openById('agent-share-create').disabled, false, 'stdio remains an explicit compatibility path');
-  console.log('ok - scoped agent handoff, self-hosted skill and revocation UI');
+  assert.equal(openById('agent-share-endpoint').value, '');
+  assert.match(openById('agent-share-hint').textContent, /MCP 调用仍需令牌/);
+
+  const publicOrigin = 'https://station.example.test:9443';
+  rejectPageShare = false;
+  for (const configured of [publicOrigin, '']) {
+    const fields = {}, get = id => fields[id] ||= new Element();
+    const proxyView = {...context, window: {...context.window},
+      location: {origin: 'https://unknown.example.test', hostname: 'unknown.example.test'},
+      document: {...context.document, getElementById: get},
+      fetch: async (route, options) => {
+        if (route !== '/api/access') return fetch(route, options);
+        return {ok: true, json: async () => ({share_enabled:true, agent_share_enabled:true, mcp_enabled:true,
+          mcp_url:'/mcp', public_origin:configured, local_origin:'http://127.0.0.1:8898', share_host_allowed:false,
+          lan_hosts:['192.0.2.161']})};
+      }
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static/share.js'), 'utf8'), proxyView);
+    await new Promise(resolve => setImmediate(resolve));
+    const expected = configured || 'http://192.0.2.161:8898';
+    assert.equal(proxyView.window.DeckLabPageShareOrigin(), expected, 'archives share the station URL');
+    await get('b-device-share').click();
+    assert.equal(clipboard.at(-1), expected + '/share/browser-token#device=SN1');
+    await get('b-agent-share').click();
+    await get('agent-share-create').click();
+    assert.equal(JSON.parse(get('agent-share-text').value).mcpServers.decklab.url, expected + '/mcp');
+    if (configured) {
+      get('agent-share-url').value = 'https://unknown.example.test';
+      get('agent-share-url').events.input();
+      assert.equal(get('agent-share-text').value, '', 'keep a grant out of configs for an untrusted endpoint');
+      get('agent-share-address-mode').value = 'local';
+      get('agent-share-address-mode').change();
+      assert.equal(get('agent-share-endpoint').value, 'http://127.0.0.1:8898/mcp');
+    }
+  }
+  console.log('ok - HTTP MCP configuration, scoped grants, clipboard and revocation');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

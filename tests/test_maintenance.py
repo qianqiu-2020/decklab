@@ -12,6 +12,7 @@ from unittest import mock
 
 from decklab_core.device import Device
 from decklab_core.maintenance import MaintenancePolicy, LogMaintenance, disk_status, diagnostic_summary, usb_serial_warnings
+from decklab_core.storage import Store
 
 
 class MaintenanceTests(unittest.TestCase):
@@ -98,6 +99,40 @@ class MaintenanceTests(unittest.TestCase):
         self.assertTrue(serial.exists())
         self.assertTrue(ssh.exists())
 
+    def test_retention_can_skip_a_marked_file_and_every_day_of_a_marked_boot(self):
+        from decklab_core.devices import Manager
+
+        store = Store(self.root / 'registry.sqlite3')
+        self.addCleanup(store.close)
+        store.bind({'serial': 'SN1', 'serial_source': 'verified-manual'}, '/test', '/test', label='board-test')
+        manager = Manager(store)
+        device = manager.all_devices()[0]
+        standalone = self.old('SN1/serial-20260901.log')
+        boot_start = self.old('SN1/serial-20260902.log')
+        boot_next = self.old('SN1/serial-20260903.log')
+        unmarked = self.old('SN1/serial-20260904.log')
+        for path, text in (
+                (boot_start, '2026-09-02 20:00:00  U-Boot 2026.01\n'),
+                (boot_next, '2026-09-03 01:00:00  continuing boot\n'),
+                (unmarked, '2026-09-04 08:00:00  U-Boot 2026.01\n')):
+            path.write_text(text)
+            os.utime(path, (self.now - 30 * 86400,) * 2)
+        with mock.patch('decklab_core.device.LOG_ROOT', str(self.root)):
+            boot = device.boot_epochs()[-1]
+            self.assertEqual([part['file'] for part in boot['parts']], [boot_start.name, boot_next.name])
+            store.set_log_alias(device.serial, 'file', standalone.name, 'Keep this file')
+            store.set_log_alias(device.serial, 'boot', boot['id'], 'Keep this boot')
+
+            maintenance = LogMaintenance(MaintenancePolicy(retention_days=7, keep_marked=True))
+            self.assertEqual(maintenance.prune(manager, self.root, now=self.now)['removed'], 1)
+            self.assertTrue(standalone.exists() and boot_start.exists() and boot_next.exists())
+            self.assertFalse(unmarked.exists())
+            self.assertTrue(maintenance.snapshot()['keep_marked'])
+
+            maintenance = LogMaintenance(MaintenancePolicy(retention_days=7, keep_marked=False))
+            self.assertEqual(maintenance.prune(manager, self.root, now=self.now)['removed'], 3)
+            self.assertFalse(standalone.exists() or boot_start.exists() or boot_next.exists())
+
     def test_links_and_outside_archives_are_never_followed(self):
         outside = Path(self.tmp.name).parent / (self.root.name + '-outside')
         outside.mkdir()
@@ -176,6 +211,10 @@ class MaintenanceTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {'DECKLAB_LOG_RETENTION_DAYS': value}):
                 with self.assertRaises(ValueError):
                     MaintenancePolicy.from_env()
+        self.assertTrue(MaintenancePolicy.from_env({}).keep_marked)
+        self.assertFalse(MaintenancePolicy.from_env({'DECKLAB_LOG_RETENTION_KEEP_MARKED': '0'}).keep_marked)
+        with self.assertRaises(ValueError):
+            MaintenancePolicy.from_env({'DECKLAB_LOG_RETENTION_KEEP_MARKED': '2'})
 
 
 if __name__ == '__main__':

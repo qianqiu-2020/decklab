@@ -651,11 +651,30 @@ let chrome, ws;
   // original cursor. Merely suppressing replies leaves a screen-sized gap.
   serialLiveChunks.push('[    1.326449] pcieport: failed with rc=-22\r\n\x1bP+q6E616D65\x1b\\\x1b[6n\x1b[32766;');
   serialLiveChunks.push('32766H\x1b[6n\x1b[!p\x1b]104\x1b\\\x1b[0m\x1b[?7h\x1b[1G\x1b[0J\x1b]3008;start=test-boot;type=boot\x1b\\[    3.516763] dracut-cmdline: copymods warning\r\n');
-  for(let n=0;n<40 && !await evaluate(`Array.from({length:testTerm.buffer.active.length},(_,i)=>testTerm.buffer.active.getLine(i)?.translateToString()||'').some(s=>s.includes('copymods warning'))`);n++)await delay(50);
-  const probeLines=await evaluate(`Array.from({length:testTerm.buffer.active.length},(_,i)=>testTerm.buffer.active.getLine(i)?.translateToString(true)||'')`);
-  assert.equal(probeLines.findIndex(s=>s.includes('copymods warning')),probeLines.findIndex(s=>s.includes('pcieport: failed'))+1,
+  // Small desktops may wrap either kernel message. Reassemble only the
+  // physical rows xterm marks as continuations, retaining genuine blank rows.
+  const logicalRows = `(() => {
+    const buffer = testTerm.buffer.active;
+    const lines = [];
+    for (let i = 0; i < buffer.length; i++) {
+      const line = buffer.getLine(i);
+      const value = line.translateToString(!buffer.getLine(i + 1)?.isWrapped);
+      if (line.isWrapped && lines.length) lines[lines.length - 1] += value;
+      else lines.push(value);
+    }
+    return lines;
+  })()`;
+  for (let n = 0; n < 40 && !await evaluate(logicalRows + ".some(line => line.includes('copymods warning'))"); n++) await delay(50);
+  const probeLines = await evaluate(logicalRows);
+  const beforeProbe = probeLines.findIndex(line => line.includes('pcieport: failed with rc=-22'));
+  assert.ok(beforeProbe >= 0, 'kernel message before the probe must be rendered in full');
+  assert.equal(probeLines.findIndex(line => line.includes('dracut-cmdline: copymods warning')), beforeProbe + 1,
     'systemd size probe must not insert blank rows between kernel messages');
   assert.deepEqual(posts,[], 'passive size probes must not send terminal replies to the board');
+  // The records pane holds the terminal's pre-open dimensions, including
+  // across our synthetic mobile-to-desktop switch. Start the large viewport
+  // replay at the size a full-width desktop user actually has.
+  await evaluate('if (!document.querySelector("#d-records").hidden) document.querySelector("#b-records-close").click()');
   await evaluate(`document.querySelector('#d-status').textContent=' 正在从采集缓冲完整重绘…'`);
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   await delay(100);
@@ -763,7 +782,8 @@ let chrome, ws;
   const generatedConfig=await evaluate('JSON.parse(document.querySelector("#agent-share-text").value)');
   assert.equal(generatedConfig.mcpServers.decklab.url, address + '/mcp');
   assert.equal(generatedConfig.mcpServers.decklab.headers.Authorization,'Bearer decklab-ag-simulated-fixture-only');
-  assert.equal(await evaluate('document.querySelector("#agent-share-mcp-options").hidden'),true);
+  assert.equal(generatedConfig.mcpServers.decklab.type,'http');
+  assert.equal(await evaluate('document.querySelector("#agent-share-endpoint").value'), address + '/mcp');
   const mcpShot=await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'ui-share-mcp.png'),Buffer.from(mcpShot.data,'base64'));
   await evaluate('document.querySelector("#agent-share-close").click();Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.includes("+ SSH")).click()');
@@ -956,17 +976,36 @@ let chrome, ws;
   await evaluate('document.querySelector("#fl-close").click()');
   const directoryOrder = () => evaluate('Array.from(document.querySelectorAll("#grid>.dev")).map(card=>card.dataset.key)');
   const originalOrder = await directoryOrder(), selectedBeforeOrder = await evaluate('document.querySelector("#d-name").textContent');
-  await evaluate('document.querySelectorAll("#grid>.dev")[1].querySelector(\'[data-order-control="up"]\').click()');
+  await evaluate('document.querySelectorAll("#grid>.dev")[1].focus()');
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'ArrowUp',code:'ArrowUp',modifiers:1,windowsVirtualKeyCode:38});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'ArrowUp',code:'ArrowUp',modifiers:1,windowsVirtualKeyCode:38});
   const movedOrder = [originalOrder[1],originalOrder[0],...originalOrder.slice(2)];
   assert.deepEqual(await directoryOrder(),movedOrder);
   assert.equal(await evaluate('document.querySelector("#d-name").textContent'),selectedBeforeOrder,'moving a card must not select it');
-  const dragOrder = await evaluate(`(() => {
-    const cards=Array.from(document.querySelectorAll('#grid>.dev')), source=cards[2],target=cards[0],transfer=new DataTransfer();
-    source.querySelector('[data-order-control="drag"]').dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:transfer}));
-    const r=target.getBoundingClientRect();
-    target.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer,clientY:r.top+1}));
-    return Array.from(document.querySelectorAll('#grid>.dev')).map(card=>card.dataset.key);
-  })()`);
+  async function reorderByHold(from, to, touch) {
+    const [source, target] = await evaluate(`(() => {
+      const cards = Array.from(document.querySelectorAll('#grid>.dev'));
+      cards[${from}].scrollIntoView({block:'nearest'});
+      const point = (card, offset) => {
+        const rect = card.getBoundingClientRect();
+        return {x: rect.left + rect.width * offset, y: rect.top + rect.height * offset};
+      };
+      return [point(cards[${from}], .5), point(cards[${to}], ${from > to ? .25 : .75})];
+    })()`);
+    if (touch) await rpc('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[source]});
+    else await rpc('Input.dispatchMouseEvent',{type:'mousePressed',...source,button:'left',buttons:1,clickCount:1});
+    for(let i=0;i<30 && !await evaluate('!!document.querySelector("#grid.reordering")');i++)await delay(50);
+    assert.ok(await evaluate('!!document.querySelector("#grid.reordering")'), 'holding a card activates reordering');
+    if (touch) {
+      await rpc('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[target]});
+      await rpc('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    } else {
+      await rpc('Input.dispatchMouseEvent',{type:'mouseMoved',...target,button:'left',buttons:1});
+      await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',...target,button:'left',clickCount:1});
+    }
+    return directoryOrder();
+  }
+  const dragOrder = await reorderByHold(2,0,false);
   assert.deepEqual(dragOrder,[movedOrder[2],movedOrder[0],movedOrder[1],...movedOrder.slice(3)]);
   const reorderedFixture=fixtures.find(item=>item.key===dragOrder[0]), previousAlive=reorderedFixture.alive;
   reorderedFixture.alive=!previousAlive;
@@ -982,13 +1021,11 @@ let chrome, ws;
   fs.writeFileSync(path.join(out,'ui-device-order.png'),Buffer.from(deviceOrderShot.data,'base64'));
   await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await delay(100);
-  assert.ok(await evaluate(`(() => {
-    const card=document.querySelector('#grid>.dev'),button=card.querySelector('[data-order-control="down"]');
-    const c=card.getBoundingClientRect(),b=button.getBoundingClientRect();
-    return b.width>=24&&b.height>=24&&b.top>=c.top&&b.bottom<=c.bottom&&document.documentElement.scrollWidth<=innerWidth+1;
-  })()`),'touch move controls must remain inside compact mobile device cards');
-  await evaluate('document.querySelector("#grid>.dev").querySelector(\'[data-order-control="down"]\').click()');
-  assert.deepEqual(await directoryOrder(),[dragOrder[1],dragOrder[0],...dragOrder.slice(2)]);
+  await evaluate('document.querySelector("#b-home").click()');
+  await rpc('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+  assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'compact cards must fit the mobile viewport');
+  assert.deepEqual(await reorderByHold(0,1,true),[dragOrder[1],dragOrder[0],...dragOrder.slice(2)]);
+  await rpc('Emulation.setTouchEmulationEnabled',{enabled:false});
   const deviceMobileShot=await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'ui-device-order-mobile.png'),Buffer.from(deviceMobileShot.data,'base64'));
   // USB recovery targets do not require a UART or a previously registered serial.
@@ -1134,9 +1171,15 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelector("#board-control-dialog").open'),true);
   assert.equal(hardwarePosts.length,0,'opening board controls never submits an action');
   assert.equal(await evaluate('document.querySelector("#board-control-reset use").getAttribute("href")'),'/static/icons.svg#i-refresh');
-  assert.equal(await evaluate('document.querySelector("#board-control-reset").getAttribute("aria-label")'),'复位板子');
+  assert.equal(await evaluate('document.querySelector("#board-control-reset span").textContent'),'复位板子');
   assert.equal(await evaluate('document.querySelector("#board-control-enter-download use").getAttribute("href")'),'/static/icons.svg#i-device-usb');
   assert.equal(await evaluate('document.querySelector("#board-control-enter-download").hidden'),false);
+  assert.equal(await evaluate('document.querySelector("#board-control-enter-download span").textContent'),'进入下载模式');
+  assert.ok(await evaluate(`['reset','enter-download'].every(action=>{
+    const button=document.querySelector('#board-control-'+action);
+    const icon=button.querySelector('.icon').getBoundingClientRect();
+    return icon.width>=28 && icon.height>=28 && button.querySelector('span').getBoundingClientRect().top>icon.bottom;
+  })`));
   assert.equal(await evaluate('document.querySelector("#board-control-target").textContent'),'0061020304050607');
   await evaluate('document.querySelector("#board-control-title").textContent="板卡控制 · 模拟界面验收"');
   const controlShot=await rpc('Page.captureScreenshot',{format:'png'});
@@ -1145,7 +1188,8 @@ let chrome, ws;
   for(let n=0;n<40 && !await evaluate('!document.querySelector("#board-control-dialog").open');n++)await delay(50);
   assert.equal(hardwarePosts.length,1);assert.equal(hardwarePosts[0].serial,'0061020304050607');
   await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  assert.ok(await evaluate('(()=>{const d=document.querySelector("#board-control-dialog"),r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&d.scrollWidth<=d.clientWidth+1;})()'));
+  await evaluate('document.querySelector("#b-board-control").click()');
+  assert.ok(await evaluate('(()=>{const d=document.querySelector("#board-control-dialog"),r=d.getBoundingClientRect();return d.open&&r.left>=0&&r.right<=innerWidth&&d.scrollWidth<=d.clientWidth+1;})()'));
   assert.deepEqual(errors,[]);
   console.log('Browser smoke passed: real xterm, desktop/mobile layout, unidentified probe settings, MCP sharing, server-remembered SSH credentials and offline-board flash preview/task recovery (isolated simulated fixtures).');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{

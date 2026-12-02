@@ -172,10 +172,31 @@ def _registry_board_test_commands(db):
         db.execute("ALTER TABLE board_test_cases ADD COLUMN commands TEXT NOT NULL DEFAULT '[]'")
 
 
+def _registry_log_aliases(db):
+    db.execute('CREATE TABLE IF NOT EXISTS log_aliases ('
+               'serial TEXT NOT NULL REFERENCES boards(serial) ON UPDATE CASCADE ON DELETE CASCADE, '
+               'kind TEXT NOT NULL, name TEXT NOT NULL, alias TEXT NOT NULL, '
+               'PRIMARY KEY(serial, kind, name))')
+
+
+def _registry_board_usage_history(db):
+    db.execute('CREATE TABLE IF NOT EXISTS board_usage_history ('
+               'serial TEXT NOT NULL REFERENCES boards(serial) ON UPDATE CASCADE ON DELETE CASCADE, '
+               'sampled_at REAL NOT NULL, document TEXT NOT NULL, PRIMARY KEY(serial, sampled_at))')
+    db.execute('CREATE INDEX IF NOT EXISTS board_usage_history_sampled ON board_usage_history(sampled_at)')
+
+
+def _registry_fleet_claims(db):
+    # Keep claim identities after release so an old delivery can never claim a new board.
+    db.execute('CREATE TABLE IF NOT EXISTS fleet_claims (id TEXT PRIMARY KEY, serial TEXT NOT NULL, '
+               'connection_id TEXT NOT NULL, actor TEXT NOT NULL, generation INTEGER NOT NULL)')
+
+
 REGISTRY_MIGRATIONS = (_registry_initial, _registry_history, _registry_tasks, _registry_artifacts,
                        _registry_connections, _registry_probe_settings, _registry_ssh_credentials,
                        _registry_flashing, _registry_attachment_labels, _registry_flash_targets,
-                       _registry_board_input_owners, _registry_board_test_cases, _registry_board_test_commands)
+                       _registry_board_input_owners, _registry_board_test_cases, _registry_board_test_commands,
+                       _registry_log_aliases, _registry_board_usage_history, _registry_fleet_claims)
 GRANT_MIGRATIONS = (_grants_initial, _grants_connections, _grants_revocations)
 _SCHEMAS = {
     'registry': (0x444C5247, REGISTRY_MIGRATIONS, {
@@ -200,7 +221,10 @@ _SCHEMAS = {
         'flash_targets': 'id generation serial document seen present',
         'task_flash_targets': 'task_id target_id generation',
         'board_input_owners': 'serial id actor client_id generation token_hash state expires updated',
+        'fleet_claims': 'id serial connection_id actor generation',
         'board_test_cases': 'id name script timeout revision commands',
+        'log_aliases': 'serial kind name alias',
+        'board_usage_history': 'serial sampled_at document',
     }),
     'grants': (0x444C4147, GRANT_MIGRATIONS, {
         'grants': 'id token_hash actor scope serial created expires revoked key connection_id '

@@ -63,6 +63,58 @@ async function until(check, description) {
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 960, deviceScaleFactor: 1, mobile: false});
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  await require('./browser_fleet_station')({address, profile, evaluate, rpc, until});
+  if (process.argv.includes('--fleet-only')) { assert.deepEqual(errors, []); return; }
+  await until(() => evaluate('!document.querySelector("#b-usb-topology").hidden'), 'USB topology entry');
+  await evaluate('document.querySelector("#b-usb-topology").click()');
+  await until(() => evaluate('document.querySelector("#usb-topology-status").textContent.includes("演示环境")'), 'demo USB topology status');
+  assert.ok(await evaluate('document.querySelector("#usb-topology-dialog").open'));
+  await evaluate('document.querySelector("#usb-topology-close").click()');
+  await evaluate(`window.beforeLoginSettingsFetch = window.fetch;
+    window.fetch = (url, init) => {
+      if (url !== '/api/settings' || init) return beforeLoginSettingsFetch(url, init);
+      const environment = {PROBE:'linux', PROBE_COMMAND:'', AUTO_CONFIGURE_SSH:window.legacyRootSsh,
+        LOG_RETENTION_DAYS:'0', LOG_RETENTION_KEEP_MARKED:'1',
+        SSH_USER:'root', CONSOLE_USER:'root', SSH_PASSWORD:{$redacted:true}, CONSOLE_PASSWORD:{$redacted:true}};
+      const fields = Object.keys(environment).map(name => ({name, secret:name.endsWith('_PASSWORD'),
+        choices:{PROBE:['linux','custom','manual'],AUTO_CONFIGURE_SSH:['0','1','false','true'],LOG_RETENTION_KEEP_MARKED:['0','1']}[name]}));
+      return Promise.resolve(Response.json({revision:'fixture', active_revision:'fixture', document_names:[],
+        configuration:{environment, documents:{}}, fields}));
+    };`);
+  for (const [legacy, value] of [['true', '1'], ['false', '0']]) {
+    if (legacy === 'false') {
+      await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+    }
+    await evaluate(`window.legacyRootSsh = ${JSON.stringify(legacy)}; document.querySelector('#b-settings').click();`);
+    await until(() => evaluate('!!document.querySelector("#settings-tab-serial")'), 'login settings');
+    await evaluate('document.querySelector("#settings-tab-serial").click()');
+    assert.deepEqual(await evaluate('Array.from(document.querySelector("#setting-auto-configure-ssh").options, x => [x.value, x.textContent])'),
+      [['0', '关闭'], ['1', '开启']]);
+    assert.equal(await evaluate('document.querySelector("#setting-auto-configure-ssh").value'), value);
+    assert.equal(await evaluate('document.querySelector(".settings-save-state").textContent'), '配置已生效');
+    await evaluate(`(() => { const probeSetting = document.querySelector('#setting-probe');
+      probeSetting.value = 'manual'; probeSetting.dispatchEvent(new Event('change')); })()`);
+    assert.ok(await evaluate('document.querySelector("#setting-auto-configure-ssh").disabled'));
+    await evaluate(`(() => { const probeSetting = document.querySelector('#setting-probe');
+      probeSetting.value = 'linux'; probeSetting.dispatchEvent(new Event('change')); })()`);
+    assert.equal(await evaluate('document.querySelector("#setting-auto-configure-ssh").value'), value);
+    assert.equal(await evaluate('document.querySelector(".settings-save-state").textContent'), '配置已生效');
+    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".settings-login-defaults tbody th"), x => x.textContent)'),
+      ['Debian', 'Bianbu', 'Buildroot', '系统未识别']);
+    assert.ok(await evaluate(`(() => { const table = document.querySelector('.settings-login-defaults');
+      table.closest('.settings-group').open = true;
+      return table.getBoundingClientRect().right <= innerWidth; })()`));
+    assert.equal(await evaluate('document.querySelector("#setting-ssh-password").value'), '');
+    await evaluate('document.querySelector("#settings-tab-storage").click()');
+    assert.equal(await evaluate('document.querySelector("#setting-log-retention-days").value'), '0');
+    assert.deepEqual(await evaluate('Array.from(document.querySelector("#setting-log-retention-keep-marked").options, x => [x.value, x.textContent])'),
+      [['0', '关闭'], ['1', '开启']]);
+    assert.equal(await evaluate('document.querySelector("#setting-log-retention-keep-marked").value'), '1');
+    await evaluate('document.querySelector(".settings-header button").click()');
+    await until(() => evaluate('!document.querySelector(".settings-dialog")'), 'settings dialog closed');
+  }
+  await evaluate('window.fetch = beforeLoginSettingsFetch; delete window.beforeLoginSettingsFetch; delete window.legacyRootSsh;');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await evaluate(`window.stationFetch = window.fetch;
     window.stationFixture = {configured:false, node_id:'demo-station', boards:[
       {serial:'DEMO-A',label:'Pico',online:true,project:'K3'},
@@ -115,7 +167,9 @@ async function until(check, description) {
   const meta = await bounds('.dev .meta'), header = await bounds('.directory-columns span:nth-child(2)');
   assert.ok(Math.abs(meta.left - header.left) < 2, 'connection details line up with the column title');
   await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
-  assert.ok((await bounds('.dev .meta')).right <= 390 && (await bounds('.dev-order-controls')).right <= 390);
+  assert.ok((await bounds('.dev .meta')).right <= 390 && (await bounds('.dev .r1')).right <= 390);
+  assert.equal(await evaluate('document.querySelectorAll(".directory-columns>span").length'), 4);
+  assert.equal(await evaluate('document.querySelector(".dev").getAttribute("aria-keyshortcuts")'), 'Alt+ArrowUp Alt+ArrowDown');
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await evaluate(`document.querySelector('.overview [data-filter="offline"]').click()`);
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".dev"), card => card.dataset.key)'), ['demo-offline']);
@@ -182,21 +236,71 @@ async function until(check, description) {
     return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
   })`), true);
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
-  await evaluate(`document.querySelector('#b-agent-share').click();
-    const format=document.querySelector('#agent-share-format');
-    format.value='cli'; format.dispatchEvent(new Event('change'));`);
+  await evaluate('document.querySelector("#b-agent-share").click()');
   assert.equal(await evaluate('document.querySelector("#agent-share-scope").value'), 'device');
-  await evaluate('document.querySelector("#agent-share-create").click()');
-  await until(() => evaluate('!document.querySelector("#agent-share-copy").hidden && !!document.querySelector("#agent-share-grants button")'), 'issued grant');
-  await evaluate('document.querySelector("#agent-share-grants button").click()');
-  await until(() => evaluate('document.querySelector("#agent-share-text").hidden && !document.querySelector("#agent-share-create").disabled'), 'revoked grant cleared');
+  if (await evaluate('fetch("/api/access").then(response => response.json()).then(access => access.mcp_enabled)')) {
+    await evaluate('document.querySelector("#agent-share-create").click()');
+    await until(() => evaluate('!document.querySelector("#agent-share-copy").hidden && !!document.querySelector("#agent-share-grants button")'), 'issued grant');
+    const remote = await evaluate(`(async () => {
+      const address = document.querySelector('#agent-share-url');
+      address.value = location.origin; address.dispatchEvent(new Event('input'));
+      const {type, url, headers} = JSON.parse(document.querySelector('#agent-share-text').value).mcpServers.decklab;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream'},
+        body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'DeckLab smoke', version: '1'}}})
+      });
+      const hello = await response.json();
+      const call = method => fetch(url, {method: 'POST', headers: {...headers,
+        'MCP-Protocol-Version': hello.result.protocolVersion,
+        'Content-Type': 'application/json', Accept: 'application/json, text/event-stream'},
+        body: JSON.stringify({jsonrpc: '2.0', ...method})});
+      await call({method: 'notifications/initialized'});
+      const tools = await (await call({id: 2, method: 'tools/list'})).json();
+      const listed = await (await call({id: 3, method: 'tools/call',
+        params: {name: 'list_devices', arguments: {}}})).json();
+      const boards = listed.result?.structuredContent?.devices || [];
+      // Do not send the issued credential through CDP or include it in assertion output.
+      window.checkRevokedGrant = async () => (await call({id: 4, method: 'tools/list'})).status;
+      return {type, path: new URL(url).pathname, status: response.status,
+        hasList: tools.result?.tools.some(tool => tool.name === 'list_devices'),
+        boardIds: boards.map(board => board.serial)};
+    })()`);
+    assert.deepEqual(remote, {type: 'http', path: '/mcp', status: 200, hasList: true,
+      boardIds: [await evaluate('window.DeckLabShareSelection().serial')]});
+    await evaluate('document.querySelector("#agent-share-grants button").click()');
+    await until(() => evaluate('document.querySelector("#agent-share-text").hidden && !document.querySelector("#agent-share-create").disabled'), 'revoked grant cleared');
+    assert.equal(await evaluate('checkRevokedGrant()'), 401, 'revoked HTTP MCP grants cannot list tools');
+    await evaluate('delete window.checkRevokedGrant');
+    console.log('ok - Chromium Streamable HTTP MCP: initialize, list scoped tools, list one granted board and revoke');
+  } else {
+    assert.ok(!process.argv.includes('--require-mcp'), 'the requested HTTP MCP acceptance needs a working MCP runtime');
+    assert.ok(await evaluate('document.querySelector("#agent-share-create").disabled && !!document.querySelector("#agent-share-mcp-status").textContent'), 'unavailable MCP must prevent minting an unusable grant');
+  }
   await evaluate('document.querySelector("#agent-share-close").click()');
   await evaluate('demoTerm.paste("uname -a")');
   await until(() => evaluate(contents + '.includes("root@demo-k1:~# uname -a")'), 'echo before Enter');
   await evaluate('demoTerm.paste("\\r")');
   await until(() => evaluate(contents + '.includes("GNU/Linux")'), 'input POST and output SSE');
-  await evaluate('document.querySelector("#b-records").click()');
+  const terminalGrid = () => evaluate('[demoTerm.cols,demoTerm.rows,demoTerm.options.fontSize]');
+  const beforeRecords = await terminalGrid();
+  await evaluate(`window.recordsTerminalResizes = 0;
+    demoTerm.onResize(() => recordsTerminalResizes++);
+    document.querySelector('#b-records').click();`);
   await until(() => evaluate('!!document.querySelector("#d-logs details[open] .boot-row")'), 'archive list');
+  const handle = await bounds('#records-resize');
+  const dragX = handle.left + handle.width / 2;
+  const dragY = await evaluate('document.querySelector("#records-resize").getBoundingClientRect().top + 50');
+  await rpc('Input.dispatchMouseEvent', {type:'mousePressed',x:dragX,y:dragY,button:'left',buttons:1,clickCount:1});
+  await rpc('Input.dispatchMouseEvent', {type:'mouseMoved',x:dragX-240,y:dragY,button:'left',buttons:1});
+  await rpc('Input.dispatchMouseEvent', {type:'mouseReleased',x:dragX-240,y:dragY,button:'left',clickCount:1});
+  assert.ok((await bounds('#d-records')).width > 550, 'side panel can be widened while the terminal is open');
+  assert.ok(await evaluate(`(() => { const viewport = document.querySelector('.terminal-scroll');
+    viewport.scrollLeft = 100;
+    return viewport.scrollLeft >= 100;
+  })()`), 'hidden columns remain reachable by horizontal scrolling');
+  assert.deepEqual(await terminalGrid(), beforeRecords);
   await evaluate('document.querySelector("#record-tab-sessions").focus()');
   await rpc('Input.dispatchKeyEvent', {type:'keyDown', key:'End', code:'End'});
   await rpc('Input.dispatchKeyEvent', {type:'keyUp', key:'End', code:'End'});
@@ -205,6 +309,9 @@ async function until(check, description) {
   assert.equal(await evaluate('document.querySelector("#history-tabs").hidden'), true);
   await evaluate('document.querySelector("#b-records-close").click()');
   assert.equal(await evaluate('document.activeElement.id'), 'b-tasks');
+  await delay(300);
+  assert.deepEqual(await terminalGrid(), beforeRecords);
+  assert.equal(await evaluate('recordsTerminalResizes'), 0);
   await evaluate('document.querySelector("#terminal-tools-trigger").click(); document.querySelector("#b-commands").click()');
   assert.equal(await evaluate('document.querySelector("#record-panel-commands").hidden'), false);
   await evaluate('document.querySelector("#b-records").click()');
@@ -218,8 +325,15 @@ async function until(check, description) {
   await until(() => evaluate('!!document.querySelector("#d-logs details:nth-child(2) .boot-row")'), 'earlier boot list');
   await evaluate('document.querySelector("#d-logs details:nth-child(2) .boot-row").click()');
   await until(() => evaluate('document.querySelector("#d-in").disabled && document.querySelector("#d-tabs").textContent.includes("启动 #")'), 'read-only boot tab');
+  await until(() => evaluate('!document.querySelector("#archive-position").hidden'), 'whole boot position');
+  await evaluate('document.querySelector("#archive-position-seek").focus()');
+  await rpc('Input.dispatchKeyEvent', {type:'keyDown', key:'End', code:'End'});
+  await rpc('Input.dispatchKeyEvent', {type:'keyUp', key:'End', code:'End'});
+  await until(() => evaluate('document.querySelector("#archive-position-value").textContent==="100%"'
+    + ' && document.querySelector("#archive-later").hidden'), 'seek to the end of the archived boot');
   await evaluate('document.querySelector("#d-tabs button").click()');
   await until(() => evaluate('!document.querySelector("#d-in").disabled'), 'back to live serial');
+  assert.equal(await evaluate('document.querySelector("#archive-position").hidden'), true);
   const logs = await (await fetch(address + 'api/logs?key=demo-k1')).json();
   assert.equal(logs.boots.length, 2);
   assert.ok(logs.boots.some(boot => boot.cross_day));
@@ -244,15 +358,19 @@ async function until(check, description) {
   await until(() => evaluate('peerPage.contentDocument.querySelectorAll(".dev").length === 3'), 'second page list');
   assert.equal(await evaluate('DeckLabUI.clientId !== peerPage.contentWindow.DeckLabUI.clientId'), true);
   await evaluate('peerPage.contentDocument.querySelector(\'[data-key="demo-k1"]\').click()');
-  await until(() => evaluate('peerPage.contentDocument.querySelector("#d-in").disabled'), 'second page spectator');
-  assert.equal(await evaluate(`peerPage.contentWindow.DeckLabUI.fetch('/api/session-send', {
+  await until(() => evaluate('peerPage.contentDocument.querySelector("#d-in").disabled'
+    + ' && peerPage.contentDocument.querySelector("#input-owner-label").textContent === "接管输入"'), 'second page spectator');
+  const deniedInput = await evaluate(`peerPage.contentWindow.DeckLabUI.fetch('/api/session-send', {
     method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({key:'demo-k1',sid:'serial',data:'blocked\\r',actor:'web'})
-  }).then(response=>response.status)`), 423);
+  }).then(async response=>({status:response.status, body:await response.json()}))`);
+  assert.equal(deniedInput.status, 423, JSON.stringify(deniedInput.body));
   await evaluate('peerPage.contentDocument.querySelector("#b-input-owner").click()');
-  await until(() => evaluate('peerPage.contentDocument.querySelector("#input-owner-label").textContent === "释放输入"'), 'second page takeover');
+  await until(() => evaluate('peerPage.contentDocument.querySelector("#input-owner-label").textContent === "交还原操作者"'), 'second page takeover');
   await until(() => evaluate('document.querySelector("#d-in").disabled'), 'first page becomes spectator');
   await evaluate('peerPage.contentDocument.querySelector("#b-input-owner").click()');
+  await until(() => evaluate('document.querySelector("#input-owner-label").textContent === "释放输入"'), 'serial input returned to the first page');
+  await evaluate('document.querySelector("#b-input-owner").click()');
   await until(() => evaluate('document.querySelector("#input-owner-label").textContent === "占用输入"'), 'shared input restored');
   await evaluate('peerPage.remove()');
   // Use the production copy task API through the actual file-transfer dialog.
@@ -279,6 +397,26 @@ async function until(check, description) {
   await evaluate('Array.from(document.querySelector("#d-tasks").firstElementChild.querySelectorAll("button")).find(b => b.textContent === "任务详情").click()');
   await until(() => evaluate('document.querySelector("#diagnostics-body").textContent.includes("探测结束")'), 'persisted task stages');
   await evaluate('document.querySelector("#diagnostics-close").click()');
+  await evaluate(`window.originalTasksFetch=window.fetch;
+    window.fetch=(url,init)=>String(url).startsWith('/api/tasks?') ? Promise.resolve(Response.json({tasks:[{
+      id:'layout-fixture',kind:'board-test',state:'running',actor:'web',created:Date.now()/1000-51,
+      progress:{phase:'board-test-round',done:1,total:5},result:{adb_receipt:{state:'exited'}}
+    }]})) : originalTasksFetch(url,init);
+    document.querySelector('#task-refresh').click();`);
+  await until(() => evaluate('document.querySelectorAll("#d-tasks .task-card-actions button").length === 4'), 'task card has four actions');
+  for (const width of [1440,390,320]) {
+    await rpc('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:width<500});
+    assert.ok(await evaluate(`(() => {
+      const row=document.querySelector('#d-tasks .task-card');
+      const main=row.querySelector('.activity-main').getBoundingClientRect();
+      const actions=row.querySelector('.task-card-actions').getBoundingClientRect();
+      return main.width > row.clientWidth - 28 && main.height < 130 && actions.top >= main.bottom &&
+        [...row.querySelectorAll('button')].every(button =>
+          getComputedStyle(button).whiteSpace === 'nowrap' && button.getBoundingClientRect().right <= row.getBoundingClientRect().right);
+    })()`), 'task text remains readable above wrapping actions at ' + width + 'px');
+  }
+  await evaluate('window.fetch=window.originalTasksFetch; delete window.originalTasksFetch;');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   const previousClient = await evaluate('DeckLabUI.clientId');
   await rpc('Page.reload');
   await until(() => evaluate('typeof DeckLabUI !== "undefined" && DeckLabUI.clientId !== ' + JSON.stringify(previousClient)
@@ -352,8 +490,229 @@ async function until(check, description) {
   const shot = await rpc('Page.captureScreenshot', {format: 'png'});
   fs.mkdirSync(path.join(root, 'dist'), {recursive: true});
   fs.writeFileSync(path.join(root, 'dist', 'demo-ui.png'), Buffer.from(shot.data, 'base64'));
+
+  await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+    const fallback = window.fetch.bind(window);
+    const visual = '00000000000000000000000000000001';
+    const loginCase = {id:'SIGN-IN', title:'从 GNOME 登录页进入桌面', session:'login', login_action:'sign-in', assertion:'建立用户会话'};
+    const desktopCase = {id:'DESKTOP-SCREEN', title:'读取桌面画面', session:'desktop', assertion:'显示 GNOME 桌面'};
+    let loginAccount = {username:'', password_saved:false, allow_mcp:false};
+    let loginRun = null;
+    const sessions = JSON.parse(sessionStorage.getItem('demo-agent-chats') || '{}');
+    const time = Date.now();
+    sessions[visual] = {
+      chat: {id:visual, source:'visual', target:'Pico-ITX', title:'检查已登录的 GNOME 桌面', updated:time, board:'DEMO-SN'},
+      turns: [{id:'fixture-visual', message:'验证桌面进入后可读取画面。', started:time, state:'completed',
+        answer:'桌面显示正常。', verdict:'PASS',
+        events:[{step:0, phase:'tool-end', tool:'capture_desktop', ok:true, duration_ms:98,
+          frame:{id:'fixture-frame',width:1280,height:800}, replay_frame:'fixture-frame'},
+          {step:1, phase:'tool-end', tool:'click_desktop', ok:true, outcome:'acknowledged', duration_ms:120,
+            frame_id:'fixture-frame', input:{action:'click',x:640,y:240}, id:'fixture-click', decision:'点开网络设置'},
+          {step:2, phase:'tool-end', tool:'click_desktop', ok:false, outcome:'unknown',
+            frame_id:'missing-frame', input:{action:'click',x:80,y:90}, error:'缺少回执'},
+          {step:3, phase:'tool-end', tool:'capture_desktop', ok:true, duration_ms:95,
+            frame:{id:'fixture-next-frame',width:1280,height:800}, replay_frame:'fixture-next-frame',
+            decision:'查看操作后的桌面'}]}]
+    };
+    window.fetch = (input, options) => {
+      const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
+      if (url.pathname === '/api/visual-case-catalog')
+        return Promise.resolve(Response.json({revision:'browser-fixture', cases:[loginCase, desktopCase]}));
+      if (url.pathname === '/api/visual-login-account') {
+        if (options?.method === 'POST') {
+          const body = JSON.parse(options.body);
+          if (body.username !== 'fixture' || body.password !== 'synthetic-login-password' || !body.connection_id)
+            return Promise.resolve(Response.json({error:'账号提交不完整'}, {status:400}));
+          loginAccount = {username:body.username, password_saved:true, allow_mcp:body.allow_mcp};
+        }
+        return Promise.resolve(Response.json(loginAccount));
+      }
+      if (url.pathname === '/api/visual-case-run') {
+        if (options?.method !== 'POST') {
+          return Promise.resolve(loginRun?.run_id === url.searchParams.get('run_id') ? Response.json(loginRun)
+            : Response.json({error:'运行不存在'}, {status:404}));
+        }
+        const body = JSON.parse(options.body);
+        if (body.stage !== 'post-setup' || body.case_id !== null || Object.hasOwn(body, 'password') || !loginAccount.password_saved)
+          return Promise.resolve(Response.json({error:'运行请求不完整'}, {status:400}));
+        loginRun = {run_id:body.run_id, stage:body.stage, cases:[loginCase,desktopCase], state:'completed',
+          results:[{id:loginCase.id, verdict:'PASS', answer:'GNOME 用户会话已建立',
+            screenshot:{id:'final'}, input_observations:[{frame:{id:'initial'}}]},
+            {id:desktopCase.id, verdict:'PASS', answer:'沿用本轮登录桌面'}], lease_released:true};
+        return Promise.resolve(Response.json(loginRun));
+      }
+      if (sessionStorage.getItem('demo-agent-restricted') && url.pathname.startsWith('/api/device-agent')) {
+        if (url.pathname === '/api/device-agent/chats') sessionStorage.setItem('demo-agent-unexpected-chat', '1');
+        return Promise.resolve(Response.json({error:'需要主访问凭证'}, {status:403}));
+      }
+      if (url.pathname === '/api/device-agent/chats') {
+        const chat = url.searchParams.get('chat_id'), search = url.searchParams.get('q') || '';
+        const source = url.searchParams.get('source');
+        if (chat) return Promise.resolve(sessions[chat] ? Response.json(sessions[chat]) :
+          Response.json({error:'会话不存在'}, {status:404}));
+        const chats = Object.values(sessions).filter(row => (!source || source === row.chat.source) &&
+          (row.chat.title + ' ' + row.chat.target).includes(search))
+          .map(row => ({...row.chat, state:row.turns.at(-1).state}));
+        return Promise.resolve(Response.json({chats, next:''}));
+      }
+      if (url.pathname === '/api/device-agent/frame') {
+        const frame = url.searchParams.get('frame_id');
+        if (url.searchParams.get('chat_id') !== visual || url.searchParams.get('turn_id') !== 'fixture-visual' ||
+            !['fixture-frame', 'fixture-next-frame'].includes(frame)) return Promise.resolve(new Response(null,{status:404}));
+        const screen = document.createElement('canvas'); screen.width = 1280; screen.height = 800;
+        const ctx = screen.getContext('2d');
+        ctx.fillStyle = frame === 'fixture-frame' ? '#28486c' : '#306045'; ctx.fillRect(0,0,1280,800);
+        if (frame === 'fixture-frame') {
+          ctx.fillStyle = '#e4edf5'; ctx.fillRect(535,196,210,88);
+          ctx.fillStyle = '#263c54'; ctx.font = '28px sans-serif'; ctx.fillText('Network settings',545,250);
+        }
+        return new Promise(resolve => screen.toBlob(blob => resolve(new Response(blob)), 'image/png'));
+      }
+      if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
+        const req = JSON.parse(options.body);
+        window.lastAssistantRequest = req;
+        const turn = {id:req.request_id, message:req.message, state:'running', started:Date.now(),
+          events:[{phase:'tool-start', step:'model-1', tool:'call_model'}]};
+        if (!sessions[req.chat_id]) sessions[req.chat_id] = {
+          chat:{id:req.chat_id,title:req.message,source:'web',target:'',board:'',updated:time},turns:[]};
+        sessions[req.chat_id].turns.push(turn);
+        return new Promise(resolve => setTimeout(() => {
+          turn.state = 'completed'; turn.answer = '工位在线。'; turn.completed = Date.now();
+          turn.events.push({phase:'tool-end', step:'model-1', tool:'call_model', ok:true, duration_ms:1200},
+            {phase:'tool-end', step:0, tool:'list_devices', ok:true, duration_ms:12});
+          sessionStorage.setItem('demo-agent-chats', JSON.stringify(sessions));
+          resolve(Response.json({chat_id:req.chat_id, turn_id:req.request_id}));
+        }, 1700));
+      }
+      if (url.pathname === '/api/device-agent/check' && options?.method === 'POST')
+        return Promise.resolve(Response.json({ready:false,answer:'模型服务连接或响应超时'}));
+      if (url.pathname === '/api/device-agent')
+        return Promise.resolve(Response.json({available:true,configured:true,runtime:'ready',board_commands:true,terminal_observe:true}));
+      return fallback(input, options);
+    };
+  })()`});
+  await rpc('Page.reload');
+  await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'device assistant loaded');
+  await until(() => evaluate('!!document.querySelector(\'[data-key="demo-k3"]\')'), 'board list for login checks');
+  await evaluate(`document.querySelector('[data-key="demo-k3"]').click();
+    document.querySelector('#b-board-tests').click(); document.querySelector('#board-tests-visual-tab').click();
+    const stage = document.querySelector('#board-tests-visual-stage');
+    stage.value = 'post-setup'; stage.dispatchEvent(new Event('change'));`);
+  await until(() => evaluate(`document.querySelector('#board-tests-visual-login').checkVisibility()
+    && !document.querySelector('#board-tests-visual-login-save').disabled`), 'test login account form');
+  assert.ok(await evaluate("document.querySelector('#board-tests-visual-run').disabled"));
+  assert.ok(await evaluate("document.querySelector('#board-tests-visual-case').disabled"));
+  await evaluate(`document.querySelector('#board-tests-visual-login-user').value = 'fixture';
+    document.querySelector('#board-tests-visual-login-password').value = 'synthetic-login-password';
+    document.querySelector('#board-tests-visual-login-save').click();`);
+  await until(() => evaluate("!document.querySelector('#board-tests-visual-run').disabled"), 'saved account enables login');
+  assert.equal(await evaluate("document.querySelector('#board-tests-visual-login-password').value"), '');
+  await evaluate("document.querySelector('#board-tests-visual-run').click()");
+  await until(() => evaluate(`document.querySelector('#board-tests-visual-results').textContent.includes('GNOME 用户会话已建立')
+    && document.querySelector('#board-tests-visual-results').textContent.includes('沿用本轮登录桌面')
+    && document.querySelector('#board-tests-visual-status').textContent.includes('2 / 2')`),
+    'login and desktop results returned together');
+  const reference = await evaluate(`(() => {
+    const copy = document.querySelector('#board-tests-visual-copy-run');
+    const before = document.querySelector('#board-tests-visual-results a[href*="before=1"]');
+    return {id:copy.value, visible:copy.checkVisibility(), image:before?.href};
+  })()`);
+  assert.ok(reference.visible && /^[0-9a-f]{32}$/.test(reference.id));
+  assert.equal(new URL(reference.image).searchParams.get('run_id'), reference.id);
+  await evaluate("document.querySelector('#board-tests-close').click()");
+  await evaluate('document.querySelector("#b-device-agent").click()');
+  await evaluate(`document.querySelector('#device-agent-config').open = true;
+    document.querySelector('#device-agent-check').click();`);
+  await until(() => evaluate('document.querySelector("#device-agent-runtime").textContent.includes("超时")'),
+    'configured model check shows failure without a board');
+  await evaluate('document.querySelector("#device-agent-config").open = false');
+  await until(() => evaluate('!!document.querySelector("#device-agent-chat-list button")'), 'all assistant conversations');
+  await evaluate('document.querySelector("#device-agent-chat-list button").click()');
+  await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("桌面显示正常")'),
+    'automation conversation opened');
+  assert.ok(await evaluate('document.querySelector("#device-agent-message").disabled'));
+  assert.ok(await evaluate(`document.querySelector('#device-agent-form').hidden &&
+    !document.querySelector('#device-agent-config').open &&
+    document.querySelector('#device-agent-target').textContent.includes('只读') &&
+    document.querySelector('#device-agent-title').textContent === '图形用例执行器'`));
+  await evaluate(`const trace = document.querySelector('.device-agent-trace'); trace.open = true;
+    trace.querySelector('[aria-label="看此步画面 · 桌面点击"]').click()`);
+  await until(() => evaluate(`document.querySelector('#device-agent-replay').open &&
+    !document.querySelector('#device-agent-replay-image').hidden`), 'original screenshot loaded for clicked step');
+  assert.deepEqual(await evaluate(`(() => {
+    const canvas = document.querySelector('#device-agent-replay-image');
+    return [canvas.width, canvas.height, ...canvas.getContext('2d').getImageData(640,240,1,1).data];
+  })()`), [1280,800,255,176,0,255]);
+  assert.ok(await evaluate(`document.querySelector('#device-agent-replay-decision').textContent === '点开网络设置' &&
+    document.querySelector('#device-agent-replay-facts').textContent.includes('fixture-click')`));
+  assert.equal(await evaluate(`document.querySelector('#device-agent-replay-position').textContent`), '1 / 2');
+  assert.deepEqual(await evaluate(`(() => {
+    const steps = document.querySelector('#device-agent-replay-event-list').children;
+    return [steps.length, !!steps[1]?.querySelector('button'), steps[2]?.textContent.includes('缺少回执'),
+      !!steps[2]?.querySelector('button')];
+  })()`), [3, true, true, false], 'steps without a source frame stay in the timeline without a click marker');
+  const replayShot = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(root, 'dist', 'demo-device-agent-replay.png'), Buffer.from(replayShot.data, 'base64'));
+  await evaluate(`document.querySelector('#device-agent-replay-play').click()`);
+  await until(() => evaluate(`document.querySelector('#device-agent-replay-position').textContent === '2 / 2' &&
+    document.querySelector('#device-agent-replay-play').textContent === '播放' &&
+    !document.querySelector('#device-agent-replay-image').hidden`), 'replay advances to the second screenshot and stops');
+  assert.deepEqual(await evaluate(`(() => {
+    const canvas = document.querySelector('#device-agent-replay-image');
+    return Array.from(canvas.getContext('2d').getImageData(640,240,1,1).data);
+  })()`), [48,96,69,255]);
+  assert.equal(await evaluate(`document.querySelector('#device-agent-replay-decision').textContent`), '查看操作后的桌面');
+  await evaluate(`document.querySelector('#device-agent-replay button[type=submit]').click()`);
+  assert.equal(await evaluate(`document.querySelector('#device-agent-replay').open`), false);
+  await evaluate(`DeckLabShareSelection=()=>({key:'demo-k3',serial:'DEMO-SN',connection_id:'fixture'});
+    document.querySelector('#device-agent-new').click();
+    const composer=document.querySelector('#device-agent-message');composer.value='有哪些设备在线？';
+    composer.dispatchEvent(new Event('input'));document.querySelector('#device-agent-send').click();`);
+  assert.equal(await evaluate('document.querySelector("#device-agent-form").hidden'), false);
+  assert.deepEqual(await evaluate(`(() => {
+    const req = window.lastAssistantRequest;
+    return [req.desktop, req.allow_visual_cases, req.share_serial, req.allow_board_commands, req.share_terminal];
+  })()`), ['interact', true, true, true, true]);
+  assert.ok(await evaluate(`!document.querySelector('#device-agent-observe-only')`));
+  await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("正在执行")'),
+    'live assistant tool status');
+  assert.ok(await evaluate('document.querySelector("#device-agent-log").textContent.includes("请求模型")'));
+  await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("工位在线")'),
+    'assistant result');
+  await rpc('Page.reload');
+  await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'reloaded assistant');
+  await evaluate('document.querySelector("#b-device-agent").click()');
+  await until(() => evaluate('document.querySelector("#device-agent-log").textContent.includes("工位在线")'),
+    'conversation restored after reload');
+  await evaluate('document.querySelector("#device-agent-history-toggle").click()');
+  await until(() => evaluate('document.querySelectorAll("#device-agent-chat-list button").length === 2'),
+    'history includes web chat and automation');
+  await evaluate(`const type = document.querySelector('#device-agent-source');
+    type.value='visual'; type.dispatchEvent(new Event('change'));`);
+  await until(() => evaluate(`document.querySelectorAll('#device-agent-chat-list button').length === 1
+    && document.querySelector('#device-agent-chat-list button').textContent.includes('图形用例执行')`),
+    'history role filter shows the graphical runner archive');
+  for (const width of [1440, 390]) {
+    await rpc('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:width<500});
+    assert.ok(await evaluate('document.querySelector("#device-agent").getBoundingClientRect().right <= innerWidth'));
+  }
+  const assistant = await rpc('Page.captureScreenshot', {format: 'png'});
+  fs.writeFileSync(path.join(root, 'dist', 'demo-device-agent.png'), Buffer.from(assistant.data, 'base64'));
+  await evaluate(`sessionStorage.setItem('demo-agent-restricted', '1')`);
+  await rpc('Page.reload');
+  await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'restricted assistant entry');
+  await evaluate('document.querySelector("#b-device-agent").click()');
+  assert.ok(await evaluate(`(() => {
+    const notice = document.querySelector('#device-agent-restricted');
+    return !notice.hidden && notice.getBoundingClientRect().height > 0 &&
+      document.querySelector('#device-agent-access-message').textContent.includes('设备助手需要主访问权限') &&
+      ['config', 'history-toggle', 'new', 'history', 'log', 'form'].every(id => document.querySelector('#device-agent-' + id).hidden) &&
+      !sessionStorage.getItem('demo-agent-unexpected-chat');
+  })()`));
+  await evaluate('document.querySelector("#device-agent-close").click()');
+  assert.ok(await evaluate('document.querySelector("#device-agent").hidden'));
   assert.deepEqual(errors, []);
-  console.log('ok - demo browser: terminal input/SSE, archives, independent client takeover, copy/upload/download via UI, task results after reload, verified download link');
+  console.log('ok - demo browser: terminal/SSE, task and transfer history, device assistant threads, live tool receipts and limited access');
 })().catch(error => {console.error(error); process.exitCode = 1;}).finally(async () => {
   if (ws) ws.close();
   await stopBrowser(chrome);
