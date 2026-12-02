@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import http.server
 import ipaddress
+from io import BytesIO
 import json
 from pathlib import Path
 import os
@@ -31,7 +32,7 @@ from .artifact_actions import body_limit
 from .web_tls import https_listener
 from .httpd import WebTCPServer
 from .network import ip_address, lan_hosts, station_https_origin, url_host
-from . import __version__
+from . import __version__, static_assets
 from .version import installation_version
 from .results import response as api_response
 from .request_json import load_object
@@ -407,7 +408,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
-        self.wfile.write(body)
+        if getattr(self, 'command', '') != 'HEAD':
+            self.wfile.write(body)
         return True
 
     def _small_json_body(self, limit=4096):
@@ -1637,16 +1639,81 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._mcp_proxy()
         return self._json(404, {'error': 'not found'})
 
+    def _web_asset(self, route):
+        return route in ('', '/', '/index.html') or route in self.allowed_static
+
+    def send_head(self):
+        route = urlparse(self.path).path
+        if not self._web_asset(route):
+            return super().send_head()
+        if getattr(self, 'command', '') == 'HEAD' and self._require_auth():
+            return None
+        # Chromium only stores a usable HTTP-cache ETag from an HTTP/1.1+
+        # response. Keep static requests single-use on this threaded server.
+        if getattr(self, 'request_version', '') == 'HTTP/1.1':
+            self.protocol_version = 'HTTP/1.1'
+        path = self.translate_path('/index.html' if route in ('', '/') else self.path)
+        try:
+            source = open(path, 'rb')
+        except OSError:
+            return self.send_error(404, 'File not found')
+        try:
+            info = os.fstat(source.fileno())
+            limit = static_assets.MAX_ASSET_BYTES
+            textual = route in ('', '/', '/index.html') or route.endswith(('.js', '.css', '.svg'))
+            data = source.read(limit + 1) if textual and info.st_size <= limit else None
+            small = data is not None and len(data) <= limit
+            coding = static_assets.encoding(static_assets.header_list(self.headers, 'Accept-Encoding'),
+                                            gzip_available=small and 'Range' not in self.headers)
+            if coding is None:
+                return self.send_error(406, 'No acceptable content encoding')
+            # A package upgrade can replace a file while keeping its size and
+            # mtime. Old timestamp-only requests must receive the current bytes.
+            if small:
+                key = hashlib.sha256(data).hexdigest()
+            else:
+                source.seek(0)
+                digest = hashlib.sha256()
+                for chunk in iter(lambda: source.read(64 * 1024), b''):
+                    digest.update(chunk)
+                key = digest.hexdigest()
+                source.seek(0)
+            etag = f'W/"{key}-{coding}"'
+            if static_assets.matches(static_assets.header_list(self.headers, 'If-None-Match'), etag):
+                self.send_response(304)
+                self.send_header('ETag', etag)
+                self.end_headers()
+                return None
+            body = data if small else None
+            if coding == 'gzip':
+                body = static_assets.gzip_body(key, data)
+            self.send_response(200)
+            self.send_header('ETag', etag)
+            self.send_header('Content-Type', self.guess_type(path))
+            if coding == 'gzip':
+                self.send_header('Content-Encoding', coding)
+            self.send_header('Content-Length', str(info.st_size if body is None else len(body)))
+            self.send_header('Last-Modified', self.date_time_string(info.st_mtime))
+            self.end_headers()
+            if body is not None:
+                return BytesIO(body)
+            # SimpleHTTPRequestHandler owns and closes the returned descriptor.
+            stream, source = source, None
+            return stream
+        finally:
+            if source is not None:
+                source.close()
+
     def translate_path(self, path):
         route = urlparse(path).path.lstrip('/')
         return os.path.join(self.static_root, *route.split('/'))
 
     def end_headers(self):
-        if urlparse(self.path).path.startswith('/vendor/novnc/'):
+        if self._web_asset(urlparse(self.path).path):
+            if self.protocol_version == 'HTTP/1.1':
+                self.send_header('Connection', 'close')
             self.send_header('Cache-Control', 'no-cache, must-revalidate')
-        if urlparse(self.path).path in ('/', '', '/index.html', '/static/i18n.js', '/static/app.js', '/static/settings.js', '/static/titanx-setup.js', '/static/file-transfer.js', '/static/flashing.js', '/static/image-store.js', '/static/image-workspaces.js', '/static/boot-compare.js', '/static/share.js', '/static/ui-common.js',
-                                        '/static/terminal-policy.js', '/static/serial-progress.js', '/static/shell-highlight.js', '/static/terminal-navigation.js', '/static/terminal-view.js', '/static/archives.js', '/static/board-links.js', '/static/devices.js', '/static/tasks.js', '/static/diagnostics.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js', '/static/desktop.js', '/static/device-agent.js', '/static/root-ssh-policy.sh', '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg'):
-            self.send_header('Cache-Control', 'no-cache, must-revalidate')
+            self.send_header('Vary', 'Accept-Encoding')
         super().end_headers()
 
     def log_message(self, fmt, *args):

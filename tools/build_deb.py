@@ -45,7 +45,7 @@ def collector_build_id(root=ROOT):
     # The collector owns desktop sessions and board execution. Agent dispatch,
     # review storage, and visual case orchestration run outside the collector.
     excluded = WEB_AGENT_MODULES | {
-        'admin.py', 'control_server.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py', 'updates.py',
+        'admin.py', 'control_server.py', 'static_assets.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py', 'updates.py',
         'fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py',
     }
     sources = [path for path in (root / 'decklab_core').glob('*.py')

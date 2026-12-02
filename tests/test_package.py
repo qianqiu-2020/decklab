@@ -263,6 +263,7 @@ class PackageTests(unittest.TestCase):
             for name in ('fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py'):
                 (root / 'decklab_core' / name).write_text('new Web-side dispatcher')
             (root / 'decklab_core/control_server.py').write_text('new control')
+            (root / 'decklab_core/static_assets.py').write_text('updated Web asset negotiation')
             (root / 'decklab_core/mcp_host.py').write_text('new control-owned MCP worker')
             (root / 'decklab_core/version.py').write_text("__version__ = 'next'")
             (root / 'decklab_core/desktop_proxy.py').write_text('new control-owned desktop proxy')
