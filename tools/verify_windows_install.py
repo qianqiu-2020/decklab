@@ -14,6 +14,7 @@ from tools.build_third_party_notices import verify_installed_markdown
 from tools.collect_windows_notices import verify as verify_notices
 from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition
 from tools.build_native_gateway import verify_gateway
+from tools.installed_desktop_check import check_pixel_executable
 from tools.windows_desktop_component import verify as verify_desktop_component
 from decklab_core.version import __version__
 
@@ -51,6 +52,8 @@ def inspect(installation, installer, staging, station_desktop=None):
               'installer_bytes': installer.stat().st_size,
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
+
+    report['native_visual_checks'] = check_pixel_executable(installation / 'decklab-mcp-gateway.exe')
 
     if station_desktop is not None:
         if component.exists():

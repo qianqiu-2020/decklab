@@ -1,8 +1,10 @@
 """Verify a packaged VNC worker against a loopback framebuffer, without a board or system VNC libraries."""
 import argparse
 import base64
+import json
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import zlib
@@ -13,22 +15,49 @@ WIDTH, HEIGHT = 640, 360
 COLOR = (48, 144, 224)
 
 
+def gray_fixture(level, width=16, height=16):
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data
+                + struct.pack('>I', zlib.crc32(kind + data)))
+
+    header = struct.pack('>2I5B', width, height, 8, 0, 0, 0, 0)
+    rows = (b'\0' + bytes([level]) * width) * height
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
+            + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+
+
+def check_pixel_executable(executable):
+    def framed(data):
+        return struct.pack('!I', len(data)) + data
+
+    dark, bright = framed(gray_fixture(0)), framed(gray_fixture(255))
+    checks = [
+        (['nonblack'], dark, 0), (['nonblack'], bright, 1),
+        (['prompt-changed', '0.25'], dark + bright, True),
+        (['prompt-changed', '0.25', 'identical'], bright, False),
+        (['nonblack'], framed(gray_fixture(0, 3840, 2160)), 0),
+        (['nonblack'], framed(gray_fixture(0, 3840, 2161)), None),
+        (['nonblack'], struct.pack('!I', (64 << 20) + 1), None),
+        (['nonblack'], framed(b'invalid PNG bytes' * 5), None),
+        (['prompt-changed', '0.25'], dark, None),
+    ]
+    for args, request, expected in checks:
+        result = subprocess.run([str(executable), '--check-visual-frame', *args], input=request,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        if expected is None:
+            assert result.returncode != 0 and not result.stdout, args
+        else:
+            result.check_returncode()
+            assert json.loads(result.stdout) == expected, args
+    return len(checks)
+
+
 def check_pixel_assertions(code):
     sys.path.insert(0, str(code.resolve()))
     from decklab_core import visual_frames
     assert visual_frames.bundled_gateway() is not None, 'installed pixel checks need the packaged executable'
 
-    def chunk(kind, data):
-        return (struct.pack('>I', len(data)) + kind + data
-                + struct.pack('>I', zlib.crc32(kind + data)))
-
-    def frame(level):
-        header = struct.pack('>2I5B', 16, 16, 8, 0, 0, 0, 0)
-        rows = (b'\0' + bytes([level]) * 16) * 16
-        return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header)
-                + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
-
-    dark, bright = frame(0), frame(255)
+    dark, bright = gray_fixture(0), gray_fixture(255)
     assert visual_frames.nonblack(dark) == 0 and visual_frames.nonblack(bright) == 1
     assert visual_frames.prompt_changed(dark, bright, 0.25)
     assert not visual_frames.prompt_changed(bright, bright, 0.25)
@@ -118,8 +147,13 @@ def check(code):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--code-root', type=Path, default=Path('/usr/lib/decklab'))
+    parser.add_argument('--native-pixels', type=Path, help='check this installed gateway executable only')
     parser.add_argument('--pixels-only', action='store_true')
     options = parser.parse_args()
+    if options.native_pixels:
+        count = check_pixel_executable(options.native_pixels.resolve())
+        print(f'PASS: {count} installed screenshot assertions and frame bounds')
+        raise SystemExit(0)
     check_pixel_assertions(options.code_root)
     if not options.pixels_only:
         check(options.code_root)
