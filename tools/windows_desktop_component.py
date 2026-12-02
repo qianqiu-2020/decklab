@@ -11,6 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from decklab_core.desktop_component import RDP_SOURCE_PACKAGES, RDP_SOURCES
 from decklab_core.version import __version__
 from tools import collect_windows_notices as notices
 
@@ -41,6 +42,53 @@ def verify(directory, edition, version=__version__):
     return data
 
 
+def pack_rdp_sources(libraries):
+    """Keep package initializers on disk and group their importable children in one file."""
+    sources = []
+    # The upstream layout index spells this module both KBDNE and kbdne.
+    # Keep the filesystem's case handling for that entry on Windows.
+    dutch_layout = libraries / 'aardwolf/keyboard/layouts/layout_KBDNE.py'
+    for name in RDP_SOURCE_PACKAGES:
+        package = libraries.joinpath(*name.split('.'))
+        initializer = package / '__init__.py'
+        # These reviewed subpackages have empty initializers. An upstream change
+        # could import children before the worker adds the archive to __path__.
+        if not initializer.is_file() or initializer.read_bytes().strip():
+            return
+        for path in sorted(package.rglob('*')):
+            if path.is_symlink() or getattr(path, 'is_junction', lambda: False)():
+                raise ValueError(f'Redirected RDP package path: {path}')
+            # Native modules, data and namespace packages can need real paths.
+            # Preserve the original loose layout when the wheel gains any.
+            if path.is_dir():
+                if not (path / '__init__.py').is_file():
+                    return
+            elif path not in (initializer, dutch_layout):
+                if path.suffix != '.py' or not path.is_file():
+                    return
+                sources.append(path)
+
+    if not sources:
+        return
+    archive = libraries / RDP_SOURCES
+    # The enclosing installer compresses these bytes together. The worker can
+    # import one source at a time without another decompression step on startup.
+    with zipfile.ZipFile(archive, 'x') as writer:
+        for path in sources:
+            writer.writestr(zipfile.ZipInfo(path.relative_to(libraries).as_posix()), path.read_bytes())
+    with zipfile.ZipFile(archive) as reader:
+        for path in sources:
+            if reader.read(path.relative_to(libraries).as_posix()) != path.read_bytes():
+                raise ValueError(f'Archived RDP source differs: {path}')
+    for path in sources:
+        path.unlink()
+    for package in RDP_SOURCE_PACKAGES:
+        root = libraries.joinpath(*package.split('.'))
+        for directory in sorted(root.rglob('*'), reverse=True):
+            if directory.is_dir():
+                directory.rmdir()
+
+
 def split(bundle, output, edition):
     directory = bundle / NAME
     directory.mkdir()
@@ -48,6 +96,7 @@ def split(bundle, output, edition):
     internal.mkdir()
     for name in ('desktop-runtime', *DESKTOP_PACKAGES):
         (bundle / '_internal' / name).rename(internal / name)
+    pack_rdp_sources(internal)
     licenses = internal / 'third-party'
     notices.inventory([metadata.distribution(name) for name in DESKTOP_PACKAGES], licenses,
                       Path(sys.base_prefix) / 'LICENSE.txt')

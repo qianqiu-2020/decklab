@@ -1,24 +1,38 @@
 """Install one verified Windows desktop runtime beside the packaged host."""
 import hashlib
+from importlib import import_module
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
 import stat
+import sys
 import tempfile
 from zipfile import ZipFile
-
-from .updates import MAX_PACKAGE, UpdateError, packaged_update_channel, version_key
-
 
 ROOTS = frozenset(('aardwolf', 'vncdotool', 'twisted', 'asysocks', 'asyauth', 'minikerberos',
                    'unicrypto', 'desktop-runtime', 'third-party'))
 MANIFEST = 'component-manifest.json'
 NOTICE_FILES = frozenset(('_internal/third-party/inventory.json', '_internal/third-party/desktop-codec/inventory.json'))
+RDP_SOURCES = 'aardwolf/rdp-sources.zip'
+RDP_SOURCE_PACKAGES = ('aardwolf.commons', 'aardwolf.extensions', 'aardwolf.protocol', 'aardwolf.keyboard.layouts')
+
+
+def activate_windows_libraries(libraries):
+    sys.path.insert(0, str(libraries))
+    archive = libraries / RDP_SOURCES
+    if archive.is_file():
+        # Keep each original initializer and its filesystem search path. zipimport
+        # supplies child modules including the layouts selected dynamically by RDP.
+        for name in RDP_SOURCE_PACKAGES:
+            package = import_module(name)
+            package.__path__.append(str(archive.joinpath(*name.split('.'))))
 
 
 def install_windows_archive(archive, install_root, *, version, edition, sha256):
     """Verify the caller's published digest and extract atomically on the install volume."""
+    from .updates import MAX_PACKAGE, UpdateError, packaged_update_channel, version_key
+
     version_key(version)
     root = Path(install_root)
     installed_edition = 'internal' if packaged_update_channel(root / '_internal') else 'community'

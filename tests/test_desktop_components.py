@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -16,6 +17,51 @@ from test_desktop import setup as setup_desktop
 
 
 class DesktopComponentTests(unittest.TestCase):
+    def test_windows_worker_imports_loose_and_packed_rdp_sources(self):
+        from tools.windows_desktop_component import pack_rdp_sources
+
+        libraries = self.root / 'libraries'
+        for name in ('aardwolf', 'aardwolf.keyboard', *desktop_component.RDP_SOURCE_PACKAGES):
+            folder = libraries.joinpath(*name.split('.'))
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / '__init__.py').write_bytes(b'')
+        layout = libraries / 'aardwolf/keyboard/layouts/layout_KBDUS.py'
+        layout.write_bytes(b"layoutdata = 'US'\n")
+        dutch = layout.with_name('layout_KBDNE.py')
+        dutch.write_bytes(b"layoutdata = 'NL'\n")
+        protocol = libraries / 'aardwolf/protocol/nested'
+        protocol.mkdir()
+        (protocol / '__init__.py').write_bytes(b'')
+        (protocol / 'example.py').write_bytes(b'value = 7\n')
+        native = libraries / 'aardwolf/_rle.pyd'
+        native.write_bytes(b'native fixture')
+        resource = protocol / 'example.dat'
+        resource.write_bytes(b'resource fixture')
+        pack_rdp_sources(libraries)
+        self.assertFalse((libraries / desktop_component.RDP_SOURCES).exists())
+        self.assertTrue(layout.is_file())
+        self.assertEqual(resource.read_bytes(), b'resource fixture')
+        resource.unlink()
+        check = """
+import importlib, sys
+from pathlib import Path
+from decklab_core.desktop_component import activate_windows_libraries
+activate_windows_libraries(Path(sys.argv[1]))
+layout = importlib.import_module('aardwolf.keyboard.layouts.layout_KBDUS')
+from aardwolf.protocol.nested import example
+assert layout.layoutdata == 'US' and example.value == 7
+assert ('rdp-sources.zip' in layout.__file__) == bool(int(sys.argv[2]))
+"""
+        for packed in (False, True):
+            if packed:
+                pack_rdp_sources(libraries)
+                self.assertFalse(layout.exists())
+                self.assertTrue(dutch.is_file())
+                self.assertFalse(protocol.exists())
+                self.assertEqual(native.read_bytes(), b'native fixture')
+            subprocess.run([sys.executable, '-B', '-c', check, str(libraries), str(int(packed))],
+                           cwd=Path(__file__).resolve().parents[1], check=True)
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

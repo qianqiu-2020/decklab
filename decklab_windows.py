@@ -46,7 +46,8 @@ if len(sys.argv) > 1 and sys.argv[1] == 'desktop-worker':
         libraries = ROOT / 'desktop-component' / '_internal'
         if not libraries.is_dir():
             raise SystemExit('The DeckLab desktop component is missing; install the matching desktop package.')
-        sys.path.insert(0, str(libraries))
+        from decklab_core.desktop_component import activate_windows_libraries
+        activate_windows_libraries(libraries)
     from decklab_core.desktop_providers import worker_main
     raise SystemExit(worker_main())
 
