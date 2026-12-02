@@ -2,10 +2,10 @@
 import asyncio
 import base64
 import json
-import os
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -160,6 +160,98 @@ class DesktopTests(unittest.TestCase):
             adapter.desktop(serial, 'close', sid)
             self.assertEqual(adapter.input_owner(serial)['input_owner']['state'], 'active')
             self.assertIsNone(adapter.release_board(serial)['input_owner'])
+
+    def test_secret_requires_the_owner_of_a_pinned_login_session(self):
+        with fixture.automatic_flashing([('GRAPHICS-SN', 'graphics')]) as f:
+            screen, _, _ = setup(f)
+            target = {'key': 'graphics', 'serial': 'GRAPHICS-SN', 'client_id': 'login-fixture'}
+            status, result = self.request(f, '/api/desktop/open', target)
+            self.assertEqual(status, 200)
+            target['sid'] = result['session']['id']
+            desktop = f.manager.desktop
+            session = desktop.sessions[target['sid']]
+            _, result = self.request(f, '/api/desktop/frame', query=target)
+            payload = {**target, 'frame_id': result['frame']['id'], 'request_id': 'secret-fixture',
+                       'action': 'secret', 'text': 'fixture-password'}
+            route = '/api/desktop/input'
+            self.assertEqual(self.request(f, route, payload)[0], 403)
+            session['login_stage'] = 'login'
+            session['config'] = dict(session['config'], engine='freerdp', certificate_sha256='a' * 64)
+            token, _ = f.grants.issue('device', serial='GRAPHICS-SN')
+            self.assertEqual(self.request(f, route, payload, token=token)[0], 403)
+            self.assertEqual(self.request(f, route, dict(payload, client_id='other-client'))[0], 403)
+            self.assertFalse(screen.inputs)
+            status, result = self.request(f, route, payload)
+            self.assertEqual(status, 202, result)
+            task = self.terminal(f, result['task']['id'])
+            self.assertEqual((task['state'], task['outcome']), ('completed', 'acknowledged'))
+            self.assertNotIn(payload['text'], json.dumps(task))
+            self.assertEqual(screen.inputs, [{'action': 'secret', 'text': payload['text']}])
+
+    def test_owner_preview_follows_agent_without_claiming_input(self):
+        with fixture.automatic_flashing([('GRAPHICS-SN', 'graphics')]) as f:
+            screen, adapter, _ = setup(f)
+            device = f.manager.resolve('graphics')
+            device.present = True
+            device.board.connection = device
+            query = {'key': 'graphics', 'serial': device.serial, 'connection_id': device.connection_id}
+            route = '/api/desktop/preview'
+            self.assertEqual(self.request(f, route, query=query), (200, {'state': 'waiting', 'key': 'graphics'}))
+            token, _ = f.grants.issue('device', serial=device.serial)
+            self.assertEqual(self.request(f, route, query=query, token=token)[0], 403)
+            self.assertEqual(self.request(f, route, query={**query, 'connection_id': 'replaced'})[0], 404)
+
+            sid = adapter.desktop(device.serial, 'open')['session']['id']
+            session = f.manager.desktop.sessions[sid]
+            with session['lock']:
+                self.assertEqual(self.request(f, route, query=query), (200, {'state': 'busy', 'key': 'graphics'}))
+            frame = adapter.desktop(device.serial, 'frame', sid)['frame']
+            frames = dict(session['frames'])
+            with session['lock']:
+                code, result = self.request(f, route, query=query)
+                self.assertEqual(code, 200, result)
+                self.assertEqual(result, {'state': 'watching', 'key': 'graphics',
+                                          'provider': 'helper', 'transport': 'helper',
+                                          'png_base64': base64.b64encode(png()).decode()})
+                session['preview_frame'] = (float('-inf'), result['png_base64'])
+                self.assertEqual(self.request(f, route, query=query), (200, {'state': 'busy', 'key': 'graphics'}))
+            self.assertEqual(session['frames'], frames)
+            self.assertIsNone(session['ownership'])
+            click = {'x': 1, 'y': 1, 'button': 'left'}
+            sent = adapter.desktop_input(device.serial, sid, frame['id'], 'input-during-preview', 'click', click,
+                                         screenshot=False)['task']
+            self.assertEqual(sent['outcome'], 'acknowledged', sent)
+            self.assertEqual(screen.inputs, [dict(click, action='click')])
+
+            previous_id = device.connection_id
+            device.connection_id = 'replacement-connection'
+            self.assertEqual(self.request(f, route, query=query)[0], 404)
+            self.assertEqual(self.request(f, route, query={**query, 'connection_id': device.connection_id}),
+                             (200, {'state': 'waiting', 'key': 'graphics'}))
+            device.connection_id = previous_id
+            adapter.desktop(device.serial, 'close', sid)
+
+    def test_assistant_model_config_is_owner_only_and_never_echoes_key(self):
+        with fixture.automatic_flashing([('GRAPHICS-SN', 'graphics')]) as f, tempfile.TemporaryDirectory() as home:
+            setup(f)
+            path = Path(home) / 'agent.json'
+            url = 'https://model.example.test/v1'
+            token, _ = f.grants.issue('device', serial='GRAPHICS-SN')
+            route = '/api/device-agent/config'
+            body = {'url': url, 'key': 'fixture-secret'}
+            with mock.patch('decklab_core.device_agent.settings_path', return_value=path), \
+                 mock.patch('decklab_core.device_agent.runtime_state', return_value='preparing'):
+                self.assertEqual(self.request(f, route, body, token=token)[0], 403)
+                self.assertFalse(path.exists())
+                code, status = self.request(f, route, body)
+                self.assertEqual(code, 200, status)
+                self.assertEqual(status, {'available': False, 'configured': True, 'runtime': 'preparing',
+                                          'url': url + '/chat/completions', 'board_commands': True, 'terminal_observe': True})
+                self.assertEqual(self.request(f, '/api/device-agent'), (200, status))
+                code, _ = self.request(f, route, {'url': 'https://other.example.test'})
+                self.assertEqual(code, 400)
+                self.assertEqual(json.loads(path.read_bytes())['key'], 'fixture-secret')
+                self.assertEqual(self.request(f, route, {'url': url})[0], 200)
 
     def test_tasks_observations_unknown_input_and_modes_are_not_replayed(self):
         with fixture.automatic_flashing([('GRAPHICS-SN', 'graphics')]) as f:
@@ -316,14 +408,11 @@ class DesktopTests(unittest.TestCase):
 
     @unittest.skipUnless(MCPServer, 'optional MCP SDK not installed')
     def test_official_mcp_returns_image_blocks_before_and_after_input(self):
-        from mcp import Client, StdioServerParameters
+        from mcp_http_client import mcp_client
         with fixture.automatic_flashing([('GRAPHICS-SN', 'graphics')]) as f:
             screen, adapter, _ = setup(f)
             async def check():
-                params = StdioServerParameters(command=sys.executable,
-                    args=[str(Path(__file__).resolve().parents[1] / 'decklab_mcp.py')],
-                    env=dict(os.environ, DECKLAB_URL=f.url, DECKLAB_TOKEN=adapter.settings.token))
-                async with Client(params) as client:
+                async with mcp_client(f.url, adapter.settings.token) as client:
                     opened = await client.call_tool('open_desktop', {'device': 'GRAPHICS-SN'})
                     self.assertFalse(opened.is_error, str(opened))
                     sid = opened.structured_content['session']['id']

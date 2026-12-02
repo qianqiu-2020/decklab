@@ -5,6 +5,9 @@ import io
 import os
 from pathlib import Path
 import re
+import select
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -35,8 +38,108 @@ class _Options(ctypes.Structure):
         ('width', ctypes.c_uint32), ('height', ctypes.c_uint32)]
 
 
+class UsbRDPRelay:
+    """Connect FreeRDP to one verified ADB transport without persistent port forwards."""
+
+    def __init__(self, endpoint, port, handover_argv=None):
+        from .adb_session import request
+        if not isinstance(endpoint, str) or not re.fullmatch(r'[1-9][0-9]*', endpoint):
+            raise ValueError('invalid USB transport ID')
+        self.listener = socket.socket()
+        self.closed = threading.Event()
+        self.connections = threading.BoundedSemaphore(4)
+        self.endpoint, self.port, self.request = endpoint, port, request
+        self.handover = None
+        try:
+            self.listener.bind(('127.0.0.1', 0))
+            self.address = self.listener.getsockname()
+            self.listener.listen(1)
+            self.listener.settimeout(0.5)
+            if handover_argv:
+                env = os.environ.copy()
+                if getattr(sys, 'frozen', False) and sys.platform != 'win32':
+                    original = env.pop('LD_LIBRARY_PATH_ORIG', '')
+                    if original:
+                        env['LD_LIBRARY_PATH'] = original
+                    else:
+                        env.pop('LD_LIBRARY_PATH', None)
+                self.handover = subprocess.Popen(handover_argv, stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            self.thread = threading.Thread(target=self._serve, name='desktop-usb-rdp', daemon=True)
+            self.thread.start()
+        except Exception:
+            self.listener.close()
+            if self.handover is not None:
+                self.handover.stdin.close()
+                self.handover.terminate()
+            raise
+
+    def _serve(self):
+        while not self.closed.is_set():
+            try:
+                client, _ = self.listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            # GNOME can redirect while the first FreeRDP connection is still closing.
+            if self.connections.acquire(blocking=False):
+                threading.Thread(target=self._relay, args=(client,), daemon=True).start()
+            else:
+                client.close()
+
+    def _relay(self, client):
+        try:
+            with client, socket.create_connection(('127.0.0.1', 5037), timeout=3) as adb:
+                self.request(adb, 'host:transport-id:' + self.endpoint)
+                self.request(adb, 'tcp:' + str(self.port))
+                self._copy(client, adb)
+        except OSError:
+            pass  # Closing the local client reports failure to FreeRDP.
+        finally:
+            self.connections.release()
+
+    def _copy(self, client, adb):
+        peers = {client: adb, adb: client}
+        pending = {client: bytearray(), adb: bytearray()}
+        reading = set(peers)
+        for stream in peers:
+            stream.setblocking(False)
+        while not self.closed.is_set() and (reading or any(pending.values())):
+            readable, writable, _ = select.select(
+                [stream for stream in reading if len(pending[peers[stream]]) < 65536],
+                [stream for stream, data in pending.items() if data], [], 0.5)
+            for stream in writable:
+                sent = stream.send(pending[stream])
+                del pending[stream][:sent]
+                if not pending[stream] and peers[stream] not in reading:
+                    stream.shutdown(socket.SHUT_WR)
+            for stream in readable:
+                data = stream.recv(65536)
+                if not data:
+                    reading.remove(stream)
+                    if not pending[peers[stream]]:
+                        peers[stream].shutdown(socket.SHUT_WR)
+                else:
+                    pending[peers[stream]].extend(data)
+
+    def close(self):
+        self.closed.set()
+        self.listener.close()
+        self.thread.join(timeout=0.7)
+        if self.handover is not None:
+            self.handover.stdin.close()
+            try:
+                self.handover.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                self.handover.kill()
+                self.handover.wait()
+
+
 def _library_path():
     root = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
+    if sys.platform == 'win32' and getattr(sys, 'frozen', False):
+        root = Path(sys.executable).resolve().parent / 'desktop-component' / '_internal'
     name = 'decklab-freerdp.dll' if sys.platform == 'win32' else 'libdecklab-freerdp.so'
     return root / 'desktop-runtime' / 'freerdp' / name
 
@@ -114,12 +217,19 @@ class FreeRDPDesktop:
         self.live, self.buttons, self.pointer = False, 0, (0, 0)
         self.text_input = config.get('text_input', 'unicode')
         self.library, self.handle = None, None
+        self.relay = None
         # C borrows these function pointers until dl_rdp_free has joined IO.
         self.frame_callback = _FrameCallback(self._frame)
         self.closed_callback = _ClosedCallback(self._closed)
         stage, native = 'configuration', None
         try:
             self.options = self._options(config)
+            if 'usb_rdp_endpoint' in config:
+                if not config.get('certificate_sha256'):
+                    raise ValueError('USB RDP requires the verified board certificate')
+                self.relay = UsbRDPRelay(config['usb_rdp_endpoint'], self.options.port, config.get('usb_rdp_handover_argv'))
+                self.options.hostname = self.relay.address[0].encode('ascii')
+                self.options.port = self.relay.address[1]
             stage = 'runtime'
             self.library = library if library is not None else NativeLibrary()
             if self.library.dl_rdp_abi_version() != ABI_VERSION:
@@ -295,9 +405,9 @@ class FreeRDPDesktop:
         data, count = _utf16(text, MAX_CLIPBOARD_UNITS, MAX_CLIPBOARD_UNITS, clipboard=True)
         self._call('dl_rdp_clipboard_write', data, count)
 
-    def _text(self, text):
+    def _text(self, text, *, allow_clipboard=True):
         data, count = _utf16(text, 1024, MAX_TEXT_UNITS)
-        if self.text_input == 'clipboard':
+        if allow_clipboard and self.text_input == 'clipboard':
             self._clipboard_write(text)
             self._keys(['Control_L', 'v'])
         else:
@@ -347,8 +457,8 @@ class FreeRDPDesktop:
                 self.pointer = (x, y)
             elif action == 'key':
                 self._keys(request.get('keys'))
-            elif action == 'text':
-                self._text(request.get('text'))
+            elif action in ('text', 'secret'):
+                self._text(request.get('text'), allow_clipboard=action == 'text')
             else:
                 raise ValueError('unsupported native RDP action')
             return {'ok': True}
@@ -422,5 +532,10 @@ class FreeRDPDesktop:
             except Exception:
                 raise RuntimeError('native RDP close not confirmed') from None
             finally:
-                if isinstance(self.library, NativeLibrary):
-                    self.library.close()
+                try:
+                    if isinstance(self.library, NativeLibrary):
+                        self.library.close()
+                finally:
+                    if self.relay is not None:
+                        self.relay.close()
+                        self.relay = None

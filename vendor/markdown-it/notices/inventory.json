@@ -1,0 +1,95 @@
+{
+  "browser_bundle": {
+    "integrity": "sha512-+Az7Ojz3iRGu8KYMvJ6xVhvrxP3eE+vEtJX75Ow88XBpcQNV/0lGX5ZynIIBftREo4DC2jsveAMDaeltmm8QvQ==",
+    "member": "dist/browser/markdown-it.umd.min.js",
+    "package": "markdown-it",
+    "sha256": "98a7453983ab0e268c17dbd5260bf7190ba46b4cca912327fc1c1a2578e4b56d",
+    "sha256_browser_js": "391f2aa638e75e6c7859d0a5c5650ef0956722a45998f17e05b83bc655778e1e",
+    "sha256_source_map": "3ebbcea1b0adab8677da6580eecdbc81cd28fbc59bfa7ac1df8456062568cb85",
+    "source_map": "dist/browser/markdown-it.umd.min.js.map",
+    "tarball": "https://registry.npmjs.org/markdown-it/-/markdown-it-15.0.3.tgz",
+    "version": "15.0.3"
+  },
+  "embedded": {
+    "entities": {
+      "embedded_sources_sha256": {
+        "dist/decode-codepoint.js": "dddf76e72987697316e647f046b2755dafe16308fe83159969b3155e0ebf3beb",
+        "dist/decode.js": "6ce0048039ae0f9dab6e21dd1309661bcfe7e3beabfab1f15cdd61adb91e20b7",
+        "dist/generated/decode-data-html.js": "1ff1226550125bb8976dd032b2dcfc37ba311863dbf9ae69b4b16922f5a38ead",
+        "dist/internal/bin-trie-flags.js": "8bb285f9ab41b9fd2525c83902c99b36e7c36da7cb7fa3be574d68f328183de5",
+        "dist/internal/decode-shared.js": "cd26388e8ec3fdc2c4b212883e9ae460a4fe6dd37d80d0dacffd6b0087171b6b"
+      },
+      "integrity": "sha512-kxL7msIffSuh9aaFAMD7rxAIuTRMAHMeBtgHW2yUdWw732ZNh4MehkF2gdjvtdmikkaIP9bFDDJOPlsvm7avrA==",
+      "license": "BSD-2-Clause",
+      "notices_sha256": {
+        "LICENSE": "cb992345949ccd6e8394b2cd6c465f7b897c864f845937dbf64e8997f389e164"
+      },
+      "sha256": "e9a27d66db0d0a6f2d76454219d94f5729ae2a29f08ab06c92e5f6eaa37cbe68",
+      "tarball": "https://registry.npmjs.org/entities/-/entities-8.1.0.tgz",
+      "version": "8.1.0"
+    },
+    "linkify-it": {
+      "embedded_sources_sha256": {
+        "build/index.mjs": "8b8112c2d772da15ebfff2506ac7a281bfa061f695ac7743c083ac54815385ac"
+      },
+      "integrity": "sha512-wJ/TwpSDTLepCrQoYWYIExIKg5Zchex2Nn5yk2mFnB+6PtdkHtyLx742md9csRjjOnGkKIS/RrbY7l8D6gT9Vw==",
+      "license": "MIT",
+      "notices_sha256": {
+        "LICENSE": "95e3f7f0e81e9b4940cdfaa1956aaff5e4dfd2fb1565041e7c78eb9a606f23e3"
+      },
+      "sha256": "780a9e8232ea7e4c9f04348e2e2a567485c34abed805a15cfff8fff2029076b8",
+      "tarball": "https://registry.npmjs.org/linkify-it/-/linkify-it-6.1.0.tgz",
+      "version": "6.1.0"
+    },
+    "mdurl": {
+      "embedded_sources_sha256": {
+        "index.mjs": "8ea430f1f8a107f529e2dac519d2f18e71ec9befe6f23f78bf6510cf86d3f9a0",
+        "lib/decode.mjs": "d91544cfb42b9639073f5fa0f576bf72ef6697e848005357c433cad036c2ef20",
+        "lib/encode.mjs": "0ae621933b548f880404841b251b0f4fc2c8446ded699e6812def217250ac15d",
+        "lib/format.mjs": "2410ec324b913a42c572e01ae49436e5fa4e2e5fbea15c08c92a6dea8bc5887d",
+        "lib/parse.mjs": "2a417b42e9ea8ee94fc77c596a34eb206d6c69823484e89d80bf1e7583d8f91d"
+      },
+      "integrity": "sha512-1+HBaOx0zi/dQWht8rNv9MYf9qqpqL/kxI0hXImU6Y547zM6Sni8BQibt7ifgMcYtQg41ao3Ivd6cnSM86inpg==",
+      "license": "MIT",
+      "notices_sha256": {
+        "LICENSE": "6b6a356c4337e2446841f30f3cdf7e7023af8c5260b5e347c0f987b9f6aa2644"
+      },
+      "sha256": "23fc27c3d70e776c3aa40ec019c2be21ef43ed33b73f8476ada8715c5aabd11d",
+      "source_notices": {
+        "NODE-PARSER-LICENSE.txt": {
+          "from": "lib/parse.mjs",
+          "lines": "1-20",
+          "sha256": "2196d3c9a86bd2fb76fa4fa0f2d1df4aa8412143ab258b177c496bd458c8bf75"
+        }
+      },
+      "tarball": "https://registry.npmjs.org/mdurl/-/mdurl-2.1.0.tgz",
+      "version": "2.1.0"
+    },
+    "punycode.js": {
+      "embedded_sources_sha256": {
+        "punycode.es6.js": "8969ae1b78644a33574be197d1a7a9c85b031092f1c1a657d865b7b3c1edd77e"
+      },
+      "integrity": "sha512-uxFIHU0YlHYhDQtV4R9J6a52SLx28BCjT+4ieh7IGbgwVJWO+km431c4yRlREUAsAmt/uMjQUyQHNEPf0M39CA==",
+      "license": "MIT",
+      "notices_sha256": {
+        "LICENSE-MIT.txt": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a"
+      },
+      "sha256": "8768d89aa6359164220014ba575e1464e3ddff11bedff1cc268e39a21f7324a8",
+      "tarball": "https://registry.npmjs.org/punycode.js/-/punycode.js-2.3.1.tgz",
+      "version": "2.3.1"
+    },
+    "uc.micro": {
+      "embedded_sources_sha256": {
+        "build/index.mjs": "3fdef99558860189fb25d930401847dccc1aafe3d10d4c4aec25fb02df0d0726"
+      },
+      "integrity": "sha512-U3PppEkleoTnIfi8BozMx3yju3qc/L6SwqWo2Sw+54PX+PX0q9I+r1Um5HCmqD7n9VDX5/v3vQH/AjA6deDdtw==",
+      "license": "MIT",
+      "notices_sha256": {
+        "LICENSE.txt": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a"
+      },
+      "sha256": "23a2704905d2f7a773f89c97be1102a4a2eb3a69b58c0e8c326a649c75552981",
+      "tarball": "https://registry.npmjs.org/uc.micro/-/uc.micro-3.0.0.tgz",
+      "version": "3.0.0"
+    }
+  }
+}

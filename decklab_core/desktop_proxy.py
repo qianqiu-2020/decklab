@@ -17,13 +17,14 @@ _SLOTS_LOCK = threading.Lock()
 
 
 def public_origin(handler):
-    from .control_server import public_mcp_host_allowed
+    from .control_server import _public_https_authority, public_mcp_host_allowed
     host = handler.headers.get('Host', '')
     origin = handler.headers.get('Origin', '')
     try:
         parsed = urlparse(origin)
         if (parsed.scheme not in ('http', 'https') or parsed.username is not None
                 or parsed.password is not None or parsed.netloc.lower() != host.lower()
+                or (_public_https_authority(host) and parsed.scheme != 'https')
                 or parsed.path not in ('', '/') or parsed.query or parsed.fragment):
             raise ValueError()
         if not public_mcp_host_allowed(handler.server, host):

@@ -31,6 +31,7 @@ collector-handoff.json
 .collector-owner.lock
 lan-token.dpapi
 agent-tokens.json
+/device-agent.json
 .env
 .pytest_cache/
 .ruff_cache/

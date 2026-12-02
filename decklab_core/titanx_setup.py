@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 from . import titanx_workbench as worker
 from .tasks import TaskError
-from .titanx_enroll import archive_matches
+from .titanx_enroll import archive_matches, pending_slot, pending_status, read_pending, registration_target, report_matches
 from .team_cases import TeamCases
 from .web_settings import SettingsError
 
@@ -288,7 +288,40 @@ def maintain(payload, connect, settings, extra):
         settings = candidate
     elif operation != 'retry':
         raise SettingsError('未知的工位操作')
-    idle_station(settings, inventory(connect), affected)
+    _, reports, own = idle_station(settings, inventory(connect), affected)
+    if operation == 'retry':
+        retry_rejected(settings, slots, own, reports)
+
+
+def retry_rejected(settings, slots, own, reports):
+    from .config import BASE
+    journal = Path(BASE) / 'titanx-enroll-pending.json'
+    pending = read_pending(journal)
+    if pending is None or pending.get('rejected_status') not in (401, 403):
+        return  # An unknown outcome can only be reconciled by reading the original target.
+    record = pending['record']
+    if pending['path'] == '/deviceNode/add':
+        if (pending['site'] != settings['api_url'] or registration_target(pending['path'], record)
+                != (settings['lab_id'], settings['node_id'])):
+            raise SettingsError('被拒绝的节点登记和当前工位不符，请核对原记录', 409)
+        if own:
+            return  # The worker will confirm the existing archive.
+    else:
+        slot = pending_slot(pending, settings, slots)
+        if not slot or len(own) != 1 or own[0]['id'] != record['nodeId']:
+            raise SettingsError('被拒绝的板卡登记和当前工位不符，请核对原记录', 409)
+        serial, com, code = slots[slot], record['remoteCom'], record['code']
+        if any(archive_matches(board, record['nodeId'], code, serial, int(slot), com)
+               for board in own[0].get('deviceBoards') or []):
+            return
+        live = [report for report in reports if report.get('nodeId') == settings['node_id']
+                and report.get('deviceId') == code]
+        if len(live) != 1 or not report_matches(live[0], serial, int(slot), com):
+            raise SettingsError('请等待 TitanX 上报原槽位和 COM，再重试登记', 409)
+    try:
+        journal.replace(journal.with_name('titanx-enroll-last-rejected.json'))
+    except FileNotFoundError:
+        pass  # The enrollment worker may have confirmed the record in the meantime.
 
 
 def add_board(payload, connect, settings, extra):
@@ -331,6 +364,9 @@ def status(connect, check_platform=False, runtime=None):
               'slots': current_slots(settings), 'first_com': settings.get('first_com', 1)}
     result.update(applied_slots=applied_slots(), revision=revision(settings), paused_slots=settings.get('paused_slots', []),
                   connection={k: settings.get(k) for k in ('api_url', 'broker', 'username', 'lab_id', 'project', 'accept_dispatch')})
+    from .config import BASE
+    if settings.get('api_url'):
+        result['enrollment'] = pending_status(settings, result['slots'], Path(BASE) / 'titanx-enroll-pending.json')
     if runtime is not None:
         result['worker_state'] = runtime.state
     else:
@@ -352,6 +388,8 @@ def status(connect, check_platform=False, runtime=None):
             result['board_states'] = {}
             if len(matches) == 1:
                 node = matches[0]
+                result['reported_slots'] = []
+                reports = []
                 if result['slots']:
                     reports = platform(settings).request('/deviceBoard/unregistered', {'namespaceId': settings['lab_id']})
                     result['next_slot'] = next_slot(settings, result['slots'], nodes, reports)
@@ -360,12 +398,19 @@ def status(connect, check_platform=False, runtime=None):
                 result['platform_state'] = node.get('state')
                 for key, serial in result['slots'].items():
                     slot = int(key)
+                    code, com = f"{settings['node_id']}:{slot}", result['first_com'] + slot - 1
+                    live = [report for report in reports if report.get('nodeId') == settings['node_id']
+                            and report.get('deviceId') == code]
+                    if len(live) == 1 and report_matches(live[0], serial, slot, com):
+                        result['reported_slots'].append(key)
                     matches = [board for board in node.get('deviceBoards') or []
-                               if archive_matches(board, node['id'], f"{settings['node_id']}:{slot}",
-                                                  serial, slot, result['first_com'] + slot - 1)]
+                               if archive_matches(board, node['id'], code, serial, slot, com)]
                     if len(matches) == 1:
                         result['registered'].append(serial)
                         result['board_states'][serial] = matches[0].get('state')
+                pending = result.get('enrollment') or {}
+                if pending.get('node') or result['slots'].get(pending.get('slot')) in result['registered']:
+                    result['enrollment'] = None  # Authoritative readback takes precedence over the local journal.
         except (TaskError, SettingsError):
             result['platform_error'] = '暂时无法读取 TitanX 档案，请检查平台连接与账号权限'
     return result

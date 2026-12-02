@@ -1,5 +1,6 @@
 import hashlib
 from pathlib import Path
+from subprocess import TimeoutExpired
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
@@ -10,6 +11,22 @@ from decklab_core.web_settings import SettingsError
 
 
 class WindowsTitanXTests(unittest.TestCase):
+    def test_windows_terminal_lookup_allows_cold_start_and_reports_usb_socket_errors(self):
+        with patch.object(board_cases.sys, 'platform', 'win32'), \
+                patch.object(board_cases, 'adb_listing', return_value='') as listing, \
+                patch.object(board_cases, 'transport_identity') as probe:
+            discover = Mock(side_effect=ConnectionError('ADB smart socket closed'))
+            with self.assertRaisesRegex(board_cases.AdbTransportUnavailable, '无法读取 Windows'):
+                board_cases.find_transport('adb.exe', 'BOARD-A', None, usb_endpoints=discover)
+            listing.assert_called_once_with('adb.exe', timeout=board_cases.WINDOWS_ADB_START_TIMEOUT)
+            discover.assert_called_once()
+            probe.assert_not_called()
+            discover.reset_mock()
+            listing.side_effect = TimeoutExpired('adb.exe', board_cases.WINDOWS_ADB_START_TIMEOUT)
+            with self.assertRaises(board_cases.AdbTransportUnavailable):
+                board_cases.find_transport('adb.exe', 'BOARD-A', None, usb_endpoints=discover)
+            discover.assert_not_called()
+
     def test_reuses_verified_usb_discovery_in_one_scan_and_rejects_duplicate_board(self):
         boot = '01234567-0123-0123-0123-0123456789ab'
         identities = {'1': {'serial': 'BOARD-A', 'boot_id': boot},

@@ -19,6 +19,12 @@ def execution_flags(item):
             'runnable': automated and status in (0, 1, 2)}
 
 
+class PlatformHTTPError(TaskError):
+    def __init__(self, status):
+        self.upstream_status = status
+        super().__init__(f'测试平台返回 HTTP {status}', 502)
+
+
 class TeamCases:
     def __init__(self, origin, token):
         try:
@@ -70,7 +76,7 @@ class TeamCases:
                          headers={'Authorization': self.token, 'Content-Type': 'application/json'})
             response = conn.getresponse()
             if response.status != 200:
-                raise TaskError(f'测试平台返回 HTTP {response.status}', 502)
+                raise PlatformHTTPError(response.status)
             payload = response.read(4 * 1024 * 1024 + 1)
             if len(payload) > 4 * 1024 * 1024:
                 raise ValueError

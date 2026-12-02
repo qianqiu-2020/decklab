@@ -1,0 +1,99 @@
+"""Verify a packaged VNC worker against a loopback framebuffer, without a board or system VNC libraries."""
+import argparse
+import base64
+import socket
+import struct
+import sys
+import threading
+import zlib
+from pathlib import Path
+
+
+WIDTH, HEIGHT = 640, 360
+COLOR = (48, 144, 224)
+
+
+def serve(listener):
+    with listener.accept()[0] as connection, connection.makefile('rb') as reader:
+        connection.settimeout(12)
+        def read(size):
+            data = reader.read(size)
+            if len(data) != size:
+                raise EOFError
+            return data
+        connection.sendall(b'RFB 003.008\n')
+        version = read(12)
+        if version == b'RFB 003.003\n':
+            connection.sendall(struct.pack('>I', 1))
+        else:
+            connection.sendall(b'\x01\x01')
+            assert read(1) == b'\x01'
+            connection.sendall(bytes(4))
+        read(1)
+        pixel_format = struct.Struct('>BBBBHHHBBBxxx')
+        format_data = pixel_format.pack(32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+        connection.sendall(struct.pack('>HH', WIDTH, HEIGHT) + format_data + struct.pack('>I', 7) + b'DeckLab')
+        while True:
+            message = read(1)[0]
+            if message == 0:
+                read(3)
+                format_data = read(16)
+            elif message == 2:
+                _, count = struct.unpack('>BH', read(3))
+                read(4 * count)
+            elif message == 3:
+                read(9)
+                bits, _, big_endian, _, *channels = pixel_format.unpack(format_data)
+                maximum, shifts = channels[:3], channels[3:]
+                pixel = sum((value * limit // 255) << shift for value, limit, shift in zip(COLOR, maximum, shifts))
+                sample = pixel.to_bytes(bits // 8, 'big' if big_endian else 'little')
+                header = struct.pack('>BBHHHHHi', 0, 0, 1, 0, 0, WIDTH, HEIGHT, 0)
+                connection.sendall(header + sample * WIDTH * HEIGHT)
+            else:
+                raise AssertionError('unexpected VNC client message: %s' % message)
+
+
+def check(code):
+    sys.path.insert(0, str(code.resolve()))
+    from decklab_core.desktop_providers import DesktopWorker
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        listener.settimeout(16)
+        problems = []
+        def peer():
+            try:
+                serve(listener)
+            except EOFError:
+                pass
+            except Exception as error:
+                problems.append(error)
+        thread = threading.Thread(target=peer, daemon=True)
+        thread.start()
+        config = {'provider': 'vnc', 'secret_url': 'vnc+plain://127.0.0.1:%d' % listener.getsockname()[1]}
+        worker = DesktopWorker(config)
+        try:
+            expected = code.resolve() / 'mcp-runtime/decklab-mcp-worker'
+            assert Path(worker.process.args[0]) == expected, worker.process.args
+            payload = base64.b64decode(worker.screenshot()['png_base64'], validate=True)
+        finally:
+            worker.close()
+        thread.join(5)
+        assert not thread.is_alive() and not problems, problems
+    assert payload.startswith(b'\x89PNG\r\n\x1a\n')
+    assert struct.unpack('>II', payload[16:24]) == (WIDTH, HEIGHT)
+    offset, compressed = 8, bytearray()
+    while offset + 12 <= len(payload):
+        size = int.from_bytes(payload[offset:offset + 4], 'big')
+        if payload[offset + 4:offset + 8] == b'IDAT':
+            compressed.extend(payload[offset + 8:offset + 8 + size])
+        offset += size + 12
+    if zlib.decompress(compressed)[1:4] != bytes(COLOR):
+        raise AssertionError('VNC screenshot differs from the synthetic framebuffer')
+    print(f'PASS: packaged VNC worker returned {WIDTH} x {HEIGHT} PNG, first pixel RGB {COLOR}')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--code-root', type=Path, default=Path('/usr/lib/decklab'))
+    check(parser.parse_args().code_root)

@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from decklab_core import titanx_setup as setup
-from decklab_core.titanx_enroll import enroll
+from decklab_core.team_cases import PlatformHTTPError
+from decklab_core.titanx_enroll import enroll, pending_status
 from decklab_core.web_settings import SettingsError
 
 
@@ -52,6 +53,65 @@ class SetupTest(unittest.TestCase):
         client = patch.object(setup.TeamCases, 'request', side_effect=handle)
         client.start()
         self.addCleanup(client.stop)
+
+    def test_retry_reconciles_a_permission_denial_against_the_original_board(self):
+        self.gui.write_text(json.dumps(self.config))
+        self.nodes.append({'id': 9, 'namespaceId': 3, 'originNodeId': 'station'})
+        self.live.append({'nodeId': 'station', 'deviceId': 'station:1', 'decklabSerial': 'ONE',
+                          'decklabSlot': 1, 'remoteComserver': 100, 'remoteCom': 1})
+        journal = self.root / 'titanx-enroll-pending.json'
+        request = self.platform.request
+        def rejected(path, body):
+            if path == '/deviceBoard/add':
+                raise PlatformHTTPError(403)
+            return request(path, body)
+        platform = Mock(request=Mock(side_effect=rejected))
+        slots = self.config['slots']
+        with self.assertRaises(PlatformHTTPError):
+            enroll(self.config, slots, platform, journal)
+        entry = journal.read_text()
+        self.assertEqual(json.loads(entry)['serial'], 'ONE')
+        self.assertIs(enroll(self.config, slots, platform, journal), False)
+        self.assertEqual([call.args[0] for call in platform.request.call_args_list if call.args[0].endswith('/add')],
+                         ['/deviceBoard/add'])
+
+        with patch('decklab_core.config.BASE', self.root):
+            status = setup.status(self.connect, check_platform=True)
+            self.assertEqual(status['enrollment'], {'state': 'permission-denied', 'slot': '1', 'http_status': 403})
+            self.assertEqual(status['reported_slots'], ['1'])
+            payload = {'action': 'titanx-maintain', 'operation': 'retry', 'revision': status['revision']}
+            self.live[0]['decklabSerial'] = 'OTHER'
+            with self.assertRaisesRegex(SettingsError, '原槽位'):
+                setup.update_station(payload, self.connect)
+            self.assertEqual(journal.read_text(), entry)
+            self.live[0]['decklabSerial'] = 'ONE'
+            setup.update_station(payload, self.connect)
+        self.assertFalse(journal.exists())
+        self.assertEqual((self.root / 'titanx-enroll-last-rejected.json').read_text(), entry)
+        self.assertFalse(enroll(setup.worker.read_config(), slots, self.platform, journal))
+        self.assertEqual([path for path, _ in self.writes], ['/deviceBoard/add'])
+
+    def test_unknown_registration_can_confirm_a_readback_after_policy_changes(self):
+        self.gui.write_text(json.dumps(self.config))
+        self.nodes.append({'id': 9, 'namespaceId': 3, 'originNodeId': 'station'})
+        journal = self.root / 'titanx-enroll-pending.json'
+        record = {'nodeId': 9, 'code': 'station:1', 'remoteComserver': 100, 'remoteCom': 1,
+                  'name': 'old name', 'project': 'K1', 'noDispatch': False, 'autoRecoverDisabled': False}
+        rollup = {'site': self.config['api_url'], 'path': '/deviceBoard/add', 'record': record}
+        journal.write_text(json.dumps(rollup))  # A legacy journal with an unknown write outcome.
+        slots = self.config['slots']
+        with patch('decklab_core.config.BASE', self.root):
+            status = setup.status(self.connect, check_platform=True)
+            self.assertEqual(status['enrollment'], {'state': 'awaiting-readback', 'slot': '1'})
+            setup.update_station({'action': 'titanx-maintain', 'operation': 'retry',
+                                  'revision': status['revision']}, self.connect)
+        self.assertTrue(journal.exists())
+        self.assertFalse(enroll(self.config, slots, self.platform, journal))
+        self.assertEqual(self.writes, [])
+        self.boards.append(dict(record, decklabSerial='ONE', decklabSlot=1))
+        self.assertFalse(enroll(dict(self.config, accept_dispatch=False, project='K3'), slots, self.platform, journal))
+        self.assertIsNone(pending_status(self.config, slots, journal))
+        self.assertEqual(self.writes, [])
 
     def test_batch_registration_and_readback(self):
         self.assertEqual([b['serial'] for b in setup.status(self.connect)['boards']], ['ONE', 'TWO'])

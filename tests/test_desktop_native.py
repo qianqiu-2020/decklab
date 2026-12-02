@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import io
 import enum
+import socket
 import sys
 import time
 import types
@@ -10,6 +11,33 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from decklab_core.desktop_providers import RDPDesktop, VNCDesktop, LiveFrames, validate_live_input
+
+
+class UsbRDPRelayTests(unittest.TestCase):
+    def test_redirect_can_open_a_second_stream_on_the_same_usb_transport(self):
+        from decklab_core.adb_session import read_exact
+        from decklab_core.desktop_freerdp import UsbRDPRelay
+
+        first, first_adb = socket.socketpair()
+        second, second_adb = socket.socketpair()
+        with first, first_adb, second, second_adb, socket.socket() as client, socket.socket() as redirect:
+            for stream in (first, second, client, redirect):
+                stream.settimeout(2)
+            with patch('decklab_core.desktop_freerdp.socket.create_connection', side_effect=[first_adb, second_adb]):
+                relay = UsbRDPRelay('91', 3389)
+                try:
+                    for local, board in ((client, first), (redirect, second)):
+                        local.connect(relay.address)
+                        for command in (b'host:transport-id:91', b'tcp:3389'):
+                            size = int(read_exact(board, 4), 16)
+                            self.assertEqual(read_exact(board, size), command)
+                            board.sendall(b'OKAY')
+                        local.sendall(b'input')
+                        self.assertEqual(read_exact(board, 5), b'input')
+                        board.sendall(b'frame')
+                        self.assertEqual(read_exact(local, 5), b'frame')
+                finally:
+                    relay.close()
 
 
 @unittest.skipUnless(importlib.util.find_spec('PIL'), 'optional desktop image dependency not installed')

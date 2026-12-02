@@ -1,0 +1,20 @@
+[Unit]
+Description=DeckLab Agent and graphical case execution service
+After=network.target decklab-collector.service
+
+[Service]
+Type=simple
+User=decklab
+Group=decklab
+EnvironmentFile=/etc/decklab/decklab.env
+Environment=HOME=/data/decklab-data
+WorkingDirectory=/usr/lib/decklab
+ExecStart=/usr/bin/decklab-control --serve-agent /run/decklab-agent-runner/control.sock
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=decklab-agent-runner
+RuntimeDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full

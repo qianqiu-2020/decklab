@@ -29,6 +29,10 @@ Use four-space indentation in Python, `snake_case` functions and variables, `Pas
 
 Python tests use `unittest` and `unittest.mock`, with files named `tests/test_*.py` and methods named `test_*`. Add focused regression coverage for changed behavior, especially reconnects, concurrency, protocol framing, and stale frontend callbacks. Use mocks and temporary directories; tests must not write to real boards or perform USB recovery. No coverage percentage is configured. Run both suites for API/UI changes.
 
+## Agent Observability
+
+Agent features must let people and authorized review agents follow a run live and review it afterward. Preserve the run and step identifiers, selected device, model and tool status, action purpose, timing, errors, and execution receipts. Keep GUI screenshots at their original size and link actions to their source frame and observed result. Keep credentials and sensitive inputs out of the trace. Verify the live and archived paths for new agent features.
+
 ## Commit & Pull Request Guidelines
 
 History uses concise, action-oriented Chinese subjects prefixed with `decklab:` or `FIXES:`. Follow those scopes where appropriate. PRs should describe the problem, resulting behavior, and validation commands/results; link relevant issues and include screenshots for visible UI changes.

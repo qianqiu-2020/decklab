@@ -6,9 +6,9 @@
 | --- | --- | --- | --- |
 | 板卡管理和故障排查 | 开发者打开 DeckLab 对应设备页 | DeckLab 上位机采集日志并执行获授权的设备操作 | DeckLab 设备页看现场、日志和操作回执，原 TitanX 测试记录可附设备链接和排查证据 |
 | 现有 TitanX 团队用例 | DeckLab 操作者在设备页选板、选用例和轮数 | TitanX 在指定 edge 工位运行现有用例 | DeckLab 任务显示 TitanX 计划和逐轮结果，原执行记录在 TitanX |
-| 后续 Agent 图形用例 | TitanX 将已分配工位的用例交给上位机上的 Agent | Agent 调用 DeckLab 远程桌面 MCP，由 DeckLab 截图并向该板发送键鼠 | Agent 将截图、断言和回执归档到原 TitanX 任务 |
+| 图形用例 | TitanX 派发已有类型的 PC Shell 用例 | Edge 在原板卡占用内提交 DeckLab 注册用例，DeckLab 运行 Hermes 和桌面工具 | TitanX 保留状态、退出码和 DeckLab 运行编号，DeckLab 用例库保留完整回放 |
 
-DeckLab 网页和现有团队用例接口可用于工位联调。板卡管理组件按工位交接。图形测试需要 TitanX 补齐 Agent、用例调度和结果上传。
+DeckLab 网页和现有团队用例接口可用于工位联调。板卡管理组件按工位交接。图形用例接入使用现有的 PC Shell 派发和 Edge 的受管本地接口。
 
 同一个 TitanX 实验室可以保留原平台管理的节点，并加入 DeckLab 管理的节点。原节点继续使用原串口坐标和操作入口。当前接入为 DeckLab 工位单独运行 Edge，避免同一个 Edge 进程同时访问两套板卡控制路径。
 
@@ -27,8 +27,8 @@ flowchart LR
     Web <-->|实时串口、归档和任务| Host
     Web -->|创建原用例的复测计划| Titan
     Manager <-->|现有操作路径| Legacy["原平台管理的工位"]
-    Titan -.->|图形测试派发，Agent 待接入| Agent["图形测试 Agent"]
-    Agent <-->|MCP 截图、原图像素键鼠| MCP["DeckLab MCP"]
+    Edge -->|提交注册用例，传入原作业占用| Agent["DeckLab 图形用例执行器"]
+    Agent <-->|截图、原图像素键鼠| MCP["DeckLab 图形工具"]
     MCP <-->|设备授权、桌面会话| Host
     Host <-->|RDP 或 VNC| Board
 ```
@@ -142,7 +142,15 @@ DeckLab 创建一个只含所选板卡、用例和轮数的 TitanX 计划。计�
 
 ## 接入上位机 Agent 图形用例
 
+### 通过 TitanX PC Shell 调用
+
+为板卡保存桌面入口和所需的设备授权，在 DeckLab「用例库 → 图形用例」确定用例 ID。TitanX 创建 PC Shell 用例并选 ADB 通道，以便使用 Edge 已有的受管主机用例派发。通过 `CASE_CLI_VISUAL_ENDPOINT` 提交用例 ID，由 DeckLab 按板卡的实际配置选择 VNC 或 RDP。Edge 用原作业的板卡授权和占用调用图形用例接口，把运行编号、判定和退出码写回 TitanX。开发者在 DeckLab 用例库查看同一编号的执行记录和回放。
+
+执行器继续使用 DeckLab 配好的 Hermes 镜像和模型。原编号用于回查传输失败，桌面清理未确认时保留原占用。首个接入范围是单项已登录桌面用例。[执行接口](../reference/http-api.md#registered-graphical-cases)
+
 ### 准备上位机和目标桌面
+
+有独立测试 Agent 的调度方也可以直接使用 MCP 图形工具。
 
 1. **DeckLab 侧**在已识别设备的「桌面」连接设置中保存供该用例使用的 RDP 或 VNC 入口，勾选「允许持有该设备授权的 AI 使用桌面」，用网页核对能看到用例要求的画面，再关闭人工会话。登录用例选登录画面，应用用例选能看到目标应用的用户桌面。远程桌面密码留在 DeckLab 控制机。 [桌面配置](remote-desktop.md)
 2. **DeckLab 侧**给这块板签发独立的 Agent 授权。**TitanX 侧**在实际启动 Agent 的上位机进程中注入 MCP 地址和令牌。地址为 DeckLab 服务的 `/mcp`，例如 `https://decklab.example.test/mcp`，传输使用 Streamable HTTP，请求头使用 `Authorization: Bearer <Agent 令牌>`。使用该进程可访问且信任证书的地址。令牌保存在执行器的凭据配置中；模型仅接收用例和公开设备参数。 [MCP 客户端配置](mcp.md)

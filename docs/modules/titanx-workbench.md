@@ -2,7 +2,15 @@
 
 组织工位安装包包含 TitanX Edge，安装信息文件中的 `titanx_worker` 为 `true`。先在 TitanX 分配唯一节点 ID 和服务器 100 下的 COM 号段。已有同名 Edge 的工位在空闲时停止原实例，避免两个客户端抢占同一节点。
 
-Windows 版 Edge 随单机 DeckLab 启动和退出。Windows ADB 绑定按 USB 传输读回板号和启动编号，平台可看到以 `usb:win-` 开头的绑定标识。依赖控制机 Linux Bash 或随包 case-cli 的上位机用例在 Linux 工位运行。下文系统文件和 systemd 操作适用于 Linux，Windows 使用网页配置。
+原生 Windows 工位把板卡的串口和数据 USB 接到 Windows 主机。DeckLab 采集器从本机 COM 口识别板卡，通过本机 USB ADB 核对板号和启动编号。Windows 版 Edge 随 DeckLab 启停，接到 TitanX 作业后调用同一台 Windows 主机上的 DeckLab 接口。平台可看到以 `usb:win-` 开头的 ADB 绑定标识。
+
+包含 PC Shell 运行库的工位包会向 TitanX 上报可写工作目录。Edge 默认在独立的 Windows 作业对象中启动随包 `sh`，取消或超时会结束该次命令的子进程。脚本经 `case-cli.exe` 使用当前作业占用访问板卡。下文系统文件和 systemd 操作适用于 Linux，Windows 使用网页配置。[组装 Windows 工位包](../development/complete-build.md#windows-x64)
+
+### Windows 工位的用例运行环境
+
+- 只用 `sh`、常用命令和 `case-cli` 的上位机用例，可以在 Windows 工位用随包 Shell 运行。开发者可以用同一套 Shell 检查脚本，并用模拟板调试用例。
+- 图形 Agent 和依赖额外 Linux 工具的用例可以使用 Linux 容器。Edge 沿用本轮板卡占用，DeckLab 保存实际通道和执行回执。[选择 Docker 环境](#按用例选择-docker-环境)
+- 依赖工位 USB 枚举、下载模式或实体网卡的用例，需要按实际硬件路径核对。容器内的虚拟网卡和设备枚举会影响这类测试的结果。
 
 ## 从用例库初始化
 
@@ -62,6 +70,7 @@ sequenceDiagram
 - **SSH 和 ADB 输出**。命令使用非交互 shell。采集器分别读取标准输出和标准错误，按流保留前 4096 字节和省略字节数。Edge 在轮询时逐行上报；超过保留上限会报告输出截断。采集器从命令结束标记取得板端退出码。断连或超时时，缺少结束标记的回执表示结果未知。
 - **串口输出**。输入文件通过同一串口分块传送并校验。执行命令时，shell 和内核共享控制台，标准输出与标准错误合并显示。采集器用每条命令独立的起止标记和退出标记划定输出。同期串口归档按该轮时间另取，可用于对照驱动或重启消息。SSH 或 ADB 执行的输出应在相应命令回执查看。
 - **脚本内部**。脚本输出的文字进入相应通道。脚本内部重定向到文件的内容，需要脚本主动打印或另行采集；命令回执记录外层 shell 调用，脚本源码和实际输出分别展示。
+- **上位机调用板卡**。受管 `case-cli` 按用例指定的 ADB、SSH 或 UART 通道操作当前占用的板。SSH 使用 DeckLab 中保存的板卡账号。较长的 ADB 和 SSH 命令作为输入文件暂存并核对摘要，执行记录同时保留脚本内容、输出和退出码。
 
 ## 在网页维护工位
 
@@ -100,7 +109,9 @@ sequenceDiagram
 }
 ```
 
-登记服务会核对 Edge 在 TitanX 上报的板号、槽位和 COM，再创建档案。新档案默认关闭自动恢复；`accept_dispatch` 缺省时关闭自动调度。已匹配档案沿用管理员的调度设置。匹配的已有节点和板卡直接复用，编号或接线冲突时停止登记。通过 `journalctl -u decklab-titanx-enroll.service` 查看结果。登记响应中断时，服务保留本次提交记录；登记服务自动回查原档，重启后也沿用同一记录。若平台确认未建立该记录，可移走数据目录内的 `titanx-enroll-pending.json` 再重试。
+登记服务会核对 Edge 在 TitanX 上报的板号、槽位和 COM，再创建档案。新档案默认关闭自动恢复，`accept_dispatch` 缺省时关闭自动调度。已有节点和板卡匹配时沿用档案和调度设置，编号或接线冲突时停止登记。
+
+工位页会区分等待上报、已上报但尚未建档、权限拒绝和登记结果待确认。收到 HTTP 401 或 403 时，登记服务保留原提交和拒绝状态。恢复登记权限后，在「连接设置」点击重试。DeckLab 会先回查原档案和上报位置，仍需建档时保留旧拒绝记录并重新登记。登记响应中断时，服务持续回查原提交。旧版本留下的未知结果也沿用这一回查流程。管理员可通过 `journalctl -u decklab-titanx-enroll.service` 核对原操作。
 
 首次保存配置后，systemd 自动启动工位。单板工位自动绑定首次确认的板号到槽位 1，之后重启沿用原板号。多板或换板时显式填写 `"slots": {"1": "SAMPLE-BOARD-A", "2": "SAMPLE-BOARD-B"}`。只列要接管的板，其他板继续由原平台管理。槽位 N 的 COM 为 `first_com + N - 1`。DeckLab 逐板签发设备授权，生成 Edge 配置。配套的 TitanX 设备服务会为该工位的 PC 用例选用随包的 case-cli。
 
@@ -112,3 +123,44 @@ sequenceDiagram
 TitanX 可将计划指定到已登记的板卡。也可以在 DeckLab 选中板卡，从用例库选择已完成自动化的团队用例并运行，待评审和评审中的用例也可以执行。DeckLab 会在 TitanX 创建固定到该板的计划，回查实际派发的设备、用例和逐轮结果。关闭自动调度的工位仍可接收显式指定到本板的计划。
 
 板端 Shell 用例沿用 TitanX 的执行协议。Edge 为每个作业占用对应的 DeckLab 板卡，按 TitanX 为本轮选定的 SSH、UART 或 ADB 通道上传脚本并执行，作业结束后释放。作业准备阶段可以独立使用 ADB。单个脚本中的工作目录与环境变量由该脚本的 shell 维持，每条外层命令各自启动 shell。Edge 会续期板卡占用。受管命令支持 TitanX 的七天等待上限，命令退出即返回。一个计划可以包含多个作业和多块板卡。
+
+### 在板卡上执行图形用例
+
+给板卡配置远程桌面并允许 Agent 访问。控制机需配置 Docker Agent。[网页设备助手](agent-access.md#网页设备助手)
+在上位机 Shell 用例中把图形测试的步骤和预期画面交给随包 `case-cli`。
+如果只核对现有画面，可在 `--` 前加 `--observe`。
+
+```sh
+case-cli visual-test -- '打开应用菜单' '应用菜单已显示，且能看到设置入口'
+```
+
+可把 [GNOME 计算器示例](../../examples/titanx-gnome-calculator.sh) 作为上位机 Shell 用例。选一块已登录 GNOME 测试桌面、已开启设备助手桌面权限的板，先跑一轮。核对本轮结果中的 DeckLab 输入回执与 TitanX 的测试记录。
+
+Edge 沿用本次作业的占用和已核实的板卡连接。DeckLab 截图、发送点击并保存输入回执，
+在 Docker 内运行的 Agent 根据最后一帧给出判定。`case-cli` 把判定和回执写到用例输出，
+并沿用 TitanX 的 `CASE_RUN_ID` 上报 `PASS`、`FAIL` 或 `NT`。回执无法确认的操作会保留原占用供核对。
+
+### 按用例选择 Docker 环境
+
+Windows 工位使用 Docker Desktop 的 Linux 容器模式。板卡的 COM、USB ADB 和刷机接口由 Windows 原生 DeckLab 管理，容器通过当前 Edge 作业访问。Linux 工位使用 Edge 进程可访问的 Docker 引擎。给 Edge 设置 `DECKLAB_TITANX_CASE_IMAGES`，值为空格分隔的本地镜像名。Windows 由启动 DeckLab 的进程传给 Edge，Linux 服务可通过 `decklab-titanx.service` 的 drop-in 设置。空值时仍可运行普通 `sh` 用例。
+
+在构建目录中放入同版本、与 Docker 引擎架构匹配的 Linux `case-cli`，可用 `packaging/titanx-case.Dockerfile` 在已有工具镜像上组装。下面示例使用带 Python 的基础镜像。
+
+```sh
+docker build --build-arg BASE_IMAGE=python:3.12-slim \
+  -f /path/to/decklab/packaging/titanx-case.Dockerfile \
+  -t example.test/lab/case-tools:1 /path/to/build-context
+```
+
+在 TitanX 的上位机 Shell 用例中，用 `docker-run` 选择容器。脚本可用下例的 here-document，也可将 `-` 换成脚本文件路径。将 TitanX 的用例超时设得比容器超时长，预留工位启动和收尾时间。
+
+```sh
+case-cli docker-run --image example.test/lab/case-tools:1 --timeout 3m -- - <<'CASE'
+set -eu
+python3 --version
+case-cli exec --channel uart --timeout 15s -- 'uname -a'
+printf '##CASE_RESULT## {"run_id":"%s","result":"PASS"}\n' "$CASE_RUN_ID"
+CASE
+```
+
+Edge 只启动配置中已有的本地镜像。容器以非特权用户运行，使用只读根文件系统及临时工作目录。它通过标准输入输出使用本次作业的 ADB、SSH、串口和图形接口。设备访问由 DeckLab 记录，容器标准输出和标准错误随 TitanX 用例实时上报，脚本退出码用作外层结果。额外的 Linux 工具放进镜像，脚本和已去除连接凭据的用例配置随本轮传入。需要直接访问工位真实网卡或 USB 的用例仍应使用对应的原生工位环境。

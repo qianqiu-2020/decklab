@@ -199,6 +199,9 @@ class FreeRDPTests(unittest.TestCase):
         provider.input({'action': 'text', 'text': '中文'})
         self.assertEqual(library.calls[-5:], [('clipboard-write', '中文'.encode('utf-16-le')),
             ('key', 0x1d, 0, 1), ('key', 0x2f, 0, 1), ('key', 0x2f, 0, 0), ('key', 0x1d, 0, 0)])
+        before = len(library.calls)
+        provider.input({'action': 'secret', 'text': 'fixture-password'})
+        self.assertEqual(library.calls[before:], [('text', 'fixture-password'.encode('utf-16-le'))])
 
     def test_clipboard_utf8_bounds_and_malformed_native_reply_close_transport(self):
         provider, library = self.provider()

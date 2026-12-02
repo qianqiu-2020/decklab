@@ -143,7 +143,12 @@
         states.className = 'tx-states';
         const registration = document.createElement('span');
         const registered = data.registered?.includes(serial);
-        registration.textContent = registered ? '已登记' : !data.registered || data.platform_error ? '待回查' : '待登记';
+        const pending = data.enrollment?.slot === slot ? data.enrollment.state : null;
+        registration.textContent = registered ? '已登记' : pending === 'permission-denied' ? '登记权限不足'
+          : pending === 'awaiting-readback' ? '登记结果待确认'
+          : !data.registered || data.platform_error ? '待回查'
+          : data.reported_slots?.includes(slot) ? '已上报，待建档'
+          : data.reported_slots ? '等待 TitanX 上报' : '待登记';
         registration.dataset.state = registered ? 'active' : 'pending';
         states.appendChild(registration);
         item.appendChild(identity);
@@ -181,7 +186,15 @@
         for (const key of ['api_url','lab_id']) connection.elements[key].readOnly = !!data.connection[key];
       }
       displayAdditions(data);
-      if (data.platform_error) showError(data.platform_error);
+      const enrollment = data.enrollment;
+      const target = enrollment?.slot ? '槽位 ' + enrollment.slot : '工位';
+      const notice = {
+        'permission-denied': target + '登记被 TitanX 拒绝。更新有登记权限的平台凭证后，可在连接设置中重试。',
+        'awaiting-readback': target + '有一笔登记待确认，执行器会继续回查原档案。',
+        'different-target': '待确认的登记和当前工位配置不符，请核对原实验室、槽位和 COM。',
+        'unreadable': '无法读取本机的待确认登记，请检查工位服务。'
+      }[enrollment?.state];
+      if (data.platform_error || notice) showError(data.platform_error || notice);
       else message.textContent = '';
       return;
     }

@@ -1,10 +1,12 @@
 """Reject legacy RDP with the frozen worker, using loopback and dummy credentials."""
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -73,8 +75,8 @@ def probe(executable, pinned, negotiation):
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith('DECKLAB_') and key not in ('PYTHONPATH', 'PYTHONHOME')}
         environment['DECKLAB_BASE'] = directory
-        command = [str(executable)] + (['mcp'] if sys.platform == 'win32' else [])
-        process = subprocess.Popen(command + ['--desktop-worker'], env=environment,
+        command = [str(executable), 'desktop-worker' if sys.platform == 'win32' else '--desktop-worker']
+        process = subprocess.Popen(command, env=environment,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             output, _ = process.communicate((json.dumps({'id': 1, 'config': config}) + '\n').encode(), timeout=15)
@@ -95,6 +97,62 @@ def probe(executable, pinned, negotiation):
                 'connections': connections, 'legacy_rejected': True}
 
 
+def vnc_frame(executable):
+    """Exercise the optional RFB client and PNG encoding with a tiny raw framebuffer."""
+    with socket.socket() as listener, tempfile.TemporaryDirectory(prefix='decklab-vnc-frame-') as folder:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        listener.settimeout(12)
+        config = {'provider': 'vnc', 'secret_url': 'vnc+plain://127.0.0.1:%d' % listener.getsockname()[1]}
+        environment = {k: v for k, v in os.environ.items() if not k.startswith('DECKLAB_')
+                       and k not in ('PYTHONHOME', 'PYTHONPATH')}
+        environment['DECKLAB_BASE'] = folder
+        command = [str(executable), 'desktop-worker' if sys.platform == 'win32' else '--desktop-worker']
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=environment) as worker:
+            try:
+                worker.stdin.write((json.dumps({'id': 1, 'config': config}) + '\n' +
+                                    json.dumps({'id': 2, 'action': 'screenshot'}) + '\n').encode())
+                worker.stdin.flush()
+                with listener.accept()[0] as peer, peer.makefile('rb') as received:
+                    peer.settimeout(10)
+                    peer.sendall(b'RFB 003.008\n')
+                    assert received.read(12) == b'RFB 003.008\n'
+                    peer.sendall(b'\x01\x01')
+                    assert received.read(1) == b'\x01'
+                    peer.sendall(bytes(4))
+                    assert received.read(1) in (b'\0', b'\x01')
+                    name = b'fixture'
+                    format_32 = struct.pack('!BBBBHHHBBBxxx', 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+                    peer.sendall(struct.pack('!HH', 8, 4) + format_32 + struct.pack('!I', len(name)) + name)
+                    updates = 0
+                    pixel_size = 4
+                    while updates < 2:
+                        message = received.read(1)
+                        if message == b'\x00':  # SetPixelFormat
+                            pixel_size = received.read(19)[3] // 8
+                        elif message == b'\x02':  # SetEncodings
+                            count = int.from_bytes(received.read(3)[1:], 'big')
+                            assert len(received.read(4 * count)) == 4 * count
+                        elif message == b'\x03':  # FramebufferUpdateRequest
+                            received.read(9)
+                            rectangle = struct.pack('!HHHHi', 0, 0, 8, 4, 0)
+                            peer.sendall(b'\x00\x00\x00\x01' + rectangle + bytes([63]) * (8 * 4 * pixel_size))
+                            updates += 1
+                        else:
+                            raise ValueError('unexpected RFB request: ' + repr(message))
+                    output, errors = worker.communicate(timeout=12)
+                replies = {msg['id']: msg for line in output.splitlines() if (msg := json.loads(line))['type'] == 'reply'}
+                assert replies[1]['ok'] and replies[2]['ok'], errors.decode(errors='replace')[-2000:]
+                png = base64.b64decode(replies[2]['png_base64'], validate=True)
+                assert png[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack('!II', png[16:24]) == (8, 4)
+                return {'protocol': 'vnc', 'width': 8, 'height': 4, 'png_bytes': len(png)}
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.communicate()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--executable', type=Path, required=True)
@@ -103,6 +161,7 @@ def main():
     executable = args.executable.resolve()
     record = {'scope': 'frozen desktop worker; loopback dummy peer, no target or graphical input',
               'executable_sha256': hashlib.sha256(executable.read_bytes()).hexdigest(),
+              'vnc': vnc_frame(executable),
               'cases': [probe(executable, pinned, negotiation)
                         for pinned in (True, False) for negotiation in (True, False)]}
     if args.receipt:

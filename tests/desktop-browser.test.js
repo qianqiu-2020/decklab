@@ -12,7 +12,7 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-desktop-browser-'
 const errors = [], requests = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const bootstrap = `
-window.fixture = {sent: [], posts: [], streams: [], sockets: [], configured:true, connection:{}, discovered:[
+window.fixture = {sent: [], posts: [], streams: [], sockets: [], previews: [], configured:true, connection:{}, discovered:[
  {id:'rdp-found',provider:'rdp',host:'10.0.0.88',port:3389,certificate_sha256:'a'.repeat(64)},
  {id:'vnc-found',provider:'vnc',host:'10.0.0.88',port:5901}]};
 DeckLabI18n.setLocale('zh-CN');
@@ -22,13 +22,68 @@ $('detail').hidden = false; $('d-name').textContent = 'Desktop fixture';
 $('d-dev').textContent = 'Synthetic session · no hardware'; $('d-key').textContent = 'FIXTURE';
 $('grid').innerHTML = '<article class="dev sel"><strong>Desktop fixture</strong><p>VNC / RDP viewer fixture</p></article>';
 $('d-tabs').innerHTML = '<button class="on" type="button">SSH</button><button type="button">串口</button>';
+window.DeckLabShareSelection = () => ({key:'fixture', serial:'FIXTURE-SN', connection_id:'fixture-board-link'});
 window.fetch = async (url, options) => {
   const body = options && options.body ? JSON.parse(options.body) : null;
   if (body) fixture.posts.push({url, body});
+  if (url === '/api/desktop/open' && fixture.openError)
+    return {ok:false, status:409, json:async()=>({code:fixture.openError, error:'fixture open error'})};
+  if (url === '/api/components/desktop') {
+    fixture.componentReads=(fixture.componentReads || 0)+1;
+    if (fixture.holdComponent) await new Promise(resolve => {fixture.resumeComponent=resolve;});
+    return {ok:true,json:async()=>({needed:true,version:'1.2.3',local_install:!!fixture.localInstall,
+      package:{name:'desktop-1.2.3.zip',url:'https://example.test/desktop-1.2.3.zip',sha256:'5'.repeat(64)}})};
+  }
+  if (url === '/api/components/desktop?status=1') return {ok:true,json:async()=>({needed:false})};
+  if (url === '/api/components/desktop/install') return {ok:true,json:async()=>({state:'installed'})};
   const setup = () => ({revision:'fixture-revision',connection:fixture.connection,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
   let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured, sessions: [],setup:setup()} :
     url === '/api/desktop/open' ? {session: {id: 'fixture-session', serial: 'FIXTURE-SN'}} : {ok: true};
   if(url==='/api/desktop/discover')data={candidates:fixture.discovered,reason:fixture.discovered.length?'':'未发现 VNC／RDP 服务，可填写地址手工连接'};
+  if(url.startsWith('/api/desktop/preview?')) {
+    fixture.previews.push(Object.fromEntries(new URL(url, location.href).searchParams));
+    data=fixture.previewLive?{state:'watching',png_base64:picture(640,400,'#1d4971','Agent desktop') }:
+      {state:fixture.previewBusy?'busy':'waiting'};
+  }
+  if (url === '/api/device-agent') data={available:!!fixture.agentConfigured, configured:!!fixture.agentConfigured,
+    url:'https://model.example.test', runtime:fixture.agentConfigured?'ready':'unconfigured', board_commands:true};
+  if (url === '/api/device-agent/config') {
+    fixture.agentConfigured = true;
+    data={available:true, configured:true, url:body.url+'/chat/completions', runtime:'ready', board_commands:true};
+  }
+  if (url.startsWith('/api/device-agent/chats?chat_id=fixture-replay')) {
+    const frame = (id, image_digest) => ({tool:'capture_desktop',replay_frame:id,
+      frame:{id,width:640,height:400,image_digest},decision:'frame '+id});
+    const events = [{tool:'call_model'}, frame('before','blue'), {tool:'call_model'}, frame('before-copy','blue'),
+      {tool:'click_desktop',input:{x:45,y:25},frame_id:'before-copy',outcome:'acknowledged',decision:'click before'},
+      {tool:'call_model'}, frame('after','orange'), {tool:'call_model'}].map((event, step) =>
+        ({...event,step,phase:'tool-end',ok:true}));
+    data={chat:{id:'fixture-replay',source:'visual',target:'Fixture',title:'Visual replay'},
+      turns:[{id:'fixture-turn',message:'Visual replay',state:'completed',answer:'Done',events}]};
+  }
+  if (url.startsWith('/api/device-agent/chats?chat_id=fixture-growing')) {
+    const reads = fixture.growingArchiveReads = (fixture.growingArchiveReads || 0) + 1;
+    const turn = (id, message) => ({id,message,state:'completed',answer:'PASS',events:[]});
+    const turns = [turn('first','First case')];
+    if (reads > 1) turns.push(turn('second','Next case'));
+    data = {chat:{id:'fixture-growing',source:'visual',target:'Fixture'},turns,
+      visual_run_state:reads === 1 ? 'running' : 'completed'};
+  }
+  if (url.startsWith('/api/device-agent/chats?chat_id=fixture-stream')) {
+    const finished = !!fixture.finishStream;
+    const answer = finished ? '## Result\\n\\n- **Passed**\\n\\n<em>raw</em> ![unsafe](https://example.test/track.png)' :
+      'A **partial** reply';
+    data = {chat:{id:'fixture-stream',source:'web'},turns:[
+      {id:'stream-turn',message:'<b>prompt</b>',state:finished?'completed':'running',answer,events:[]}]};
+  }
+  if (url.startsWith('/api/device-agent/frame?')) {
+    const id=new URL(url,location.href).searchParams.get('frame_id');
+    (fixture.replayFetches ||= []).push(id);
+    if (id==='after') await new Promise(resolve => {fixture.releaseReplayFrame=resolve;});
+    const color=id==='before'?'#123456':'#ad490f';
+    const bytes=Uint8Array.from(atob(picture(640,400,color,'')), char => char.charCodeAt(0));
+    return new Response(new Blob([bytes],{type:'image/png'}));
+  }
   if(url==='/api/desktop/configure') {
     fixture.configured=true;fixture.connection={provider:body.provider,host:body.host,port:body.port,username:body.username,password_saved:true,certificate_sha256:body.certificate_sha256,certificate_policy:body.certificate_policy};
     data={ok:true,setup:setup()};
@@ -42,7 +97,7 @@ window.EventSource = class {
     off: (controller.current.off || 0) + text.length + 1, data_b64: btoa(text), alive: true}, extra))}); }
 };
 const controller = window.DeckLabTerminalView.create({byId: $, fetch: window.fetch,
-  board: () => ({serial: 'FIXTURE-SN'}), session: sid => ({kind: sid === 'serial' ? 'serial' : 'ssh', actor: 'web'}),
+  board: () => ({serial: 'FIXTURE-SN', connection_id: 'fixture-board-link'}), session: sid => ({kind: sid === 'serial' ? 'serial' : 'ssh', actor: 'web'}),
   onSelect: noop, takenOver: () => false, ownsInput: () => true, setInputMode: noop,
   clearCommandDecorations: noop, clearTerminalSearch: noop, renderCommandNav: noop,
   scheduleCommandNav: noop, copyText: noop, copySel: noop, searchTerminal: noop, loadCommands: noop});
@@ -88,18 +143,20 @@ class Stream {
   close() { clearInterval(this.timer); this.readyState = 3; if (this.onclose) this.onclose(); }
 }
 fixture.desktop = DeckLabDesktop.create({byId: $, fetch: window.fetch, clientId: 'fixture-page',
-  copyText: DeckLabUI.copyText,
+  copyText: DeckLabUI.copyText, isOwner: () => true, canPreview: () => true,
   getView: () => controller.current, websocketFactory: (url, protocol) => new Stream(url, protocol)});
 fixture.desktop.refresh(controller.current);
 fixture.ready = true;
 `;
-const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
+const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/markdown-it/markdown-it.min.js',
+  'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
   'static/terminal-policy.js', 'static/terminal-view.js', 'static/desktop.js'];
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://fixture').pathname; requests.push(route);
   if (route === '/') {
     const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
-      .replace('</body>', scripts.map(file => '<script src="/' + file + '"></script>').join('') + '<script src="/fixture.js"></script></body>');
+      .replace('</body>', scripts.map(file => '<script src="/' + file + '"></script>').join('') +
+        '<script src="/fixture.js"></script><script src="/static/device-agent.js"></script></body>');
     res.setHeader('Content-Type', 'text/html'); res.end(html); return;
   }
   if (route === '/fixture.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bootstrap); return; }
@@ -136,8 +193,32 @@ let chrome, ws;
     throw new Error('Timed out: ' + label + '\n' + await evaluate('document.getElementById("desktop-status").textContent'));
   };
   await rpc('Runtime.enable'); await rpc('Page.enable');
+  const output = path.join(root, 'dist', 'desktop-stream-frontend'); fs.mkdirSync(output, {recursive: true});
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await until('window.fixture && fixture.ready && !document.getElementById("b-desktop").hidden', 'fixture startup');
+  await evaluate(`fixture.openError='desktop-connection-refused'; $('b-desktop').click()`);
+  await until("!$('desktop-error').hidden", 'ordinary connection failure');
+  assert.ok(await evaluate("!fixture.componentReads && $('desktop-component').hidden"));
+  await evaluate(`$('desktop-close').click(); fixture.holdComponent=true; fixture.openError='desktop-component-missing'; $('b-desktop').click()`);
+  await until('typeof fixture.resumeComponent === "function"', 'hold component metadata');
+  await evaluate(`$('desktop-close').click(); fixture.holdComponent=false; fixture.resumeComponent()`);
+  await delay(80);
+  assert.ok(await evaluate("$('desktop-component').hidden && $('desktop-component-download').hidden"));
+  await evaluate("$('b-desktop').click()");
+  await until("!$('desktop-component-download').hidden", 'remote desktop component download');
+  assert.ok(await evaluate("$('desktop-component-install').hidden && $('desktop-component-digest').textContent === 'SHA-256 '+ '5'.repeat(64)"));
+  assert.match(await evaluate("$('desktop-component-command').textContent"), /--desktop-archive .*desktop-1\.2\.3\.zip/);
+  assert.equal(await evaluate("fixture.posts.filter(p=>p.url==='/api/components/desktop/install').length"), 0);
+  await evaluate(`$('desktop-close').click(); fixture.localInstall=true; $('b-desktop').click()`);
+  await until("!$('desktop-component-install').hidden && !$('desktop-component').hidden", 'local desktop component installation option');
+  await evaluate("$('desktop-component-install').click(); $('desktop-component-install').click()");
+  await until("!$('desktop-component-reconnect').hidden", 'local desktop component installed');
+  assert.deepEqual(await evaluate("fixture.posts.filter(p=>p.url==='/api/components/desktop/install').map(p=>p.body)"), [{version:'1.2.3'}]);
+  await evaluate("fixture.openError=''; $('desktop-component-reconnect').click()");
+  await until('fixture.sent.some(m=>m.type==="observed")', 'desktop after component installation');
+  assert.ok(await evaluate("$('desktop-component').hidden"));
+  await rpc('Page.reload');
+  await until('window.fixture?.ready && !fixture.sockets.length', 'fresh fixture after component installation');
   await delay(400);
   await evaluate('fixture.posts.length=0; document.getElementById("b-desktop").click()');
   await until('fixture.sent.filter(m=>m.type==="observed").length>=4', 'real noVNC asynchronous image decoding');
@@ -174,6 +255,34 @@ let chrome, ws;
   assert.equal(await evaluate('fixture.posts.filter(p=>p.url==="/api/session-resize").length'), 0, 'hidden SSH must not negotiate dimensions');
   assert.ok(await evaluate('Array.from({length:fixture.controller.current.term.buffer.active.length},(_,n)=>fixture.controller.current.term.buffer.active.getLine(n)?.translateToString()).join("\\n").includes("background ssh")'), 'hidden SSH output still parses');
   assert.equal(await evaluate('fixture.streams.length'), 1, 'desktop must not create another terminal reader');
+  await until('!$("b-device-agent").hidden', 'device assistant available to configure');
+  await evaluate(`$('desktop-float').click(); $('b-device-agent').click(); $('d-tabs').firstElementChild.click()`);
+  assert.equal(await evaluate('$("device-agent-config").open && $("device-agent-send").disabled'), true);
+  await evaluate(`$('device-agent-key').value='fixture-key'; $('device-agent-config-form').requestSubmit()`);
+  await until('!$("device-agent-check").disabled && $("device-agent-key").value===""', 'model setup makes assistant ready without echoing key');
+  assert.equal(await evaluate('fixture.posts.find(p=>p.url==="/api/device-agent/config").body.url'), 'https://model.example.test');
+  await evaluate(`$('device-agent-config').open=false`);
+  const coexist = `(() => { const p=$('desktop-panel').getBoundingClientRect(), a=$('device-agent').getBoundingClientRect();
+    return !$('desktop-panel').hidden && $('d-term').getBoundingClientRect().height>0 && a.width>0 && a.height>0 &&
+      p.width>0 && p.height>0 && (p.right<=a.left || p.bottom<=a.top); })()`;
+  assert.equal(await evaluate(coexist), true, 'floating viewer, terminal and Agent stay visible side by side');
+  const floatingPosition = await evaluate('$("desktop-panel").getBoundingClientRect().toJSON()');
+  const grip = await evaluate('$("desktop-drag-handle").getBoundingClientRect().toJSON()');
+  const dragInputs = await evaluate('fixture.sent.filter(m=>m.type==="input").length');
+  await mouse('mousePressed', grip.x + 10, grip.y + 10, {button:'left', buttons:1, clickCount:1});
+  await mouse('mouseMoved', grip.x - 55, grip.y - 55, {button:'left', buttons:1});
+  await mouse('mouseReleased', grip.x - 55, grip.y - 55, {button:'left', buttons:0, clickCount:1});
+  assert.ok(await evaluate('$("desktop-panel").getBoundingClientRect().top') < floatingPosition.top - 40,
+    'drag moves the floating viewer off the terminal output');
+  assert.equal(await evaluate('fixture.sent.filter(m=>m.type==="input").length'), dragInputs,
+    'dragging the local header sends no remote input');
+  const floatingShot = await rpc('Page.captureScreenshot', {format: 'png'});
+  fs.writeFileSync(path.join(output, 'floating-agent.png'), Buffer.from(floatingShot.data, 'base64'));
+  await rpc('Emulation.setDeviceMetricsOverride', {width: 430, height: 850, deviceScaleFactor: 1, mobile: false});
+  await until(coexist, 'floating viewer and sidebar fit together on a narrow screen');
+  await rpc('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
+  await evaluate(`$('device-agent-close').click(); $('desktop-float').click(); fixture.posts.length=0`);
+  assert.equal(await evaluate('fixture.sockets.length'), 1, 'floating toggles reuse the current framebuffer stream');
   await evaluate('document.getElementById("desktop-close").click(); document.getElementById("b-desktop").click()');
   assert.equal(await evaluate('fixture.sockets.length'),1,'immediate same-task terminal→desktop return never creates a competing handshake');
   await until('document.getElementById("desktop-overlay").hidden','immediate same-page return after release observation');
@@ -202,7 +311,7 @@ let chrome, ws;
   assert.equal(await evaluate('fixture.sent.filter(m=>m.event?.type==="clipboard-read").length'),beforeRead+1);
   await evaluate('DeckLabI18n.setLocale("en")');
   assert.equal(await evaluate('document.getElementById("desktop-status").textContent'), 'Remote clipboard read');
-  assert.equal(await evaluate('document.getElementById("desktop-close").textContent'), 'Back to terminal');
+  assert.equal(await evaluate('document.getElementById("desktop-close").textContent'), 'Hide desktop');
   await evaluate('DeckLabI18n.setLocale("zh-CN"); document.getElementById("desktop-clipboard-toggle").click(); document.getElementById("desktop-image").focus()');
   await until('document.getElementById("desktop-overlay").hidden', 'canvas is writable again');
   const permission = {origin:await evaluate('location.origin'), permissions:['clipboardReadWrite','clipboardSanitizedWrite']};
@@ -263,7 +372,6 @@ let chrome, ws;
   const zoom = await evaluate('({canvas:document.getElementById("desktop-image").getBoundingClientRect().left,viewport:document.getElementById("desktop-screen").getBoundingClientRect().left,scroll:document.getElementById("desktop-screen").scrollWidth,width:document.getElementById("desktop-screen").clientWidth})');
   assert.ok(zoom.canvas >= zoom.viewport && zoom.scroll > zoom.width, 'zoomed display starts inside its scrollable viewport');
   await evaluate('document.getElementById("desktop-scale").value="fit"; document.getElementById("desktop-scale").dispatchEvent(new Event("change"))');
-  const output = path.join(root, 'dist', 'desktop-stream-frontend'); fs.mkdirSync(output, {recursive: true});
   for (const [name, width, height, dark] of [['light',1280,900,false],['dark',1280,900,true],['mobile',390,844,false]]) {
     await evaluate('DeckLabI18n.setLocale(' + JSON.stringify(name === 'mobile' ? 'en' : 'zh-CN') + ')');
     await rpc('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
@@ -324,6 +432,66 @@ let chrome, ws;
   await until('!document.getElementById("desktop-stock-help").hidden','Buildroot desktop capability hint');
   assert.equal(await evaluate('document.getElementById("desktop-user").value'),'');
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/discover").length'),discoveryCount);
+  const beforePreview = await evaluate('fixture.posts.filter(x=>x.url.startsWith("/api/desktop/")).length');
+  await evaluate("$('b-desktop-observe').click()");
+  await until('fixture.previews.length===1 && !$("desktop-preview").hidden', 'preview waits without opening a session');
+  assert.deepEqual(await evaluate('fixture.previews[0]'), {key:'fixture',serial:'FIXTURE-SN',connection_id:'fixture-board-link'});
+  assert.equal(await evaluate('$("desktop-preview-image").hidden'), true);
+  await evaluate('fixture.previewLive=true; $("b-device-agent").click()');
+  await until('$("desktop-preview-image").naturalWidth===640 && !$("desktop-preview-image").hidden', 'read-only Agent framebuffer displayed');
+  const previewFrame = await evaluate('$("desktop-preview-image").src');
+  await evaluate('fixture.previewLive=false; fixture.previewBusy=true');
+  await until('$("desktop-preview-status").textContent.includes("获取下一帧")', 'busy spectator keeps its last frame');
+  assert.equal(await evaluate('$("desktop-preview-image").hidden'), false);
+  assert.equal(await evaluate('$("desktop-preview-image").src'), previewFrame);
+  await evaluate('fixture.previewBusy=false');
+  await until('$("desktop-preview-status").textContent.includes("会话恢复")', 'in-between sessions keep the last frame');
+  assert.equal(await evaluate('$("desktop-preview-image").src'), previewFrame);
+  await evaluate('DeckLabDeviceAgent.openArchive("fixture-replay")');
+  await until('!!document.querySelector(".device-agent-replay-link")', 'visual replay fixture loaded');
+  await evaluate('document.querySelector(".device-agent-replay-link").click()');
+  const replayPixel = 'Array.from($("device-agent-replay-image").getContext("2d").getImageData(1,1,1,1).data)';
+  await until('!$("device-agent-replay-image").hidden && !!fixture.releaseReplayFrame', 'next frame is requested ahead of navigation');
+  assert.deepEqual(await evaluate('fixture.replayFetches'), ['before','after']);
+  assert.equal(await evaluate('$("device-agent-replay-seek").max'), '1');
+  assert.equal(await evaluate('$("device-agent-replay-event-list").children.length'), 6);
+  assert.deepEqual(await evaluate(replayPixel), [18,52,86,255]);
+  await evaluate('$("device-agent-replay-next").click()');
+  assert.equal(await evaluate('$("device-agent-replay-image").hidden'), false);
+  assert.equal(await evaluate('$("device-agent-replay-decision").textContent'), 'click before');
+  assert.deepEqual(await evaluate(replayPixel), [18,52,86,255]);
+  await evaluate('fixture.releaseReplayFrame()');
+  await until('$("device-agent-replay-decision").textContent==="frame after"', 'frame and decision switch together');
+  assert.deepEqual(await evaluate(replayPixel), [173,73,15,255]);
+  assert.equal(await evaluate('$("device-agent-replay-event-list").children.length'), 2);
+  assert.deepEqual(await evaluate('fixture.replayFetches'), ['before','after']);
+  await evaluate('$("device-agent-replay-play").click()');
+  await until('$("device-agent-replay-position").textContent==="1 / 2"', 'play starts at the first frame');
+  await until('$("device-agent-replay-position").textContent==="2 / 2" && $("device-agent-replay-play").textContent==="播放"',
+    'play advances directly to the second frame and stops');
+  await evaluate('$("device-agent-replay").close()');
+  await evaluate('DeckLabDeviceAgent.openArchive("fixture-growing")');
+  await until('$("device-agent-log").textContent.includes("First case") && fixture.growingArchiveReads===1',
+    'first graphical result is visible during the gap before the next case');
+  await until('$("device-agent-log").textContent.includes("Next case")',
+    'an open graphical run discovers the next case even though the previous turn is complete');
+  await delay(1000);
+  assert.equal(await evaluate('fixture.growingArchiveReads'), 2, 'a completed run stops polling');
+  await evaluate('DeckLabDeviceAgent.openArchive("fixture-stream")');
+  await until('document.querySelector(".device-agent-markdown strong")?.textContent==="partial"',
+    'the assistant renders partial Markdown before completion');
+  assert.equal(await evaluate('!!document.querySelector(".device-agent-user b")'), false);
+  await evaluate('fixture.finishStream=true');
+  await until('document.querySelector(".device-agent-markdown h2")?.textContent==="Result"',
+    'the stored final reply replaces the streamed preview');
+  assert.equal(await evaluate('!!document.querySelector(".device-agent-markdown img, .device-agent-markdown em")'), false,
+    'model Markdown cannot load external images or inject raw HTML');
+  assert.equal(await evaluate(coexist), true);
+  assert.equal(await evaluate('$("desktop-input-tools").hidden'), true);
+  assert.equal(await evaluate('fixture.posts.filter(x=>x.url.startsWith("/api/desktop/")).length'), beforePreview,
+    'preview does not create a competing desktop session');
+  await evaluate('fixture.controller.current.connectionId="fixture-replacement"');
+  await until('$("desktop-panel").hidden && !$("desktop-preview-image").hasAttribute("src")', 'preview clears on board replacement');
   assert.equal(requests.filter(r=>r.startsWith('/api/desktop/frame')).length,0, 'viewer must never poll screenshots');
   assert.ok(requests.includes('/vendor/novnc/core/display.js') && requests.includes('/vendor/novnc/core/input/keyboard.js'));
   const plain = address.replace('127.0.0.1', 'desktop.test');

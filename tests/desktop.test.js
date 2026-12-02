@@ -14,7 +14,7 @@ function fixture(configuration = {}) {
     constructor(id) {
       this.children = []; this.id = id; this.listeners = {}; this.hidden = false; this.value = ''; this.textContent = '';
       this.attributes = {}; this.width = 640; this.height = 480; this.clientWidth = 400; this.clientHeight = 200;
-      const classes = new Set(); this.classList = {add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x)};
+      const classes = new Set(); this.classList = {toggle: (x, on) => on ? classes.add(x) : classes.delete(x), contains: x => classes.has(x)};
     }
     set textContent(value) { this.text = value; this.children = []; }
     get textContent() { return String(this.text || '') + this.children.map(x=>x.textContent).join(''); }
@@ -108,7 +108,7 @@ function fixture(configuration = {}) {
   vm.createContext(context);
   for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   const desktop = window.DeckLabDesktop.create({byId: $, fetch: window.DeckLabUI.fetch,
-    getView: () => view, canQuickConnect: () => !!configuration.quick, clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
+    getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick, clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
     stageCheckDelay: configuration.stageCheckDelay, seatRetryDelay: 10, ackTimeout: configuration.ackTimeout, settingsTimeout: configuration.settingsTimeout,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: clearImmediate});
   cleanup.push(() => desktop.close());
@@ -118,7 +118,7 @@ function fixture(configuration = {}) {
   async function open() {
     desktop.refresh(view); await tick(); $('b-desktop').fire('click'); await tick(); await tick();
     const socket = sockets.at(-1); assert.ok(socket, $('desktop-status').textContent); socket.open();
-    socket.server({type: 'ready', session: {id: 'session-' + view.serial, serial: view.serial}, capabilities: {text:true, clipboard:{read:true,write:true,encoding:'utf-8'}}});
+    socket.server({type: 'ready', session: {id: 'session-' + view.serial, serial: view.serial, ...configuration.liveConnection}, capabilities: {text:true, clipboard:{read:true,write:true,encoding:'utf-8'}}});
     socket.server(frame()); await tick(); await tick(); return socket;
   }
   return {nodes, $, calls, sockets, displays, keyboards, desktop, frame, open, window, document, intervals,
@@ -126,6 +126,13 @@ function fixture(configuration = {}) {
     clipboard: () => ({reads, writes, copied}), fireGlobal(name) { for (const fn of listeners[name] || []) fn(); }};
 }
 (async function () {
+  const connection = fixture({setup:true, saved:{provider:'rdp'}, liveConnection:{provider:'vnc', transport:'usb'}});
+  await connection.open();
+  assert.equal(connection.$('desktop-meta').textContent, 'SERIAL-A · WayVNC（USB） · 1000 × 500');
+  connection.switchBoard();
+  assert.doesNotMatch(connection.$('desktop-meta').textContent, /WayVNC/);
+  connection.desktop.close();
+
   let attempts = 0;
   const delayed = fixture({setup:true, quick:true, settingsTimeout:15, readSettings(signal) {
     if (++attempts === 1)

@@ -271,7 +271,8 @@ def round_evidence(store, device, platform, task_id, number, actor='web'):
             command_task = store.get(entry['id'])
             receipt = command_task['result'][kind.replace('-command', '_receipt')]
             command = receipt['command']
-            evidence['commands'].append({**entry, 'kind': kind, 'command': command, 'phase': shell_step(command),
+            displayed = receipt.get('script_preview') if receipt.get('stdin_role') == 'command' else command
+            evidence['commands'].append({**entry, 'kind': kind, 'command': displayed or command, 'phase': shell_step(command),
                 'scope': 'reservation' if shared else 'round' if entry['round'] else 'job',
                 'outcome': command_task.get('outcome'), 'error': command_task.get('error'),
                 'identity_channel': receipt.get('identity_channel'),

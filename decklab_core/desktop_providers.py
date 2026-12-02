@@ -959,13 +959,15 @@ class DesktopWorker:
     def __init__(self, config):
         root = Path(__file__).resolve().parents[1]
         bundled = root / 'mcp-runtime' / 'decklab-mcp-worker'
-        if getattr(sys, 'frozen', False):
-            command = [sys.executable, 'mcp']
+        if getattr(sys, 'frozen', False) and os.name == 'nt':
+            command = [sys.executable, 'desktop-worker']
         elif not os.environ.get('DECKLAB_MCP_PYTHON') and bundled.is_file():
-            command = [str(bundled)]
+            command = [str(bundled), '--desktop-worker']
+        elif os.name == 'posix' and (root / 'installation.json').is_file() and not os.environ.get('DECKLAB_MCP_PYTHON'):
+            raise RuntimeError('工位缺少桌面组件，请安装同版本的 decklab-desktop 软件包。')
         else:
-            command = [os.environ.get('DECKLAB_MCP_PYTHON') or sys.executable, str(root / 'decklab_mcp.py')]
-        self.process = subprocess.Popen(command + ['--desktop-worker'], stdin=subprocess.PIPE,
+            command = [os.environ.get('DECKLAB_MCP_PYTHON') or sys.executable, str(root / 'decklab_mcp.py'), '--desktop-worker']
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.diagnostic_lock, self.connecting, self.connection_stderr = threading.Lock(), True, b''
         self.events, self.outgoing = queue.Queue(maxsize=4), queue.Queue(maxsize=32)

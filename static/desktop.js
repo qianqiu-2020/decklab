@@ -251,6 +251,7 @@
   function create(options) {
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     var selected = '', version = 0, target = null, sid = '', visible = false, previousSession = null;
+    var floating = false, preview = null, floatPosition = null, floatDrag = null;
     var socket = null, surface = null, ready = false, inputAllowed = false, frame = null;
     var queue = [], inflight = null, sequence = 0, ackTimer = null, heartbeat = null;
     var renderPromise = Promise.resolve(), renderPending = 0, lastSequence = 0, mode = '', renderEpoch = 0;
@@ -259,14 +260,25 @@
     var releaseBarrier = '', pendingIntent = null;
     var availability = null, setupValue = null, candidates = [], candidateId = '', detecting = false, savingSetup = false;
     var settingsRead = null, opening = null, sessionStage = '', seatRetry = null, seatRetried = false, reconnecting = false;
-    var stageTimer = null, handoverAttempts = 0;
+    var stageTimer = null, handoverAttempts = 0, sessionConnection = '', sessionDimensions = '';
     var suggestedGdmUser = false;
+    var componentView = null, installingComponent = '', componentPoll = null, componentDeadline = 0;
+    var componentClient = global.DeckLabTasks.createClient(function (url, init) { return global.fetch(url, init); });
     var statusValue = '点击画面后控制桌面', overlayValue = '连接后显示远程桌面';
     var ackTimeout = options.ackTimeout || 8000;
     function scope(ctx) { return ctx && ctx.serial || ''; }
     function current(ctx, generation) { return version === generation && scope(options.getView()) === scope(ctx); }
     function panelVisible() { return visible && !(global.document && global.document.hidden); }
     function translate(text) { return global.DeckLabI18n ? global.DeckLabI18n.translate(text) : text; }
+    function connectionLabel(session) {
+      if (!['usb', 'network'].includes(session?.transport)) return '';
+      if (session?.provider === 'vnc') return session.transport === 'usb' ? 'WayVNC（USB）' : 'VNC（网络）';
+      if (session?.provider === 'rdp') return session.transport === 'usb' ? 'RDP（USB）' : 'RDP（网络）';
+      return '';
+    }
+    function desktopMeta(serial, label, dimensions) {
+      $('desktop-meta').textContent = [serial, label && translate(label), dimensions].filter(Boolean).join(' · ');
+    }
     function status(text) { statusValue = text; $('desktop-status').textContent = translate(text); }
     function overlay(text) { overlayValue = text || ''; $('desktop-overlay').textContent = translate(overlayValue); $('desktop-overlay').hidden = !text; }
     function loginGuide(stage, canMove) {
@@ -296,6 +308,110 @@
         'desktop-authentication-failed':'远程桌面拒绝了入口凭据，请在连接设置中更新账号和密码。'}[result.code];
       overlay(summary || error.message); status('');
     }
+    function clearComponent() {
+      componentView = null;
+      clearTimeout(componentPoll);
+      $('desktop-component').hidden = $('desktop-component-install').hidden =
+        $('desktop-component-download').hidden = $('desktop-component-digest').hidden =
+        $('desktop-component-command').hidden = $('desktop-component-reconnect').hidden = true;
+      $('desktop-component-download').href = '';
+      $('desktop-component-digest').textContent = '';
+    }
+    function componentMessage(text) { $('desktop-component-status').textContent = text; }
+    function componentReady() {
+      installingComponent = '';
+      $('desktop-component-install').hidden = $('desktop-component-download').hidden =
+        $('desktop-component-command').hidden = $('desktop-component-digest').hidden = true;
+      $('desktop-component-reconnect').hidden = false;
+      componentMessage('桌面组件已就绪，可以重新连接。');
+      overlay('');
+    }
+    async function observeComponent(view) {
+      if (componentView !== view || !installingComponent) return;
+      try {
+        var state = await componentClient.request('/api/components/desktop?status=1');
+        if (componentView !== view || !installingComponent) return;
+        if (state.needed === false) { componentReady(); return; }
+        var access = await componentClient.request('/api/access');
+        if (componentView !== view || !installingComponent) return;
+        if (access.update_install_failure?.version === installingComponent) {
+          installingComponent = '';
+          $('desktop-component-install').hidden = !view.local;
+          componentMessage(access.update_install_failure.error || '桌面组件安装失败，可重试或在工位手动安装。');
+          return;
+        }
+      } catch (_) { /* The workstation can briefly go offline while the installer runs. */ }
+      if (componentView !== view) return;
+      if (Date.now() >= componentDeadline) {
+        installingComponent = '';
+        componentMessage('安装结果尚未确认，请在工位核对后重新连接。');
+        $('desktop-component-reconnect').hidden = false;
+      } else componentPoll = setTimeout(function () { observeComponent(view); }, 3000);
+    }
+    async function showComponent() {
+      clearComponent();
+      var view = componentView = {};
+      $('desktop-component').hidden = false;
+      if (!options.isOwner()) { componentMessage('请联系工位管理员安装桌面组件。'); return; }
+      componentMessage('正在查找同版本桌面组件…');
+      try {
+        var state = await componentClient.request('/api/components/desktop');
+        if (componentView !== view) return;
+        if (state.needed === false) { componentReady(); return; }
+        var pkg = state.package;
+        if (!pkg || !/^https:\/\//i.test(pkg.url) || !/^[a-z0-9_.+-]+$/i.test(pkg.name) ||
+            !/^[a-f0-9]{64}$/i.test(pkg.sha256) || !state.version) {
+          componentMessage('请在运行采集器的工位，使用同渠道、同版本的离线安装包补装桌面组件。'); return;
+        }
+        view.version = state.version;
+        view.local = state.local_install === true;
+        var download = $('desktop-component-download'), digest = $('desktop-component-digest');
+        download.href = pkg.url; download.textContent = pkg.name; download.hidden = false;
+        download.dataset.i18nIgnore = '';
+        digest.textContent = 'SHA-256 ' + pkg.sha256; digest.hidden = false;
+        if (installingComponent) { componentMessage('正在检查桌面组件安装结果…'); observeComponent(view); return; }
+        $('desktop-component-install').hidden = !view.local;
+        if (view.local) {
+          componentMessage(/\.exe$/i.test(pkg.name) ? '完整安装器将补装桌面组件并重启 DeckLab。' :
+            '可下载并安装与工位版本匹配的桌面组件。');
+        } else if (/\.deb$/i.test(pkg.name) || /\.zip$/i.test(pkg.name)) {
+          var command = $('desktop-component-command'), windows = /\.zip$/i.test(pkg.name);
+          componentMessage(windows ? '在工位把 ZIP 下载到 DeckLab 安装目录，在该目录执行。' :
+            '在工位下载组件，核对 SHA-256 后，在下载目录执行。');
+          command.textContent = windows ? '.\\decklab.exe update --desktop-archive ".\\' + pkg.name + '" --sha256 ' + pkg.sha256 :
+            'sudo apt install ./' + pkg.name;
+          command.hidden = false;
+        } else componentMessage('在运行采集器的工位下载此文件，核对 SHA-256 后运行安装器。');
+      } catch (error) {
+        if (componentView === view) componentMessage(error.status === 409 || error.status === 403 ?
+          error.message : '请在运行采集器的工位，使用同渠道、同版本的离线安装包补装桌面组件。');
+      }
+    }
+    $('desktop-component-install').addEventListener('click', async function () {
+      var view = componentView;
+      if (!view?.local || !view.version || installingComponent) return;
+      installingComponent = view.version;
+      componentDeadline = Date.now() + 15 * 60 * 1000;
+      $('desktop-component-install').hidden = true;
+      componentMessage('正在下载并校验安装包…');
+      try {
+        await componentClient.request('/api/components/desktop/install', {version:view.version});
+      } catch (error) {
+        if (error.result) {
+          installingComponent = '';
+          if (componentView?.local && componentView.version === view.version) {
+            $('desktop-component-install').hidden = false;
+            componentMessage(error.message);
+          }
+          return;
+        }
+        // A service restart can drop the receipt after the installer was launched.
+      }
+      if (componentView !== view) return;
+      componentMessage('正在检查桌面组件安装结果…');
+      observeComponent(view);
+    });
+    $('desktop-component-reconnect').addEventListener('click', function () { open(true); });
     function fullscreenLabel() {
       $('desktop-fullscreen').textContent = translate(global.document && global.document.fullscreenElement === $('desktop-panel') ? '退出全屏' : '全屏');
     }
@@ -319,6 +435,9 @@
       overlay(reason || '显示模式已变化，正在重新观察…');
     }
     function detach() {
+      sessionConnection = '';
+      sessionDimensions = '';
+      if (!preview) desktopMeta(scope(options.getView()));
       $('desktop-drag-copy').checked = false;
       if (surface) { surface.dispose(); surface = null; }
       var old = socket; socket = null; ready = false; inputAllowed = false; frame = null;
@@ -437,21 +556,107 @@
       if (!pendingIntent) pendingIntent = {version: version, socket: socket, intent: intent};
       status('正在等待桌面画面…');
     }
+    function updatePanelLayout() {
+      var show = visible || !!preview;
+      $('desktop-panel').hidden = !show;
+      $('detail').classList.toggle('desktop-active', show && !floating);
+      $('detail').classList.toggle('desktop-floating', show && floating);
+      $('b-desktop').setAttribute('aria-pressed', String(visible));
+      $('b-desktop-observe').setAttribute('aria-pressed', String(!!preview));
+      $('desktop-float').setAttribute('aria-pressed', String(floating));
+      $('desktop-float').textContent = translate(floating ? '展开桌面' : '悬浮');
+      placeFloatingPanel();
+    }
+    function placeFloatingPanel() {
+      var panel = $('desktop-panel'), detail = $('detail');
+      if (!floatPosition || !floating || panel.hidden || panel.matches(':fullscreen')) return;
+      var x = Math.max(0, Math.min(floatPosition.x, detail.clientWidth - panel.offsetWidth));
+      var y = Math.max(0, Math.min(floatPosition.y, detail.clientHeight - panel.offsetHeight));
+      panel.style.setProperty('--desktop-left', x + 'px');
+      panel.style.setProperty('--desktop-top', y + 'px');
+      panel.classList.add('desktop-positioned');
+    }
     function showPanel() {
-      visible = true; $('desktop-panel').hidden = false;
-      $('detail').classList.add('desktop-active'); $('b-desktop').setAttribute('aria-selected', 'true');
+      if (ready) desktopMeta(scope(options.getView()), sessionConnection, sessionDimensions);
+      visible = true; updatePanelLayout();
+    }
+    function stopPreview() {
+      if (!preview) return;
+      preview.controller.abort(); clearTimeout(preview.timer); preview = null;
+      $('desktop-preview').hidden = true;
+      $('desktop-preview-image').hidden = true;
+      $('desktop-preview-image').removeAttribute('src');
+      ['desktop-control-bar', 'desktop-screen', 'desktop-input-tools'].forEach(function (id) { $(id).hidden = false; });
+      $('desktop-title').textContent = translate('远程桌面');
+      loginGuide('');
+    }
+    function startPreview() {
+      var ctx = options.getView();
+      if (!scope(ctx) || !ctx.connectionId || !options.canPreview()) return;
+      if (preview) { hidePanel(); return; }
+      dismissSetup(); hidePanel();
+      var request = {key: ctx.key, serial: ctx.serial, connection_id: ctx.connectionId};
+      var view = {connectionId: ctx.connectionId, controller: new AbortController(), timer: null};
+      var image = $('desktop-preview-image'), note = $('desktop-preview-status');
+      preview = view; floating = true;
+      $('desktop-title').textContent = translate('旁观桌面');
+      $('desktop-meta').textContent = ctx.serial;
+      ['desktop-control-bar', 'desktop-screen', 'desktop-input-tools', 'desktop-error', 'desktop-login-guide'].forEach(function (id) { $(id).hidden = true; });
+      $('desktop-preview').hidden = false;
+      note.textContent = translate('等待此设备的桌面会话…');
+      updatePanelLayout(); $('desktop-close').focus();
+
+      async function poll() {
+        if (preview !== view) return;
+        var currentView = options.getView();
+        if (scope(currentView) !== request.serial || currentView.connectionId !== request.connection_id) { hidePanel(); return; }
+        var started = global.performance.now();
+        try {
+          if (global.document.hidden) return;
+          var data = await client.request('/api/desktop/preview?' + new URLSearchParams(request), undefined,
+            {signal: view.controller.signal});
+          if (preview !== view || options.getView()?.connectionId !== request.connection_id) return;
+          if (data.png_base64) {
+            var src = 'data:image/png;base64,' + data.png_base64;
+            if (image.getAttribute('src') !== src) {
+              var incoming = new global.Image();
+              incoming.src = src;
+              await incoming.decode();
+              if (preview !== view || options.getView()?.connectionId !== request.connection_id) return;
+              image.src = src;
+            }
+            image.hidden = false;
+            desktopMeta(ctx.serial, connectionLabel(data));
+            note.textContent = translate('旁观中 · 鼠标和键盘留在本机');
+          } else if (data.state === 'busy') {
+            note.textContent = translate(image.hidden ? '正在获取桌面首帧…' : '正在获取下一帧 · 显示上一帧');
+          } else {
+            note.textContent = translate(image.hidden ? '等待此设备的桌面会话…' : '等待桌面会话恢复 · 显示上一帧');
+          }
+        } catch (error) {
+          if (preview !== view) return;
+          if ([401, 403, 404, 409].includes(error.status)) {
+            image.hidden = true; image.removeAttribute('src');
+          }
+          note.textContent = error.message;
+        } finally {
+          if (preview === view) view.timer = setTimeout(poll, Math.max(0, 1000 - (global.performance.now() - started)));
+        }
+      }
+      poll();
     }
     function hidePanel() {
+      clearComponent();
       clearTimeout(seatRetry); seatRetry = null; handoverAttempts = 0;
       if (settingsRead) { settingsRead.abort(); settingsRead = null; }
       var wasVisible = visible;
+      stopPreview();
       visible = false; pendingIntent = null;
       if (clipboardTimer) clearTimeout(clipboardTimer); clipboardTimer = null;
       closeClipboard();
       if (wasVisible && surface) surface.release('view-hidden');
       inputAllowed = false;
-      $('desktop-panel').hidden = true;
-      $('detail').classList.remove('desktop-active'); $('b-desktop').setAttribute('aria-selected', 'false');
+      updatePanelLayout();
       if (global.document && global.document.fullscreenElement === $('desktop-panel') && global.document.exitFullscreen) {
         Promise.resolve(global.document.exitFullscreen()).catch(function () {});
       }
@@ -468,14 +673,15 @@
       hideSettings(); hidePanel(); version++; detach();
     }
     function refresh(ctx) {
-      $('b-desktop').hidden = !ctx; $('b-desktop').disabled = !scope(ctx);
+      $('desktop-entry').hidden = !ctx; $('b-desktop').disabled = !scope(ctx);
+      $('b-desktop-observe').hidden = !(scope(ctx) && ctx.connectionId && options.canPreview());
+      if (preview && (ctx?.connectionId !== preview.connectionId || $('b-desktop-observe').hidden)) hidePanel();
       $('b-desktop').title = scope(ctx) ? '' : '请先识别设备，再连接远程桌面';
       if (scope(ctx) === selected) return;
       $('desktop-error').hidden = true; $('desktop-error-details').textContent = '';
       selected = scope(ctx); sessionStage = ''; seatRetried = false; reconnecting = false; loginGuide(''); closePanel(); target = null; sid = ''; previousSession = null;
       availability = null; setupValue = null; candidates = []; candidateId = '';
       detecting = false; savingSetup = false; $('desktop-detect').disabled = false; $('desktop-save-connect').disabled = false;
-      $('b-desktop').hidden = !ctx;
       $('b-desktop').disabled = !selected;
       $('b-desktop').title = selected ? '' : '请先识别设备，再连接远程桌面';
       $('desktop-settings').hidden = true;
@@ -547,7 +753,8 @@
         renderPending--;
         if (!painted || paintingEpoch !== renderEpoch) return;
         frame = {id: message.frame_id, sequence: message.sequence};
-        $('desktop-meta').textContent = ctx.serial + ' · ' + message.width + ' × ' + message.height;
+        sessionDimensions = message.width + ' × ' + message.height;
+        desktopMeta(ctx.serial, sessionConnection, sessionDimensions);
         releaseBarrier = '';
         observeFrame();
       }).catch(function (error) { if (current(ctx, generation) && socket === connection) stop(error.message); });
@@ -556,6 +763,8 @@
       if (!current(ctx, generation) || socket !== connection) return;
       if (message.type === 'ready') {
         if (!message.session || message.session.id !== sid || message.session.serial !== ctx.serial) throw new Error('桌面会话身份不一致');
+        sessionConnection = connectionLabel(message.session);
+        desktopMeta(ctx.serial, sessionConnection);
         capabilities = message.capabilities || {};
         ready = true; status('正在等待桌面画面…');
       } else if (message.type === 'frame') receiveFrame(message, ctx, generation, connection);
@@ -643,7 +852,8 @@
     function fillSetup() {
       if (!setupValue) return;
       var saved = setupValue.connection || {};
-      $('desktop-protocol').value = saved.provider || 'rdp';
+      $('desktop-protocol').value = saved.transport === 'usb' ? (saved.provider === 'rdp' ? 'rdp-usb' : 'wayvnc-usb')
+        : saved.provider || (setupValue.os_family === 'bianbu' ? 'wayvnc-usb' : 'rdp');
       $('desktop-host').value = saved.host || (setupValue.hosts || [])[0] || '';
       $('desktop-port').value = String(saved.port || 3389);
       $('desktop-user').value = saved.username || setupValue.suggested_user || '';
@@ -656,7 +866,9 @@
       candidateId = ''; $('desktop-services').value = ''; setupFields();
     }
     function setupFields() {
-      var rdp = $('desktop-protocol').value === 'rdp';
+      var method = $('desktop-protocol').value;
+      var rdp = method === 'rdp';
+      var usb = method === 'wayvnc-usb' || method === 'rdp-usb';
       var family = setupValue && setupValue.os_family;
       var username = $('desktop-user');
       if (family === 'debian' && !(setupValue.connection || {}).provider && (!username.value || suggestedGdmUser)) {
@@ -664,14 +876,21 @@
         username.value = suggestedGdmUser ? 'rdp' : '';
       }
       $('desktop-user-field').hidden = !rdp; $('desktop-user').required = rdp; $('desktop-certificate-field').hidden = !rdp;
+      ['host', 'port', 'password'].forEach(function (name) { $('desktop-' + name + '-field').hidden = usb; });
+      $('desktop-host').required = $('desktop-port').required = !usb;
+      $('desktop-detect').hidden = usb;
+      if (usb) $('desktop-services-field').hidden = true;
       var pinned = rdp && $('desktop-certificate-policy').value === 'pin';
       $('desktop-pin-field').hidden = !pinned;
       $('desktop-trust-field').hidden = !pinned || !$('desktop-certificate').value.trim();
       $('desktop-rdp-help').hidden = !rdp || !!family && family !== 'debian';
       var stockHelp = {buildroot:'Buildroot 默认不提供远程桌面；自行启用后可手动连接。',
         bianbu:'已连接 USB 调试线的 Bianbu LXQt 可直接打开桌面。手动使用网络连接时，请先在板上启用 VNC 或 RDP。'}[family];
-      $('desktop-stock-help').hidden = !stockHelp || !!(setupValue.connection || {}).provider;
-      $('desktop-stock-help').textContent = stockHelp ? translate(stockHelp) : '';
+      $('desktop-stock-help').hidden = !usb && (!stockHelp || !!(setupValue.connection || {}).provider);
+      $('desktop-stock-help').textContent = method === 'rdp-usb'
+        ? translate('通过 USB 连接 Debian GNOME 的远程登录或首次设置。DeckLab 自动读取入口，登录系统时仍需输入 Linux 账号。')
+        : usb ? translate('连接时通过 USB 确认板上有可用的 Bianbu LXQt 桌面，无需开放 VNC 端口。')
+        : stockHelp ? translate(stockHelp) : '';
     }
     function showSetup(automatic) {
       if (!setupValue) return;
@@ -697,6 +916,7 @@
       if (changed) $('desktop-password').value = ''; setupFields(); connectionMessage(value.error || '');
     }
     function detectServices(manual) {
+      if ($('desktop-protocol').value.endsWith('-usb')) return;
       var ctx = options.getView(); if (!scope(ctx) || detecting || savingSetup) return;
       var generation = version, marker = {}; detecting = marker; $('desktop-detect').disabled = true; $('desktop-save-connect').disabled = true;
       $('desktop-detect-status').textContent = translate('正在检测 VNC／RDP…');
@@ -744,6 +964,9 @@
       if ($('desktop-password').value) payload.password = $('desktop-password').value;
       else if (same && saved.password_saved) payload.reuse_password = true;
       if (candidateId) payload.candidate_id = candidateId;
+      if (provider.endsWith('-usb')) payload = {key:ctx.key, serial:ctx.serial, client_id:options.clientId || '',
+        revision:setupValue.revision, provider:provider === 'rdp-usb' ? 'rdp' : 'vnc',
+        transport:'usb', allow_agent:$('desktop-agent').checked};
       savingSetup = marker; $('desktop-save-connect').disabled = true; $('desktop-detect').disabled = true; connectionMessage('正在保存连接设置…');
       var closing = sid;
       var release = closing ? client.request('/api/desktop/close', {key:ctx.key, serial:ctx.serial,
@@ -784,7 +1007,7 @@
         });
         return;
       }
-      var quick = !manual && setupValue && setupValue.quick_connect && options.canQuickConnect && options.canQuickConnect();
+      var quick = !manual && setupValue && setupValue.quick_connect && options.isOwner();
       if (!quick && !availability.supported && setupValue) { showSetup(true); return; }
       $('desktop-connection').hidden = true; $('desktop-screen').hidden = false; $('desktop-input-tools').hidden = false;
       $('desktop-session-actions').hidden = false; $('desktop-settings').hidden = !setupValue;
@@ -794,6 +1017,7 @@
         showPanel(); resumePanel(target, version, socket); return;
       }
       showPanel(); version++; var generation = version;
+      clearComponent();
       target = {key: ctx.key, serial: ctx.serial}; previousSession = null; $('desktop-replace').hidden = true;
       if (sid && force !== true) { connect(target, generation); return; }
       overlay('正在连接远程桌面…'); status('正在连接…');
@@ -804,6 +1028,7 @@
         {key: ctx.key, serial: ctx.serial, client_id: options.clientId || ''}).then(function (data) {
         if (!current(ctx, generation)) return;
         if (data.manual) {
+          if (preview) return;
           if (handoverAttempts && scheduleHandover()) return;
           handoverAttempts = 0; showSetup(true);
           connectionMessage(loginGuide(data.login_stage, false) || '暂未能自动取得桌面入口，请选择服务并填写入口凭据。');
@@ -821,6 +1046,7 @@
           'desktop-network-failed', 'desktop-tls-failed'];
         if (handoverAttempts && transient.includes((error.result || {}).code) && scheduleHandover()) return;
         handoverAttempts = 0; connectionError(error);
+        if ((error.result || {}).code === 'desktop-component-missing') showComponent();
         return client.request(query(ctx, 'sessions')).then(function (data) {
           if (!current(ctx, generation)) return;
           previousSession = data.sessions && data.sessions[0]; $('desktop-replace').hidden = !previousSession;
@@ -846,7 +1072,31 @@
     $('desktop-credentials-copy').addEventListener('click', function () {
       if (options.copyText) $('desktop-command-status').textContent = translate(options.copyText($('desktop-credentials-command').textContent, true) ? '已复制' : '复制失败，请手动选择命令');
     });
-    $('b-desktop').addEventListener('click', function () { if (!$('desktop-connection').hidden) { $('desktop-host').focus(); return; } if (!visible && !sid) availability = null; open(); });
+    $('b-desktop').addEventListener('click', function () { if (preview) hidePanel(); if (!$('desktop-connection').hidden) { $('desktop-host').focus(); return; } if (!visible && !sid) availability = null; open(); });
+    $('b-desktop-observe').addEventListener('click', startPreview);
+    $('desktop-float').addEventListener('click', function () { floating = !floating; updatePanelLayout(); });
+    var floatHandle = $('desktop-drag-handle'), floatPanel = $('desktop-panel');
+    floatHandle.addEventListener('pointerdown', function (event) {
+      if (!floating || event.button !== 0 || floatDrag || floatPanel.matches(':fullscreen')) return;
+      var detail = $('detail'), bounds = detail.getBoundingClientRect(), box = floatPanel.getBoundingClientRect();
+      floatDrag = {id:event.pointerId, x:event.clientX, y:event.clientY,
+        left:box.left - bounds.left - detail.clientLeft, top:box.top - bounds.top - detail.clientTop};
+      floatHandle.setPointerCapture(event.pointerId);
+      floatPanel.classList.add('desktop-dragging');
+      event.preventDefault();
+    });
+    floatHandle.addEventListener('pointermove', function (event) {
+      if (floatDrag?.id !== event.pointerId) return;
+      floatPosition = {x:floatDrag.left + event.clientX - floatDrag.x,
+        y:floatDrag.top + event.clientY - floatDrag.y};
+      placeFloatingPanel();
+    });
+    floatHandle.addEventListener('lostpointercapture', function () {
+      floatDrag = null;
+      floatPanel.classList.remove('desktop-dragging');
+    });
+    if (global.ResizeObserver) new global.ResizeObserver(placeFloatingPanel).observe($('detail'));
+    floatPanel.addEventListener('fullscreenchange', placeFloatingPanel);
     $('desktop-settings').addEventListener('click', function () {
       if (setupValue) { fillSetup(); showSetup(false); return; }
       var ctx = options.getView(), generation = version;
@@ -879,7 +1129,7 @@
     $('desktop-certificate').addEventListener('input', function () { candidateId = ''; $('desktop-trust').checked = true; setupFields(); });
     $('desktop-certificate-policy').addEventListener('change', setupFields);
     $('d-tabs').addEventListener('click', function (event) {
-      if (visible) hidePanel();
+      if ((visible || preview) && !floating) hidePanel();
       if (event.target && event.target.dataset && event.target.dataset.kind && event.target.dataset.kind !== 'serial') dismissSetup();
     }, true);
     $('desktop-close').addEventListener('click', hidePanel);
@@ -993,7 +1243,7 @@
     }
     if (global.addEventListener) {
       global.addEventListener('blur', function () { if (surface) surface.release('window-blur'); });
-      global.addEventListener('decklab-language-change', function () { status(statusValue); overlay(overlayValue); fullscreenLabel(); });
+      global.addEventListener('decklab-language-change', function () { status(statusValue); overlay(overlayValue); fullscreenLabel(); updatePanelLayout(); });
     }
     $('desktop-clipboard-toggle').addEventListener('click', function () {
       if (!$('desktop-clipboard').hidden) {
@@ -1025,7 +1275,7 @@
       toolbarIntent({paste:text});
     });
     return {refresh: refresh, close: closePanel, showTerminal: function () {
-      dismissSetup(); if (visible) hidePanel();
+      dismissSetup(); if ((visible || preview) && !floating) hidePanel();
     }};
   }
   global.DeckLabDesktop = {create: create, createSurface: createSurface};

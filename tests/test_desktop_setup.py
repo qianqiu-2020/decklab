@@ -10,6 +10,7 @@ import socket
 import ssl
 import struct
 import tempfile
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -105,6 +106,28 @@ class ProbeTests(unittest.TestCase):
         with peer(serve) as port:
             result = probe('127.0.0.1', port, 'rdp')
         self.assertIn('TLS', result['error']); self.assertEqual(sent, [b''])
+
+
+@unittest.skipIf(sys.platform == 'win32', 'the target helpers run on Linux boards')
+class BoardDesktopStartupTests(unittest.TestCase):
+    def test_offline_handover_follows_the_same_client_into_its_user_session(self):
+        from decklab_core import desktop_gnome_target as target
+
+        old = ('path-old', 'client-old', 'c5')
+        greeter = ('path-greeter', 'client-current', 'c6')
+        desktop = ('path-desktop', 'client-current', '8')
+        unrelated = ('path-someone-else', 'other-client', 'c7')
+        greeter_process, desktop_process = mock.Mock(), mock.Mock()
+        greeter_process.poll.return_value = desktop_process.poll.return_value = None
+        with mock.patch.object(target.signal, 'signal'), mock.patch.object(target.select, 'select', side_effect=[
+            ([], [], []), ([], [], []), ([0], [], []),
+        ]), mock.patch.object(target, 'network_offline', return_value=True), mock.patch.object(
+            target, 'remote_sessions', side_effect=[[old, greeter], [greeter, unrelated, desktop]],
+        ), mock.patch.object(target, 'start_handover', side_effect=[greeter_process, desktop_process]) as start:
+            target.monitor_handover([old])
+        self.assertEqual(start.call_args_list, [mock.call('c6'), mock.call('8')])
+        greeter_process.terminate.assert_called_once()
+        desktop_process.terminate.assert_called_once()
 
 
 class SetupTests(unittest.TestCase):
@@ -214,6 +237,131 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(config['certificate_sha256'], 'b'*64)
             self.assertEqual(desktop.book.boards[device.serial], original)
             self.assertNotIn(fresh, json.dumps(result))
+            desktop.close_actor()
+
+    def test_usb_rdp_uses_verified_board_even_with_a_cached_network_address(self):
+        with self.setup() as (f, device, settings, screen):
+            device.present = True
+            device.board.attach(device)
+            desktop = f.manager.desktop
+            body = dict(key=device.key, serial=device.serial)
+            status, result = self.request(f, '/api/desktop/configure', dict(body,
+                revision=settings.snapshot()['revision'], transport='usb', provider='rdp', allow_agent=True))
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result['setup']['connection'],
+                             dict(provider='rdp', transport='usb', allow_agent=True))
+            reply = SimpleNamespace(returncode=0, stdout=json.dumps(dict(
+                stage='login', port=3389, pin='a' * 64, username='rdp', password='ephemeral-secret')))
+            with mock.patch('decklab_core.platform_tools.adb_executable', return_value='adb'), mock.patch(
+                    'decklab_core.board_cases.find_transport', return_value=('2-3.2', '5', {'boot_id': 'boot'})), mock.patch(
+                    'decklab_core.board_cases.adb_command', return_value=reply):
+                status, result = self.request(f, '/api/desktop/open', body)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result['session']['transport'], 'usb')
+                session = desktop.get(device, result['session']['id'], 'web')
+                self.assertEqual(session['config']['usb_rdp_endpoint'], '5')
+                self.assertEqual(urlsplit(session['config']['secret_url']).hostname, '127.0.0.1')
+                self.assertEqual(session['config']['certificate_sha256'], 'a' * 64)
+                desktop.close_actor()
+                reply.stdout = json.dumps(dict(stage='login'))
+                status, result = self.request(f, '/api/desktop/open', body)
+                self.assertEqual(status, 409, result)
+            self.assertNotIn('secret_url', desktop.book.boards[device.serial])
+
+    def test_can_switch_back_to_usb_wayvnc_after_rdp_fails_with_stale_os_family(self):
+        with self.setup() as (f, device, settings, screen):
+            device.present = True
+            device.board.attach(device)
+            desktop = f.manager.desktop
+            body = dict(key=device.key, serial=device.serial)
+            reply = SimpleNamespace(returncode=0, stdout=json.dumps(dict(stage='lxqt-initial')))
+            with mock.patch.object(device, 'ssh_settings', return_value={'os_family': 'debian'}), mock.patch(
+                    'decklab_core.platform_tools.adb_executable', return_value='adb'), mock.patch(
+                    'decklab_core.board_cases.find_transport', return_value=('2-3.2', '5', {'boot_id': 'boot'})), mock.patch(
+                    'decklab_core.board_cases.adb_command', return_value=reply):
+                status, result = self.request(f, '/api/desktop/configure', dict(body,
+                    revision=settings.snapshot()['revision'], transport='usb', provider='rdp', allow_agent=True))
+                self.assertEqual(status, 200, result)
+                status, result = self.request(f, '/api/desktop/open', body)
+                self.assertEqual(status, 409, result)
+
+                status, result = self.request(f, '/api/desktop/configure', dict(body,
+                    revision=settings.snapshot()['revision'], transport='usb', provider='vnc', allow_agent=True))
+                self.assertEqual(status, 200, result)
+                status, result = self.request(f, '/api/desktop/open', body)
+                self.assertEqual(status, 200, result)
+                self.assertEqual(result['session']['transport'], 'usb')
+                self.assertEqual(result['session']['provider'], 'vnc')
+                self.assertEqual(result['session']['login_stage'], 'lxqt-initial')
+                desktop.close_actor()
+
+    def test_verified_system_login_keeps_the_saved_shared_desktop(self):
+        with self.setup() as (f, device, settings, screen):
+            device.present = True
+            device.board.attach(device)
+            desktop = f.manager.desktop
+            body = dict(key=device.key, serial=device.serial)
+            status, result = self.request(f, '/api/desktop/configure', dict(body, **self.payload(settings,
+                provider='rdp', port=3391, username='shared-user', certificate_policy='accept')))
+            self.assertEqual(status, 200, result)
+            original = deepcopy(desktop.book.boards[device.serial])
+            entry = dict(body, system_login=True)
+            fresh = secrets.token_hex(12)
+            unavailable = SimpleNamespace(returncode=0, stdout=json.dumps(dict(
+                stage='initial', port=3390, pin='b' * 64, username='rdp', password=fresh)))
+            login = SimpleNamespace(returncode=0, stdout=json.dumps(dict(
+                stage='login', port=3389, pin='b' * 64, username='rdp', password=fresh)))
+            with mock.patch('decklab_core.platform_tools.adb_executable', return_value='adb'), mock.patch(
+                    'decklab_core.board_cases.find_transport', return_value=('usb', '5', {'boot_id': 'boot'})), mock.patch(
+                    'decklab_core.board_cases.adb_command', side_effect=[unavailable, login]):
+                self.assertFalse(desktop.setup.public(device)['quick_connect'])
+                status, _ = self.request(f, '/api/desktop/quick-open', entry)
+                self.assertEqual(status, 409)
+                self.assertFalse(desktop.sessions)
+                status, result = self.request(f, '/api/desktop/quick-open', entry)
+            self.assertEqual(status, 200, result)
+            session = result['session']
+            self.assertEqual(session['login_stage'], 'login')
+            selected = desktop.get(device, session['id'], 'web')['config']
+            self.assertEqual(urlsplit(selected['secret_url']).port, 3389)
+            self.assertEqual(desktop.book.boards[device.serial], original)
+            self.assertNotIn(fresh, json.dumps(result))
+            desktop.close_actor()
+
+    def test_reserved_initial_setup_requires_agent_approval_and_the_current_gnome_stage(self):
+        with self.setup() as (f, device, settings, screen):
+            device.present = True
+            device.board.attach(device)
+            desktop = f.manager.desktop
+            body = dict(key=device.key, serial=device.serial)
+            status, result = self.request(f, '/api/desktop/configure', dict(body, **self.payload(settings,
+                provider='rdp', port=3391, username='shared-user', certificate_policy='accept')))
+            self.assertEqual(status, 200, result)
+            reserved = 'desktop-reserved-' + '3' * 32
+            with self.assertRaises(TaskError):
+                desktop.open(device, 'web', '', reserved_id=reserved, initial_setup=True)
+            with self.assertRaises(TaskError):
+                desktop.open(device, 'shared-agent/test', '', reserved_id=reserved, initial_setup=True)
+            desktop.book.boards[device.serial]['allow_agent'] = True
+            expected_profile = deepcopy(desktop.book.boards[device.serial])
+            password = secrets.token_hex(12)
+
+            def output(stage, port):
+                return SimpleNamespace(returncode=0, stdout=json.dumps(dict(
+                    stage=stage, port=port, pin='b' * 64, username='rdp', password=password)))
+
+            with mock.patch('decklab_core.platform_tools.adb_executable', return_value='adb'), mock.patch(
+                    'decklab_core.board_cases.find_transport', return_value=('usb', '5', {'boot_id': 'boot'})), mock.patch(
+                    'decklab_core.board_cases.adb_command', side_effect=[output('login', 3389), output('initial', 3390)]):
+                with self.assertRaisesRegex(TaskError, '首次设置桌面'):
+                    desktop.open(device, 'shared-agent/test', '', reserved_id=reserved, initial_setup=True)
+                self.assertFalse(desktop.sessions)
+                response = desktop.open(device, 'shared-agent/test', '', reserved_id=reserved, initial_setup=True)
+            self.assertEqual(response['session']['login_stage'], 'initial')
+            config = desktop.get(device, reserved, 'shared-agent/test')['config']
+            self.assertEqual(urlsplit(config['secret_url']).port, 3390)
+            self.assertEqual(desktop.book.boards[device.serial], expected_profile)
+            self.assertNotIn(password, json.dumps(response))
             desktop.close_actor()
 
     def test_unavailable_adb_is_reported_when_saved_rdp_authentication_fails(self):

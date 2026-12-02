@@ -110,6 +110,8 @@ def probe(host, port, provider, timeout=1):
 def connection_fields(config):
     if not config or config.get('provider') == 'helper':
         return {}
+    if config.get('transport') == 'usb':
+        return {'provider': config['provider'], 'transport': 'usb', 'allow_agent': config.get('allow_agent', False)}
     try:
         parts = urlsplit(config['secret_url'])
         vnc = config['provider'] == 'vnc'
@@ -156,18 +158,23 @@ class DesktopSetup:
 
     def quick_eligible(self, device, fields):
         return (bool(device.present and platform_tools.adb_executable())
-                and (not self.desktop.book.boards.get(device.serial)
+                and (fields.get('transport') == 'usb' or not self.desktop.book.boards.get(device.serial)
                      or fields.get('provider') == 'rdp' and fields.get('host') in hosts_for(device)
                      and fields.get('port') in (3389, 3390) and fields.get('username') == 'rdp'))
 
-    def quick_config(self, device, previous, *, stage_only=False, actor='web'):
+    def quick_config(self, device, previous, *, stage_only=False, actor='web', system_login=False,
+                     initial_setup=False, lxqt_only=False):
         from .adb_session import usb_endpoints
         from .board_cases import READ_IDENTITY, USB_PORT, adb_command, find_transport
-        fields = connection_fields(previous)
-        if not self.quick_eligible(device, fields):
+        required_stage = 'login' if system_login else 'initial' if initial_setup else ''
+        saved = connection_fields(previous)
+        fields = {} if required_stage else saved
+        explicit_usb_rdp = saved.get('transport') == 'usb' and saved.get('provider') == 'rdp'
+        usb_rdp = explicit_usb_rdp or (not previous and not hosts_for(device))
+        executable = platform_tools.adb_executable()
+        if not (device.present and executable and (required_stage or self.quick_eligible(device, fields))):
             return None, ''
         serial, connection = device.serial, device.connection_id
-        executable = platform_tools.adb_executable()
         registered = self.desktop.manager.hardware.board_tests.get(serial)
         started = time.monotonic()
         step = 'adb devices -l · 匹配 USB 连接并核对板卡身份'
@@ -183,8 +190,10 @@ class DesktopSetup:
             guard = (READ_IDENTITY + '[ "$serial" = ' + shlex.quote(serial)
                        + ' ] && [ "$(cat /proc/sys/kernel/random/boot_id)" = ' + shlex.quote(facts['boot_id'])
                        + ' ] || exit 1\n')
+            gnome_args = ' --usb-rdp' if usb_rdp else ''
             command = (guard + "if grep -qx 'ID=bianbu' /etc/os-release; then\nexec python3 -I - <<'LXQT_SETUP_PY'\n"
-                       + lxqt + '\nreport_lxqt()\nLXQT_SETUP_PY\nelse\n' + "exec python3 -I - <<'GNOME_SETUP_PY'\n"
+                       + lxqt + '\nreport_lxqt()\nLXQT_SETUP_PY\nelse\n' + "exec python3 -I -" + gnome_args
+                       + " <<'GNOME_SETUP_PY'\n"
                        + gnome + '\nGNOME_SETUP_PY\nfi')
             if stage_only:
                 command = guard + "exec python3 -I - --stage-only <<'GNOME_SETUP_PY'\n" + gnome + '\nGNOME_SETUP_PY'
@@ -228,16 +237,25 @@ class DesktopSetup:
             steps = [names[q] for q in queries[:8] if isinstance(q, str) and q in names]
             if steps:
                 step += ' · ' + ' → '.join(steps)
+        headless = stage == 'lxqt-initial' and data.get('headless') is True
+        if headless:
+            step += ' · 未连接实体屏，首次设置使用虚拟输出'
         receipt('ADB 退出码 0，' + (stages.get(stage, '未识别桌面状态') if isinstance(stage, str) else '无效的桌面状态'))
         if stage_only:
             return None, stage if stage in ('initial', 'finishing', 'login', 'no-user') else ''
+        if required_stage and stage != required_stage:
+            return None, stage
+        is_lxqt = isinstance(stage, str) and stage.startswith('lxqt-')
+        if (lxqt_only and not is_lxqt) or (explicit_usb_rdp and is_lxqt):
+            return None, stage
         if fields.get('port') == 3390 and stage not in ('initial', 'finishing', 'login', 'no-user'):
             return None, ''
         if stage == 'lxqt-unavailable':
             return None, stage
         if stage in ('lxqt-initial', 'lxqt-finishing', 'lxqt-greeter', 'lxqt-desktop'):
             command = guard + 'exec python3 -I -c ' + shlex.quote(lxqt + '\nserve_lxqt()')
-            config = dict(previous or {}, provider='vnc', display='desktop', display_kind='physical',
+            config = dict(previous or {}, provider='vnc', display='desktop',
+                          display_kind='virtual' if headless else 'physical',
                           usb_vnc_argv=[executable, '-t', endpoint, 'shell', '-T', command])
             for key in ('engine', 'secret_url', 'text_input', 'certificate_sha256', 'certificate_policy'):
                 config.pop(key, None)
@@ -252,15 +270,26 @@ class DesktopSetup:
                        or len(v) > 4096 or '\0' in v for v in (user, password))):
             return None, stage
         hosts = hosts_for(device)
-        if not hosts:
+        if usb_rdp:
+            host = '127.0.0.1'
+        elif hosts:
+            host = fields.get('host') if fields.get('host') in hosts else hosts[0]
+        else:
             return None, stage
-        host = fields.get('host') if fields.get('host') in hosts else hosts[0]
         authority = '[' + host + ']' if ':' in host else host
         config = dict(previous or {}, provider='rdp', engine='freerdp', display='desktop',
                       display_kind='unknown', text_input='clipboard', certificate_sha256=pin,
                       secret_url='rdp+ntlm-password://' + quote(user, safe='') + ':' + quote(password, safe='')
                       + '@' + authority + ':' + str(port))
         config.pop('certificate_policy', None)
+        if usb_rdp:
+            config.update(transport='usb', usb_rdp_endpoint=endpoint)
+            baseline = data.get('usb_handover_baseline')
+            if isinstance(baseline, list) and len(baseline) <= 64:
+                command = (guard + 'exec python3 -I -c ' + shlex.quote(gnome)
+                           + ' --usb-handover ' + shlex.quote(json.dumps(baseline, ensure_ascii=True)))
+                config['usb_rdp_handover_argv'] = [executable, '-t', endpoint, 'shell', '-T', command]
+                self.log_activity(serial, actor, 'desktop-adb', 'USB RDP · 离线时协助 GNOME 启动远程登录会话')
         return config, stage
 
     def discover(self, device, endpoint=None):
@@ -305,15 +334,21 @@ class DesktopSetup:
         serial = device.serial
         allowed = {'key', 'serial', 'actor', 'client_id', 'revision', 'provider', 'host', 'port',
                    'username', 'password', 'reuse_password', 'certificate_sha256', 'trust_certificate', 'certificate_policy',
-                   'allow_agent', 'candidate_id'}
+                   'allow_agent', 'candidate_id', 'transport'}
         if set(payload) - allowed:
             raise TaskError('未知的桌面连接设置')
-        provider, host, port = payload.get('provider'), checked_host(payload.get('host')), payload.get('port')
-        if provider not in ('vnc', 'rdp') or type(port) is not int or not 1 <= port <= 65535:
+        provider, transport = payload.get('provider'), payload.get('transport', 'network')
+        usb = transport == 'usb'
+        if transport not in ('usb', 'network') or usb and set(payload) & {
+                'host', 'port', 'username', 'password', 'reuse_password', 'candidate_id', 'certificate_sha256',
+                'certificate_policy', 'trust_certificate'}:
+            raise TaskError('USB 桌面自动读取板端入口，无需网络地址和凭据')
+        host, port = ('', None) if usb else (checked_host(payload.get('host')), payload.get('port'))
+        if provider not in ('vnc', 'rdp') or not usb and (type(port) is not int or not 1 <= port <= 65535):
             raise TaskError('请选择 VNC／RDP 并填写有效端口')
         username, password = payload.get('username', ''), payload.get('password')
         if (not isinstance(username, str) or len(username) > 128 or any(c in username for c in '\x00\r\n')
-                or provider == 'rdp' and not username or password is not None and (
+                or provider == 'rdp' and not usb and not username or password is not None and (
                 not isinstance(password, str) or len(password) > 4096 or '\x00' in password)):
             raise TaskError('桌面用户名或密码无效')
         if provider == 'vnc' and username:
@@ -361,19 +396,23 @@ class DesktopSetup:
                 password = unquote((parts.password or parts.username or '') if provider == 'vnc' else parts.password or '')
             if pin and (not endpoint_same or old.get('certificate_sha256', '').lower() != pin.lower()) and not payload.get('trust_certificate'):
                 raise TaskError('请核对并确认首次观察到的 RDP 证书指纹', 409)
-            authority = '[' + host + ']' if ':' in host else host
-            credentials = quote(username, safe='') + ':' + quote(password or '', safe='')
-            config = {'provider': provider, 'secret_url': provider + ('+ntlm-password://' if provider == 'rdp' else '+plain://')
-                      + credentials + '@' + authority + ':' + str(port),
-                      'display': old.get('display', 'desktop'), 'display_kind': old.get('display_kind', 'unknown'),
+            config = {'provider': provider, 'display': old.get('display', 'desktop'),
+                      'display_kind': old.get('display_kind', 'unknown'),
                       'allow_agent': payload.get('allow_agent', False)}
+            if usb:
+                config.update(transport='usb', display_kind='physical' if provider == 'vnc' else 'unknown')
+            else:
+                authority = '[' + host + ']' if ':' in host else host
+                credentials = quote(username, safe='') + ':' + quote(password or '', safe='')
+                scheme = 'rdp+ntlm-password' if provider == 'rdp' else 'vnc+plain'
+                config['secret_url'] = f'{scheme}://{credentials}@{authority}:{port}'
             reservation = desktop.book.boards.get(serial, {}).get('reservation') or old.get('reservation')
             if reservation:
                 config['reservation'] = deepcopy(reservation)
             for key in ('scale', 'width', 'height'):
                 if key in old:
                     config[key] = old[key]
-            if provider == 'rdp':
+            if provider == 'rdp' and not usb:
                 mode = old.get('text_input', 'unicode') if old.get('provider') == 'rdp' else 'clipboard'
                 config.update(engine='freerdp', text_input=mode)
                 if pin:

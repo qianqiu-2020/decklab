@@ -5,7 +5,7 @@ import time
 from urllib.parse import urlencode
 
 from .tasks import TaskError
-from .team_cases import TeamCases
+from .team_cases import PlatformHTTPError, TeamCases
 from .titanx_workbench import read_config, write_private
 
 
@@ -19,6 +19,71 @@ def archive_matches(board, node_id, device_id, serial, slot, com):
             and (board.get('deviceId') == device_id or board.get('code') == device_id
                  or board.get('decklabSerial') == serial
                  or (board.get('deviceId') is None and not code.startswith(device_id.rsplit(':', 1)[0] + ':'))))
+
+
+def report_matches(report, serial, slot, com):
+    return ((report.get('remoteComserver'), report.get('remoteCom')) == (100, com)
+            and report.get('decklabSlot') in (None, slot) and report.get('decklabSerial') in (None, serial))
+
+
+def registration_target(path, record):
+    if path == '/deviceNode/add':
+        fields = ('namespaceId', 'originNodeId')
+    elif path == '/deviceBoard/add':
+        fields = ('nodeId', 'code', 'remoteComserver', 'remoteCom')
+    else:
+        return None
+    if not isinstance(record, dict) or any(field not in record for field in fields):
+        return None
+    return tuple(record[field] for field in fields)
+
+
+def read_pending(journal):
+    try:
+        with journal.open(encoding='utf-8') as source:
+            value = json.load(source)
+    except FileNotFoundError:
+        return None
+    if (not isinstance(value, dict) or not isinstance(value.get('site'), str)
+            or registration_target(value.get('path'), value.get('record')) is None):
+        raise ValueError('invalid pending TitanX registration')
+    return value
+
+
+def pending_slot(pending, settings, slots):
+    if pending['site'] != settings['api_url'] or pending['path'] != '/deviceBoard/add':
+        return None
+    record = pending['record']
+    for slot, serial in slots.items():
+        com = settings.get('first_com', 1) + int(slot) - 1
+        if (record['code'] == f"{settings['node_id']}:{slot}"
+                and (record['remoteComserver'], record['remoteCom']) == (100, com)
+                and pending.get('serial', record.get('decklabSerial', serial)) == serial
+                and record.get('decklabSlot', int(slot)) == int(slot)):
+            return slot
+    return None
+
+
+def pending_status(settings, slots, journal):
+    try:
+        pending = read_pending(journal)
+    except (OSError, ValueError):
+        return {'state': 'unreadable'}
+    if pending is None:
+        return None
+    node = pending['path'] == '/deviceNode/add'
+    if node:
+        matches = pending['site'] == settings.get('api_url') and registration_target(
+            pending['path'], pending['record']) == (settings.get('lab_id'), settings.get('node_id'))
+        target = {'node': True} if matches else {}
+    else:
+        slot = pending_slot(pending, settings, slots)
+        target = {'slot': slot} if slot else {}
+    if not target:
+        return {'state': 'different-target'}
+    if pending.get('rejected_status') in (401, 403):
+        return {**target, 'state': 'permission-denied', 'http_status': pending['rejected_status']}
+    return {**target, 'state': 'awaiting-readback'}
 
 
 def local_usb(serial):
@@ -63,20 +128,13 @@ def enroll(settings, slots, platform, journal, usb_for=local_usb):
     dispatch = settings.get('accept_dispatch', False)
     if type(dispatch) is not bool:
         raise ValueError('accept_dispatch must be a boolean')
-    pending = json.loads(journal.read_text()) if journal.exists() else None
+    pending = read_pending(journal)
 
     def pending_matches(path, body):
         if not pending or pending.get('site') != settings['api_url'] or pending.get('path') != path:
             return False
-        old = dict(pending.get('record', {}))
-        if 'decklabWebOrigin' in old and old.pop('decklabWebOrigin') != origin:
-            return False
-        if 'decklabSlot' in old or 'decklabSerial' in old:
-            key = str(old.pop('decklabSlot', None))
-            if (old.pop('decklabSerial', None) != slots.get(key)
-                    or old.get('code') != node + ':' + key):
-                return False
-        return old == body
+        same_target = registration_target(path, pending['record']) == registration_target(path, body)
+        return same_target and (path != '/deviceBoard/add' or pending_slot(pending, settings, slots) is not None)
 
     def create_once(path, body):
         record = {'site': settings['api_url'], 'path': path, 'record': body}
@@ -84,13 +142,22 @@ def enroll(settings, slots, platform, journal, usb_for=local_usb):
             return
         if pending is not None:
             raise ValueError('previous registration is unconfirmed; check the original record before retrying')
+        if path == '/deviceBoard/add':
+            key = body['code'].rsplit(':', 1)[1]
+            record['serial'] = slots[key]
         write_private(journal, json.dumps(record))
-        platform.request(path, body)
+        try:
+            platform.request(path, body)
+        except PlatformHTTPError as error:
+            if error.upstream_status in (401, 403):
+                record['rejected_status'] = error.upstream_status
+                write_private(journal, json.dumps(record))
+            raise
 
     def confirmed(path, body):
         nonlocal pending
         if pending_matches(path, body):
-            journal.unlink()
+            journal.unlink(missing_ok=True)
             pending = None
 
     nodes = [n for n in platform.request('/deviceNode/list', {'namespaceId': lab})
@@ -141,9 +208,7 @@ def enroll(settings, slots, platform, journal, usb_for=local_usb):
             complete = False
             continue
         report = live[0]
-        if (len(live) != 1 or (report.get('remoteComserver'), report.get('remoteCom')) != (100, com)
-                or report.get('decklabSlot') not in (None, slot)
-                or report.get('decklabSerial') not in (None, serial)):
+        if len(live) != 1 or not report_matches(report, serial, slot, com):
             raise ValueError('TitanX reported a different physical board or RemoteUART port')
         if report.get('decklabSerial') is None:
             usb = usb_for(serial)

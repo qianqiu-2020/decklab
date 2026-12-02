@@ -21,7 +21,7 @@ from .transactions import TransactionError, transactions_for
 MAX_IMAGE = 8 * 1024 ** 2
 INPUT_FIELDS = {'click': {'x', 'y', 'button'}, 'scroll': {'x', 'y', 'steps'},
                 'drag': {'x', 'y', 'end_x', 'end_y', 'button'},
-                'key': {'keys'}, 'text': {'text'}}
+                'key': {'keys'}, 'text': {'text'}, 'secret': {'text'}}
 
 
 class DesktopBook:
@@ -33,7 +33,7 @@ class DesktopBook:
         for serial, config in self.boards.items():
             if not isinstance(serial, str) or not serial or len(serial) > 100 or not isinstance(config, dict):
                 raise ValueError('invalid desktop board')
-            if set(config) - {'provider', 'argv', 'allow_agent', 'display', 'display_kind', 'scale', 'reservation', 'secret_url', 'width', 'height', 'text_input', 'engine', 'certificate_sha256', 'certificate_policy'}:
+            if set(config) - {'provider', 'argv', 'allow_agent', 'display', 'display_kind', 'scale', 'reservation', 'secret_url', 'width', 'height', 'text_input', 'engine', 'certificate_sha256', 'certificate_policy', 'transport'}:
                 raise ValueError('unknown desktop setting')
             if config.get('provider') not in ('helper', 'vnc', 'rdp'):
                 raise ValueError('unsupported desktop provider')
@@ -65,7 +65,9 @@ class DesktopBook:
                 if (not isinstance(argv, list) or not 1 <= len(argv) <= 32 or not os.path.isabs(argv[0])
                         or any(not isinstance(arg, str) or '\x00' in arg or len(arg) > 4096 for arg in argv)):
                     raise ValueError('desktop helper requires a fixed absolute argv')
-            elif not isinstance(config.get('secret_url'), str) or not config['secret_url'].startswith(config['provider'] + '+'):
+            elif config.get('transport') == 'usb' and config['provider'] in ('vnc', 'rdp') and 'secret_url' not in config:
+                pass
+            elif 'transport' in config or not isinstance(config.get('secret_url'), str) or not config['secret_url'].startswith(config['provider'] + '+'):
                 raise ValueError('desktop provider requires its server-side connection URL')
             reservation = config.get('reservation')
             if reservation is not None and (not isinstance(reservation, dict) or set(reservation) != {
@@ -201,8 +203,14 @@ class DesktopSessions:
         return session
 
     def public(self, session):
-        return {key: session[key] for key in ('id', 'serial', 'actor', 'client_id', 'display', 'login_stage',
+        data = {key: session[key] for key in ('id', 'serial', 'actor', 'client_id', 'display', 'login_stage',
             'display_kind', 'scale', 'created', 'needs_observation') if key in session}
+        config = session.get('config', {})
+        if config.get('provider'):
+            usb = 'usb_vnc_argv' in config or 'usb_rdp_endpoint' in config
+            data.update(provider=config['provider'], transport='usb' if usb else 'helper'
+                        if config['provider'] == 'helper' else 'network')
+        return data
 
     def list(self, device, actor):
         try:
@@ -224,9 +232,14 @@ class DesktopSessions:
             result['setup'] = self.setup.public(device)
         return result
 
-    def open(self, device, actor, client_id, quick=False):
+    def open(self, device, actor, client_id, quick=False, *, reserved_id='', system_login=False,
+             initial_setup=False):
+        if initial_setup and (not reserved_id or actor == 'web'):
+            raise TaskError('首次设置检查需要设备助手的板卡执行占用', 403)
         stage = ''
         serial = device.serial
+        saved = self.book.boards.get(serial) or {}
+        usb = saved.get('transport') == 'usb'
         decision = '使用已配置的桌面入口'
 
         def record(detail):
@@ -236,14 +249,35 @@ class DesktopSessions:
             from .desktop_setup import connection_fields
             approved = self.config(device, actor)
             fields = connection_fields(approved)
-            quick = (approved.get('certificate_policy') == 'accept'
+            quick = usb or system_login or initial_setup or (approved.get('certificate_policy') == 'accept'
                      and fields.get('port') == 3389 and self.setup.quick_eligible(device, fields))
+        from .updates import desktop_installed, platform_name, station_profile
+        if (saved.get('provider') != 'helper' and station_profile() and not desktop_installed(platform_name())
+                and not (os.name == 'posix' and os.environ.get('DECKLAB_MCP_PYTHON'))):
+            error = TaskError('此工位尚未安装桌面组件', 409)
+            error.code = 'desktop-component-missing'
+            raise error
+        quick = quick or usb
         if quick:
             self.setup.identified(device)
             previous = self.book.boards.get(device.serial)
             connection_id = device.connection_id
             check_reservation(previous or {})
-            config, stage = self.setup.quick_config(device, previous, actor=actor)
+            source = {'system_login': True} if system_login else {'initial_setup': True} if initial_setup else {}
+            if usb and saved['provider'] == 'vnc' and not source:
+                source['lxqt_only'] = True
+            config, stage = self.setup.quick_config(device, previous, actor=actor, **source)
+            if system_login and (config is None or stage != 'login'):
+                decision = '核验系统远程登录入口'
+                record('系统登录尚未就绪' + (' · ' + stage if stage else ''))
+                raise TaskError('未找到经过 USB 核验的系统远程登录入口', 409)
+            if initial_setup and (config is None or stage != 'initial'):
+                decision = '核验首次设置桌面入口'
+                record('首次设置向导未就绪' + (' · ' + stage if stage else ''))
+                raise TaskError('未找到经过 USB 核验的 GNOME 首次设置桌面', 409)
+            if usb and not source.get('system_login') and not source.get('initial_setup') and config is None:
+                entry = 'Debian GNOME RDP' if saved['provider'] == 'rdp' else 'Bianbu WayVNC'
+                raise TaskError('未找到经过 USB 核验的 ' + entry + ' 桌面', 409)
             if config is None:
                 if previous is None or stage in ('no-user', 'initial', 'finishing', 'lxqt-unavailable'):
                     decision = '自动检查后转到连接设置'
@@ -269,20 +303,29 @@ class DesktopSessions:
                 raise TaskError('桌面会话数已达上限，请关闭不用的连接', 429)
             for session in self.sessions.values():
                 if session['serial'] == device.serial and not session['closed']:
-                    if session['actor'] == actor and session['client_id'] == client_id:
+                    if (not reserved_id and not session.get('reserved') and session['actor'] == actor
+                            and session['client_id'] == client_id
+                            and (not system_login or session.get('login_stage') == 'login')):
                         return {'session': self.public(session)}
                     raise TaskError('该设备已有桌面会话，请协调原操作者关闭', 423)
             # Reserve before connecting; another request cannot create a competing session.
-            session = dict(id='desktop-' + secrets.token_hex(12), serial=device.serial, actor=actor,
+            session = dict(id=reserved_id or 'desktop-' + secrets.token_hex(12), serial=device.serial, actor=actor,
+                connection_id=device.connection_id,
                 client_id=client_id, display=config['display'], display_kind=config['display_kind'],
                 scale=config.get('scale', 1), config=config, login_stage=stage, created=time.time(), needs_observation=True,
-                closed=False, lock=threading.RLock(), provider=None, frames={}, mode=None, ownership=None)
+                closed=False, lock=threading.RLock(), provider=None, frames={}, mode=None, ownership=None,
+                system_login=system_login,
+                reserved=bool(reserved_id))
             self.sessions[session['id']] = session
         try:
             with session['lock']:
+                if session['closed']:
+                    raise TaskError('桌面连接已关闭', 409)
                 session['provider'] = self.provider_factory(config)
         except Exception as error:
-            if 'usb_vnc_argv' in config:
+            if 'usb_rdp_endpoint' in config:
+                self.setup.log_activity(serial, actor, 'desktop-adb', 'ADB TCP · RDP · USB 桌面连接失败')
+            elif 'usb_vnc_argv' in config:
                 self.setup.log_activity(serial, actor, 'desktop-adb', 'adb shell · wayvnc · USB 桌面连接失败')
             with self.lock:
                 self.sessions.pop(session['id'], None)
@@ -294,7 +337,9 @@ class DesktopSessions:
             if actor == 'web' and stage:
                 reported.login_stage = stage
             raise reported from None
-        if 'usb_vnc_argv' in config:
+        if 'usb_rdp_endpoint' in config:
+            self.setup.log_activity(serial, actor, 'desktop-adb', 'ADB TCP · RDP · USB 桌面已连接')
+        elif 'usb_vnc_argv' in config:
             self.setup.log_activity(serial, actor, 'desktop-adb', 'adb shell · wayvnc · USB 桌面已连接')
         record(config['provider'].upper() + ' · 连接已建立' + (' · ' + stage if stage else ''))
         return {'session': self.public(session)}
@@ -318,11 +363,52 @@ class DesktopSessions:
             while len(session['frames']) > 32:
                 del session['frames'][next(iter(session['frames']))]
             session['needs_observation'] = False
+            pixels = base64.b64encode(raw).decode()
+            if 'reservation' not in session['config']:
+                session['preview_frame'] = (time.monotonic(), pixels)
             return {'session': self.public(session), 'frame': {'id': frame_id, 'display': session['display'],
                 'display_kind': session['display_kind'], 'width': width, 'height': height,
                 'scale': session['scale'], 'captured_at': time.time(),
                 'source_updated_at': result.get('source_updated_at'), 'mime_type': 'image/png'},
-                'png_base64': base64.b64encode(raw).decode()}
+                'png_base64': pixels}
+
+    def preview(self, device, connection_id):
+        def current():
+            return bool(connection_id and device.present and device.connection_id == connection_id
+                        and device.board is not None and device.board.connection is device
+                        and not self.manager.store.has_conflict(device.serial))
+
+        if not device.serial or not current():
+            raise TaskError('板卡连接已变化，请重新打开旁观窗口', 409)
+        with self.lock:
+            session = next((item for item in self.sessions.values() if not item['closed']
+                            and item['serial'] == device.serial and item['connection_id'] == connection_id), None)
+        if session is None:
+            return {'state': 'waiting'}
+        metadata = self.public(session)
+        connection = {key: metadata[key] for key in ('provider', 'transport') if key in metadata}
+        # Share recent local pixels with the viewer without making the agent
+        # wait for another capture. Remote reservations still get a live check.
+        frame = session.get('preview_frame')
+        if frame and time.monotonic() - frame[0] < 1 and not session['closed'] and current():
+            return {'state': 'watching', 'png_base64': frame[1], **connection}
+        if not session['lock'].acquire(blocking=False):
+            return {'state': 'busy'}
+        try:
+            if session['closed'] or session['provider'] is None:
+                return {'state': 'waiting'}
+            check_reservation(session['config'])
+            raw, _, _ = checked_image(session['provider'].screenshot())
+            if not current():
+                raise TaskError('板卡连接已变化，请重新打开旁观窗口', 409)
+            # A spectator receives pixels only. Frame authority and input
+            # ownership stay with the actor that opened the desktop.
+            pixels = base64.b64encode(raw).decode()
+            if 'reservation' not in session['config']:
+                session['preview_frame'] = (time.monotonic(), pixels)
+            return {'state': 'watching', 'png_base64': pixels, **connection}
+        finally:
+            session['lock'].release()
 
     @staticmethod
     def mode(session, device, result, width, height):
@@ -345,7 +431,7 @@ class DesktopSessions:
                         raise
             session['ownership'] = None
 
-    def input(self, device, payload, actor, client_id):
+    def input(self, device, payload, actor, client_id, *, reserved=False):
         session = self.get(device, payload.get('sid'), actor, client_id)
         action = payload.get('action')
         fields = INPUT_FIELDS.get(action)
@@ -364,11 +450,23 @@ class DesktopSessions:
         if action == 'key' and (not isinstance(payload.get('keys'), list) or not 1 <= len(payload['keys']) <= 4
                 or any(not isinstance(k, str) or not re.fullmatch(r'[A-Za-z0-9_+.-]{1,40}', k) for k in payload['keys'])):
             raise TaskError('invalid desktop keys')
+        if action == 'secret':
+            original_web = actor == 'web' and client_id and session['client_id'] == client_id
+            login_runner = reserved and session['reserved'] and session.get('system_login')
+            if (not (original_web or login_runner) or session['actor'] != actor
+                    or session.get('login_stage') != 'login' or session['config'].get('engine') != 'freerdp'
+                    or not session['config'].get('certificate_sha256')
+                    or session['connection_id'] != device.connection_id):
+                raise TaskError('口令输入仅限原操作者的已核验系统登录桌面', 403)
+            text = payload.get('text')
+            if not isinstance(text, str) or not 1 <= len(text) <= 256 or not text.isprintable():
+                raise TaskError('口令输入需要 1 至 256 个可显示字符')
         if action == 'text' and (not isinstance(payload.get('text'), str) or len(payload['text']) > 1024):
             raise TaskError('desktop text exceeds 1024 characters')
         # Do not persist typed text (which may be a password) or image bytes in task history.
         identity = dict(serial=device.serial, sid=session['id'], **{k: payload.get(k) for k in fields | {'action', 'frame_id'}})
-        digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        digest = (self.manager.tasks.store.request_digest(identity) if action == 'secret'
+                  else hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest())
         from .flash_store import validate_request
         validate_request(payload.get('request_id'), digest)
         def run(context):
@@ -440,12 +538,18 @@ class DesktopSessions:
             try:
                 if session['provider'] is not None:
                     session['provider'].close()
-                    if not already_closed and 'usb_vnc_argv' in session['config']:
+                    if not already_closed and ('usb_vnc_argv' in session['config'] or 'usb_rdp_endpoint' in session['config']):
                         self.setup.log_activity(session['serial'], session['actor'], 'desktop-adb', 'USB 桌面通道已关闭')
             finally:
                 self.release_input(session)
                 with self.lock:
                     self.sessions.pop(session['id'], None)
+
+    def close_reserved(self, serial, sid, actor):
+        with self.lock:
+            session = self.sessions.get(sid)
+        if session and session['reserved'] and session['serial'] == serial and session['actor'] == actor:
+            self.close_session(session)
 
     def close_actor(self, actor=None):
         with self.lock:
@@ -461,6 +565,12 @@ class DesktopSessions:
                 raise TaskError('invalid desktop client')
             if route == 'sessions':
                 result = self.list(device, actor)
+            elif route == 'preview':
+                if actor != 'web':
+                    raise TaskError('旁观桌面仅限网页主操作者', 403)
+                if not payload.get('serial') or not payload.get('connection_id'):
+                    raise TaskError('旁观桌面需要确认板号和当前连接')
+                result = self.preview(device, payload.get('connection_id'))
             elif route == 'discover':
                 endpoint = None
                 if any(key in payload for key in ('host', 'port', 'provider')):
@@ -486,13 +596,23 @@ class DesktopSessions:
             elif route == 'quick-open':
                 if actor != 'web':
                     raise TaskError('自动连接仅限网页主操作者', 403)
-                result = self.open(device, actor, client_id, quick=True)
+                system_login = payload.get('system_login', False)
+                if type(system_login) is not bool:
+                    raise TaskError('system_login 必须为布尔值')
+                result = self.open(device, actor, client_id, quick=True, system_login=system_login)
             elif route == 'open':
                 result = self.open(device, actor, client_id)
-            elif route == 'frame':
+            elif route == 'reserved-open':
+                initial_setup = payload.get('initial_setup', False)
+                system_login = payload.get('system_login', False)
+                if type(initial_setup) is not bool or type(system_login) is not bool or initial_setup and system_login:
+                    raise TaskError('请选择一个有效的预留桌面阶段')
+                result = self.open(device, actor, client_id, reserved_id=payload['sid'],
+                                   initial_setup=initial_setup, system_login=system_login)
+            elif route in ('frame', 'reserved-frame'):
                 result = self.frame(device, payload.get('sid'), actor, client_id)
-            elif route == 'input':
-                return response(202, self.input(device, payload, actor, client_id))
+            elif route in ('input', 'reserved-input'):
+                return response(202, self.input(device, payload, actor, client_id, reserved=route == 'reserved-input'))
             elif route == 'close':
                 session = self.get(device, payload.get('sid'), actor, client_id)
                 if actor == 'web' and (session['actor'] != actor or session['client_id'] != client_id) \
