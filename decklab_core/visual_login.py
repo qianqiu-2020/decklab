@@ -1,7 +1,6 @@
 """Deterministic Debian GNOME login checks. The test password never reaches the model."""
 from base64 import b64decode
 import hashlib
-from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -9,6 +8,7 @@ import secrets
 import shlex
 import time
 
+from . import visual_frames
 from .device_agent import AgentError
 from .visual_fixtures import ACCOUNT, BOOT_ID, FixtureOutcomeUnknown
 from .web_settings import _atomic
@@ -95,26 +95,20 @@ def greeter(rows):
                and row.get('Remote') == 'yes' and row.get('Active') == 'yes' for row in rows)
 
 
+def image_pixels(frame):
+    try:
+        return b64decode(frame['image'], validate=True)
+    except ValueError as error:
+        raise AgentError('无法校验登录截图的格式或尺寸') from error
+
+
 def prompt_changed(before, after, fraction):
     try:
-        from PIL import Image, ImageChops
+        return visual_frames.prompt_changed(before, after, fraction)
     except ImportError as error:
         raise AgentError('控制机缺少登录画面核对所需的图像组件') from error
-
-    def center(frame):
-        with Image.open(BytesIO(b64decode(frame['image'], validate=True))) as image:
-            width, height = image.size
-            if width * height > 3840 * 2160:
-                raise AgentError('登录截图尺寸超过核对范围')
-            return image.convert('RGB').crop((width // 4, height // 4, 3 * width // 4, 3 * height // 4))
-
-    old, new = center(before), center(after)
-    if old.size != new.size:
-        return False
-    delta = ImageChops.difference(old, new).convert('L')
-    pixels = old.width * old.height
-    return (sum(new.convert('L').histogram()[16:]) >= pixels // 20
-            and sum(delta.histogram()[20:]) >= max(1, int(pixels * fraction)))
+    except (OSError, ValueError) as error:
+        raise AgentError('无法校验登录截图的格式或尺寸') from error
 
 
 class LoginRun:
@@ -162,9 +156,21 @@ class LoginRun:
         return self.desktop.capture()
 
     def wait_screen(self, before, message, fraction=.01):
+        reference = image_pixels(before)
+        last_unchanged = None
+
         def check():
+            nonlocal last_unchanged
             frame = self.frame()
-            return frame if prompt_changed(before, frame, fraction) else None
+            encoded = frame['image']
+            if encoded == last_unchanged:
+                return None
+            current = reference if encoded == before['image'] else image_pixels(frame)
+            if prompt_changed(reference, current, fraction):
+                return frame
+            last_unchanged = encoded
+            return None
+
         return self.wait(check, message)
 
     def input_receipt(self, label, receipt, decision):

@@ -188,23 +188,28 @@ def public_mcp_host_allowed(server, authority):
             return True
     except ValueError:
         return False
+    bind, port = getattr(server, 'server_address', ('127.0.0.1', 8898))[:2]
+    ports = {port, getattr(server, 'https_port', port)}
+    # Local launchers and the Go gateway address the exact listener. Checking
+    # these names needs neither a reverse DNS lookup nor a LAN adapter scan.
+    fixed_names = {'localhost', '127.0.0.1', '::1'}
+    if bind not in ('0.0.0.0', '::', ''):
+        fixed_names.add(bind.lower())
+    if requested[0] in fixed_names and (requested[1] in ports or (
+            requested[1] is None and ports.intersection((80, 443)))):
+        return True
     checked_at = time.monotonic()
     allowed = getattr(server, '_mcp_public_hosts', None)
     if checked_at - getattr(server, '_mcp_public_hosts_at', checked_at) >= 5:
         allowed = None
     if allowed is None:
-        address = getattr(server, 'server_address', ('127.0.0.1', 8898))
-        bind, port = address[:2]
-        names = {'localhost', '127.0.0.1', '::1', socket.gethostname().lower(), socket.getfqdn().lower()}
+        names = fixed_names | {socket.gethostname().lower(), socket.getfqdn().lower()}
         try:
             names.update(item[4][0].lower() for item in socket.getaddrinfo(
                 socket.gethostname(), None, socket.AF_UNSPEC, socket.SOCK_STREAM))
         except OSError:
             pass
-        if bind not in ('0.0.0.0', '::', ''):
-            names.add(bind.lower())
         names.update(lan_hosts())
-        ports = {port, getattr(server, 'https_port', port)}
         allowed = {(name, p) for name in names if name for p in ports}
         for value in os.environ.get('DECKLAB_MCP_ALLOWED_HOSTS', '').split(','):
             value = value.strip()

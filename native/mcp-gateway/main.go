@@ -18,6 +18,10 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/hostnetwork"
+	"decklab/mcp-gateway/internal/logscan"
+	"decklab/mcp-gateway/internal/visualframe"
+
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -178,6 +182,22 @@ func service(b *bridge, proxyKey string) (http.Handler, error) {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "interface-addresses" {
+		addresses, err := hostnetwork.Addresses()
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(addresses)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--check-visual-frame" {
+		return visualframe.Run(os.Stdin, os.Stdout, os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "archive-boots" {
+		return logscan.Boots(os.Stdin, os.Stdout, os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "archive-search" {
+		return logscan.Run(os.Stdin, os.Stdout, os.Args[2:])
+	}
 	ready := flag.String("ready-file", "", "private host readiness file")
 	flag.Parse()
 	if *ready == "" || flag.NArg() != 0 {

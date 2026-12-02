@@ -96,6 +96,9 @@ The native MCP launcher generates `DECKLAB_MCP_BRIDGE_URL`,
 process. They are local to one running service. Do not configure them in client
 settings, publish them in the Web UI, or copy them into a service environment.
 
+The archive reader supplies `DECKLAB_ARCHIVE_QUERY` to its short-lived search
+process for a single request. The search term stays out of the command line.
+
 | Variable | Default / behavior |
 | --- | --- |
 | `DECKLAB_BASE` | Source Linux checkout root; Windows entry point uses adjacent `data/`; installed Ubuntu uses `/data/decklab-data` |

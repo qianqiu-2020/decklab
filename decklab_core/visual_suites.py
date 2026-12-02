@@ -4,7 +4,6 @@ from collections import Counter
 from functools import lru_cache
 import hashlib
 import http.client
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -698,12 +697,8 @@ class VisualSuites:
             result.update(verdict='INCONCLUSIVE', answer='缺少本轮最终截图')
         elif case['pixel_check'] and 'screenshot' in result:
             try:
-                from PIL import Image
-                with Image.open(BytesIO(pixels)) as image:
-                    if image.width * image.height > 3840 * 2160:
-                        raise ValueError('invalid image dimensions')
-                    gray = image.convert('L').resize((160, 90))
-                    ratio = sum(value > 24 for value in gray.getdata()) / (160 * 90)
+                from .visual_frames import nonblack
+                ratio = nonblack(pixels)
                 result['nonblack_ratio'] = ratio
                 if ready and ratio <= .02:
                     result.update(verdict='FAIL', answer=f'桌面非黑像素占 {ratio:.1%}。')

@@ -40,6 +40,18 @@ class MCPProxyTests(unittest.TestCase):
         handler.send_response, handler.send_header, handler.end_headers = mock.Mock(), mock.Mock(), mock.Mock()
         return handler
 
+    def test_listener_authorities_do_not_enumerate_interfaces_or_resolve_dns(self):
+        server = SimpleNamespace(server_address=('127.0.0.1', 8898), https_port=8443)
+        with mock.patch.object(control, 'lan_hosts', return_value=[]) as enumerate_lan, \
+                mock.patch.object(control.socket, 'getfqdn', return_value='station.example.test') as fqdn, \
+                mock.patch.object(control.socket, 'getaddrinfo', return_value=[]):
+            for authority in ('127.0.0.1:8898', '[::1]:8443', 'localhost:8898'):
+                self.assertTrue(control.public_mcp_host_allowed(server, authority))
+            enumerate_lan.assert_not_called()
+            fqdn.assert_not_called()
+            for authority in ('localhost', 'localhost:8897', 'unlisted.example.test:8898'):
+                self.assertFalse(control.public_mcp_host_allowed(server, authority))
+
     def run_handler(self, handler):
         getattr(handler, 'do_' + handler.command)()
         return handler.send_response.call_args.args[0], handler.wfile.getvalue()

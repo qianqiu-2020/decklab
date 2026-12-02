@@ -1,15 +1,15 @@
 """Addresses available for shared browser links and local HTTPS."""
 import ipaddress
 import json
-import os
 import re
 import socket
 import subprocess
 import sys
 from functools import lru_cache
-from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
+
+from .native_binary import bundled_gateway
 
 
 def ip_address(host):
@@ -54,9 +54,14 @@ def station_https_origin(value):
 @lru_cache(maxsize=1)
 def _interface_addresses(interval):
     if sys.platform.startswith('linux'):
+        gateway = bundled_gateway()
+        if gateway is not None:
+            addresses = json.loads(subprocess.check_output([gateway, 'interface-addresses'], timeout=2))
+            return set(addresses)
+        # Source checkouts can run without building the native executable.
         result = subprocess.check_output(['ip', '-j', '-d', 'address', 'show', 'up'], timeout=2)
         return {
-            info['local'] for link in json.loads(result)
+            info['local'] for link in json.loads(result) if link.get('ifname')
             if link['ifname'] == 'tailscale0' or (
                 'LOOPBACK' not in link.get('flags', ()) and
                 not link['ifname'].startswith(('docker', 'br-')) and
@@ -64,16 +69,8 @@ def _interface_addresses(interval):
             for info in link.get('addr_info', ()) if info.get('scope') == 'global'
         }
     if sys.platform == 'win32':
-        powershell = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
-        command = (
-            '[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | '
-            "Where-Object { $_.OperationalStatus -eq 'Up' } | ForEach-Object { "
-            '$_.GetIPProperties().UnicastAddresses | ForEach-Object { $_.Address.ToString() } }'
-        )
-        result = subprocess.check_output(
-            [str(powershell), '-NoProfile', '-NonInteractive', '-Command', command],
-            timeout=3, creationflags=subprocess.CREATE_NO_WINDOW)
-        return set(result.decode('ascii').splitlines())
+        from .windows_network import interface_addresses
+        return interface_addresses()
     return set()
 
 
@@ -81,7 +78,7 @@ def lan_hosts():
     """Suggest usable unicast addresses from the current interfaces."""
     try:
         hosts = set(_interface_addresses(int(monotonic() // 5)))
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError):
         hosts = set()
     if not hosts:
         try:

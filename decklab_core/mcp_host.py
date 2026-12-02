@@ -19,6 +19,7 @@ import time
 from urllib.parse import urlsplit
 
 from .config import BASE
+from .native_binary import bundled_gateway
 
 
 CODE_ROOT = Path(__file__).resolve().parents[1]
@@ -174,16 +175,9 @@ class MCPHost:
         frozen = getattr(sys, 'frozen', False)
         if not frozen and os.environ.get('DECKLAB_MCP_PYTHON'):
             return None
-        name = 'decklab-mcp-gateway.exe' if os.name == 'nt' else 'decklab-mcp-gateway'
-        roots = [CODE_ROOT]
-        if frozen:
-            roots.insert(0, Path(sys.executable).parent)
-        for root in roots:
-            candidate = root / name
-            if os.path.lexists(candidate):
-                if not candidate.is_file() or not os.access(candidate, os.X_OK):
-                    raise RuntimeError('内置 MCP 网关不可执行，请检查安装包和文件权限')
-                return candidate
+        candidate = bundled_gateway(CODE_ROOT)
+        if candidate is not None:
+            return candidate
         if frozen or (CODE_ROOT / 'release-edition.txt').is_file():
             raise RuntimeError('安装缺少内置 MCP 网关，请修复 DeckLab 安装')
         return None

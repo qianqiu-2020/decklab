@@ -1,0 +1,29 @@
+{
+  "libdeflate": {
+    "source": "libdeflate",
+    "version": "1.10-2",
+    "package": "libdeflate-dev",
+    "source_dsc_sha256": "6a95997089f007d7ef3aabc77f3fa9cbe7123fcc375f4d6f7c678b3c4fa6c9ca",
+    "source_sha256": "5c1f75c285cd87202226f4de49985dcb75732f527eefba2b3ddd70a8865f2533",
+    "distro_patch_sha256": "8d82ef22c43bb846893fb305b56a1ddd67d79db30b28d928f9f7304a144f664a",
+    "files": {
+      "/usr/include/libdeflate.h": "5ead6b5be40c415a11429e711480c6dbde1dee6508391f23b31f95bb1c5d87d8",
+      "/usr/lib/x86_64-linux-gnu/libdeflate.a": "6c82ce04550a0f77169ca2a7e19c7f203e95f6dad25ba747dbee3bd7eee1035e",
+      "/usr/share/doc/libdeflate-dev/copyright": "06b1e73b344fa5ad4c24a79547dd787623f3d118d681d6c9bd3fdc10a7070381"
+    }
+  },
+  "musl": {
+    "source": "musl",
+    "version": "1.2.2-4",
+    "package": "musl-dev",
+    "source_dsc_sha256": "656c48cc6fee3f301537a81914c1cc2fb2c2867b92e9ee0c54952c4708ad5fa7",
+    "source_sha256": "9b969322012d796dc23dda27a35866034fa67d8fb67e0e2c45c913c3d43219dd",
+    "distro_patch_sha256": "b0703b53d73f96b9f693882ef4c79c47ab0365688b7b115140f5e8adf79ae765",
+    "files": {
+      "/usr/lib/x86_64-linux-musl/libc.a": "915e0ab25bfd7650bdc6f4917f6a63702af078589efd928b69a27b206881a605",
+      "/usr/lib/x86_64-linux-musl/musl-gcc.specs": "c23c5d5a8b09be6209607faf56b7e16d3804cce915ff222d81a1667b66edb749",
+      "/usr/bin/x86_64-linux-musl-gcc": "044964d21307de947dcb03203c96e52d00aa2a94f57bb1141daabf07a724477f",
+      "/usr/share/doc/musl-dev/copyright": "304c1ab92ce62ee7fc6356c741164505e256af317c849ab9d3ebbfa1cfdb544b"
+    }
+  }
+}

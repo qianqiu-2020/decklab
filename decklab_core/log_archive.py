@@ -3,8 +3,11 @@ import hashlib
 import heapq
 import os
 import re
+from contextlib import nullcontext
 from datetime import datetime
+from itertools import islice
 from .archive_io import open_archive
+from .archive_scan import boot_snapshot, recent_slice, scan_blocks, scanner
 
 
 STAMP = re.compile(br'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)  ')
@@ -79,29 +82,47 @@ def boot_epochs(root, files, cache=None):
             line_count = cached[4] if same_file else 0
             time_low, time_high, time_ordered = cached[5:] if same_file else (b'', b'', True)
             with open_archive(path) as source:
-                source.seek(resume)
-                latest_stamp = file_last_stamp.encode('ascii')
-                while resume < size:
-                    line = source.readline(size - resume)
-                    if not line.endswith(b'\n'):
-                        break
-                    stamp = STAMP.match(line)
-                    if stamp:
-                        at = stamp.group(1)
-                        time_ordered = time_ordered and latest_stamp <= at
-                        if not time_low or at < time_low:
-                            time_low = at
-                        if at > time_high:
-                            time_high = at
-                        latest_stamp = at
-                    lower = line.lower()
-                    if b'sys:' in lower or b'u-boot' in lower or b'linux' in lower or b'\x1b' in lower:
-                        kind = _marker(line)
-                        if kind:
-                            markers.append((resume, latest_stamp.decode('ascii') if stamp else '', kind, line_count))
-                    line_count += 1
-                    resume += len(line)
-                file_last_stamp = latest_stamp.decode('ascii')
+                summary = boot_snapshot(source, resume, size, file_last_stamp)
+                if summary is not None:
+                    for offset, number in summary['candidates'] or ():
+                        source.seek(offset)
+                        line = source.readline(size - offset)
+                        if not line.endswith(b'\n'):
+                            raise OSError('archive changed while indexing boot markers')
+                        if kind := _marker(line):
+                            markers.append((offset, _timestamp(line), kind, line_count + number))
+                    resume = summary['end']
+                    line_count += summary['lines']
+                    file_last_stamp = summary['last']
+                    low = summary['low'].encode('ascii')
+                    if low and (not time_low or low < time_low):
+                        time_low = low
+                    time_high = max(time_high, summary['high'].encode('ascii'))
+                    time_ordered = time_ordered and summary['ordered']
+                else:
+                    source.seek(resume)
+                    latest_stamp = file_last_stamp.encode('ascii')
+                    while resume < size:
+                        line = source.readline(size - resume)
+                        if not line.endswith(b'\n'):
+                            break
+                        stamp = STAMP.match(line)
+                        if stamp:
+                            at = stamp.group(1)
+                            time_ordered = time_ordered and latest_stamp <= at
+                            if not time_low or at < time_low:
+                                time_low = at
+                            if at > time_high:
+                                time_high = at
+                            latest_stamp = at
+                        lower = line.lower()
+                        if b'sys:' in lower or b'u-boot' in lower or b'linux' in lower or b'\x1b' in lower:
+                            kind = _marker(line)
+                            if kind:
+                                markers.append((resume, latest_stamp.decode('ascii') if stamp else '', kind, line_count))
+                        line_count += 1
+                        resume += len(line)
+                    file_last_stamp = latest_stamp.decode('ascii')
             if cache is not None:
                 cache[entry['name']] = (fingerprint, markers, file_last_stamp, resume, line_count,
                                         time_low, time_high, time_ordered)
@@ -365,15 +386,16 @@ def _ordered_by_time(parts):
     return True
 
 
-def _search_matches(root, parts, query, since, until, anchor=None):
+def _search_matches(root, parts, query, since, until, anchor=None, source=None):
     needle = query.casefold()
     ascii_needle = needle.encode('ascii') if needle.isascii() else None
     time_filtered = bool(since or until)
     for epoch, part in parts:
         if anchor and (part['file'] != anchor[0] or not part['start'] <= anchor[1] < part['end']):
             continue
-        with open_archive(os.path.join(root, part['file'])) as source:
-            lines = reversed_archive_lines(source, part['start'], part['end'])
+        file = nullcontext(source) if source is not None else open_archive(os.path.join(root, part['file']))
+        with file as stream:
+            lines = reversed_archive_lines(stream, part['start'], part['end'])
             for index, (file_offset, raw) in enumerate(lines):
                 if anchor:
                     if file_offset > anchor[1]:
@@ -405,12 +427,9 @@ def _search_row(match):
             + ('…' if start + 320 < len(text) else '')}
 
 
-def _search_out_of_order(root, parts, query, offset, limit, since, until, anchor, count_all):
+def _search_out_of_order(root, parts, query, offset, limit, since, until, anchor, count_all, executable):
     """Read overlapping capture times in order, stopping before provably older files."""
     file_order = {part['file']: part.get('file_index', 0) for _, part in parts}
-
-    def key(row):
-        return (row['at'] or row['started'], file_order[row['file']], row['file_off'])
 
     upper = None
     if anchor:
@@ -437,25 +456,83 @@ def _search_out_of_order(root, parts, query, offset, limit, since, until, anchor
     for name in sorted(by_file, key=latest.get, reverse=True):
         if not count_all and len(prefix) == cap and prefix[0][0][0] > latest[name]:
             break
-        for match in _search_matches(root, by_file[name], query, since, until):
-            row = _search_row(match)
-            position = key(row)
-            if upper is not None and position > upper:
+        if executable:
+            blocks = scan_blocks(root, by_file[name], executable, query, since, until, order='clock')
+        else:
+            blocks = ((epoch, part, -1, None, None) for epoch, part in by_file[name])
+        for epoch, part, hits, source, bounds in blocks:
+            if hits == 0:
                 continue
-            matched += 1
-            if len(prefix) < cap:
-                heapq.heappush(prefix, (position, row))
-            elif position > prefix[0][0]:
-                heapq.heapreplace(prefix, (position, row))
+            if bounds:
+                low = (bounds[0], file_order[name], part['start'])
+                high = (bounds[1], file_order[name], part['end'] - 1)
+                if upper is not None and low > upper:
+                    continue
+                if hits >= 0 and len(prefix) == cap and high < prefix[0][0] and (upper is None or high <= upper):
+                    matched += hits
+                    continue
+            for match in _search_matches(root, [(epoch, part)], query, since, until, source=source):
+                # Render an excerpt only when this row enters the requested page prefix.
+                at = match[4] or _timestamp(match[-1]) or epoch['started']
+                position = (at, file_order[name], match[3])
+                if upper is not None and position > upper:
+                    continue
+                matched += 1
+                if len(prefix) < cap:
+                    heapq.heappush(prefix, (position, _search_row(match)))
+                elif position > prefix[0][0]:
+                    heapq.heapreplace(prefix, (position, _search_row(match)))
     else:
         return [row for _, row in sorted(prefix, reverse=True)[offset:offset + limit]], matched
     return [row for _, row in sorted(prefix, reverse=True)[offset:offset + limit]], None
 
 
+def _search_indexed(root, parts, executable, query, offset, limit, since, until, anchor, count_all):
+    if anchor:
+        parts = next((parts[i:] for i, (_, p) in enumerate(parts)
+                      if p['file'] == anchor[0] and p['start'] <= anchor[1] < p['end']), [])
+    # The next page often shares this short tail with the first one. Keep
+    # both interactive, including searches anchored while a live log grows.
+    if not count_all:
+        head = _search_matches(root, recent_slice(root, parts), query, since, until, anchor)
+        page = list(islice((match for index, match in enumerate(head) if index >= offset), limit + 1))
+        if len(page) > limit:
+            return [_search_row(m) for m in page[:limit]], None
+
+    results, matched = [], 0
+    for epoch, part, hits, source, _ in scan_blocks(root, parts, executable, query, since, until):
+        if anchor and part['start'] > anchor[1]:
+            continue
+        block_anchor, anchor = anchor, None
+        if block_anchor:
+            hits = -1
+        previous = matched
+        if hits >= 0 and (hits == 0 or matched + hits <= offset or len(results) == limit):
+            matched += hits
+        else:
+            for match in _search_matches(root, [(epoch, part)], query, since, until, block_anchor, source):
+                matched += 1
+                if matched > offset and len(results) < limit:
+                    results.append(_search_row(match))
+                if not count_all and matched > offset + limit:
+                    return results, None
+                if hits >= 0 and len(results) == limit:
+                    # The rest of this block has an exact count already.
+                    matched = previous + hits
+                    break
+        if not count_all and matched > offset + limit:
+            return results, None
+    return results, matched
+
+
 def search_epochs(root, epochs, query, offset=0, limit=20, *, since='', until='', count_all=False, anchor=None):
     """Page newest matching lines first, optionally computing the exact total."""
     parts = list(_search_parts(epochs, since, until))
-    if _ordered_by_time(parts):
+    ordered = _ordered_by_time(parts)
+    executable = scanner(parts)
+    if ordered and executable:
+        results, matched = _search_indexed(root, parts, executable, query, offset, limit, since, until, anchor, count_all)
+    elif ordered:
         results = []
         matched = 0
         matches = _search_matches(root, parts, query, since, until, anchor)
@@ -467,9 +544,9 @@ def search_epochs(root, epochs, query, offset=0, limit=20, *, since='', until=''
             elif not count_all:
                 return {'results': results, 'offset': offset, 'next_offset': offset + limit, 'more': True}
     else:
-        results, matched = _search_out_of_order(root, parts, query, offset, limit, since, until, anchor, count_all)
-        if matched is None:
-            return {'results': results, 'offset': offset, 'next_offset': offset + limit, 'more': True}
+        results, matched = _search_out_of_order(root, parts, query, offset, limit, since, until, anchor, count_all, executable)
+    if matched is None:
+        return {'results': results, 'offset': offset, 'next_offset': offset + limit, 'more': True}
     more = matched > offset + limit
     return {'results': results, 'offset': offset, 'next_offset': offset + limit if more else None,
             'more': more, 'total': matched}
