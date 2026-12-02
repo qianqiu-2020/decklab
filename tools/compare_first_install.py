@@ -22,12 +22,12 @@ SAME_INPUT = (
 )
 
 
-def verify_artifact(path, expected_digest, total_bytes):
+def verify_artifact(path, expected_digest, installer_bytes):
     digest = hashlib.sha256()
     with path.open('rb') as package:
         for chunk in iter(lambda: package.read(1024 * 1024), b''):
             digest.update(chunk)
-    if digest.hexdigest() != expected_digest or path.stat().st_size > total_bytes:
+    if digest.hexdigest() != expected_digest or path.stat().st_size != installer_bytes:
         raise ValueError('installer differs from the measured download: ' + path.name)
 
 

@@ -44,12 +44,13 @@ class FirstInstallComparisonTest(unittest.TestCase):
             path = Path(directory) / 'installer'
             path.write_bytes(b'candidate')
             sha = hashlib.sha256(path.read_bytes()).hexdigest()
-            verify_artifact(path, sha, 100)
-            with self.assertRaises(ValueError):
-                verify_artifact(path, sha, 1)
+            verify_artifact(path, sha, len(b'candidate'))
+            for wrong_size in (1, 100):
+                with self.subTest(size=wrong_size), self.assertRaises(ValueError):
+                    verify_artifact(path, sha, wrong_size)
             path.write_bytes(b'rebuilt')
             with self.assertRaises(ValueError):
-                verify_artifact(path, sha, 100)
+                verify_artifact(path, sha, len(b'rebuilt'))
 
     def test_cold_gate_uses_bytes_of_all_dependency_downloads(self):
         old = dict(sample('old', 1, 100, 9), os_downloaded_bytes=100)

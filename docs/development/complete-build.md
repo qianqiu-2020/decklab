@@ -23,7 +23,7 @@ Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验
 
 完整包和分组件安装适用于不同的部署方式，分别选择其中一种。安装前核对软件包名、版本及架构。
 
-Ubuntu amd64 成品在 Ubuntu 22.04 构建机安装 `musl-tools` 和 `libdeflate-dev`。构建器按 `packaging/visual-static-linux-amd64.json` 核对静态库、头文件、版权文件和来源版本，把密集 PNG 的解压器静态链接到工位已有的 Go 可执行文件。ARM64、RISC-V、Windows 以及单独构建的网关使用 Go 标准 PNG 解码器。
+Ubuntu amd64 成品在 Ubuntu 22.04 构建机安装 `gcc-11`、`musl-tools` 和 `libdeflate-dev`。构建器按 `packaging/visual-static-linux-amd64.json` 核对静态库、头文件、版权文件和来源版本，把密集 PNG 的解压器静态链接到工位已有的 Go 可执行文件。ARM64、RISC-V、Windows 以及单独构建的网关使用 Go 标准 PNG 解码器。
 
 Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和支持 `--long=26` 的 `zstd`。构建器先用 `dpkg-deb` 生成保留所有者、权限、硬链接及维护脚本的归档，再将数据成员压成 `data.tar.zst`。两个压缩线程使用 19 级压缩和最大 64 MiB 的匹配窗口，使大包中相距较远的重复数据也能复用。构建磁盘须容纳未压缩的临时包及其展开的数据归档。安装端由支持 zstd 的 `dpkg` 直接解包。开发时用 `--local-fast` 可改用 `dpkg-deb` 自带的 3 级压缩。
 

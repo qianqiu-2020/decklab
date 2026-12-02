@@ -65,6 +65,21 @@ def verify_gateway(executable, platform, notices):
     native = manifest.get('native_libraries', {})
     if native and (platform != 'linux-amd64' or native != json.loads(VISUAL_STATIC.read_text(encoding='utf-8'))):
         raise ValueError('Unexpected native libraries in gateway inventory')
+    if native:
+        with Path(executable).open('rb') as binary:
+            header = binary.read(64)
+            start = struct.unpack_from('<Q', header, 32)[0]
+            size, count = struct.unpack_from('<HH', header, 54)
+            if size < 4 or count == 0:
+                raise ValueError('Invalid static gateway ELF headers')
+            for index in range(count):
+                binary.seek(start + index * size)
+                if struct.unpack('<I', binary.read(4))[0] in (2, 3):
+                    raise ValueError('Ubuntu gateway unexpectedly needs a dynamic loader')
+        for name, row in native.items():
+            for notice in row['notices']:
+                if actual.get(name + '/' + Path(notice).name) != row['files'][notice]:
+                    raise ValueError('Native gateway license differs from the reviewed input: ' + notice)
     for module in ['Go', *manifest['modules'], *native]:
         if not any(Path(name).parent.as_posix() == module for name in actual):
             raise ValueError('MCP gateway missing module license: ' + module)
@@ -92,7 +107,7 @@ def build(platform, output, notices=None, *, ubuntu=False):
             include = temporary / 'include'
             include.mkdir()
             shutil.copyfile('/usr/include/libdeflate.h', include / 'libdeflate.h')
-            env.update(CC='/usr/bin/x86_64-linux-musl-gcc', CGO_ENABLED='1',
+            env.update(CC='/usr/bin/x86_64-linux-musl-gcc', REALGCC='/usr/bin/x86_64-linux-gnu-gcc-11', CGO_ENABLED='1',
                        CGO_CFLAGS='-I' + str(include), CGO_LDFLAGS='/usr/lib/x86_64-linux-gnu/libdeflate.a')
             tags = ['-tags', 'decklab_deflate,netgo,osusergo']
             ldflags += ' -linkmode=external -extldflags=-static'
@@ -120,10 +135,11 @@ def build(platform, output, notices=None, *, ubuntu=False):
                 shutil.copyfile(p, destination)
                 files[destination.relative_to(licenses).as_posix()] = sha256(destination)
         for name, row in native.items():
-            dest = licenses / name / 'copyright'
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile('/usr/share/doc/' + row['package'] + '/copyright', dest)
-            files[dest.relative_to(licenses).as_posix()] = sha256(dest)
+            for notice in row['notices']:
+                dest = licenses / name / Path(notice).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(notice, dest)
+                files[dest.relative_to(licenses).as_posix()] = sha256(dest)
         manifest = {'native_libraries': native, 'platform': platform, 'sha256': sha256(exe), 'modules': modules, 'notices': files,
                     'go_version': go('env', 'GOVERSION', capture=True).strip()}
         (licenses / 'inventory.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n',

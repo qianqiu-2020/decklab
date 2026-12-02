@@ -10,7 +10,10 @@
       "/usr/include/libdeflate.h": "5ead6b5be40c415a11429e711480c6dbde1dee6508391f23b31f95bb1c5d87d8",
       "/usr/lib/x86_64-linux-gnu/libdeflate.a": "6c82ce04550a0f77169ca2a7e19c7f203e95f6dad25ba747dbee3bd7eee1035e",
       "/usr/share/doc/libdeflate-dev/copyright": "06b1e73b344fa5ad4c24a79547dd787623f3d118d681d6c9bd3fdc10a7070381"
-    }
+    },
+    "notices": [
+      "/usr/share/doc/libdeflate-dev/copyright"
+    ]
   },
   "musl": {
     "source": "musl",
@@ -23,7 +26,31 @@
       "/usr/lib/x86_64-linux-musl/libc.a": "915e0ab25bfd7650bdc6f4917f6a63702af078589efd928b69a27b206881a605",
       "/usr/lib/x86_64-linux-musl/musl-gcc.specs": "c23c5d5a8b09be6209607faf56b7e16d3804cce915ff222d81a1667b66edb749",
       "/usr/bin/x86_64-linux-musl-gcc": "044964d21307de947dcb03203c96e52d00aa2a94f57bb1141daabf07a724477f",
-      "/usr/share/doc/musl-dev/copyright": "304c1ab92ce62ee7fc6356c741164505e256af317c849ab9d3ebbfa1cfdb544b"
-    }
+      "/usr/share/doc/musl-dev/copyright": "304c1ab92ce62ee7fc6356c741164505e256af317c849ab9d3ebbfa1cfdb544b",
+      "/usr/lib/x86_64-linux-musl/Scrt1.o": "865326d496fa24e7c7139c1a517a856de15770fa089cdec9cfd3489961abc756",
+      "/usr/lib/x86_64-linux-musl/crti.o": "136c3dca2ff686948c373372a57889e0619c69e8c7a10e503a74663a729e478e",
+      "/usr/lib/x86_64-linux-musl/crtn.o": "fd6f021bcbb08284151212a17e4580f3c61f5d62e7fb4278916cf3e9590c1769"
+    },
+    "notices": [
+      "/usr/share/doc/musl-dev/copyright"
+    ]
+  },
+  "gcc-runtime": {
+    "source": "gcc-11",
+    "package": "libgcc-11-dev",
+    "version": "11.4.0-1ubuntu1~22.04.3",
+    "source_dsc_sha256": "5b42ce66a7ec64f94a73ff07c79a2db387e7104b7eb07113f15d2cb49b681917",
+    "source_sha256": "b05e5fb310748c2836a60fccbfdf0f924f4dcaecb78d3b6f177e0d9270a0b8f8",
+    "distro_patch_sha256": "c56b15ffe85a584e88adca971c94fb68ef7bde016258cac942a81b4c74e4a6a3",
+    "files": {
+      "/usr/lib/gcc/x86_64-linux-gnu/11/crtbeginS.o": "98ebe44533aa4fabd0acf2404d8872c70f972642166bb0c88be53f33540222c5",
+      "/usr/lib/gcc/x86_64-linux-gnu/11/crtendS.o": "98ac1d1fbb060865f24d2968437a9ccc34349f933c549158f624cbddf1b3d890",
+      "/usr/share/doc/libgcc-11-dev/copyright": "c2ff6bea4ff8eb81e93a10878e3a03db5015051b32272b363a6f23d3b86b11a2",
+      "/usr/share/common-licenses/GPL-3": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    },
+    "notices": [
+      "/usr/share/doc/libgcc-11-dev/copyright",
+      "/usr/share/common-licenses/GPL-3"
+    ]
   }
 }

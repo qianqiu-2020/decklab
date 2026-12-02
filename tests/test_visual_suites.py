@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 from test_desktop import setup
 from test_flash_discovery_integration import api_request, automatic_flashing
 from decklab_core.device_agent_chats import ChatError
+from decklab_core.visual_login import LoginRun
 from decklab_core.visual_suites import VisualSuites, catalogue, draft_case, load_catalogue
 
 
@@ -24,6 +25,19 @@ def write_desktop_catalogue(directory):
 
 
 class VisualSuiteTests(unittest.TestCase):
+    def test_wait_for_desktop_change_checks_each_distinct_capture(self):
+        desktop = Mock()
+        first = {'image': b64encode(b'first').decode()}
+        last = {'image': b64encode(b'last').decode()}
+        desktop.capture.side_effect = [first, dict(first), last]
+        login = LoginRun({'username': 'fixture', 'password': ''}, desktop, Mock())
+        with patch('decklab_core.visual_login.time.sleep'), \
+                patch('decklab_core.visual_frames.prompt_changed', side_effect=[False, True]) as verify:
+            self.assertEqual(login.wait_screen(first, 'timed out'), last)
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(verify.call_args_list[0].args, (b'first', b'first', .01))
+        self.assertEqual(verify.call_args_list[1].args, (b'first', b'last', .01))
+
     def test_scheduled_case_reuses_but_does_not_release_provided_board_lease(self):
         with tempfile.TemporaryDirectory() as directory:
             write_desktop_catalogue(directory)

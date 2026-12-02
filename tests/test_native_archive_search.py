@@ -9,12 +9,9 @@ from unittest.mock import patch
 from decklab_core import archive_scan, log_archive
 
 
-GATEWAY = Path(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY') or
-               Path(__file__).resolve().parents[1] / 'build' /
-               ('decklab-mcp-gateway.exe' if os.name == 'nt' else 'decklab-mcp-gateway'))
+GATEWAY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
 
 
-@unittest.skipUnless(GATEWAY.is_file(), 'native archive scanner not built')
 class NativeArchiveSearchTests(unittest.TestCase):
     def test_binary_replaced_between_lookup_and_start_uses_open_archive(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(archive_scan, 'MIN_SCAN_BYTES', 1):
@@ -30,6 +27,7 @@ class NativeArchiveSearchTests(unittest.TestCase):
                 self.assertEqual(boots, expected_boots)
                 self.assertEqual(log_archive.search_epochs(tmp, boots, 'boot', count_all=True), expected)
 
+    @unittest.skipUnless(GATEWAY, 'set DECKLAB_TEST_NATIVE_GATEWAY to the binary under test')
     def test_boot_snapshot_and_incremental_append_match_reference(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -50,6 +48,7 @@ class NativeArchiveSearchTests(unittest.TestCase):
                     self.assertEqual(cached, reference_cache)
                     self.assertEqual(actual, expected)
 
+    @unittest.skipUnless(GATEWAY, 'set DECKLAB_TEST_NATIVE_GATEWAY to the binary under test')
     def test_order_pages_unicode_offsets_time_filters_and_anchors(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

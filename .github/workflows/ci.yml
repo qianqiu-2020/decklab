@@ -58,7 +58,7 @@ jobs:
       - name: Verify Ubuntu archive DNS on the temporary runner
         run: python tools/ci_ubuntu_network.py --repair --hosts ${{ matrix.archive_hosts }}
       - name: Install static PNG build dependencies
-        run: sudo apt-get install -y musl-tools libdeflate-dev
+        run: sudo apt-get install -y gcc-11 musl-tools libdeflate-dev
       - name: Prepare reviewed complete-install inputs
         env:
           DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_LINUX_AMD64_URL || secrets.COMPONENTS_LINUX_AMD64_URL || 'https://github.com/qianqiu-2020/decklab/releases/download/components-1.14.0/decklab-components-1.14.0-linux-amd64.zip' }}
@@ -68,6 +68,11 @@ jobs:
         run: python tools/build_linux_mcp.py --arch '${{ matrix.arch }}' --desktop-runtime build/install-components/linux-amd64/desktop-runtime --output 'build/linux-mcp/${{ matrix.arch }}/runtime'
       - name: Build the matching Debian architecture package
         run: python tools/build_deb.py --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --output dist
+      - name: Compare the packaged native archive search with the reference implementation
+        run: |
+          package_root=$(mktemp -d)
+          dpkg-deb -x dist/decklab_*_amd64.deb "$package_root"
+          DECKLAB_TEST_NATIVE_GATEWAY="$package_root/usr/lib/decklab/decklab-mcp-gateway" PYTHONPATH=tests python -m unittest test_native_archive_search
       - name: Build and verify a separate desktop component
         run: |
           python tools/build_deb.py --separate-desktop --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --output dist
