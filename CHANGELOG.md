@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.113] - 2026-12-03
+
 ### Changed
 
 - 资源中心在有等待分配的请求时才扫描可用板卡。多个工位同时上报时，中心按顺序提交数据库写入。
@@ -503,7 +505,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.112...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.113...HEAD
+[1.19.113]: https://github.com/qianqiu-2020/decklab/compare/v1.19.112...v1.19.113
 [1.19.112]: https://github.com/qianqiu-2020/decklab/compare/v1.19.111...v1.19.112
 [1.19.111]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.111
 [1.19.50]: https://github.com/qianqiu-2020/decklab/compare/v1.19.15...v1.19.50
