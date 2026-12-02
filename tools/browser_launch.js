@@ -4,11 +4,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
 
+function browserExecutable() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
+  if (process.platform !== 'win32') return '/usr/bin/google-chrome';
+  for (const app of [['Microsoft', 'Edge', 'Application', 'msedge.exe'],
+                     ['Google', 'Chrome', 'Application', 'chrome.exe']]) {
+    for (const root of [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]) {
+      if (root && fs.existsSync(path.join(root, ...app))) return path.join(root, ...app);
+    }
+  }
+  throw new Error('Set CHROME_BIN to the installed Edge or Chrome executable');
+}
+
 async function launchBrowser(profile, extraArgs = []) {
-  const chrome = spawn(process.env.CHROME_BIN || '/usr/bin/google-chrome', [
+  const chrome = spawn(browserExecutable(), [
     '--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run',
     '--disable-gpu', '--remote-debugging-port=0', '--user-data-dir=' + profile,
-    ...extraArgs, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe']});
+    ...extraArgs, 'about:blank'], {stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true});
   let diagnostics = '', launchError;
   chrome.stderr.on('data', chunk => { diagnostics = (diagnostics + chunk).slice(-8192); });
   chrome.on('error', error => { launchError = error; });
@@ -54,4 +66,4 @@ async function stopBrowser(chrome) {
   throw new Error('Chromium did not exit; its profile was retained');
 }
 
-module.exports = {launchBrowser, stopBrowser};
+module.exports = {browserExecutable, launchBrowser, stopBrowser};

@@ -1,23 +1,90 @@
 # 工位重构的性能验收
 
-第一阶段以同平台、同渠道上一正式版为基线。对 Windows 和 Ubuntu 分别测试用户从默认安装入口取得的工位。目标是总下载量、从开始下载到网页首次读出真实板卡输出的时间、从相同起点到 MCP 首次读出该输出的时间，各下降至少 30%。升级后的用户仍能按原方式打开终端、刷机、远程桌面和运行用例。
+第一阶段以同平台、同渠道上一正式版为基线。对 Windows 和 Ubuntu 分别测试用户从默认安装入口取得的工位。目标是总下载量、从开始下载到用户在网页看见真实板卡输出的时间、从相同起点到 MCP 首次读出该输出的时间，各下降至少 30%。升级后的用户仍能按原方式打开终端、刷机、远程桌面和运行用例。
 
 ## 比较安装包
 
 1. 记录两份安装器的文件名、渠道、安装类型、SHA-256、操作系统及初始快照。默认完整包与完整包配对。另测轻量工位时标明桌面是否已安装、首次打开桌面还要下载多少、离线安装如何完成。
 2. 在同一台机器恢复相同初始环境，轮换两个版本。保留每轮原始耗时。记录系统和下载缓存、带宽、并行任务、外部依赖是否已经安装。空系统首次安装须计入操作系统依赖的实际下载量。已有相同依赖的工位单独汇报。
-3. 客户端在计时前就绪。记录开始下载、完成校验、安装器退出、Web 首次读到输出、MCP 首次读到输出。两端应在各自的正常授权下读回同一板卡的同一条非空输出，核对归档、字节偏移、长度与摘要。可借用已有采集器做只读测量，记录这种部署方式。另测真正冷启动采集器时，须包含首次发现板卡的时间。
+3. 客户端在计时前就绪。每轮记录开始下载、完成校验、安装器退出、Web API 读到指定行、浏览器显示该行和 MCP 读出该行的时间。各项均使用本轮下载的起点。核对三端的板卡、归档、字节偏移、非空行文本长度与摘要。可借用已有采集器做只读测量，记录这种部署方式。另测真正冷启动采集器时，须包含首次发现板卡的时间。
 4. 统计安装器和所有额外下载的字节，记录安装目录的逻辑大小、实际占用及去重方法。Windows 与 Linux 的内存计数分别报告。保留原有桌面、文件传输、终端与用例能力的功能验证。
 
 Ubuntu 的 `dpkg-deb -f 文件.deb Installed-Size` 返回安装载荷的估计 KiB 数，硬链接共享的数据只计一次。Windows 安装验收回执用 `installer_bytes` 记压缩包大小，用 `manifest_file_bytes` 记清单所列文件的逻辑字节。文件系统实际分配的磁盘块和安装时临时占用应在目标主机另测。
 
-配对的下载与实板归档回执可以交给 `tools/compare_first_install.py`。每项取中位数，`--require-target` 在给定场景未达到任一指标时返回 1。抽样环境、额外依赖下载量及默认安装入口应随报告保存。模拟设备、空串口游标和仅完成 MCP 握手的结果可用于定位阶段耗时。
+配对的下载与实板归档回执可以交给 `tools/compare_first_install.py`。每项取中位数。`--chromium --require-target` 要求两版的每一轮都有同版本浏览器的可见回执，并要求总下载量、Web API、浏览器和 MCP 四项均达到 30% 的降幅。长期保留的旧版 API 回执可省略 `--chromium`，查看当时实测的三项。抽样环境、额外依赖下载量及默认安装入口应随报告保存。
 
-将两个安装器传给 `--artifacts`，即可核对报告与实际准备交付的文件。即使文件名和版本号相同，重新打包后字节有变化也会提示摘要不符。
+每轮包含阶段时间时，比较工具还会给出下载安装器并校验、执行安装器、从安装完成到各端读出目标行的中位耗时。Ubuntu 的安装阶段包含 APT 下载系统依赖。Windows 的同一阶段记录安装程序耗时。各阶段先逐轮计时，再单独取中位数。
+
+将两个安装器传给 `--artifacts`，即可核对报告与实际准备交付的文件。若完整安装还下载单独的载荷，回执在 `payload_downloads` 中按文件名记录实际传输字节数 `bytes` 和 `sha256`，核对时将载荷放在对应安装器旁。总下载量包含安装器、载荷和系统依赖。即使文件名和版本号相同，重新打包后字节有变化也会提示摘要不符。
 
 ```sh
 python3 tools/compare_first_install.py samples.json old.deb new.deb \
-  --artifacts previous/old.deb candidate/new.deb --require-target
+  --artifacts previous/old.deb candidate/new.deb --chromium --require-target
+```
+
+### 在 Ubuntu 重跑完整包冷装对照
+
+选择一个能通过 DeckLab 打开的既有串口归档，记下板卡 key、序列号、文件名和非空行的起始字节偏移。准备同一渠道的两个完整 deb 和一份未安装 DeckLab 的 Ubuntu Docker 镜像。镜像应保留 APT 索引、两个版本所需依赖的包缓存，以及拒绝服务自行启动的 `policy-rc.d`。准备镜像时，可把两份 deb 挂载到容器内的 `/inputs`，执行下列命令，再把容器保存为 `decklab-bench-seed`。
+
+```sh
+rm -f /etc/apt/apt.conf.d/docker-clean
+apt-get update
+for pkg in /inputs/*.deb; do
+  apt-get --download-only -y install "$pkg"
+done
+```
+
+冷装测量使用 APT 计划中的 HTTP 软件源地址。每一轮在独立容器中启动只读回环镜像，向空客户端缓存实际传送所需依赖。镜像名称在开始时解析为固定的 Docker 镜像 ID。
+
+要测用户首屏，在运行 Docker 的 Linux 主机上准备 Node.js 22 或更高版本和 Chromium。可以用 `CHROME_BIN` 指定浏览器的可执行文件。先独立核对实板归档中所选行的内容，将该行 UTF-8 文本的 SHA-256 放进 `ARCHIVE_LINE_SHA256`。保留文本里的时间戳和空格，散列时省去行末分隔符。
+
+以下命令轮换安装两个版本各三次，结果写入新的 `samples.json`。每轮在下载安装包之前启动使用全新配置的 Chromium。安装完成后，浏览器打开当轮工位网页的日志分享链接。定位行在两个连续动画帧均处于视口内、未被遮挡，且文本长度与摘要一致时，记录 `start_to_browser_archive_s`。同一轮的 Web API 和 MCP 分别读取这条归档行并核对内容。
+
+```sh
+python3 tools/benchmark_linux_install.py previous/old.deb candidate/new.deb \
+  --image decklab-bench-seed --edition community --rounds 3 --mbps 100 \
+  --backend-url https://station.example.test --token-file /path/to/backend-token \
+  --key board-example --serial EXAMPLE-001 --archive serial-20260101.log --offset 256 \
+  --chromium --line-sha256 "$ARCHIVE_LINE_SHA256" \
+  --output samples.json
+```
+
+本地工位可将 `--backend-url` 和 `--token-file` 换为 `--socket /path/to/collector.sock`。HTTPS 私有 CA 可用 `--ca` 指定。基准桥只转发已选板卡身份和固定偏移的一行日志。使用 Chromium 时，网页通过原有的预览入口显示该行。相邻行、翻页和跟随未包含在回执和计时范围内。省略 `--chromium` 后，工具仅向 Web API 与 MCP 提供指定的一行并记录这两个终点的耗时。要比较已有依赖的工位，改用预装了两版所需依赖的同一镜像，添加 `--dependency-state prepared`，并使用另一个输出文件。
+
+### 在干净 Windows 虚拟机复测
+
+在已有板卡和归档的 Linux 工位运行只读 HTTPS 桥。准备工位域名的证书和私钥，另用权限受限的文件保存随机测试令牌（至少 32 个字符）。把证书的 CA 和令牌通过已有的受控渠道提供给测试虚机。使用专供验收的网络或隧道，保持正式采集器运行。桥每次核对选定板的连接编号，只返回这块板的身份和已核对的一行输出。默认供 Web API 和 MCP 读取；测试浏览器时，加上 `--allow-preview` 允许网页按预览格式读取同一行。以下示例中的证书需覆盖 `bench-bridge.example.test`。
+
+```sh
+python3 tools/benchmark_archive_bridge.py \
+  --socket /path/to/collector.sock --bind "$BENCH_BRIDGE_IP" --port 18443 \
+  --cert /path/to/bridge.pem --key-file /path/to/bridge-key.pem --token-file /path/to/bridge-token \
+  --key board-example --serial EXAMPLE-001 --archive serial-20260101.log --offset 256 \
+  --line-sha256 "$ARCHIVE_LINE_SHA256" --allow-preview
+```
+
+准备一份空白 Windows x64 测试 VM 快照，保留验收脚本、Python、受信任 CA、令牌文件、安装包和外设驱动状态。浏览器测量再准备 Node.js 22 或更高版本、Edge 或 Chrome。用具备查询所有用户任务和服务权限的 64 位 PowerShell 或终端运行。每次从**同一快照**恢复，显式填写虚机名和快照标识。工具会核对虚机的计算机名和硬件型号，并检查已有安装、服务、进程和计划任务。快照恢复在虚拟化平台执行，其标识由调用者记录。每轮生成新的临时安装目录、Web 端口和访问令牌，使用已安装的 Web 角色访问只读桥。[Windows 预检范围](windows-benchmark-preflight.md)
+
+```powershell
+$common = @(
+  '--vm-name', 'BENCH-WIN', '--snapshot-id', 'clean-win-x64-01',
+  '--edition', 'community', '--round', '1', '--mbps', '100', '--chromium',
+  '--bridge-url', 'https://bench-bridge.example.test:18443', '--ca', 'C:\bench\ca.pem',
+  '--token-file', 'C:\bench\bridge-token', '--key', 'board-example', '--serial', 'EXAMPLE-001',
+  '--archive', 'serial-20260101.log', '--offset', '256', '--line-sha256', $env:ARCHIVE_LINE_SHA256
+)
+python tools/benchmark_windows_install.py @common `
+  --installer C:\bench\release\candidate-setup.exe --sha256 $env:INSTALLER_SHA256 `
+  --version $env:INSTALLER_VERSION --output C:\bench-results\candidate-1.json
+```
+
+带配套载荷的发行版在同一命令中添加 `--payload C:\bench\release\<发行载荷文件名> --payload-sha256 $env:PAYLOAD_SHA256`。工具按声明的带宽实际传送两个文件，保留发行文件名、逐文件字节数和摘要，并核对安装日志确认安装器采用了相邻载荷。单文件包省略这两个参数。此入口测量完整离线安装包与本地配套载荷，在线引导器自行下载载荷的耗时应单列。
+
+测量时虚机仅需访问只读桥和本机回环。网页、MCP 和可选 Chromium 在同一轮读取已核对的真实日志。安装包及配套载荷均在计时内下载和校验。结果分别记录各终点时间、安装目录中所有常规文件实际分配的磁盘字节以及安装器与载荷传输量。将结果移出虚机，恢复快照，轮换基线与候选顺序、各执行三次。每个结果是一个单元素 JSON 数组。可在控制机上按目录合并，用两版实际的安装器文件名比较。
+
+```sh
+python3 -c 'import glob,json; print(json.dumps([r for f in sorted(glob.glob("runs/*.json")) for r in json.load(open(f))]))' > samples.json
+python3 tools/compare_first_install.py samples.json previous-setup.exe candidate-setup.exe --chromium
 ```
 
 ## 比较运行中的工位
@@ -30,3 +97,18 @@ python3 tools/compare_first_install.py samples.json old.deb new.deb \
 | 远程桌面 | 首个有效画面、输入到结果画面的延迟、CPU 与内存 | RDP、VNC 及 USB 通道，原始截图、坐标、剪贴板和回放 |
 
 判断是否替换解释型模块时，用同一输入和同一正常入口比较原实现和编译实现。保留样本量与原始结果。若轻量引擎减少下载却增加 32 个终端的等待，两个结果都要列出。指标未达标的行保留在报告中，注明其使用的构建和待解决的耗时阶段。
+
+### 重跑中央资源调度基准
+
+将同一组参数分别传给两版独立的中心包。下面的小规模示例启动 3 个模拟工位，每个工位共享 2 块板，3 个并发客户端申请并释放 4 份租约。省略规模参数时使用 64 个工位、每个工位 4 块板、8 个并发客户端及 32 份租约。
+
+```sh
+python3 tools/build_fleet_center.py candidate/decklab-center.pyz
+python3 tools/benchmark_fleet.py candidate/decklab-center.pyz \
+  --stations 3 --boards-per-station 2 --allocations 4 --clients 3 \
+  --output candidate-fleet.json
+```
+
+每次测量都会在临时目录运行输入包的副本，创建独立 SQLite 数据库，由模拟工位向随机回环端口登记和发送心跳。客户端通过 MCP 申请、查询和释放资源。工具核对每块板只被分配一次、重复请求返回原租约、工位回执与连接匹配、租约从生效到释放、最后所有板卡重新可用。额外的四个并发请求会用两个幂等编号争抢同一块板，核对其中一个排队。按 Ctrl+C 可中止并回收本次中心。
+
+JSON 记录输入包的 SHA-256、各阶段请求数、吞吐量和 p50/p95 延迟。工位领取和释放阶段的一次计数是一台工位完成本轮全部回执。Linux 上另记录可读的中心 CPU 秒数及按共享页分摊的内存 KiB，可用 `--no-process-metrics` 关闭采样。省略 `--output` 时 JSON 写到标准输出。比较多个版本时轮换顺序，每轮另存文件。

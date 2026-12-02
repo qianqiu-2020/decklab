@@ -1,5 +1,8 @@
 import hashlib
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -18,12 +21,66 @@ def sample(package, number, size, seconds):
 
 
 class FirstInstallComparisonTest(unittest.TestCase):
+    def test_reports_installation_and_post_install_wait_separately_for_each_platform(self):
+        for installer in ('install_s', 'apt_s'):
+            with self.subTest(installer=installer):
+                rows = []
+                for number, (total, download, setup) in enumerate(((20, 2, 15), (21, 10, 4), (22, 6, 2)), 1):
+                    for package in ('old', 'new'):
+                        row = sample(package, number, 100, total)
+                        row.update(download_and_verify_s=download)
+                        row[installer] = setup
+                        rows.append(row)
+                metrics = summarize(rows, 'old', 'new')['metrics']
+                self.assertEqual(metrics[installer]['candidate'], 4)
+                self.assertEqual(metrics['download_and_verify_s']['candidate'], 6)
+                self.assertEqual(metrics['installed_to_web_archive_s']['candidate'], 7)
+                self.assertEqual(metrics['installed_to_mcp_archive_s']['candidate'], 8)
+                rows[0][installer] = 30
+                with self.assertRaisesRegex(ValueError, 'predates'):
+                    summarize(rows, 'old', 'new')
+
     def test_both_readers_and_download_must_meet_the_budget(self):
         previous = sample('old', 1, 100, 9)
         candidate = sample('new', 1, 70, 6)
         self.assertTrue(summarize([previous, candidate], 'old', 'new')['meets_30_percent_in_this_scenario'])
         candidate['start_to_mcp_archive_s'] = 7.01
         self.assertFalse(summarize([previous, candidate], 'old', 'new')['meets_30_percent_in_this_scenario'])
+
+    def test_browser_uses_its_own_paired_medians_and_target(self):
+        rows = []
+        for i, (old_seconds, new_seconds) in enumerate([(18, 10), (20, 14), (22, 16)], 1):
+            for payload, seconds in ((sample('old', i, 100, 9), old_seconds),
+                                     (sample('new', i, 70, 6), new_seconds)):
+                rows.append(dict(payload, start_to_browser_archive_s=seconds, browser_version='Chrome/123.0.0.0',
+                                 browser_line_sha256=payload['web_and_mcp_line_sha256']))
+        report = summarize(rows, 'old', 'new', require_browser=True)
+        self.assertTrue(report['meets_30_percent_in_this_scenario'])
+        edge = [dict(row, browser_version='Edg/123.0.0.0') for row in rows]
+        self.assertTrue(summarize(edge, 'old', 'new', require_browser=True)['meets_30_percent_in_this_scenario'])
+        self.assertEqual(report['browser_version'], 'Chrome/123.0.0.0')
+        self.assertEqual(report['metrics']['start_to_browser_archive_s'],
+                         {'baseline': 20, 'candidate': 14, 'change_percent': -30.0})
+        rows[3]['start_to_browser_archive_s'] = 14.01
+        self.assertFalse(summarize(rows, 'old', 'new')['meets_30_percent_in_this_scenario'])
+
+    def test_browser_receipts_reject_missing_mixed_or_unverified_results(self):
+        previous, candidate = sample('old', 1, 100, 9), sample('new', 1, 70, 6)
+        with self.assertRaisesRegex(ValueError, 'browser receipt'):
+            summarize([previous, candidate], 'old', 'new', require_browser=True)
+        fields = dict(start_to_browser_archive_s=12, browser_version='Chrome/123.0.0.0',
+                      browser_line_sha256=candidate['web_and_mcp_line_sha256'])
+        old = {**previous, **fields}
+        for field in fields:
+            partial = {k: v for k, v in fields.items() if k != field}
+            with self.subTest(missing=field), self.assertRaisesRegex(ValueError, 'browser receipt'):
+                summarize([{**candidate, **partial}, old], 'old', 'new')
+        failures = [{'browser_version': 'unknown'}, {'browser_version': 'Chrome/124.0.0.0'},
+                    {'browser_line_sha256': 'd' * 64}, {'start_to_browser_archive_s': float('nan')},
+                    {'start_to_browser_archive_s': 0}, {'apt_s': 11, 'download_and_verify_s': 2}]
+        for invalid in failures:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                summarize([old, {**candidate, **fields, **invalid}], 'old', 'new')
 
     def test_reject_incomparable_or_empty_receipts(self):
         old = sample('old', 1, 100, 9)
@@ -61,3 +118,41 @@ class FirstInstallComparisonTest(unittest.TestCase):
         for wrong in [dict(new, total_downloaded_bytes=50), sample('new', 1, 50, 4)]:
             with self.assertRaises(ValueError):
                 summarize([old, wrong], 'old', 'new')
+
+    def test_payload_identity_and_actual_transfer_count(self):
+        old = sample('old', 1, 100, 12)
+        receipt = {'bytes': 68, 'sha256': 'a' * 64}
+        new = dict(sample('new', 1, 5, 6), payload_downloads={'data.wim': receipt})
+        report = summarize([old, new], 'old', 'new')
+        self.assertEqual(report['metrics']['total_downloaded_bytes']['candidate'], 73)
+        self.assertFalse(report['meets_30_percent_in_this_scenario'])
+        for payloads in ({'../data.wim': receipt}, {'new': receipt},
+                         {'data.wim': receipt, 'DATA.WIM': receipt},
+                         {'data.wim': dict(receipt, bytes=0)}):
+            with self.subTest(payloads=payloads), self.assertRaises(ValueError):
+                summarize([old, dict(new, payload_downloads=payloads)], 'old', 'new')
+        changed = dict(new, round=2, payload_downloads={'data.wim': dict(receipt, sha256='d' * 64)})
+        with self.assertRaisesRegex(ValueError, 'payload identity'):
+            summarize([old, new, dict(old, round=2), changed], 'old', 'new')
+
+    def test_artifact_validation_checks_bytes_of_adjacent_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            old, new, payload = root / 'old', root / 'new', root / 'data.zip'
+            old.write_bytes(b'a' * 100)
+            new.write_bytes(b'b' * 5)
+            payload.write_bytes(b'data')
+            samples = [sample('old', 1, 100, 12), sample('new', 1, 5, 6)]
+            for row, path in zip(samples, (old, new)):
+                row['package_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+            samples[1]['payload_downloads'] = {'data.zip': {
+                'bytes': 4, 'sha256': hashlib.sha256(payload.read_bytes()).hexdigest()}}
+            evidence = root / 'samples.json'
+            evidence.write_text(json.dumps(samples), encoding='utf-8')
+            compare = Path(__file__).resolve().parents[1] / 'tools' / 'compare_first_install.py'
+            args = [sys.executable, str(compare), str(evidence), 'old', 'new', '--artifacts', str(old), str(new)]
+            self.assertEqual(subprocess.run(args, capture_output=True).returncode, 0)
+            payload.write_bytes(b'edit')
+            failed = subprocess.run(args, capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('data.zip', failed.stderr)
