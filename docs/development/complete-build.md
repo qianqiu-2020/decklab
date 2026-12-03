@@ -108,3 +108,22 @@ Windows 完整安装提供勾选安装 USB 驱动和稍后安装入口。优先�
 使用空的构建输出目录重新生成冻结运行时，再打包。Windows 可通过不带 `-LocalFast` 的脚本调用重新准备 Python 环境并运行完整验证。Linux 复用 Docker 的工具链层，桌面运行库每次重新生成。首次联网取依赖的耗时取决于各依赖源。
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。
+
+## 可选 Go 终端解析器
+
+正式安装包的终端使用 Node.js。可选 Go 解析器和现有采集器通过相同的本机终端协议通信，串口、SSH、ADB 和网页会话继续沿用原来的入口。
+
+在构建机准备带有固定提交的 [xterm-go Git 仓库](https://github.com/gitpod-io/xterm-go)。使用 Go 1.25 或更新的本机工具链，构建器从 Git 对象读取源码并应用已纳入项目的补丁。
+
+```sh
+git clone https://github.com/gitpod-io/xterm-go.git /tmp/xterm-go
+git -C /tmp/xterm-go fetch origin dae5128cb6b377a559b07d4a2d9eb1321f05e390
+python3 tools/build_terminal_worker.py --platform linux-amd64 \
+  --xterm-go /tmp/xterm-go --output build/terminal-worker-linux
+```
+
+将输出目录复制到目标控制机。Linux 的文件名是 `decklab-terminal-worker`，Windows 使用 `--platform windows-amd64`，文件名带 `.exe`。目录里的 `source.json` 记录工具链、源码版本、可执行文件和许可证摘要。
+
+在启动 DeckLab 硬件采集进程前，将 `DECKLAB_TERMINAL_GO_WORKER` 设为该文件的绝对路径。Linux 安装版在 `/etc/decklab/decklab.env` 配置，Windows 由启动器继承该变量。清空变量并重启采集进程可恢复 Node.js。
+
+开发自测覆盖屏幕和原始字节游标、串口固件网格、Vim 控制回复、带像素坐标的鼠标模式接续及内部探测。带颜色的曲线下划线和 OSC 8 超链接在两种解析器的整屏快照中都会丢失扩展属性。采用新默认前还需验证真实浏览器输入事件、安装后的重连与终端接管，并按[工位性能文档](workstation-performance.md)测量长期并发与端到端延迟。

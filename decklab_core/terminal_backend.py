@@ -5,6 +5,7 @@ from collections import deque
 from concurrent.futures import Future, TimeoutError as ReplyTimeout
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 from queue import SimpleQueue
 import secrets
@@ -31,6 +32,7 @@ def node_binary():
 
 class TerminalEngine:
     def __init__(self):
+        self.go_worker = os.environ.get('DECKLAB_TERMINAL_GO_WORKER', '')
         self.lock = threading.Lock()
         self.outgoing = None
         self.process = None
@@ -109,10 +111,17 @@ class TerminalEngine:
             if self.process is None:
                 if action != 'create':
                     raise RuntimeError('terminal worker exited')
-                node = node_binary()
-                if not node:
-                    raise RuntimeError('Node.js terminal runtime is unavailable')
-                self.process = PROCESS_FACTORY([node, str(Path(STATIC) / 'decklab_core/terminal_worker.js')],
+                if self.go_worker:
+                    worker = Path(self.go_worker)
+                    if not worker.is_absolute() or not worker.is_file():
+                        raise RuntimeError('DECKLAB_TERMINAL_GO_WORKER must be an absolute path to an installed worker')
+                    command = [str(worker)]
+                else:
+                    node = node_binary()
+                    if not node:
+                        raise RuntimeError('Node.js terminal runtime is unavailable')
+                    command = [node, str(Path(STATIC) / 'decklab_core/terminal_worker.js')]
+                self.process = PROCESS_FACTORY(command,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, encoding='utf-8', bufsize=1,
                     creationflags=0x08000000 if sys.platform == 'win32' else 0)

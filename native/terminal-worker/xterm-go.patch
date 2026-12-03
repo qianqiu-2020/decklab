@@ -1,0 +1,172 @@
+--- a/bufferline.go
++++ b/bufferline.go
+@@ -158,6 +158,12 @@
+ 
+ // LoadCell loads the cell at index into the provided CellData, returning it.
+ func (bl *BufferLine) LoadCell(index int, cell *CellData) *CellData {
++	return bl.loadCell(index, cell, nil)
++}
++
++// Serialization only reads the loaded attributes and can share a zero value.
++// General callers retain a fresh default because they may modify it.
++func (bl *BufferLine) loadCell(index int, cell *CellData, empty *ExtendedAttrs) *CellData {
+ 	si := index * cellSize
+ 	cell.Content = bl.data[si+cellContent]
+ 	cell.Fg = bl.data[si+cellFg]
+@@ -167,7 +173,14 @@
+ 	} else {
+ 		cell.CombinedData = ""
+ 	}
+-	cell.Extended = bl.GetExtended(index)
++	switch {
++	case cell.Bg&BgFlagHasExtended != 0:
++		cell.Extended = bl.extendedAttrs[index]
++	case empty != nil:
++		cell.Extended = empty
++	default:
++		cell.Extended = &ExtendedAttrs{}
++	}
+ 	return cell
+ }
+ 
+--- /dev/null
++++ b/decklab_prototype.go
+@@ -0,0 +1,15 @@
++package xterm
++
++// DeckLabActivateFirmwareScreen changes the buffer directly from a CSI
++// handler. Sending another Write through the same synchronous parser here
++// would overwrite the parser state of the currently dispatched sequence.
++func (t *Terminal) DeckLabActivateFirmwareScreen() {
++	params := DefaultParams()
++	params.AddParam(1049)
++	t.inputHandler.setModePrivate(params)
++}
++
++// DeckLabCharsets exposes the current designation and shift for VT replay.
++func (t *Terminal) DeckLabCharsets() ([]Charset, int) {
++	return t.charsetService.Charsets(), t.charsetService.GLevel
++}
+--- a/serialize_addon.go
++++ b/serialize_addon.go
+@@ -6,6 +6,7 @@
+ 
+ import (
+ 	"fmt"
++	"runtime"
+ 	"strings"
+ )
+ 
+@@ -174,6 +175,7 @@
+ 	currentRow       strings.Builder
+ 	nullCellCount    int
+ 	rowIndex         int
++	emptyAttributes  ExtendedAttrs
+ 
+ 	// cursorStyle tracks the last style we emitted, so we can diff.
+ 	cursorStyle *CellData
+@@ -227,12 +229,12 @@
+ 	h.lastCursorCol = 0
+ 	h.firstRow = start
+ 
+-	// We need two of them to flip between old and new cell.
+-	cell1 := NewCellData()
+-	cell2 := NewCellData()
+-	oldCell := cell1
++	cell := NewCellData()
+ 
+ 	for row := start; row <= end; row++ {
++		if row != start && (row-start)%32 == 0 {
++			runtime.Gosched()
++		}
+ 		// Guard against concurrent resize shrinking the buffer.
+ 		if row >= h.buffer.Lines.Length() {
+ 			h.rowEnd(row, row == end)
+@@ -251,15 +253,8 @@
+ 			lineCols = h.cols
+ 		}
+ 		for col := range lineCols {
+-			var c *CellData
+-			if oldCell == cell1 {
+-				c = cell2
+-			} else {
+-				c = cell1
+-			}
+-			line.LoadCell(col, c)
+-			h.nextCell(c, oldCell, row, col)
+-			oldCell = c
++			line.loadCell(col, cell, &h.emptyAttributes)
++			h.nextCell(cell, row, col)
+ 		}
+ 
+ 		h.rowEnd(row, row == end)
+@@ -282,7 +277,7 @@
+ 			if h.cursorStyleRow < h.buffer.Lines.Length() {
+ 				bgLine := h.buffer.Lines.Get(h.cursorStyleRow)
+ 				if bgLine != nil && h.cursorStyleCol < bgLine.Len {
+-					bgLine.LoadCell(h.cursorStyleCol, h.backgroundCell)
++					bgLine.loadCell(h.cursorStyleCol, h.backgroundCell, &h.emptyAttributes)
+ 				}
+ 			}
+ 		}
+@@ -309,13 +304,13 @@
+ 			rowSeparator = ""
+ 
+ 			if currentLine.Len > 0 {
+-				currentLine.LoadCell(currentLine.Len-1, h.thisRowLastChar)
++				currentLine.loadCell(currentLine.Len-1, h.thisRowLastChar, &h.emptyAttributes)
+ 			}
+ 			if currentLine.Len >= 2 {
+-				currentLine.LoadCell(currentLine.Len-2, h.thisRowLastSecondChar)
++				currentLine.loadCell(currentLine.Len-2, h.thisRowLastSecondChar, &h.emptyAttributes)
+ 			}
+ 			if nextLine.Len > 0 {
+-				nextLine.LoadCell(0, h.nextRowFirstChar)
++				nextLine.loadCell(0, h.nextRowFirstChar, &h.emptyAttributes)
+ 			}
+ 
+ 			isNextRowFirstCharDoubleWidth := h.nextRowFirstChar.GetWidth() > 1
+@@ -498,13 +493,14 @@
+ 	return sgrSeq
+ }
+ 
+-func (h *stringSerializeHandler) nextCell(cell, oldCell *CellData, row, col int) {
++func (h *stringSerializeHandler) nextCell(cell *CellData, row, col int) {
+ 	// Width-0 cells are placeholders after CJK characters
+ 	if cell.GetWidth() == 0 {
+ 		return
+ 	}
+ 
+-	isEmptyCell := cell.GetChars() == ""
++	characters := cell.GetChars()
++	isEmptyCell := characters == ""
+ 
+ 	sgrSeq := h.diffStyle(cell, h.cursorStyle)
+ 
+@@ -540,7 +536,7 @@
+ 		if row < h.buffer.Lines.Length() {
+ 			line := h.buffer.Lines.Get(row)
+ 			if line != nil && col < line.Len {
+-				line.LoadCell(col, h.cursorStyle)
++				line.loadCell(col, h.cursorStyle, &h.emptyAttributes)
+ 				h.cursorStyleRow = row
+ 				h.cursorStyleCol = col
+ 			}
+@@ -561,7 +557,7 @@
+ 			h.nullCellCount = 0
+ 		}
+ 
+-		h.currentRow.WriteString(cell.GetChars())
++		h.currentRow.WriteString(characters)
+ 
+ 		h.lastContentCursorRow = row
+ 		h.lastContentCursorCol = col + cell.GetWidth()
+@@ -684,5 +680,8 @@
+ 
+ // attributesEquals is the fast-path check that compares all attributes.
+ func attributesEquals(a, b *CellData) bool {
++	if a.Fg == b.Fg && a.Bg == b.Bg && a.HasExtendedAttrs() == 0 {
++		return true
++	}
+ 	return equalFg(a, b) && equalBg(a, b) && equalFlags(a, b)
+ }

@@ -1,6 +1,7 @@
 """Real terminal parser, fake transports: no boards, SSH or USB access."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -72,6 +73,39 @@ for line in sys.stdin:
         with self.assertRaisesRegex(RuntimeError, 'worker exited'):
             engine.call('feed', 'held', data='', off=0)
         self.assertIsNone(engine.process)
+
+    def test_configured_go_worker_runs_the_existing_protocol_without_node(self):
+        script = """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    print(json.dumps({'id': message['id'], 'result': {'action': message['action']}}), flush=True)
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            worker = Path(directory) / 'optional worker.exe'
+            worker.touch()
+            with mock.patch.dict(os.environ, DECKLAB_TERMINAL_GO_WORKER=str(worker)):
+                engine = TerminalEngine()
+            self.addCleanup(engine.close)
+
+            def child(command, **options):
+                self.assertEqual(command, [str(worker)])
+                return subprocess.Popen([sys.executable, '-u', '-c', script], **options)
+
+            with mock.patch('decklab_core.terminal_backend.PROCESS_FACTORY', child), \
+                    mock.patch('decklab_core.terminal_backend.node_binary', side_effect=AssertionError):
+                self.assertEqual(engine.call('create', 'fixture'), {'action':'create'})
+                self.assertEqual(engine.call('snapshot', 'fixture'), {'action':'snapshot'})
+
+    def test_invalid_go_worker_path_fails_without_falling_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for invalid in ('worker-relative.exe', str(Path(directory) / 'missing.exe')):
+                with self.subTest(path=invalid), mock.patch.dict(os.environ, DECKLAB_TERMINAL_GO_WORKER=invalid):
+                    engine = TerminalEngine()
+                    with mock.patch('decklab_core.terminal_backend.PROCESS_FACTORY') as process:
+                        with self.assertRaisesRegex(RuntimeError, 'DECKLAB_TERMINAL_GO_WORKER'):
+                            engine.call('create', 'fixture')
+                    process.assert_not_called()
 
     @unittest.skipUnless(node_binary(), 'requires the packaged Node terminal runtime')
     def test_idle_shutdown_retains_a_new_session_and_reaps_the_last(self):
@@ -159,6 +193,22 @@ class SharedTerminalTests(unittest.TestCase):
                          observer.feed(suffix, len(prefix) + len(suffix)))
         self.assertEqual(original.metadata()['cursor'], observer.metadata()['cursor'])
         self.assertEqual(original.metadata()['modes'], observer.metadata()['modes'])
+
+    def test_reconnect_preserves_sgr_pixel_mouse_tracking_and_live_mode_replies(self):
+        original, viewer = self.terminal(), self.terminal()
+        prefix = b'\x1b[?1002h\x1b[?1016h'
+        original.feed(prefix[:11], 11, live=False)
+        original.feed(prefix[11:], len(prefix), live=False)
+        snapshot = original.snapshot()
+        self.assertIn(b'\x1b[?1016h', base64.b64decode(snapshot['data']))
+        self.assertTrue(viewer.restore(snapshot))
+        query = b'\x1b[?1002$p\x1b[?1016$p'
+        off = len(prefix) + len(query)
+        expected = ['\x1b[?1002;1$y', '\x1b[?1016;1$y']
+        self.assertEqual(original.feed(query, off), expected)
+        self.assertEqual(viewer.feed(query, off), expected)
+        change = b'\x1b[?1016l\x1b[?1006h\x1b[?1016$p\x1b[?1006$p'
+        self.assertEqual(viewer.feed(change, off + len(change)), ['\x1b[?1016;2$y', '\x1b[?1006;1$y'])
 
     def test_utf8_pending_prefix_is_restored_without_replacement(self):
         original, observer = self.terminal(), self.terminal()

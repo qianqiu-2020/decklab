@@ -109,6 +109,7 @@ process for a single request. The search term stays out of the command line.
 | --- | --- |
 | `DECKLAB_BASE` | Source Linux checkout root; Windows entry point uses adjacent `data/`; installed Ubuntu uses `/data/decklab-data` |
 | `DECKLAB_STATIC` | Source assets or frozen executable assets; normally leave unchanged |
+| `DECKLAB_TERMINAL_GO_WORKER` | Empty selects the packaged Node parser. Set an absolute path to a reviewed optional Go terminal worker before starting the collector. See [the opt-in build and verification steps](../development/complete-build.md#可选-go-终端解析器). |
 | `DECKLAB_PORT` | 8898; launch arguments apply until overridden by saved Web settings |
 | `DECKLAB_BIND` | Source/control default `127.0.0.1`; Ubuntu package and Windows LAN launchers select `0.0.0.0` |
 | `DECKLAB_SOCKET` | Linux source `<base>/decklab.sock`; Ubuntu `/run/decklab/collector.sock`; ignored by Windows loopback collector |
