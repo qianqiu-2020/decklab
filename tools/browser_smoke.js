@@ -369,6 +369,20 @@ let chrome, ws;
     console.log('Flash recovery browser checks passed for original task binding, evidence entry and single release.');
     return;
   }
+  if (process.argv.includes('--command-receipt-only')) {
+    const {key, serial} = fixtures[0];
+    const until = async (test, label) => {
+      for (let step = 0; step < 100; step++) {
+        if (await test()) return;
+        await delay(100);
+      }
+      throw new Error('Timed out: ' + label);
+    };
+    const result = await require('./browser_command_receipt')({evaluate, rpc, until, boardKey:key, serial});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   const teamCasesOnly = process.argv.includes('--team-cases-only');
   if (teamCasesOnly || process.argv.includes('--local-case-launch-only')) {
     const {key, serial, connection_id:connection} = fixtures[0];

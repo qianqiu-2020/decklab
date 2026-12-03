@@ -125,6 +125,14 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
+  if (process.argv.includes('--command-receipt-only')) {
+    const {devices} = await (await fetch(address + 'api/devices')).json();
+    const {key, serial} = devices.find(device => device.key === 'demo-k3');
+    const result = await require('./browser_command_receipt')({evaluate, rpc, until, boardKey:key, serial});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   const teamCasesOnly = process.argv.includes('--team-cases-only');
   if (teamCasesOnly || process.argv.includes('--local-case-launch-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();

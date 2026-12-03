@@ -404,131 +404,193 @@
     setInterval(function () { if (options.visible()) refresh(); }, 5000);
     return { run: run, refresh: refresh };
   }
+  interface SerialReceiptPage {
+    cursor: SerialWindow;
+    decoder?: TextDecoder;
+    next: number;
+    text: string;
+    message: string;
+    label: string;
+    busy: boolean;
+  }
+  interface CommandView {
+    generation: number;
+    context: BoardContext;
+    board: string;
+    task: Task;
+    originalOpen: boolean;
+    watchError: string;
+    serial: SerialReceiptPage | null;
+    recovering: boolean;
+  }
+  const commandKinds = ['adb-command', 'ssh-command', 'serial-command'];
+  const commandStates = {checking:'正在核对 USB 和板卡身份', exited:'已收到退出回执',
+    'auth-failed':'SSH 登录被拒绝，命令未执行', 'timed-out':'等待超时，板端结果未知',
+    cancelled:'已停止等待，板端结果未知', unconfirmed:'未收到完整回执，请查看串口',
+    rejected:'命令未执行', unavailable:'执行通道暂不可用'};
+
+  function latestCommand(task: Task) {
+    return task.result?.serial_receipt || task.result?.ssh_receipt || task.result?.adb_receipt || {};
+  }
+  function canRecoverCommand(task: Task, allowed: boolean) {
+    return allowed && commandKinds.includes(task.kind) && !active(task)
+      && task.result?.cleanup_confirmed === false && !task.result.recovery_confirmation;
+  }
+  function sameSerialWindow(first?: SerialWindow, second?: SerialWindow) {
+    return first?.connection_id === second?.connection_id && first?.start_off === second?.start_off;
+  }
+  function commandTranslation(text: string) {
+    return global.DeckLabI18n ? global.DeckLabI18n.translate(text) : text;
+  }
+  function formatCommandOutput(value: CommandReceipt, channel: 'stdout' | 'stderr') {
+    let text = value[channel] || '';
+    const omitted = value[`${channel}_truncated_bytes`];
+    if (omitted) text += '\n… ' + commandTranslation('省略 {bytes} 字节').replace('{bytes}', String(omitted));
+    return text || commandTranslation('（无输出）');
+  }
+  function commandStatus(task: Task, latest: CommandReceipt, transport: string) {
+    const state = task.state === 'interrupted' && latest.state === 'running' ? 'unconfirmed' : latest.state;
+    const receiptStatus = task.kind === 'serial-command' && state === 'checking' ? '正在核对串口和板卡身份'
+      : state === 'running' ? '等待 ' + transport + ' 回执'
+      : state === 'disconnected' ? transport + ' 已断开，板端结果未知' : lookup(commandStates, state);
+    return [latest.started_at && new Date(latest.started_at * 1000).toLocaleString(),
+      latest.round && '第 ' + latest.round + ' 轮启动回执', receiptStatus || lookup(states, task.state),
+      Number.isInteger(latest.exit_code) && '板端退出码 ' + latest.exit_code,
+      !Number.isInteger(latest.exit_code) && Number.isInteger(latest.ssh_exit_code ?? latest.adb_exit_code)
+        && transport + ' 客户端退出码 ' + (latest.ssh_exit_code ?? latest.adb_exit_code),
+      task.error, '任务 ' + task.id].filter(Boolean).join(' · ');
+  }
+
   function createAdb(options: CommandUIOptions) {
-    var $ = options.byId, client = createClient(options.fetch);
-    const button = (id: string) => $(id) as HTMLButtonElement;
-    var dialog = $('adb-command-dialog') as HTMLDialogElement, status = $('adb-command-status');
-    var panel = $('adb-command-receipt'), serialPanel = $('adb-command-serial');
-    var recover = button('adb-command-recover'), generation = 0;
-    let context: BoardContext | null = null, task: Task | null = null;
-    var labels = {checking:'正在核对 USB 和板卡身份', exited:'已收到退出回执',
-      'auth-failed':'SSH 登录被拒绝，命令未执行', 'timed-out':'等待超时，板端结果未知',
-      cancelled:'已停止等待，板端结果未知', unconfirmed:'未收到完整回执，请查看串口',
-      rejected:'命令未执行', unavailable:'执行通道暂不可用'};
-    let decoder: TextDecoder | null = null, serialOffset: number | null = null, serialBusy = false;
-    function translate(text: string) { return global.DeckLabI18n ? global.DeckLabI18n.translate(text) : text; }
-    function current(seq: number) {
-      var view = options.getView();
-      return seq === generation && dialog.open && view && context && view.serial === context.serial && view.key === context.key;
+    const {h, render, Fragment} = global.preact;
+    const dialog = options.byId('adb-command-dialog') as HTMLDialogElement;
+    const client = createClient(options.fetch);
+    let generation = 0;
+    let receipt: CommandView | null = null;
+    // The previous installed HTML includes the former static body.
+    dialog.textContent = '';
+
+    function current(view: CommandView) {
+      const target = options.getView();
+      return view === receipt && dialog.open && target?.serial === view.context.serial
+        && target.key === view.context.key && target.connectionId === view.context.connectionId;
     }
     function boardQuery(view: BoardContext) {
       return '&key=' + encodeURIComponent(view.key) + '&serial=' + encodeURIComponent(view.serial);
     }
-    function output(value: CommandReceipt, channel: 'stdout' | 'stderr') {
-      var text = value[channel] || '';
-      const omitted = value[`${channel}_truncated_bytes`];
-      if (omitted) text += '\n… ' + translate('省略 {bytes} 字节').replace('{bytes}', String(omitted));
-      return text || translate('（无输出）');
+    function paint(view: CommandView) {
+      const task = view.task;
+      const latest = latestCommand(task);
+      const serial = view.serial;
+      const fromSerial = task.kind === 'serial-command';
+      const transport = fromSerial ? '串口' : task.kind === 'ssh-command' ? 'SSH' : 'ADB';
+      render(h(Fragment, {key:view.generation},
+        h('div', {className:'agent-share-head'},
+          h('strong', {id:'adb-command-title'}, fromSerial ? '串口命令回执' : transport + ' 命令回执'),
+          h('form', {method:'dialog'}, h('button', {type:'submit'}, '关闭'))),
+        h('p', {id:'adb-command-board', className:'log-note'}, view.board),
+        h('p', {id:'adb-command-status', className:'log-note', role:'status'}, view.watchError || commandStatus(task, latest, transport)),
+        h('section', {id:'adb-command-receipt', hidden:!latest.command},
+          h('details', {id:'adb-command-original', open:view.originalOpen,
+            onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => { view.originalOpen = event.currentTarget.open; }},
+            h('summary', null, '原命令'), h('pre', {id:'adb-command-text', 'data-i18n-ignore':''}, latest.command || '')),
+          h('div', null, h('strong', {id:'adb-command-output-title'}, fromSerial ? '串口输出' : '标准输出'),
+            h('pre', {id:'adb-command-stdout', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stdout'))),
+          h('div', {id:'adb-command-error-output', hidden:fromSerial}, h('strong', null, '标准错误'),
+            h('pre', {id:'adb-command-stderr', 'data-i18n-ignore':''}, formatCommandOutput(latest, 'stderr'))),
+          h('div', {className:'adb-command-actions'},
+            h('button', {id:'adb-command-read-serial', type:'button', disabled:!latest.serial_window || !!serial?.busy,
+              onClick:() => readSerial(view)}, serial?.label || '查看本次串口'),
+            h('button', {id:'adb-command-open-logs', type:'button', onClick:() => {
+              if (current(view)) { dialog.close(); options.openLogs(); }
+            }}, '打开串口归档'),
+            h('button', {id:'adb-command-recover', type:'button', hidden:!canRecoverCommand(task, options.canRecover()),
+              disabled:view.recovering, onClick:() => recover(view)}, '确认停止并释放板卡')),
+          h('section', {id:'adb-command-serial', hidden:!serial, 'aria-busy':!!serial?.busy},
+            h('p', {id:'adb-command-serial-status', className:'log-note', role:'status'}, serial?.message),
+            h('pre', {id:'adb-command-serial-output', 'data-i18n-ignore':''}, serial?.text)))), dialog);
     }
-    function showText(id: string, value: string) {
-      var element = $(id);
-      if (element.textContent !== value) element.textContent = value;
-    }
-    function render(record: Task) {
-      task = record;
-      var result = task.result || {}, latest = result.serial_receipt || result.ssh_receipt || result.adb_receipt || {};
-      panel.hidden = !latest.command;
-      showText('adb-command-text', latest.command || '');
-      var fromSerial = task.kind === 'serial-command';
-      var transport = fromSerial ? '串口' : task.kind === 'ssh-command' ? 'SSH' : 'ADB';
-      showText('adb-command-output-title', fromSerial ? '串口输出' : '标准输出');
-      $('adb-command-error-output').hidden = fromSerial;
-      showText('adb-command-stdout', output(latest, 'stdout'));
-      showText('adb-command-stderr', output(latest, 'stderr'));
-      button('adb-command-read-serial').disabled = !latest.serial_window || serialBusy;
-      recover.hidden = !['adb-command','ssh-command','serial-command'].includes(task.kind) || active(task) || result.cleanup_confirmed !== false
-        || !!result.recovery_confirmation || !options.canRecover();
-      var receiptState = task.state === 'interrupted' && latest.state === 'running' ? 'unconfirmed' : latest.state;
-      status.textContent = [latest.started_at && new Date(latest.started_at * 1000).toLocaleString(),
-        latest.round && '第 ' + latest.round + ' 轮启动回执', (task.kind === 'serial-command' && receiptState === 'checking' ? '正在核对串口和板卡身份'
-          : receiptState === 'running' ? '等待 ' + transport + ' 回执'
-          : receiptState === 'disconnected' ? transport + ' 已断开，板端结果未知' : lookup(labels, receiptState)) || lookup(states, task.state),
-        Number.isInteger(latest.exit_code) && '板端退出码 ' + latest.exit_code,
-        !Number.isInteger(latest.exit_code) && Number.isInteger(latest.ssh_exit_code ?? latest.adb_exit_code)
-          && transport + ' 客户端退出码 ' + (latest.ssh_exit_code ?? latest.adb_exit_code),
-        task.error, '任务 ' + task.id].filter(Boolean).join(' · ');
-    }
-    function show(record: Task, view: BoardContext, seq: number) {
-      ($('adb-command-original') as HTMLDetailsElement).open = ['adb-command', 'ssh-command', 'serial-command'].includes(record.kind);
-      render(record);
-      if (active(record)) client.watch(record, view, function (latest) {
-        render(latest);
-      }, function () { return !!current(seq); }).catch(function (error: unknown) {
-        if (current(seq) && task && active(task)) status.textContent = taskError(error).message;
-      });
+    function update(view: CommandView, task: Task) {
+      view.task = task;
+      view.watchError = '';
+      if (view.serial && !sameSerialWindow(view.serial.cursor, latestCommand(task).serial_window)) view.serial = null;
+      paint(view);
     }
     function open(record: Task | null | undefined) {
-      var view = options.getView();
-      if (!view || !view.serial || !record) {
+      const target = options.getView();
+      if (!target?.serial || !record) {
         options.notice('请先连接并识别板卡的串口');
         return;
       }
-      context = {key: view.key, serial: view.serial, connectionId: view.connectionId};
-      var seq = ++generation;
-      task = null; decoder = null; serialOffset = null; serialBusy = false;
-      panel.hidden = true; serialPanel.hidden = true;
-      $('adb-command-title').textContent = record.kind === 'serial-command' ? '串口命令回执' : record.kind === 'ssh-command' ? 'SSH 命令回执' : 'ADB 命令回执';
-      $('adb-command-board').textContent = options.boardLabel(view) + ' · SN ' + view.serial;
-      $('adb-command-read-serial').textContent = '查看本次串口';
-      $('adb-command-serial-output').textContent = ''; status.textContent = '';
+      const view: CommandView = {
+        generation:++generation,
+        context:{key:target.key,serial:target.serial,connectionId:target.connectionId},
+        board:options.boardLabel(target) + ' · SN ' + target.serial,
+        task:record, originalOpen:commandKinds.includes(record.kind), serial:null, watchError:'', recovering:false,
+      };
+      receipt = view;
+      paint(view);
       if (!dialog.open) dialog.showModal();
-      show(record, context, seq);
+      if (active(record)) client.watch(record, view.context, task => update(view, task), () => current(view)).catch(error => {
+        if (current(view) && active(view.task)) {
+          view.watchError = taskError(error).message;
+          paint(view);
+        }
+      });
     }
-    dialog.addEventListener('close', function () { if (!dialog.open) ++generation; });
-    button('adb-command-read-serial').addEventListener('click', function () {
-      var seq = generation, readSerial = button('adb-command-read-serial');
-      var latest = task && task.result && (task.result.serial_receipt || task.result.ssh_receipt || task.result.adb_receipt);
-      const cursor = latest?.serial_window;
-      var note = $('adb-command-serial-status');
-      if (!current(seq) || !context || !cursor || readSerial.disabled || serialBusy) return;
-      serialPanel.hidden = false;
-      var next = serialOffset === null ? cursor.start_off : serialOffset;
-      var log = $('adb-command-serial-output');
-      serialBusy = true; readSerial.disabled = true; note.textContent = '正在读取原串口…';
-      client.request<{data_b64: string; off: number; alive: boolean; more: boolean}>(
-        '/api/serial?off=' + next + '&wait=0&max_bytes=65536&connection_id=' + encodeURIComponent(cursor.connection_id) + boardQuery(context))
-        .then(function (data) {
-          if (!current(seq)) return;
-          var raw = Uint8Array.from(atob(data.data_b64), function (value) { return value.charCodeAt(0); });
-          if (!decoder || data.off - raw.length !== next) decoder = new TextDecoder();
-          log.textContent = ((log.textContent || '') + decoder.decode(raw, {stream:true})).slice(-65536);
-          serialOffset = data.off;
-          var gap = data.off - raw.length > next ? '原串口窗口的开头已归档。' : '';
-          note.textContent = gap + '串口位置 ' + cursor.start_off + '–' + data.off + (data.alive ? '' : ' · 串口已断开');
-          readSerial.textContent = data.more ? '继续读取串口' : '刷新本次串口';
-        }).catch(function (error: unknown) {
-          const failure = taskError(error);
-          if (current(seq)) note.textContent = failure.status === 404 ? '原串口连接已更换，请查看串口归档。' : failure.message;
-        }).finally(function () { if (current(seq)) { serialBusy = false; readSerial.disabled = false; } });
-    });
-    $('adb-command-open-logs').addEventListener('click', function () {
-      if (!current(generation)) return;
-      dialog.close(); options.openLogs();
-    });
-    recover.addEventListener('click', function () {
-      if (!current(generation) || !task || recover.hidden || recover.disabled) return;
-      var reason = global.prompt(translate('确认原板端操作已停止后，填写判断依据。'));
-      if (!reason || !reason.trim()) return;
-      var seq = generation;
-      recover.disabled = true;
-      client.request<{task: Task}>('/api/task-recovery', {id:task.id, expected_updated:task.updated,
-        process_stopped_confirmed:true, reason:reason.trim()}).then(function (response) {
+    dialog.addEventListener('close', () => { if (!dialog.open) receipt = null; });
+
+    async function readSerial(view: CommandView) {
+      const cursor = latestCommand(view.task).serial_window;
+      if (!current(view) || !cursor || view.serial?.busy) return;
+      const serial = view.serial || {
+        cursor,next:cursor.start_off,text:'',message:'',label:'查看本次串口',busy:false,
+      };
+      view.serial = serial;
+      const next = serial.next;
+      const valid = () => current(view) && serial === view.serial;
+      serial.busy = true;
+      serial.message = '正在读取原串口…';
+      paint(view);
+      try {
+        const data = await client.request<{data_b64: string; off: number; alive: boolean; more: boolean}>(
+          '/api/serial?off=' + next + '&wait=0&max_bytes=65536&connection_id=' + encodeURIComponent(cursor.connection_id) + boardQuery(view.context));
+        if (!valid()) return;
+        const raw = Uint8Array.from(atob(data.data_b64), char => char.charCodeAt(0));
+        const gap = data.off - raw.length > next;
+        if (!serial.decoder || data.off - raw.length !== next) serial.decoder = new TextDecoder();
+        serial.text = (serial.text + serial.decoder.decode(raw, {stream:true})).slice(-65536);
+        serial.next = data.off;
+        serial.message = (gap ? '原串口窗口的开头已归档。' : '')
+          + '串口位置 ' + cursor.start_off + '–' + data.off + (data.alive ? '' : ' · 串口已断开');
+        serial.label = data.more ? '继续读取串口' : '刷新本次串口';
+      } catch (error) {
+        const failure = taskError(error);
+        if (valid()) serial.message = failure.status === 404 ? '原串口连接已更换，请查看串口归档。' : failure.message;
+      } finally {
+        if (valid()) { serial.busy = false; paint(view); }
+      }
+    }
+
+    async function recover(view: CommandView) {
+      if (!current(view) || view.recovering || !canRecoverCommand(view.task, options.canRecover())) return;
+      const reason = global.prompt(commandTranslation('确认原板端操作已停止后，填写判断依据。'))?.trim();
+      if (!reason) return;
+      const task = view.task;
+      view.recovering = true;
+      paint(view);
+      try {
+        const response = await client.request<{task: Task}>('/api/task-recovery', {id:task.id, expected_updated:task.updated,
+          process_stopped_confirmed:true, reason});
         options.refresh();
-        if (current(seq)) render(response.task);
-      }).catch(function (error: unknown) { if (current(seq)) status.textContent = taskError(error).message; })
-        .finally(function () { recover.disabled = false; });
-    });
-    return {open: open};
+        if (current(view)) update(view, response.task);
+      } catch (error) {
+        if (current(view)) view.watchError = taskError(error).message;
+      } finally {
+        if (current(view)) { view.recovering = false; paint(view); }
+      }
+    }
+    return {open};
   }
   const taskModule = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
     phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
