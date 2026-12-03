@@ -85,7 +85,9 @@ window.fetch = async (url, options) => {
     return new Response(new Blob([bytes],{type:'image/png'}));
   }
   if(url==='/api/desktop/configure') {
-    fixture.configured=true;fixture.connection={provider:body.provider,host:body.host,port:body.port,username:body.username,password_saved:true,certificate_sha256:body.certificate_sha256,certificate_policy:body.certificate_policy};
+    fixture.configured=true;fixture.connection={provider:body.provider,transport:body.transport,
+      host:body.host,port:body.port,username:body.username,password_saved:true,
+      certificate_sha256:body.certificate_sha256,certificate_policy:body.certificate_policy};
     data={ok:true,setup:setup()};
   }
   return {ok: true, status: 200, json: async () => data};
@@ -115,7 +117,8 @@ class Stream {
   constructor(url, protocol) {
     this.url = url; this.protocol = protocol; this.readyState = 0; this.sequence = 0; fixture.sockets.push(this);
     setTimeout(() => { this.readyState = 1; this.onopen(); this.server({type: 'ready',
-      session: {id: 'fixture-session', serial: 'FIXTURE-SN'}, capabilities: {text:true,clipboard:{read:true,write:true,encoding:'utf-8'}}});
+      session: {id: 'fixture-session', serial: 'FIXTURE-SN', provider:fixture.connection.provider,
+        transport:fixture.connection.transport || 'network'}, capabilities: {text:true,clipboard:{read:true,write:true,encoding:'utf-8'}}});
       this.frame(true); this.timer = setInterval(() => this.frame(false), 80); }, 10);
   }
   server(message) { if (this.readyState === 1) this.onmessage({data: JSON.stringify(message)}); }
@@ -143,14 +146,14 @@ class Stream {
   close() { clearInterval(this.timer); this.readyState = 3; if (this.onclose) this.onclose(); }
 }
 fixture.desktop = DeckLabDesktop.create({byId: $, fetch: window.fetch, clientId: 'fixture-page',
-  copyText: DeckLabUI.copyText, isOwner: () => true, canPreview: () => true,
+  copyText: DeckLabUI.copyText, isOwner: () => fixture.owner !== false, canPreview: () => true,
   getView: () => controller.current, websocketFactory: (url, protocol) => new Stream(url, protocol)});
 fixture.desktop.refresh(controller.current);
 fixture.ready = true;
 `;
-const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/markdown-it/markdown-it.min.js',
+const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/markdown-it/markdown-it.min.js', 'vendor/preact/preact.umd.js',
   'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
-  'static/terminal-policy.js', 'static/terminal-view.js', 'static/desktop.js'];
+  'static/terminal-policy.js', 'static/terminal-view.js', 'static/desktop-ui.js', 'static/desktop.js'];
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://fixture').pathname; requests.push(route);
   if (route === '/') {
@@ -199,7 +202,10 @@ let chrome, ws;
   await evaluate(`fixture.openError='desktop-connection-refused'; $('b-desktop').click()`);
   await until("!$('desktop-error').hidden", 'ordinary connection failure');
   assert.ok(await evaluate("!fixture.componentReads && $('desktop-component').hidden"));
-  await evaluate(`$('desktop-close').click(); fixture.holdComponent=true; fixture.openError='desktop-component-missing'; $('b-desktop').click()`);
+  await evaluate(`$('desktop-close').click(); fixture.owner=false; fixture.openError='desktop-component-missing'; $('b-desktop').click()`);
+  await until(`$('desktop-component-status').textContent.includes('联系工位管理员')`, 'component guidance for a shared viewer');
+  assert.ok(await evaluate("!fixture.componentReads && $('desktop-component-install').hidden && $('desktop-component-download').hidden"));
+  await evaluate(`$('desktop-close').click(); fixture.owner=true; fixture.holdComponent=true; $('b-desktop').click()`);
   await until('typeof fixture.resumeComponent === "function"', 'hold component metadata');
   await evaluate(`$('desktop-close').click(); fixture.holdComponent=false; fixture.resumeComponent()`);
   await delay(80);
@@ -402,7 +408,7 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelector("#desktop-rdp-help code").textContent'),credentialsCommand);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const beforeConfigure=await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/configure").length');
-  await evaluate('document.getElementById("desktop-services").value="rdp-found";document.getElementById("desktop-services").dispatchEvent(new Event("change"));document.getElementById("desktop-password").value="fixture-only-password"');
+  await evaluate('document.getElementById("desktop-services").value="rdp-found";document.getElementById("desktop-services").dispatchEvent(new Event("change"));document.getElementById("desktop-password").value="fixture-only-password";document.getElementById("desktop-password").dispatchEvent(new Event("input"))');
   assert.equal(await evaluate('document.getElementById("desktop-certificate-policy").value'),'accept');
   assert.equal(await evaluate('document.getElementById("desktop-pin-field").hidden'),true);
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/configure").length'),beforeConfigure,'detecting a fingerprint never saves trust or connects by itself');
@@ -423,10 +429,37 @@ let chrome, ws;
   assert.equal(await evaluate('document.getElementById("desktop-password").value'),'');
   await evaluate('fixture.desktop.close();fixture.configured=false;fixture.connection={};fixture.discovered=[];fixture.desktop.refresh(null);fixture.desktop.refresh(fixture.controller.current);document.getElementById("b-desktop").click()');
   await until('!document.getElementById("desktop-connection").hidden && document.getElementById("desktop-detect-status").textContent.includes("未发现")','manual fallback with no detected server');
-  await evaluate('document.getElementById("desktop-protocol").value="vnc";document.getElementById("desktop-protocol").dispatchEvent(new Event("change"));document.getElementById("desktop-host").value="10.0.0.89";document.getElementById("desktop-port").value="5905";document.getElementById("desktop-connection").requestSubmit()');
+  await evaluate('document.getElementById("desktop-protocol").value="vnc";document.getElementById("desktop-protocol").dispatchEvent(new Event("change"));document.getElementById("desktop-host").value="192.0.2.89";document.getElementById("desktop-host").dispatchEvent(new Event("input"));document.getElementById("desktop-port").value="5905";document.getElementById("desktop-port").dispatchEvent(new Event("input"));document.getElementById("desktop-connection").requestSubmit()');
   await until('fixture.sockets.length===3 && document.getElementById("desktop-overlay").hidden','manual VNC connects through same viewer');
   assert.equal(await evaluate('document.getElementById("desktop-rdp-help").hidden'),true);
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/configure").at(-1).body.provider'),'vnc');
+  for (const [protocol, provider, label] of [
+    ['rdp-usb', 'rdp', 'RDP（USB）'], ['wayvnc-usb', 'vnc', 'WayVNC（USB）'],
+  ]) {
+    await evaluate(`fixture.desktop.close(); fixture.configured=false; fixture.connection={};
+      fixture.osFamily='bianbu'; fixture.desktop.refresh(null); fixture.desktop.refresh(fixture.controller.current); $('b-desktop').click()`);
+    await until("!$('desktop-connection').hidden", 'USB connection editor');
+    assert.deepEqual(await evaluate("Array.from($('desktop-protocol').options, option => option.value)"),
+      ['rdp', 'rdp-usb', 'vnc', 'wayvnc-usb']);
+    await evaluate(`$('desktop-protocol').value=${JSON.stringify(protocol)};
+      $('desktop-protocol').dispatchEvent(new Event('change')); $('desktop-agent').click()`);
+    assert.ok(await evaluate("$('desktop-host-field').hidden && $('desktop-port-field').hidden && $('desktop-user-field').hidden && $('desktop-password-field').hidden && $('desktop-detect').hidden"));
+    const sockets = await evaluate('fixture.sockets.length');
+    await evaluate("$('desktop-connection').requestSubmit()");
+    await until('fixture.sockets.length === ' + (sockets + 1) + " && $('desktop-overlay').hidden", 'USB configuration loads the desktop view');
+    assert.deepEqual(await evaluate(`fixture.posts.filter(x=>x.url==='/api/desktop/configure').at(-1).body`), {
+      key:'fixture', serial:'FIXTURE-SN', client_id:'fixture-page', revision:'fixture-revision',
+      provider, transport:'usb', allow_agent:true,
+    });
+    assert.ok(await evaluate(`$('desktop-meta').textContent.includes(${JSON.stringify(label)})`));
+    if (protocol === 'rdp-usb') {
+      const closed = await evaluate("fixture.posts.filter(x=>x.url==='/api/desktop/close').length");
+      await evaluate("$('desktop-refresh').click()");
+      await until('fixture.sockets.length === ' + (sockets + 2) + " && $('desktop-overlay').hidden", 'USB RDP reconnects through the same scoped controls');
+      assert.equal(await evaluate("fixture.posts.filter(x=>x.url==='/api/desktop/close').length"), closed + 1);
+      assert.ok(await evaluate(`$('desktop-meta').textContent.includes(${JSON.stringify(label)})`));
+    }
+  }
   const discoveryCount=await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/discover").length');
   await evaluate('fixture.desktop.close();fixture.configured=false;fixture.connection={};fixture.osFamily="buildroot";fixture.desktop.refresh(null);fixture.desktop.refresh(fixture.controller.current);document.getElementById("b-desktop").click()');
   await until('!document.getElementById("desktop-stock-help").hidden','Buildroot desktop capability hint');

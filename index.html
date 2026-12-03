@@ -102,7 +102,7 @@
       </div>
     </div>
     <div id="device-share-status" class="terminal-status" role="status"></div>
-    <div class="session-bar"><div class="tabs" id="d-tabs"></div><div class="desktop-entry" id="desktop-entry" hidden><button id="b-desktop-observe" type="button" aria-controls="desktop-panel" aria-pressed="false" hidden>旁观桌面</button><button id="b-desktop" type="button" aria-controls="desktop-panel" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-device-desktop"/></svg>桌面</button></div></div>
+    <div class="session-bar"><div class="tabs" id="d-tabs"></div><div class="desktop-entry" id="desktop-entry" hidden></div></div>
     <div class="info" id="d-info" hidden></div>
     <section id="desktop-panel" class="desktop-panel" aria-labelledby="desktop-title" hidden>
       <div class="desktop-toolbar">
@@ -113,37 +113,11 @@
         </div>
       </div>
       <div id="desktop-control-bar" class="desktop-control-bar">
-        <div class="desktop-actions">
-          <button id="desktop-settings" type="button" hidden>连接设置</button>
-          <span id="desktop-session-actions" class="desktop-actions">
-          <label class="desktop-scale-label">缩放 <select id="desktop-scale" aria-label="桌面缩放"><option value="fit">适应窗口</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.5">150%</option><option value="2">200%</option></select></label>
-          <button id="desktop-fullscreen" type="button">全屏</button>
-          <button id="desktop-refresh" type="button">重新连接画面</button>
-          <button id="desktop-replace" type="button" hidden>断开原连接并连接</button>
-          <button id="desktop-disconnect" type="button">断开连接</button>
-          </span>
-        </div>
+        <div id="desktop-controls" class="desktop-actions"></div>
       </div>
-      <div id="desktop-login-guide" class="log-note" hidden>
-        <span id="desktop-login-stage" role="status"></span>
-        <button id="desktop-move-wizard" type="button" hidden>只看到壁纸？将向导移到远程屏</button>
-      </div>
-      <section id="desktop-component" class="desktop-component" aria-label="桌面组件" hidden>
-        <p id="desktop-component-status" role="status"></p>
-        <div class="desktop-actions">
-          <button id="desktop-component-install" class="pri" type="button" hidden>在此工位安装</button>
-          <a id="desktop-component-download" target="_blank" rel="noopener noreferrer" hidden></a>
-          <button id="desktop-component-reconnect" type="button" hidden>重新连接桌面</button>
-        </div>
-        <code id="desktop-component-digest" hidden></code>
-        <code id="desktop-component-command" hidden></code>
-      </section>
-      <details id="desktop-error" class="desktop-error" hidden>
-        <summary>连接错误详情</summary>
-        <pre id="desktop-error-details" data-i18n-ignore></pre>
-        <button id="desktop-error-copy" type="button">复制错误详情</button>
-        <button id="desktop-connect-without-pin" type="button" hidden>关闭证书校验并重连</button>
-      </details>
+      <div id="desktop-login-guide" class="log-note" hidden></div>
+      <section id="desktop-component" class="desktop-component" aria-label="桌面组件" hidden></section>
+      <details id="desktop-error" class="desktop-error" hidden></details>
       <div id="desktop-screen" class="desktop-screen">
         <canvas id="desktop-image" width="640" height="480" tabindex="0" role="application" aria-label="远程桌面，点击画面后使用鼠标和键盘"></canvas>
         <div id="desktop-overlay" class="desktop-overlay">连接后显示远程桌面</div>
@@ -294,31 +268,7 @@ PasswordAuthentication yes</code></pre>
         <p id="ssh-root-copy-status" role="status"></p>
       </details>
     </dialog>
-      <form id="desktop-connection" class="desktop-connection" hidden>
-        <div class="desktop-detection"><strong>远程桌面设置</strong><button type="button" id="desktop-setup-close">关闭</button><button id="desktop-detect" type="button">重新检测</button><span id="desktop-detect-status" role="status"></span></div>
-        <label id="desktop-services-field" hidden>发现的服务<select id="desktop-services"><option value="">手工填写</option></select></label>
-        <div class="desktop-connection-fields">
-          <label>连接方式<select id="desktop-protocol"><option value="rdp">RDP（网络）</option><option value="rdp-usb">RDP（USB）</option><option value="vnc">VNC（网络）</option><option value="wayvnc-usb">WayVNC（USB）</option></select></label>
-          <label id="desktop-host-field">主机或 IP<input id="desktop-host" autocomplete="off" spellcheck="false" required></label>
-          <label id="desktop-port-field">端口<input id="desktop-port" type="number" min="1" max="65535" value="3389" required></label>
-          <label id="desktop-user-field">用户名<input id="desktop-user" autocomplete="off" spellcheck="false"></label>
-          <label id="desktop-password-field">密码<input id="desktop-password" type="password" autocomplete="new-password"></label>
-        </div>
-        <details id="desktop-certificate-field">
-          <summary>证书校验</summary>
-          <label>证书策略<select id="desktop-certificate-policy"><option value="accept">不校验（默认）</option><option value="system">校验系统信任链</option><option value="pin">固定证书指纹</option></select></label>
-          <label id="desktop-pin-field" hidden>服务器证书 SHA256<input id="desktop-certificate" autocomplete="off" spellcheck="false"></label>
-          <label id="desktop-trust-field" class="desktop-check" hidden title="保存并连接后固定当前指纹；后续证书不匹配时拒绝连接"><input id="desktop-trust" type="checkbox" checked>信任并固定此证书指纹</label>
-        </details>
-        <p id="desktop-stock-help" class="log-note" hidden></p>
-        <div id="desktop-rdp-help" class="desktop-connection-help">
-          <p><strong>Debian GNOME 远程登录</strong><span>（GDM，通常 3389）：入口用户默认为 rdp；连接后再用 Linux 用户登录。</span></p>
-          <p><span>在开发板串口查看入口账号和密码：</span><code id="desktop-credentials-command" data-i18n-ignore>sudo grdctl --system status --show-credentials</code><button type="button" id="desktop-credentials-stage">填入串口</button> <button type="button" id="desktop-credentials-copy">复制命令</button></p><span id="desktop-command-status" role="status"></span>
-          <p><strong>当前用户桌面共享</strong><span>：使用“设置 → 系统 → 远程桌面 → 桌面共享”中显示的独立账号和密码；3389 被占用时通常使用 3390，端口以设置页为准。</span></p>
-        </div>
-        <label class="desktop-check"><input id="desktop-agent" type="checkbox">允许持有该设备授权的 AI 使用桌面</label>
-        <div class="desktop-connection-footer"><button id="desktop-save-connect" class="pri" type="submit">保存并连接</button><span id="desktop-connection-status" role="status"></span></div>
-      </form>
+    <form id="desktop-connection" class="desktop-connection" hidden></form>
     <div id="records-resize" class="records-resize" role="separator" tabindex="0" aria-orientation="vertical"
       aria-label="调整记录侧栏宽度" aria-controls="d-records" title="拖动调整记录侧栏宽度"></div>
     <section class="records" id="d-records" hidden>
@@ -1247,6 +1197,7 @@ PasswordAuthentication yes</code></pre>
 <script src="/static/control-slots.js"></script>
 <script src="/static/board-control.js"></script>
 <script src="/static/board-tests.js"></script>
+<script src="/static/desktop-ui.js"></script>
 <script src="/static/desktop.js"></script>
 <script src="/static/file-transfer.js"></script>
 <script src="/static/image-workspaces.js"></script>

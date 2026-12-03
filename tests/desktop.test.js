@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
+const {prepareElements, loadPreact} = require('./preact-dom');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const cleanup = [];
@@ -9,20 +10,35 @@ function fixture(configuration = {}) {
     addEventListener(name, fn) { (listeners[name] ||= []).push(fn); },
     querySelectorAll() { return []; },
     createElement(tag) { return new Element(tag); },
+    createElementNS(namespace, tag) { const node = new Element(tag); node.namespaceURI = namespace; return node; },
     exitFullscreen() { this.fullscreenElement = null; return Promise.resolve(); }};
   class Element {
-    constructor(id) {
-      this.children = []; this.id = id; this.listeners = {}; this.hidden = false; this.value = ''; this.textContent = '';
+    constructor(tag, id) {
+      this.tagName = tag; this.children = []; this.id = id; this.listeners = {}; this.hidden = false; this.value = ''; this.textContent = '';
+      this.onclick = this.onchange = this.oninput = null;
+      this.checked = this.disabled = this.open = false; this.dataset = {};
       this.attributes = {}; this.width = 640; this.height = 480; this.clientWidth = 400; this.clientHeight = 200;
       const classes = new Set(); this.classList = {toggle: (x, on) => on ? classes.add(x) : classes.delete(x), contains: x => classes.has(x)};
     }
+    get id() { return this._id; }
+    set id(value) { this._id = value; if (value) nodes[value] = this; }
     set textContent(value) { this.text = value; this.children = []; }
     get textContent() { return String(this.text || '') + this.children.map(x=>x.textContent).join(''); }
-    appendChild(child) { this.children.push(child); return child; }
+    appendChild(child) { return this.insertBefore(child, null); }
+    insertBefore(child, before) {
+      if (child === before) return child;
+      if (child.parentNode) child.parentNode.removeChild(child);
+      this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+      child.parentNode = this;
+      return child;
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
     addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
     removeEventListener(name, fn) { this.listeners[name] = (this.listeners[name] || []).filter(x => x !== fn); }
-    setAttribute(name, value) { this.attributes[name] = value; }
-    cloneNode() { return new Element(this.id); }
+    setAttribute(name, value) { this.attributes[name] = value; if (name === 'id') this.id = value; }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    removeAttribute(name) { delete this.attributes[name]; }
+    cloneNode() { return new Element(this.tagName, this.id); }
     replaceWith(next) { nodes[this.id] = next; }
     getBoundingClientRect() { return {left: 0, top: 0, width: 200, height: 100}; }
     focus() { document.activeElement = this; this.fire('focus'); }
@@ -32,10 +48,14 @@ function fixture(configuration = {}) {
     releasePointerCapture(id) { if (this.capture === id) this.capture = null; }
     contains(node) { return this.id === 'desktop-panel' && node.id === 'desktop-image'; }
     requestFullscreen() { document.fullscreenElement = this; return Promise.resolve(); }
-    fire(name, extra = {}) { for (const fn of [...(this.listeners[name] || [])]) fn(Object.assign({type:name, preventDefault() {}, stopImmediatePropagation() {}}, extra)); }
+    fire(name, extra = {}) {
+      for (const fn of [...(this.listeners[name] || [])]) fn.call(this, Object.assign({type:name, currentTarget:this, target:this,
+        preventDefault() {}, stopImmediatePropagation() {}}, extra));
+    }
   }
-  const $ = id => nodes[id] || (nodes[id] = new Element(id));
-  $('desktop-scale').value = 'fit'; $('desktop-keys').value = 'ControlLeft AltLeft Delete';
+  prepareElements(Element);
+  const $ = id => nodes[id] || new Element('div', id);
+  $('desktop-keys').value = 'ControlLeft AltLeft Delete';
   class Display {
     constructor(canvas) { this.canvas = canvas; this.rectangles = []; displays.push(this); }
     resize(w, h) { this.canvas.width = w; this.canvas.height = h; }
@@ -104,13 +124,15 @@ function fixture(configuration = {}) {
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     requestAnimationFrame: fn => setImmediate(fn), cancelAnimationFrame: clearImmediate,
     addEventListener(name, fn) { (listeners[name] ||= []).push(fn); }, confirm: () => true};
-  const context = {window, AbortController, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
+  const context = {window, document, AbortController, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
   vm.createContext(context);
-  for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
+  loadPreact(context); window.preact = context.preact;
+  for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop-ui.js', 'static/desktop.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
   const desktop = window.DeckLabDesktop.create({byId: $, fetch: window.DeckLabUI.fetch,
     getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick, clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
     stageCheckDelay: configuration.stageCheckDelay, seatRetryDelay: 10, ackTimeout: configuration.ackTimeout, settingsTimeout: configuration.settingsTimeout,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: clearImmediate});
+  $('desktop-scale').value = 'fit';
   cleanup.push(() => desktop.close());
   const frame = (sequence = 1, extra = {}) => Object.assign({type: 'frame', sequence, generation: 'display-1',
     frame_id: 'mode-1', width: 1000, height: 500, x: 0, y: 0, rect_width: 1000, rect_height: 500,
@@ -123,6 +145,7 @@ function fixture(configuration = {}) {
   }
   return {nodes, $, calls, sockets, displays, keyboards, desktop, frame, open, window, document, intervals,
     switchBoard() { view = {key: 'board-b', serial: 'SERIAL-B'}; desktop.refresh(view); },
+    edit(id, value, event = 'input') { $(id).value = value; $(id).fire(event); },
     clipboard: () => ({reads, writes, copied}), fireGlobal(name) { for (const fn of listeners[name] || []) fn(); }};
 }
 (async function () {
@@ -213,7 +236,8 @@ function fixture(configuration = {}) {
   assert.strictEqual(failure.$('desktop-error').hidden,false);assert.strictEqual(failure.$('desktop-error').open,false);
   assert.ok(failure.$('desktop-error-details').textContent.includes('0x00020008'));
   assert.ok(failure.$('desktop-error-details').textContent.includes('<script>'));
-  assert.strictEqual(failure.$('desktop-error-details').children.length,0,'details are text, never server-supplied markup');
+  assert.strictEqual(failure.$('desktop-error-details').children.filter(node => node.nodeType === 1).length,0,
+    'details are text, never server-supplied markup');
   failure.$('desktop-error-copy').fire('click');assert.ok(failure.clipboard().copied.includes('traceback'));
   failure.switchBoard();assert.strictEqual(failure.$('desktop-error').hidden,true);
   const f = fixture(), ws = await f.open(), $ = f.$;
@@ -434,11 +458,11 @@ function fixture(configuration = {}) {
   setup.$('desktop-services').value='rdp-service'; setup.$('desktop-services').fire('change');
   assert.strictEqual(setup.$('desktop-certificate-policy').value,'accept');
   assert.strictEqual(setup.$('desktop-pin-field').hidden,true);
-  setup.$('desktop-certificate-policy').value='pin';
-  setup.$('desktop-trust').checked=false;
-  setup.$('desktop-password').value='server-only'; setup.$('desktop-connection').fire('submit'); await tick();
+  setup.edit('desktop-certificate-policy', 'pin', 'change');
+  setup.$('desktop-trust').checked=false; setup.$('desktop-trust').fire('change');
+  setup.edit('desktop-password', 'server-only'); setup.$('desktop-connection').fire('submit'); await tick();
   assert.strictEqual(setup.calls.filter(x=>x.url==='/api/desktop/configure').length,0,'optional pins still need human trust');
-  setup.$('desktop-certificate-policy').value='accept';
+  setup.edit('desktop-certificate-policy', 'accept', 'change');
   setup.$('desktop-connection').fire('submit'); await tick(); await tick();
   const submitted=setup.calls.find(x=>x.url==='/api/desktop/configure').body;
   assert.strictEqual(submitted.candidate_id,'rdp-service');
@@ -475,6 +499,17 @@ function fixture(configuration = {}) {
   assert.strictEqual(lateSetup.$('desktop-host').value,'','late discovery never replaces the new board fields');
   assert.strictEqual(lateSetup.calls.filter(x=>x.url==='/api/desktop/open').length,0);
   lateSetup.desktop.close();
+  let receiveDiscovery;
+  const editing = fixture({setup:true,discovery:() => new Promise(resolve => {receiveDiscovery = resolve;})});
+  editing.desktop.refresh({key:'board-a',serial:'SERIAL-A'});
+  editing.$('b-desktop').fire('click'); await tick();
+  editing.edit('desktop-host', 'operator.example.test');
+  receiveDiscovery({candidates:[{id:'detected',provider:'rdp',host:'detected.example.test',port:3389}]});
+  await tick();
+  assert.strictEqual(editing.$('desktop-host').value, 'operator.example.test');
+  assert.strictEqual(editing.$('desktop-services').value, '');
+  assert.strictEqual(editing.calls.filter(x => x.url === '/api/desktop/configure').length, 0);
+  editing.desktop.close();
   const ended=fixture({closeFailure:404});await ended.open();
   ended.$('desktop-disconnect').fire('click');await tick();await tick();
   assert.ok(ended.$('desktop-status').textContent.includes('重新连接'),'a session the server already dropped still disconnects locally');
