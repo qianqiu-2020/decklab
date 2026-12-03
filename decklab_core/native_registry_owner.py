@@ -364,6 +364,12 @@ class NativeRegistryOwner:
                     if detail in ('无法识别用例字段', '请选择要编辑的 Shell 用例', '用例已更新，请重新打开后编辑',
                                   '用例已更新，重新选择后再运行', '用例库过大'):
                         raise TaskError(detail, status)
+                if ((operation == 'accept-board' and params.get('case_run') is not None)
+                        or (operation == 'board-state' and params.get('shell_case'))) and status in (400, 409, 413):
+                    detail = reply.get('detail')
+                    if detail in ('用例已更新，重新选择后再运行', '已保存的用例内容无效', 'invalid shell case result',
+                                  'invalid shell case transition', 'board task result too large'):
+                        raise TaskError(detail, status)
                 if (operation in ('image-download', 'image-prepare', 'flash-preview', 'control-download')
                         or operation == 'flash-prepare' and params['action'].startswith('ram-')):
                     detail = reply.get('detail')
@@ -834,10 +840,12 @@ class NativeRegistryOwner:
         reply = self._call('accept-board', request, mutates=True)
         return reply['task_id'], reply['replayed']
 
-    def match_board_request(self, actor, request_id, input_digest):
+    def match_board_request(self, actor, request_id, input_digest, *, kind=None):
         self._require_board_runtime()
-        return self._call('match-board-request', dict(actor=actor, request_id=request_id,
-                                                     input_digest=input_digest)).get('task_id')
+        request = dict(actor=actor, request_id=request_id, input_digest=input_digest)
+        if kind is not None:
+            request['kind'] = kind
+        return self._call('match-board-request', request).get('task_id')
 
     def titanx_evidence(self, action, **document):
         self._require_board_runtime()

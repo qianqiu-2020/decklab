@@ -147,6 +147,20 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		if count != 1 {
 			return false, stale
 		}
+		if snapshot.Kind == shellBoardTask {
+			if !binding.RecoveryRequired {
+				return false, unready
+			}
+			binding.RecoveryRequired = false
+			raw, err := json.Marshal(binding)
+			if err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE flash_details SET document=? WHERE task_id=?",
+				string(raw), req.TaskID); err != nil {
+				return false, err
+			}
+		}
 		for _, resource := range plan.Resources {
 			result, err = tx.ExecContext(ctx, `DELETE FROM flash_resource_holds
 				WHERE resource=? AND task_id=? AND state='recovery'`, resource, req.TaskID)

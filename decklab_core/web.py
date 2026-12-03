@@ -670,7 +670,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             staging = (route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
                        or route == '/api/artifact-create' and (not payload.get('target_id') or not payload.get('task_id')))
             flash_probe = (route == '/api/flash-target' and 'action' not in payload
-                           or route == '/api/flash-recovery' and bool(payload.get('target_id')))
+                           or route == '/api/flash-recovery' and (payload.get('target_id') or payload.get('attempt_id')))
             flash_review = (bool(payload.get('target_id')) and (route in ('/api/flash-plan', '/api/flash-stream')
                             or route == '/api/flash-selection' and payload.get('action') == 'skip-verification'))
             host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')

@@ -1361,9 +1361,23 @@ class FlashActions:
             if registry_owner is not None and registry_owner.supports_board:
                 if actor != 'web':
                     raise TaskError('only a human operator can confirm flash recovery', 403)
-                if not payload.get('target_id'):
-                    raise TaskError('select the original USB target for capability probe recovery', 409)
                 runtime = self.manager.tasks
+                if not payload.get('target_id'):
+                    if device is None or not device.serial or payload.get('serial') != device.serial:
+                        raise TaskError('select the original board for shell case recovery', 409)
+                    task = registry_owner.query(task_id=payload.get('id'), actor=actor, serial=device.serial)['task']
+                    binding = task.get('flash') or {}
+                    if (task['kind'] != 'board-test' or not binding.get('case_run')
+                            or binding.get('attempt_id') != payload.get('attempt_id')):
+                        raise TaskError('select the original board case attempt for recovery', 409)
+                    reason = payload.get('reason')
+                    confirmation = (task.get('result') or {}).get('recovery_confirmation', {})
+                    expected = task['updated']
+                    if (isinstance(reason, str) and confirmation.get('reason') == reason.strip()
+                            and confirmation.get('confirmed_stopped') is True):
+                        expected = confirmation.get('previous_updated', expected)
+                    task = runtime.recover_native_operation(task['id'], actor, expected, payload.get('confirm_stopped'), reason)
+                    return response(200, {'ok': True, 'task': task})
                 task = registry_owner.query(task_id=payload.get('id'), actor=actor, target_id=payload['target_id'])['task']
                 prepared = (task.get('flash') or {}).get('native_prepare') == 'native-storage-inventory-v1'
                 executing = (task.get('flash') or {}).get('native_execute') == 'native-ready-flash-v1'

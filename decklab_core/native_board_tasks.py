@@ -163,11 +163,11 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
 
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
                      request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
-                     resolve_flash_target=False):
+                     resolve_flash_target=False, case_run=None):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
-        if kind == 'adb-command' or (kind == 'ssh-command' and resources):
+        if kind in ('adb-command', 'board-test') or (kind == 'ssh-command' and resources):
             if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
                 raise TaskError('native board command requires one verified USB connection')
             port = resources[0].removeprefix('board-test-usb:')
@@ -179,6 +179,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             attachment['resolve_flash_target'] = True
         if remote is not None:
             attachment['remote'] = remote
+        if case_run is not None:
+            attachment['case_run'] = case_run
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
                                        connection_id=connection_id, request_id=request_id, input_digest=input_digest,
                                        active=active, limit=limit, closing=closing,
@@ -238,4 +240,28 @@ class NativeControlTaskStore(NativeDesktopTaskStore):
         if event == 'issue':
             document['proof'] = self.board_store.ownership.proof()
         return self.owner.board_state(task_id, event, control=True,
+                                      **{key: value for key, value in document.items() if value is not None})
+
+
+class NativeShellCaseTaskStore(NativeDesktopTaskStore):
+    def __init__(self, owner, board_store):
+        super().__init__(owner)
+        self.board_store = board_store
+
+    def update(self, task_id, *, result=None, progress=None):
+        return self._state(task_id, 'update', result=result, progress=progress)
+
+    def observed_case_step(self, task_id, result):
+        self._state(task_id, 'observed', result=result)
+
+    def finish_case_cleanup(self, task_id):
+        self._state(task_id, 'cleanup')
+
+    def _state(self, task_id, event, **document):
+        if event == 'issue':
+            document['proof'] = self.board_store.ownership.proof()
+        error = document.get('error')
+        if isinstance(error, str) and len(error.encode('utf-8', 'replace')) > 2048:
+            document['error'] = error.encode('utf-8', 'replace')[:2048].decode('utf-8', 'ignore')
+        return self.owner.board_state(task_id, event, shell_case=True,
                                       **{key: value for key, value in document.items() if value is not None})

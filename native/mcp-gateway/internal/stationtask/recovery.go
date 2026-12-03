@@ -65,7 +65,7 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 		if row.WorkerActive || !terminalForRecovery(row.State) || !sameRevision(&operation.Updated, operation.ExpectedUpdated) {
 			return recoveryPlan{Action: "changed"}
 		}
-		remote := row.Kind == "adb-command" || row.Kind == "ssh-command"
+		remote := row.Kind == adbBoardTask || row.Kind == sshBoardTask || row.Kind == shellBoardTask
 		if !operation.NeedsCleanup || !(remote || row.Kind == "serial-command" || strings.HasPrefix(row.Kind, "hardware-")) {
 			return recoveryPlan{Action: "missing"}
 		}

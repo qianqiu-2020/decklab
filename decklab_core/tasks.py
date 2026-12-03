@@ -1127,10 +1127,11 @@ class TaskManager:
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False, offline=False, remote=None,
-                    resolve_flash_target=False):
+                    resolve_flash_target=False, case_run=None):
         native = self.registry_owner is not None
         control = kind in BOARD_CONTROL_TASK_KINDS
-        if native and (not self.registry_owner.supports_board or (kind not in BOARD_COMMAND_TASK_KINDS and not control)
+        shell_case = kind == 'board-test' and case_run is not None
+        if native and (not self.registry_owner.supports_board or (kind not in BOARD_COMMAND_TASK_KINDS and not control and not shell_case)
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):
@@ -1143,9 +1144,13 @@ class TaskManager:
                 if control:
                     from .native_board_tasks import NativeControlTaskStore
                     context_store = NativeControlTaskStore(self.registry_owner, self.store)
+                elif shell_case:
+                    from .native_board_tasks import NativeShellCaseTaskStore
+                    context_store = NativeShellCaseTaskStore(self.registry_owner, self.store)
+                case_fields = {'case_run': case_run} if shell_case else {}
                 task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
                     request_id, input_digest, len(self._active), self.max_active, self._closing,
-                    offline=offline, remote=remote, resolve_flash_target=resolve_flash_target)
+                    offline=offline, remote=remote, resolve_flash_target=resolve_flash_target, **case_fields)
                 if replayed:
                     return self.store.get(task_id)
             else:

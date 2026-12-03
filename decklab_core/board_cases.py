@@ -627,6 +627,8 @@ class BoardCase:
         return 'uncertain', '观察超时，本轮证据不足'
 
     def run(self, context):
+        from .native_board_tasks import NativeShellCaseTaskStore
+        native = isinstance(context.store, NativeShellCaseTaskStore)
         recent, completed = [], 0
         result = {'case': self.case, 'completed_rounds': 0, 'recent_rounds': recent}
         if self.case not in CASES:
@@ -695,7 +697,8 @@ class BoardCase:
                                                            '--property=RuntimeMaxSec=230s', '/usr/bin/python3', '-c', script,
                                                            target_case, self.row['uart'], tag, self.serial, before['boot_id'],
                                                            *arguments])
-                        context.issued()
+                        if not native:
+                            context.issued()
                         if step is not None:
                             row['commands'].append(current)
                             result.update(current_command=index, total_commands=len(steps))
@@ -706,7 +709,10 @@ class BoardCase:
                                    'round': number, 'exit_code': None,
                                    'serial_window': {'connection_id': evidence.connection, 'start_off': evidence.offset}}
                         result['adb_receipt'] = receipt
-                        context.store.update(context.id, result=result)
+                        if native:
+                            context.issued(result)
+                        else:
+                            context.store.update(context.id, result=result)
                         in_flight = True
                         try:
                             submitted = self.command('-t', endpoint, 'shell', payload)
@@ -725,7 +731,8 @@ class BoardCase:
                                                reason='临时服务启动失败：' + rejected[0][:220])
                                 in_flight = False
                                 receipt.update(state='rejected', exit_code=submitted.returncode)
-                                context.mark_outcome('not-issued' if index == 1 else 'observed')
+                                if not native:
+                                    context.mark_outcome('not-issued' if index == 1 else 'observed')
                             else:
                                 receipt['state'] = 'unconfirmed'
                         except (OSError, subprocess.TimeoutExpired) as error:
@@ -742,10 +749,12 @@ class BoardCase:
                         if in_flight:
                             current['status'], current['reason'] = self.observe(tag, before, baseline, evidence, current, **observation)
                             in_flight = not current.get('round_finished', False)
+                        if native and not in_flight:
+                            context.store.observed_case_step(context.id, result)
                         if evidence.incomplete and current['status'] == 'passed':
                             current.update(status='uncertain', reason='原串口证据有缺口')
                         if step is not None:
-                            if current.get('round_finished'):
+                            if current.get('round_finished') and not native:
                                 context.mark_outcome('observed')
                             row.update(status=current['status'], reason=current['reason'], service=unit,
                                        trigger=current['trigger'], boot_after=current.get('boot_after'))
@@ -779,7 +788,8 @@ class BoardCase:
                 if row['status'] == 'passed':
                     completed += 1
                     expected_boot = row.get('boot_after')
-                    context.mark_outcome('observed')
+                    if not native:
+                        context.mark_outcome('observed')
                 else:
                     first_issue = row
                 report.write((json.dumps(row, ensure_ascii=False) + '\n').encode())
@@ -819,7 +829,9 @@ class BoardCase:
                 report.close()
             if serial_log:
                 serial_log.close()
-            if in_flight:
+            if native:
+                context.store.finish_case_cleanup(context.id)
+            elif in_flight:
                 self.maintenance.keep_recovery(context.id)
                 FlashStore(self.manager.store).update_details(context.id, {'recovery_required': True})
             else:
@@ -855,7 +867,11 @@ def start(manager, device, payload, actor):
         inputs['case_revision'] = revision
     digest = manager.tasks.store.request_digest(inputs)
     validate_request(request_id, digest)
-    previous = FlashStore(manager.store).find_request(actor, request_id, digest)
+    registry_owner = getattr(manager.tasks, 'registry_owner', None)
+    if registry_owner is None:
+        previous = FlashStore(manager.store).find_request(actor, request_id, digest)
+    else:
+        previous = registry_owner.match_board_request(actor, request_id, digest, kind='board-test')
     if previous is not None:
         return manager.tasks.store.get(previous)
     if not executable:
@@ -870,7 +886,6 @@ def start(manager, device, payload, actor):
         raise TaskError('软件重启老化用例需要配置预期的启动环境', 409)
     custom = None
     if custom_case:
-        registry_owner = getattr(manager.tasks, 'registry_owner', None)
         if registry_owner is not None:
             custom = dict(registry_owner.board_case_library('lookup', id=case, revision=revision), kind='shell')
         else:
@@ -884,6 +899,9 @@ def start(manager, device, payload, actor):
     if manager.hardware.board_tests.get(device.serial) != registered:
         raise TaskError('板卡用例接线已变化', 409)
     operation = BoardCase(manager, device, row, case, rounds, seconds, executable, custom=custom)
+    case_fields = {}
+    if registry_owner is not None and custom_case:
+        case_fields['case_run'] = {'id': case, 'revision': revision, 'rounds': rounds, 'seconds': seconds}
     return manager.tasks.start_board('board-test', actor, payload.get('client_id', ''), device.serial, operation.run,
         request_id=request_id, input_digest=digest, details={'attempt_id': request_id}, resources=['board-test-usb:' + row['usb_port']],
-        maintenance=operation.maintenance, connection_id=device.connection_id, tracks_outcome=True)
+        maintenance=operation.maintenance, connection_id=device.connection_id, tracks_outcome=True, **case_fields)
