@@ -36,7 +36,7 @@ _BOARD_DENIALS = frozenset((
     'execution lease is stale', 'execution lease requires recovery', 'board execution is owned by another client',
     'current execution lease is required', 'board operation or recovery hold is active', 'board task is still active',
     'board execution lease no longer matches the accepted task', 'board task no longer owns both resources',
-    'board or USB endpoint is reserved by another task',
+    'board or USB endpoint is reserved by another task', 'pending UART is reserved for slot identification',
 ))
 _BOARD_IDENTITY_ERRORS = frozenset((
     'connection already belongs to another board; prepare a board switch first',

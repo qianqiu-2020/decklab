@@ -41,6 +41,36 @@ class InputOwnershipTests(unittest.TestCase):
             self.transactions.release(owner['id'], 'one')
             self.assertEqual(self.actions.execute('session-send', {'data': 'x'}, self.device, 'two').status, 200)
 
+    def test_native_web_uart_rechecks_the_same_board_path_and_lease_before_write(self):
+        from decklab_core.board_ownership import ownership_for
+        from decklab_core.tasks import TaskError
+
+        registry = mock.Mock(supports_board=True)
+        tasks = types.SimpleNamespace(registry_owner=registry, _lock=threading.RLock(),
+                                      store=types.SimpleNamespace())
+        self.device.manager = types.SimpleNamespace(store=None, tasks=tasks)
+        self.device.board = types.SimpleNamespace(serial='fixture-board', archive_path='fixture-board')
+        owner = ownership_for(self.device.manager)
+        proof = {'id': 'a' * 32, 'generation': 3, 'token': 'b' * 40}
+        connection = self.device.connection_id
+        cancel = threading.Event()
+        with owner.scope('web', 'page-1', proof), self.transactions.actor_scope(
+                'web', 'page-1', web_serial_input=True), self.transactions.task_scope(cancel, connection, self.device.stop):
+            self.transactions.check_owner('web', registry_wait_outside_maintenance=True)
+            check = mock.call('serial-write-access', serial='fixture-board', actor='web', client_id='page-1',
+                              proof=proof, connection_id=connection, uart_path=self.device.by_path)
+            self.assertEqual(registry.board_lease.call_args_list, [check])
+            registry.board_lease.side_effect = TaskError('board execution is owned by another client', 423)
+            with self.assertRaises(TransactionError) as denied:
+                self.transactions.check_owner('web', registry_wait_outside_maintenance=True, recheck_registry=True)
+            self.assertEqual(denied.exception.status, 423)
+            self.assertEqual(registry.board_lease.call_args_list, [check, check])
+            cancel.set()
+            with self.assertRaises(TransactionError) as stopped:
+                self.transactions.check_owner('web', registry_wait_outside_maintenance=True, recheck_registry=True)
+            self.assertEqual(stopped.exception.code, 'cancelled')
+            self.assertEqual(registry.board_lease.call_count, 2)
+
     def test_probe_transfer_and_direct_command_cannot_bypass_reservation(self):
         self.transactions.claim('owner')
         with mock.patch.object(self.device, '_run_cmd_locked') as command:

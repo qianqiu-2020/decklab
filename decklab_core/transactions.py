@@ -113,19 +113,28 @@ class SerialTransactions:
     def check_owner(self, actor, client_id=None, *, include_uart=True, registry_wait_outside_maintenance=False,
                     recheck_registry=False):
         self._check_actor(actor)
-        if registry_wait_outside_maintenance:
-            self.check_maintenance(registry_wait_outside_maintenance=True, recheck_registry=recheck_registry)
-        else:
-            self.check_maintenance()
         client_id = self.client_id if client_id is None else client_id
         from .board_ownership import ownership_for
         manager = getattr(self.device, 'manager', None)
         board_owner = ownership_for(manager)
         native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
-        # Python maintenance already checked the scoped lease. The native
-        # maintenance call only checked task holds, so it still needs the lease check.
-        if board_owner is not None and (native is not None or not board_owner.matches_scope(actor, client_id)):
-            board_owner.check(self.device.serial, actor, client_id)
+        task = getattr(self._local, 'task', None)
+        # Only an interactive Web request can use the paired check. A task
+        # needs its own hold exemption and an unknown board has no lease row.
+        native_web_input = (getattr(native, 'supports_board', False) is True and self.device.serial
+                            and actor == self.source_actor == 'web' and registry_wait_outside_maintenance
+                            and getattr(self._local, 'web_serial_input', False)
+                            and (task is None or not task[3]))
+        if native_web_input:
+            self.check_task_attachment()
+            board_owner.check_serial_write(self.device.serial, client_id, self.device.connection_id,
+                                           self.device.by_path)
+        else:
+            self.check_maintenance(registry_wait_outside_maintenance=registry_wait_outside_maintenance,
+                                   recheck_registry=recheck_registry)
+            # Python maintenance already checked the scoped lease.
+            if board_owner is not None and (native is not None or not board_owner.matches_scope(actor, client_id)):
+                board_owner.check(self.device.serial, actor, client_id)
         if not include_uart:
             return
         with self._state_lock:

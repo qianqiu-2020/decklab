@@ -13,7 +13,9 @@ from .transactions import TransactionError
 _LEASE_CODES = {'execution lease is stale': 'stale-lease', 'execution lease requires recovery': 'lease-recovery',
                 'current execution lease is required': 'lease-required',
                 'invalid fleet allocation': 'invalid-lease', 'fleet allocation deadline passed': 'not-issued',
-                'board operation or recovery hold is active': 'busy', 'board task is still active': 'busy'}
+                'board operation or recovery hold is active': 'busy', 'board task is still active': 'busy',
+                'pending UART is reserved for slot identification': 'busy',
+                'board connection identity changed': 'stale'}
 
 
 class NativeBoardOwnership(BoardInputOwnership):
@@ -52,6 +54,10 @@ class NativeBoardOwnership(BoardInputOwnership):
         if serial or connection_id:
             self._lease('serial-access', serial, 'service', '', task_id=task_id, connection_id=connection_id,
                         **({'uart_path': uart_path} if uart_path else {}))
+
+    def check_serial_write(self, serial, client_id, connection_id, uart_path):
+        self._lease('serial-write-access', serial, 'web', client_id, proof=self.proof(),
+                    connection_id=connection_id, uart_path=uart_path)
 
     def current(self, serial):
         if not serial:

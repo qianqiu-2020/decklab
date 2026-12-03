@@ -95,7 +95,8 @@ func validBoardLeaseProof(proof *boardLeaseProof) bool {
 }
 
 func validateBoardLeaseRequest(req boardLeaseRequest) error {
-	pendingUART := req.Action == "serial-access" && taskReceiptID.MatchString(req.ConnectionID)
+	boundUART := taskReceiptID.MatchString(req.ConnectionID)
+	pendingUART := req.Action == "serial-access" && boundUART
 	if req.Serial == "" && !pendingUART || len(req.Serial) > 100 || req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 ||
 		utf8.RuneCountInString(req.ClientID) > 80 || utf8.RuneCountInString(req.ConnectionID) > 80 {
 		return &QueueFailure{400, "invalid execution lease target"}
@@ -118,15 +119,20 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 			(req.ConnectionID != "" && !pendingUART) {
 			return &QueueFailure{400, "invalid serial maintenance check"}
 		}
+	case "serial-write-access":
+		if req.Actor != "web" || !boundUART || req.UARTPath == "" {
+			return &QueueFailure{400, "invalid serial write access check"}
+		}
 	case "release", "check", "status":
 	default:
 		return &QueueFailure{400, "invalid execution lease action"}
 	}
+	allowsUARTPath := boundUART && (pendingUART || req.Action == "serial-write-access")
 	if req.TaskID != "" && req.Action != "serial-access" || req.UARTPath != "" &&
-		(!pendingUART || !validIdentityPath(req.UARTPath) || strings.ContainsFunc(req.UARTPath, unicode.IsControl)) {
+		(!allowsUARTPath || !validIdentityPath(req.UARTPath) || strings.ContainsFunc(req.UARTPath, unicode.IsControl)) {
 		return &QueueFailure{400, "invalid serial maintenance check"}
 	}
-	if req.Action == "check" && req.Required && req.Proof == nil {
+	if (req.Action == "check" || req.Action == "serial-write-access") && req.Required && req.Proof == nil {
 		return &QueueFailure{423, "current execution lease is required"}
 	}
 	if ((req.Action == "renew" || req.Action == "release") && req.Proof == nil) ||
@@ -485,11 +491,21 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	}
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
-		if req.Action == "serial-access" {
+		if req.Action == "serial-access" || req.Action == "serial-write-access" {
 			if err := checkPendingSlotUART(ctx, tx, req.ConnectionID, req.TaskID, req.UARTPath); err != nil || req.Serial == "" {
 				return boardLeaseReply{}, err
 			}
-			return boardLeaseReply{}, checkBoardHoldsExcept(ctx, tx, req.Serial, req.TaskID, req.ConnectionID)
+			if err := checkBoardHoldsExcept(ctx, tx, req.Serial, req.TaskID, req.ConnectionID); err != nil || req.Action == "serial-access" {
+				return boardLeaseReply{}, err
+			}
+			if err := desktopValidateTarget(ctx, tx, req.ConnectionID, req.Serial); err != nil {
+				var failure *QueueFailure
+				if errors.As(err, &failure) && failure.Status == 409 {
+					return boardLeaseReply{}, &QueueFailure{409, "board connection identity changed"}
+				}
+				return boardLeaseReply{}, err
+			}
+			req.Action = "check"
 		}
 		now := desktopJournalTime()
 		row, expired, err := readBoardLease(ctx, tx, req.Serial, now)

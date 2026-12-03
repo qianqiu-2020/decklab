@@ -93,6 +93,67 @@ func boardLeaseFixture(t *testing.T) (*sql.Conn, boardLeaseRequest) {
 		Actor: board.Actor, ClientID: board.ClientID, TTL: 30}
 }
 
+func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
+	conn, claim := boardLeaseFixture(t)
+	ctx := t.Context()
+	claim.ConnectionID = strings.Repeat("a", 24)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE connection_identities SET connection_id=?", claim.ConnectionID)
+	exec("CREATE TABLE flash_details(task_id TEXT PRIMARY KEY, document TEXT)")
+	issued, err := mutateBoardLease(ctx, conn, claim)
+	if err != nil || issued.ExecutionLease == nil {
+		t.Fatalf("claim did not create a lease: %v", err)
+	}
+	request := boardLeaseRequest{Action: "serial-write-access", Actor: "web", Serial: claim.Serial,
+		ClientID: claim.ClientID, ConnectionID: claim.ConnectionID, UARTPath: "usb-board-fixture",
+		Proof: issued.ExecutionLease}
+	if _, err := mutateBoardLease(ctx, conn, request); err != nil {
+		t.Fatal(err)
+	}
+	other := request
+	other.ClientID = "another-page"
+	_, err = mutateBoardLease(ctx, conn, other)
+	checkDesktopFailure(t, err, 423)
+	other = request
+	other.TaskID = strings.Repeat("b", 24)
+	_, err = mutateBoardLease(ctx, conn, other)
+	checkDesktopFailure(t, err, 400)
+	exec("INSERT INTO tasks(id,kind,state) VALUES('rescue-hold',?,'interrupted')", serialRescueKind)
+	physicalResource := (uartIdentifyAttachment{Path: request.UARTPath}).pathResource()
+	exec("INSERT INTO flash_resource_holds VALUES(?, 'rescue-hold', 'recovery', 1)", physicalResource)
+	_, err = mutateBoardLease(ctx, conn, request)
+	if err == nil || err.Error() != "pending UART is reserved for slot identification" {
+		t.Fatalf("UART path hold was lost: %v", err)
+	}
+	exec("DELETE FROM flash_resource_holds")
+	exec("INSERT INTO flash_resource_holds VALUES(?, 'rescue-hold', 'recovery', 1)", "board:"+claim.Serial)
+	_, err = mutateBoardLease(ctx, conn, request)
+	if err == nil || err.Error() != "board operation or recovery hold is active" {
+		t.Fatalf("board hold was lost: %v", err)
+	}
+	exec("DELETE FROM flash_resource_holds")
+	exec("INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,1,'web','serial-attachment-retired',?)",
+		request.Serial, request.ConnectionID)
+	connectionReply, err := mutateBoardLease(ctx, conn, request)
+	checkDesktopFailure(t, err, 409)
+	if connectionReply.InputOwner != nil {
+		t.Fatal("retired attachment returned an authorized owner")
+	}
+	exec("DELETE FROM events WHERE action='serial-attachment-retired'")
+	exec("UPDATE board_input_owners SET expires=1")
+	_, err = mutateBoardLease(ctx, conn, request)
+	checkDesktopFailure(t, err, 423)
+	var state string
+	if err := conn.QueryRowContext(ctx, "SELECT state FROM board_input_owners").Scan(&state); err != nil || state != "recovery" {
+		t.Fatalf("expired lease was not fenced: %q, %v", state, err)
+	}
+}
+
 func TestBoardLeaseForRegisteredRedfishDoesNotInventUARTAttachment(t *testing.T) {
 	conn, req := boardLeaseFixture(t)
 	if _, err := conn.ExecContext(t.Context(), "ALTER TABLE boards ADD COLUMN info TEXT"); err != nil {
