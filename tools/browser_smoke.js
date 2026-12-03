@@ -24,6 +24,7 @@ const boardControlFixture = process.argv.includes('--board-control-only')
   ? require('./browser_board_control').fixture() : null;
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
 const fastSource = process.argv.includes('--fast-source-only') ? require('./browser_fast_source').fixture() : null;
+const eeprom = process.argv.includes('--flash-eeprom-only') ? require('./browser_flash_eeprom').fixture() : null;
 const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
@@ -68,6 +69,7 @@ const server = http.createServer((req, res) => {
     const deferred = probeSettingsReplies[req.method].shift();
     if (deferred) deferred(reply); else reply();
   }
+  if (eeprom?.serve(req, res, u, json)) return;
   if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
   if (req.method === 'POST') {
     posts.push(u.pathname);
@@ -323,6 +325,11 @@ let chrome, ws;
   if (clipboardWrites) {
     serialPayload = 'clipboard-fixture\r\n\x1b[?2004h';
     await require('./browser_terminal_clipboard')({evaluate,rpc,out,posts,writes:clipboardWrites});
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (eeprom) {
+    await require('./browser_flash_eeprom').run({evaluate, rpc, ws, out, mock:eeprom, posts});
     assert.deepEqual(errors, []);
     return;
   }

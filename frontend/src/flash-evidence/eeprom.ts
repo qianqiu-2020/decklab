@@ -1,0 +1,160 @@
+// EEPROM identity uses a physical USB attachment. Boot order uses the active storage inspection task.
+(function (browser: Window) {
+  'use strict';
+  const {h, Fragment, render} = browser.preact;
+  const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
+  const saving = '正在保存 EEPROM…', verified = '已回读校验，下次启动生效。';
+  const uncertain = '保存结果未确认，请重新读取设备存储。', reread = '请重新检测 USB 后读取板载身份。';
+  type Field = 'mac' | 'serial';
+  interface USB {port_path?: number[]}
+  interface Board {target_id?: string; target_generation?: string; usb?: USB; present?: boolean; serial?: string}
+  interface Reading {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
+  interface ReadTask {id: string}
+  interface Priority {state: string; verify_result?: string}
+  interface Task {id: string; state: string; flash?: {resolved_serial?: string; boot_priority_change?: Priority;
+    storage_inventory?: {priority_source?: string; boot_priority_editable?: boolean}}}
+  interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string; identitySupported: boolean; selecting: boolean}
+  interface Options {
+    byId(id: string): HTMLElement;
+    context(): Context;
+    port(board: Board): string;
+    scope(board: Board): object;
+    requestId(): string;
+    current(board: Board, sequence: number): boolean;
+    busy(value: boolean): void;
+    invalidate(): void;
+    observe(job: Task, board: Board, sequence: number): void;
+    status(message: string, failed?: boolean): void;
+    client: {
+      request(route: '/api/flash-target', payload: object): Promise<{task: ReadTask}>;
+      request(route: '/api/flash-selection', payload: object): Promise<{task?: Task; change?: Priority}>;
+      watch(task: ReadTask, context: {key: string}, update: null, current: () => boolean): Promise<Reading | null>;
+    };
+  }
+  interface IdentityProps {
+    location: string; disabled: boolean; current?: Reading; field: Field; value: string; hint: string; note: string;
+    input(): void; change(): void; read(): void; save(): void;
+  }
+  function IdentityEditor(p: IdentityProps) {
+    return h(Fragment,null,
+      h('summary',null,'修改板载序列号或 MAC'), h('p',{id:'fl-identity-location',class:'fl-hint'},p.location),
+      h('button',{type:'button',id:'fl-identity-read',disabled:p.disabled,onClick:p.read},'读取板载身份'),
+      h('div',{id:'fl-identity-editor',hidden:!p.current},
+        h('p',{id:'fl-identity-current',class:'log-note','data-i18n-ignore':''},p.current ? 'SN '+(p.current.serial||'—')+' · MAC '+(p.current.mac||'—') : ''),
+        h('div',{class:'fl-discovery'},
+          h('label',{class:'ft-field'},'修改字段',h('select',{id:'fl-identity-field',value:p.field,onChange:p.change},
+            h('option',{value:'serial'},'板卡序列号'), h('option',{value:'mac'},'以太网基础 MAC'))),
+          h('label',{class:'ft-field'},'新值',h('input',{id:'fl-identity-value',type:'text',autoComplete:'off',spellcheck:false,maxLength:32,
+            'aria-describedby':'fl-identity-current fl-identity-hint',value:p.value,onInput:p.input}))),
+        h('button',{type:'button',id:'fl-identity-save',class:'pri',disabled:!p.current || p.disabled || !!p.hint,onClick:p.save},'确认修改'),
+        h('span',{id:'fl-identity-hint',class:'log-note',role:'status',hidden:!p.hint},tr(p.hint))),
+      h('p',{id:'fl-identity-status',class:'log-note',role:'status'},p.note));
+  }
+  interface BootProps {disabled: boolean; value: string; saved: string; note: string; change(): void; save(): void}
+  function BootEditor(p: BootProps) {
+    return h(Fragment,null,h('summary',null,'修改板上启动介质'),
+      h('label',{class:'ft-field'},'EEPROM 优先启动介质',h('select',{id:'fl-boot-priority',value:p.value,disabled:p.disabled,onChange:p.change},
+        h('option',{value:''},'请选择'),h('option',{value:'UFS'},'UFS'),h('option',{value:'SSD'},'SSD / NVMe'),
+        h('option',{value:'MMC'},'eMMC / SD'),h('option',{value:'USB'},'USB'))),
+      h('button',{type:'button',id:'fl-boot-save',disabled:p.disabled || !p.value || p.saved===p.value,onClick:p.save},'保存到 EEPROM'),
+      h('span',{id:'fl-boot-status',class:'log-note',role:'status'},tr(p.note)));
+  }
+  function mountEEPROM(options: Options) {
+    const $ = options.byId, identity = $('fl-identity'), boot = $('fl-boot-config');
+    const valueOf = (id: string) => ($(id) as HTMLInputElement).value;
+    let attachment: Board | null = null, generation: string | undefined;
+    let receipt: {id: string; result: Reading} | undefined, note = '', draft = '', field: Field = 'serial';
+    let bootValue = '', bootRequest: {job: string; value: string; expected: string; request_id: string} | undefined;
+    function showIdentity() {
+      const {board,flow,identitySupported,busy,task} = options.context();
+      if (attachment !== board || generation !== board?.target_generation) {
+        attachment = board; generation = board?.target_generation; receipt = undefined; draft = note = '';
+      }
+      const active = task?.state === 'running' || task?.state === 'queued';
+      const location = board?.target_id && options.port(board);
+      identity.hidden = flow !== 'normal' || !identitySupported;
+      const disabled = identity.hidden || busy || active || !location || !generation || board?.present === false;
+      const current = receipt?.result, value = draft.trim();
+      const unchanged = current && (field === 'mac' ? current.mac.toLowerCase() === value.toLowerCase() : current.serial === value);
+      const hint = !current || disabled ? '' : !value ? '请输入新的序列号或 MAC 地址。' : unchanged ? '新值与板上当前值相同，无需写入。' : '';
+      render(h(IdentityEditor,{location:location ? location+' · '+tr(active ? '请先结束当前刷机准备或等待任务完成。' : '修改仅作用于此 USB 口上的板卡。')
+        : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'), disabled, current, field, value:draft, hint, note,
+        input:() => { draft = valueOf('fl-identity-value'); showIdentity(); },
+        change:() => { field = valueOf('fl-identity-field') === 'mac' ? 'mac' : 'serial'; draft=''; showIdentity(); },
+        read:() => editIdentity(false), save:() => editIdentity(true)}), identity);
+    }
+    async function editIdentity(writing: boolean) {
+      const {board,sequence} = options.context(), previous = receipt;
+      if (!board?.target_id || !board.target_generation || !($('flash-dialog') as HTMLDialogElement).open
+          || ($(writing ? 'fl-identity-save' : 'fl-identity-read') as HTMLButtonElement).disabled) return;
+      const target = board.target_id, before = board.target_generation, action = writing ? 'eeprom-save' : 'eeprom-read';
+      const payload = {actor:'web',target_id:target,target_generation:before,action,request_id:options.requestId()};
+      const port = board.usb?.port_path?.join('.'), changedField = field, value = draft.trim();
+      if (writing) {
+        if (!previous || previous.result.target_generation !== before) return;
+        const label = tr(changedField === 'serial' ? '板卡序列号' : '以太网基础 MAC');
+        if (!browser.confirm(options.port(board)+'\n'+label+'  '+(previous.result[changedField]||'—')+' → '+value)) return;
+        Object.assign(payload,{field:changedField,value,read_id:previous.id});
+      }
+      receipt = undefined; note = tr(writing ? saving : '正在读取板载身份…'); options.busy(true);
+      const current = () => options.current(board,sequence) && board.target_generation === before;
+      try {
+        const {task} = await options.client.request('/api/flash-target',payload);
+        if (!current()) return;
+        const result = await options.client.watch(task,{key:''},null,current);
+        if (!result || !current()) return;
+        if (!task.id || result.operation !== action || result.target_id !== target || !result.target_generation
+            || typeof result.mac !== 'string' || typeof result.serial !== 'string' || !Array.isArray(result.usb?.port_path)
+            || !result.usb.port_path.length || port && result.usb.port_path.join('.') !== port
+            || writing && (result.verify_result !== 'verified' || result[changedField] !== (changedField === 'mac' ? value.toLowerCase() : value)))
+          throw new Error(tr(writing ? uncertain : '任务响应与请求不匹配'));
+        board.target_generation = generation = result.target_generation; board.usb = result.usb; draft = '';
+        if (writing || before !== generation) { board.serial = ''; options.invalidate(); }
+        if (writing) note = tr('已回读校验。请重启板卡并重新识别。');
+        else { receipt = {id:task.id,result}; note = ''; }
+      } catch (error) {
+        if (current()) note = (error instanceof Error ? error.message : String(error))+' · '+tr(reread);
+      } finally { if (options.current(board,sequence)) options.busy(false); }
+    }
+    function priority(task: Task | null) {
+      const source = task?.flash?.storage_inventory?.priority_source || '';
+      return source.startsWith('eeprom:') ? source.slice(7) : '';
+    }
+    function showBoot(resetValue = false) {
+      const {board,flow,task,selecting,busy} = options.context();
+      const change = task?.flash?.boot_priority_change, saved = priority(task);
+      if (resetValue) bootValue = saved;
+      boot.hidden = flow === 'fast' || !task?.flash?.storage_inventory?.boot_priority_editable;
+      const confirmed = change?.state === 'completed' && change.verify_result === 'verified';
+      const disabled = boot.hidden || busy || !selecting || !!change && !confirmed;
+      render(h(BootEditor,{disabled,value:bootValue,saved,note:!change ? '下次启动生效。' : confirmed ? verified : change.state==='running' ? saving : uncertain,
+        change:() => { bootValue = valueOf('fl-boot-priority'); showBoot(); },save:savePriority}),boot);
+      const serial = task?.flash?.resolved_serial || board?.serial;
+      const label = $('fl-eeprom-identity'); label.hidden = !serial; label.textContent = serial ? 'SN '+serial : ''; label.dataset.i18nIgnore='';
+    }
+    async function savePriority() {
+      const {board,sequence,task} = options.context();
+      if (!board || !task || !($('flash-dialog') as HTMLDialogElement).open || ($('fl-boot-save') as HTMLButtonElement).disabled) return;
+      const expected = priority(task) || '-';
+      if (!bootRequest || bootRequest.job !== task.id || bootRequest.value !== bootValue || bootRequest.expected !== expected)
+        bootRequest = {job:task.id,value:bootValue,expected,request_id:options.requestId()};
+      const {value,request_id} = bootRequest;
+      const current = () => options.current(board,sequence) && options.context().task?.id === task.id;
+      options.busy(true); options.status(saving);
+      try {
+        const result = await options.client.request('/api/flash-selection',Object.assign(options.scope(board),
+          {id:task.id,action:'boot-priority',value,expected,request_id}));
+        if (!current()) return;
+        if (result.task?.id !== task.id) throw new Error(tr(uncertain));
+        const change = result.change || result.task.flash?.boot_priority_change;
+        options.observe(result.task,board,sequence);
+        if (change?.state !== 'completed' || change.verify_result !== 'verified') throw new Error(tr(uncertain));
+        bootRequest = undefined; options.status(verified);
+      } catch (error) { if (current()) options.status(error instanceof Error ? error.message : String(error),true); }
+      finally { if (options.current(board,sequence)) options.busy(false); }
+    }
+    function resetBoot() { bootRequest = undefined; bootValue = ''; boot.hidden = true; }
+    return {showIdentity,showBoot,resetBoot};
+  }
+  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence,{mountEEPROM});
+})(window);

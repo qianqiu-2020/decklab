@@ -21,6 +21,13 @@
           current:function () { return draft === board?.fastDraft && pick === draft.pick && epoch === downloadEpoch && flow === 'fast'; }};
       }
     });
+    var eeprom = global.DeckLabFlashEvidence.mountEEPROM({
+      byId:$, client:client, requestId:id, scope:scope, current:same, port:usbPortLabel, observe:observe, status:status,
+      context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy,
+        identitySupported:(capabilities || board)?.eeprom_identity_supported === true, selecting:!!task && awaitingSelection(task)}; },
+      busy:function (value) { busy = value; updateControls(); },
+      invalidate:function () { capabilities = null; invalidatePlan(); }
+    });
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format);
     var evidence = global.DeckLabFlashEvidence.mount({
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
@@ -47,8 +54,6 @@
     var pendingDelete = null, sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
     var downloadTask = null, downloadTimer = null, downloadRequest = null, downloadRetry = false;
     var renderedBackup = '', automaticDownloadIdentity = '';
-    var identityRead = null, identityTarget = null;
-    var bootPriorityRequest = null;
     var previewTask = null, previewRequestId = '';
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
     var imagePreparations = Object.create(null), imagePreparationCancels = new Set(), rememberedImage = null;
@@ -650,7 +655,7 @@
       var available = capabilities && capabilities.supported !== false && !(board && board.observingTask);
       var preparable = preparationPending();
       var active = task && ['queued', 'running'].indexOf(task.state) !== -1;
-      updateIdentityControls(active);
+      eeprom.showIdentity();
       var selecting = active && awaitingSelection(task) && task.id !== confirmedTaskId && !(task.flash || {}).selection_request;
       var readingStorage = flow === 'normal' && isStorageRead(task);
       var fastInventoryTask = flow === 'fast' && task?.flash?.operation === 'storage-inventory';
@@ -784,7 +789,7 @@
         : ['failed','interrupted'].includes(firmwarePreparation?.state) ? firmwarePreparation.error || '配套固件准备失败'
         : cancellingImage(firmwarePreparation) ? '正在取消配套固件准备…' : '正在准备配套固件…');
       renderCurrentNOR();
-      updateBootControls();
+      eeprom.showBoot();
       $('fl-task-details').hidden = !task;
       var fastRead = flow === 'fast';
       $('fl-read-nor').disabled = fastRead ? $('fl-fast-read-disks').disabled
@@ -947,111 +952,10 @@
         return;
       }
       var signature = JSON.stringify(inventory);
-      if (signature === box.dataset.signature) { updateBootControls(); return; }
+      if (signature === box.dataset.signature) { eeprom.showBoot(); return; }
       box.dataset.signature = signature;
-      $('fl-boot-priority').value = (inventory.priority_source || '').startsWith('eeprom:') ? inventory.priority_source.slice(7) : '';
-      updateBootControls();
+      eeprom.showBoot(true);
       readout.showSystem(inventory, flow === 'fast' ? $('fl-fast-storage').value : undefined);
-    }
-    function updateIdentityControls(active) {
-      var panel = $('fl-identity');
-      panel.hidden = flow !== 'normal' || (capabilities || board)?.eeprom_identity_supported !== true;
-      if (identityTarget !== board) {
-        identityTarget = board; identityRead = null;
-        $('fl-identity-value').value = ''; $('fl-identity-status').textContent = '';
-      }
-      var location = board?.target_id && usbPortLabel(board);
-      $('fl-identity-location').textContent = !location
-        ? translate('请让目标板进入下载模式，再按物理 USB 位置选择设备。')
-        : location + ' · ' + translate(active ? '请先结束当前刷机准备或等待任务完成。' : '修改仅作用于此 USB 口上的板卡。');
-      $('fl-identity-read').disabled = panel.hidden || busy || active || !location || board?.present === false;
-      var valid = identityRead && identityRead.result.target_generation === board?.target_generation;
-      $('fl-identity-editor').hidden = !valid;
-      var field = $('fl-identity-field').value, value = $('fl-identity-value').value.trim();
-      var unchanged = valid && (field === 'mac' ? value.toLowerCase() === identityRead.result.mac.toLowerCase()
-        : value === identityRead.result.serial);
-      $('fl-identity-save').disabled = !valid || $('fl-identity-read').disabled || !value || unchanged;
-      var hint = !valid || $('fl-identity-read').disabled ? '' : !value
-        ? '请输入新的序列号或 MAC 地址。' : unchanged ? '新值与板上当前值相同，无需写入。' : '';
-      setMessage('fl-identity-hint', hint);
-      $('fl-identity-hint').hidden = !hint;
-      if (valid) $('fl-identity-current').textContent = 'SN ' + (identityRead.result.serial || '—') +
-        ' · MAC ' + (identityRead.result.mac || '—');
-    }
-    async function editIdentity(writing) {
-      var selected = board, seq = sequence, previous = identityRead;
-      if (!selected?.target_id || $(writing ? 'fl-identity-save' : 'fl-identity-read').disabled) return;
-      var payload = {actor:'web', target_id:selected.target_id, target_generation:selected.target_generation,
-        action:writing ? 'eeprom-save' : 'eeprom-read', request_id:id()};
-      if (writing) {
-        payload.field = $('fl-identity-field').value; payload.value = $('fl-identity-value').value.trim();
-        payload.read_id = previous.id;
-        var name = translate(payload.field === 'serial' ? '板卡序列号' : '以太网基础 MAC');
-        if (!global.confirm(usbPortLabel(selected) + '\n' + name + '  ' + (previous.result[payload.field] || '—') + ' → ' + payload.value)) return;
-      }
-      identityRead = null; busy = true; updateControls();
-      var note = $('fl-identity-status');
-      note.textContent = translate(writing ? '正在保存 EEPROM…' : '正在读取板载身份…');
-      try {
-        var response = await client.request('/api/flash-target', payload);
-        var job = response.task;
-        var result = await client.watch(job, {key:''}, null, function () { return same(selected, seq); });
-        if (!result || !same(selected, seq)) return;
-        if (writing || selected.target_generation !== result.target_generation) {
-          capabilities = null; invalidatePlan(); selected.serial = '';
-        }
-        selected.target_generation = result.target_generation;
-        selected.usb = result.usb;
-        $('fl-identity-value').value = '';
-        if (writing) {
-          note.textContent = translate('已回读校验。请重启板卡并重新识别。');
-        } else {
-          identityRead = {id:job.id, result:result};
-          note.textContent = '';
-        }
-      } catch (error) {
-        if (same(selected, seq)) note.textContent = error.message + ' · ' + translate('请重新检测 USB 后读取板载身份。');
-      } finally {
-        if (same(selected, seq)) { busy = false; updateControls(); }
-      }
-    }
-    function updateBootControls() {
-      var inventory = task && task.flash && task.flash.storage_inventory;
-      var change = task && task.flash && task.flash.boot_priority_change;
-      var current = inventory && (inventory.priority_source || '').indexOf('eeprom:') === 0 ? inventory.priority_source.slice(7) : '';
-      var pending = change && change.state !== 'completed';
-      $('fl-boot-config').hidden = flow === 'fast' || !inventory || !inventory.boot_priority_editable;
-      $('fl-boot-priority').disabled = busy || !!pending || !task || !awaitingSelection(task);
-      $('fl-boot-save').disabled = $('fl-boot-priority').disabled || !$('fl-boot-priority').value || $('fl-boot-priority').value === current;
-      $('fl-boot-status').textContent = change ? change.state === 'completed' ? '已回读校验，下次启动生效。'
-        : change.state === 'running' ? '正在保存 EEPROM…' : '保存结果未确认，请重新读取设备存储。' : '下次启动生效。';
-      var serial = task && task.flash && task.flash.resolved_serial || board && board.serial || '';
-      $('fl-eeprom-identity').hidden = !serial;
-      $('fl-eeprom-identity').textContent = serial ? 'SN ' + serial : '';
-      $('fl-eeprom-identity').dataset.i18nIgnore = '';
-    }
-    async function saveBootPriority() {
-      if (!board || !task || $('fl-boot-save').disabled) return;
-      var selected = board, seq = sequence, current = task;
-      var inventory = current.flash.storage_inventory;
-      var value = $('fl-boot-priority').value, expected = (inventory.priority_source || '').indexOf('eeprom:') === 0 ? inventory.priority_source.slice(7) : '-';
-      if (!bootPriorityRequest || bootPriorityRequest.value !== value || bootPriorityRequest.expected !== expected)
-        bootPriorityRequest = {value: value, expected: expected, request_id: id()};
-      busy = true; updateControls(); status('正在保存 EEPROM…');
-      try {
-        var result = await client.request('/api/flash-selection', Object.assign(scope(selected), bootPriorityRequest,
-          {action: 'boot-priority', id: current.id}));
-        if (!same(selected, seq) || !task || task.id !== current.id) return;
-        var change = result.change || result.task && result.task.flash && result.task.flash.boot_priority_change;
-        if (!change || change.state !== 'completed' || change.verify_result !== 'verified') {
-          if (result.task) observe(result.task, selected, seq);
-          throw new Error(translate('保存结果未确认，请重新读取设备存储。'));
-        }
-        bootPriorityRequest = null;
-        observe(result.task, selected, seq);
-        status('已回读校验，下次启动生效。');
-      } catch (error) { if (same(selected, seq)) status(error.message, true); }
-      finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
     function beforeComparison(item) {
       var backup = task && task.flash && !task.flash.nor_after && task.flash.nor_before;
@@ -1456,7 +1360,7 @@
       if (flow === 'fast') setFastDisks(null);
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId=''; $('fl-package-contents').textContent='';
       busy = true; capabilities = null; task = null; inspection = null; payloadCandidates = [];
-      bootPriorityRequest = null;
+      eeprom.resetBoot();
       renderedBackup = ''; $('flash-dialog').dataset.taskState = ''; renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
       invalidatePlan(); clearPartitions();
       evidence.clearTask();
@@ -2635,7 +2539,7 @@
       $('fl-target-storage').value = ''; $('fl-recovery-reason').value = '';
       delete $('fl-target-storage').dataset.signature;
       invalidatePlan(); evidence.clearTask(); $('fl-task-status').textContent = '';
-      bootPriorityRequest = null; $('fl-boot-config').hidden = true;
+      eeprom.resetBoot();
       $('fl-storage-details').open = false;
       readout.showLive([]);
       readout.showSystem();
@@ -2792,12 +2696,6 @@
       invalidatePlan();
       if (workspaceSelection()) inspectSource();
     });
-    $('fl-identity-read').addEventListener('click', function () { editIdentity(false); });
-    $('fl-identity-save').addEventListener('click', function () { editIdentity(true); });
-    $('fl-identity-field').addEventListener('change', function () { $('fl-identity-value').value = ''; updateControls(); });
-    $('fl-identity-value').addEventListener('input', updateControls);
-    $('fl-boot-priority').addEventListener('change', updateBootControls);
-    $('fl-boot-save').addEventListener('click', saveBootPriority);
     function closeDownloadConfirmation() {
       downloadEpoch++;
       dismissDownloadDialog(false);

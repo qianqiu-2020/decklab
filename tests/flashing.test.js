@@ -1617,18 +1617,23 @@ test('multiple USB candidates require an explicit target and pin its generation'
   assert.equal(h.get('fl-start').disabled, true);
 });
 
-test('EEPROM editor remains available for duplicate serials and confirms the physical endpoint', async () => {
-  let confirmation;
-  const h=harness(null,{confirm:msg=>{confirmation=msg;return true;}});
+async function selectDuplicateSerialPort(h) {
   const targets=[4,5].map(n=>({eeprom_identity_supported:true,target_id:'usb-'+n,target_generation:'gen-'+n,serial:'DUPLICATE',usb:{port_path:[1,n]}}));
   h.api.discover();h.take('/api/flash-discover').resolve({targets});await drain();
   h.get('fl-device').value='usb-5';h.get('fl-device').emit('change');
   h.take('/api/tasks').resolve({tasks:[]});await drain();
   h.take('/api/flash-target').resolve({error:'conflicting USB board identity'},409);await drain();
+  return targets[1];
+}
+
+test('EEPROM editor remains available for duplicate serials and confirms the physical endpoint', async () => {
+  let confirmation;
+  const h=harness(null,{confirm:msg=>{confirmation=msg;return true;}});
+  const selected=await selectDuplicateSerialPort(h);
   h.get('fl-identity-read').click();
   const read=h.take('/api/flash-target');
   assert.equal(read.payload.action,'eeprom-read');assert.equal(read.payload.target_id,'usb-5');
-  const result={serial:'DUPLICATE',mac:'00:01:02:03:04:05',target_generation:'loader-5',usb:targets[1].usb};
+  const result={operation:'eeprom-read',target_id:'usb-5',serial:'DUPLICATE',mac:'00:01:02:03:04:05',target_generation:'loader-5',usb:selected.usb};
   read.resolve({task:{id:'read-1',state:'completed',result}});await drain();
   assert.equal(h.get('fl-identity-editor').hidden,false);
   assert.equal(h.get('fl-identity-save').disabled,true);
@@ -1646,9 +1651,22 @@ test('EEPROM editor remains available for duplicate serials and confirms the phy
   assert.match(confirmation,/1\.5[\s\S]*00:01:02:03:04:05 → 02:01:02:03:04:05/);
   const save=h.take('/api/flash-target');assert.equal(save.payload.read_id,'read-1');
   assert.equal(save.payload.target_generation,'loader-5');assert.equal(save.payload.serial,undefined);
-  save.resolve({task:{id:'save-1',state:'completed',result:{...result,target_generation:'after-5'}}});await drain();
+  save.resolve({task:{id:'save-1',state:'completed',result:{...result,operation:'eeprom-save',mac:'02:01:02:03:04:05',verify_result:'verified',target_generation:'after-5'}}});await drain();
   assert.equal(h.get('fl-identity-save').disabled,true);
   assert.match(h.get('fl-identity-status').textContent,/已回读校验/);
+});
+
+test('a completed identity read from the other physical port never enables EEPROM writes', async () => {
+  const h=harness(), target=await selectDuplicateSerialPort(h);
+  h.get('fl-identity-read').click();
+  const request=h.take('/api/flash-target');
+  request.resolve({task:{id:'crossed-read',state:'completed',result:{operation:'eeprom-read',
+    target_id:target.target_id,target_generation:'other-generation',usb:{port_path:[1,4]},serial:'DUPLICATE',mac:'02:01:02:03:04:05'}}});
+  await drain();
+  assert.equal(h.get('fl-identity-save').disabled,true);
+  assert.match(h.get('fl-identity-status').textContent,/重新检测 USB/);
+  h.get('fl-identity-read').click();
+  assert.equal(h.take('/api/flash-target').payload.target_generation,target.target_generation);
 });
 
 test('a serial board without a fixed binding probes only its console-paired USB port', async () => {
@@ -3231,6 +3249,16 @@ test('uncertain EEPROM write cannot be resubmitted as another change', async () 
   h.api.open(norTarget,{...norReady,flash:{...norReady.flash,storage_inventory:inventory,boot_priority_change:{state:'unknown'}}});await drain();
   assert.equal(h.get('fl-boot-priority').disabled,true);assert.equal(h.get('fl-boot-save').disabled,true);
   assert.match(h.get('fl-boot-status').textContent,/未确认/);
+});
+
+test('a completed EEPROM boot change without verified readback remains locked for a fresh inventory', async () => {
+  const h=harness();
+  const flash={...norReady.flash,storage_inventory:{boot_priority_editable:true,priority_source:'eeprom:SSD',storages:[]},
+    boot_priority_change:{state:'completed',verify_result:'unknown'}};
+  h.api.open(norTarget,{...norReady,flash}); await drain();
+  assert.match(h.get('fl-boot-status').textContent,/未确认/);
+  assert.equal(h.get('fl-boot-priority').disabled,true);
+  h.get('fl-boot-save').click(); assert.equal(h.requests.some(r=>r.url==='/api/flash-selection'),false);
 });
 
 test('flash history shows a disconnected target and its recorded commands without opening the device', async () => {
