@@ -40,11 +40,11 @@ class TaskActions:
             if reader is not None:
                 writer = getattr(self.tasks, 'registry_owner', None)
                 board_task = kind in BOARD_COMMAND_TASK_KINDS and getattr(writer, 'supports_board', False)
-                if kind == 'board-test' and payload.get('source') != 'titanx' and getattr(writer, 'supports_board', False):
+                if kind == 'board-test' and getattr(writer, 'supports_board', False):
                     from .board_cases import CUSTOM_CASE, REBOOT_CASE, RTC_WAKE_CASE
                     case = payload.get('case')
-                    board_task = isinstance(case, str) and (case in (RTC_WAKE_CASE, REBOOT_CASE)
-                                                           or CUSTOM_CASE.fullmatch(case) is not None)
+                    board_task = (payload.get('source') == 'titanx' or isinstance(case, str)
+                                  and (case in (RTC_WAKE_CASE, REBOOT_CASE) or CUSTOM_CASE.fullmatch(case) is not None))
                 storage_inventory = (kind == 'nor-backup' and payload.get('inventory_only') is True
                                      and payload.get('read_system') is True and bool(payload.get('target_id'))
                                      and getattr(writer, 'supports_board', False))

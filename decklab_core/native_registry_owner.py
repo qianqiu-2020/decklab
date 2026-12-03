@@ -291,7 +291,7 @@ class NativeRegistryOwner:
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
-                 'board-case-library': MAX_BOARD_STATE,
+                 'board-case-library': MAX_BOARD_STATE, 'team-run': MAX_BOARD_STATE,
                  'terminal-journal': 192 << 10, 'terminal-audit': 192 << 10,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
@@ -370,7 +370,7 @@ class NativeRegistryOwner:
                     if detail in ('用例已更新，重新选择后再运行', '已保存的用例内容无效', 'invalid shell case result',
                                   'invalid shell case transition', 'board task result too large'):
                         raise TaskError(detail, status)
-                if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download')
+                if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download', 'team-run')
                         or operation == 'flash-prepare' and params['action'].startswith('ram-')):
                     detail = reply.get('detail')
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
@@ -588,6 +588,25 @@ class NativeRegistryOwner:
             raise _unavailable()
 
         return self._call('board-case-library', dict(params, action=action), mutates=mutation, consume=consume)
+
+    def team_run(self, action, **params):
+        self._require_board_runtime()
+        def consume(reply):
+            result = reply.get('team_run')
+            if isinstance(result, dict) and 'task_id' in result:
+                task_id = result['task_id']
+                if task_id is None and action in ('match', 'claim'):
+                    return result
+                if isinstance(task_id, str) and TASK_ID.fullmatch(task_id):
+                    if (task_id == params.get('task_id') or action == 'match'
+                            or action == 'accept' and result.get('replayed') is True):
+                        return result
+            if action != 'match':
+                self._abort()
+                raise RegistryOutcomeUnknown(params.get('task_id'), 'team-run')
+            raise _unavailable()
+
+        return self._call('team-run', dict(params, action=action), mutates=action != 'match', consume=consume)
 
     def device_preferences(self, action, **fields):
         self._require_board_runtime()

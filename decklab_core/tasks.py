@@ -1205,7 +1205,7 @@ class TaskManager:
 
     def run_native_flash_probe(self, task_id, actor, accept, run, worker_not_started):
         """The synchronous HTTP caller waits on an ordinary drain-tracked worker."""
-        _, worker, result = self._start_native_flash_worker(task_id, actor, accept, run, worker_not_started)
+        _, worker, result = self._start_native_worker(task_id, actor, accept, run, worker_not_started, 'USB inspection')
         worker.join()
         value, error = result[0]
         if error is not None:
@@ -1213,19 +1213,23 @@ class TaskManager:
         return value
 
     def start_native_flash_prepare(self, task_id, actor, accept, run, worker_not_started, replay):
+        return self.start_native_workflow(task_id, actor, accept, run, worker_not_started, replay,
+                                          operation='flash-prepare', worker_name='USB inspection')
+
+    def start_native_workflow(self, task_id, actor, accept, run, worker_not_started, replay, *, operation, worker_name):
         def execute(context):
             try:
                 run(context)
             except RegistryUnavailable:
-                logging.getLogger(__name__).warning('Task %s lost its native flash preparation receipt', context.id)
+                logging.getLogger(__name__).warning('Task %s lost its native %s receipt', context.id, operation)
 
-        original, _, _ = self._start_native_flash_worker(task_id, actor, accept, execute, worker_not_started, replay)
+        original, _, _ = self._start_native_worker(task_id, actor, accept, execute, worker_not_started, worker_name, replay)
         try:
             return self.store.get(original)
         except RegistryUnavailable as error:
-            raise RegistryOutcomeUnknown(original, 'flash-prepare') from error
+            raise RegistryOutcomeUnknown(original, operation) from error
 
-    def _start_native_flash_worker(self, task_id, actor, accept, run, worker_not_started, replay=None):
+    def _start_native_worker(self, task_id, actor, accept, run, worker_not_started, worker_name, replay=None):
         context = TaskContext(task_id, self.store, lambda: self._check_actor(actor))
         result = []
 
@@ -1251,7 +1255,7 @@ class TaskManager:
             admission = accept()
             if admission is not None and admission['replayed']:
                 return admission['task_id'], None, None
-            worker = threading.Thread(target=invoke, daemon=True, name='flash-inspection')
+            worker = threading.Thread(target=invoke, daemon=True, name=worker_name)
             self._active[task_id] = (context, worker)
             try:
                 worker.start()
@@ -1259,7 +1263,7 @@ class TaskManager:
                 if worker.ident is None:
                     self._active.pop(task_id, None)
                     worker_not_started()
-                    raise TaskError('USB inspection worker could not start', 503) from None
+                    raise TaskError(worker_name + ' worker could not start', 503) from None
                 raise
         return task_id, worker, result
 

@@ -1380,6 +1380,9 @@ class FlashActions:
                         raise TaskError('select the original board for shell case recovery', 409)
                     task = registry_owner.query(task_id=payload.get('id'), actor=actor, serial=device.serial)['task']
                     binding = task.get('flash') or {}
+                    if binding.get('native_team'):
+                        from .team_run import recover_native
+                        return response(200, {'ok': True, 'task': recover_native(runtime, task, payload, actor)})
                     if (task['kind'] != 'board-test' or not binding.get('case_run')
                             or binding.get('attempt_id') != payload.get('attempt_id')):
                         raise TaskError('select the original board case attempt for recovery', 409)

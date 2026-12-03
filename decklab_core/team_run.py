@@ -1,15 +1,17 @@
 """Run an existing TitanX case on an explicitly commissioned, co-located slot."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import time
 from urllib.parse import parse_qs, quote, urlsplit
 
 from .board_cases import adb_binding
-from .board_maintenance import maintenance_for
+from .board_maintenance import check_local_attachment, maintenance_for
 from .flash_store import FlashStore, validate_request
-from .tasks import TaskError
+from .tasks import RegistryUnavailable, TaskCancelled, TaskError
 from .team_cases import TeamCases
 from .titanx_enroll import archive_matches
 from .titanx_workbench import read_config
@@ -327,6 +329,63 @@ def round_evidence(store, device, platform, task_id, number, actor='web'):
     return evidence
 
 
+_TERMINAL_PLAN_STATES = (-3, -2, 2)
+
+
+def _platform_origin(platform):
+    endpoint = json.dumps([platform.host.lower().rstrip('.'), platform.port or 443])
+    return hashlib.sha256(endpoint.encode('ascii')).hexdigest()
+
+
+def _native_owner(runtime):
+    owner = getattr(runtime, 'registry_owner', None)
+    return owner if getattr(owner, 'supports_board', False) is True else None
+
+
+def _plan_details(platform, tid, name, code, case_id, repeats, states, remark=None):
+    devices = platform.request(f'/taskInfo/taskDevice/list/{tid}')
+    cases = platform.request(f'/taskInfo/taskCase/list/{tid}')
+    actual = platform.request(f'/taskInfo/{tid}')
+    if (not isinstance(actual, dict) or actual.get('id') != tid or actual.get('name') != name
+            or type(actual.get('status')) is not int or actual['status'] not in states
+            or remark is not None and actual.get('remark') != remark
+            or any(actual.get(key) is not False for key in ('aiAutoHeal','restartDeviceBeforeTest','debugMode','autoCommitBug'))
+            or actual.get('imageUrl') or not isinstance(devices, list) or len(devices) != 1
+            or not isinstance(devices[0], dict) or devices[0].get('deviceId') != code
+            or not isinstance(cases, list) or len(cases) != 1 or not isinstance(cases[0], dict)
+            or cases[0].get('caseId') != case_id or cases[0].get('times') != repeats
+            or type(cases[0].get('id')) is not int or cases[0]['id'] <= 0):
+        raise TaskError('平台保存的计划与选择不一致', 409)
+    return actual, cases[0]['id']
+
+
+def recover_native(runtime, task, payload, actor):
+    binding = task['flash']
+    saved = binding['native_team']
+    attempt, reason = payload.get('attempt_id'), payload.get('reason')
+    if (actor != 'web' or payload.get('confirm_stopped') is not True
+            or not attempt or attempt != binding.get('attempt_id') or not isinstance(reason, str)
+            or not reason.strip() or len(reason.encode()) > 2048 or any(ord(char) < 32 for char in reason)):
+        raise TaskError('请选择原团队任务，确认停止并填写恢复原因', 409)
+    with runtime._lock:
+        if task['id'] in runtime._active:
+            raise TaskError('原团队任务正在本工位运行', 409)
+    tid = saved.get('platform_id')
+    if type(tid) is not int or tid <= 0:
+        raise TaskError('原 TitanX 计划编号未确认，暂不能释放该任务', 409)
+    platform = TeamCases.configured()
+    if platform is None or _platform_origin(platform) != saved.get('platform_origin'):
+        raise TaskError('恢复需要连接原 TitanX 平台', 409)
+    state, _ = _plan_details(platform, tid, 'DeckLab-' + task['id'], saved['platform_device'],
+                             saved['case_id'], saved['rounds'], _TERMINAL_PLAN_STATES)
+    owner = runtime.registry_owner
+    with runtime._lock:
+        owner.team_run('recover', actor=actor, task_id=task['id'], attempt_id=attempt, reason=reason.strip(),
+                       platform_id=tid, platform_status=state['status'], platform_origin=_platform_origin(platform),
+                       worker_active=task['id'] in runtime._active)
+        return owner.query(task_id=task['id'], actor=actor)['task']
+
+
 def start(manager, device, payload, actor):
     if actor != 'web' and (not isinstance(actor, str) or not re.fullmatch(r'shared-agent/[0-9a-f]{16}', actor) or 'retry' in payload):
         raise TaskError('运行团队用例需要主访问身份或已登记板卡的授权', 403)
@@ -341,11 +400,19 @@ def start(manager, device, payload, actor):
     reference = retry_reference(payload['retry']) if 'retry' in payload else None
     if reference is not None:
         identity['retry'] = reference
-    digest = manager.tasks.store.request_digest(identity)
+    runtime = manager.tasks
+    owner = _native_owner(runtime)
+    digest = runtime.store.request_digest(identity)
     validate_request(request_id, digest)
-    previous = manager.tasks.store.find_request(actor, request_id, digest)
+
+    def replay():
+        if owner is None:
+            return runtime.store.find_request(actor, request_id, digest)
+        return owner.team_run('match', actor=actor, request_id=request_id, input_digest=digest)['task_id']
+
+    previous = replay()
     if previous is not None:
-        return manager.tasks.store.get(previous)
+        return runtime.store.get(previous)
     platform = TeamCases.configured()
     configured = board_mapping(platform, serial) if platform else None
     if not configured:
@@ -354,7 +421,7 @@ def start(manager, device, payload, actor):
     if origin is not None and origin['case_id'] != case_id:
         raise TaskError('所选用例与 TitanX 原失败用例不一致', 409)
     case = case_plan(platform, case_id)
-    coordinator = maintenance_for(manager)
+    coordinator = maintenance_for(manager) if owner is None else None
     code = configured['code']
     initial = match_board(platform, manager, device, serial, generation, configured)
     delegated = uses_decklab_reservation(initial, serial, configured)
@@ -365,7 +432,7 @@ def start(manager, device, payload, actor):
             raise TaskError('TitanX 板卡托管方式已变化，请重新选择设备', 409)
         return row
 
-    def run(context):
+    def run(context, journal=None):
         running = False
         result = {'source':'titanx', 'case_id':case_id, 'case_code': case.get('code'), 'script_url': case.get('script_url'), 'case_name':case['name'], 'platform_device':code,
                   'platform_plan':'DeckLab-' + context.id}
@@ -379,27 +446,30 @@ def start(manager, device, payload, actor):
                 result['retry_of'] = origin
                 info['remark'] = ('DeckLab 复测 TitanX 计划 {plan_id} / 作业 {job_id} / '
                                   '第 {round} 轮 / 失败记录 {record_id}').format(**origin)
-            context.store.update(context.id, result=result)
-            context.progress(0, repeats, 'creating-team-plan')
+            if journal is not None:
+                context.check()
+                journal('progress', progress={'done':0, 'total':repeats, 'phase':'creating-team-plan'})
+                journal('creating', result=result)
+            else:
+                context.store.update(context.id, result=result)
+                context.progress(0, repeats, 'creating-team-plan')
             saved = platform.request('/taskInfo/saveOrUpdate', {'taskInfo':info, 'taskDevices':[{'deviceId':code}],
                                       'taskCases':[{'caseId':case_id, 'executeOrder':0, 'times':repeats}]})
             tid = saved['id']
             if type(tid) != int or tid <= 0:
                 raise TaskError('平台未返回可核对的任务编号', 502)
             result['platform_task_id'] = tid
-            context.store.update(context.id, result=result)
-            devices = platform.request(f'/taskInfo/taskDevice/list/{tid}')
-            cases = platform.request(f'/taskInfo/taskCase/list/{tid}')
-            actual = platform.request(f'/taskInfo/{tid}')
-            if (actual.get('id') != tid or actual.get('name') != info['name'] or actual.get('status') != 0
-                    or (origin is not None and actual.get('remark') != info['remark'])
-                    or any(actual.get(key) is not False for key in ('aiAutoHeal','restartDeviceBeforeTest','debugMode','autoCommitBug'))
-                    or actual.get('imageUrl') or [d['deviceId'] for d in devices] != [code]
-                    or [(c['caseId'], c['times']) for c in cases] != [(case_id, repeats)]):
-                raise TaskError('平台保存的计划与选择不一致', 409)
+            if journal is not None:
+                journal('created', platform_id=tid)
+            else:
+                context.store.update(context.id, result=result)
+            _, remote_case = _plan_details(platform, tid, info['name'], code, case_id, repeats, (0,), info.get('remark'))
             current_board()
             context.check()
-            context.issued()
+            if journal is not None:
+                journal('issue', platform_id=tid)
+            else:
+                context.issued()
             running = True
             try:
                 platform.request(f'/taskInfo/start?taskId={tid}')
@@ -407,18 +477,30 @@ def start(manager, device, payload, actor):
                 if error.status < 500:
                     raise
                 original = platform.request(f'/taskInfo/{tid}')
-                if original.get('id') != tid or original.get('status') not in (1, 2, -2, -3):
+                if original.get('id') != tid or original.get('status') not in (1, *_TERMINAL_PLAN_STATES):
                     raise error
             deadline = time.monotonic() + 65 * 60
             cancel_sent = False
             while time.monotonic() < deadline:
                 if context.cancelled.is_set() and not cancel_sent:
                     cancel_sent = True
-                    platform.request(f'/taskInfo/cancelTask/{tid}', {})
-                state = platform.request(f'/taskInfo/{tid}')
-                if state.get('id') != tid:
+                    if journal is not None:
+                        journal('cancel-sent', platform_id=tid)
+                    try:
+                        platform.request(f'/taskInfo/cancelTask/{tid}', {})
+                    except TaskError as error:
+                        if journal is None or error.status < 500:
+                            raise
+                try:
+                    state = platform.request(f'/taskInfo/{tid}')
+                except TaskError as error:
+                    if journal is None or error.status < 500:
+                        raise
+                    time.sleep(3)
+                    continue
+                if state.get('id') != tid or type(state.get('status')) is not int:
                     raise TaskError('平台返回了其他计划', 502)
-                if state['status'] in (-3, -2, 2):
+                if state['status'] in _TERMINAL_PLAN_STATES:
                     break
                 if cancel_sent:
                     time.sleep(3)
@@ -426,28 +508,75 @@ def start(manager, device, payload, actor):
                     context.cancelled.wait(3)
             else:
                 raise TaskError('未能确认团队任务结束，请查看原平台计划', 504)
+            if journal is not None:
+                journal('terminal', platform_id=tid, platform_status=state['status'])
             running = False
             if state['status'] != 2:
+                if journal is not None and cancel_sent:
+                    raise TaskCancelled('团队任务在平台端已取消或中断')
                 raise TaskError('团队任务在平台端已取消或中断', 409)
-            rounds = verified_records(platform, tid, code, cases[0]['id'], repeats)
+            rounds = verified_records(platform, tid, code, remote_case, repeats)
             result.update(recent_rounds=rounds, completed_rounds=sum(r['status'] == 'passed' for r in rounds))
-            context.store.update(context.id, result=result)
+            if journal is None:
+                context.store.update(context.id, result=result)
             if any(r['status'] != 'passed' for r in rounds):
+                if journal is not None:
+                    journal('finish', result=result, error='团队测试包含失败、取消或未执行的轮次')
+                    return None
                 raise TaskError('团队测试包含失败、取消或未执行的轮次', 409)
-            if delegated:
+            if journal is not None:
+                journal('progress', progress={'done':repeats, 'total':repeats, 'phase':'team-test-completed'})
+            elif delegated:
                 # Record a verified platform result even if Edge still holds the board.
                 context.stage('team-test-completed', done=repeats, total=repeats)
             else:
                 context.progress(repeats, repeats, 'team-test-completed')
             return result
         finally:
-            if running:
+            if coordinator is not None and running:
                 coordinator.keep_recovery(context.id)
                 FlashStore(manager.store).update_details(context.id, {'recovery_required':True})
-            else:
+            elif coordinator is not None:
                 coordinator.release(context.id, confirmed=True)
 
-    return manager.tasks.start_board('team-plan' if delegated else 'board-test', actor, payload.get('client_id', ''),
+    client = payload.get('client_id', '')
+    if owner is not None:
+        task_id = secrets.token_hex(12)
+
+        def journal(action, **details):
+            return owner.team_run(action, actor=actor, task_id=task_id, **details)
+
+        def accept():
+            check_local_attachment(manager, serial, actor, client)
+            reply = journal('accept', client_id=client, serial=serial, connection_id=generation, request_id=request_id,
+                            input_digest=digest, case_id=case_id, rounds=repeats, platform_device=code,
+                            platform_origin=_platform_origin(platform), delegated=delegated,
+                            active=len(runtime._active), limit=runtime.max_active, closing=runtime._closing)
+            return dict(reply, replayed=reply.get('replayed') is True)
+
+        def execute(context):
+            try:
+                if journal('claim')['task_id'] is None:
+                    return
+                context.check()
+                final = run(context, journal)
+            except RegistryUnavailable:
+                raise
+            except Exception as error:
+                message = str(error) if isinstance(error, TaskError) else '无法核对团队用例平台回执'
+                message = message.encode('utf-8', 'replace')[:2048].decode('utf-8', 'ignore')
+                journal('finish', error=message, cancelled=isinstance(error, TaskCancelled))
+            else:
+                if final is not None:
+                    journal('finish', result=final, completed=True)
+
+        def worker_not_started():
+            journal('finish', error='TitanX task worker could not start')
+
+        return runtime.start_native_workflow(task_id, actor, accept, execute, worker_not_started, replay,
+                                             operation='team-run', worker_name='TitanX plan')
+
+    return runtime.start_board('team-plan' if delegated else 'board-test', actor, client,
                                      serial, run, request_id=request_id, input_digest=digest,
                                      details={'attempt_id': request_id}, maintenance=coordinator,
                                      connection_id=generation, tracks_outcome=True)
