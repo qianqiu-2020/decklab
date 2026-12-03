@@ -50,18 +50,47 @@ def ssh_child(directory):
                 if not data:
                     return
                 target = master if fd == 0 else 1
-                while data:
-                    data = data[os.write(target, data):]
+                offset = 0
+                while offset < len(data):
+                    offset += os.write(target, data[offset:])
+                if fd == 0:
+                    record_input(directory, 'ssh', data)
     finally:
         os.close(master)
         process.terminate()
         process.wait(timeout=3)
 
 
+def record_input(directory, channel, data):
+    with Path(directory, f'input-{channel}.bin').open('ab') as receipt:
+        receipt.write(data)
+
+
+def configure_terminal_engine(directory):
+    from decklab_core import terminal_backend
+
+    override = os.environ.get('DECKLAB_TEST_TERMINAL_WORKER')
+    alternate = Path(override).resolve(strict=True) if override else None
+
+    def launch(command, **kwargs):
+        if Path(command[-1]).resolve() != ROOT / 'decklab_core/terminal_worker.js':
+            raise ValueError('Unexpected fixture worker command')
+        start = [str(alternate)] if alternate else command
+        process = subprocess.Popen(start, **kwargs)
+        executable = Path(f'/proc/{process.pid}/exe').resolve(strict=True)
+        identity = {'pid': process.pid, 'executable': str(executable),
+                    'mode': 'candidate' if alternate else 'stock'}
+        Path(directory, 'terminal-worker.json').write_text(json.dumps(identity), encoding='utf-8')
+        return process
+
+    terminal_backend.PROCESS_FACTORY = launch
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='decklab-shared-pty-') as directory:
         os.environ['DECKLAB_BASE'] = directory
         os.environ['DECKLAB_BY_PATH'] = str(Path(directory) / 'empty-ports')
+        configure_terminal_engine(directory)
         Path(directory, 'sample.txt').write_text(''.join('sample line %03d 中文\n' % n for n in range(80)))
         from decklab_core.device import Device
         from decklab_core.devices import Manager
@@ -83,7 +112,9 @@ def main():
                 with self.cv:
                     self.terminal.input_pending = True
                 with self.write_lock:
-                    os.write(self.fd, text.encode())
+                    data = text.encode()
+                    count = os.write(self.fd, data)
+                    record_input(directory, 'serial', data[:count])
                 return True, ''
 
             def _protocol_reply(self, text, connection=None):

@@ -1,14 +1,18 @@
 'use strict';
 // Real Vim, local PTYs, two real browser tabs; never connects to a board.
+// Run with --ime for the CJK composition scenarios. DECKLAB_TEST_TERMINAL_WORKER
+// selects a local worker binary and DECKLAB_TEST_TERMINAL_RECEIPT saves the evidence.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
+const {createHash} = require('node:crypto');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-shared-browser-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let fixture, chrome, geometryFile, diagnostics = '', sockets = [];
+const imeChecks = [];
 async function wait(check, label) {
   for (let n = 0; n < 120; n++) { if (await check()) return; await delay(50); }
   throw new Error('Timed out: ' + label + '\n' + diagnostics.slice(-3000));
@@ -30,6 +34,104 @@ async function tab(port, url, width, height) {
   return {rpc,evaluate};
 }
 function input(t, text) { return t.evaluate('testTerm.input(' + JSON.stringify(text) + ')'); }
+function boardInput(channel) {
+  const filename = path.join(path.dirname(geometryFile), 'input-' + channel + '.bin');
+  return fs.existsSync(filename) ? fs.readFileSync(filename) : Buffer.alloc(0);
+}
+function withoutFocus(bytes) {
+  // Bringing another tab forward may itself produce xterm focus reports.
+  return Buffer.from(bytes.toString('latin1').replace(/\x1b\[[IO]/g, ''), 'latin1');
+}
+async function compose(tab, channel, role, committed) {
+  await tab.rpc('Page.bringToFront');
+  await tab.evaluate(`(() => {
+    const textarea = testTerm.textarea;
+    window.fixtureImeEvents = [];
+    for (const type of ['compositionstart', 'compositionupdate', 'compositionend']) {
+      textarea.addEventListener(type, event => fixtureImeEvents.push([event.type, event.data, event.isTrusted]));
+    }
+    testTerm.focus();
+    if (document.activeElement !== textarea) throw new Error('xterm textarea must have focus');
+  })()`);
+  const before = boardInput(channel).length;
+  const preedit = 'decklabime';
+  await tab.rpc('Input.imeSetComposition', {text:preedit, selectionStart:preedit.length, selectionEnd:preedit.length});
+  await wait(()=>tab.evaluate(`fixtureImeEvents.some(([type, data, trusted]) =>
+    type === 'compositionupdate' && data === ${JSON.stringify(preedit)} && trusted)`), channel+' '+role+' trusted IME preedit');
+  const measuredInput = () => withoutFocus(boardInput(channel).subarray(before));
+  // Give a mistaken early send enough time to traverse the existing HTTP queue.
+  await delay(100);
+  assert.equal(measuredInput().length, 0, channel+' '+role+' preedit must stay in Chromium');
+  await tab.rpc('Input.imeSetComposition', {text:committed, selectionStart:committed.length, selectionEnd:committed.length});
+  await wait(()=>tab.evaluate(`fixtureImeEvents.some(([type, data, trusted]) =>
+    type === 'compositionupdate' && data === ${JSON.stringify(committed)} && trusted)`), channel+' '+role+' trusted CJK candidate');
+  await delay(80);
+  assert.equal(measuredInput().length, 0, channel+' '+role+' CJK candidate must stay in Chromium');
+  await tab.rpc('Input.insertText', {text:committed});
+  try {
+    // Chromium can mark compositionend from Input.insertText as untrusted.
+    // The trusted updates above and the received PTY bytes verify the path.
+    await wait(()=>tab.evaluate(`fixtureImeEvents.some(([type, data]) =>
+      type === 'compositionend' && data === ${JSON.stringify(committed)})`), channel+' '+role+' IME commit event');
+  } catch (error) {
+    console.error(channel, role, await tab.evaluate('fixtureImeEvents'));
+    throw error;
+  }
+  const expected = role === 'owner' ? Buffer.from(committed, 'utf8') : Buffer.alloc(0);
+  if (expected.length) {
+    await wait(()=>measuredInput().length >= expected.length, channel+' owner commit reaches the PTY');
+  }
+  await delay(150);
+  const received = measuredInput();
+  assert.deepEqual(received, expected, channel+' '+role+' exact committed bytes');
+  imeChecks.push({channel, role, preeditBytes:0, committed, boardBytesHex:received.toString('hex'),
+    chromiumEvents:await tab.evaluate('fixtureImeEvents')});
+}
+async function checkIme(owner, observer, channel) {
+  const before = boardInput(channel).length;
+  await input(owner, 'i');
+  await wait(()=>boardInput(channel).subarray(before).includes(Buffer.from('i')), channel+' enters Vim insert mode');
+  await compose(owner, channel, 'owner', '汉字输入');
+  await wait(()=>observer.evaluate(screen+'.lines.some(line=>line.includes("汉字输入"))'), channel+' observer sees the composition result');
+  await compose(observer, channel, 'observer', '旁观禁止写入');
+  await owner.rpc('Page.bringToFront');
+  await input(owner, '\x1b');
+}
+async function runImeFixture(port, url) {
+  const owner=await tab(port,url,1500,900), observer=await tab(port,url,950,620);
+  const idlePrompt = 'testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().trim()==="root@fixture:~#"';
+  const select = (browser, channel) => browser.evaluate(`[...document.querySelectorAll('#d-tabs button')]
+    .find(button => button.dataset.kind === ${JSON.stringify(channel)}).click()`);
+  for (const channel of ['ssh', 'serial']) {
+    if (channel === 'ssh') await wait(()=>owner.evaluate('!!document.querySelector("#d-tabs [data-kind=ssh]")'),'SSH fixture tab');
+    await select(owner, channel);
+    await select(observer, channel);
+    await wait(()=>owner.evaluate(idlePrompt), channel+' IME fixture shell is idle');
+    if (channel === 'serial') await owner.evaluate('document.querySelector("#b-input-owner").click()');
+    else await owner.evaluate('if (document.querySelector("#d-in").disabled) document.querySelector("#b-takeover").click()');
+    await wait(()=>owner.evaluate('!document.querySelector("#d-in").disabled'), channel+' IME fixture owner can write');
+    await wait(()=>observer.evaluate('document.querySelector("#d-in").disabled'), channel+' IME fixture observer is read-only');
+    await input(owner, 'vim -Nu NONE -n sample.txt\r');
+    await wait(()=>owner.evaluate('testTerm.buffer.active.type==="alternate"'), channel+' owner Vim for IME');
+    await wait(()=>observer.evaluate('testTerm.buffer.active.type==="alternate"'), channel+' observer Vim for IME');
+    await checkIme(owner, observer, channel);
+    await input(owner, '\x1b:q!\r');
+    await wait(()=>owner.evaluate(idlePrompt), channel+' returns to a shell after IME');
+    if (channel === 'serial') await owner.evaluate('document.querySelector("#b-input-owner").click()');
+  }
+  const worker = JSON.parse(fs.readFileSync(path.join(path.dirname(geometryFile), 'terminal-worker.json'), 'utf8'));
+  const candidate = process.env.DECKLAB_TEST_TERMINAL_WORKER;
+  assert.equal(worker.mode, candidate ? 'candidate' : 'stock');
+  if (candidate) assert.equal(worker.executable, fs.realpathSync(candidate));
+  const output = process.env.DECKLAB_TEST_TERMINAL_RECEIPT;
+  if (output) {
+    const digest = createHash('sha256');
+    for await (const chunk of fs.createReadStream('/proc/'+worker.pid+'/exe')) digest.update(chunk);
+    worker.sha256 = digest.digest('hex');
+    fs.writeFileSync(output, JSON.stringify({simulated:true, hardwareAccess:false, worker, imeChecks}, null, 2)+'\n', {mode:0o600});
+  }
+  console.log('Chromium IME smoke passed: exact committed CJK bytes on serial and SSH PTYs, no bytes from read-only observers.');
+}
 const pasteSample = '#!/bin/sh\r\nif true; then\r\n\t  printf "PASTE汉字"\n\n\tprintf "second line"\r\nfi';
 async function checkVimPaste(t, name, method) {
   const file = path.join(path.dirname(geometryFile), name);
@@ -63,7 +165,8 @@ async function checkVimPaste(t, name, method) {
   })()`);
   assert.equal(dimensions[0],dimensions[1],name+' keeps viewport and terminal grid stable');
   await input(t, '\x1b:w! ' + name + '\r');
-  await wait(()=>fs.existsSync(file),'Vim saved ' + name);
+  // Vim creates the file before writing its bytes.
+  await wait(()=>fs.existsSync(file) && fs.statSync(file).size > 0,'Vim saved ' + name);
   assert.equal(fs.readFileSync(file,'utf8'),pasteSample.replace(/\r\n/g,'\n')+'\n',name+' bytes');
 }
 const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.cols,rows:testTerm.rows,x:b.cursorX,y:b.cursorY,type:b.type,lines:Array.from({length:testTerm.rows},(_,i)=>b.getLine(b.baseY+i)?.translateToString()||'')};})()`;
@@ -72,6 +175,10 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
   fixture.stderr.on('data',data=>diagnostics=(diagnostics+data).slice(-8000));
   const url=await new Promise((resolve,reject)=>{let output='';fixture.stdout.on('data',data=>{output+=data;const line=output.split('\n')[0];try{const info=JSON.parse(line);geometryFile=info.geometry_file;resolve(info.url);}catch{}});fixture.once('exit',code=>reject(new Error('fixture exited '+code+'\n'+diagnostics)));});
   const launched=await launchBrowser(profile);chrome=launched.chrome;
+  if (process.argv[2] === '--ime') {
+    await runImeFixture(launched.port, url);
+    return;
+  }
   const a=await tab(launched.port,url,1500,900);
   const fitsWithNotice=await a.evaluate(`(() => {
     const host=document.querySelector('#d-term'), notice=document.querySelector('#d-size-status');
@@ -195,6 +302,7 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
   await wait(()=>a.evaluate('Array.from({length:testTerm.rows},(_,i)=>testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+i)?.translateToString().trim()).includes("QUIET-PTY")'),'silent console fixture');
   const silentGeometry = await a.evaluate(geometryAfterReturn);
   assert.deepEqual(silentGeometry,[silentGeometry[0]],'Return with no output keeps the grid and font stable');
+
   console.log('Shared terminal smoke passed: real Vim over serial/SSH PTYs, exact native, toolbar and right-click paste bytes, stable paste geometry, late join, live edits, takeover, resize and quiet tab restoration.');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
   for(const socket of sockets)socket.close();
