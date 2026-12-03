@@ -85,3 +85,23 @@ func TestRegistryParentDeathUnblocksTrafficWithoutPipeEOF(t *testing.T) {
 		t.Fatal("closed parent kept the serving loop attached to the peer pipe")
 	}
 }
+
+func TestProductionRegistryActivationBindsThePreparedEpoch(t *testing.T) {
+	attach := registryAttach{Epoch: strings.Repeat("a", 32)}
+	for name, packet := range map[string]string{
+		"valid":         `{"version":2,"operation":"activate","epoch":"EPOCH"}`,
+		"stale epoch":   `{"version":2,"operation":"activate","epoch":"previous"}`,
+		"wrong version": `{"version":1,"operation":"activate","epoch":"EPOCH"}`,
+		"task command":  `{"version":2,"operation":"query","epoch":"EPOCH"}`,
+		"extra field":   `{"version":2,"operation":"activate","epoch":"EPOCH","task_id":"elsewhere"}`,
+		"duplicate key": `{"version":2,"operation":"activate","epoch":"previous","epoch":"EPOCH"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			packet = strings.ReplaceAll(packet, "EPOCH", attach.Epoch)
+			err := readRegistryActivation(bufio.NewReader(strings.NewReader(packet+"\n")), attach)
+			if (err == nil) != (name == "valid") {
+				t.Fatalf("activation result: %v", err)
+			}
+		})
+	}
+}

@@ -1,5 +1,4 @@
 """Hardware-owning backend for Windows and Ubuntu, served only over authenticated TLS."""
-from contextlib import closing
 import argparse
 import hmac
 import os
@@ -10,7 +9,7 @@ from urllib.parse import urlsplit
 
 from . import __version__, web
 from .backend_link import server_context, validate_token
-from .collector_lock import CollectorLock
+from .collector_runtime import monitor_registry, station_lock, station_registry
 from .config import BASE, HANDOFF, LOG_ROOT, SETTINGS, LAUNCH_ENVIRONMENT
 from .handoff import consume as consume_handoff, write as write_handoff
 from .httpd import BoundedThreadingTCPServer
@@ -18,7 +17,6 @@ from .profiles import ProfileBook
 from .remote_settings import node_snapshot, validate_scope
 from .request_json import load_object
 from .settings_restart import activation_status, configure_collector, reexecute
-from .storage import Store
 from .web_settings import SettingsError
 from .agent_grants import attach_agent_grants
 
@@ -140,17 +138,17 @@ def main(*, restart=None, ready=None):
     context = server_context(environment['BACKEND_CERT'], environment['BACKEND_KEY'])
     # Bind before discovering devices. An accidental second backend cannot take
     # hardware ownership from the active process.
-    with BackendServer((args.bind, args.port), context, token) as server, CollectorLock(BASE):
+    with BackendServer((args.bind, args.port), context, token) as server, station_lock(BASE, demo=args.demo) as lock:
         server.backend_address = (args.bind, server.server_address[1])
         Manager = manager_type()
         os.makedirs(LOG_ROOT, exist_ok=True)
-        with closing(Store.for_collector(os.path.join(BASE, 'registry.sqlite3'))) as store:
-            store.recover_sessions()
+        with station_registry(lock) as registry:
+            store, owner = registry
             if args.demo:
                 from .demo import DemoManager
                 manager = DemoManager(store)
             else:
-                manager = Manager(store, consume_handoff(HANDOFF), profiles=ProfileBook.from_env())
+                manager = Manager(store, consume_handoff(HANDOFF), profiles=ProfileBook.from_env(), registry_owner=owner)
             grants = attach_agent_grants(manager, os.path.join(BASE, 'agent-grants.sqlite3'))
             server.manager, server.host_settings = manager, SETTINGS
             configure_collector(server, SETTINGS, public_backend=True)
@@ -177,7 +175,8 @@ def main(*, restart=None, ready=None):
             try:
                 if ready is not None:
                     ready(server)
-                server.serve_forever()
+                with monitor_registry(owner, server.shutdown):
+                    server.serve_forever()
             except KeyboardInterrupt:
                 pass
             finally:

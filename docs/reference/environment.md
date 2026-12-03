@@ -115,6 +115,7 @@ process for a single request. The search term stays out of the command line.
 | `DECKLAB_PORT` | 8898; launch arguments apply until overridden by saved Web settings |
 | `DECKLAB_BIND` | Source/control default `127.0.0.1`; Ubuntu package and Windows LAN launchers select `0.0.0.0` |
 | `DECKLAB_SOCKET` | Linux source `<base>/decklab.sock`; Ubuntu `/run/decklab/collector.sock`; ignored by Windows loopback collector |
+| `DECKLAB_REGISTRY_OWNER` | Hardware-role launch setting. Defaults to `python`. Select `go` to use the bundled native registry on Linux and Windows. A requested Go start fails if the guarded worker cannot take ownership. Demo mode stays on Python. |
 | `DECKLAB_HANDOFF` | `<base>/collector-handoff.json`; short-lived same-host connection handoff |
 | `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`; Windows `Windows COM` display value, discovery uses pySerial |
 | `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands and file steps when both the worker and the selected ADB shell v2 transport support them. Set to `0` to select the ADB client. Set to `1` to require a compatible worker for durable commands. File steps and legacy shells can use the ADB client. The collector records the engine in the durable command receipt. |

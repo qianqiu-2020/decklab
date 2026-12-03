@@ -30,6 +30,7 @@ const registryAppID = 0x444c5247
 const desktopRuntime = "desktop"
 const boardRuntime = "board"
 const stationRuntime = "station"
+const productionRuntime = "production"
 const guardedRegistryVersion = 2
 
 var registryEpochPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -88,7 +89,7 @@ func readRegistryAttach(input *bufio.Reader) (registryAttach, error) {
 		if len(fields) != 9 || attach.ParentPID <= 0 || attach.GuardHandle <= 2 || attach.ParentWatch <= 2 ||
 			attach.GuardHandle == attach.ParentWatch ||
 			!(attach.Operation == "attach" && fixtureRuntime ||
-				attach.Operation == "prepare" && attach.Runtime == "production") {
+				attach.Operation == "prepare" && attach.Runtime == productionRuntime) {
 			return attach, errors.New("invalid guarded registry attachment")
 		}
 	default:
@@ -124,6 +125,24 @@ func markedRegistry(base string) (string, os.FileInfo, error) {
 		return "", nil, errors.New("existing fixture registry must be a regular file")
 	}
 	return path, info, nil
+}
+
+func readRegistryActivation(input *bufio.Reader, attach registryAttach) error {
+	line, err := input.ReadSlice('\n')
+	if err != nil || len(line) > 256 {
+		return errors.New("missing native registry activation")
+	}
+	decoded, err := strictjson.Decode(line)
+	fields, ok := decoded.(map[string]any)
+	if err != nil || !ok || !utf8.Valid(line) || len(fields) != 3 ||
+		fields["operation"] != "activate" || fields["epoch"] != attach.Epoch {
+		return errors.New("invalid native registry activation")
+	}
+	version, ok := fields["version"].(json.Number)
+	if !ok || string(version) != "2" {
+		return errors.New("invalid native registry activation version")
+	}
+	return nil
 }
 
 func registryFileIdentity(path string) (os.FileInfo, error) {
@@ -215,20 +234,13 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	serveCtx, serveInput := context.Background(), io.Reader(reader)
 	var confirmParent func() error
 	guarded := attach.Version == guardedRegistryVersion
+	production := attach.Runtime == productionRuntime
 	if guarded {
 		parent, err := openRegistryParent(base, attach)
 		if err != nil {
 			return err
 		}
 		defer func() { err = errors.Join(err, parent.close()) }()
-		if attach.Operation == "prepare" {
-			// The bounded task runtime is not the full station contract.
-			// Reject production admission before opening any registry.
-			return json.NewEncoder(output).Encode(map[string]any{
-				"version": attach.Version, "epoch": attach.Epoch, "runtime": attach.Runtime,
-				"status": "unsupported-runtime", "guarded": true,
-			})
-		}
 		var stopWatch func()
 		serveCtx, serveInput, stopWatch = watchRegistryParent(parent, reader)
 		defer stopWatch()
@@ -246,7 +258,13 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 			return nil
 		}
 	}
-	path, before, err := markedRegistry(base)
+	path := filepath.Join(base, "registry.sqlite3")
+	var before os.FileInfo
+	if production {
+		before, err = registryFileIdentity(path)
+	} else {
+		path, before, err = markedRegistry(base)
+	}
 	if err != nil {
 		return err
 	}
@@ -276,6 +294,37 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	if err := confirmRegistryAttachment(path, before, confirmParent); err != nil {
 		return err
 	}
+	type acknowledgement struct {
+		Version       int    `json:"version"`
+		Epoch         string `json:"epoch"`
+		Status        string `json:"status"`
+		ApplicationID int    `json:"application_id"`
+		Schema        int    `json:"schema"`
+		SQLite        string `json:"sqlite"`
+		SQLiteSource  string `json:"sqlite_source_id"`
+		Runtime       string `json:"runtime,omitempty"`
+		Recovered     *int   `json:"recovered,omitempty"`
+		Guarded       bool   `json:"guarded,omitempty"`
+	}
+	ready := acknowledgement{attach.Version, attach.Epoch, "ready", registryAppID, attach.Schema,
+		version, sourceID, attach.Runtime, nil, guarded}
+	if production {
+		prepared := ready
+		prepared.Status = "prepared"
+		if err := json.NewEncoder(output).Encode(prepared); err != nil {
+			return err
+		}
+		// Wait for the parent to compare the original database identity while
+		// this connection already owns the SQLite lock. Recovery mutates state.
+		commands := bufio.NewReaderSize(serveInput, stationtask.MaxRegistryRequestBytes)
+		if err := readRegistryActivation(commands, attach); err != nil {
+			return err
+		}
+		serveInput = commands
+		if err := confirmRegistryAttachment(path, before, confirmParent); err != nil {
+			return err
+		}
+	}
 	var recovered *int
 	var recoverTasks func(context.Context, *sql.Conn) (int, error)
 	switch attach.Runtime {
@@ -283,7 +332,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		recoverTasks = stationtask.RecoverDesktop
 	case boardRuntime:
 		recoverTasks = stationtask.RecoverBoard
-	case stationRuntime:
+	case stationRuntime, productionRuntime:
 		recoverTasks = stationtask.RecoverStation
 	}
 	if recoverTasks != nil {
@@ -300,25 +349,13 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		return err
 	}
 	audit := stationtask.TerminalAuditConfig{Directory: base}
-	if attach.Runtime == boardRuntime || attach.Runtime == stationRuntime {
+	if attach.Runtime == boardRuntime || attach.Runtime == stationRuntime || production {
 		audit.PerBoard, err = writeTerminalAuditShards(ctx, conn, attach.Schema)
 		if err != nil {
 			return err
 		}
 	}
-	ready := struct {
-		Version       int    `json:"version"`
-		Epoch         string `json:"epoch"`
-		Status        string `json:"status"`
-		ApplicationID int    `json:"application_id"`
-		Schema        int    `json:"schema"`
-		SQLite        string `json:"sqlite"`
-		SQLiteSource  string `json:"sqlite_source_id"`
-		Runtime       string `json:"runtime,omitempty"`
-		Recovered     *int   `json:"recovered,omitempty"`
-		Guarded       bool   `json:"guarded,omitempty"`
-	}{attach.Version, attach.Epoch, "ready", registryAppID, attach.Schema, version, sourceID,
-		attach.Runtime, recovered, guarded}
+	ready.Recovered = recovered
 	if err := json.NewEncoder(output).Encode(ready); err != nil {
 		return err
 	}
@@ -327,7 +364,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		return stationtask.ServeDesktopRegistry(serveCtx, serveInput, output, conn)
 	case boardRuntime:
 		return stationtask.ServeBoardRegistry(serveCtx, serveInput, output, conn, audit)
-	case stationRuntime:
+	case stationRuntime, productionRuntime:
 		return stationtask.ServeStationRegistry(serveCtx, serveInput, output, conn, audit)
 	default:
 		return stationtask.ServeRegistry(serveCtx, serveInput, output, conn)
@@ -373,7 +410,7 @@ func pinRegistry(ctx context.Context, conn *sql.Conn, expectedSchema int) (strin
 	}
 	var schema int
 	if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&schema); err != nil || schema != expectedSchema {
-		return "", "", errors.New("fixture registry schema does not match attachment")
+		return "", "", errors.New("registry schema does not match attachment")
 	}
 	if err := conn.QueryRowContext(ctx, "SELECT sqlite_version(), sqlite_source_id()").Scan(&version, &sourceID); err != nil {
 		return "", "", err

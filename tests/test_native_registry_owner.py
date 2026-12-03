@@ -128,6 +128,86 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b'0')
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_uses_original_database_without_a_fixture_marker(self):
+        from contextlib import closing
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.native_board_catalogue import NativeBoardCatalogue
+        from decklab_core.native_registry_owner import production_registry_identity
+
+        serial = 'FIXTURE-STATION'
+        path = self.base / 'registry.sqlite3'
+        with closing(Store(path)) as old:
+            old.bind({'serial': serial}, '', '', 'before')
+            old.open_session('ssh' + 'c' * 24, serial, 'web', 'Old connection', '192.0.2.22')
+        original = production_registry_identity(path)
+        with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), \
+                patch('decklab_core.native_binary.bundled_gateway', return_value=self.native):
+            with station_lock(self.base) as guard, station_registry(guard) as (store, owner):
+                self.assertIsNone(store)
+                self.assertEqual(owner.ready['status'], 'ready')
+                self.assertTrue(owner.available())
+                self.assertEqual(owner.registry_identity, original)
+                self.assertFalse((self.base / '.single-writer.fixture').exists())
+                with self.assertRaises(RuntimeError):
+                    with CollectorLock(self.base):
+                        self.fail('a second collector acquired the registry')
+                owner.claim_task_runtime()
+                self.assertEqual(NativeBoardCatalogue(owner).rename(serial, 'after')['label'], 'after')
+        self.assertTrue(owner._closed)
+        self.assertEqual(production_registry_identity(path), original)
+        with closing(Store(path)) as old:
+            self.assertEqual(old.get(serial)['label'], 'after')
+            self.assertEqual(old.sessions(serial)[0]['status'], 'interrupted')
+
+    @unittest.skipUnless(sys.platform == 'linux', 'guarded symlink case uses Linux')
+    def test_production_rejects_a_registry_symlink_before_initialization(self):
+        from contextlib import closing
+        from decklab_core.collector_runtime import station_lock, station_registry
+
+        self.base.mkdir()
+        outside = self.base.parent / 'another.sqlite3'
+        with closing(Store(outside)) as old:
+            old.bind({'serial': 'FIXTURE-OTHER'}, '', '', 'other')
+        (self.base / 'registry.sqlite3').symlink_to(outside)
+        original = outside.read_bytes()
+        with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), \
+                patch('decklab_core.native_binary.bundled_gateway', return_value=self.native), \
+                station_lock(self.base) as guard:
+            with self.assertRaisesRegex(RuntimeError, 'regular local file'):
+                with station_registry(guard):
+                    self.fail('a symlink became the Go registry')
+        self.assertEqual(outside.read_bytes(), original)
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_prepared_worker_does_not_recover_before_parent_accepts(self):
+        from contextlib import closing
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.native_registry_owner import NativeRegistryOwner
+        from decklab_core.tasks import RegistryUnavailable
+
+        serial = 'FIXTURE-PREPARED'
+        path = self.base / 'registry.sqlite3'
+        with closing(Store(path)) as old:
+            old.bind({'serial': serial}, '', '', 'before')
+            old.open_session('ssh' + 'a' * 24, serial, 'web', 'Open session', '192.0.2.23')
+        checked = []
+        validate = NativeRegistryOwner._valid_attachment
+
+        def refuse(owner, reply, version, epoch, status):
+            checked.append((status, validate(owner, reply, version, epoch, status)))
+            return False
+
+        with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), \
+                patch('decklab_core.native_binary.bundled_gateway', return_value=self.native), \
+                patch.object(NativeRegistryOwner, '_valid_attachment', refuse), station_lock(self.base) as guard:
+            with self.assertRaises(RegistryUnavailable):
+                with station_registry(guard):
+                    self.fail('a rejected registry prepare entered the serving phase')
+        self.assertEqual(checked, [('prepared', True)])
+        with closing(Store(path)) as old:
+            self.assertIsNone(old.sessions(serial)[0]['ended'])
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_login_reads_legacy_flash_evidence_from_native_board_catalogue(self):
         from decklab_core.device import Device
         from decklab_core.native_board_catalogue import NativeBoardCatalogue

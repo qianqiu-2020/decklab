@@ -102,11 +102,10 @@ from decklab_core.settings_restart import SettingsActivation, configure_collecto
 from decklab_core.control_server import (ControlHandler, configured_agent_tokens,
                                          RevocationReconciler, collector_connection)
 from decklab_core.agent_grants import AgentGrantStore, attach_agent_grants
-from decklab_core.collector_lock import CollectorLock
+from decklab_core.collector_runtime import monitor_registry, station_lock, station_registry
 from decklab_core.handoff import consume as consume_handoff, write as write_handoff
 from decklab_core.web_tls import https_listener
 from decklab_core.httpd import BoundedThreadingTCPServer, WebTCPServer
-from decklab_core.storage import Store
 from decklab_core.windows_manager import WindowsManager
 from decklab_core.profiles import ProfileBook
 from decklab_core.web_settings import SettingsError
@@ -133,15 +132,14 @@ def main():
     profiles = ProfileBook.from_env()
     # Bind the public port first, so a second copy never takes ownership of COM ports.
     with WebTCPServer((args.bind, args.port), ControlHandler) as control, \
-            MCPHost(local_control_url(control)) as mcp, CollectorLock(BASE):
+            MCPHost(local_control_url(control)) as mcp, station_lock(BASE) as lock, station_registry(lock) as registry:
         control.mcp_host = mcp
         os.makedirs(LOG_ROOT, exist_ok=True)
-        store = Store.for_collector(os.path.join(BASE, 'registry.sqlite3'))
+        store, owner = registry
         grants = AgentGrantStore(os.path.join(BASE, 'agent-grants.sqlite3'))
-        store.recover_sessions()
         try:
             with BoundedThreadingTCPServer(('127.0.0.1', 0), web.Handler) as collector:
-                manager = WindowsManager(store, consume_handoff(HANDOFF), profiles=profiles)
+                manager = WindowsManager(store, consume_handoff(HANDOFF), profiles=profiles, registry_owner=owner)
                 attach_agent_grants(manager, grants)
                 collector.manager = manager
                 configure_collector(collector, SETTINGS)
@@ -256,7 +254,8 @@ def main():
                     webbrowser.open(url)
                 try:
                     with fleet_registration(control, BASE, lambda timeout: collector_connection(
-                            collector.server_address, timeout=timeout)), https_listener(control, BASE):
+                            collector.server_address, timeout=timeout)), https_listener(control, BASE), \
+                            monitor_registry(owner, control.shutdown):
                         control.serve_forever()
                 except KeyboardInterrupt:
                     pass
@@ -273,7 +272,6 @@ def main():
                     worker.join(timeout=6)
                     scanner.join(timeout=6)
         finally:
-            store.close()
             grants.close()
     if collector.restart_requested:
         reexecute(LAUNCH_ENVIRONMENT)

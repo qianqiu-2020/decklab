@@ -5,6 +5,7 @@ from pathlib import Path
 import queue
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import threading
@@ -95,13 +96,23 @@ def _unavailable():
     return RegistryUnavailable()
 
 
+def production_registry_identity(path):
+    if os.name == 'nt':
+        from .native_registry_windows import registry_identity
+        return registry_identity(path)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError('the registry is not a regular file')
+    return info.st_dev, info.st_ino
+
+
 class NativeRegistryOwner:
     """Own the child pipes. The collector retains the outer station lock."""
 
     def __init__(self, binary, collector_lock, schema, *, original_identity=None, runtime=None):
         if type(schema) is not int or schema not in (16, 17):
             raise ValueError('unsupported native registry schema')
-        if runtime not in (None, 'desktop', 'board', 'station'):
+        if runtime not in (None, 'desktop', 'board', 'station', 'production'):
             raise ValueError('unsupported native registry runtime')
         self._station = collector_lock
         self._base = collector_lock.path.parent.resolve()
@@ -111,6 +122,8 @@ class NativeRegistryOwner:
         self._runtime = runtime
         self._runtime_taken = False
         self._guarded = getattr(collector_lock, 'native_attachment', False)
+        if runtime == 'production' and not self._guarded:
+            raise ValueError('production registry requires a guarded collector lock')
         self._file_identity = None
         self._original_identity = original_identity
         self._proc = self._thread = None
@@ -148,9 +161,11 @@ class NativeRegistryOwner:
         handles = {}
         version = GUARDED_VERSION if self._guarded else VERSION
         try:
-            self._file_identity = self._path.stat()
-            if self._original_identity is not None and not os.path.samestat(
-                    self._file_identity, self._original_identity):
+            production = self._runtime == 'production'
+            self._file_identity = production_registry_identity(self._path) if production else self._path.stat()
+            if self._original_identity is not None and (
+                    self._file_identity != self._original_identity if production else
+                    not os.path.samestat(self._file_identity, self._original_identity)):
                 raise _unavailable()
             if self._guarded:
                 self._proc, handles = self._guard_adapter().start_worker(self._binary, self._base, self._station.file)
@@ -164,28 +179,42 @@ class NativeRegistryOwner:
         self._thread = threading.Thread(target=self._exchange, name='native-registry-owner', daemon=True)
         try:
             self._thread.start()
-            request = {'version': version, 'operation': 'attach', 'epoch': epoch,
+            operation = 'prepare' if production else 'attach'
+            request = {'version': version, 'operation': operation, 'epoch': epoch,
                        'application_id': APPLICATION_ID, 'schema': self._schema, **handles}
             if self._runtime is not None:
                 request['runtime'] = self._runtime
-            reply = self._dispatch(request, time.monotonic() + TIMEOUT)
-            if (type(reply.get('version')) is not int or reply['version'] != version
-                    or reply.get('epoch') != epoch or reply.get('status') != 'ready'
-                    or type(reply.get('application_id')) is not int or reply['application_id'] != APPLICATION_ID
-                    or type(reply.get('schema')) is not int or reply['schema'] != self._schema
-                    or not all(isinstance(reply.get(field), str) and reply[field]
-                               for field in ('sqlite', 'sqlite_source_id'))
-                    or reply.get('runtime') != self._runtime
-                    or (self._guarded and reply.get('guarded') is not True)
-                    or (self._runtime is not None and (type(reply.get('recovered')) is not int
-                                                     or reply['recovered'] < 0))
-                    or not self._station_held() or not self._same_registry()):
+            deadline = time.monotonic() + TIMEOUT
+            reply = self._dispatch(request, deadline)
+            if production:
+                if not self._valid_attachment(reply, version, epoch, 'prepared') or 'recovered' in reply:
+                    self._abort()
+                reply = self._dispatch({'version': version, 'operation': 'activate', 'epoch': epoch}, deadline)
+            if (not self._valid_attachment(reply, version, epoch, 'ready')
+                    or self._runtime is not None and (type(reply.get('recovered')) is not int
+                                                      or reply['recovered'] < 0)):
                 self._abort()
             self.ready = reply
         except BaseException:
             self.close()
             raise
         return self
+
+    def _valid_attachment(self, reply, version, epoch, status):
+        return (type(reply.get('version')) is int and reply['version'] == version
+                and reply.get('epoch') == epoch and reply.get('status') == status
+                and type(reply.get('application_id')) is int and reply['application_id'] == APPLICATION_ID
+                and type(reply.get('schema')) is int and reply['schema'] == self._schema
+                and all(isinstance(reply.get(field), str) and reply[field]
+                        for field in ('sqlite', 'sqlite_source_id'))
+                and reply.get('runtime') == self._runtime
+                and (not self._guarded or reply.get('guarded') is True)
+                and self.available())
+
+    def available(self):
+        proc = self._proc
+        return (not self._closed and proc is not None and proc.poll() is None
+                and self._station_held() and self._same_registry())
 
     def __exit__(self, *_):
         self.close()
@@ -200,15 +229,15 @@ class NativeRegistryOwner:
 
     @property
     def supports_desktop(self):
-        return self._runtime in ('desktop', 'station')
+        return self._runtime in ('desktop', 'station', 'production')
 
     @property
     def supports_board(self):
-        return self._runtime in ('board', 'station')
+        return self._runtime in ('board', 'station', 'production')
 
     @property
     def supports_transfer(self):
-        return self._runtime == 'station'
+        return self._runtime in ('station', 'production')
 
     def claim_task_runtime(self):
         with self._lock:
@@ -227,6 +256,8 @@ class NativeRegistryOwner:
 
     def _same_registry(self):
         try:
+            if self._runtime == 'production':
+                return production_registry_identity(self._path) == self._file_identity
             return os.path.samestat(self._path.stat(), self._file_identity)
         except OSError:
             return False
@@ -302,10 +333,11 @@ class NativeRegistryOwner:
                  }.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
-        if request['operation'] != 'attach':
+        attaching = request['operation'] in ('attach', 'prepare', 'activate')
+        if not attaching:
             self._sequence = request['sequence']
         try:
-            self._requests.put_nowait((frame, MAX_REQUEST if request['operation'] == 'attach' else MAX_REPLY))
+            self._requests.put_nowait((frame, MAX_REQUEST if attaching else MAX_REPLY))
         except queue.Full:
             self._abort()
         try:
@@ -776,9 +808,7 @@ class NativeRegistryOwner:
         return holds
 
     def flash_probe_checkpoint(self):
-        proc = self._proc
-        if (self._closed or proc is None or proc.poll() is not None
-                or not self._station_held() or not self._same_registry()):
+        if not self.available():
             raise _unavailable()
 
     def flash_prepare(self, action, **params):

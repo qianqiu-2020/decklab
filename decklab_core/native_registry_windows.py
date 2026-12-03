@@ -102,6 +102,16 @@ def guard_matches(file, path):
         return False
 
 
+def registry_identity(path):
+    """Read a stable ID without requesting SQLite data access."""
+    kernel = _kernel()
+    observed = _open(kernel, path, FILE_READ_ATTRIBUTES, SHARE_READ_WRITE_DELETE, OPEN_EXISTING)
+    try:
+        return _identity(kernel, observed)
+    finally:
+        kernel.CloseHandle(observed)
+
+
 def start_worker(binary, base, guard_file):
     """Transfer only two exact capabilities in the child's explicit handle list."""
     kernel = _kernel()

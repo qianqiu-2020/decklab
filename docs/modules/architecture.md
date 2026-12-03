@@ -24,6 +24,8 @@ flowchart LR
 
 在 Linux 单机部署中，Web 和采集服务通过本机套接字通信。在 Windows 单机部署中，主程序管理私有回环连接。分离部署时 Web 节点使用固定 HTTPS 地址、信任的证书和节点令牌访问后端。[分离部署](distributed-nodes.md)
 
+工位启动环境设为 `DECKLAB_REGISTRY_OWNER=go` 时，采集器先持有原工位锁，再检查和初始化原数据库。初始化连接关闭后，Go 子进程在同一工位锁下接管数据库并恢复任务。Go 未就绪时采集器启动失败。升级 Web 不会触发这次交接。切回 Python 前先停止工位，再以 `DECKLAB_REGISTRY_OWNER=python` 启动并检查原任务。 [数据库升级和备份](../operations/storage-upgrades.md)
+
 Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形用例运行。Web 核对访问凭证并转发，执行服务用原运行编号写入归档。每次板端输入、串口命令和文件准备仍由硬件后端的任务和占用接口处理。Web 重启后可以按原编号继续查询。
 
 支持独立更新的 Windows 分离工位由主程序启动 Web、硬件后端和 Agent 三个进程。Web 通过受认证的回环 HTTPS 调用 Agent，板卡操作仍由硬件后端执行。替换 Web 组件时，原采集和 Agent 进程保留。

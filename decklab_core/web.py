@@ -402,6 +402,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                    'execution_scope': 'collector', 'cross_platform_exclusive': False})
 
         if route == '/api/health':
+            registry = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            if registry is not None and not registry.available():
+                return self._json(503, {'ok': False, 'role': 'collector', 'registry_owner': 'go',
+                                        'error': 'station registry unavailable'})
             storage = disk_status(LOG_ROOT, self.manager.maintenance.policy)
             devices = self.manager.all_devices()
             log_errors = []
@@ -416,6 +420,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                         log_errors.append({'key': device.key, 'kind': 'ssh',
                                            'sid': session.sid, 'error': session.log_error})
             return self._json(200, {'ok': True, 'role': 'collector', 'pid': os.getpid(),
+                                    'registry_owner': 'go' if registry is not None else 'python',
                                     'version': __version__,
                                     'started': STARTED, 'uptime': time.time() - STARTED,
                                     'devices': len(devices),

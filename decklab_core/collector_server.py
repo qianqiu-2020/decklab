@@ -12,10 +12,9 @@ from .settings_restart import configure_collector, reexecute
 from .devices import Manager
 from .handoff import consume as consume_handoff, write as write_handoff
 from .httpd import BoundedThreadingUnixServer
-from .storage import Store
 from . import web
 from .profiles import ProfileBook
-from .collector_lock import CollectorLock
+from .collector_runtime import monitor_registry, station_lock, station_registry
 from .agent_grants import attach_agent_grants
 
 
@@ -69,10 +68,9 @@ def main():
     os.makedirs(BASE, exist_ok=True)
     os.makedirs(LOG_ROOT, exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.socket)), exist_ok=True)
-    with CollectorLock(BASE), _local_listener(args.socket) as httpd:
-        store = Store.for_collector(os.path.join(BASE, 'registry.sqlite3'))
-        store.recover_sessions()
-        manager = Manager(store, consume_handoff(HANDOFF), profiles=profiles)
+    with station_lock(BASE) as lock, _local_listener(args.socket) as httpd, station_registry(lock) as registry:
+        store, owner = registry
+        manager = Manager(store, consume_handoff(HANDOFF), profiles=profiles, registry_owner=owner)
         grants = attach_agent_grants(manager, os.path.join(BASE, 'agent-grants.sqlite3'))
         httpd.manager = manager
         configure_collector(httpd, SETTINGS)
@@ -84,7 +82,8 @@ def main():
                       lambda *_: threading.Thread(target=httpd.shutdown, daemon=True).start())
         print('decklab collector on unix:%s' % args.socket, flush=True)
         try:
-            httpd.serve_forever()
+            with monitor_registry(owner, httpd.shutdown):
+                httpd.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
@@ -95,7 +94,6 @@ def main():
                 print('decklab handoff: %s' % error, flush=True)
             scanner.join(timeout=6)
             grants.close()
-            store.close()
     if httpd.restart_requested:
         reexecute(LAUNCH_ENVIRONMENT)
 
