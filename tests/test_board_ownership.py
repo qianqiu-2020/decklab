@@ -71,6 +71,23 @@ class BoardOwnershipTests(unittest.TestCase):
             write.assert_not_called()
         self.assertEqual(self.owner.current('BOARD-A')['id'], proof['id'])
 
+    def test_read_only_checks_open_write_transaction_only_for_an_expired_owner(self):
+        self.claim()
+        statements = []
+        self.store.db.set_trace_callback(statements.append)
+        self.addCleanup(self.store.db.set_trace_callback, None)
+        self.assertEqual(self.owner.current('BOARD-A')['state'], 'active')
+        self.assertIsNone(self.owner.current('BOARD-B'))
+        self.owner.check('BOARD-B')
+        self.assertNotIn('BEGIN IMMEDIATE', statements)
+
+        self.expire()
+        statements.clear()
+        self.assertEqual(self.owner.current('BOARD-A')['state'], 'recovery')
+        self.assertIn('BEGIN IMMEDIATE', statements)
+        with self.assertRaisesRegex(TransactionError, '等待恢复'):
+            self.owner.check('BOARD-A')
+
     def test_platform_tracker_allows_execution_claim_and_fences_second_plan(self):
         from decklab_core.board_maintenance import maintenance_for
         from decklab_core.tasks import TaskError

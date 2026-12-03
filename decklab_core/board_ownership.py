@@ -124,9 +124,13 @@ class BoardInputOwnership:
                     context.check = original_check
         return execute
 
-    def _row(self, serial):
+    def _row(self, serial, *, observe=False):
         row = self.store.db.execute('SELECT * FROM board_input_owners WHERE serial=?', (serial,)).fetchone()
         if row is not None and row['state'] == 'active' and row['expires'] <= time.time():
+            if observe:
+                # Recheck expiration under a write transaction before promoting the row.
+                with self._transaction():
+                    return self._row(serial)
             self.store.db.execute("UPDATE board_input_owners SET state='recovery',updated=? WHERE serial=?",
                                   (time.time(), serial))
             row = self.store.db.execute('SELECT * FROM board_input_owners WHERE serial=?', (serial,)).fetchone()
@@ -140,8 +144,8 @@ class BoardInputOwnership:
             'scope': 'board', 'execution_scope': 'collector'}
 
     def current(self, serial):
-        with self.maintenance._lock, self._transaction():
-            return self._public(self._row(serial))
+        with self.maintenance._lock, self.store.lock:
+            return self._public(self._row(serial, observe=True))
 
     def _matches(self, row, actor, client_id, proof):
         native = self._decision('match', row, 'allow', 'stale-lease', actor=actor, client_id=client_id, proof=proof)
@@ -170,8 +174,7 @@ class BoardInputOwnership:
             except GrantRevoked as error:
                 raise TransactionError(error.code, str(error), error.status) from None
         with self.maintenance._lock, self.store.lock:
-            with self._transaction():
-                row = self._row(serial)
+            row = self._row(serial, observe=True)
             if proof is None and (row is None or row['state'] == 'released'):
                 return
             decision = self._decision('check', row, 'allow', 'stale-lease', 'lease-recovery', 'input-owned',
