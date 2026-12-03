@@ -1512,3 +1512,137 @@
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountEEPROM });
 })(window);
+
+"use strict";
+/* Shared stage navigation and actions for regular flashing, URL flashing and RAM boot. */
+(function (browser) {
+    'use strict';
+    const { h, Fragment, render } = browser.preact;
+    const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    function workspacePhase(v) {
+        const { task, active, selecting } = v, flash = task?.flash;
+        const notStarted = !flash?.write_result || flash.write_result === 'not-started';
+        const reviewing = !v.otherPreparation && (v.hasSelectionPlan || (selecting && v.fullConfirmation && flash?.prepared_plan) || v.plan);
+        const preparingReview = !!(active && task && !selecting && task.id !== v.confirmedTaskId && !flash?.selection_request
+            && notStarted && (task.id === v.preparingReviewId || flash?.plan?.requires_prepare && flash.plan.confirm_after_prepare));
+        const reading = !!(active && !selecting && (v.storageRead || task?.kind === 'nor-backup')
+            && !flash?.selection_request && notStarted && !/^(writing|verifying|resetting)/.test(task?.progress?.phase ?? ''));
+        const readEnded = !v.expired && flash?.operation === 'nor-workspace' && !active && !flash.selection_request
+            && flash.write_result === 'not-started' && !flash.recovery_required;
+        const listReady = v.flow === 'normal' && flash?.operation === 'storage-inventory' && task?.state === 'completed' && !flash.recovery_required;
+        let stage = 'setup';
+        if (readEnded && reviewing)
+            stage = 'review';
+        else if (!listReady && !reading && !preparingReview && !readEnded) {
+            if (task && !selecting)
+                stage = 'run';
+            else if (reviewing)
+                stage = 'review';
+        }
+        return { stage, reading, preparingReview, readEnded };
+    }
+    function planLabel(v) {
+        if (!v.hasImage)
+            return '请先选择镜像';
+        if (v.unsupportedK1NOR)
+            return '当前不支持 K1 NOR 单分区';
+        if (v.missingDisk)
+            return v.missingDisk;
+        if (!v.preparable)
+            return '预览写入范围';
+        return v.fullMode ? '准备设备并预览写入范围' : '预览刷机准备步骤';
+    }
+    function selectionLabel(v) {
+        if (v.chooseDisk)
+            return '请选择目标系统盘';
+        if (v.needsCatalogue)
+            return '解析镜像并预览写入范围';
+        if (v.packageReview)
+            return v.hasSelectionPlan ? '确认包内全部目标分区并刷写' : '预览包内全部目标分区';
+        if (v.fullConfirmation)
+            return v.hasSelectionPlan ? '确认固件范围并刷写' : '预览固件写入与擦除范围';
+        if (!v.hasSelectionPlan)
+            return '预览分区写入范围';
+        return v.nor ? '确认分区并刷写' : '确认分区并继续';
+    }
+    const editActions = ['edit', 'new'];
+    const runActions = ['fast-start', 'ram-boot', 'plan', 'reenter', 'stream-use-builtin', 'stream-use-normal',
+        'recover', 'skip-verify', 'cancel', 'select', 'start'];
+    function actionButtons(v, phase) {
+        const { task, preview, active, selecting } = v, { stage, preparingReview } = phase;
+        const locked = v.busy || v.uploading || v.submissionUnknown, preparing = locked || v.preparingBoard;
+        const retry = v.expired || v.retryBeforeWriting;
+        const skipRequested = !!task?.flash?.verify_skip_requested;
+        const verifying = active && task?.flash?.can_skip_verification === true
+            && ['verifying', 'verifying-nor', 'verifying-system'].includes(task.progress?.phase ?? '');
+        const cancelDisabled = v.cancelPending || (preview ? !['queued', 'running'].includes(preview.state) || preview.cancel_requested
+            : !active || task?.cancel_requested || v.uploading);
+        const readingStorage = v.storageRead && (v.flow === 'normal' || v.flow === 'fast' && task?.flash?.operation === 'storage-inventory');
+        const cancelLabel = preview ? '取消预览' : active && task?.kind === 'ram-boot' ? '取消内存启动'
+            : v.otherPreparation || v.nor && selecting ? '结束准备' : readingStorage ? '取消读取' : '取消刷机';
+        const startLabel = v.plan?.confirm_after_prepare && v.plan.ready === false
+            ? (v.systemPlan ? '准备环境并核对写入范围' : '准备环境并核对固件范围') : v.prepareOnly ? '准备刷机环境并读取布局' : '开始刷写';
+        return {
+            edit: { label: '返回修改', hidden: stage !== 'review' || !(v.plan && !task || v.hasSelectionPlan && !v.fullConfirmation), disabled: locked },
+            new: { label: v.mediaMismatch ? '调整写入介质' : retry ? '重新检测设备' : v.flow === 'ram' ? '再次内存启动' : '准备下一次刷写',
+                hidden: stage !== 'run' && !retry || active || task?.flash?.recovery_required, disabled: preparing, primary: retry },
+            'fast-start': { label: '确认覆盖并刷写', hidden: v.flow !== 'fast' || stage !== 'setup' || v.otherPreparation,
+                disabled: v.flow !== 'fast' || preparing || !!task || !v.fastReady, primary: true },
+            'ram-boot': { label: '从镜像内存启动', title: v.ramReason, hidden: v.flow !== 'ram' || active || task?.kind === 'ram-boot',
+                disabled: v.flow !== 'ram' || preparing || active || !v.ramReady, primary: true },
+            plan: { label: planLabel(v), hidden: v.flow !== 'normal' || stage !== 'setup' || selecting || preparingReview || !!preview || v.previewPending || v.hidePlan,
+                disabled: preparing || active || !v.planReady, primary: true },
+            reenter: { label: '重新进入下载模式', hidden: !v.reenter },
+            'stream-use-builtin': { label: '使用内置分区表', hidden: !v.builtinLayout, disabled: locked, primary: true },
+            'stream-use-normal': { label: '下载镜像并改用普通刷机', hidden: !v.fallback, disabled: locked },
+            recover: { label: '查询原任务', hidden: !v.submissionUnknown },
+            'skip-verify': { label: skipRequested ? '正在跳过校验…' : '跳过剩余校验',
+                hidden: !verifying, disabled: !verifying || v.busy || task?.cancel_requested || skipRequested },
+            cancel: { label: cancelLabel, hidden: cancelDisabled && !active && !preview, disabled: cancelDisabled },
+            select: { label: selectionLabel(v), hidden: v.flow !== 'normal' || !selecting,
+                disabled: v.flow !== 'normal' || !selecting || locked || !v.selectionReady, primary: true },
+            start: { label: startLabel, hidden: stage !== 'review' || !v.plan || active, disabled: locked || active || !v.plan, primary: true },
+        };
+    }
+    const steps = { setup: '准备镜像与设备', review: '核对写入范围', run: '执行与结果' };
+    function StageSteps({ stage }) {
+        return h(Fragment, null, Object.keys(steps).map(key => h('li', { key, id: 'fl-step-' + key, 'aria-current': key === stage ? 'step' : undefined }, tr(steps[key]))));
+    }
+    function Buttons(props) {
+        return h(Fragment, null, props.actions.map(action => {
+            const button = props.state[action];
+            return h('button', { key: action, id: 'fl-' + action, type: 'button', class: button.primary ? 'pri' : undefined,
+                hidden: !!button.hidden, disabled: !!button.disabled, title: button.title || undefined, onClick: () => {
+                    if (!button.hidden && !button.disabled)
+                        props.handlers[action]();
+                } }, tr(button.label));
+        }));
+    }
+    function mountWorkspace(byId, handlers) {
+        // Older installers interleave action buttons and live disk/verification fields in the same flex row.
+        function buttonSlot(actions) {
+            const first = byId('fl-' + actions[0]), host = document.createElement('span');
+            host.style.display = 'contents';
+            first.parentNode.insertBefore(host, first);
+            for (const name of actions)
+                byId('fl-' + name).remove();
+            return host;
+        }
+        const edit = buttonSlot(editActions), run = buttonSlot(runActions);
+        const navigation = byId('fl-step-setup').parentNode;
+        navigation.textContent = '';
+        return function show(v) {
+            const phase = workspacePhase(v), buttons = actionButtons(v, phase);
+            const dialog = byId('flash-dialog');
+            if (dialog.dataset.stage !== phase.stage) {
+                dialog.dataset.stage = phase.stage;
+                byId('fl-stage-body').scrollTop = 0;
+            }
+            render(h(StageSteps, { stage: phase.stage }), navigation);
+            render(h(Buttons, { actions: editActions, state: buttons, handlers }), edit);
+            render(h(Buttons, { actions: runActions, state: buttons, handlers }), run);
+            return phase;
+        };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { mountWorkspace });
+})(window);

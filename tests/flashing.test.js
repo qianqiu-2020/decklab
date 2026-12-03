@@ -66,6 +66,11 @@ function harness(storage, controls = {}, now = Date.now) {
   const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;
   const make = tag => new Element(tag, (id, node) => elements.set(id, node));
   const get = id => { if (!elements.has(id)) elements.set(id, make('div')); return elements.get(id); };
+  const steps = make('ol'), footer = make('div');
+  for (const name of ['setup', 'review', 'run']) steps.appendChild(get('fl-step-' + name));
+  for (const name of ['edit', 'new', 'target-storage-field', 'confirm-options', 'fast-start', 'ram-boot', 'plan',
+    'reenter', 'stream-use-builtin', 'stream-use-normal', 'recover', 'skip-verify', 'cancel', 'select', 'start'])
+    footer.appendChild(get('fl-' + name));
   get('fl-setup').children = ['fl-preview-overall', 'fl-image-section', 'fl-connect', 'fl-fast'].map(get);
   get('fl-mode').value = 'full'; get('fl-verify').value = 'none';
   const Clock = class extends Date { static now() { return now(); } };
@@ -481,6 +486,33 @@ test('cancel during asynchronous extraction cancels only the preview task', asyn
   h.chooseImage({id:'new-source', name:'next.tar.gz', size:512});
   assert.equal(h.get('fl-artifact').value, 'new-source');
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+});
+
+test('pending preview cancellation is sent once and a late rejection leaves the next board untouched', async () => {
+  const h = harness();
+  await open(h);
+  h.get('fl-plan').click();
+  const preview = {id:'old-preview', state:'running', progress:{phase:'expanding-image', done:1, total:32}};
+  h.take('/api/flash-plan').resolve({task:preview}, 202);
+  await drain();
+  h.get('fl-cancel').click();
+  const cancel = h.take('/api/task-cancel');
+  assert.deepEqual(cancel.payload, {id:preview.id});
+  assert.equal(h.get('fl-cancel').disabled, true);
+  h.get('fl-cancel').emit('click');
+  assert.equal(h.requests.some(r => r.url === '/api/task-cancel'), false);
+  h.api.open({key:'another-board', serial:'SN-2'}, null, false, 'ram');
+  h.take('/api/flash-capabilities').resolve({...capabilities, ram_boot_supported:true});
+  await drain();
+  h.take('/api/tasks').resolve({tasks:[]});
+  await drain();
+  const status = h.get('fl-status').textContent;
+  cancel.resolve({error:'cancel on the old target failed'}, 409);
+  await drain();
+  assert.equal(h.get('fl-status').textContent, status);
+  assert.equal(h.get('fl-step-setup').getAttribute('aria-current'), 'step');
+  assert.equal(h.get('fl-ram-boot').hidden, false);
+  assert.equal(h.get('fl-cancel').hidden, true);
 });
 
 test('closing and reopening a busy preview keeps its original watcher and all stage estimates', async () => {
