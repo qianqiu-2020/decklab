@@ -27,7 +27,7 @@ if sys.platform == 'win32':
     from .sessions_windows import SshSession, check_password_login
 else:
     from .sessions import SshSession, check_password_login
-from .storage import IdentityConfirmationRequired, IdentityError, Store
+from .storage import IdentityConfirmationRequired, IdentityError, IdentityMismatch, Store
 from .identity import eeprom_serial, hardware_serial, usable_serial
 from .boot_marker import init_command, marker_serial
 from .log_archive import boot_epochs
@@ -766,6 +766,8 @@ class Device:
                 self.transactions.check_context()
             except TransactionError as error:
                 return {'ok': False, 'error': str(error)}
+            if metadata_only and identify_task is not None and self.serial:
+                return {'ok': False, 'code': 'identity-mismatch', 'error': '探测结果未核实当前板号'}
             if self.manager and not metadata_only:
                 try:
                     if association is not None:
@@ -780,6 +782,8 @@ class Device:
                     if isinstance(error, IdentityConfirmationRequired) and actor == 'web':
                         return {'ok': False, 'error': str(error), 'code': 'identity-confirmation-required',
                                 'identity_confirmation': error.confirmation}
+                    if isinstance(error, IdentityMismatch):
+                        return {'ok': False, 'error': str(error), 'code': 'identity-mismatch'}
                     return {'ok': False, 'error': str(error)}
             self.identity_error = ''
             self.reported_serial = info.get('reported_serial', info.get('serial', ''))

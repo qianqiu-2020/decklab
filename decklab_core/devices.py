@@ -19,7 +19,7 @@ from .archive import finish_staged, stage_logs
 from .config import BY_PATH, LOG_ROOT
 from .device import Device
 from .identity import eeprom_serial, hardware_serial, select_identity
-from .storage import (CONFIRMED_IDENTITY_SOURCES, IdentityConfirmationRequired, IdentityError,
+from .storage import (CONFIRMED_IDENTITY_SOURCES, IdentityConfirmationRequired, IdentityError, IdentityMismatch,
                       archive_component, validate_conflict_reason)
 from .transport import open_serial
 from .boot_marker import marker_serial
@@ -353,6 +353,8 @@ class Manager:
                     raise IdentityConfirmationRequired('该序列号已确认不唯一，请核实后确认关联原档案', offer) from error
                 raise
             serial = selected['serial']
+            if identify_task is not None and device.serial and device.serial != serial:
+                raise IdentityMismatch('当前串口返回的身份与已登记板卡不符，请核对接线')
             established = self.board_registry.get(serial)
             if (established and established['info'].get('identity_status') == 'confirmed'
                     and selected.get('serial_source') in ('device-tree', 'soc-sysfs', 'boot-marker')):

@@ -1160,7 +1160,7 @@ class TaskManager:
                     context_store = NativeTerminalOpenTaskStore(self.registry_owner, self.store)
                 elif identify:
                     from .native_board_tasks import NativeUARTIdentifyTaskStore
-                    context_store = NativeUARTIdentifyTaskStore(self.registry_owner)
+                    context_store = NativeUARTIdentifyTaskStore(self.registry_owner, self.store)
                 native_fields = {'case_run': case_run} if shell_case else {}
                 if slot_control is not None:
                     native_fields['slot_control'] = slot_control

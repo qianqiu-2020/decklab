@@ -256,7 +256,7 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 		resources := boardResources(serial, "")
 		if binding.Identify != nil {
 			serial = binding.IdentifiedSerial
-			resources = binding.uartIdentifyResources(connection)
+			resources = binding.uartIdentifyResources(serial, connection)
 		}
 		value, err := readJournalResult(saved)
 		if err != nil {

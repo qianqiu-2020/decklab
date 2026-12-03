@@ -173,12 +173,15 @@ class TaskActions:
             identify_attachment = None
             if native_identify or pending_ssh:
                 if actor != 'web':
-                    raise TaskError('待识别串口需要主访问身份', 403)
-                if (source_serial or payload.get('serial') not in ('', None) or not device.dev or not device.by_path
+                    raise TaskError('识别串口需要主访问身份', 403)
+                requested_serial = payload.get('serial')
+                if ((requested_serial if requested_serial is not None else '') != source_serial
+                        or source_serial and (device.board is None or device.board.connection is not device)
+                        or not device.dev or not device.by_path
                         or device.fd is None or self.manager.devices.get(device.by_path) is not device):
-                    raise TaskError('请选择在线且待识别的原串口连接', 409)
+                    raise TaskError('请选择当前在线的原串口连接', 409)
                 if 'association' in payload or payload.get('init_boot_marker') is True:
-                    raise TaskError('本次只读取待识别串口的板卡身份', 409)
+                    raise TaskError('当前识别任务只读取板卡身份', 409)
                 identify_attachment = {'path': device.by_path, 'device': device.dev}
             transactions = transactions_for(device)
             channel = 'serial'
@@ -270,7 +273,9 @@ class TaskActions:
                     context.progress(0, 1, kind)
                     action_options = {}
                 if identify_attachment is not None:
-                    if (device.serial or self.manager.devices.get(identify_attachment['path']) is not device
+                    if ((device.serial or '') != source_serial
+                            or source_serial and (device.board is None or device.board.connection is not device)
+                            or self.manager.devices.get(identify_attachment['path']) is not device
                             or device.by_path != identify_attachment['path'] or device.dev != identify_attachment['device']
                             or device.fd is None):
                         raise TaskError('原串口已变化，未执行识别', 409)
@@ -307,6 +312,8 @@ class TaskActions:
                         if fields:
                             context.store.update(context.id, result=fields)
                     context.check()
+                    if native_identify and result.payload.get('code') == 'identity-mismatch':
+                        context.store.record_mismatch(context.id)
                     confirmation = result.payload.get('identity_confirmation')
                     if (kind == 'identify' and not native_identify and actor == 'web' and isinstance(confirmation, dict)
                             and result.payload.get('code') == 'identity-confirmation-required'):

@@ -19,6 +19,10 @@ class IdentityError(ValueError):
     pass
 
 
+class IdentityMismatch(IdentityError):
+    pass
+
+
 class IdentityConfirmationRequired(IdentityError):
     def __init__(self, message, confirmation):
         super().__init__(message)

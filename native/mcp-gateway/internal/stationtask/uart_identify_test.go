@@ -94,3 +94,83 @@ func TestPendingUARTIdentifyCannotCompleteWithoutTheOriginalFrame(t *testing.T) 
 			state, outcome, identified, targets, holds, err)
 	}
 }
+
+func TestRegisteredUARTIdentifyChecksLeaseAndOriginalAttachmentBeforeRefresh(t *testing.T) {
+	conn, admission := boardJournalFixture(t)
+	ctx := t.Context()
+	admission.Kind, admission.USBPort = uartIdentifyKind, ""
+	admission.ConnectionID = strings.Repeat("b", 24)
+	admission.Identify = &uartIdentifyAttachment{Path: "/fixture/by-path/u0", Device: "/fixture/tty0"}
+	for _, stmt := range []string{
+		"ALTER TABLE boards ADD COLUMN label TEXT DEFAULT 'saved-label'",
+		"ALTER TABLE boards ADD COLUMN info TEXT DEFAULT '{\"serial\":\"mock-board\"}'",
+		"ALTER TABLE boards ADD COLUMN first_seen REAL DEFAULT 1",
+		"ALTER TABLE boards ADD COLUMN last_seen REAL DEFAULT 1",
+		"ALTER TABLE boards ADD COLUMN last_path TEXT DEFAULT ''",
+		"ALTER TABLE boards ADD COLUMN last_dev TEXT DEFAULT ''",
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "UPDATE connection_identities SET connection_id=?", admission.ConnectionID); err != nil {
+		t.Fatal(err)
+	}
+	noLease := admission
+	noLease.Proof = nil
+	_, err := acceptBoard(ctx, conn, noLease)
+	checkDesktopFailure(t, err, 423)
+	id := claimBoardJournalTask(t, conn, admission)
+	change := boardTransition{Identify: true, desktopTransition: desktopTransition{TaskID: id, Event: "update"},
+		Progress: json.RawMessage(`{"phase":"checking-probe-settings","done":0,"total":1,
+			"stages":[{"phase":"checking-probe-settings","at_ms":1}]}`)}
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not record probe progress: %t %v", changed, err)
+	}
+	change.Event, change.Progress = "issue", nil
+	_, err = changeBoard(ctx, conn, change)
+	checkDesktopFailure(t, err, 423)
+	change.Proof = admission.Proof
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not issue the leased probe: %t %v", changed, err)
+	}
+	change.Event, change.Proof = "update", nil
+	change.Progress = json.RawMessage(`{"phase":"applying-probe-result","done":0,"total":1,
+		"stages":[{"phase":"reading-probe-result","at_ms":2},{"phase":"applying-probe-result","at_ms":3}]}`)
+	if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+		t.Fatalf("could not record the original UART frame: %t %v", changed, err)
+	}
+	bind := boardIdentityRequest{Action: "bind-uart-identify", IdentifyTaskID: id, Serial: "mock-board",
+		Info: json.RawMessage(`{"serial":"mock-board","hostname":"refreshed"}`), ConnectionID: &admission.ConnectionID,
+		Path: admission.Identify.Path, Device: admission.Identify.Device}
+	wrong := bind
+	wrong.Device = "/fixture/tty-replacement"
+	_, err = mutateBoardIdentity(ctx, conn, wrong)
+	checkDesktopFailure(t, err, 409)
+	wrong = bind
+	wrong.Serial, wrong.Info = "other-board", json.RawMessage(`{"serial":"other-board"}`)
+	_, err = mutateBoardIdentity(ctx, conn, wrong)
+	checkDesktopFailure(t, err, 409)
+	if _, err := conn.ExecContext(ctx, "UPDATE board_input_owners SET generation=generation+1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mutateBoardIdentity(ctx, conn, bind)
+	checkDesktopFailure(t, err, 423)
+	if _, err := conn.ExecContext(ctx, "UPDATE board_input_owners SET generation=generation-1"); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := mutateBoardIdentity(ctx, conn, bind)
+	if err != nil || reply.Board == nil || reply.Board.Label != "saved-label" || reply.Board.FirstSeen != 1 {
+		t.Fatalf("current proof did not refresh the saved identity: %+v %v", reply, err)
+	}
+	var serial, hostname, outcome string
+	var boards, audits int
+	err = conn.QueryRowContext(ctx, `SELECT serial,json_extract(info,'$.hostname'),
+		(SELECT json_extract(result,'$._task_outcome') FROM tasks WHERE id=?),
+		(SELECT count(*) FROM boards),(SELECT count(*) FROM events WHERE action='identified')
+		FROM boards WHERE serial='mock-board'`, id).Scan(&serial, &hostname, &outcome, &boards, &audits)
+	if err != nil || serial != "mock-board" || hostname != "refreshed" || outcome != "observed" || boards != 1 || audits != 1 {
+		t.Fatalf("refresh changed the original identity or failed to record evidence: %s %s %s %d %d %v",
+			serial, hostname, outcome, boards, audits, err)
+	}
+}

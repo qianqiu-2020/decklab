@@ -125,12 +125,15 @@ func validBoardCommandPort(kind, port, serial string) bool {
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
 	if binding.Identify != nil || kind == uartIdentifyKind {
-		return pendingUARTTaskKind(kind) && serial == "" && binding.Identify != nil && binding.Identify.valid() &&
-			requestIDPattern.MatchString(binding.Attempt) && binding.LeaseID == "" && binding.LeaseRevision == 0 &&
+		return validUARTTaskTarget(kind, serial, binding.LeaseID != "" || binding.LeaseRevision != 0) &&
+			binding.Identify != nil && binding.Identify.valid() && requestIDPattern.MatchString(binding.Attempt) &&
+			(binding.LeaseID == "" && binding.LeaseRevision == 0 ||
+				boardLeaseID.MatchString(binding.LeaseID) && binding.LeaseRevision > 0) &&
 			binding.Remote == nil && binding.CaseRun == nil && binding.InputArtifact == "" && binding.SlotControl == nil &&
 			binding.SlotEvidence == nil && binding.USBPort == "" && !binding.Offline && !binding.ResolveDownload &&
 			binding.Download == nil && !binding.ControlCleanupFailed &&
-			(binding.IdentifiedSerial == "" || binding.Issued && validRegistrySerial(binding.IdentifiedSerial))
+			(binding.IdentifiedSerial == "" || binding.Issued && validRegistrySerial(binding.IdentifiedSerial) &&
+				(serial == "" || binding.IdentifiedSerial == serial))
 	}
 	if binding.IdentifiedSerial != "" {
 		return false
@@ -242,12 +245,14 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	}
 	admission := req.desktopAdmission
 	if req.Identify != nil || req.Kind == uartIdentifyKind {
-		if !pendingUARTTaskKind(req.Kind) || req.Actor != "web" || req.Serial != "" || req.Proof != nil ||
+		if !validUARTTaskTarget(req.Kind, req.Serial, req.Proof != nil) || req.Actor != "web" ||
 			req.Offline || req.ResolveDownload || req.Remote != nil || req.SlotControl != nil || req.CaseRun != nil ||
 			req.Identify == nil || !req.Identify.valid() || !taskReceiptID.MatchString(req.ConnectionID) {
 			return desktopAdmissionResult{}, invalidUARTIdentify
 		}
-		admission.Serial = req.ConnectionID
+		if req.Serial == "" {
+			admission.Serial = req.ConnectionID
+		}
 	}
 	if req.SlotControl != nil {
 		if req.Kind != controlDownloadKind || req.Actor != "web" || req.Serial != "" ||
@@ -311,7 +316,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		case "busy":
 			return reply, &QueueFailure{429, "too many active tasks"}
 		}
-		if req.Identify != nil {
+		if req.Identify != nil && req.Serial == "" {
 			if err := validateUnboundUART(ctx, tx, req.ConnectionID, ""); err != nil {
 				return reply, err
 			}
@@ -336,8 +341,8 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		now := desktopJournalTime()
 		// An unidentified UART has no board lease. Its previous slot
 		// occupant's lease was checked along with its identity above.
-		if req.SlotControl == nil && req.Identify == nil {
-			if control || shell || terminalOpenTaskKind(req.Kind) {
+		if req.SlotControl == nil && req.Serial != "" {
+			if control || shell || terminalOpenTaskKind(req.Kind) || req.Kind == uartIdentifyKind {
 				err = checkControlLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
 			} else {
 				err = requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
@@ -358,7 +363,12 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		resources := boardResources(req.Serial, req.USBPort)
 		if req.Identify != nil {
-			resources = req.Identify.resources(req.ConnectionID)
+			if req.Serial != "" {
+				if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {
+					return reply, err
+				}
+			}
+			resources = req.Identify.resources(req.Serial, req.ConnectionID)
 		} else if req.SlotControl != nil {
 			resources = req.SlotControl.resources(req.ConnectionID)
 		} else if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {

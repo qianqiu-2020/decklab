@@ -309,7 +309,8 @@ class DeviceActions:
                 return response(error.status, {'ok': False, 'error': str(error)})
 
         native_input = action in ('send', 'probe') and d.serial and self.manager.store is None
-        if d.serial and action in ('send', 'rescue', 'identify', 'ssh-enable') and not native_input:
+        native_identify = action == 'identify' and identify_task is not None
+        if d.serial and action in ('send', 'rescue', 'identify', 'ssh-enable') and not (native_input or native_identify):
             self.manager.store.event(d.serial, actor, action.rsplit('/', 1)[-1],
                             'request: sid=' + str(payload.get('sid') or 'serial'))
 

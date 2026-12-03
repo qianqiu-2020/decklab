@@ -275,8 +275,15 @@ class NativeTerminalOpenTaskStore(NativeDesktopTaskStore):
 
 
 class NativeUARTIdentifyTaskStore(NativeDesktopTaskStore):
+    def __init__(self, owner, board_store):
+        super().__init__(owner)
+        self.ownership = board_store.ownership
+
     def update(self, task_id, *, progress):
         return self.owner.board_state(task_id, 'update', identify=True, progress=progress)
+
+    def record_mismatch(self, task_id):
+        return self._state(task_id, 'mismatch')
 
     def advance(self, task_id, event, *, result=None, error='', cancelled=False, entered=False):
         # Identity, safe hints and audit were committed by the attachment
@@ -287,6 +294,10 @@ class NativeUARTIdentifyTaskStore(NativeDesktopTaskStore):
 
     def _state(self, task_id, event, **document):
         document.pop('result', None)
+        if event == 'issue':
+            proof = self.ownership.proof()
+            if proof is not None:
+                document['proof'] = proof
         return self.owner.board_state(task_id, event, identify=True, **document)
 
 
