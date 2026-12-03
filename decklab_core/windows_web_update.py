@@ -80,7 +80,8 @@ def change(args, assets, base):
     identity = compatibility(assets.installation, 'windows')
     with CollectorLock(base / '.station-reload'):
         station = _read_record(base / RECEIPT)
-        if station.get('state') not in ('running', 'web-exited') or station.get('web_compatibility') != identity:
+        if (station.get('state') not in ('running', 'web-exited') or station.get('web_compatibility') != identity
+                or not station.get('agent_pid')):
             raise UpdateError('当前进程未启用独立 Web 更新，请使用普通用户启动已安装的分离工位')
 
         def activate(target):
@@ -92,8 +93,9 @@ def change(args, assets, base):
                 raise UpdateError(str(error)) from error
             expected = {'version': target.version, 'sha256': target.digest} if target else None
             if (observed.get('backend_pid') != station.get('backend_pid')
+                    or observed.get('agent_pid') != station.get('agent_pid')
                     or observed.get('web_component') != expected or not observed.get('web_pid')):
-                raise UpdateError('网页未加载预期版本，或采集器进程已变化')
+                raise UpdateError('网页未加载预期版本，或采集器、Agent 进程已变化')
 
         if args.rollback:
             state = assets.selection()

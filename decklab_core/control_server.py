@@ -572,7 +572,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return False
 
     def _agent_route(self, route, *, write=False):
-        if self.agent_socket is not None:
+        if self.agent_socket is not None or getattr(getattr(self, 'server', None), 'local_agent_link', None) is not None:
             return self._agent_execution_proxy(write)
         if route in VISUAL_CASE_ROUTES or route == VISUAL_CASE_DEFINITION:
             return self._visual_case_runs(route, write=write)
@@ -589,8 +589,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         grant = self._agent_grant()
         if not owner and (not grant or grant['scope'] != 'device'):
             return self._json(403, {'error': '需要主访问凭证或板卡设备授权'})
-        # This identity assertion only crosses the owner-only Unix socket. It
-        # never comes from caller headers. Scoped grants are checked again there.
+        # The assertion is set here, never carried over from caller headers.
+        # The private execution service authenticates the transport and
+        # checks scoped grants again.
         headers = {'X-DeckLab-Runner-Owner': '1'} if owner else {'Authorization': self.headers['Authorization']}
         body = None
         if write:
@@ -605,7 +606,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if len(body) != int(length):
                 return self._json(400, {'error': '设备助手请求不完整'})
             headers['Content-Type'] = self.headers.get('Content-Type', '')
-        connection = UnixHTTPConnection(self.agent_socket, timeout=145 if write else 20)
+        timeout = 145 if write else 20
+        link = getattr(self.server, 'local_agent_link', None)
+        if link is None:
+            connection = UnixHTTPConnection(self.agent_socket, timeout=timeout)
+        else:
+            headers['X-DeckLab-Runner-Token'] = link.token
+            connection = link.connection(timeout)
         started_reply = False
         try:
             connection.request(self.command, self.path, body=body, headers=headers)
@@ -1814,6 +1821,13 @@ class AgentExecutionHandler(ControlHandler):
 
     def _execute_request(self, routes, write=False):
         route = urlparse(self.path).path
+        token = getattr(self.server, 'backend_token', None)
+        if token is not None:
+            presented = self.headers.get('X-DeckLab-Runner-Token', '')
+            if not hmac.compare_digest(presented.encode('latin-1'), token.encode('ascii')):
+                return self._json(403, {'error': 'private Agent execution transport required'})
+            if route == '/healthz' and not write:
+                return self._json(200, {'pid': os.getpid()})
         if route not in routes:
             return self._json(404, {'error': 'not found'})
         if not self._private_web_authorized() and not self._agent_grant():
@@ -1927,6 +1941,7 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
         with WebTCPServer((args.bind, args.port), ControlHandler) as server:
             if local_station is not None:
                 server.local_station_link = local_station.link
+                server.local_agent_link = getattr(local_station, 'agent_link', None)
             def connection(timeout):
                 return collector_connection(ControlHandler.collector_socket,
                     local_station.link if local_station is not None else ControlHandler.collector_link, timeout)

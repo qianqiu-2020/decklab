@@ -102,9 +102,9 @@ class BackendHandler(web.Handler):
 
 
 class BackendServer(BoundedThreadingTCPServer):
-    def __init__(self, address, context, token):
+    def __init__(self, address, context, token, handler=BackendHandler):
         self.tls_context, self.backend_token = context, validate_token(token)
-        super().__init__(address, BackendHandler)
+        super().__init__(address, handler)
 
     def finish_request(self, request, client_address):
         # TLS handshakes occur in bounded workers, never in the accept thread.

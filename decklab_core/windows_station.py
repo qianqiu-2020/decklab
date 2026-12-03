@@ -16,6 +16,7 @@ import threading
 import time
 
 from .collector_lock import CollectorLock
+from .backend_link import BackendLink
 from .web_settings import SettingsError, WebSettings, _atomic
 
 
@@ -84,9 +85,17 @@ def _update_lease(link):
             yield
 
 
+class _AgentLink(BackendLink):
+    def connection(self, timeout=30):
+        # Keep the board-scoped Authorization header independent of the
+        # supervisor token that authenticates this private loopback hop.
+        return http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=timeout)
+
+
 class _LocalStationWeb:
-    def __init__(self, link):
+    def __init__(self, link, agent_link=None):
         self.link = link
+        self.agent_link = agent_link
 
     def configure_updates(self, server):
         from . import updates
@@ -247,9 +256,12 @@ def _stop(child):
         process.wait(5)
 
 
-def _request(connection, path, token=''):
+def _request(connection, path, token='', *, headers=None):
     try:
-        connection.request('GET', path, headers={'Authorization': 'Bearer ' + token} if token else {})
+        request_headers = dict(headers or {})
+        if token:
+            request_headers['Authorization'] = 'Bearer ' + token
+        connection.request('GET', path, headers=request_headers)
         response = connection.getresponse()
         if response.status != 200:
             return {}
@@ -273,7 +285,6 @@ def _ready(process, probe):
 
 
 def _run_station(options, launcher, settings, runtime, base, *, components=None):
-    from .backend_link import BackendLink
     from .web_assets import compatibility
     from .web_tls import local_certificate
     from ssl import DER_cert_to_PEM_cert
@@ -299,12 +310,23 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
     trust_root = runtime / 'ca.pem'
     trust_root.write_text(DER_cert_to_PEM_cert(ca), encoding='ascii')
     link = BackendLink(backend_url, backend_token, str(trust_root))
+    agent_overrides = {}
+    if components:
+        agent_port = _available_port()
+        while agent_port in (web_port, backend_port):
+            agent_port = _available_port()
+        agent_url = 'https://127.0.0.1:%d' % agent_port
+        agent_token = secrets.token_urlsafe(48)
+        agent_link = _AgentLink(agent_url, agent_token, str(trust_root))
+        agent_overrides = {'agent_url': agent_url, 'agent_token': agent_token}
     token = settings.effective()['environment']['AUTH_TOKEN']
     run_id = secrets.token_hex(16)
-    backend = web = None
+    backend = web = agent = None
     receipt = base / RECEIPT
     record = {'run_id': run_id, 'state': 'starting', 'supervisor_pid': os.getpid(),
               'bind': options.bind, 'web_port': web_port, 'backend_port': backend_port, 'web_compatibility': identity}
+    if components:
+        record['agent_port'] = agent_link.port
 
     def write_status(*, required=False, **changes):
         record.update(changes)
@@ -324,7 +346,7 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
         port = int(saved.get('PORT', web_port))
         update = {'digest': asset.digest if asset else None, 'installation': str(components.installation),
                   'cache': str(components.root.parent)} if components else None
-        child = _start(launcher, 'web', environment, {'DECKLAB_BACKEND_URL': backend_url,
+        child = _start(launcher, 'web', environment, {**agent_overrides, 'DECKLAB_BACKEND_URL': backend_url,
             'DECKLAB_BACKEND_TOKEN': backend_token, 'DECKLAB_BACKEND_CA': str(trust_root),
             'DECKLAB_STATIC': str(root)}, runtime, '--bind', bind, '--port', str(port), '--no-browser',
             web_update=update)
@@ -381,11 +403,26 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             _stop(child)
             raise
 
+    def start_agent():
+        child = _start(launcher, 'agent', environment, {**agent_overrides, 'DECKLAB_BACKEND_URL': backend_url,
+            'DECKLAB_BACKEND_TOKEN': backend_token, 'DECKLAB_BACKEND_CA': str(trust_root),
+            'agent_certificate': str(certificate)}, runtime)
+        try:
+            _ready(child, lambda: child.pid == _request(agent_link.connection(1), '/healthz',
+                          headers={'X-DeckLab-Runner-Token': agent_token}).get('pid'))
+            return child
+        except BaseException:
+            _stop(child)
+            raise
+
     last_reload = None
     try:
         write_status(required=True)
         backend = start_backend()
         write_status(backend_pid=backend.pid)
+        if components:
+            agent = start_agent()
+            write_status(agent_pid=agent.pid)
         try:
             web = start_web(current, live_assets)
         except (OSError, RuntimeError, ValueError):
@@ -401,6 +438,13 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             import webbrowser
             webbrowser.open('http://127.0.0.1:%d/' % record['web_port'])
         while True:
+            if agent is not None and agent.poll() is not None:
+                write_status(agent_pid=None)
+                try:
+                    agent = start_agent()
+                    write_status(agent_pid=agent.pid)
+                except (OSError, RuntimeError, ValueError):
+                    agent = None
             status = backend.poll()
             if status == RESTART:
                 write_status(state='backend-restarting')
@@ -453,8 +497,9 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
         pass
     finally:
         _stop(web)
+        _stop(agent)
         _stop(backend)
-        write_status(state='stopped', web_pid=None, backend_pid=None)
+        write_status(state='stopped', web_pid=None, agent_pid=None, backend_pid=None)
 
 
 def _settings(base):
@@ -527,6 +572,24 @@ def _configure_stop_signal():
         signal.signal(signal.SIGBREAK, signal.default_int_handler)
 
 
+def _serve_agent(link, agent_address, certificate, ready):
+    from .agent_grants import AgentGrantStore
+    from .backend_link import server_context
+    from .backend_server import BackendServer
+    from .config import BASE
+    from .control_server import AgentExecutionHandler
+
+    AgentExecutionHandler.grant_store = grant_store = AgentGrantStore(os.path.join(BASE, 'agent-grants.sqlite3'))
+    try:
+        with BackendServer((agent_address.host, agent_address.port), server_context(certificate, certificate),
+                           agent_address.token, AgentExecutionHandler) as server:
+            server.local_station_link = link
+            ready(server)
+            server.serve_forever()
+    finally:
+        grant_store.close()
+
+
 def child_main(argv=None):
     role, *arguments = list(argv if argv is not None else sys.argv[1:])
     raw = sys.stdin.buffer.readline(16385)
@@ -537,12 +600,15 @@ def child_main(argv=None):
             or not isinstance(document['private_state'], str)):
         raise RuntimeError('invalid station launch envelope')
     overrides = document['environment']
-    allowed = {'web': {'DECKLAB_BACKEND_URL', 'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CA', 'DECKLAB_STATIC'},
+    backend_link_keys = {'DECKLAB_BACKEND_URL', 'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CA'}
+    agent_link_keys = {'agent_url', 'agent_token'}
+    change = document.get('web_update')
+    allowed = {'web': backend_link_keys | {'DECKLAB_STATIC'} | (agent_link_keys if change is not None else set()),
+               'agent': backend_link_keys | agent_link_keys | {'agent_certificate'},
                'backend': {'DECKLAB_BACKEND_URL', 'DECKLAB_BACKEND_BIND', 'DECKLAB_BACKEND_PORT',
                            'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CERT', 'DECKLAB_BACKEND_KEY'}}
     if role not in allowed or not isinstance(overrides, dict) or set(overrides) != allowed[role]:
         raise RuntimeError('invalid station launch settings')
-    change = document.get('web_update')
     if change is not None and (role != 'web' or not isinstance(change, dict)
             or set(change) != {'digest', 'installation', 'cache'}
             or not all(isinstance(change[key], str) for key in ('installation', 'cache'))):
@@ -567,14 +633,18 @@ def child_main(argv=None):
         threading.Thread(target=shutdown_when_requested, daemon=True, name='station-shutdown').start()
         _write_record(state / 'ready.json', {'pid': os.getpid()})
 
-    if role == 'web':
+    if role in ('web', 'agent'):
+        link = BackendLink(overrides['DECKLAB_BACKEND_URL'], overrides['DECKLAB_BACKEND_TOKEN'],
+                           overrides['DECKLAB_BACKEND_CA'])
+        agent_link = (_AgentLink(overrides['agent_url'], overrides['agent_token'],
+                                 overrides['DECKLAB_BACKEND_CA']) if 'agent_url' in overrides else None)
+        if role == 'agent':
+            return _serve_agent(link, agent_link, overrides['agent_certificate'], ready)
         # Provisioned static assets and the authenticated link are chosen by
         # this station generation, independently of saved Web settings.
         os.environ['DECKLAB_STATIC'] = overrides['DECKLAB_STATIC']
         config.STATIC = overrides['DECKLAB_STATIC']
-        from .backend_link import BackendLink
-        station = _LocalStationWeb(BackendLink(overrides['DECKLAB_BACKEND_URL'],
-            overrides['DECKLAB_BACKEND_TOKEN'], overrides['DECKLAB_BACKEND_CA']))
+        station = _LocalStationWeb(link, agent_link)
         asset = None
         if change is not None:
             from .windows_web_update import use_web_modules, windows_assets

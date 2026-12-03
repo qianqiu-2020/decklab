@@ -26,6 +26,8 @@ flowchart LR
 
 Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形用例运行。Web 核对访问凭证并转发，执行服务用原运行编号写入归档。每次板端输入、串口命令和文件准备仍由硬件后端的任务和占用接口处理。Web 重启后可以按原编号继续查询。
 
+支持独立更新的 Windows 分离工位由主程序启动 Web、硬件后端和 Agent 三个进程。Web 通过受认证的回环 HTTPS 调用 Agent，板卡操作仍由硬件后端执行。替换 Web 组件时，原采集和 Agent 进程保留。
+
 执行服务常驻，每轮 Hermes 对话用完即销毁容器。聊天消息、流式回复、步骤回执和聊天回放截图保存在 `DECKLAB_BASE/device-agent-chats.sqlite3`。图形用例的运行状态、结果和执行产物保存在 `DECKLAB_BASE/visual-runs/<run_id>/`。Web 按授权直接读取图形执行历史。
 
 外部 Agent 和同机 MCP 客户端都连接工位网页提供的 `/mcp`。Web 校验访问凭据，Go 网关处理 Streamable HTTP 协议，调用原有的板卡工具。工位的 MCP 服务可独立于桌面组件运行。Hermes 容器也使用 HTTP MCP，地址指向容器自己的回环接口，设备助手和图形执行器各自只能调用该轮获准的工具。

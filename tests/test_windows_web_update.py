@@ -1,15 +1,19 @@
 from argparse import Namespace
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
 from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from decklab_core.updates import UpdateError
@@ -42,6 +46,9 @@ class WindowsWebUpdateTests(unittest.TestCase):
             runtime = parent / 'processes'
             base.mkdir()
             runtime.mkdir()
+            (base / 'visual-cases.json').write_text(json.dumps({'gui_checks': [{
+                'id': 'SCREEN', 'title': 'Screen', 'session': 'desktop', 'desktop': 'observe',
+                'steps': 'Read the fixture', 'assertion': 'The desktop is visible'}]}), encoding='utf-8')
             assets = self.prepare(parent)
             source = parent / 'source'
             required = required_assets()
@@ -62,28 +69,77 @@ class WindowsWebUpdateTests(unittest.TestCase):
             broken = parent / 'broken-web.zip'
             broken_sha = build(source, assets.installation, '1.19.119', broken, required,
                                include_runtime=True, platform='windows')
+            agent_child = '''
+from pathlib import Path
+import os
+import sys
+import time
+from unittest.mock import patch
+from decklab_core.windows_station import child_main
+
+def run(_config, _message, _tools, _assertion, *, on_output, **_kwargs):
+    base = Path(os.environ['DECKLAB_BASE'])
+    on_output('The same Agent is working')
+    (base / 'agent-turn-started').touch()
+    deadline = time.monotonic() + 15
+    while not (base / 'agent-turn-finish').exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError('test Agent continuation was never released')
+        time.sleep(.05)
+    return {'answer': 'The original Agent finished', 'tools': []}
+
+def run_suite(service, directory, record, *_args):
+    from decklab_core.device_agent_chats import chat_store
+    archive = chat_store(str(service.base))
+    case_turn = 'e' * 32
+    board = record['board']
+    archive.begin(record['run_id'], case_turn, 'visual', board['key'], board['serial'], 'Fixture case')
+    archive.finish(case_turn, {'answer': 'The fixture passed'}, 200)
+    (Path(os.environ['DECKLAB_BASE']) / 'agent-suite-started').touch()
+    deadline = time.monotonic() + 15
+    while not (Path(os.environ['DECKLAB_BASE']) / 'agent-turn-finish').exists():
+        if time.monotonic() > deadline:
+            raise RuntimeError('test Agent continuation was never released')
+        time.sleep(.05)
+    with service.lock:
+        service._write(directory, dict(record, state='completed', lease_released=True))
+        service.active.discard(record['run_id'])
+        service.active_boards.discard(board['serial'])
+
+if sys.argv[1] == 'agent':
+    config = ('docker', 'fixture-image', 'fixture-model', 'https://fixture.example.test', 'fixture-key')
+    with (patch('decklab_core.device_agent.configuration', return_value=config),
+          patch('decklab_core.device_agent.runtime_state', return_value='ready'),
+          patch('decklab_core.device_agent.run', side_effect=run),
+          patch('decklab_core.visual_suites.VisualSuites._execute', run_suite)):
+        raise SystemExit(child_main(sys.argv[1:]))
+raise SystemExit(child_main(sys.argv[1:]))
+'''
+            agent_script = parent / 'station-child.py'
+            agent_script.write_text(agent_child, encoding='utf-8')
             demo = '''
 from argparse import Namespace
 from pathlib import Path
 import sys
-from decklab_core.windows_station import _configure_stop_signal, _launcher, _run_station, _settings
+from decklab_core.windows_station import _configure_stop_signal, _run_station, _settings
 from decklab_core.windows_web_update import windows_assets
-base, runtime, installation, cache = map(Path, sys.argv[1:])
+base, runtime, installation, cache, script = map(Path, sys.argv[1:])
 options = Namespace(demo=base, bind='127.0.0.1', port=0, no_browser=True)
 _configure_stop_signal()
-_run_station(options, _launcher(), _settings(base), runtime, base,
+_run_station(options, [sys.executable, script], _settings(base), runtime, base,
              components=windows_assets(installation, cache=cache))
 '''
             env = {key: value for key, value in os.environ.items() if not key.startswith('DECKLAB_')}
-            env.update(DECKLAB_AUTH_TOKEN=OWNER, DECKLAB_STATIC=str(ROOT), DECKLAB_BASE=str(base))
+            env.update(DECKLAB_AUTH_TOKEN=OWNER, DECKLAB_STATIC=str(ROOT), DECKLAB_BASE=str(base),
+                       PYTHONPATH=str(ROOT))
             flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
             logfile = parent / 'station.log'
 
             def receipt():
                 return json.loads((base / RECEIPT).read_text(encoding='utf-8'))
 
-            with logfile.open('wb') as output, subprocess.Popen(
-                    (sys.executable, '-c', demo, base, runtime, assets.installation, assets.root.parent),
+            with ThreadPoolExecutor(max_workers=1) as workers, logfile.open('wb') as output, subprocess.Popen(
+                    (sys.executable, '-c', demo, base, runtime, assets.installation, assets.root.parent, agent_script),
                     cwd=ROOT, env=env, stdout=output, stderr=output, creationflags=flags) as process:
                 try:
                     deadline = time.monotonic() + 25
@@ -95,6 +151,13 @@ _run_station(options, _launcher(), _settings(base), runtime, base,
                         self.fail(logfile.read_text(errors='replace'))
                     before = receipt()
                     origin = f"http://127.0.0.1:{before['web_port']}"
+                    context = ssl.create_default_context(cafile=str(runtime / 'ca.pem'))
+                    with_agent = http.client.HTTPSConnection('127.0.0.1', before['agent_port'], context=context, timeout=3)
+                    try:
+                        with_agent.request('GET', '/api/device-agent', headers={'X-DeckLab-Runner-Owner': '1'})
+                        self.assertEqual(with_agent.getresponse().status, 403)
+                    finally:
+                        with_agent.close()
 
                     def call(path, payload=None):
                         data = json.dumps(payload).encode() if payload is not None else None
@@ -107,11 +170,49 @@ _run_station(options, _launcher(), _settings(base), runtime, base,
                     scope = {key: board[key] for key in ('key', 'serial', 'connection_id')}
                     task = call('/api/task-start', dict(scope, kind='identify'))['task']
                     call('/api/session-send', dict(scope, sid='serial', data='echo windows-before'))
+                    chat_id, turn_id = 'c' * 32, 'd' * 32
+                    run_id = 'b' * 32
+                    revision = call('/api/visual-case-catalog')['revision']
+                    call('/api/visual-case-run', dict(scope, run_id=run_id, stage='desktop', revision=revision))
+                    pending_chat = workers.submit(call, '/api/device-agent', dict(
+                        message='Inspect the fixture', chat_id=chat_id, request_id=turn_id, stream_answer=True, **scope))
+                    deadline = time.monotonic() + 5
+                    while not all((base / name).exists() for name in ('agent-turn-started', 'agent-suite-started')):
+                        if pending_chat.done():
+                            pending_chat.result()
+                            self.fail('Agent returned before the Web update')
+                        if time.monotonic() >= deadline:
+                            self.fail('Agent did not start')
+                        time.sleep(.05)
                     apply = Namespace(status=False, rollback=False, archive=archive, sha256=sha256)
                     self.assertEqual(change(apply, assets, base), {'active': sha256, 'web_version': '1.19.118'})
                     after = receipt()
                     self.assertNotEqual(before['web_pid'], after['web_pid'])
                     self.assertEqual(before['backend_pid'], after['backend_pid'])
+                    self.assertEqual(before['agent_pid'], after['agent_pid'])
+                    chat = '/api/device-agent/chats?chat_id=' + chat_id
+                    self.assertEqual(call(chat)['turns'][0]['answer'], 'The same Agent is working')
+                    self.assertEqual(call(chat)['turns'][0]['id'], turn_id)
+                    self.assertEqual(call(chat)['turns'][0]['state'], 'running')
+                    run = '/api/visual-case-run?run_id=' + run_id
+                    self.assertEqual(call(run)['state'], 'running')
+                    self.assertEqual(call('/api/device-agent/chats?chat_id=' + run_id)['turns'][0]['id'], 'e' * 32)
+                    (base / 'agent-turn-finish').touch()
+                    try:
+                        pending_chat.result(timeout=6)
+                    except (HTTPError, URLError, http.client.RemoteDisconnected):
+                        pass  # The caller's old Web connection is intentionally replaced.
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        turn = call(chat)['turns'][0]
+                        suite = call(run)
+                        if turn['state'] == suite['state'] == 'completed':
+                            self.assertEqual((turn['id'], turn['answer']), (turn_id, 'The original Agent finished'))
+                            self.assertTrue(suite['lease_released'])
+                            break
+                        time.sleep(.05)
+                    else:
+                        self.fail('the original Agent turn did not complete')
                     self.assertEqual(call('/healthz')['windows_update_proof'], 'verified-source')
                     self.assertIn(b'<title>Windows update proof</title>', call('/index.html'))
                     current = next(row for row in call('/api/devices')['devices'] if row['serial'] == board['serial'])
@@ -135,6 +236,7 @@ _run_station(options, _launcher(), _settings(base), runtime, base,
                     self.assertEqual(call('/healthz')['web_assets'], None)
                     self.assertNotIn('windows_update_proof', call('/healthz'))
                 finally:
+                    (base / 'agent-turn-finish').touch()
                     if process.poll() is None:
                         process.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT)
                         try:
