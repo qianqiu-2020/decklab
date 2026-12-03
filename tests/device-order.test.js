@@ -96,7 +96,8 @@ function harness(storage = new Map(), clock = Date) {
   function pointer(name, x, y, target = doc) {
     return target.emit(name, {pointerType:'mouse', pointerId:1, isPrimary:true, button:0, clientX:x, clientY:y});
   }
-  return { byId, controller, opened, usageHistory, storage, card, pointer, doc, grid, requests, bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
+  return { byId, controller, opened, usageHistory, storage, card, pointer, doc, grid, requests,
+    bindShortcuts: bind => context.DeckLabDevices.bindShortcuts(byId, bind), bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
     renderWiring(key) {
       const board = controller.find(key), host = byId('d-info');
       context.DeckLabBoardLinks.renderDeviceInfo(host, board?.info, board?.links, controller.describeWiring(board));
@@ -777,6 +778,45 @@ test('external drops and corrupted or unavailable browser storage cannot break d
   await privatePage.poll([board('A'), board('B')]);
   privatePage.move('B', 'up');
   assert.deepEqual(privatePage.order(), ['B', 'A']);
+});
+
+test('device shortcut capture ignores IME and AltGraph, and protects editable targets and modal dialogs', () => {
+  const key = 'decklab.device-shortcuts.v1';
+  const storage = new Map([[key, JSON.stringify({prev:'Alt+Shift+1', next:'Ctrl+P', number:'Alt+Shift'})]]);
+  const h = harness(storage), jumps = [];
+  h.bindShortcuts((direction, position) => jumps.push([direction,position]));
+  h.doc.querySelector = () => null;
+  const press = extra => h.doc.emit('keydown', {code:'ArrowRight', key:'ArrowRight', altKey:true, shiftKey:true,
+    target:{closest:() => null}, stopImmediatePropagation() { this.stopped = true; }, ...extra});
+  for (const flags of [{isComposing:true}, {keyCode:229}, {getModifierState:name=>name==='AltGraph'},
+    {target:{closest:selector=>selector.includes('textarea')}}, {target:{closest:()=>null,isContentEditable:true}}]) {
+    assert.equal(press(flags).prevented, undefined);
+  }
+  h.doc.querySelector = () => true;
+  assert.equal(press({}).prevented, undefined);
+  assert.deepEqual(jumps, []);
+  h.doc.querySelector = () => null;
+  assert.equal(press({}).stopped, true, 'conflicting saved bindings fall back to defaults');
+  assert.equal(press({repeat:true}).prevented, true);
+  press({code:'Digit3', key:'#'});
+  assert.deepEqual(jumps, [[1,null], [0,2]]);
+});
+
+test('unavailable browser storage leaves the active shortcut unchanged after a failed save', () => {
+  const storage = {get() { throw new Error('storage disabled'); }, set() { throw new Error('storage disabled'); }};
+  const h = harness(storage), dialog = h.byId('device-shortcuts');
+  dialog.showModal = () => { dialog.open = true; };
+  function byId(node, id) {
+    if (node.attributes?.id === id) return node;
+    for (const child of node.children || []) { const found = byId(child, id); if (found) return found; }
+  }
+  h.bindShortcuts(() => assert.fail('capturing a shortcut must not navigate'));
+  h.byId('b-shortcuts').click();
+  byId(dialog,'shortcut-prev').click();
+  h.doc.emit('keydown', {key:'p', code:'KeyP', ctrlKey:true, stopImmediatePropagation() {}});
+  assert.equal(byId(dialog,'shortcuts-status').textContent, '浏览器未能保存快捷键');
+  byId(dialog,'shortcut-prev').emit('blur');
+  assert.equal(byId(dialog,'shortcut-prev').textContent, 'Alt + Shift + ←');
 });
 
 (async function () {

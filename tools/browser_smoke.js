@@ -308,6 +308,13 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (process.argv.includes('--device-shortcuts-only')) {
+    await require('./browser_device_shortcuts')({evaluate, rpc, out});
+    assert.equal(posts.includes('/api/session-send'), false, 'navigation shortcuts must not be sent to a board');
+    assert.deepEqual(errors, []);
+    console.log('Device shortcut browser checks passed.');
+    return;
+  }
   if (boardControlFixture) {
     await require('./browser_board_control').run({evaluate, rpc, out, fixtures, mock:boardControlFixture});
     assert.deepEqual(errors, []);

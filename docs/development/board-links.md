@@ -49,7 +49,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 工位前端采用 Preact 10.29.8 逐页迁移。网页从本机 `/vendor/preact/preact.umd.js` 加载框架，内网 HTTP、HTTPS 和离线工位使用同一份资产。原始运行时为 11,443 字节，按工位的 gzip 设置传输 5,257 字节。Linux 和 Windows 共用固定版本、MIT 许可和来源摘要。编写组件使用 `h`、`render` 及组件状态，工位无需 Node、npm 或 CDN 即可运行这些网页组件。[第三方组件及许可证](../../THIRD_PARTY.md)
 
-工位首页由 `frontend/src/device-overview.ts` 提供数量、状态筛选、排序和搜索。`frontend/src/device-card.ts` 显示设备身份和连接，保留原有文本选择、拖动排序及性能图表。系统配置中的“资源共享”由 `frontend/src/fleet-sharing.ts` 完成工位注册、选板、共享、暂停和恢复。关闭设置会卸载组件并取消未返回的读取，请求结果只更新发起它的页面实例。独立资源中心在自己的发行包内携带同版 Preact，通过中心的 `/ui/preact.umd.js` 加载。中心面板中的工位、可用资源、申请和操作列表使用组件渲染，其请求沿用中心 HTTP API。[中心的使用和部署](../modules/fleet.md)
+工位首页由 `frontend/src/device-overview.ts` 提供数量、状态筛选、排序和搜索。设备切换快捷键由 `frontend/src/device-overview/shortcuts.ts` 管理，按当前列表顺序跳转，同一浏览器的标签页共用设置。`frontend/src/device-card.ts` 显示设备身份和连接，保留原有文本选择、拖动排序及性能图表。系统配置中的“资源共享”由 `frontend/src/fleet-sharing.ts` 完成工位注册、选板、共享、暂停和恢复。关闭设置会卸载组件并取消未返回的读取，请求结果只更新发起它的页面实例。独立资源中心在自己的发行包内携带同版 Preact，通过中心的 `/ui/preact.umd.js` 加载。中心面板中的工位、可用资源、申请和操作列表使用组件渲染，其请求沿用中心 HTTP API。[中心的使用和部署](../modules/fleet.md)
 
 设备信息中的链路清单也在 `frontend/src/board-links.ts`。开发时运行 `npm --prefix frontend ci --ignore-scripts` 安装锁定的编译依赖，再运行 `npm --prefix frontend run build` 更新 `static/` 中的同名 JavaScript。提交源码和生成文件，CI 用 `npm --prefix frontend run check` 核对它们。Linux 和 Windows 安装包使用同一份生成资源，工位运行无需 TypeScript 或 npm。设备的探测设置在 `frontend/src/diagnostics/probe-settings.ts` 中实现，随 `static/diagnostics.js` 加载，旧工位沿用原有资源路径。同一脚本中的 `frontend/src/diagnostics/identity-association.ts` 处理串口身份冲突时的人工关联。识别和确认都通过已有任务 API 提交。换板或串口重连会使旧确认失效。
 
