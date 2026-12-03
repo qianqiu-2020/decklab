@@ -3,6 +3,7 @@ package stationtask
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -152,6 +153,34 @@ func TestTerminalSessionHistoryKeepsOriginalActorAndCredentialRevision(t *testin
 		if err != nil || reply.Changed == nil || *reply.Changed != want {
 			t.Fatalf("credential revision check want %t: %+v %v", want, reply, err)
 		}
+	}
+}
+
+func TestTerminalCaptureBatchIsIdempotentAcrossIdentityPromotion(t *testing.T) {
+	audit := terminalAuditFixture(t, 16, false)
+	conn := audit.main
+	terminalAuditExec(t, conn, "CREATE TABLE connection_identities(connection_id TEXT PRIMARY KEY,serial)")
+	terminalAuditExec(t, conn, "INSERT INTO boards VALUES('CAPTURE-NEW',1)")
+	terminalAuditExec(t, conn, "INSERT INTO connection_identities VALUES('attachment-1','CAPTURE-NEW')")
+	event := terminalCaptureDetail{Event: "serial-reader-disconnected", At: 12.5, ConnectionID: "attachment-1", Received: 24}
+	row := terminalCaptureRecord{Serial: "CAPTURE-OLD", Event: event}
+	illegal := row
+	illegal.Event.Event = "unrelated-operation"
+	if err := storeTerminalCapture(t.Context(), conn, []terminalCaptureRecord{row, illegal}); err == nil {
+		t.Fatal("arbitrary audit action was accepted as a capture diagnostic")
+	}
+	for range 2 {
+		if err := storeTerminalCapture(t.Context(), conn, []terminalCaptureRecord{row}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := readTerminalCapture(t.Context(), conn, "CAPTURE-NEW")
+	if err != nil || len(events) != 1 {
+		t.Fatalf("capture event was not stored exactly once: %+v %v", events, err)
+	}
+	var stored terminalCaptureDetail
+	if err := json.Unmarshal(events[0], &stored); err != nil || stored != event {
+		t.Fatalf("stored capture event changed: %+v %v", stored, err)
 	}
 }
 

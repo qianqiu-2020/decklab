@@ -292,7 +292,7 @@ class NativeRegistryOwner:
             raise TaskError(_ERRORS[400], 400) from None
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'board-case-library': MAX_BOARD_STATE,
-                 'terminal-journal': MAX_BOARD_STATE, 'terminal-audit': 192 << 10,
+                 'terminal-journal': 192 << 10, 'terminal-audit': 192 << 10,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
                  'control-download': MAX_FLASH_PROBE,

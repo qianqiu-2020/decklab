@@ -511,6 +511,7 @@ class Device:
 
     def capture_event(self, name, *, connection=None, received=None):
         store = getattr(self.manager, 'store', None)
+        native = getattr(self.manager, 'terminal_registry', None)
         with self.capture_lock:
             if connection is not None and connection != self.connection_id:
                 return
@@ -519,6 +520,8 @@ class Device:
             self.capture_events.append(item)
             if self.serial and isinstance(store, Store):
                 self.pending_capture_events.append((self.serial, item))
+            elif self.serial and native is not None:
+                native.queue_capture_event(self.serial, item)
 
     def flush_capture_events(self):
         store = getattr(self.manager, 'store', None)

@@ -14,24 +14,39 @@ import (
 )
 
 type terminalJournalRequest struct {
-	Action        string `json:"action"`
-	Serial        string `json:"serial"`
-	SID           string `json:"sid"`
-	Actor         string `json:"actor"`
-	Title         string `json:"title"`
-	Address       string `json:"address"`
-	Completed     *bool  `json:"completed"`
-	ExitCode      *int   `json:"exit_code"`
-	Kind          string `json:"kind"`
-	SessionOffset int64  `json:"session_offset"`
-	EventOffset   int64  `json:"event_offset"`
-	Limit         int    `json:"limit"`
-	Event         string `json:"event"`
-	Detail        string `json:"detail"`
-	ConnectionID  string `json:"connection_id"`
-	User          string `json:"ssh_user"`
-	Password      string `json:"ssh_password"`
-	Revision      *int64 `json:"revision"`
+	Action        string                  `json:"action"`
+	Serial        string                  `json:"serial"`
+	SID           string                  `json:"sid"`
+	Actor         string                  `json:"actor"`
+	Title         string                  `json:"title"`
+	Address       string                  `json:"address"`
+	Completed     *bool                   `json:"completed"`
+	ExitCode      *int                    `json:"exit_code"`
+	Kind          string                  `json:"kind"`
+	SessionOffset int64                   `json:"session_offset"`
+	EventOffset   int64                   `json:"event_offset"`
+	Limit         int                     `json:"limit"`
+	Event         string                  `json:"event"`
+	Detail        string                  `json:"detail"`
+	ConnectionID  string                  `json:"connection_id"`
+	User          string                  `json:"ssh_user"`
+	Password      string                  `json:"ssh_password"`
+	Revision      *int64                  `json:"revision"`
+	Capture       []terminalCaptureRecord `json:"capture"`
+}
+
+const terminalCaptureLimit = 512
+
+type terminalCaptureRecord struct {
+	Serial string                `json:"serial"`
+	Event  terminalCaptureDetail `json:"event"`
+}
+
+type terminalCaptureDetail struct {
+	Event        string  `json:"event"`
+	At           float64 `json:"at"`
+	ConnectionID string  `json:"connection_id"`
+	Received     int64   `json:"received"`
 }
 
 type archivedTerminalSession struct {
@@ -80,7 +95,7 @@ var terminalSessionID = regexp.MustCompile(`^(ssh|adb)[[:xdigit:]]{24}$`)
 var invalidTerminalJournal = &QueueFailure{400, "invalid terminal journal request"}
 
 func terminalJournal(ctx context.Context, conn *sql.Conn, req terminalJournalRequest) (terminalJournalReply, error) {
-	if !validRegistrySerial(req.Serial) && req.Action != "close" {
+	if !validRegistrySerial(req.Serial) && req.Action != "close" && req.Action != "capture-log" {
 		return terminalJournalReply{}, invalidTerminalJournal
 	}
 	switch req.Action {
@@ -90,6 +105,10 @@ func terminalJournal(ctx context.Context, conn *sql.Conn, req terminalJournalReq
 	case "capture":
 		events, err := readTerminalCapture(ctx, conn, req.Serial)
 		return terminalJournalReply{Capture: &events}, err
+	case "capture-log":
+		err := storeTerminalCapture(ctx, conn, req.Capture)
+		saved := err == nil
+		return terminalJournalReply{Changed: &saved}, err
 	case "login-metadata":
 		metadata, err := readTerminalLoginMetadata(ctx, conn, req.Serial)
 		return terminalJournalReply{Login: &metadata}, err
@@ -243,6 +262,48 @@ func readTerminalCapture(ctx context.Context, conn *sql.Conn, serial string) ([]
 		*row = json.RawMessage(value)
 		return nil
 	})
+}
+
+func storeTerminalCapture(ctx context.Context, conn *sql.Conn, records []terminalCaptureRecord) error {
+	if len(records) == 0 || len(records) > terminalCaptureLimit {
+		return invalidTerminalJournal
+	}
+	for _, row := range records {
+		event := row.Event
+		if !validRegistrySerial(row.Serial) || !validTerminalConnection(event.ConnectionID) ||
+			event.At <= 0 || event.Received < 0 {
+			return invalidTerminalJournal
+		}
+		switch event.Event {
+		case "serial-capture-started", "serial-collector-stopped", "serial-capture-paused",
+			"serial-reader-disconnected", "serial-archive-write-failed", "serial-archive-write-resumed":
+		default:
+			return invalidTerminalJournal
+		}
+	}
+	_, err := desktopTransaction(ctx, conn, func(tx *sql.Tx) (bool, error) {
+		for _, row := range records {
+			event := row.Event
+			detail, err := json.Marshal(event)
+			if err != nil {
+				return false, err
+			}
+			// A capture thread may report its final event after identity
+			// promotion. Follow the same proven attachment only when the
+			// original board identity has been replaced.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+				SELECT b.serial,?,'collector',?,? FROM boards b
+				WHERE b.serial=coalesce((SELECT serial FROM boards WHERE serial=?),
+				  (SELECT serial FROM connection_identities WHERE connection_id=?))
+				AND NOT EXISTS(SELECT 1 FROM events WHERE serial=b.serial AND actor='collector'
+				  AND action=? AND detail=?)`, terminalTime(), event.Event, string(detail),
+				row.Serial, event.ConnectionID, event.Event, string(detail)); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+	return err
 }
 
 func insertTerminalControlEvent(ctx context.Context, conn *sql.Conn, req terminalJournalRequest) error {

@@ -1,5 +1,9 @@
 """Shared terminal persistence provided by the exclusive station registry."""
 
+from collections import deque
+from itertools import islice
+import threading
+
 from .storage import IdentityError
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
@@ -12,6 +16,9 @@ def terminal_journal(manager):
 class NativeTerminalJournal:
     def __init__(self, owner):
         self.owner = owner
+        self._capture_pending = deque(maxlen=512)
+        self._capture_lock = threading.Lock()
+        self._capture_flush_lock = threading.Lock()
 
     def _request(self, action, *, receipt, mutates=False, **fields):
         try:
@@ -70,6 +77,30 @@ class NativeTerminalJournal:
         if not isinstance(events, list) or len(events) > 24:
             raise RegistryUnavailable()
         return events
+
+    def queue_capture_event(self, serial, event):
+        # The UART reader does not wait for registry IPC or disk commit.
+        with self._capture_lock:
+            self._capture_pending.append({'serial': serial, 'event': event})
+
+    def flush_capture_events(self, *, closing=False):
+        with self._capture_flush_lock:
+            with self._capture_lock:
+                limit = len(self._capture_pending) if closing else 32
+                batch = list(islice(self._capture_pending, limit))
+            if not batch:
+                return True
+            try:
+                confirmed = self._changed('capture-log', capture=batch)
+            except RegistryUnavailable:
+                return False
+            if not confirmed:
+                return False
+            with self._capture_lock:
+                for record in batch:
+                    if self._capture_pending and self._capture_pending[0] is record:
+                        self._capture_pending.popleft()
+            return True
 
     def event(self, serial, actor, action, detail=''):
         if not self._changed('event', serial=serial, actor=actor, event=action, detail=detail[:2048]):
