@@ -3728,6 +3728,55 @@ test('unified storage read starts once from full mode and requests system metada
   h.get('fl-read-nor').click();assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+const combinedNativeStorage = {...capabilities,supported:true,chip:'k3',nor_workspace_supported:true,
+  storage_inventory_supported:true,storage_inventory_only:false,storage_inventory_preferred:true,modes:['full','partitions']};
+
+async function openCombinedNativeStorage(h) {
+  const target={...norTarget,mode:'loader',chip:'k3'};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]});await drain();
+  h.take('/api/flash-target').resolve({target,capabilities:combinedNativeStorage});await drain();
+  assert.equal(h.requests.some(request=>request.url==='/api/task-start'),false);
+  return target;
+}
+
+test('Go full mode prefers read-only storage and versions for button and automatic reads', async () => {
+  for (const automatic of [false,true]) {
+    const h=harness();const target=await openCombinedNativeStorage(h);
+    if (automatic) {
+      h.get('fl-cache').click();
+      h.chooseImage({id:'system-image',name:'Debian-K3.tar.gz',size:1024});
+    } else {
+      assert.equal(h.get('fl-read-nor').textContent,'读取设备存储');
+      h.get('fl-read-nor').click();
+    }
+    const {payload}=h.take('/api/task-start');
+    assert.equal(payload.kind,'nor-backup');assert.equal(payload.target_id,target.target_id);
+    assert.equal(payload.read_system,true);assert.equal(payload.inventory_only,true);assert.equal(payload.include_versions,true);
+    assert.equal(h.requests.some(request=>request.url==='/api/task-start'),false);
+  }
+});
+
+test('Go partition and NOR-only workflows keep the NOR workspace and do not offer the boot editor', async () => {
+  for (const partitions of [true,false]) {
+    const h=harness();const target=await openCombinedNativeStorage(h);
+    if (partitions) {
+      h.get('fl-mode').value='partitions';h.get('fl-mode').emit('change');
+    } else {
+      h.get('fl-cache').click();
+      h.chooseImage({id:'nor-firmware',name:'Debian-K3-Firmware-2.tar.gz',size:1024});
+    }
+    const backup=h.take('/api/task-start');
+    assert.equal(backup.payload.kind,'nor-backup');assert.equal(backup.payload.target_id,target.target_id);
+    assert.equal(backup.payload.read_system,true);
+    assert.equal('inventory_only' in backup.payload,false);assert.equal('include_versions' in backup.payload,false);
+    backup.resolve({task:{...norReady,flash:{...norReady.flash,operation:'nor-workspace',native_execute:'native-ready-flash-v1',
+      storage_inventory:{storages:[],boot_priority_editable:true,priority_source:'eeprom:UFS'}}}});await drain();
+    assert.equal(h.get('fl-boot-config').hidden,true);assert.equal(h.get('fl-boot-save').disabled,true);
+    h.get('fl-boot-save').click();assert.equal(h.requests.some(request=>request.url==='/api/flash-selection'),false);
+  }
+});
+
 test('read-only storage uses the prepared USB generation without re-probing or enabling writes', async () => {
   const h = harness();
   h.api.open(norTarget);

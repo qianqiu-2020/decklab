@@ -166,7 +166,8 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         if ready and artifacts is not None:
             from .native_flash_workspace import workspace_supported
             if workspace_supported(binding, discovery.executor):
-                result.update(nor_workspace_supported=True, storage_inventory_only=False)
+                result.update(nor_workspace_supported=True, storage_inventory_only=False,
+                              storage_inventory_preferred=bool(inventory))
         if ((ready or stream_prepare) and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') in ('k1', 'k3')
                 and getattr(discovery.executor, 'supports_stream_flash', False)):
             result.update(stream_flash_supported=True, stream_prepare_only=stream_prepare,

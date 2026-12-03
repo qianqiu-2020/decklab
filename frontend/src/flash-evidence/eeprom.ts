@@ -17,7 +17,7 @@
   interface Priority {state: string; verify_result?: string}
   interface Task {id: string; state: string; result?: {target_generation?: string};
     flash?: {resolved_serial?: string; native_prepare?: string; native_priority?: string; source_inventory_task_id?: string;
-      target_id?: string; boot_priority_change?: Priority; recovery_required?: boolean;
+      target_id?: string; operation?: string; native_execute?: string; boot_priority_change?: Priority; recovery_required?: boolean;
       storage_inventory?: {priority_source?: string; boot_priority_editable?: boolean}}}
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
     identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; selecting: boolean}
@@ -170,7 +170,9 @@
       if (resetValue || bootSourceId !== (task?.id || '')) {
         bootValue = saved; bootSourceId = task?.id || '';
       }
-      boot.hidden = flow === 'fast' || !task?.flash?.storage_inventory?.boot_priority_editable;
+      const protectedWorkspace = task?.flash?.native_execute === 'native-ready-flash-v1'
+        && task.flash.operation === 'nor-workspace';
+      boot.hidden = flow === 'fast' || protectedWorkspace || !task?.flash?.storage_inventory?.boot_priority_editable;
       const confirmed = change?.state === 'completed' && change.verify_result === 'verified';
       const lookup = bootRequest?.job === task?.id && bootRequest?.lookup === true;
       const disabled = boot.hidden || busy || !(selecting && (!change || confirmed) || nativeBootSource(task, board));

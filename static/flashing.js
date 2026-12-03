@@ -700,6 +700,7 @@
       var canReadPartitions = partitionSetup && (canResolve || storageReadable);
       var targetMissing = task?.state === 'failed' && missingFlashTarget(task);
       var storageReadAction = storageReadable && !active && !targetMissing;
+      var readNORWorkspace = capabilities?.storage_inventory_preferred === true && !preferReadOnlyInventory();
       var enterDownload = canResolve && !!downloadWiring;
       $('fl-fast').hidden = flow !== 'fast';
       renderTarget();
@@ -708,7 +709,7 @@
       prepare.disabled = busy || uploading || preparingBoard || submissionUnknown || !!active || !!downloadControl || !!previewTask
         || !!(board && board.observingTask) || !!task?.flash?.recovery_required;
       setMessage('fl-prepare-label', enterDownload ? '进入下载模式'
-        : capabilities?.chip === 'k1' ? '读取并备份 NOR' : '读取设备存储');
+        : capabilities?.chip === 'k1' || readNORWorkspace ? '读取并备份 NOR' : '读取设备存储');
       $('fl-storage-limit').hidden = flow !== 'normal' || !k1NorUnavailable;
       setMessage('fl-storage-limit', '当前 K1 加载器不支持此处的设备存储读取和 NOR 单分区替换。');
       var fastLocked = busy || preparingBoard || !!task || submissionUnknown;
@@ -772,7 +773,7 @@
         && !board?.diskInventory && !(storageTask && (storageTask.storage_inventory || storageTask.nor_before || storageTask.nor_after
           || ['nor-workspace', 'storage-inventory'].includes(storageTask.operation)));
       setMessage('fl-read-nor', fastRead ? '读取设备存储与系统版本'
-        : capabilities?.storage_inventory_supported ? '读取设备存储' : '读取并备份 NOR');
+        : capabilities?.storage_inventory_supported && !readNORWorkspace ? '读取设备存储' : '读取并备份 NOR');
       setMessage('fl-storage-summary', fastRead ? '板上分区与系统版本' : '板上已有内容与备份');
       if (active || busy || uploading) dismissDelete();
       $('fl-delete').disabled = busy || preparingBoard || uploading || submissionUnknown || !!active || !!(board && board.observingTask)
@@ -2070,6 +2071,10 @@
         || !!(capabilities?.nor_workspace_supported && (capabilities.storage_inventory_supported
         || capabilities.chip === 'k1' || $('fl-mode').value === 'partitions'));
     }
+    function preferReadOnlyInventory() {
+      return flow === 'normal' && capabilities?.storage_inventory_preferred === true
+        && $('fl-mode').value === 'full' && !currentNOROnly();
+    }
     function isStorageRead(current) {
       return current && ['queued', 'running'].includes(current.state)
         && ['nor-workspace', 'storage-inventory'].includes(current.flash?.operation)
@@ -2079,7 +2084,7 @@
     async function readNOR(inventoryOnly, includeVersions) {
       if (!board || busy || uploading || submissionUnknown || task && ['queued', 'running'].includes(task.state)
           || !canReadBoardStorage()) return;
-      if (capabilities.storage_inventory_only === true) {
+      if (capabilities.storage_inventory_only === true || inventoryOnly === undefined && preferReadOnlyInventory()) {
         inventoryOnly = true;
         if (flow === 'normal' && includeVersions === undefined) includeVersions = true;
       }

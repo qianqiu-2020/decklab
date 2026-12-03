@@ -1641,7 +1641,9 @@
                 bootValue = saved;
                 bootSourceId = task?.id || '';
             }
-            boot.hidden = flow === 'fast' || !task?.flash?.storage_inventory?.boot_priority_editable;
+            const protectedWorkspace = task?.flash?.native_execute === 'native-ready-flash-v1'
+                && task.flash.operation === 'nor-workspace';
+            boot.hidden = flow === 'fast' || protectedWorkspace || !task?.flash?.storage_inventory?.boot_priority_editable;
             const confirmed = change?.state === 'completed' && change.verify_result === 'verified';
             const lookup = bootRequest?.job === task?.id && bootRequest?.lookup === true;
             const disabled = boot.hidden || busy || !(selecting && (!change || confirmed) || nativeBootSource(task, board));
