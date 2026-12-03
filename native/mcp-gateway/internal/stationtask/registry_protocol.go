@@ -1,0 +1,259 @@
+package stationtask
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/strictjson"
+)
+
+const RegistryProtocolVersion = 1
+const MaxRegistryRequestBytes = 8192
+const registryRequestTimeout = 8 * time.Second
+
+var errRegistryFrame = errors.New("invalid registry request frame")
+
+type registryHeader struct {
+	Version   int    `json:"version"`
+	Sequence  uint64 `json:"sequence"`
+	Operation string `json:"operation"`
+}
+
+type registryQuery struct {
+	registryHeader
+	ReceiptQuery
+}
+
+type registryMutation struct {
+	registryHeader
+	TaskID        string `json:"task_id"`
+	Actor         string `json:"actor"`
+	TracksOutcome bool   `json:"tracks_outcome"`
+}
+
+type registryReply struct {
+	Version  int    `json:"version"`
+	Sequence uint64 `json:"sequence"`
+	ReceiptReply
+	Changed  *bool  `json:"changed,omitempty"`
+	TaskID   string `json:"task_id,omitempty"`
+	Replayed *bool  `json:"replayed,omitempty"`
+}
+
+type desktopRegistryHandlers struct {
+	accept func(context.Context, desktopAdmission) (desktopAdmissionResult, error)
+	change func(context.Context, desktopTransition) (bool, error)
+}
+
+// ServeRegistry serves typed queries and queue transitions on the sole pinned
+// SQLite connection. The caller owns the database and the inherited pipes. An
+// unacknowledged mutation must be resolved by polling its original task receipt.
+func ServeRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
+	if conn == nil {
+		return errors.New("registry owner connection required")
+	}
+	return serveRegistry(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {
+		return ReadReceipt(ctx, conn, query)
+	}, func(ctx context.Context, request QueueRequest) (bool, error) {
+		return Schedule(ctx, conn, request)
+	})
+}
+
+// ServeDesktopRegistry serves the desktop task writer after startup has run
+// RecoverDesktop and established exclusive ownership.
+func ServeDesktopRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
+	if conn == nil {
+		return errors.New("registry owner connection required")
+	}
+	return serveRegistryWithDesktop(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {
+		return ReadReceipt(ctx, conn, query)
+	}, func(ctx context.Context, request QueueRequest) (bool, error) {
+		var kind string
+		err := conn.QueryRowContext(ctx, "SELECT kind FROM tasks WHERE id=?", request.TaskID).Scan(&kind)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && kind != desktopTaskKind) {
+			return false, &QueueFailure{404, "task not found"}
+		}
+		if err != nil {
+			return false, err
+		}
+		// Frames are dispatched serially on the sole pinned connection.
+		// Desktop inputs must persist dispatch separately from claiming.
+		if request.Operation == "claim" {
+			request.TracksOutcome = true
+		}
+		return Schedule(ctx, conn, request)
+	}, &desktopRegistryHandlers{
+		accept: func(ctx context.Context, request desktopAdmission) (desktopAdmissionResult, error) {
+			return acceptDesktop(ctx, conn, request)
+		},
+		change: func(ctx context.Context, request desktopTransition) (bool, error) {
+			return changeDesktop(ctx, conn, request)
+		},
+	})
+}
+
+func serveRegistry(ctx context.Context, input io.Reader, output io.Writer,
+	query func(context.Context, ReceiptQuery) ReceiptReply,
+	mutate func(context.Context, QueueRequest) (bool, error)) error {
+	return serveRegistryWithDesktop(ctx, input, output, query, mutate, nil)
+}
+
+func serveRegistryWithDesktop(ctx context.Context, input io.Reader, output io.Writer,
+	query func(context.Context, ReceiptQuery) ReceiptReply,
+	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers) error {
+	reader := bufio.NewReaderSize(input, MaxRegistryRequestBytes)
+	var previous uint64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		line, err := reader.ReadSlice('\n')
+		if errors.Is(err, io.EOF) && len(line) == 0 {
+			return nil
+		}
+		if err != nil {
+			return errRegistryFrame
+		}
+		header, err := parseRegistryHeader(line)
+		if err != nil || header.Sequence <= previous {
+			return errRegistryFrame
+		}
+		previous = header.Sequence
+		requestCtx, cancel := context.WithTimeout(ctx, registryRequestTimeout)
+		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if err := writeRegistryReply(output, reply); err != nil {
+			return err
+		}
+	}
+}
+
+func parseRegistryHeader(line []byte) (registryHeader, error) {
+	var header registryHeader
+	if !utf8.Valid(line) {
+		return header, errRegistryFrame
+	}
+	document, err := strictjson.Decode(line)
+	fields, valid := document.(map[string]any)
+	if err != nil || !valid {
+		return header, errRegistryFrame
+	}
+	for name := range fields {
+		// Go's struct decoder accepts case-insensitive aliases. A wire field
+		// has one spelling, so aliases cannot overwrite other fields.
+		for _, r := range name {
+			if (r < 'a' || r > 'z') && r != '_' {
+				return header, errRegistryFrame
+			}
+		}
+	}
+	if json.Unmarshal(line, &header) != nil || header.Version != RegistryProtocolVersion || header.Sequence == 0 {
+		return header, errRegistryFrame
+	}
+	return header, nil
+}
+
+func handleRegistryRequest(ctx context.Context, header registryHeader, line []byte,
+	query func(context.Context, ReceiptQuery) ReceiptReply,
+	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers) (registryReply, error) {
+	reply := registryReply{Version: RegistryProtocolVersion, Sequence: header.Sequence,
+		ReceiptReply: readFailure(400, "invalid registry request")}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	switch header.Operation {
+	case "query":
+		var req registryQuery
+		if decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		reply.ReceiptReply = query(ctx, req.ReceiptQuery)
+	case "claim", "cancel":
+		var req registryMutation
+		if decoder.Decode(&req) != nil || utf8.RuneCountInString(req.Actor) > 80 ||
+			(header.Operation == "cancel" && (req.Actor == "" || req.TracksOutcome)) {
+			return reply, nil
+		}
+		changed, err := mutate(ctx, QueueRequest{TaskID: req.TaskID, Operation: header.Operation,
+			Requester: req.Actor, TracksOutcome: req.TracksOutcome})
+		if err == nil {
+			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
+	case "accept-desktop":
+		var req struct {
+			registryHeader
+			desktopAdmission
+		}
+		if desktop == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		accepted, err := desktop.accept(ctx, req.desktopAdmission)
+		if err == nil {
+			reply.TaskID, reply.Replayed = accepted.TaskID, &accepted.Replayed
+		}
+		return mutationReply(ctx, reply, err)
+	case "desktop-state":
+		var req struct {
+			registryHeader
+			desktopTransition
+		}
+		if desktop == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		changed, err := desktop.change(ctx, req.desktopTransition)
+		if err == nil {
+			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
+	}
+	return reply, nil
+}
+
+func mutationReply(ctx context.Context, reply registryReply, err error) (registryReply, error) {
+	if ctx.Err() != nil {
+		return reply, ctx.Err()
+	}
+	if err == nil {
+		reply.ReceiptReply = ReceiptReply{Status: 200}
+		return reply, nil
+	}
+	var failure *QueueFailure
+	if errors.Is(err, ErrJournalConnection) || !errors.As(err, &failure) {
+		return reply, err
+	}
+	reply.ReceiptReply = readFailure(failure.Status, failure.Detail)
+	return reply, nil
+}
+
+func writeRegistryReply(output io.Writer, reply registryReply) error {
+	frame, err := json.Marshal(reply)
+	if err != nil || len(frame)+1 > MaxReceiptBytes {
+		if reply.Changed != nil || reply.Replayed != nil {
+			return errors.New("cannot acknowledge registry transition")
+		}
+		failure := readFailure(503, "task receipt unavailable")
+		if err == nil {
+			failure = readFailure(413, "task query response too large")
+		}
+		frame, err = json.Marshal(registryReply{Version: reply.Version, Sequence: reply.Sequence, ReceiptReply: failure})
+		if err != nil {
+			return err
+		}
+	}
+	frame = append(frame, '\n')
+	n, err := output.Write(frame)
+	if err == nil && n != len(frame) {
+		return io.ErrShortWrite
+	}
+	return err
+}

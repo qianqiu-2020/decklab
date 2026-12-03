@@ -1,0 +1,293 @@
+"""Private process channel for a collector-owned native registry service."""
+import json
+import os
+from pathlib import Path
+import queue
+import secrets
+import subprocess
+import threading
+import time
+
+from .flash_runner import public_plan
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError, TASK_ID
+
+
+APPLICATION_ID = 0x444C5247
+VERSION = 1
+MAX_REQUEST = 8192
+MAX_REPLY = (20 << 20) + 1
+TIMEOUT = 10
+EXIT_TIMEOUT = 3
+
+_ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404: 'task not found',
+           409: 'task request conflict', 413: 'task query response too large'}
+_INPUT_ERRORS = {'invalid task query', 'invalid task actor', 'invalid flash request ID', 'invalid task pagination',
+                 'invalid task target serial', 'invalid flash target filter', 'invalid task connection',
+                 'select a task ID or request ID, not both'}
+
+
+def _unavailable():
+    return RegistryUnavailable()
+
+
+class NativeRegistryOwner:
+    """Own the child pipes. The collector retains the outer station lock."""
+
+    def __init__(self, binary, collector_lock, schema, *, original_identity=None, runtime=None):
+        if type(schema) is not int or schema not in (16, 17):
+            raise ValueError('unsupported native registry schema')
+        if runtime not in (None, 'desktop'):
+            raise ValueError('unsupported native registry runtime')
+        self._station = collector_lock
+        self._base = collector_lock.path.parent.resolve()
+        self._path = self._base / 'registry.sqlite3'
+        self._binary = Path(binary).resolve()
+        self._schema = schema
+        self._runtime = runtime
+        self._runtime_taken = False
+        self._file_identity = None
+        self._original_identity = original_identity
+        self._proc = self._thread = None
+        self._closed = False
+        self._sequence = 0
+        self._lock = threading.Lock()
+        self._requests = queue.Queue(maxsize=1)
+        self._responses = queue.Queue(maxsize=1)
+
+    def _station_held(self):
+        file = self._station.file
+        if file is None or file.closed or self._station.path.parent.resolve() != self._base:
+            return False
+        try:
+            return os.path.samestat(os.fstat(file.fileno()), self._station.path.stat())
+        except (OSError, ValueError):
+            return False
+
+    def __enter__(self):
+        if self._closed or self._proc is not None or not self._station_held():
+            raise _unavailable()
+        epoch = secrets.token_hex(16)
+        try:
+            self._file_identity = self._path.stat()
+            if self._original_identity is not None and not os.path.samestat(
+                    self._file_identity, self._original_identity):
+                raise _unavailable()
+            self._proc = subprocess.Popen([str(self._binary), 'station-registry-service', str(self._base)],
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          stderr=subprocess.DEVNULL, close_fds=True)
+        except OSError:
+            self._closed = True
+            raise _unavailable() from None
+        self._thread = threading.Thread(target=self._exchange, name='native-registry-owner', daemon=True)
+        try:
+            self._thread.start()
+            request = {'version': VERSION, 'operation': 'attach', 'epoch': epoch,
+                       'application_id': APPLICATION_ID, 'schema': self._schema}
+            if self._runtime is not None:
+                request['runtime'] = self._runtime
+            reply = self._dispatch(request, time.monotonic() + TIMEOUT)
+            if (type(reply.get('version')) is not int or reply['version'] != VERSION
+                    or reply.get('epoch') != epoch or reply.get('status') != 'ready'
+                    or type(reply.get('application_id')) is not int or reply['application_id'] != APPLICATION_ID
+                    or type(reply.get('schema')) is not int or reply['schema'] != self._schema
+                    or not all(isinstance(reply.get(field), str) and reply[field]
+                               for field in ('sqlite', 'sqlite_source_id'))
+                    or reply.get('runtime') != self._runtime
+                    or (self._runtime is not None and (type(reply.get('recovered')) is not int
+                                                     or reply['recovered'] < 0))
+                    or not self._station_held() or not self._same_registry()):
+                self._abort()
+            self.ready = reply
+        except BaseException:
+            self.close()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    @property
+    def registry_identity(self):
+        return self._file_identity
+
+    def claim_desktop_runtime(self):
+        with self._lock:
+            if (self._runtime != 'desktop' or self._runtime_taken or self._closed
+                    or self._proc is None or not self._station_held() or not self._same_registry()):
+                raise _unavailable()
+            self._runtime_taken = True
+
+    @property
+    def request_key_path(self):
+        return self._base / '.task-request-hmac.key'
+
+    def _same_registry(self):
+        try:
+            return os.path.samestat(self._path.stat(), self._file_identity)
+        except OSError:
+            return False
+
+    def _kill(self):
+        try:
+            self._proc.kill()
+        except ProcessLookupError:
+            pass
+
+    def close(self):
+        with self._lock:
+            self._closed = True
+            if self._proc is None:
+                return
+            try:
+                self._requests.put_nowait(None)
+            except queue.Full:
+                self._kill()
+            try:
+                self._proc.wait(timeout=EXIT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                self._kill()
+                self._proc.wait(timeout=EXIT_TIMEOUT)
+            if self._thread.ident is None:
+                self._proc.stdin.close()
+            else:
+                self._thread.join(timeout=EXIT_TIMEOUT)
+            self._proc.stdout.close()
+            self._proc = None
+
+    def _abort(self):
+        self._closed = True
+        self._kill()
+        raise _unavailable()
+
+    def _exchange(self):
+        proc = self._proc
+        try:
+            while (request := self._requests.get()) is not None:
+                frame, limit = request
+                proc.stdin.write(frame)
+                proc.stdin.flush()
+                reply = proc.stdout.readline(limit + 1)
+                if len(reply) > limit or not reply.endswith(b'\n'):
+                    raise ValueError('invalid native registry frame')
+                self._responses.put_nowait(reply)
+        except (OSError, ValueError, queue.Full):
+            try:
+                self._responses.put_nowait(None)
+            except queue.Full:
+                pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def _dispatch(self, request, deadline):
+        try:
+            frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
+        except (TypeError, ValueError):
+            raise TaskError(_ERRORS[400], 400) from None
+        if len(frame) > MAX_REQUEST:
+            raise TaskError(_ERRORS[400], 400)
+        if request['operation'] != 'attach':
+            self._sequence = request['sequence']
+        try:
+            self._requests.put_nowait((frame, MAX_REQUEST if request['operation'] == 'attach' else MAX_REPLY))
+        except queue.Full:
+            self._abort()
+        try:
+            raw = self._responses.get(timeout=max(0, deadline - time.monotonic()))
+            reply = json.loads(raw) if raw is not None else None
+        except (queue.Empty, ValueError, RecursionError):
+            reply = None
+        if not isinstance(reply, dict):
+            self._abort()
+        return reply
+
+    def _call(self, operation, params):
+        deadline = time.monotonic() + TIMEOUT
+        if not self._lock.acquire(timeout=TIMEOUT):
+            raise _unavailable()
+        try:
+            if self._closed or self._proc is None or time.monotonic() >= deadline:
+                raise _unavailable()
+            if not self._station_held() or not self._same_registry():
+                self._abort()
+            sequence = self._sequence + 1
+            try:
+                reply = self._dispatch(dict(params, version=VERSION, sequence=sequence, operation=operation),
+                                       deadline)
+                if (type(reply.get('sequence')) is not int or reply['sequence'] != sequence
+                        or type(reply.get('version')) is not int or reply['version'] != VERSION
+                        or type(reply.get('status')) is not int or not self._station_held()
+                        or not self._same_registry()):
+                    self._abort()
+                status = reply['status']
+                if status in _ERRORS:
+                    detail = reply.get('detail')
+                    known_input = status == 400 and isinstance(detail, str) and detail in _INPUT_ERRORS
+                    known_conflict = status == 409 and detail in (
+                        'task cancelled', 'task request ID was already used with different input',
+                        'flash request ID was already used with different input')
+                    if not (known_input or known_conflict):
+                        detail = _ERRORS[status]
+                    raise TaskError(detail, status)
+                if status == 429 and operation == 'accept-desktop':
+                    raise TaskError('too many active tasks', 429)
+                if status == 503 and operation == 'accept-desktop' and reply.get('detail') in (
+                        'collector is stopping', 'task service is stopping'):
+                    raise TaskError('collector is stopping', 503)
+                if status != 200:
+                    if operation != 'query':
+                        self._abort()
+                    raise _unavailable()
+                if operation == 'accept-desktop':
+                    task_id = reply.get('task_id')
+                    if (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
+                            or type(reply.get('replayed')) is not bool):
+                        self._abort()
+                elif operation != 'query' and type(reply.get('changed')) is not bool:
+                    self._abort()
+                return reply
+            except TaskError as error:
+                if isinstance(error, RegistryUnavailable) and operation != 'query':
+                    raise RegistryOutcomeUnknown(params.get('task_id'), operation, params.get('request_id')) from None
+                raise
+        finally:
+            self._lock.release()
+
+    def query(self, **params):
+        if params.get('task_id') == '' and params.get('request_id') is None:
+            params['task_id'] = None
+        one = params.get('request_id') is not None or bool(params.get('task_id'))
+        reply = self._call('query', params)
+        field = 'task' if one else 'tasks'
+        tasks = [reply.get(field)] if one else reply.get(field)
+        if not isinstance(tasks, list) or not all(isinstance(task, dict) for task in tasks):
+            raise _unavailable()
+        for task in tasks:
+            if 'flash' in task:
+                flash = task['flash']
+                if not isinstance(flash, dict):
+                    raise _unavailable()
+                if task.get('request_id') is not None:
+                    flash['request_id'] = task['request_id']
+                task['flash'] = public_plan(flash)
+        return {field: tasks[0] if one else tasks}
+
+    def transition(self, operation, task_id, actor, *, tracks_outcome=False):
+        if (operation not in ('claim', 'cancel') or not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
+                or not isinstance(actor, str) or type(tracks_outcome) is not bool):
+            raise TaskError(_ERRORS[400], 400)
+        result = self._call(operation, {'task_id': task_id, 'actor': actor, 'tracks_outcome': tracks_outcome})
+        return result['changed']
+
+    def accept_desktop(self, **request):
+        if not self._runtime_taken:
+            raise _unavailable()
+        reply = self._call('accept-desktop', request)
+        return reply['task_id'], reply['replayed']
+
+    def desktop_state(self, task_id, event, **document):
+        if not self._runtime_taken:
+            raise _unavailable()
+        return self._call('desktop-state', dict(document, task_id=task_id, event=event))['changed']

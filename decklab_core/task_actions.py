@@ -24,8 +24,14 @@ class TaskActions:
             raise TaskError('task service unavailable', 503)
         return tasks
 
+    def _receipt_reader(self):
+        return (getattr(self.manager, 'task_receipt_reader', None)
+                or getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None))
+
     def start(self, payload, device, actor):
         try:
+            if self._receipt_reader() is not None:
+                raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(payload, dict):
                 raise TaskError('JSON object required')
             kind = payload.get('kind')
@@ -252,9 +258,17 @@ class TaskActions:
               target_id=None, request_id=None, flash_history=False, file_transfer_history=False, connection_scope=False):
         try:
             self.tasks._check_actor(actor)
+            if request_id is not None and task_id is not None:
+                raise TaskError('select a task ID or request ID, not both')
+            reader = self._receipt_reader()
+            if reader is not None:
+                return response(200, reader.query(task_id=task_id, request_id=request_id, actor=actor,
+                                                  serial=serial, limit=limit, offset=offset,
+                                                  connection_id=connection_id, target_serial=target_serial,
+                                                  target_id=target_id, flash_history=flash_history,
+                                                  file_transfer_history=file_transfer_history,
+                                                  connection_scope=connection_scope))
             if request_id is not None:
-                if task_id is not None:
-                    raise TaskError('select a task ID or request ID, not both')
                 task_id = self.tasks.store.find_request(actor, request_id)
                 if task_id is None:
                     raise TaskError('task not found', 404)
@@ -283,7 +297,9 @@ class TaskActions:
         if visible.status != 200:
             return visible
         try:
-            task = self.tasks.cancel(task_id, actor)
+            reader = self._receipt_reader()
+            task = (self.tasks.cancel(task_id, actor) if reader is None else
+                    self.tasks.cancel(task_id, actor, registry_owner=reader))
             return response(200, {'ok': True, 'task': task})
         except TaskError as error:
             return response(error.status, {'error': str(error)})
