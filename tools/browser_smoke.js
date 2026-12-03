@@ -280,12 +280,23 @@ let chrome, ws;
   ws.onmessage = event => { const msg=JSON.parse(event.data); if(msg.id) { const call=pending.get(msg.id); pending.delete(msg.id); msg.error?call.reject(new Error(JSON.stringify(msg.error))):call.resolve(msg.result); }
     else if(msg.method==='Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.text + ': ' + (msg.params.exceptionDetails.exception?.description || '')); };
   const rpc=(method,params={})=>new Promise((resolve,reject)=>{ const mid=++id;pending.set(mid,{resolve,reject});ws.send(JSON.stringify({id:mid,method,params})); });
-  const evaluate=async expression=>{const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+  const evaluate=async (expression, userGesture = false)=>{const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
   await rpc('Runtime.enable'); await rpc('Page.enable');
   await rpc('Emulation.setDeviceMetricsOverride',{width:1500,height:1200,deviceScaleFactor:1,mobile:false});
   for(let n=0;n<50 && !await evaluate('document.querySelectorAll(".dev").length === 5');n++)await delay(100);
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  const runSshChecks = () => require('./browser_ssh_credentials')({
+    evaluate, rpc, address, out, posts, fixtures, sshConnectPosts, sshAuthentications
+  });
+  if (process.argv.includes('--ssh-only')) {
+    await evaluate(`document.querySelector('[data-key="unprovisioned-demo"]').click()`);
+    await runSshChecks();
+    assert.deepEqual(errors, []);
+    console.log('SSH browser checks passed for authentication, retry, credential clearing, saved accounts, late responses, serial staging and mobile layout.');
+    return;
+  }
   // Select one surviving log line and focus the performance button before a real
   // poll shifts the preview. Both must remain usable through the next snapshot.
   const gridFixture = fixtures[0];
@@ -341,7 +352,6 @@ let chrome, ws;
   delete gridFixture.recent_output; delete gridFixture.system_usage;
   console.log('Device polling preserves the selected log line, focused action and language changes in Chromium.');
   if (process.argv.includes('--device-grid-only')) return;
-  const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
   const overviewShot=await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'ui-overview.png'),Buffer.from(overviewShot.data,'base64'));
   await evaluate('document.querySelector("#b-image-store").click()');
@@ -841,129 +851,8 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelector("#agent-share-endpoint").value'), address + '/mcp');
   const mcpShot=await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'ui-share-mcp.png'),Buffer.from(mcpShot.data,'base64'));
-  await evaluate('document.querySelector("#agent-share-close").click();Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.includes("+ SSH")).click()');
-  for(let n=0;n<30 && !await evaluate('document.querySelector("#ssh-credentials-dialog").open');n++)await delay(50);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-dialog").open'),true);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-user").value'),'root');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").type'),'password');
-  assert.equal(sshConnectPosts.length,1);
-  assert.equal(sshConnectPosts[0].connection_id,'test-unprovisioned-demo');
-  await evaluate('document.querySelector("#ssh-credentials-target").textContent += " · 浏览器测试夹具，模拟设备"');
-  const sshShot=await rpc('Page.captureScreenshot',{format:'png'});
-  fs.writeFileSync(path.join(out,'ui-ssh-credentials.png'),Buffer.from(sshShot.data,'base64'));
-  const serialWrites=posts.filter(route=>route==='/api/session-send').length;
-  await evaluate('document.querySelector("#ssh-root-guide").open=true;document.querySelector("#ssh-root-copy-passwd").click()');
-  assert.ok(await evaluate('document.querySelector("#ssh-root-copy-status").textContent.includes("分步执行")'));
-  assert.equal(posts.filter(route=>route==='/api/session-send').length,serialWrites,'root guide must only copy');
-  await evaluate(`document.querySelector('#ssh-credentials-user').value='ubuntu';
-    document.querySelector('#ssh-credentials-password').value='fixture-draft';
-    document.querySelector('#d-in').value='existing draft';
-    document.querySelector('#ssh-root-stage-passwd').click()`);
-  assert.equal(await evaluate('document.querySelector("#d-in").value'),'existing draft');
-  await evaluate('document.querySelector("#d-in").value=""; document.querySelector("#ssh-root-stage-passwd").click()');
-  assert.deepEqual(await evaluate(`[document.activeElement.id, document.querySelector('#d-in').value,
-    document.querySelector('#ssh-credentials-password').value,document.querySelector('#ssh-credentials-dialog').matches(':modal')]`),
-    ['d-in','sudo passwd root','fixture-draft',false]);
-  assert.equal(posts.filter(route=>route==='/api/session-send').length,serialWrites);
-  const rootGuideShot=await rpc('Page.captureScreenshot',{format:'png'});
-  fs.writeFileSync(path.join(out,'ui-ssh-root-guide.png'),Buffer.from(rootGuideShot.data,'base64'));
-  await evaluate('document.querySelector("#ssh-root-guide").open=false;document.querySelector("#ssh-credentials-user").value="ubuntu";document.querySelector("#ssh-credentials-password").value="simulated-password-only";document.querySelector("#ssh-credentials-form").requestSubmit()');
-  for(let n=0;n<30 && sshConnectPosts.length<2;n++)await delay(50);
-  assert.equal(sshConnectPosts[1].ssh_user,'ubuntu');
-  assert.equal(sshConnectPosts[1].ssh_password,'simulated-password-only');
-  for(let n=0;n<30 && !await evaluate('document.querySelector("#ssh-credentials-dialog").open');n++)await delay(50);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
-  await evaluate('document.querySelector("#ssh-credentials-target").textContent += " · 浏览器测试夹具，模拟设备"');
-  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  await delay(100);
-  assert.ok(await evaluate('(()=>{const r=document.querySelector("#ssh-credentials-dialog").getBoundingClientRect();return r.left>=0&&r.right<=innerWidth;})()'));
-  const sshMobileShot=await rpc('Page.captureScreenshot',{format:'png'});
-  fs.writeFileSync(path.join(out,'ui-ssh-credentials-mobile.png'),Buffer.from(sshMobileShot.data,'base64'));
-  await evaluate('document.querySelector("#ssh-root-guide").open=true');
-  assert.ok(await evaluate('(()=>{const d=document.querySelector("#ssh-credentials-dialog");const r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&d.scrollWidth<=d.clientWidth+1;})()'), 'expanded mobile guidance must stay within the viewport without horizontal overflow');
-  const rootGuideMobileShot=await rpc('Page.captureScreenshot',{format:'png'});
-  fs.writeFileSync(path.join(out,'ui-ssh-root-guide-mobile.png'),Buffer.from(rootGuideMobileShot.data,'base64'));
-  await evaluate('document.querySelector("#ssh-credentials-password").value="must-clear";document.querySelector("#ssh-credentials-cancel").click()');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
-  // A verified account belongs to the board serial in the server fixture, so a
-  // new page can reuse it without receiving or storing the password in JS.
-  await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
-  await evaluate('document.querySelector(\'[data-key="musepi2"]\').click();Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.includes("+ SSH")).click()');
-  for(let n=0;n<30 && !await evaluate('document.querySelector("#ssh-credentials-dialog").open');n++)await delay(50);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-dialog").open'),true);
-  assert.ok(await evaluate('document.querySelector("#ssh-credentials-intro").textContent.includes("服务端")'));
-  await evaluate('document.querySelector("#ssh-credentials-user").value="ubuntu";document.querySelector("#ssh-credentials-password").value="simulated-saved-password-only";document.querySelector("#ssh-credentials-form").requestSubmit()');
-  for(let n=0;n<40 && !await evaluate('document.querySelector("#d-status").textContent.includes("192.0.2.42")');n++)await delay(50);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-dialog").open'),false);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
-  const rememberedBoard = fixtures.find(device => device.key === 'musepi2');
-  assert.deepEqual(rememberedBoard.ssh_settings,{saved:true,user:'ubuntu'});
-  await evaluate('Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.startsWith("SSH 设置")).click()');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-user").value'),'ubuntu');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
-  assert.ok(await evaluate('document.querySelector("#ssh-credentials-saved-status").textContent.includes("已保存")'));
-  const rememberedShot=await rpc('Page.captureScreenshot',{format:'png'});
-  fs.writeFileSync(path.join(out,'ui-ssh-remembered.png'),Buffer.from(rememberedShot.data,'base64'));
-  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
-  await delay(100);
-  assert.ok(await evaluate('(()=>{const d=document.querySelector("#ssh-credentials-dialog");const r=d.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&d.scrollWidth<=d.clientWidth+1;})()'));
-  const rememberedMobileShot=await rpc('Page.captureScreenshot',{format:'png'});
-  fs.writeFileSync(path.join(out,'ui-ssh-remembered-mobile.png'),Buffer.from(rememberedMobileShot.data,'base64'));
-  await evaluate('document.querySelector("#ssh-credentials-cancel").click()');
-  await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
-  await evaluate('window.sshReloadMarker=true');
-  await rpc('Page.navigate',{url:address + '/#device=' + rememberedBoard.serial});
-  for(let n=0;n<50 && !await evaluate('!window.sshReloadMarker && Array.from(document.querySelectorAll("#d-tabs button")).some(button=>button.textContent.startsWith("SSH 设置"))');n++)await delay(100);
-  await evaluate('DeckLabI18n.setLocale("zh-CN");Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.startsWith("SSH 设置")).click()');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-user").value'),'ubuntu','new page must prefill the server-stored account');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'','new page must never receive the stored password');
-  assert.equal(await evaluate('JSON.stringify({local:{...localStorage},session:{...sessionStorage}}).includes("simulated-saved-password-only")'),false);
-  assert.equal(await evaluate('fetch("/api/devices").then(response=>response.text()).then(text=>text.includes("simulated-saved-password-only")||text.includes("ssh_password"))'),false);
-  // A rejected replacement does not overwrite the remembered account. A fresh
-  // settings form uses server metadata instead of the failed retry's username.
-  const beforeReplacement = sshConnectPosts.length;
-  await evaluate('document.querySelector("#ssh-credentials-user").value="debian";document.querySelector("#ssh-credentials-password").value="rejected-fixture-password";document.querySelector("#ssh-credentials-form").requestSubmit()');
-  for(let n=0;n<30 && !await evaluate('document.querySelector("#ssh-credentials-dialog").open');n++)await delay(50);
-  assert.equal(sshConnectPosts.length,beforeReplacement+1);
-  assert.deepEqual(rememberedBoard.ssh_settings,{saved:true,user:'ubuntu'});
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
-  await evaluate('document.querySelector("#ssh-credentials-cancel").click();Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.startsWith("SSH 设置")).click()');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-user").value'),'ubuntu');
-  await evaluate('document.querySelector("#ssh-credentials-cancel").click();Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.includes("+ SSH")).click()');
-  for(let n=0;n<30 && sshConnectPosts.length<beforeReplacement+2;n++)await delay(50);
-  assert.equal(sshConnectPosts.length,beforeReplacement+2);
-  assert.equal(Object.hasOwn(sshConnectPosts.at(-1),'ssh_user'),false);
-  assert.equal(Object.hasOwn(sshConnectPosts.at(-1),'ssh_password'),false);
-  assert.equal(sshAuthentications.at(-1).user,'ubuntu','default connection must reuse the server account');
-  assert.equal(sshAuthentications.at(-1).password,'simulated-saved-password-only');
-  for(let n=0;n<30 && !await evaluate('document.querySelector("#d-status").textContent.includes("192.0.2.42")');n++)await delay(50);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-dialog").open'),false);
-  await evaluate('document.querySelector("#b-desktop").click()');
-  for(let n=0;n<40 && await evaluate('document.querySelector("#desktop-connection").hidden');n++)await delay(50);
-  const beforeCommand=posts.filter(route=>route==='/api/session-send').length;
-  await evaluate(`document.querySelector('#desktop-user').value='rdp';
-    document.querySelector('#desktop-password').value='fixture-only';
-    document.querySelector('#desktop-credentials-stage').click()`);
-  assert.deepEqual(await evaluate(`[document.activeElement.id,document.querySelector('#d-in').value,
-    document.querySelector('#desktop-password').value,document.querySelector('#desktop-connection').hidden]`),
-    ['d-in','sudo grdctl --system status --show-credentials','fixture-only',false]);
-  assert.equal(posts.filter(route=>route==='/api/session-send').length,beforeCommand);
-  await evaluate('document.querySelector("#b-send").click()');
-  for(let n=0;n<30 && posts.filter(route=>route==='/api/session-send').length===beforeCommand;n++)await delay(50);
-  assert.equal(posts.filter(route=>route==='/api/session-send').length,beforeCommand+1);
-  await evaluate('document.querySelector("#desktop-password").focus()');
-  assert.equal(await evaluate('document.activeElement.value'),'fixture-only');
-  await evaluate('document.querySelector("#desktop-setup-close").click()');
-  assert.equal(await evaluate('document.querySelector("#desktop-password").value'),'');
-  await evaluate('Array.from(document.querySelectorAll("#d-tabs button")).find(button=>button.textContent.startsWith("SSH 设置")).click();document.querySelector("#ssh-credentials-password").value="must-not-reach-replacement"');
-  rememberedBoard.connection_id = 'test-musepi2-replacement';
-  for(let n=0;n<80 && await evaluate('document.querySelector("#ssh-credentials-dialog").open');n++)await delay(50);
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-dialog").open'),false,'replacement connection must close an old credentials form');
-  assert.equal(await evaluate('document.querySelector("#ssh-credentials-password").value'),'');
-  const beforeStaleSubmit=sshConnectPosts.length;
-  await evaluate('document.querySelector("#ssh-credentials-form").requestSubmit()');
-  await delay(100);
-  assert.equal(sshConnectPosts.length,beforeStaleSubmit,'stale form must not submit credentials for a replacement connection');
+  await evaluate('document.querySelector("#agent-share-close").click()');
+  await runSshChecks();
   // A registered offline board can plan flashing without opening a UART. The
   // fixtures below only return data and record requests; no tool is executed.
   await evaluate('document.querySelector(\'[data-key="riscv-118"]\').click();document.querySelector("#b-flash").click()');
