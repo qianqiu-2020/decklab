@@ -123,6 +123,20 @@ def _request(**document):
     return _exchange(binary, document)
 
 
+def native_windows_snapshot():
+    if sys.platform != 'win32':
+        return None
+    binary = station_gateway()
+    if binary is None:
+        return None
+    result = _worker.request(binary, {'mode': 'windows-enumerate'})
+    if 'windows_enumeration' not in result and result.get('error') == 'UART discovery unavailable':
+        return None  # Older gateways still project a Python enumeration.
+    if result.get('windows_enumeration') is not True or 'error' in result:
+        raise UartDiscoveryError('本机设备发现组件未能核实 Windows 串口')
+    return _snapshot_ports(result)
+
+
 def windows_snapshot(ports):
     windows = [{key: str(getattr(port, name, '') or '') for key, name in (
         ('device', 'device'), ('vendor', 'vid'), ('product', 'pid'), ('serial', 'serial_number'),
@@ -194,8 +208,10 @@ def link_snapshots(binary, evidence):
 
 def _snapshot(**document):
     result = _request(**document)
-    if result is None:
-        return None
+    return None if result is None else _snapshot_ports(result)
+
+
+def _snapshot_ports(result):
     found = {}
     for port in result['ports']:
         if not isinstance(port, dict) or set(port) != {'key', 'device', 'identity'}:

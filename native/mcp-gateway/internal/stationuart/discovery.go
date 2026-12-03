@@ -52,14 +52,15 @@ type request struct {
 }
 
 type response struct {
-	Version           int                  `json:"version"`
-	Ports             []Port               `json:"ports"`
-	Matches           bool                 `json:"matches"`
-	Error             string               `json:"error,omitempty"`
-	Links             []BoardLinks         `json:"links,omitempty"`
-	BoardIdentity     *BoardIdentity       `json:"board_identity,omitempty"`
-	AttachmentPlan    []AttachmentDecision `json:"attachment_plan,omitempty"`
-	AttachmentArchive string               `json:"attachment_archive,omitempty"`
+	Version            int                  `json:"version"`
+	WindowsEnumeration bool                 `json:"windows_enumeration,omitempty"`
+	Ports              []Port               `json:"ports"`
+	Matches            bool                 `json:"matches"`
+	Error              string               `json:"error,omitempty"`
+	Links              []BoardLinks         `json:"links,omitempty"`
+	BoardIdentity      *BoardIdentity       `json:"board_identity,omitempty"`
+	AttachmentPlan     []AttachmentDecision `json:"attachment_plan,omitempty"`
+	AttachmentArchive  string               `json:"attachment_archive,omitempty"`
 }
 
 var comSuffix = regexp.MustCompile(`(?i)\(COM\p{Nd}+\)`)
@@ -140,6 +141,9 @@ func resolve(req request) (response, error) {
 		result.Ports, err = linuxSnapshot(req.Directory, req.Preferred)
 	case "linux-match":
 		result.Matches, err = linuxMatch(req.Directory, req.Key, req.Identity)
+	case "windows-enumerate":
+		result.WindowsEnumeration = nativeWindowsEnumeration
+		result.Ports, err = windowsEnumerate()
 	case "windows-snapshot":
 		result.Ports, err = windowsSnapshot(req.Windows)
 	case "link-snapshots":

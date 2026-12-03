@@ -94,6 +94,46 @@ class WindowsPortableTests(unittest.TestCase):
         with mock.patch.object(windows_manager.list_ports, 'comports', return_value=[second]):
             self.assertFalse(manager._matches(device))
 
+    def test_windows_native_default_and_legacy_discovery_during_worker_failure(self):
+        from types import SimpleNamespace
+
+        from decklab_core import uart_native
+
+        original = port()
+        device_key = windows_manager.port_key(original)
+        identity = windows_manager.port_identity(original)
+        device = SimpleNamespace(by_path=device_key, dev=original.device, identity=identity)
+        collector = windows_manager.WindowsManager()
+        self.addCleanup(collector.close)
+        response = {'version': 1, 'matches': False, 'windows_enumeration': True,
+                    'ports': [{'device': original.device, 'key': device_key, 'identity': list(identity)}]}
+        with (mock.patch.object(uart_native.sys, 'platform', 'win32'),
+              mock.patch.object(uart_native, 'station_gateway', return_value='fixture') as binary,
+              mock.patch.object(uart_native._worker, 'request', return_value=response) as request,
+              mock.patch.object(windows_manager.list_ports, 'comports') as legacy):
+            self.assertEqual(collector._discover(), {device_key: (original.device, identity)})
+            self.assertTrue(collector._matches(device))
+            legacy.assert_not_called()
+            request.assert_called_with(binary.return_value, {'mode': 'windows-enumerate'})
+            request.return_value = dict(response, ports=[])
+            self.assertEqual(collector._discover(), {})
+            self.assertFalse(collector._matches(device))
+            legacy.assert_not_called()
+            request.return_value = dict(response, error='UART discovery unavailable', ports=[])
+            with self.assertRaises(uart_native.UartDiscoveryError):
+                collector._discover()
+            # Fallback only verifies against fresh device identities.
+            legacy.return_value = [port(serial_number='replacement')]
+            self.assertFalse(collector._matches(device))
+            legacy.return_value = [original]
+            self.assertTrue(collector._matches(device))
+            request.side_effect = [
+                {'version': 1, 'matches': False, 'error': 'UART discovery unavailable', 'ports': []},
+                dict(response, windows_enumeration=False),
+            ]
+            self.assertEqual(collector._discover(), {device_key: (original.device, identity)})
+            self.assertEqual(request.call_args.args[1]['mode'], 'windows-snapshot')
+
     def test_com_fallback_and_unique_adapter_identity(self):
         first = port(location='', serial_number='same')
         second = port(location='', serial_number='different')

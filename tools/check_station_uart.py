@@ -54,6 +54,8 @@ def check(gateway, rounds, minimum):
                 pids.add(worker.process.pid)
                 ports.append(len(snapshot))
                 with patch.object(uart_native, 'bundled_gateway', return_value=gateway):
+                    if sys.platform == 'win32' and uart_native.native_windows_snapshot() != snapshot:
+                        raise ValueError('candidate bypassed native SetupAPI enumeration')
                     for key, (dev, identity) in snapshot.items():
                         device = SimpleNamespace(by_path=key, dev=dev, identity=identity)
                         matched = []

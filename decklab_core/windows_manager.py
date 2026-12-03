@@ -37,10 +37,15 @@ class WindowsManager(Manager):
         return tuple(entry['identity']) == identity
 
     def _discover(self):
-        ports = list(list_ports.comports())
-        found = uart_native.windows_snapshot(ports)
+        found = uart_native.native_windows_snapshot()
         if found is not None:
             return found
+        ports = list(list_ports.comports())
+        found = uart_native.windows_snapshot(ports)
+        return self._legacy_snapshot(ports) if found is None else found
+
+    @staticmethod
+    def _legacy_snapshot(ports):
         ports.sort(key=lambda item: item.device)
         found = {}
         keys = [port_key(port) for port in ports]
@@ -51,21 +56,16 @@ class WindowsManager(Manager):
             found[key] = (port.device, port_identity(port))
         return found
 
-    @staticmethod
-    def _matches(device):
-        ports = list(list_ports.comports())
+    def _matches(self, device):
         try:
-            found = uart_native.windows_snapshot(ports)
-            if found is not None:
-                return found.get(device.by_path) == (device.dev, device.identity)
+            found = self._discover()
         except uart_native.UartDiscoveryError:
-            # Keep the native COM reader available when the worker is restarting.
-            pass
-        keys = [port_key(port) for port in ports]
-        return any(port.device == device.dev
-                   and device.by_path == (port.device if keys.count(key) > 1 else key)
-                   and port_identity(port) == device.identity
-                   for port, key in zip(ports, keys))
+            # Verify with fresh SetupAPI evidence while the worker restarts.
+            ports = list(list_ports.comports())
+            if sum(port.device.upper() == device.dev.upper() for port in ports) != 1:
+                return False
+            found = self._legacy_snapshot(ports)
+        return found.get(device.by_path) == (device.dev, device.identity)
 
     def release_ports(self, budget=3.0):
         """Free every COM handle quickly, e.g. before the console window closes.

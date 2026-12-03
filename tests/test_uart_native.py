@@ -191,7 +191,8 @@ class NativeUartTests(unittest.TestCase):
         rows = [port('COM12', '1-2'), port('COM15', '1-2'), port('COM20', '2-3')]
         manager = windows_manager.WindowsManager()
         self.addCleanup(manager.close)
-        with patch.object(windows_manager.list_ports, 'comports', return_value=rows):
+        with patch.object(windows_manager.list_ports, 'comports', return_value=rows), \
+                patch.object(uart_native, 'native_windows_snapshot', return_value=None):
             with patch.object(uart_native, 'bundled_gateway', return_value=None):
                 baseline = manager._discover()
             native = manager._discover()
