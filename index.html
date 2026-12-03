@@ -722,13 +722,7 @@ PasswordAuthentication yes</code></pre>
   <div class="ft-actions fl-actions"><div class="fl-messages"><p id="fl-status" role="status"></p><p id="fl-task-status" role="status"></p></div><button id="fl-edit" type="button" hidden>返回修改</button><button id="fl-new" type="button" hidden>准备下一次刷写</button><label id="fl-target-storage-field" hidden>目标系统盘 <select id="fl-target-storage"></select></label><div id="fl-confirm-options"><label>回读校验 <select id="fl-verify"><option value="none" selected>关闭</option><option value="if-supported">能力支持时校验</option><option value="required">必须通过</option></select></label><label><input type="checkbox" id="fl-reset-after">刷完自动复位</label></div><button id="fl-fast-start" class="pri" type="button" hidden disabled>确认覆盖并刷写</button><button id="fl-ram-boot" class="pri" type="button" hidden>从镜像内存启动</button><button id="fl-plan" class="pri" type="button">预览写入范围</button><button id="fl-reenter" type="button" hidden>重新进入下载模式</button><button id="fl-stream-use-builtin" class="pri" type="button" hidden>使用内置分区表</button><button id="fl-stream-use-normal" type="button" hidden>下载镜像并改用普通刷机</button><button id="fl-recover" type="button" hidden>查询原任务</button><button id="fl-skip-verify" type="button" hidden>跳过剩余校验</button><button id="fl-cancel" type="button" disabled>取消刷机</button><button id="fl-select" class="pri" type="button" hidden>确认分区并继续</button><button id="fl-start" class="pri" type="button" disabled>开始刷写</button></div>
 </dialog>
 <dialog id="fl-history-dialog" class="identity-association-dialog" aria-labelledby="fl-history-title"></dialog>
-<dialog id="fl-reenter-dialog" class="identity-association-dialog" aria-labelledby="fl-reenter-title">
-  <div class="agent-share-head"><strong id="fl-reenter-title">重新进入下载模式？</strong></div>
-  <p id="fl-reenter-board" data-i18n-ignore></p>
-  <p id="fl-reenter-description">原任务尚未写入。确认后将重启此板并等待 USB 重新连接，镜像选择会保留。</p>
-  <label id="fl-builtin-layout-field" class="ft-field" hidden>内置分区表 <select id="fl-builtin-layout-choice"></select></label>
-  <div class="ft-actions"><button id="fl-reenter-cancel" type="button" autofocus>稍后</button><button id="fl-reenter-submit" class="pri" type="button">立即进入下载模式</button></div>
-</dialog>
+<dialog id="fl-reenter-dialog" class="identity-association-dialog" aria-labelledby="fl-reenter-title"></dialog>
 <dialog id="image-workspace-dialog" class="ft-dialog" aria-labelledby="iw-title"></dialog>
 <dialog id="archive-alias-dialog" class="identity-association-dialog" aria-labelledby="archive-alias-title">
   <header class="agent-share-head"><strong id="archive-alias-title">日志别名</strong>

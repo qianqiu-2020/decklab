@@ -1810,7 +1810,43 @@
             paint();
         };
     }
-    Object.assign(browser.DeckLabFlashEvidence, { mountWorkspace, mountRecovery });
+    function mountDownloadReview(root) {
+        root.textContent = '';
+        let pending = null;
+        let choice = '';
+        function finish(confirmed) {
+            if (!pending || confirmed && (!root.open || pending.view.choices && !choice))
+                return;
+            const { resolve } = pending;
+            pending = null;
+            if (root.open)
+                root.close();
+            resolve(confirmed ? choice : null);
+        }
+        function paint(view) {
+            render(h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'fl-reenter-title' }, tr(view.title))), h('p', { id: 'fl-reenter-board', 'data-i18n-ignore': '' }, view.board), h('p', { id: 'fl-reenter-description' }, tr(view.description)), h('label', { id: 'fl-builtin-layout-field', class: 'ft-field', hidden: !view.choices }, tr('内置分区表'), h('select', { id: 'fl-builtin-layout-choice', value: choice, onChange: (event) => {
+                    choice = event.currentTarget.value;
+                    paint(view);
+                } }, view.choices?.map(item => h('option', { key: item.value, value: item.value }, item.text)))), h('div', { class: 'ft-actions' }, h('button', { id: 'fl-reenter-cancel', type: 'button', autofocus: true, onClick: () => finish(false) }, tr('稍后')), h('button', { id: 'fl-reenter-submit', type: 'button', class: 'pri', disabled: !!view.choices && !choice,
+                onClick: () => finish(true) }, tr(view.label)))), root);
+        }
+        root.addEventListener('cancel', event => { event.preventDefault(); finish(false); });
+        return {
+            isOpen: () => root.open,
+            close: () => finish(false),
+            ask(view) {
+                if (root.open || pending)
+                    return Promise.resolve(null);
+                return new Promise(resolve => {
+                    pending = { view, resolve };
+                    choice = view.choices?.[0]?.value ?? '';
+                    paint(view);
+                    root.showModal();
+                });
+            }
+        };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { mountWorkspace, mountRecovery, mountDownloadReview });
 })(window);
 
 "use strict";

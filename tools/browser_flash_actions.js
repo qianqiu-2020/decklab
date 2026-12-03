@@ -243,6 +243,33 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.equal(hits('/api/task-start').length,2);
   assert.match(await evaluate(el('fl-results')+'.textContent'),/用户跳过，校验未完成/);
   await capture('07-readback-skipped');
+  await click('fl-close');
+  mock.tasks.clear();
+  await open('fast',3);
+  const url = 'https://images.example.test/Debian-K3.tar.gz';
+  await change('fl-fast-url',url);
+  await ready('fl-fast-start');
+  await click('fl-fast-start');
+  await stage('fast','run');
+  const stream = [...mock.tasks.values()][0], debian = 'a'.repeat(64), bianbu = 'b'.repeat(64);
+  Object.assign(stream, {state:'failed', error:'分区表后置: stream-layout-builtin-available'});
+  Object.assign(stream.flash, {write_result:'not-started', source_url:url, media:['system','nor'],
+    builtin_layout:{system_disk:'nvme:0', recommended_sha256:debian, choices:[
+      {name:'Debian.tar.gz',family:'debian',archive_sha256:debian}, {name:'Bianbu.tar.gz',family:'bianbu',archive_sha256:bianbu}]}});
+  await ready('fl-stream-use-builtin');
+  await click('fl-stream-use-builtin');
+  assert.deepEqual(await evaluate(`[${el('fl-reenter-dialog')}.open,${el('fl-builtin-layout-choice')}.value]`), [true,'auto']);
+  await click('fl-reenter-cancel');
+  assert.equal(hits('/api/flash-stream').length,2);
+  await click('fl-stream-use-builtin');
+  await change('fl-builtin-layout-choice',bianbu);
+  await capture('08-explicit-layout-confirmation');
+  await evaluate(el('fl-reenter-submit')+'.click();'+el('fl-reenter-submit')+'.click()');
+  await until(()=>hits('/api/flash-stream').length===3,'one explicit table confirmation');
+  const layout = hits('/api/flash-stream')[2];
+  assert.deepEqual([layout.builtin_layout_from,layout.builtin_layout_sha256,layout.target_generation],
+    [stream.id,bianbu,'attachment-3']);
+  assert.equal(Object.hasOwn(layout,'url'),false);
   assert.deepEqual(posts,[],'unexpected POST outside the allowed flash fixtures');
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser:(await rpc('Browser.getVersion')).product,
     shots,requests:mock.requests,extraPosts:posts},null,2)+'\n');

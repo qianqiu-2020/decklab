@@ -68,6 +68,7 @@
       'skip-verify':skipVerification, cancel:cancelWorkspaceTask, select:submitSelection, start:start
     });
     var showRecovery = global.DeckLabFlashEvidence.mountRecovery($('fl-recovery-field'), releaseRecovery);
+    var downloadReview = global.DeckLabFlashEvidence.mountDownloadReview($('fl-reenter-dialog'));
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format, {
       controls:partitionControls, beforeComparison:beforeComparison,
       source:function () {
@@ -89,7 +90,7 @@
     var flow = 'normal';
     var scanningUSB = false, openingView = null, preferredUSB = '';
     var pageBoard = null, preparingBoard = false, downloadWiring = null, downloadControl = null;
-    var downloadConsent = null, downloadEpoch = 0;
+    var downloadEpoch = 0;
     var discoveryReason = '', manualUSBChoices = false;
     var fastFirmwareTables = new Set();
     var loaderLinkSpeed = null;
@@ -1418,25 +1419,23 @@
         && same(reenterOffer.selected, reenterOffer.seq) && pageBoard === reenterOffer.context
         && !preparingBoard && !downloadControl && !submissionUnknown;
     }
-    function showDownloadDialog(title, description, label) {
-      setMessage('fl-reenter-title', title);
-      setMessage('fl-reenter-description', description);
-      setMessage('fl-reenter-submit', label);
-      $('fl-reenter-board').textContent = pageBoardName();
-      $('fl-builtin-layout-field').hidden = true;
-      $('fl-reenter-submit').disabled = false;
-      $('fl-reenter-dialog').showModal();
+    function showDownloadDialog(title, description, label, choices) {
+      return downloadReview.ask({title:title, description:description, label:label, board:pageBoardName(), choices:choices});
     }
-    function dismissDownloadDialog(confirmed) {
-      var decision = downloadConsent;
-      downloadConsent = null;
-      $('fl-reenter-dialog').close();
-      if (decision) decision(confirmed);
-    }
-    function showReenter() {
-      if (!canReenter() || !$('flash-dialog').open || $('fl-reenter-dialog').open) return;
-      showDownloadDialog('重新进入下载模式？',
+    async function showReenter() {
+      if (!canReenter() || !$('flash-dialog').open || downloadReview.isOpen()) return;
+      var recovery = reenterOffer, operation = flow;
+      var confirmed = await showDownloadDialog('重新进入下载模式？',
         '原任务尚未写入。确认后将重启此板并等待 USB 重新连接，镜像选择会保留。', '立即进入下载模式');
+      if (confirmed === null || reenterOffer !== recovery || !canReenter()) return;
+      if (!await prepareDevice(operation, '', recovery)) return;
+      if (operation === 'normal' && canReadBoardStorage()
+          && (capabilities.storage_inventory_supported || recovery.operation === 'nor-workspace')) {
+        board.recoveryStorage = recovery.storage;
+        await readNOR(recovery.operation !== 'nor-workspace');
+      } else {
+        status('已重新进入下载模式，可以重试原操作。');
+      }
     }
     async function offerReenter(current, selected, seq) {
       if (!failedBeforeWriting(current)
@@ -1481,11 +1480,9 @@
         if (!wiring) throw new Error(translate(manualDownloadMessage()));
         if (downloadControl) throw new Error(translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
         if (!reenter && (action || controlled)) {
-          var confirmed = await new Promise(function (resolve) {
-            downloadConsent = resolve;
-            showDownloadDialog('进入下载模式？', action || '确认后将重启此板、核对 USB 连接。', '进入下载模式并继续');
-          });
-          if (!confirmed || !currentView()) return false;
+          var confirmed = await showDownloadDialog('进入下载模式？',
+            action || '确认后将重启此板、核对 USB 连接。', '进入下载模式并继续');
+          if (confirmed === null || !currentView()) return false;
         }
         status('正在让当前开发板进入下载模式…');
         var details = Object.assign(downloadScope(context), {
@@ -1566,7 +1563,7 @@
     function canWatchUSB() {
       return $('flash-dialog').open && !document.hidden && $('flash-dialog').dataset.stage === 'setup'
         && !openingView && !busy && !preparingBoard && !uploading && !submissionUnknown
-        && !downloadConsent && !downloadControl && !task && !plan && !previewTask;
+        && !downloadReview.isOpen() && !downloadControl && !task && !plan && !previewTask;
     }
     async function refreshUSB() {
       if (scanningUSB || !canWatchUSB()) return;
@@ -2491,7 +2488,7 @@
       preferredUSB = selected?.target_id || '';
       workspaceSession = {};
       reenterOffer = null; reenterCheckedTask = '';
-      $('fl-reenter-dialog').close();
+      downloadReview.close();
       applyFlow(requestedFlow || (existing && existing.kind === 'ram-boot' ? 'ram'
         : existing && (existing.flash?.operation === 'stream' || streamPreparation(existing)) ? 'fast' : 'normal'));
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId=''; $('fl-package-contents').textContent='';
@@ -2622,7 +2619,7 @@
     });
     function closeDownloadConfirmation() {
       downloadEpoch++;
-      dismissDownloadDialog(false);
+      downloadReview.close();
     }
     async function resumeHistoryLayout(record, current, close) {
       var usb = await flashTargets();
@@ -2639,25 +2636,6 @@
     $('fl-close').addEventListener('click', function () { closeDownloadConfirmation(); $('flash-dialog').close(); });
     $('flash-dialog').addEventListener('close', function () {
       if (!$('flash-dialog').open) closeDownloadConfirmation();
-    });
-    $('fl-reenter-cancel').addEventListener('click', function () { dismissDownloadDialog(false); });
-    $('fl-reenter-dialog').addEventListener('cancel', function (event) {
-      event.preventDefault(); dismissDownloadDialog(false);
-    });
-    $('fl-reenter-submit').addEventListener('click', async function () {
-      if (!$('fl-reenter-dialog').open) return;
-      var pending = !!downloadConsent;
-      dismissDownloadDialog(true);
-      if (pending || !canReenter()) return;
-      var recovery = reenterOffer, operation = flow;
-      if (!await prepareDevice(operation, '', recovery)) return;
-      if (operation === 'normal' && canReadBoardStorage()
-          && (capabilities.storage_inventory_supported || recovery.operation === 'nor-workspace')) {
-        board.recoveryStorage = recovery.storage;
-        await readNOR(recovery.operation !== 'nor-workspace');
-      } else {
-        status('已重新进入下载模式，可以重试原操作。');
-      }
     });
     async function readDeviceStorage(button) {
       if (button.hidden || button.disabled) return;
@@ -2828,39 +2806,25 @@
       }, Object.assign({}, configuration, {serial:selected.serial || '', ramBoot:flow === 'ram'}));
     }
     async function useStreamBuiltin() {
-      if (!canUseStreamBuiltinLayout() || $('fl-stream-use-builtin').disabled || $('fl-reenter-dialog').open) return;
+      if (!canUseStreamBuiltinLayout() || $('fl-stream-use-builtin').disabled || downloadReview.isOpen()) return;
       var original = task, selected = board, seq = sequence;
       var layout = original.flash.builtin_layout;
       var storage = layout.system_disk;
       var disk = storage === 'auto' ? translate('自动选择唯一可用系统盘') : storage;
       var names = {debian:'Debian', bianbu:'Bianbu', buildroot:'Buildroot'};
       var recommended = layout.choices.find(function (item) { return item.archive_sha256 === layout.recommended_sha256; });
-      var choice = $('fl-builtin-layout-choice');
-      var confirmed = await new Promise(function (resolve) {
-        downloadConsent = resolve;
-        showDownloadDialog('使用内置分区表？',
-          translate('将继续使用原镜像，覆盖系统盘的分区表和镜像所含系统分区。')
-          + '\n' + translate('目标系统盘') + ' · ' + disk
-          + (original.flash.media?.includes('nor') ? '\n' + translate('同时按 NOR 分区表写入启动固件。') : ''),
-          '确认覆盖并刷写');
-        choice.textContent = '';
-        var automatic = text('option', recommended
-          ? translate('自动（按镜像名）') + ' · ' + names[recommended.family] : '请选择内置分区表', choice);
-        automatic.value = recommended ? 'auto' : '';
-        layout.choices.forEach(function (item) {
-          text('option', names[item.family] + ' · ' + item.name, choice).value = item.archive_sha256;
-        });
-        choice.value = automatic.value;
-        $('fl-builtin-layout-field').hidden = false;
-        $('fl-reenter-submit').disabled = !choice.value;
-      });
-      if (!confirmed || !same(selected, seq) || !canUseStreamBuiltinLayout() || task.id !== original.id) return;
-      var sha = choice.value === 'auto' ? layout.recommended_sha256 : choice.value;
+      var choices = [{value:recommended ? 'auto' : '', text:recommended
+        ? translate('自动（按镜像名）') + ' · ' + names[recommended.family] : translate('请选择内置分区表')}];
+      choices.push(...layout.choices.map(item => ({value:item.archive_sha256, text:names[item.family] + ' · ' + item.name})));
+      var choice = await showDownloadDialog('使用内置分区表？',
+        translate('将继续使用原镜像，覆盖系统盘的分区表和镜像所含系统分区。')
+        + '\n' + translate('目标系统盘') + ' · ' + disk
+        + (original.flash.media?.includes('nor') ? '\n' + translate('同时按 NOR 分区表写入启动固件。') : ''),
+        '确认覆盖并刷写', choices);
+      if (!choice || !same(selected, seq) || !canUseStreamBuiltinLayout() || task.id !== original.id) return;
+      var sha = choice === 'auto' ? layout.recommended_sha256 : choice;
       await submitStream({builtin_layout_from:original.id, builtin_layout_sha256:sha});
     }
-    $('fl-builtin-layout-choice').addEventListener('change', function () {
-      $('fl-reenter-submit').disabled = !$('fl-builtin-layout-choice').value;
-    });
     async function useNormalFlash() {
       if (!streamLayoutFallback() || $('fl-stream-use-normal').disabled) return;
       var source = task.flash, original = pageBoard || board, epoch = downloadEpoch;

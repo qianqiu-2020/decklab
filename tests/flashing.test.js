@@ -3276,7 +3276,7 @@ test('a pre-write loader failure can re-enter download without leaving the flash
   assert.equal(h.get('fl-reenter-dialog').open,false);
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
   h.get('fl-reenter').click();
-  h.get('fl-reenter-submit').click(); h.get('fl-reenter-submit').click();
+  h.get('fl-reenter-submit').click(); h.get('fl-reenter-submit').click(); await drain();
   h.take('/api/flash-discover').resolve({targets:[scopedUSB]}); await drain();
   const control = h.take('/api/task-start');
   assert.equal(control.payload.kind,'hardware-enter-download');
