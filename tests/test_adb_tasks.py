@@ -20,6 +20,7 @@ from decklab_core.device import Device
 from decklab_core.devices import Manager
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
+from decklab_core.transfer_shell import transfer_shell
 
 
 @unittest.skipUnless(os.name == 'posix' and Path('/proc/sys/kernel/random/boot_id').exists(), 'uses a local shell fixture')
@@ -183,6 +184,27 @@ else:
         gateway.assert_not_called()
         self.assertEqual(task['result']['adb_receipt']['transport_engine'], 'adb-shell-cli')
         self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
+
+    def test_adb_file_channel_keeps_its_script_and_binary_pipes_with_native_gateway(self):
+        self.mode.write_text('success')
+        payload = b'\0\xfffile data' * 1000
+        with (patch.dict(os.environ),
+              patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch.object(NativeAdbCommand, 'supported_by', return_value=True),
+              patch.object(NativeAdbCommand, 'prepare',
+                           side_effect=AssertionError('file transfer selected the one-shot command channel'))):
+            os.environ.pop('DECKLAB_NATIVE_ADB_COMMAND', None)
+            with transfer_shell(self.manager, self.device, 'web', '', 'adb', lambda: None) as run:
+                self.assertEqual(run("printf 'file preflight'", 3), 'file preflight')
+                with run.open_stream('cat', 3) as pipe:
+                    pipe.write(payload)
+                    pipe.close_input()
+                    actual = bytearray()
+                    while chunk := pipe.read(4096):
+                        actual.extend(chunk)
+                    pipe.finish()
+            self.assertEqual(actual, payload)
+        self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9', '9'])
 
     def test_required_native_mode_rejects_legacy_worker_before_issuance(self):
         with (patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),

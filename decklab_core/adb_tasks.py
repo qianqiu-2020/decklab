@@ -271,7 +271,10 @@ class AdbCommand(BoardCommand):
                 with closing(channel):
                     yield channel
                 return
-        yield [self.executable, '-t', endpoint, 'shell', '-T']
+        yield self.cli_arguments(endpoint)
+
+    def cli_arguments(self, endpoint):
+        return [self.executable, '-t', endpoint, 'shell', '-T']
 
     @staticmethod
     def prepare_native_channel(endpoint, *, required):

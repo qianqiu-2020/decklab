@@ -1,5 +1,5 @@
 """Run bounded file-protocol requests over the station's verified ADB or SSH link."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from io import BytesIO
 import os
 from queue import Empty, Full, Queue
@@ -316,7 +316,13 @@ def transfer_shell(manager, device, actor, client_id, channel, check):
         operation.check_board()
 
     guard(check)
-    with operation.channel(endpoint, SimpleNamespace(check=lambda: guard(check))) as verified_channel:
+    # Each file step needs its own bidirectional pipe. The native ADB command
+    # channel is reserved for one durable command and its captured receipt.
+    if channel == 'adb':
+        channel_scope = nullcontext(operation.cli_arguments(endpoint))
+    else:
+        channel_scope = operation.channel(endpoint, SimpleNamespace(check=lambda: guard(check)))
+    with channel_scope as verified_channel:
         def run(command, timeout, *, check=check):
             guard(check)
             return _run_script(operation, verified_channel, command, timeout, lambda: guard(check))
