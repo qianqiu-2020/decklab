@@ -80,12 +80,21 @@ def read_public_ca(path):
     return data
 
 
+def station_service(options):
+    if options.name[0].isdigit():
+        raise ValueError('Use a Service name starting with a letter')
+    return {'apiVersion': 'v1', 'kind': 'Service',
+            'metadata': {'name': options.name, 'namespace': options.namespace},
+            'spec': {'ipFamilies': ['IPv' + str(options.upstream_ip.version)], 'ports': [
+                {'name': 'https', 'port': 443, 'protocol': 'TCP', 'targetPort': options.upstream_port}]}}
+
+
 def render(options, ca):
     name = options.name
     namespace = options.namespace
     ca_name = name + '-upstream-ca'
-    if name[0].isdigit() or options.entry_secret == ca_name:
-        raise ValueError('Use a Service name starting with a letter and distinct TLS Secret names')
+    if options.entry_secret == ca_name:
+        raise ValueError('Entry and upstream CA Secret names must differ')
     public_host = options.public_host
     origin = 'https://' + public_host
     family = 'IPv' + str(options.upstream_ip.version)
@@ -94,9 +103,7 @@ def render(options, ca):
     def resource(api, kind, resource_name, **metadata):
         return {'apiVersion': api, 'kind': kind, 'metadata': {'name': resource_name, 'namespace': namespace, **metadata}}
 
-    service = resource('v1', 'Service', name)
-    service['spec'] = {'ipFamilies': [family], 'ports': [
-        {'name': 'https', 'port': 443, 'protocol': 'TCP', 'targetPort': upstream_port}]}
+    service = station_service(options)
 
     backend = resource('discovery.k8s.io/v1', 'EndpointSlice', name + '-' + family.lower(), labels={
         'kubernetes.io/service-name': name, 'endpointslice.kubernetes.io/managed-by': 'decklab-operator'})
@@ -122,7 +129,7 @@ def render(options, ca):
     ingress = resource('networking.k8s.io/v1', 'Ingress', name,
                        annotations={ANNOTATION + key: value for key, value in annotations.items()})
     ingress['spec'] = {
-        'ingressClassName': options.ingress_class,
+        'ingressClassName': options.ingress_class or 'nginx',
         'tls': [{'hosts': [public_host], 'secretName': options.entry_secret}],
         'rules': [{'host': public_host, 'http': {'paths': [
             {'path': '/', 'pathType': 'Prefix', 'backend': {
@@ -136,21 +143,47 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--namespace', required=True, type=label, help='Existing ingress namespace')
     parser.add_argument('--name', required=True, type=label, help='Unique name for this workstation route')
-    parser.add_argument('--public-host', required=True, type=hostname, help='Approved organization DNS name')
+    parser.add_argument('--public-host', type=hostname, help='Approved organization DNS name')
     parser.add_argument('--upstream-ip', required=True, type=endpoint, help='Station IP address from the gateway network')
     parser.add_argument('--upstream-port', type=port, default=8444, help='Native station HTTPS port (default: 8444)')
-    parser.add_argument('--upstream-name', required=True, type=hostname, help='DNS name verified in the station TLS certificate')
-    parser.add_argument('--upstream-ca', type=Path, required=True, help='Public station CA PEM, without a private key')
-    parser.add_argument('--entry-secret', required=True, type=subdomain, help='Existing ingress TLS Secret in the route namespace')
-    parser.add_argument('--ingress-class', type=subdomain, default='nginx', help='Installed ingress-nginx class (default: nginx)')
+    parser.add_argument('--upstream-name', type=hostname, help='DNS name verified in the station TLS certificate')
+    parser.add_argument('--upstream-ca', type=Path, help='Public station CA PEM, without a private key')
+    parser.add_argument('--entry-secret', type=subdomain, help='Existing ingress TLS Secret in the route namespace')
+    parser.add_argument('--ingress-class', type=subdomain, help='Installed ingress-nginx class (default: nginx)')
     parser.add_argument('--output', type=Path, required=True, help='New local directory for the review files')
     parser.add_argument('--check-upstream', action='store_true',
                         help='From the gateway network, also require a trusted DeckLab authentication challenge')
+    stages = parser.add_mutually_exclusive_group()
+    stages.add_argument('--prepare-service', action='store_true',
+                        help='Write only a selectorless Service, without an endpoint, Ingress or certificate')
+    stages.add_argument('--prepared-service', type=Path, metavar='SERVICE_JSON',
+                        help='Verify the prepared Service and check upstream TLS before rendering activation objects')
     options = parser.parse_args(argv)
+    routing = {'--public-host': options.public_host, '--entry-secret': options.entry_secret,
+               '--upstream-name': options.upstream_name, '--upstream-ca': options.upstream_ca}
+    if options.prepare_service:
+        if any(routing.values()) or options.ingress_class or options.check_upstream:
+            parser.error('--prepare-service accepts only Service inputs')
+    else:
+        missing = [option for option, value in routing.items() if not value]
+        if missing:
+            parser.error('routing requires ' + ', '.join(missing))
+
+    output = options.output
     try:
+        if options.prepare_service:
+            service = station_service(options)
+            output.mkdir(mode=0o700)
+            (output / 'service.json').write_text(json.dumps(service, indent=2) + '\n', encoding='utf-8')
+            return
+        if options.prepared_service:
+            with options.prepared_service.open('rb') as source:
+                raw = source.read(8193)
+            if len(raw) > 8192 or json.loads(raw) != station_service(options):
+                raise ValueError('Prepared Service differs from requested name, namespace, port or IP family')
         ca = read_public_ca(options.upstream_ca)
         manifest, routes = render(options, ca)
-        if options.check_upstream:
+        if options.check_upstream or options.prepared_service:
             with tempfile.TemporaryDirectory(prefix='decklab-upstream-ca-') as temporary:
                 verified_ca = Path(temporary) / 'ca.pem'
                 verified_ca.write_bytes(ca)
@@ -159,9 +192,12 @@ def main(argv=None):
                                      upstream_name=options.upstream_name)
                 probe.upstream_access()
             routes['upstream_receipt'] = {'leaf_sha256': probe.leaf_sha256, 'http_status': 401}
-        output = options.output
+        filename = 'ingress.json'
+        if options.prepared_service:
+            manifest['items'] = [item for item in manifest['items'] if item['kind'] != 'Service']
+            filename = 'activate.json'
         output.mkdir(mode=0o700)
-        (output / 'ingress.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+        (output / filename).write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         (output / 'station.env').write_text('DECKLAB_PUBLIC_ORIGIN=' + routes['public_origin'] + '\n', encoding='ascii')
         (output / 'routes.json').write_text(json.dumps(routes, indent=2) + '\n', encoding='utf-8')
     except FileExistsError:

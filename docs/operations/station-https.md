@@ -66,6 +66,31 @@ python3 tools/check_station_https.py https://station.example.test \
 
 如果工位网络只允许出站，可使用组织网关批准的反向通道。每台工位用独立身份发起连接，网关把该连接绑定到对应工位域名和原生 HTTPS 上游。通过该通道复查上游证书、浏览器会话和 MCP。注册中心的登记心跳和任务轮询只处理工位发现和任务分配。
 
+## 在已有集群分阶段开通和回退
+
+可以先审阅一个无 selector 的 ClusterIP Service。这个阶段只需工位网卡 IP、计划使用的 HTTPS 端口、命名空间和唯一 Service 名称。生成的对象只包含 IP 地址族和目标端口。已有工位用户可以继续使用原入口。
+
+```sh
+python3 tools/render_station_ingress.py --prepare-service \
+  --namespace decklab --name station-one --upstream-ip 192.0.2.21 \
+  --upstream-port 8444 --output prepare
+kubectl --context "$CONTEXT" create --dry-run=client --validate=strict -f prepare/service.json
+```
+
+管理员在创建前核对所选名称尚无 Service、同名 Endpoints、带有该 Service 标签的 EndpointSlice，且没有 Ingress 引用了这个后端。使用已获准的集群上下文。获准预置后用 `kubectl --context "$CONTEXT" create -f prepare/service.json`，记录新对象的 UID。此时没有上游地址、入口路由或证书改动。
+
+等工位的认证 HTTPS 可达并获得正式域名和入口证书引用，从网关网络运行上一节的完整命令，用 `--prepared-service prepare/service.json` 配合一个新输出目录替代 `--check-upstream`。生成器会匹配 Service 名称、命名空间、IP 地址族和端口，再实际校验上游证书、名称和匿名 401。生成的 `activate.json` 依次包含该工位专用的上游公开 CA Secret、EndpointSlice 和 Ingress。
+
+启用前再核对现场 Service 的 UID、类型 ClusterIP、无 selector、IP 地址族和 HTTPS 端口。确认尚无 Endpoints 或 EndpointSlice 向此 Service 提供后端，然后核对其余新对象名称和所选 IngressClass 的域名、路径归属。以 `kubectl --context "$CONTEXT" create -f activate.json` 创建和记录各新对象的 UID。若操作中途报错，先查询现场对象及 UID，确认本次已创建的对象，再处理缺项。
+
+回退时先撤下本次工位 Ingress，再撤下本次 EndpointSlice 和专用上游 CA Secret。预置的空 Service 可留作后续启用。需要全部撤回时再移除该 Service。并发变更环境中，在 Kubernetes DeleteOptions 的 `preconditions.uid` 指定本次记录的 UID，防止删除同名替代对象。例如，下面的输入使用创建工位 Ingress 时留存的 UID，API 会拒绝删除同名的新对象。组织入口的共享证书、中心 Ingress 和原工位服务继续按各自的变更单管理。
+
+```sh
+printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"%s"}}' "$CREATED_INGRESS_UID" |
+  kubectl --context "$CONTEXT" delete --raw \
+    "/apis/networking.k8s.io/v1/namespaces/$NAMESPACE/ingresses/$STATION_NAME" -f -
+```
+
 ## 从另一台电脑验收
 
 在已有授权的测试工位创建单板 Agent 授权。在远端电脑准备两个受保护的文本文件，分别存放 Web 主访问凭证和单板 Agent 令牌。运行：

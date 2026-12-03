@@ -66,6 +66,48 @@ class StationIngressTests(unittest.TestCase):
             self.assertNotEqual(cli(output, **{'upstream-ip': '192.0.2.23'}).returncode, 0)
             self.assertEqual(json.loads((output / 'ingress.json').read_text()), manifest)
 
+    def test_prepare_service_has_no_routing_metadata_and_needs_no_dns_or_ca(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'staged'
+            args = ['--prepare-service', '--namespace', 'stations', '--name', 'station-one',
+                    '--upstream-ip', '192.0.2.22', '--output', str(output)]
+            render_station_ingress.main(args)
+            self.assertEqual([path.name for path in output.iterdir()], ['service.json'])
+            service = json.loads((output / 'service.json').read_text())
+            self.assertEqual(service['kind'], 'Service')
+            self.assertNotIn('selector', service['spec'])
+            self.assertNotIn('192.0.2.22', str(service))
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                render_station_ingress.main([*args, '--public-host', 'station.example.test'])
+
+    def test_activate_checks_prepared_service_and_live_upstream_before_writing(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(render_station_ingress, 'StationProbe') as probe:
+            staged = Path(folder) / 'staged'
+            output = Path(folder) / 'activate'
+            render_station_ingress.main(['--prepare-service', '--namespace', 'stations', '--name', 'station-one',
+                '--upstream-ip', '192.0.2.22', '--output', str(staged)])
+            path = staged / 'service.json'
+            for invalid in ({'name':'other'}, {'namespace':'different'}, {'upstream-port':443},
+                            {'upstream-ip':'2001:db8::21'}):
+                with self.subTest(invalid=invalid), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    render_station_ingress.main([*arguments(output, **invalid), '--prepared-service', str(path)])
+            self.assertFalse(output.exists())
+            probe.assert_not_called()
+            argv = [*arguments(output), '--prepared-service', str(path)]
+            probe.return_value.upstream_access.side_effect = CheckError('wrong challenge')
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                render_station_ingress.main(argv)
+            self.assertFalse(output.exists())
+            probe.return_value.upstream_access.side_effect = None
+            probe.return_value.leaf_sha256 = 'a' * 64
+            render_station_ingress.main(argv)
+            result = json.loads((output / 'activate.json').read_text())
+            self.assertEqual([obj['kind'] for obj in result['items']], ['Secret','EndpointSlice','Ingress'])
+            self.assertEqual(result['items'][-1]['spec']['rules'][0]['http']['paths'][0]['backend']['service']['name'],
+                             json.loads(path.read_text())['metadata']['name'])
+            self.assertEqual(json.loads((output / 'routes.json').read_text())['upstream_receipt']['http_status'], 401)
+            self.assertFalse((output / 'ingress.json').exists())
+
     def test_preserves_ipv6_family(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / 'new'
