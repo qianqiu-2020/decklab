@@ -16,6 +16,7 @@ from decklab_core.queries import ArchiveQueries, ArchiveDownload, SessionQueries
 from decklab_core.archive_io import open_archive
 from decklab_core.command_archive import CommandArchive
 from decklab_core.serial_log import SerialLog
+from decklab_core.native_board_tasks import NativeBoardTaskStore
 from decklab_core import web
 
 
@@ -80,6 +81,26 @@ class QueryTests(unittest.TestCase):
         self.assertEqual(self.queries.execute('logs', params, self.device, allow_connection_history=False).status, 403)
         store.visible_serial.return_value = False
         self.assertEqual(self.queries.execute('logs', params, self.device).status, 404)
+
+    def test_go_task_window_uses_same_target_visibility(self):
+        owner = mock.Mock()
+        self.manager.tasks = types.SimpleNamespace(store=NativeBoardTaskStore(owner))
+        params = {'task_window': '7' * 24}
+        task = {'actor': 'web', 'created': 1, 'updated': 2, 'kind': 'serial-command',
+                'targets': [{'serial': 'SN1'}], 'board_targets': ['SN1']}
+        with mock.patch.object(self.queries, 'serial_interval', return_value={'data': 'authorized output'}) as read:
+            owner.query.return_value = {'task': task}
+            allowed = self.queries.execute('logs', params, self.device)
+            self.assertEqual((allowed.status, allowed.payload['data']), (200, 'authorized output'))
+            owner.query.return_value = {'task': dict(task, board_targets=['another-board'])}
+            self.assertEqual(self.queries.execute('logs', params, self.device).status, 404)
+            pending = dict(task, kind='identify', board_targets=[], targets=[{'serial': ''}])
+            owner.query.return_value = {'task': dict(pending, result={'serial': 'another-board'})}
+            self.assertEqual(self.queries.execute('logs', params, self.device).status, 404)
+            owner.query.return_value = {'task': dict(pending, result={'serial': 'SN1'})}
+            self.assertEqual(self.queries.execute('logs', params, self.device, actor='other').status, 404)
+            self.assertEqual(self.queries.execute('logs', params, self.device).status, 200)
+            self.assertEqual(read.call_count, 2)
 
     def test_preview_full_read_and_boot_read_match_http(self):
         for action, params in [('log', {'file': self.file.name}),

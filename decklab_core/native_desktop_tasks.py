@@ -2,10 +2,12 @@
 import hashlib
 import hmac
 
-from .tasks import TaskCancelled, TaskError, _encode_request_document, _read_private_request_key
+from .tasks import TaskCancelled, TaskError, TaskStore, _encode_request_document, _read_private_request_key
 
 
 class NativeDesktopTaskStore:
+    visible_serial = staticmethod(TaskStore.visible_serial)
+
     def __init__(self, owner):
         self.owner = owner
 
