@@ -211,8 +211,10 @@ class ArchiveQueries:
             return response(200, {'commands': groups[offset:offset + limit], 'total': len(groups)})
         if action == 'logs':
             archive = os.path.relpath(root, self.log_root)
-            registry = getattr(self.manager, 'board_registry', None) or self.manager.store
-            aliases = registry.log_aliases(d.serial) if d.serial else {}
+            aliases = {}
+            if d.serial:
+                registry = getattr(self.manager, 'board_registry', None) or self.manager.store
+                aliases = registry.log_aliases(d.serial)
             files = [dict(file, alias=aliases.get(('file', file['name']), '')) for file in files]
             epochs = []
             for boot in boots():
