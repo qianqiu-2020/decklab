@@ -22,7 +22,8 @@ def build(output):
                 content = {'__main__.py': b'from decklab_fleet.__main__ import main\nmain()\n'}
                 # The center shares the station's release version without starting a collector.
                 content['decklab_core/__init__.py'] = b''
-                for shared in ('decklab_core/version.py', 'LICENSE', 'NOTICE'):
+                for shared in ('decklab_core/version.py', 'LICENSE', 'NOTICE', 'vendor/preact/preact.umd.js',
+                               'vendor/preact/LICENSE', 'vendor/preact/source.json'):
                     content[shared] = (ROOT / shared).read_bytes()
                 for item in ASSETS:
                     content['decklab_fleet/' + item] = (ROOT / 'decklab_fleet' / item).read_bytes()

@@ -93,7 +93,29 @@
       readDeviceLink();
       openLinkedDevice();
     });
-    $('device-sort').value = manualOrder ? 'manual' : 'status';
+    var searchText = '', statusFilter = 'all';
+    var renderOverview = global.DeckLabDeviceOverview.mount($, function (changes) {
+      if (changes.query !== undefined) searchText = changes.query;
+      if (changes.filter !== undefined) statusFilter = changes.filter;
+      if (changes.sort !== undefined) {
+        manualOrder = changes.sort === 'manual';
+        saveOrder();
+      }
+      renderDevices(lastDevices);
+    });
+    function updateOverview(list) {
+      var view = {query: searchText, filter: statusFilter, sort: manualOrder ? 'manual' : 'status',
+        online: 0, offline: 0, pending: 0};
+      for (var device of list) {
+        if (device.serial) {
+          if (reachable(device)) view.online++;
+          else view.offline++;
+        }
+        if (device.state === 'pending') view.pending++;
+      }
+      renderOverview(view);
+    }
+    updateOverview([]);
     function primaryOrderId(device) {
       return device.serial ? 'board:' + device.serial : device.by_path ? 'port:' + device.by_path
         : device.connection_id ? 'connection:' + device.connection_id : 'key:' + device.key;
@@ -167,7 +189,6 @@
       cursor = 0;
       deviceOrder = deviceOrder.map(function (item) { return present.has(item) ? reordered[cursor++] : item; });
       manualOrder = true;
-      $('device-sort').value = 'manual';
       saveOrder(); renderDevices(lastDevices); focusOrder(id);
     }
     function moveDevice(id, direction) {
@@ -504,7 +525,7 @@
       });
       if (view.lineKeys && keys.length === view.lineKeys.length &&
           keys.every(function (key, index) { return key === view.lineKeys[index]; })) return;
-      var activity = view.activity;
+      var activity = view.activity.current;
       activity.classList.toggle('empty-output', !rows.length);
       if (!rows.length) activity.textContent = '—';
       else {
@@ -602,7 +623,7 @@
       });
     }
     function updateBoardUsage(view, board, now, language, lightTheme) {
-      var section = view.usage;
+      var section = view.usage.current;
       var usage = board.system_usage || {};
       var hasSample = !!(board.alive && usage.sampled_at);
       var stale = hasSample && now / 1000 - usage.sampled_at > 130;
@@ -1017,10 +1038,8 @@
         if (press?.kind === 'touch' || draggedId) e.preventDefault();
       });
 
-      var activity = document.createElement('div'), usage = document.createElement('div');
-      activity.className = 'device-activity';
-      usage.className = 'device-usage';
-      cardViews.set(card, {activity:activity, usage:usage, history:usageHistoryButton(card)});
+      cardViews.set(card, {activity:global.preact.createRef(), usage:global.preact.createRef(),
+        history:usageHistoryButton(card)});
       return card;
     }
     function updateCard(card, d, now, today, language, lightTheme) {
@@ -1045,115 +1064,32 @@
         + '\n串口收发验证：' + ago(health.last_success) + (health.reason ? '\n' + health.reason : '') : '');
       if (ambiguous) title += '\n' + translate('设备标识重复，请重新识别设备');
       if (view.title !== title) { view.title = title; card.title = title; }
+      var flashAge = d.serial && !d.alive && !flashOnly && d.flash_last_seen ? ago(d.flash_last_seen) : '';
       var identity = JSON.stringify([language, d.key, d.label, d.attachment_label, d.hostname, d.state, d.alive,
         d.serial, d.dev, d.last_dev, d.by_path, !!d.management, d.management?.reachable, d.management?.power_state, flashOnly,
-        !!d.flash_last_seen, d.rescue_note, d.log_error, healthFailed && health.reason, healthFailed,
+        flashAge, d.rescue_note, d.log_error, healthFailed && health.reason, healthFailed,
         d.identity_error, d.reported_serial, d.needs_provisioning && Object.keys(inf).length > 0,
         inf.identity_status, inf.ips]);
       if (view.identity !== identity) {
         view.identity = identity;
-        view.flashSeen = null;
-        updateCardIdentity(card, view, d, inf, healthFailed, flashOnly);
-      }
-      if (view.flashSeen) {
-        var flashAge = ago(d.flash_last_seen);
-        if (view.flashAge !== flashAge) {
-          view.flashAge = flashAge;
-          view.flashSeen.textContent = '上次检测刷机 USB：' + flashAge;
-        }
+        var pending = d.state === 'pending' && !d.attachment_label;
+        var name = pending ? d.hostname || (d.dev || '').split('/').pop() : d.attachment_label || d.label;
+        card.dataset.dragLabel = pending ? translate('待识别 · ') + name : name;
+        global.DeckLabDeviceCard.render(card, d, {
+          name:name, pending:pending, healthFailed:healthFailed, flashOnly:flashOnly,
+          flashAge:flashAge, activity:view.activity, usage:view.usage, translate:translate,
+        });
       }
       updateRecentOutput(view, d, today);
       updateBoardUsage(view, d, now, language, lightTheme);
     }
-    function updateCardIdentity(card, view, d, inf, healthFailed, flashOnly) {
-      var r1 = document.createElement('div'); r1.className = 'r1';
-      var nm = document.createElement('span'); nm.className = 'nm';
-      if (d.state === 'pending' && !d.attachment_label) {
-        nm.className += ' pending-name';
-        var pendingLabel = document.createElement('span'); pendingLabel.textContent = '待识别 · ';
-        var portLabel = document.createElement('span'); portLabel.dataset.i18nIgnore = '';
-        portLabel.textContent = d.hostname || (d.dev || '').split('/').pop();
-        nm.appendChild(pendingLabel); nm.appendChild(portLabel);
-      } else { nm.textContent = d.attachment_label || d.label; nm.dataset.i18nIgnore = ''; }
-      var st = document.createElement('span');
-      st.className = 'pill ' + (healthFailed ? 'dead' : (flashOnly ? 'flash' : (d.state === 'pending' ? 'pending' : (d.alive ? 'live' : 'dead'))));
-      st.textContent = healthFailed ? '探测异常' : (flashOnly ? 'USB 下载模式' : (d.state === 'pending' ? 'USB 临时身份' : (d.alive ? '在线' : '历史设备')));
-      if (d.management && !d.alive && !flashOnly) {
-        st.className = 'pill ' + (d.management.reachable ? 'live' : 'dead');
-        st.textContent = translate(d.management.reachable ? 'BMC 在线' : 'BMC 离线');
-      }
-      r1.appendChild(nm); r1.appendChild(st);
-      card.dataset.dragLabel = nm.textContent;
-      if (d.hostname && d.hostname !== d.label) {
-        var sn = document.createElement('span'); sn.className = 'pill sniff';
-        sn.textContent = d.hostname; r1.appendChild(sn);
-      }
-      var meta = document.createElement('div'); meta.className = 'meta';
-      var a = document.createElement('span');
-      a.textContent = flashOnly ? '串口离线，刷机 USB 已连接' : d.dev || ('上次连接 ' + (d.last_dev || '—'));
-      if (d.management && !d.dev && !flashOnly) {
-        a.textContent = 'Redfish · ' + translate('电源状态') + ' ' + d.management.power_state;
-      }
-      var b = document.createElement('span'); b.textContent = d.serial ? 'SN ' + d.serial : (d.by_path || '尚未绑定开发板序列号');
-      meta.appendChild(a); meta.appendChild(b);
-      if (d.serial && d.key !== d.label) {
-        var boardId = document.createElement('span');
-        boardId.textContent = 'ID ' + d.key; meta.appendChild(boardId);
-      }
-      if (d.serial && !d.alive && !flashOnly && d.flash_last_seen) {
-        var flashSeen = document.createElement('span');
-        view.flashSeen = flashSeen; view.flashAge = null;
-        meta.appendChild(flashSeen);
-      }
-      var sections = [r1, meta, view.activity, view.usage];
-      if (d.rescue_note) {                       // 自愈结果挂到卡片上,别让人去翻日志
-        var rn = document.createElement('div'); rn.className = 'last';
-        rn.style.color = 'var(--dead)';
-        rn.textContent = d.rescue_note;
-        sections.push(rn);
-      }
-      if (d.log_error) {
-        var logWarning = document.createElement('div'); logWarning.className = 'identity-error';
-        logWarning.textContent = '串口日志写入失败：' + d.log_error;
-        sections.push(logWarning);
-      }
-      if (healthFailed) {
-        var healthWarning = document.createElement('div'); healthWarning.className = 'identity-error';
-        healthWarning.textContent = d.serial_health.reason;
-        sections.push(healthWarning);
-      }
-
-      if (d.identity_error || (d.needs_provisioning && Object.keys(inf).length)
-          || inf.identity_status === 'provisional') {
-        var warning = document.createElement('div'); warning.className = 'identity-error';
-        warning.textContent = (d.reported_serial ? 'SN ' + d.reported_serial + '：' : '') +
-          (d.identity_error || (d.needs_provisioning
-            ? 'EEPROM 尚未写入序列号；当前身份仅作过渡，请写入 ONIE TLV 0x23'
-            : '该身份来源尚未正式确认；确认后迁入正式序列号档案'));
-        sections.push(warning);
-      }
-      // 板子序列号(device-tree)比 hostname 可靠:hostname 可能是出厂默认名、还会重复
-      if (inf.ips && inf.ips.length) {
-        var addresses = document.createElement('span'); addresses.className = 'device-addresses';
-        addresses.textContent = inf.ips.map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' ');
-        meta.appendChild(addresses);
-      }
-
-      placeChildren(card, sections);
-    }
     function renderDevices(list) {
-      function setCount(id, count) {
-        var node = $(id);
-        if (node.textContent !== String(count)) node.textContent = String(count);
-      }
-      setCount('count-online', list.filter(function (d) { return d.serial && reachable(d); }).length);
-      setCount('count-history', list.filter(function (d) { return d.serial && !reachable(d); }).length);
-      setCount('count-pending', list.filter(function (d) { return d.state === 'pending'; }).length);
+      updateOverview(list);
       if (press) { renderAfterDrag = true; return; }
       renderAfterDrag = false;
       reconcileOrder(list);
-      var query = $('device-search').value.trim().toLowerCase();
-      var filter = $('device-filter').value || 'all';
+      var query = searchText.trim().toLowerCase();
+      var filter = statusFilter;
       var position = new Map(deviceOrder.map(function (id, index) { return [id, index]; }));
       function directoryState(d) { return d.management?.reachable ? 'online' : d.state; }
       function priority(d) { return d.state === 'pending' ? 0 : directoryState(d) === 'online' ? 1 : 2; }
@@ -1320,15 +1256,9 @@
         info && info.serial_source || '', info && info.identity_status || '',
         JSON.stringify(board.usb_wiring), JSON.stringify(board.links)].join('|') : '';
     }
-    $('device-search').addEventListener('input', function () { renderDevices(lastDevices); });
     global.addEventListener('decklab-language-change', function () {
       if (lastDevices.length) renderDevices(lastDevices);
     });
-    $('device-sort').addEventListener('change', function () {
-      manualOrder = $('device-sort').value === 'manual';
-      saveOrder(); renderDevices(lastDevices);
-    });
-    $('device-filter').addEventListener('change', function () { renderDevices(lastDevices); });
     function jump(direction, position) {
       if (draggedId || !visibleOrder.length) return false;
       var current = visibleOrder.findIndex(function (id) { return orderCards[id].dataset.key === selKey; });

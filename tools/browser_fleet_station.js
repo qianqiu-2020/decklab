@@ -50,6 +50,19 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
       fields[0].value=${JSON.stringify(origin)}; fields[1].value="Sample 工位名称"; fields[2].value="bad";})()`);
     await apply();
     await feedback('Enter a valid scheduler registration code.');
+    await evaluate(`(async () => {
+      const before = confirm;
+      let asked = 0;
+      try {
+        window.confirm = () => { asked++; return false; };
+        document.querySelector('.settings-header button:last-child').click();
+        await Promise.resolve();
+        if (asked !== 1 || !document.querySelector('.settings-dialog').open ||
+            document.querySelector('#settings-panel-fleet input[type=password]').value !== 'bad') {
+          throw new Error('Registration draft lost while correcting the rejected code');
+        }
+      } finally { window.confirm = before; }
+    })()`);
     await evaluate('document.querySelector("#settings-panel-fleet input[type=password]").value=' + JSON.stringify(invite));
     await apply();
     await feedback('Station registered');
@@ -96,6 +109,22 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     await wait('document.querySelector("#settings-tab-fleet").textContent === "资源共享"', 'Chinese tab');
     await click('.settings-header button:last-child');
     await wait('!document.querySelector(".settings-dialog")', 'close resource sharing');
+    await click('#b-settings');
+    await wait('document.querySelector(".settings-dialog")?.open', 'open a fresh settings instance');
+    await evaluate(`(() => {
+      const before = fetch;
+      window.fetch = (url, options) => {
+        if (url !== '/api/fleet-node') return before(url, options);
+        window.fetch = before;
+        window.pendingStationRead = options.signal;
+        return new Promise((resolve, reject) => options.signal.addEventListener('abort',
+          () => reject(new DOMException('Dialog closed', 'AbortError')), {once: true}));
+      };
+    })()`);
+    await click('#settings-tab-fleet');
+    await wait('!!window.pendingStationRead', 'start pending station read');
+    await click('.settings-header button:last-child');
+    await wait('window.pendingStationRead.aborted', 'closing the settings component cancels its pending read');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440, height:960, deviceScaleFactor:1, mobile:false});
     console.log('ok - workstation Web registration, board selection, pause/resume, persisted settings, mobile viewport and translation');
   } finally {

@@ -1,0 +1,13 @@
+{
+  "project": "preact",
+  "version": "10.29.8",
+  "license": "MIT",
+  "upstream": "https://github.com/preactjs/preact",
+  "archive": "https://registry.npmjs.org/preact/-/preact-10.29.8.tgz",
+  "integrity": "sha512-ej2aVZ+vZ8WO7tvlQWRM9N63A0KzF9q4mWJfDUHgYaIofWY9hu74QdnQrjoPMmZi2/nZ5gN0bJCQF49xQqx09Q==",
+  "distribution": "dist/preact.umd.js",
+  "files": {
+    "preact.umd.js": "134b77bc803fa38661dc1b1e44e96eb0bb6a1a00edbb96d34dcde421b2e80b06",
+    "LICENSE": "1fe6958409c8c257a70c587a18b6f7f412b179b456630790d30b2ec9a8e4b7d4"
+  }
+}

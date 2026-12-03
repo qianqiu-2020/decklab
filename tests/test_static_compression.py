@@ -9,6 +9,7 @@ import unittest
 
 from decklab_core import control_server, static_assets
 from decklab_core.httpd import BoundedThreadingTCPServer
+from tools.verify_release import FRONTEND_COMPONENT_FILES
 
 
 class StaticCompressionTests(unittest.TestCase):
@@ -125,7 +126,8 @@ class StaticCompressionTests(unittest.TestCase):
         self.assertEqual((code, headers['ETag'], body), (401, None, b''))
 
     def test_vendor_and_nontext_assets_use_validators_and_keep_downloads_unchanged(self):
-        for name in ('xterm.js', 'xterm.css', 'addon-fit.js', 'ace/ace.js', 'markdown-it/markdown-it.min.js'):
+        for name in ('xterm.js', 'xterm.css', 'addon-fit.js', 'ace/ace.js', 'markdown-it/markdown-it.min.js',
+                     'preact/preact.umd.js'):
             path = self.root / 'vendor' / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_bytes(self.page)
@@ -144,6 +146,21 @@ class StaticCompressionTests(unittest.TestCase):
             headers = self.read(route, 'gzip')[1]
             self.assertIsNone(headers['ETag'])
             self.assertIsNone(headers['Vary'])
+
+    def test_frontend_component_scripts_are_served_from_the_workstation(self):
+        self.handler.static_root = Path(__file__).resolve().parents[1]
+        status, _, page = self.read('/')
+        self.assertEqual(status, 200)
+        for relative in FRONTEND_COMPONENT_FILES:
+            if not relative.endswith('.js'):
+                continue
+            with self.subTest(relative=relative):
+                route = '/' + relative
+                self.assertIn(('src="' + route + '"').encode(), page)
+                code, headers, body = self.read(route, 'identity')
+                self.assertEqual(code, 200)
+                self.assertIn('javascript', headers['Content-Type'])
+                self.assertEqual(body, (self.handler.static_root / relative).read_bytes())
 
     def test_large_asset_streams_identity_and_revalidates_same_timestamp(self):
         path = self.root / 'static/app.js'

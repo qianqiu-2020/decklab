@@ -8,6 +8,8 @@ vendor/terminal/** -text
 vendor/novnc/** -text -whitespace
 # Ace source and notices are verified against the npm distribution byte hashes.
 vendor/ace/** -text -whitespace
+# Preserve the upstream browser framework and its MIT license on Windows.
+vendor/preact/** -text
 # The browser bundle and embedded dependency notices are verified byte for byte.
 vendor/markdown-it/** -text -whitespace
 vendor/python/** -text

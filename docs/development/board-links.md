@@ -34,15 +34,19 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 1. **只读能力清单已接入设备信息和工位 MCP。** 打开网页“设备 → 设备信息”，或用已有工位授权调用 `list_devices`。两者读取 `GET /api/devices` 中每块板的 `links` 字段。`decklab_core/board_links.py` 汇总串口、ADB、Fastboot、SSH 会话和板控的已有观测。刷新时会核对本机 USB 位置与枚举代次，可以复用已经完成的 ADB 发现、SSH 服务识别和板控探测。板卡沿用原来的 `serial`，串口挂接沿用原来的 `connection_id`。
 2. **串口继电器和 Redfish 已接入板卡控制接口。** 两种驱动都实现 `board_control.ControlAction`，与现有 HTTP 控制器共用板卡绑定、占用、任务和回执。串口继电器按槽位发 Modbus RTU 帧，同一物理串口串行收发。Redfish 从管理控制器读取目标服务器的身份、电源状态和支持的动作。网页和 MCP 按同一份能力清单显示可用操作。驱动已分别用伪终端和两个模拟的 Redfish 目标验证。[控制器配置](../modules/hardware-control.md)
-3. **逐项迁移执行者。** 从只读的资源采样开始，再迁移终端、传输和刷机。保留 `BoardInputOwnership`、`BoardMaintenance`、现有任务库和日志；记录实际选择的通路。授权、占用、取消和重连从 Web 与远程 MCP 两个入口测试。写命令已经发出但没收到确认时，保留该次执行的状态。
+3. **命令、建连和刷写已接入组件。** `BOARD_LINK_ADAPTERS` 为串口、ADB 和 SSH 登记持久命令，为 ADB 和 SSH 登记共享终端建连函数，为 Fastboot 登记刷写及 NOR 备份的任务入口。网页、HTTP MCP 与中心领取的任务沿用工位原有的授权、占用和执行记录。工位按操作名找到组件，组件在执行时核对板号与连接；建连或命令的重试仍按原请求编号回读。只有已识别的板可运行板端命令；下载模式支持按原 USB 目标和枚举代次操作。文件传输、刷写预览及内存启动仍有各自的执行入口。
 
 `links` 给出每条链路的状态和能力。例如，USB 从 ADB 切换到 Fastboot 后，同一物理口的 ADB 记录可以是 `last_seen`，Fastboot 在核实新枚举后显示 `connected`。SSH 的 `observed` 表示在线板卡最近一次识别发现 sshd 已运行且有可用地址，`connected` 表示工位有活动的 SSH 会话。固定刷机绑定和板控动作遵循原有的 Agent 授权设置。仅获串口连接授权的令牌只能看到该连接的串口能力。实际执行继续核对目标、代次与占用。
 
-新增可提供既有能力的链路时，在 `decklab_core/board_links.py` 的 `BOARD_LINK_ADAPTERS` 表中登记标识、显示名称和只读函数。例如，调试网口的函数读取现有连接观测，在可用时返回 `{'state': 'connected', 'capabilities': ['ssh']}`。网页和 MCP 从同一份快照取得链路名称与能力，工位调度按 `ssh` 识别已支持的操作。新增执行动作时，还需在执行器中定义参数、校验授权与占用。单连接授权只调用串口适配器。未上报 `links` 的旧工位沿用原有的能力识别方式。
+增加链路时，在随包的 Python 模块里实现观测函数，按需要实现持久任务或打开共享终端，再用一个 `LinkAdapter` 登记标识、名称及这些函数。注册表启动时检查标识和任务名是否重复。实现文件可参考 `adb_session.open_terminal`、`adb_tasks.start_adb` 和 `flash_tasks.FlashActions.start`。新增对外操作还需定义 API、授权范围和回执；替换已有操作的实现可以复用原 API。仅有连接授权时只展示串口挂接；登记只读观测不会额外赋予执行权。工位仍可识别未上报 `links` 的旧设备快照。
 
 ## 前后端技术栈
 
-设备信息面板中的链路清单已独立为 `static/board-links.js`，由原页面装载，轮询时按链路变化刷新。使用 TypeScript 的 JSDoc 声明描述输入，可在开发机以 `tsc --allowJs --checkJs --noEmit --strict --target es2020 static/board-links.js` 核对类型。工位直接提供随包的 JavaScript。引入前端框架时，在构建机生成浏览器资产，比较下载字节、首屏可操作时间和目标交互所用内存。工位无需安装前端构建工具。
+工位前端采用 Preact 10.29.8 逐页迁移。网页从本机 `/vendor/preact/preact.umd.js` 加载框架，内网 HTTP、HTTPS 和离线工位使用同一份资产。原始运行时为 11,443 字节，按工位的 gzip 设置传输 5,257 字节。Linux 和 Windows 共用固定版本、MIT 许可和来源摘要。编写组件使用 `h`、`render` 及组件状态，工位无需 Node、npm 或 CDN 即可运行这些网页组件。[第三方组件及许可证](../../THIRD_PARTY.md)
+
+工位首页由 `static/device-overview.js` 提供数量、状态筛选、排序和搜索。`static/device-card.js` 显示设备身份和连接，保留原有文本选择、拖动排序及性能图表。系统配置中的“资源共享”由 `static/fleet-sharing.js` 完成工位注册、选板、共享、暂停和恢复。关闭设置会卸载组件并取消未返回的读取，请求结果只更新发起它的页面实例。独立资源中心在自己的发行包内携带同版 Preact，通过中心的 `/ui/preact.umd.js` 加载。中心面板中的工位、可用资源、申请和操作列表使用组件渲染，其请求沿用中心 HTTP API。[中心的使用和部署](../modules/fleet.md)
+
+串口与 SSH 终端、刷机工作区、历史日志和设备助手仍使用原有前端。设备信息中的轻量链路清单 `static/board-links.js` 使用 JSDoc 描述输入，开发机可用 `tsc --allowJs --checkJs --noEmit --strict --target es2020 static/board-links.js` 检查。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
 
 1.19.112 的工位将下列操作交给编译后的程序。安装包内的 HTTP MCP 网关、日志扫描和画面检查共用一个 Go 可执行文件，各子命令独立运行。
 

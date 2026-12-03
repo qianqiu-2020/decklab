@@ -1,5 +1,6 @@
 (() => {
   'use strict';
+  const {h, render} = window.preact;
   const el = id => document.getElementById(id);
   const form = el('operation-form');
   const api = '/api/fleet';
@@ -27,49 +28,37 @@
   function randomId() {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
   }
-  function element(name, text) {
-    const node = document.createElement(name);
-    if (text != null) node.textContent = text;
-    return node;
+  function SelectableList({items, selected, title, choose}) {
+    if (!items.length) return h('li', null, '暂无记录');
+    return items.map(item => h('li', {key: item.id},
+      h('button', {type: 'button', 'aria-current': item.id === selected ? 'true' : null,
+        onClick: () => choose(item.id)}, title(item))));
   }
-  function stableRender(node, data, render) {
-    const key = JSON.stringify(data);
-    if (node.dataset.rows === key) return;
-    node.dataset.rows = key;
-    node.replaceChildren(...render());
-  }
-  function listItems(node, items, selected, title, choose) {
-    stableRender(node, [items, selected], () => items.length ? items.map(item => {
-      const li = element('li'), button = element('button', title(item));
-      button.type = 'button';
-      if (item.id === selected) button.setAttribute('aria-current', 'true');
-      button.addEventListener('click', () => choose(item.id));
-      li.append(button);
-      return li;
-    }) : [element('li', '暂无记录')]);
-  }
-  function renderResources(resources) {
-    stableRender(el('resources'), resources, () => {
-      if (!resources.length) {
-        const row = element('tr'), cell = element('td', '当前项目没有已共享的资源。');
-        cell.colSpan = 4;
-        row.append(cell);
-        return [row];
-      }
-      return resources.map(r => {
-        const row = element('tr'), identity = element('td', r.model || r.id);
-        identity.append(element('small', r.serial || r.id));
-        const state = !r.online ? '节点离线' : r.conflict ? '身份冲突' : r.paused ? '暂停接单' : r.available ? '可申请' : '不可分配';
-        row.append(identity, element('td', r.node_name), element('td', r.capabilities.join(' · ')), element('td', state));
-        return row;
-      });
+  function ResourceRows({resources}) {
+    if (!resources.length) return h('tr', null, h('td', {colSpan: 4}, '当前项目没有已共享的资源。'));
+    return resources.map(r => {
+      const state = !r.online ? '节点离线' : r.conflict ? '身份冲突' : r.paused ? '暂停接单' : r.available ? '可申请' : '不可分配';
+      return h('tr', {key: r.node_id + '/' + r.id},
+        h('td', null, r.model || r.id, h('small', null, r.serial || r.id)),
+        h('td', null, r.node_name), h('td', null, r.capabilities.join(' · ')), h('td', null, state));
     });
-    const models = Array.from(new Set(resources.map(r => r.model).filter(Boolean)));
-    stableRender(el('models'), models, () => models.map(m => {
-      const option = element('option');
-      option.value = m;
-      return option;
-    }));
+  }
+  function NodeList({nodes}) {
+    if (!nodes.length) return h('li', null, '尚无已注册的节点。');
+    return nodes.map(n => {
+      const state = n.revoked ? '已撤销' : !n.online ? '离线' : n.paused ? '暂停接单' : '在线';
+      return h('li', {key: n.id}, [n.name, n.pool === 'rack' ? '机房' : '个人工位', state].join(' · '));
+    });
+  }
+  function allocationTitle(a) {
+    return [states[a.state] || a.state, a.model || a.serial || '任意板型', a.id.slice(0, 8)].join(' · ');
+  }
+  function commandTitle(c) {
+    return [operationNames[c.kind] || c.kind, states[c.status] || c.status, c.id.slice(0, 8)].join(' · ');
+  }
+  function selectCommand(id) {
+    commandId = id;
+    refresh();
   }
   function updateFields() {
     const value = form.elements.operation.value;
@@ -83,6 +72,7 @@
       generation++;
       allocationId = id;
       commandId = '';
+      render(null, el('commands'));
       el('receipt').hidden = el('follow').hidden = true;
       latestReceipt = null;
       form.reset();
@@ -120,21 +110,20 @@
     try {
       const [resources, requests, nodes] = await Promise.all([request('/resources'), request('/allocations'), request('/nodes')]);
       if (revision !== generation) return;
-      renderResources(resources.resources);
-      stableRender(el('nodes'), nodes.nodes, () => nodes.nodes.length ? nodes.nodes.map(n =>
-        element('li', [n.name, n.pool === 'rack' ? '机房' : '个人工位', n.revoked ? '已撤销' : !n.online ? '离线'
-          : n.paused ? '暂停接单' : '在线'].join(' · '))) : [element('li', '尚无已注册的节点。')]);
+      render(h(ResourceRows, {resources: resources.resources}), el('resources'));
+      const models = new Set(resources.resources.map(item => item.model).filter(Boolean));
+      render(Array.from(models, model => h('option', {key: model, value: model})), el('models'));
+      render(h(NodeList, {nodes: nodes.nodes}), el('nodes'));
       if (!allocationId && requests.allocations.length) allocationId = requests.allocations[0].id;
-      listItems(el('requests'), requests.allocations, allocationId, a =>
-        [states[a.state] || a.state, a.model || a.serial || '任意板型', a.id.slice(0, 8)].join(' · '), selectAllocation);
+      render(h(SelectableList, {items: requests.allocations, selected: allocationId,
+        title: allocationTitle, choose: selectAllocation}), el('requests'));
       const a = requests.allocations.find(item => item.id === allocationId);
       renderAllocation(a);
       if (a) {
         const commands = await request(selectionPath() + '/commands');
         if (revision !== generation) return;
-        listItems(el('commands'), commands.commands, commandId,
-          c => (operationNames[c.kind] || c.kind) + ' · ' + (states[c.status] || c.status) + ' · ' + c.id.slice(0, 8),
-          id => { commandId = id; refresh(); });
+        render(h(SelectableList, {items: commands.commands, selected: commandId,
+          title: commandTitle, choose: selectCommand}), el('commands'));
         if (commandId) {
           const result = await request(selectionPath() + '/commands/' + encodeURIComponent(commandId));
           if (revision !== generation) return;
@@ -168,10 +157,8 @@
     requestSnapshot = pendingCommand = latestReceipt = null;
     el('dashboard').hidden = el('logout').hidden = true;
     el('login').hidden = false;
-    for (const id of ['resources', 'models', 'requests', 'commands', 'summary', 'receipt', 'nodes']) {
-      el(id).replaceChildren();
-      delete el(id).dataset.rows;
-    }
+    for (const id of ['resources', 'models', 'requests', 'commands', 'nodes']) render(null, el(id));
+    el('summary').textContent = el('receipt').textContent = '';
     el('receipt').hidden = el('follow').hidden = true;
     form.reset();
     el('request-form').reset();

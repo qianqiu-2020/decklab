@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {prepareElements, loadPreact} = require('./preact-dom');
 
 class Element {
   constructor(tag = 'div') {
@@ -42,6 +43,8 @@ class Element {
   }
 }
 
+prepareElements(Element);
+
 function harness(storage = new Map(), clock = Date) {
   const elements = new Map(), requests = [], opened = [], usageHistory = [];
   const byId = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
@@ -56,7 +59,11 @@ function harness(storage = new Map(), clock = Date) {
     setTimeout: (run, delay) => { const id = ++seq; timers.set(id, {run,delay}); return id; },
     clearTimeout: id => timers.delete(id) };
   context.window = context;
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/devices.js'), 'utf8'), context);
+  context.DeckLabDeviceOverview = require('./device-overview-fixture');
+  loadPreact(context);
+  for (const name of ['device-card.js', 'devices.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static', name), 'utf8'), context);
+  }
   const controller = context.DeckLabDevices.create({ byId,
     fetch: url => new Promise(resolve => requests.push(Object.assign(
       payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url}))),
@@ -94,12 +101,17 @@ test('polling preserves card, history button and surviving output nodes across a
   const second = board('B');
   await h.poll([old, second]);
   const card = h.card('before'), other = h.card('B');
+  const heading = card.children.find(node => node.className === 'r1');
+  const connection = card.children.find(node => node.className === 'meta');
   const activity = card.children.find(node => node.className === 'device-activity');
   const keep = activity.children[1];
   const history = card.children.find(node => node.className === 'device-usage').children.at(-1);
   await h.poll([{...old, key:'after', recent_output:rows.slice(1)}, {...second, bytes:123456}]);
   assert.equal(h.card('after'), card);
   assert.equal(h.card('B'), other);
+  assert.equal(card.children.find(node => node.className === 'r1'), heading);
+  assert.equal(card.children.find(node => node.className === 'meta'), connection);
+  assert.match(connection.textContent, /ID after/);
   assert.equal(activity.children[0], keep);
   assert.equal(card.children.find(node => node.className === 'device-usage').children.at(-1), history);
   history.emit('click'); card.click();

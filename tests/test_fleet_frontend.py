@@ -7,9 +7,11 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+import zipfile
 
 from decklab_fleet.http import FleetHTTP
 from decklab_fleet.store import FleetStore
+from tools.build_fleet_center import build as build_center
 
 
 class FleetFrontendTests(unittest.TestCase):
@@ -57,6 +59,21 @@ class FleetFrontendTests(unittest.TestCase):
         self.assertEqual(denied[0], 401)
         self.assertEqual(self.rpc('initialize', {}, {'Content-Type': 'application/json'})[0], 401)
         self.assertEqual(self.rpc('tools/list', {}, dict(self.headers, Origin='https://other.example.test'))[0], 403)
+
+    def test_standalone_dashboard_carries_the_same_local_preact_and_license(self):
+        output = Path(self.temp.name) / 'center.pyz'
+        build_center(output)
+        with zipfile.ZipFile(output) as archive:
+            page = archive.read('decklab_fleet/ui/index.html')
+            self.assertLess(page.index(b'src="/ui/preact.umd.js"'), page.index(b'src="/ui/app.js"'))
+            for route, name in (('/ui/preact.umd.js', 'preact.umd.js'), ('/ui/preact-license.txt', 'LICENSE')):
+                status, headers, content = self.request('GET', route)
+                self.assertEqual(status, 200)
+                self.assertEqual(content, archive.read('vendor/preact/' + name))
+                self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+                self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
+                self.assertEqual(self.request('HEAD', route)[2], b'')
+        self.assertEqual(self.request('GET', '/ui/source.json')[0], 404)
 
     def test_handshake_notifications_and_invalid_requests(self):
         status, body = self.rpc('initialize', {'protocolVersion': '2025-06-18'})

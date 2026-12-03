@@ -7,10 +7,14 @@ from importlib.resources import files
 from . import __version__
 from .store import FleetError
 
-UI = files('decklab_fleet').joinpath('ui')
-ASSETS = {'/': ('index.html', 'text/html; charset=utf-8'),
-          '/ui/app.js': ('app.js', 'text/javascript; charset=utf-8'),
-          '/ui/style.css': ('style.css', 'text/css; charset=utf-8')}
+PACKAGE = files('decklab_fleet')
+UI = PACKAGE.joinpath('ui')
+PREACT = PACKAGE.parent.joinpath('vendor', 'preact')
+ASSETS = {'/': (UI.joinpath('index.html'), 'text/html; charset=utf-8'),
+          '/ui/app.js': (UI.joinpath('app.js'), 'text/javascript; charset=utf-8'),
+          '/ui/style.css': (UI.joinpath('style.css'), 'text/css; charset=utf-8'),
+          '/ui/preact.umd.js': (PREACT.joinpath('preact.umd.js'), 'text/javascript; charset=utf-8'),
+          '/ui/preact-license.txt': (PREACT.joinpath('LICENSE'), 'text/plain; charset=utf-8')}
 LEGACY_PROTOCOLS = ('2025-03-26', '2025-06-18', '2025-11-25')
 MODERN_PROTOCOL = '2026-07-28'
 
@@ -20,8 +24,8 @@ def handle_frontend(handler, method, path):
         return handler.send_error(404)
     if method not in ('GET', 'HEAD'):
         return empty_response(handler, 405, 'GET, HEAD')
-    name, media_type = ASSETS[path]
-    content = UI.joinpath(name).read_bytes()
+    resource, media_type = ASSETS[path]
+    content = resource.read_bytes()
     handler.send_response(200)
     handler.send_header('Content-Type', media_type)
     handler.send_header('Content-Length', str(len(content)))

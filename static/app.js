@@ -1926,32 +1926,8 @@
       });
   }
   $('d-term').addEventListener('click', function () { if (terminalView.current) terminalView.current.term.focus(); });
-  var statusFilters = document.querySelectorAll('.overview button[data-filter]');
-  var deviceFilter = $('device-filter');
-  var deviceSearch = $('device-search');
-  function syncStatusFilters() {
-    $('device-clear-filters').hidden = !deviceSearch.value && deviceFilter.value === 'all';
-    statusFilters.forEach(function (button) {
-      button.setAttribute('aria-pressed', String(deviceFilter.value === button.dataset.filter));
-    });
-  }
-  statusFilters.forEach(function (button) {
-    button.addEventListener('click', function () {
-      deviceFilter.value = deviceFilter.value === button.dataset.filter ? 'all' : button.dataset.filter;
-      deviceFilter.dispatchEvent(new Event('change'));
-    });
-  });
-  $('device-clear-filters').addEventListener('click', function () {
-    deviceSearch.value = '';
-    deviceFilter.value = 'all';
-    deviceFilter.dispatchEvent(new Event('change'));
-    deviceSearch.focus();
-  });
-  deviceSearch.addEventListener('input', syncStatusFilters);
-  deviceFilter.addEventListener('change', syncStatusFilters);
-  syncStatusFilters();
   function showDirectory() {
-    if ($('detail').hidden) { deviceSearch.focus(); return; }
+    if ($('detail').hidden) { $('device-search').focus(); return; }
     diagnostics.selectionChanged();
     if (boardControl) boardControl.close();
     if (desktop) desktop.close();

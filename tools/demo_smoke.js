@@ -6,7 +6,10 @@ const path = require('node:path');
 const os = require('node:os');
 const {spawn} = require('node:child_process');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
-const root = path.resolve(__dirname, '..');
+// --measure-homepage [checkout] times a fresh normal visit and the first working filter.
+const timingArg = process.argv.indexOf('--measure-homepage');
+const root = timingArg >= 0 && process.argv[timingArg + 1]
+  ? path.resolve(process.argv[timingArg + 1]) : path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-demo-browser-'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let demo, chrome, ws;
@@ -29,7 +32,7 @@ async function until(check, description) {
   const launched = await launchBrowser(profile);
   chrome = launched.chrome;
   const port = launched.port;
-  const tab = await (await fetch('http://127.0.0.1:' + port + '/json/new?' + encodeURIComponent(address),
+  const tab = await (await fetch('http://127.0.0.1:' + port + '/json/new?' + encodeURIComponent(timingArg >= 0 ? 'about:blank' : address),
                                 {method: 'PUT'})).json();
   ws = new WebSocket(tab.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
@@ -61,6 +64,49 @@ async function until(check, description) {
   await rpc('Runtime.enable');
   await rpc('Page.enable');
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 960, deviceScaleFactor: 1, mobile: false});
+  if (timingArg >= 0) {
+    await rpc('Performance.enable');
+    await rpc('Network.enable');
+    await rpc('Network.setCacheDisabled', {cacheDisabled:true});
+    await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`
+      localStorage.setItem('decklab-language','zh-CN');
+      let previous;
+      function checkFrame() {
+        const cards = document.querySelectorAll('#grid > .dev');
+        const button = document.querySelector('.overview button[data-filter="offline"]');
+        if (cards.length === 3 && button && button.checkVisibility()) {
+          if (previous === cards[0]) {
+            const visibleMs = performance.now();
+            button.click();
+            const filtered = document.querySelectorAll('#grid > .dev');
+            if (filtered.length === 1 && filtered[0].dataset.key === 'demo-offline' &&
+                button.getAttribute('aria-pressed') === 'true') {
+              window.homepageTiming = {visible_ms: visibleMs, filter_worked_ms: performance.now()};
+              return;
+            }
+            throw new Error('First visible directory could not filter its inventory');
+          }
+          previous = cards[0];
+        }
+        requestAnimationFrame(checkFrame);
+      }
+      requestAnimationFrame(checkFrame);`});
+    await rpc('Page.navigate', {url:address});
+    await until(() => evaluate('!!window.homepageTiming && document.readyState === "complete"'), 'visible, interactive directory');
+    const result = await evaluate(`(() => {
+      const resources = performance.getEntriesByType('resource').filter(r => ['script','css','link','img'].includes(r.initiatorType));
+      const page = performance.getEntriesByType('navigation')[0];
+      return {...window.homepageTiming, html_and_assets_encoded_bytes: page.encodedBodySize +
+        resources.reduce((bytes, item) => bytes + item.encodedBodySize, 0)};
+    })()`);
+    await rpc('HeapProfiler.collectGarbage');
+    const {metrics} = await rpc('Performance.getMetrics');
+    result.js_heap_bytes = metrics.find(row => row.name === 'JSHeapUsedSize').value;
+    result.chromium = (await rpc('Browser.getVersion')).product;
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify(result));
+    return;
+  }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await require('./browser_fleet_station')({address, profile, evaluate, rpc, until});
@@ -171,11 +217,19 @@ async function until(check, description) {
   assert.equal(await evaluate('document.querySelectorAll(".directory-columns>span").length'), 4);
   assert.equal(await evaluate('document.querySelector(".dev").getAttribute("aria-keyshortcuts")'), 'Alt+ArrowUp Alt+ArrowDown');
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  assert.ok(await evaluate('Number(document.querySelector("#count-online").textContent) > 0'));
+  await evaluate('window.homeSearch=document.querySelector("#device-search");homeSearch.focus()');
   await evaluate(`document.querySelector('.overview [data-filter="offline"]').click()`);
   assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".dev"), card => card.dataset.key)'), ['demo-offline']);
+  assert.equal(await evaluate('document.querySelector("#device-filter").value'), 'offline');
+  assert.equal(await evaluate('document.querySelector(".overview [data-filter=offline]").getAttribute("aria-pressed")'), 'true');
+  await evaluate(`document.querySelector('.overview [data-filter="offline"]').click()`);
+  assert.equal(await evaluate('document.querySelector("#device-filter").value'), 'all');
   await evaluate(`document.querySelector('#device-search').value='no match';
-    document.querySelector('#device-search').dispatchEvent(new Event('input'));
-    document.querySelector('#device-clear-filters').click();`);
+    document.querySelector('#device-search').dispatchEvent(new Event('input'));`);
+  assert.equal(await evaluate('document.querySelectorAll(".dev").length'), 0);
+  await evaluate('document.querySelector("#device-clear-filters").click()');
+  assert.ok(await evaluate('document.activeElement === homeSearch && !homeSearch.value && document.querySelector("#device-clear-filters").hidden'));
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'), 3);
   await evaluate('window.BaseTerminal = Terminal; window.Terminal = class extends BaseTerminal {constructor(...args){super(...args);window.demoTerm=this;}}');
   await evaluate(`for (const key of ['demo-k1', 'demo-k3', 'demo-k1']) {

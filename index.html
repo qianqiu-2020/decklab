@@ -37,21 +37,14 @@
   </div>
   <div class="directory-heading">
     <h2>设备工作台</h2>
-  <div class="overview" role="group" aria-label="按设备状态筛选">
-    <button type="button" data-filter="online" aria-pressed="false"><strong id="count-online">0</strong><span>在线设备</span></button>
-    <button type="button" data-filter="offline" aria-pressed="false"><strong id="count-history">0</strong><span>历史设备</span></button>
-    <button type="button" data-filter="pending" aria-pressed="false"><strong id="count-pending">0</strong><span>待识别串口</span></button>
-  </div>
+    <div id="device-overview" class="overview" role="group" aria-label="按设备状态筛选"></div>
     <span class="directory-order-hint" title="长按设备可拖动，键盘聚焦后可用 Alt+↑ 或 Alt+↓ 排序">长按拖动设备</span>
   </div>
   <div class="workspace" id="workspace">
   <div class="device-pane" id="device-pane">
   <h2 class="pane-head">设备列表</h2>
   <div class="toolbar">
-    <input id="device-search" type="search" placeholder="搜索设备或 USB 位置" aria-label="搜索设备">
-    <select id="device-filter" aria-label="设备状态"><option value="all">全部设备</option><option value="active">待识别＋在线</option><option value="pending">待识别</option><option value="online">在线</option><option value="offline">历史 / 离线</option></select>
-    <select id="device-sort" aria-label="设备排序"><option value="status">状态优先</option><option value="manual">手动排序</option></select>
-    <button id="device-clear-filters" type="button" hidden>清除筛选</button>
+    <div id="device-filters"></div>
     <button id="b-usb-topology" type="button" aria-haspopup="dialog" aria-controls="usb-topology-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>USB 拓扑</button>
     <button id="b-home-flash-menu" type="button" class="menu-trigger" popovertarget="home-flash-menu" aria-controls="home-flash-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-tools"/></svg>刷机与启动</button>
     <div id="home-flash-menu" class="action-menu" popover aria-label="刷机与启动">
@@ -1201,9 +1194,11 @@ PasswordAuthentication yes</code></pre>
 </dialog>
 <script src="vendor/xterm.js"></script>
 <script src="vendor/addon-fit.js"></script>
+<script src="/vendor/preact/preact.umd.js"></script>
 <script src="/static/i18n.js"></script>
 <script src="/static/ui-common.js"></script>
 <script src="/static/titanx-setup.js"></script>
+<script src="/static/fleet-sharing.js"></script>
 <script src="/static/settings.js"></script>
 <script src="/static/terminal-policy.js"></script>
 <script src="/static/serial-progress.js"></script>
@@ -1212,6 +1207,8 @@ PasswordAuthentication yes</code></pre>
 <script src="/static/terminal-view.js"></script>
 <script src="/static/archives.js"></script>
 <script src="/static/board-links.js"></script>
+<script src="/static/device-overview.js"></script>
+<script src="/static/device-card.js"></script>
 <script src="/static/devices.js"></script>
 <script src="/static/tasks.js"></script>
 <script src="/static/diagnostics.js"></script>

@@ -10,10 +10,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'archives.js', 'board-links.js', 'devices.js', 'tasks.js', 'diagnostics.js'].map(name =>
+const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'archives.js', 'board-links.js', 'device-card.js', 'devices.js', 'tasks.js', 'diagnostics.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 
@@ -76,6 +77,8 @@ class Element {
   showModal() { this.open = true; }
   close() { this.open = false; }
 }
+
+prepareElements(Element);
 
 function harness(options = {}) {
   const elements = new Map();
@@ -173,6 +176,7 @@ function harness(options = {}) {
     execCommand: options.execCommand || (() => true),
   };
   const sandbox = {
+    DeckLabDeviceOverview: require('./device-overview-fixture'),
     document, Terminal, FitAddon: { FitAddon: class {
       fit() { this.fitted = true; }
       proposeDimensions() { return { cols: 140, rows: 42 }; }
@@ -203,6 +207,7 @@ function harness(options = {}) {
   // Browser globals live on window.  Mirror that relationship so separately loaded
   // modules expose the same globals here as they do in a real page.
   sandbox.window = sandbox;
+  loadPreact(sandbox);
   sandbox.addEventListener = function () {};
   sandbox.confirm = text => {
     dialogs.push({kind: 'confirm', text});

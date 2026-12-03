@@ -97,7 +97,7 @@ class FleetHandler(BaseHTTPRequestHandler):
                 from .frontend import handle_mcp
                 handle_mcp(self, self.command, path)
                 return
-            if path in ('/', '/ui/app.js', '/ui/style.css'):
+            if path == '/' or path.startswith('/ui/'):
                 from .frontend import handle_frontend
                 handle_frontend(self, self.command, path)
                 return

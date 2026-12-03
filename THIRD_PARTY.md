@@ -5,6 +5,7 @@ It does not replace the licenses of the following components.
 
 | Component | Files / distribution | License and attribution |
 | --- | --- | --- |
+| Preact 10.29.8 | `vendor/preact/` | MIT. The unmodified browser bundle and original license come from the pinned npm release. Archive integrity and file hashes are in `vendor/preact/source.json`. Upstream: https://github.com/preactjs/preact |
 | xterm.js and fit addon | `vendor/xterm.js`, `vendor/xterm.css`, `vendor/addon-fit.js` | MIT; xterm.js authors, Christopher Jeffrey. Full notice retained in `vendor/xterm.css`. The browser viewport skips queued scroll callbacks after disposal. Upstream: https://github.com/xtermjs/xterm.js |
 | xterm headless 5.5.0 and serialize addon 0.13.0 | `vendor/terminal/` | MIT; exact upstream notices and package integrity in the adjacent LICENSE/source files. Same xterm version as the browser. |
 | markdown-it 15.0.3 | `vendor/markdown-it/` | MIT. The unmodified browser bundle includes entities, linkify-it, mdurl, punycode.js and uc.micro. The upstream notices, including the Node URL parser notice, and artifact hashes are in `vendor/markdown-it/notices/`. |

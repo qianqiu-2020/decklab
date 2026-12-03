@@ -91,7 +91,7 @@
   var snapshot, inputs = {}, editors = {}, pendingBrowser = null;
   var dialog, status, preview, save, activate, browserBox, body, saveState, selectPage, busy = false;
   var openGeneration = 0, settingsTarget = 'web', remoteBackendAvailable = false;
-  var hasFleetDraft = null;
+  var fleetPage = null;
   var openActivationDetails = null;
   var devicePreferences = null, preferenceEditor, preferenceSave, preferencePreview = '', preferenceStatus, includePreferences;
   var osLoginList = null;
@@ -624,128 +624,6 @@
     el('p', '设备排序与快捷键只影响当前浏览器。', shortcuts);
     button(shortcuts, '设备快捷键', function () { UI.byId('b-shortcuts').click(); });
   }
-  function renderFleet(nav) {
-    var pane = addPage(nav, '资源共享', 'fleet');
-    el('h3', '中心调度平台', pane);
-    var section = el('div', null, pane); section.className = 'settings-group';
-    var feedback = el('p', null, pane); feedback.setAttribute('role', 'status');
-    var retry = button(pane, '刷新状态', function () { load(); });
-    retry.hidden = true;
-    var loaded = false;
-    async function api(payload) {
-      // Fleet settings have a strict schema and do not use terminal client IDs.
-      var response = await global.fetch('/api/fleet-node', payload ? {method: 'POST',
-        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)} : {cache: 'no-store'});
-      var result = await response.json();
-      if (!response.ok) {
-        if (payload?.action === 'enroll' && response.status === 401) throw new Error('注册码无效或已过期，请从中心获取新的注册码。');
-        throw new Error(result.error || '无法读取资源共享设置');
-      }
-      return result;
-    }
-    function field(parent, label, type) {
-      var wrapper = el('label', label, parent);
-      var input = el('input', null, wrapper); input.type = type;
-      return input;
-    }
-    function checkbox(parent, label, checked) {
-      var row = el('label', null, parent); row.className = 'fleet-resource-option';
-      var input = el('input', null, row); input.type = 'checkbox'; input.checked = checked;
-      el('span', label, row);
-      return input;
-    }
-    async function show(state) {
-      if (!pane.isConnected) return;
-      section.replaceChildren();
-      var form = el('form', null, section);
-      var fields;
-      var payload;
-      if (!state.enrolled) {
-        el('p', '注册后选择允许团队使用的设备。', form);
-        fields = el('div', null, form); fields.className = 'settings-grid';
-        var url = field(fields, '中心地址', 'url'); url.required = true; url.placeholder = 'https://fleet.example.test';
-        var name = field(fields, '工位名称', 'text'); name.required = true; name.maxLength = 80;
-        url.value = state.center_url; name.value = state.name;
-        var code = field(fields, '一次性注册码', 'password'); code.required = true; code.autocomplete = 'off';
-        payload = function () { return {action: 'enroll', center_url: url.value.trim(),
-          name: name.value.trim(), registration_code: code.value.trim()}; };
-      } else {
-        fields = el('div', null, form); fields.className = 'fleet-station';
-        el('strong', state.name, fields).dataset.i18nIgnore = '';
-        el('span', state.center_url, fields).dataset.i18nIgnore = '';
-        var sync = el('p', null, fields);
-        if (state.last_sync) {
-          var date = new Date(state.last_sync * 1000);
-          el('span', '最近同步', sync);
-          var time = el('time', date.toLocaleString(document.documentElement.lang), sync);
-          time.dateTime = date.toISOString();
-        } else el('span', '等待首次同步', sync);
-        var paused = checkbox(form, '暂停接收新申请', state.paused);
-        var all = checkbox(form, '共享全部设备（包含以后新增的设备）', state.share_all);
-        var boards = el('fieldset', null, form);
-        el('legend', '选择共享设备', boards);
-        var selected = new Set(state.shared_serials);
-        var devices = new Map(Array.from(selected, function (serial) { return [serial, serial]; }));
-        try {
-          var response = await UI.fetch('/api/devices', {cache: 'no-store'});
-          if (!response.ok) throw new Error();
-          var inventory = await response.json();
-          (inventory.devices || []).forEach(function (board) {
-            if (board.serial && !board.identity_error && board.info?.identity_status === 'confirmed') {
-              var boardName = board.label || board.key;
-              devices.set(board.serial, boardName && boardName !== board.serial ? boardName + ' · ' + board.serial : board.serial);
-            }
-          });
-        } catch (_) {
-          el('p', '暂时无法读取设备清单，已共享的设备仍保留。', boards);
-        }
-        if (!pane.isConnected || !form.isConnected) return;
-        devices.forEach(function (label, serial) {
-          var item = checkbox(boards, label, selected.has(serial));
-          item.value = serial;
-          item.nextElementSibling.dataset.i18nIgnore = '';
-          item.addEventListener('change', function () { if (item.checked) selected.add(serial); else selected.delete(serial); });
-        });
-        if (!devices.size) el('p', '暂无可选择的设备', boards);
-        function updateBoardSelection() {
-          boards.disabled = all.checked;
-          for (var item of boards.querySelectorAll('input')) item.checked = all.checked || selected.has(item.value);
-        }
-        updateBoardSelection();
-        all.addEventListener('change', updateBoardSelection);
-        if (state.error) el('p', state.error, form).setAttribute('role', 'alert');
-        payload = function () { return {action: 'configure', revision: state.revision,
-          paused: paused.checked, share_all: all.checked, shared_serials: Array.from(selected).sort()}; };
-      }
-      var saved = JSON.stringify(payload());
-      hasFleetDraft = function () { return form.isConnected && saved !== JSON.stringify(payload()); };
-      var actions = el('div', null, form); actions.className = 'settings-actions';
-      var submit = el('button', state.enrolled ? '保存共享设置' : '注册工位', actions);
-      submit.type = 'submit'; submit.className = 'pri';
-      var refresh = el('button', '刷新状态', actions); refresh.type = 'button';
-      refresh.addEventListener('click', function () {
-        if (!hasFleetDraft() || global.confirm(global.DeckLabI18n.translate('有未保存的修改，确定放弃吗？'))) load();
-      });
-      form.addEventListener('submit', async function (event) {
-        event.preventDefault(); form.inert = true;
-        feedback.textContent = state.enrolled ? '正在保存共享设置…' : '正在注册工位…';
-        try {
-          var result = await api(payload());
-          if (!form.isConnected) return;
-          await show(result);
-          feedback.textContent = state.enrolled ? '共享设置已保存' : '工位已注册';
-        } catch (error) { feedback.textContent = error.message; }
-        finally { form.inert = false; }
-      });
-    }
-    async function load() {
-      section.inert = true; retry.hidden = true; feedback.textContent = '正在读取共享设置…';
-      try { var state = await api(); await show(state); feedback.textContent = ''; loaded = true; }
-      catch (error) { feedback.textContent = error.message; retry.hidden = !!section.querySelector('form'); }
-      finally { section.inert = false; }
-    }
-    return function () { if (!loaded && !section.inert) load(); };
-  }
   function renderTransfer(nav) {
     var pane = addPage(nav, '导入与导出', 'transfer');
     el('h3', '导入与导出', pane);
@@ -773,11 +651,12 @@
   }
   function mayLeave() {
     if (busy) return false;
-    return !(hostDraft() || preferenceDraft() || hasFleetDraft?.()) ||
+    return !(hostDraft() || preferenceDraft() || fleetPage?.hasDraft()) ||
       global.confirm(global.DeckLabI18n.translate('有未保存的修改，确定放弃吗？'));
   }
   function render() {
     var previous = dialog;
+    if (fleetPage) { fleetPage.dispose(); fleetPage = null; }
     if (previous) previous.remove();
     var view = dialog = el('dialog', null, document.body);
     view.className = 'settings-dialog';
@@ -801,7 +680,10 @@
     button(headActions, '关闭', function () { if (mayLeave()) view.close(); });
     view.addEventListener('cancel', function (event) { if (!mayLeave()) event.preventDefault(); });
     view.addEventListener('close', function () {
-      if (view === dialog) { dialog = null; ++openGeneration; }
+      if (view === dialog) {
+        if (fleetPage) { fleetPage.dispose(); fleetPage = null; }
+        dialog = null; ++openGeneration;
+      }
       view.remove();
     });
     var layout = el('div', null, view); layout.className = 'settings-layout';
@@ -819,7 +701,7 @@
       if (group[0] === 'advanced') renderPreferences(nav);
       groupsPage(nav, available, group);
     });
-    var openFleet = settingsTarget === 'web' ? renderFleet(nav) : null;
+    if (settingsTarget === 'web') fleetPage = global.DeckLabFleetSharing.create(addPage(nav, '资源共享', 'fleet'));
     renderTransfer(nav);
     var tabs = Array.from(nav.children);
     selectPage = function (tab) {
@@ -830,7 +712,7 @@
         document.getElementById(item.getAttribute('aria-controls')).hidden = !selected;
       });
       body.scrollTop = 0;
-      if (tab.id === 'settings-tab-fleet' && openFleet) openFleet();
+      if (tab.id === 'settings-tab-fleet') fleetPage.open();
       var footer = view.querySelector('.settings-footer');
       if (footer) footer.hidden = tab.id === 'settings-tab-fleet';
     };

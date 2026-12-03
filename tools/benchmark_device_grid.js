@@ -17,7 +17,7 @@ const root = path.resolve(__dirname, '..');
 
 function installFixture() {
   const grid = document.getElementById('grid');
-  let reply, finish, boards, count;
+  let reply, finish, boards, count, populatedBoard;
   const now = Math.floor(Date.now() / 1000);
   // Hold the wall clock fixed within the experiment; performance.now remains real.
   Date.now = () => now * 1000;
@@ -54,7 +54,10 @@ function installFixture() {
     }
     reply = {devices: scenario === 'clear' ? [] : structuredClone(boards)};
     if (scenario === 'one') reply.devices[count - 1].recent_output[2].text = 'Changed last log line';
+    if (scenario === 'populate') populatedBoard = new WeakRef(reply.devices[0]);
   };
+  // At the forced GC boundary the directory has received two newer snapshots.
+  window.retainsPopulatedBoard = () => populatedBoard.deref() !== undefined;
   window.pollGrid = async function () {
     const records = [];
     const observer = new MutationObserver(changes => { records.push(...changes); });
@@ -93,16 +96,27 @@ function serveFixture(source) {
   const assets = path.basename(source) === 'static' ? source : path.join(source, 'static');
   const index = path.join(path.dirname(assets), 'index.html');
   const template = fs.readFileSync(fs.existsSync(index) ? index : path.join(root, 'index.html'), 'utf8');
-  const scripts = ['i18n.js', 'ui-common.js', 'devices.js'];
+  const scripts = ['/static/i18n.js', '/static/ui-common.js'];
+  if (fs.existsSync(path.join(assets, 'device-overview.js'))) {
+    scripts.push('/vendor/preact/preact.umd.js', '/static/device-overview.js');
+  }
+  if (fs.existsSync(path.join(assets, 'device-card.js'))) scripts.push('/static/device-card.js');
+  scripts.push('/static/devices.js');
   const inject = '<script>localStorage.setItem("decklab-language","zh-CN")</script>' +
-    scripts.map(file => '<script src="/static/' + file + '"></script>').join('') +
+    scripts.map(file => '<script src="' + file + '"></script>').join('') +
     '<script>(' + installFixture.toString() + ')()</script>';
-  const html = template.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+  let html = template.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<link[^>]*href="vendor\/xterm\.css"[^>]*>/i, '').replace('</body>', inject + '</body>');
+  if (!fs.existsSync(index) && !scripts.includes('/static/device-overview.js') && !html.includes('id="device-search"')) {
+    html = html.replace('<div id="device-filters"></div>',
+      '<div id="device-filters"><input id="device-search"><select id="device-filter"><option value="all">all</option></select>' +
+      '<select id="device-sort"><option value="status">status</option></select></div>' +
+      '<div hidden><span id="count-online"></span><span id="count-history"></span><span id="count-pending"></span></div>');
+  }
   const routes = new Map([['/', ['text/html', html]]]);
   const types = {js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', png: 'image/png'};
-  for (const name of [...scripts, 'app.css', 'icons.svg', 'decklab.svg', 'decklab.png']) {
-    routes.set('/static/' + name, [types[name.split('.').pop()], fs.readFileSync(path.join(assets, name))]);
+  for (const route of [...scripts, '/static/app.css', '/static/icons.svg', '/static/decklab.svg', '/static/decklab.png']) {
+    routes.set(route, [types[route.split('.').pop()], fs.readFileSync(path.join(path.dirname(assets), route))]);
   }
   const server = http.createServer((req, res) => {
     const item = routes.get(req.url);
@@ -110,7 +124,8 @@ function serveFixture(source) {
     res.writeHead(200, {'Content-Type': item[0]}).end(item[1]);
   });
   const hash = createHash('sha256').update(routes.get('/static/devices.js')[1]).digest('hex');
-  return {server, hash};
+  const scriptHashes = Object.fromEntries(scripts.map(file => [file, createHash('sha256').update(routes.get(file)[1]).digest('hex')]));
+  return {server, hash, scriptHashes};
 }
 
 async function connect(port, address) {
@@ -170,7 +185,7 @@ async function main() {
   const sizes = values.sizes.split(',').map(Number), samples = Number(values.samples);
   if (!Number.isInteger(samples) || samples < 1 || samples > 1000 ||
       !sizes.every(n => Number.isInteger(n) && n > 0 && n <= 4096)) throw new Error('Invalid grid size or sample count');
-  const {server, hash} = serveFixture(path.resolve(values.source));
+  const {server, hash, scriptHashes} = serveFixture(path.resolve(values.source));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-device-grid-'));
   let chrome, client;
   try {
@@ -188,8 +203,8 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     const version = (await client.rpc('Browser.getVersion')).product;
-    const result = {chromium: version, devices_sha256: hash, samples, locale: 'zh-CN', viewport: [1440, 1000],
-      sizes: {}, raw: {}};
+    const result = {chromium: version, devices_sha256: hash, scripts_sha256: scriptHashes,
+      samples, locale: 'zh-CN', viewport: [1440, 1000], sizes: {}, raw: {}, retained: {}};
     for (const size of sizes) {
       const cases = {populate: [], unchanged: [], one: []};
       for (let i = 0; i <= samples; i++) {
@@ -204,6 +219,13 @@ async function main() {
       }
       result.sizes[size] = Object.fromEntries(Object.entries(cases).map(([scenario, rows]) => [scenario, summarize(rows)]));
       result.raw[size] = cases;
+      await client.rpc('HeapProfiler.collectGarbage');
+      const {metrics} = await client.rpc('Performance.getMetrics');
+      result.retained[size] = {
+        js_heap_bytes: metrics.find(row => row.name === 'JSHeapUsedSize').value,
+        retains_old_snapshot: await client.evaluate('retainsPopulatedBoard()'),
+        ...await client.rpc('Memory.getDOMCounters'),
+      };
       console.error('Measured ' + size + ' boards, ' + samples + ' rounds per scenario');
     }
     const json = JSON.stringify(result, null, 2) + '\n';
