@@ -130,12 +130,13 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
                 storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False)
     if (actor == 'web' and bool(row['serial']) and data.get('supported') is True and profile
-            and data.get('mode') != 'bootrom' and not discovery.manager.board_registry.has_conflict(row['serial'])):
+            and not discovery.manager.board_registry.has_conflict(row['serial'])):
         from .image_workspaces import public_directory_info
-        from .native_flash_preview import ready_loader
+        from .native_flash_preview import bootrom_preview_supported, ready_loader
         binding = discovery.binding(target_id, generation)
         artifacts = discovery.manager.artifacts
-        if artifacts is not None and ready_loader(binding):
+        bootrom = bootrom_preview_supported(binding, data)
+        if artifacts is not None and (bootrom or ready_loader(binding) and data.get('mode') != 'bootrom'):
             rows = discovery.registry_owner.transfer_artifact('scan', scan='flash-ready', after='')['rows']
             for value in rows:
                 source = value['artifact']
@@ -149,4 +150,8 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                           reset_after_supported=bool(getattr(discovery.executor, 'supports_reset_after', False)),
                           skip_verification_supported=bool(getattr(discovery.executor, 'supports_skip_verification', False)),
                           image_preparation_supported=bool(getattr(discovery.executor, 'supports_image_preparation', False)))
+            if bootrom:
+                from .flash_loaders import installed_for
+                result.update(bootrom_preview_supported=True, preparable=True, can_prepare_from_image=True,
+                              loader_sources=(['builtin'] if installed_for(profile.get('chip_family')) else []) + ['image'])
     return result

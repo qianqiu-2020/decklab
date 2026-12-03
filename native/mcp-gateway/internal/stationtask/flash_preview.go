@@ -32,6 +32,7 @@ type flashPreviewRequest struct {
 	Generation       string           `json:"generation"`
 	BindingRevision  int              `json:"binding_revision"`
 	Selector         string           `json:"selector"`
+	Observation      json.RawMessage  `json:"observation"`
 	Proof            *boardLeaseProof `json:"proof"`
 	Event            json.RawMessage  `json:"event"`
 	Details          json.RawMessage  `json:"details"`
@@ -52,30 +53,47 @@ type flashPreviewRequest struct {
 
 // Use a separate marker so a preview cannot authorize the write-gating journal.
 type flashPreviewBinding struct {
-	Marker      string `json:"native_preview"`
-	Attempt     string `json:"attempt_id"`
-	Serial      string `json:"request_serial"`
-	TargetID    string `json:"target_id"`
-	Generation  string `json:"target_generation"`
-	Endpoint    string `json:"usb_endpoint"`
-	Fingerprint string `json:"usb_fingerprint"`
-	Revision    int    `json:"binding_revision"`
-	Issued      bool   `json:"dispatch_issued"`
-	Cleanup     bool   `json:"cleanup_confirmed"`
-	Recovery    bool   `json:"recovery_required"`
+	Marker           string          `json:"native_preview"`
+	Attempt          string          `json:"attempt_id"`
+	Serial           string          `json:"request_serial"`
+	TargetID         string          `json:"target_id"`
+	Generation       string          `json:"target_generation"`
+	Endpoint         string          `json:"usb_endpoint"`
+	Fingerprint      string          `json:"usb_fingerprint"`
+	Revision         int             `json:"binding_revision"`
+	Issued           bool            `json:"dispatch_issued"`
+	Cleanup          bool            `json:"cleanup_confirmed"`
+	Recovery         bool            `json:"recovery_required"`
+	BootROM          bool            `json:"bootrom_preview,omitempty"`
+	Chip             string          `json:"bootrom_chip,omitempty"`
+	AdmittedAt       float64         `json:"reserved_at,omitempty"`
+	UARTLink         json.RawMessage `json:"prepared_uart_link,omitempty"`
+	FinalGeneration  string          `json:"prepared_target_generation,omitempty"`
+	FinalEndpoint    string          `json:"final_usb_endpoint,omitempty"`
+	FinalFingerprint string          `json:"final_usb_fingerprint,omitempty"`
+	ObservedLoader   bool            `json:"prepared_loader_observed,omitempty"`
 }
 
 type flashPreviewReply struct {
-	TaskID   *string   `json:"task_id"`
-	Replayed *bool     `json:"replayed,omitempty"`
-	Changed  *bool     `json:"changed,omitempty"`
-	Claims   *[]string `json:"claims,omitempty"`
+	TaskID     *string   `json:"task_id"`
+	Replayed   *bool     `json:"replayed,omitempty"`
+	Changed    *bool     `json:"changed,omitempty"`
+	Claims     *[]string `json:"claims,omitempty"`
+	Generation string    `json:"generation,omitempty"`
 }
 
 func (d flashPreviewBinding) valid(id string) bool {
-	return d.Marker == flashPreviewMarker && d.Attempt == id && validRegistrySerial(d.Serial) &&
-		taskReceiptID.MatchString(d.TargetID) && taskReceiptID.MatchString(d.Generation) &&
-		validFlashPrepareEndpoint(d.Endpoint) && desktopDigest.MatchString(d.Fingerprint) && d.Revision == 1
+	if d.Marker != flashPreviewMarker || d.Attempt != id || !validRegistrySerial(d.Serial) ||
+		!taskReceiptID.MatchString(d.TargetID) || !taskReceiptID.MatchString(d.Generation) ||
+		!validFlashPrepareEndpoint(d.Endpoint) || !desktopDigest.MatchString(d.Fingerprint) || d.Revision != 1 ||
+		d.BootROM && (d.Chip != "k1" && d.Chip != "k3" || d.AdmittedAt <= 0) {
+		return false
+	}
+	if d.FinalGeneration == "" {
+		return d.FinalEndpoint == "" && d.FinalFingerprint == "" && !d.ObservedLoader
+	}
+	return d.BootROM && d.Issued && d.FinalGeneration != d.Generation && taskReceiptID.MatchString(d.FinalGeneration) &&
+		validFlashPrepareEndpoint(d.FinalEndpoint) && desktopDigest.MatchString(d.FinalFingerprint)
 }
 
 func validFlashPreviewQueueRow(id, document string) bool {
@@ -84,21 +102,42 @@ func validFlashPreviewQueueRow(id, document string) bool {
 }
 
 func (d flashPreviewBinding) holds() flashPrepareDetails {
-	return flashPrepareDetails{Serial: d.Serial, TargetID: d.TargetID, Endpoint: d.Endpoint, Attempt: d.Attempt}
+	return flashPrepareDetails{Serial: d.Serial, TargetID: d.TargetID, Endpoint: d.Endpoint, FinalEndpoint: d.FinalEndpoint,
+		Attempt: d.Attempt, AdmittedAt: d.AdmittedAt}
+}
+
+func (d flashPreviewBinding) selected() (generation, endpoint, fingerprint string) {
+	if d.FinalGeneration != "" {
+		return d.FinalGeneration, d.FinalEndpoint, d.FinalFingerprint
+	}
+	return d.Generation, d.Endpoint, d.Fingerprint
 }
 
 func checkFlashPreviewAttachment(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
 	client string, now float64) error {
-	if req.Generation != d.Generation {
+	generation, expectedEndpoint, expectedFingerprint := d.selected()
+	if req.Generation != generation {
 		return flashPreviewStale
 	}
 	probe := flashProbeRequest{Actor: req.Actor, ClientID: client, Serial: d.Serial, TargetID: d.TargetID,
-		Generation: d.Generation, Proof: req.Proof}
-	endpoint, fingerprint, err := flashExecuteTarget(ctx, tx, probe)
+		Generation: generation, Proof: req.Proof}
+	attachment, endpoint, err := probeSelectedTarget(ctx, tx, probe)
 	if err != nil {
 		return err
 	}
-	if endpoint != d.Endpoint || fingerprint != d.Fingerprint {
+	var document flashPreviewTarget
+	if json.Unmarshal(attachment.Document, &document) != nil {
+		return flashPreviewStale
+	}
+	fingerprint, err := flashExecuteFingerprint(string(document.Device))
+	if err != nil || endpoint != expectedEndpoint || fingerprint != expectedFingerprint {
+		return flashPreviewStale
+	}
+	if d.BootROM && d.FinalGeneration == "" {
+		if !document.bootROM() || document.Profile.Chip != d.Chip {
+			return flashPreviewStale
+		}
+	} else if !document.ready() && !(d.BootROM && !d.ObservedLoader && document.Mode == "loader") {
 		return flashPreviewStale
 	}
 	return permitProbeBoard(ctx, tx, probe, now)
@@ -138,7 +177,15 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 	}
 	probe := flashProbeRequest{Actor: req.Actor, ClientID: req.ClientID, Serial: req.Serial, TargetID: req.TargetID,
 		Generation: req.Generation, Proof: req.Proof}
-	endpoint, fingerprint, err := flashExecuteTarget(ctx, tx, probe)
+	attachment, endpoint, err := probeSelectedTarget(ctx, tx, probe)
+	if err != nil {
+		return flashPreviewReply{}, err
+	}
+	var document flashPreviewTarget
+	if json.Unmarshal(attachment.Document, &document) != nil || !document.ready() && !document.bootROM() {
+		return flashPreviewReply{}, flashPreviewStale
+	}
+	fingerprint, err := flashExecuteFingerprint(string(document.Device))
 	if err != nil {
 		return flashPreviewReply{}, err
 	}
@@ -157,6 +204,10 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 	}
 	d := flashPreviewBinding{Marker: flashPreviewMarker, Attempt: req.TaskID, Serial: req.Serial, TargetID: req.TargetID,
 		Generation: req.Generation, Endpoint: endpoint, Fingerprint: fingerprint, Revision: req.BindingRevision}
+	if document.bootROM() {
+		d.BootROM, d.Chip, d.AdmittedAt = true, document.Profile.Chip, now
+		d.UARTLink = document.UARTLink
+	}
 	details, err := json.Marshal(d)
 	if err != nil {
 		return flashPreviewReply{}, err
@@ -254,10 +305,11 @@ func updateFlashPreviewDetails(fields map[string]json.RawMessage, raw json.RawMe
 
 func insertFlashPreviewPlan(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
 	fields, result map[string]json.RawMessage, now float64) error {
+	generation, _, fingerprint := d.selected()
 	var plan flashExecutePlan
 	if !taskReceiptID.MatchString(req.PlanID) || len(req.PlanDocument) == 0 || len(req.PlanDocument) > maxFlashPreviewPlanBytes ||
 		!safeFlashExecuteValue(json.RawMessage(req.PlanDocument)) || json.Unmarshal([]byte(req.PlanDocument), &plan) != nil ||
-		plan.Actor != req.Actor || plan.Serial != d.Serial || plan.TargetID != d.TargetID || plan.Generation != d.Generation ||
+		plan.Actor != req.Actor || plan.Serial != d.Serial || plan.TargetID != d.TargetID || plan.Generation != generation ||
 		plan.Revision != d.Revision || !desktopDigest.MatchString(plan.BindingDigest) || plan.RequiresPrepare == nil || *plan.RequiresPrepare ||
 		plan.SelectionTask != "" || plan.ExecutorPlan.Review || plan.ExecutorPlan.Ready != nil && !*plan.ExecutorPlan.Ready ||
 		len(plan.ExecutorPlan.Writes) == 0 || plan.Intent.Mode != "full" && plan.Intent.Mode != "partitions" ||
@@ -268,9 +320,9 @@ func insertFlashPreviewPlan(ctx context.Context, tx *sql.Tx, req flashPreviewReq
 	}) {
 		return flashPreviewStale
 	}
-	if len(plan.ExecutionDevice) != 0 && string(plan.ExecutionDevice) != "null" {
+	if d.BootROM || len(plan.ExecutionDevice) != 0 && string(plan.ExecutionDevice) != "null" {
 		observed, err := flashExecuteFingerprint(string(plan.ExecutionDevice))
-		if err != nil || observed != d.Fingerprint {
+		if err != nil || observed != fingerprint {
 			return flashPreviewStale
 		}
 	}
@@ -289,7 +341,7 @@ func insertFlashPreviewPlan(ctx context.Context, tx *sql.Tx, req flashPreviewReq
 	}
 	if string(result["ok"]) != "true" || string(result["requires_prepare"]) != "false" ||
 		json.Unmarshal(result["plan"], &public) != nil || public.ID != req.PlanID || public.PlanID != req.PlanID ||
-		public.Digest != digest || public.Revision != d.Revision || public.TargetID != d.TargetID || public.Generation != d.Generation {
+		public.Digest != digest || public.Revision != d.Revision || public.TargetID != d.TargetID || public.Generation != generation {
 		return flashPreviewInvalid
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO flash_plans VALUES(?,?,?,?,?,?,?)", req.PlanID, req.Actor,
@@ -317,7 +369,8 @@ func finishFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 		outcome = "unknown"
 	}
 	if state == "completed" {
-		if !d.Issued || !req.Cleanup || !mergeFlashExecuteFields(req.Result, result, "ok plan requires_prepare inspection pending_checks") {
+		if !d.Issued || d.BootROM && !d.ObservedLoader || !req.Cleanup ||
+			!mergeFlashExecuteFields(req.Result, result, "ok plan requires_prepare inspection pending_checks") {
 			return flashPreviewInvalid
 		}
 		if err := insertFlashPreviewPlan(ctx, tx, req, d, fields, result, now); err != nil {
@@ -358,7 +411,7 @@ func recoverFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 	fields map[string]json.RawMessage, state string, now float64) error {
 	reason := strings.TrimSpace(req.Reason)
 	if !req.Stopped || req.WorkerActive || !terminalForRecovery(state) || req.Attempt != d.Attempt || req.TargetID != d.TargetID ||
-		req.Generation != "" && req.Generation != d.Generation || reason == "" || len(reason) > 2048 ||
+		req.Generation != "" && req.Generation != d.Generation && req.Generation != d.FinalGeneration || reason == "" || len(reason) > 2048 ||
 		strings.ContainsFunc(reason, func(r rune) bool { return r < 32 || r >= 127 && r <= 159 }) {
 		return flashPreviewStale
 	}
@@ -404,7 +457,7 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 	}
 	if req.Action != "match" && !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 || len(req.Selector) > 2048 ||
 		len(req.Event) > 8192 || len(req.Details) > 65536 || len(req.Result) > 256<<10 || len(req.Claims) > 512 ||
-		len(req.PlanDocument) > maxFlashPreviewPlanBytes {
+		len(req.PlanDocument) > maxFlashPreviewPlanBytes || len(req.Observation) > 768<<10 {
 		return flashPreviewReply{}, flashPreviewInvalid
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashPreviewReply, error) {
@@ -435,7 +488,7 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 		if err := d.holds().validateHolds(ctx, tx, "active"); err != nil {
 			return flashPreviewReply{}, err
 		}
-		if cancelled && (req.Action == "check" || req.Action == "issue") {
+		if cancelled && (req.Action == "check" || req.Action == "issue" || req.Action == "handoff" || req.Action == "loader-observation") {
 			return flashPreviewReply{}, &QueueFailure{409, "task cancelled"}
 		}
 		switch req.Action {
@@ -452,6 +505,10 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 			if err = saveFlashPreview(ctx, tx, d, fields); err == nil {
 				_, err = tx.ExecContext(ctx, `UPDATE tasks SET result=json_set(result,'$._task_outcome','issued'),updated=? WHERE id=?`, now, req.TaskID)
 			}
+		case "handoff":
+			reply.Generation, err = handoffFlashPreview(ctx, tx, req, d, fields, client, now)
+		case "loader-observation":
+			err = recordFlashPreviewLoader(ctx, tx, req, d, fields, client, now)
 		case "event":
 			if !safeFlashExecuteValue(req.Event) {
 				return flashPreviewReply{}, flashPreviewInvalid

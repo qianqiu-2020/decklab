@@ -306,11 +306,49 @@
       previewRequestId = ''; previewProgress = null; setProgress('image-ready', 0, 0, false); renderPlan(plan);
       status('计划已准备，请核对板卡和全部写入范围后开始。');
     }
-    async function resumePreview(current, selected, seq) {
+    async function adoptPreparedPreview(result, current, selected, seq, request) {
+      var value = result.plan, details = current?.flash || {};
+      var targetId = details.target_id, original = details.target_generation, prepared = details.prepared_target_generation;
+      var serial = details.request_serial, generation = selected.target_generation || selected.generation;
+      var sameBoard = selected.target_id ? selected.target_id === targetId && (!selected.serial || selected.serial === serial)
+        : selected.serial === serial;
+      var changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
+      if (current?.kind !== 'flash-preview' || current.state !== 'completed' || details.bootrom_preview !== true
+          || !request || (current.request_id || details.request_id) !== request
+          || !targetId || !original || !prepared || original === prepared || !serial
+          || !current.flash_targets?.some(target => target.target_id === targetId && target.generation === original)
+          || !sameBoard || generation && generation !== original && generation !== prepared
+          || !value || value.target_id !== targetId || value.target_generation !== prepared
+          || result.requires_prepare || value.requires_prepare || value.ready === false || value.confirm_after_prepare
+          || !(value.id || value.plan_id) || !Array.isArray(value.writes) || !value.writes.length)
+        throw new Error(changed);
+      var preparedTarget = {target_id:targetId, target_generation:prepared, serial:serial};
+      var reply = await client.request('/api/flash-capabilities?' + query(preparedTarget).slice(1));
+      if (!same(selected, seq)) return false;
+      var latest = reply.capabilities || reply;
+      if (latest.target_id !== targetId || latest.target_generation !== prepared || latest.board_serial !== serial
+          || latest.binding_revision !== value.binding_revision || latest.present !== true
+          || latest.supported !== true || latest.mode !== 'loader') throw new Error(changed);
+      if (!selected.target_id) selected.serialIdentity = selected.serial || selected.key;
+      Object.assign(selected, preparedTarget, {generation:prepared,
+        present:true, observingTask:false, mode:latest.mode, label:latest.label || selected.label, chip:latest.chip || selected.chip,
+        console_link:latest.console_link, usb:latest.usb, device:latest.device, usb_location:latest.usb_location,
+        usb_link_speed:latest.usb_link_speed});
+      discovered = discovered.map(item => (item.target_id || item.id) === targetId ? {...item, ...latest} : item);
+      preferredUSB = targetId;
+      capabilities = latest;
+      return true;
+    }
+    async function resumePreview(current, selected, seq, requested) {
+      var details = current.flash || {}, intent = details.preview_intent || {}, nativeBootrom = details.bootrom_preview === true;
+      if (nativeBootrom && details.recovery_required && !['queued','running'].includes(current.state)) {
+        observe(current, selected, seq);
+        return;
+      }
       var continuePreview = ['queued','running'].includes(current.state) && current.request_id
         && operationReference(selected) === current.request_id;
       busy = true; previewRequestId = current.request_id || operationReference(selected) || '';
-      var details = current.flash || {}, intent = details.preview_intent || {};
+      var originalRequest = requested || current.request_id || details.request_id;
       if (details.preview_source) artifacts = [details.preview_source];
       if(details.preview_firmware)artifacts.push(details.preview_firmware);
       if (intent.mode) $('fl-mode').value = intent.mode;
@@ -321,19 +359,23 @@
       if(intent.firmware_artifact_id)renderFirmwareOptions(intent.firmware_artifact_id);
       if (intent.target_storage) selectors.restoreDestination(intent.target_storage);
       try {
-        if (!capabilities) {
+        if (!capabilities && !nativeBootrom) {
           var caps = await client.request('/api/flash-capabilities?' + query(selected).slice(1));
           if (!same(selected, seq)) return;
           capabilities = caps.capabilities || caps;
         }
         var result = await client.watch(current, {key:selected.key || '',serial:selected.serial || ''}, function (value) {
           if (same(selected, seq)) previewUpdate(value);
-        });
+        }, function () { return same(selected, seq); });
         if (same(selected, seq)) {
+          if (nativeBootrom && !await adoptPreparedPreview(result, previewTask, selected, seq, originalRequest)) return;
           usePreview(result);
-          if (continuePreview && needsDevicePreparation(plan, intent.mode)) await submitPlan(plan, true);
+          if (!nativeBootrom && continuePreview && needsDevicePreparation(plan, intent.mode)) await submitPlan(plan, true);
         }
-      } catch (error) { if (same(selected, seq)) status(error.message, true); }
+      } catch (error) { if (same(selected, seq)) {
+        if (nativeBootrom && error.task?.flash?.recovery_required) observe(error.task, selected, seq);
+        status(error.message, true);
+      } }
       finally { if (same(selected, seq)) { busy = false; previewTask = null; updateControls(); } }
     }
     // Replacing even identical text nodes collapses a user's selection during refresh.
@@ -1097,7 +1139,7 @@
           if (!same(selected, seq)) return true;
           if ((!fresh || retainedTask(original.task)) && original.task.kind === 'flash-preview' && (['queued','running'].includes(original.task.state)
               || Date.now()/1000-original.task.updated < 600)) {
-            await resumePreview(original.task, selected, seq); return true;
+            await resumePreview(original.task, selected, seq, originalId); return true;
           }
           if ((retainedTask(original.task) || !fresh && awaitingReceipt) && ['flash','flash-inspect','ram-boot'].includes(original.task.kind)) {
             observe(original.task, selected, seq); return true;
@@ -1513,7 +1555,8 @@
         if ($('fl-plan').disabled || $('fl-plan').hidden) return;
       }
       var selected = board, seq = sequence, responseReceived = false;
-      var preparing = preparationPending(), chosen = preparing || $('fl-mode').value === 'full' ? [] : partitionView.chosen();
+      var nativeBootrom = capabilities?.bootrom_preview_supported === true, preparing = preparationPending() && !nativeBootrom;
+      var chosen = preparing || $('fl-mode').value === 'full' ? [] : partitionView.chosen();
       if (chosen.some(function (item) { return !item.artifact_id; })) {
         status('请选择至少一个分区及其载荷。'); return;
       }
@@ -1534,8 +1577,12 @@
           if (!same(selected, seq)) return;
           previewUpdate(current);
           status('正在核对镜像和现场布局…');
-        });
+        }, function () { return same(selected, seq); });
         if (!same(selected, seq)) return;
+        if (nativeBootrom) {
+          if (await adoptPreparedPreview(result, previewTask, selected, seq, payload.request_id)) usePreview(result);
+          return;
+        }
         var value = result.plan || result;
         if (result.requires_prepare || value.requires_prepare) { value.requires_prepare = true; value.ready = false; }
         if (preparing && payload.mode === 'partitions' && (value.ready !== false || !Array.isArray(value.writes) || value.writes.length
@@ -1556,10 +1603,12 @@
           : '计划已准备，请核对板卡和全部写入范围后开始。');
       } catch (error) {
         if (same(selected, seq)) {
-          if (!responseReceived && !error.result && !error.permanent) {
+          var lostAdmission = nativeBootrom && error.status >= 500 && error.result?.request_id === payload?.request_id;
+          if (lostAdmission || !responseReceived && !error.result && !error.permanent) {
             submissionUnknown = true; status('预览提交结果未确认，请查询原任务；不会自动重新提交。', true);
           } else { previewRequestId = ''; status(error.message, true); }
-          if (error.result && error.result.recovery_required && error.result.task_id) {
+          if (nativeBootrom && error.task?.flash?.recovery_required) observe(error.task, selected, seq);
+          else if (error.result && error.result.recovery_required && error.result.task_id) {
             try {
               var retained = await client.request('/api/task?id=' + encodeURIComponent(error.result.task_id) + query(selected));
               if (same(selected, seq)) observe(retained.task, selected, seq);
@@ -1866,6 +1915,7 @@
     function canAutoReadStorage() {
       return flow === 'normal' && !$('fl-identity').open && $('flash-dialog').open && board?.target_id && !board.observingTask
         && !['mismatch', 'ambiguous', 'bind-failed'].includes(board.console_link?.state)
+        && capabilities?.bootrom_preview_supported !== true
         && canReadBoardStorage() && capabilities.supported === true
         && (capabilities.chip === 'k3' && ['bootrom', 'loader'].includes(board.mode)
           || capabilities.chip === 'k1' && $('fl-mode').value === 'partitions');
@@ -1996,13 +2046,18 @@
         return;
       }
       if (previewRequestId) {
+        var pendingPreview = previewRequestId;
         try {
-          var original = await client.request('/api/task?request_id=' + encodeURIComponent(previewRequestId) + query(selected));
+          var original = await client.request('/api/task?request_id=' + encodeURIComponent(pendingPreview) + query(selected));
           if (!same(selected, seq)) return;
+          if (original.task.flash?.bootrom_preview === true) {
+            submissionUnknown = false;
+            await resumePreview(original.task, selected, seq, pendingPreview);
+            return;
+          }
           busy = true; submissionUnknown = false; updateControls();
           var recovered = await client.watch(original.task, {key:selected.key || '',serial:selected.serial || ''}, function (current) {
-            if (!same(selected, seq)) return;
-            previewUpdate(current);
+            if (same(selected, seq)) previewUpdate(current);
           });
           if (!same(selected, seq)) return;
           if (recovered.plan && (recovered.plan.id || recovered.plan.plan_id)) {

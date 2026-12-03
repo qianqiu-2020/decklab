@@ -1858,6 +1858,135 @@ test('automatic primary-GPT capacity and missing readback remain explicit capabi
   assert.doesNotMatch(h.get('fl-preview').textContent,/原布局未读取/);
 });
 
+const nativeBootromTarget = {target_id:'native-bootrom', target_generation:'bootrom-generation', serial:'SN-1', mode:'bootrom', present:true};
+const nativeLoader = {...nativeBootromTarget, target_generation:'prepared-generation', mode:'loader', usb:{port_path:[2,3,1]}};
+const nativeBootromCaps = {...capabilities, ...nativeBootromTarget, bootrom_preview_supported:true,
+  preparable:true, can_prepare_from_image:true, storage_inventory_only:true, modes:['full'], storages:[]};
+const nativeLoaderCaps = {...capabilities, ...nativeLoader, board_serial:nativeLoader.serial};
+function bootromPreview(request, state = 'running') {
+  return {id:'native-bootrom-preview', kind:'flash-preview', request_id:request, state, updated:Date.now()/1000,
+    flash_targets:[{target_id:nativeBootromTarget.target_id, generation:nativeBootromTarget.target_generation}],
+    flash:{bootrom_preview:true, target_id:nativeBootromTarget.target_id, target_generation:nativeBootromTarget.target_generation,
+      request_serial:nativeBootromTarget.serial, preview_intent:{artifact_id:artifact.id, mode:'full', verify:'none'}, preview_source:artifact}};
+}
+function completedBootromPreview(current) {
+  return {...current, state:'completed', flash:{...current.flash, prepared_target_generation:nativeLoader.target_generation},
+    result:{plan:{id:'bootrom-reviewed', mode:'full', ready:true, binding_revision:nativeLoaderCaps.binding_revision,
+      target_id:nativeLoader.target_id, target_generation:nativeLoader.target_generation,
+      writes:[{storage:'disk-a', partition:'rootfs', size:32}]}}};
+}
+async function submitBootromPreview(h) {
+  h.api.open(nativeBootromTarget);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:nativeBootromTarget, capabilities:nativeBootromCaps}); await drain();
+  h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+  assert.equal(h.get('fl-plan').disabled,false);
+  h.get('fl-plan').click();
+  const preview = h.take('/api/flash-plan');
+  assert.equal(preview.payload.target_generation,nativeBootromTarget.target_generation);
+  assert.equal(preview.payload.mode,'full');
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false,'no separate board preparation task');
+  return preview;
+}
+
+test('native BootROM preview verifies its loader before offering a separate confirmed write', async () => {
+  const h = harness(), preview = await submitBootromPreview(h), current = bootromPreview(preview.payload.request_id);
+  preview.resolve({task:current},202); await drain();
+  h.take('/api/task?id=').resolve({task:completedBootromPreview(current)}); await drain();
+  assert.equal(h.get('fl-start').disabled,true);
+  const capabilities = h.take('/api/flash-capabilities?');
+  assert.equal(new URL(capabilities.url,'http://test').searchParams.get('target_generation'),nativeLoader.target_generation);
+  capabilities.resolve(nativeLoaderCaps); await drain();
+  assert.equal(h.get('flash-dialog').dataset.stage,'review');
+  assert.equal(h.get('fl-start').disabled,false);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-selection'),false);
+  h.get('fl-start').click();
+  const write = h.take('/api/task-start');
+  assert.equal(write.payload.target_id,nativeLoader.target_id);
+  assert.equal(write.payload.target_generation,nativeLoader.target_generation);
+  assert.equal(write.payload.serial,nativeLoader.serial);
+  assert.equal(write.payload.plan_id,'bootrom-reviewed');
+  assert.equal(write.payload.prepare_for_review,undefined);
+  assert.notEqual(write.payload.request_id,preview.payload.request_id);
+});
+
+test('native BootROM preview is reachable from the registered board page using the matching USB target', async () => {
+  const h = harness();
+  h.api.open(board);
+  h.take('/api/flash-capabilities?key=').resolve({board_serial:board.serial,supported:false,modes:[],storages:[],artifacts:[]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-discover').resolve({targets:[nativeBootromTarget]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:nativeBootromTarget,capabilities:nativeBootromCaps}); await drain();
+  h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+  h.get('fl-plan').click();
+  const preview = h.take('/api/flash-plan');
+  assert.equal(preview.payload.target_id,nativeBootromTarget.target_id);
+  assert.equal(preview.payload.serial,board.serial);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+});
+
+test('refresh follows the same native BootROM preview through handoff without probing the old USB generation', async () => {
+  const storage = new Map(), h = harness(storage), preview = await submitBootromPreview(h);
+  const current = bootromPreview(preview.payload.request_id);
+  preview.resolve({ok:false, error:'receipt unknown', task_id:current.id, request_id:current.request_id},503); await drain();
+  assert.match(h.get('fl-status').textContent,/查询原任务/);
+  const refreshed = harness(storage);
+  refreshed.api.open(nativeLoader);
+  const lookup = refreshed.take('/api/task?request_id=');
+  assert.match(lookup.url,new RegExp(current.request_id));
+  lookup.resolve({task:{...current, flash:{...current.flash, prepared_target_generation:nativeLoader.target_generation}}}); await drain();
+  assert.equal(refreshed.requests.some(entry => entry.url.startsWith('/api/flash-capabilities')),false);
+  refreshed.take('/api/task?id=').resolve({task:completedBootromPreview(current)}); await drain();
+  refreshed.take('/api/flash-capabilities?').resolve(nativeLoaderCaps); await drain();
+  assert.equal(refreshed.get('fl-start').disabled,false);
+  assert.equal(refreshed.requests.some(entry => ['/api/flash-target','/api/flash-plan','/api/task-start'].includes(entry.url)),false);
+});
+
+test('a wrong handoff generation or changed board keeps native BootROM Confirm disabled', async () => {
+  for (const changed of ['receipt', 'connection']) {
+    const h = harness(), preview = await submitBootromPreview(h), current = bootromPreview(preview.payload.request_id);
+    const completed = completedBootromPreview(current);
+    if (changed === 'receipt') completed.flash.prepared_target_generation = 'different-generation';
+    preview.resolve({task:completed},202); await drain();
+    if (changed === 'connection') {
+      h.take('/api/flash-capabilities?').resolve({...nativeLoaderCaps, board_serial:'another-board'}); await drain();
+    }
+    assert.equal(h.get('fl-start').disabled,true);
+    h.get('fl-start').click();
+    assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+    assert.match(h.get('fl-status').textContent,/USB 刷机连接已变化/);
+  }
+});
+
+test('a late native loader verification cannot present a write plan on a different board', async () => {
+  const h = harness(), preview = await submitBootromPreview(h), current = bootromPreview(preview.payload.request_id);
+  preview.resolve({task:completedBootromPreview(current)},202); await drain();
+  const oldLoader = h.take('/api/flash-capabilities?');
+  const other = {...nativeBootromTarget, target_id:'other-target', target_generation:'other-generation',serial:'SN-2'};
+  h.api.open(other);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:other,capabilities:{...capabilities,...other}}); await drain();
+  oldLoader.resolve(nativeLoaderCaps); await drain();
+  assert.equal(h.get('flash-dialog').dataset.stage,'setup');
+  assert.equal(h.get('fl-start').disabled,true);
+  h.get('fl-start').click();
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+});
+
+test('native BootROM preview preserves the original recovery receipt when the loader cannot be confirmed stopped', async () => {
+  const h = harness(), preview = await submitBootromPreview(h), current = bootromPreview(preview.payload.request_id);
+  preview.resolve({task:{...current, state:'interrupted', error:'loader stopped status unknown',
+    flash:{...current.flash, attempt_id:current.id, recovery_required:true}}},202); await drain();
+  assert.equal(h.get('fl-start').disabled,true);
+  assert.equal(h.get('fl-recovery-field').hidden,false);
+  h.get('fl-recovery-reason').value = '原加载器进程已停止'; h.get('fl-recovery-reason').emit('input');
+  h.get('fl-release').click();
+  const recovery = h.take('/api/flash-recovery');
+  assert.equal(recovery.payload.id,current.id);
+  assert.equal(recovery.payload.target_generation,nativeBootromTarget.target_generation);
+});
+
 for (const supported of [true, false]) test('BootROM image preparation is explicit, storage-free and continues partition selection in one task (supported=' + supported + ')', async () => {
   const h = harness(), target = {target_id: 'brom-target', target_generation: 'brom-one', mode: 'bootrom'};
   h.api.open(target);

@@ -624,7 +624,8 @@ class NativeRegistryOwner:
     def flash_preview(self, action, **params):
         self._require_board_runtime()
         return self._call('flash-preview', dict(params, action=action),
-                          mutates=action in ('accept', 'issue', 'event', 'details', 'finish', 'recover'))['flash_preview']
+                          mutates=action in ('accept', 'issue', 'event', 'details', 'handoff',
+                                             'loader-observation', 'finish', 'recover'))['flash_preview']
 
     @staticmethod
     def _flash_preview_ack(reply, action):
@@ -641,6 +642,10 @@ class NativeRegistryOwner:
             claims = preview.get('claims')
             return (task_id is None and isinstance(claims, list)
                     and all(isinstance(value, str) and TASK_ID.fullmatch(value) for value in claims))
+        if action == 'handoff':
+            generation = preview.get('generation')
+            return (preview.keys() == {'task_id', 'changed', 'generation'} and task_id is None
+                    and preview['changed'] is True and isinstance(generation, str) and bool(TASK_ID.fullmatch(generation)))
         return task_id is None and preview.get('changed') is True
 
     @staticmethod

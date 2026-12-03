@@ -359,7 +359,12 @@ class FlashActions:
         try:
             if registry_owner is not None and registry_owner.supports_board:
                 if target_id is None:
-                    raise TaskError('select a USB target to read its verified capabilities', 503)
+                    board_serial = getattr(device, 'serial', '')
+                    if not board_serial or board_serial not in self.manager.boards:
+                        raise TaskError('flashing requires a registered board', 404)
+                    return response(200, {'supported': False, 'board_serial': board_serial, 'modes': [],
+                                          'artifacts': [], 'storages': [], 'can_upload': False,
+                                          'reason': '请先选择已核实的 USB 下载设备。'})
                 from .native_flash_probe import inspection_capabilities
                 return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation, serial, actor))
             target = None
