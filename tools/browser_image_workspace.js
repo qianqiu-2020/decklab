@@ -11,6 +11,7 @@ const firmware={id:'fw-fixture',name:'Debian-13-Firmware-K3-v1.0rc1-202611180055
 const directory={id:'directory-fixture',name:'Debian-custom.directory',size:2000,directory_bytes:12000000000,sha256:'c'.repeat(64),state:'ready'};
 const controllerArchive={id:'archive-fixture',name:'Debian-local.tar.gz',size:3000,sha256:'e'.repeat(64),state:'ready'};
 const requests=[],downloads=[],edits=[],previews=[],errors=[],shortcutTasks=[];let staged=Buffer.alloc(0), scopedTargetOffline=false, shortcutTest=false;
+let delayNextWorkspaceRead=false, releaseWorkspaceRead;
 const prepared=artifact=>({id:'prepare-'+artifact.id,kind:'image-prepare',state:'completed',result:{artifact,preparation:{payload_metadata:[{partition:'rootfs',content:{size:12000000000,filesystem:{type:'ext4'},version:'Debian GNU/Linux 13（模拟）',version_state:'identified'}}]}}});
 const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url);const url=new URL(req.url,'http://localhost');res.setHeader('Cache-Control','no-store');const json=value=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));};
  if(req.method==='POST'){let body='';req.on('data',c=>body+=c);req.on('end',()=>{try{const p=JSON.parse(body||'{}');
@@ -31,7 +32,14 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
  if(url.pathname==='/api/image-workspace'){
   if(p.action==='directories')return json({ok:true,directory:p.directory,parent:'/data',directories:p.directory==='/data/simulated'?[{name:'manual-directory',path:'/data/simulated/manual-directory'}]:[],archives:p.directory==='/data/simulated'?[{name:controllerArchive.name,path:'/data/simulated/'+controllerArchive.name}]:[]});
   if(p.action==='list')return json({ok:true,directory:'/data/simulated/debian-work',revision:'fixture-revision',editable:true,files:[{name:'partition_universal.json',size:200},{name:'rootfs.ext4',size:12000000000},{name:'factory/FSBL.bin',size:420326}]});
-  if(p.action==='read')return json({ok:true,text:'{"format":"gpt","partitions":[{"name":"rootfs","offset":"1M"}]}'});
+  if(p.action==='read'){
+   if(delayNextWorkspaceRead){
+    delayNextWorkspaceRead=false;
+    releaseWorkspaceRead=()=>{res.setHeader('X-Fixture-Read','stale');json({ok:true,text:'{"format":"gpt","partitions":[{"name":"rootfs","offset":"88M"}]}'});};
+    return;
+   }
+   return json({ok:true,text:'{"format":"gpt","partitions":[{"name":"rootfs","offset":"1M"}]}'});
+  }
   if(p.action==='save'){edits.push(p);assert.equal(JSON.parse(p.text).partitions[0].offset,'2M');assert.equal(p.revision,'fixture-revision');return json({task:{id:'edit-directory',state:'completed',result:{artifact:directory,preparation_task:prepared(directory)}}});}
   if(p.action==='stage'){staged=Buffer.alloc(0);return json({artifact:{id:'replacement-file'}});}
   if(p.action==='replace'){edits.push(p);assert.equal(p.replacement_id,'replacement-file');assert.equal(staged.toString(),'replacement payload');return json({task:{id:'replace-directory',state:'completed',result:{artifact:directory,preparation_task:prepared(directory)}}});}
@@ -74,12 +82,21 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
 let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));const launched=await launchBrowser(profile);chrome=launched.chrome;
  const tab=await(await fetch('http://127.0.0.1:'+launched.port+'/json/new?'+encodeURIComponent('http://127.0.0.1:'+server.address().port),{method:'PUT'})).json();ws=new WebSocket(tab.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});let id=0;const pending=new Map();
- ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(m.error):p.resolve(m.result);}else if(m.method==='Runtime.exceptionThrown')errors.push(JSON.stringify(m.params));};
+ let staleReadRequest, onStaleReadFinished;
+ const staleReadFinished=new Promise(resolve=>{onStaleReadFinished=resolve;});
+ ws.onmessage=e=>{
+  const m=JSON.parse(e.data);
+  if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(m.error):p.resolve(m.result);}
+  else if(m.method==='Runtime.exceptionThrown')errors.push(JSON.stringify(m.params));
+  else if(m.method==='Network.responseReceived' && Object.entries(m.params.response.headers)
+    .some(([name,value])=>name.toLowerCase()==='x-fixture-read' && value==='stale'))staleReadRequest=m.params.requestId;
+  else if(m.method==='Network.loadingFinished' && staleReadRequest===m.params.requestId)onStaleReadFinished(true);
+ };
  const rpc=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});ws.send(JSON.stringify({id:n,method,params}));});
  const evaluate=async expression=>{const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
  const wait=async expression=>{for(let n=0;n<100;n++){if(await evaluate(expression))return;await delay(100);}throw new Error('UI wait failed '+expression+' '+JSON.stringify({errors,requests,ui:await evaluate('({storeOpen:document.querySelector("#image-store-dialog").open,storeStatus:document.querySelector("#is-status").textContent,source:document.querySelector("#is-source").value,flashStatus:document.querySelector("#fl-status").textContent})')}));};
  const shot=async name=>{const r=await rpc('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(r.data,'base64'));};
- await rpc('Runtime.enable');await rpc('Page.enable');await rpc('Emulation.setDeviceMetricsOverride',{width:1500,height:1100,deviceScaleFactor:1,mobile:false});
+ await rpc('Runtime.enable');await rpc('Page.enable');await rpc('Network.enable');await rpc('Emulation.setDeviceMetricsOverride',{width:1500,height:1100,deviceScaleFactor:1,mobile:false});
  await wait('window.ui&&document.querySelector("#fl-store")&&!document.querySelector("#fl-store").disabled');await evaluate('document.querySelector("#fl-store").click()');
  await wait('document.querySelector("#is-list").textContent.includes("同时选择")');
  await evaluate('[...document.querySelectorAll("#is-list button")].find(b=>b.textContent==="下载并使用").click()');
@@ -89,8 +106,20 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await evaluate('document.querySelector("#fl-discover").click()');
  await wait('document.querySelector("#fl-firmware").value==="fw-fixture"&&!document.querySelector("#fl-plan").disabled');assert.equal(downloads.length,2);await shot('paired-images-simulated');
  await evaluate('document.querySelector("#fl-workspace").click()');await wait('document.querySelector("#iw-files").textContent.includes("partition_universal.json")');await evaluate('document.querySelector("#iw-copy").click()');assert.equal(await evaluate('window.copiedPath'),'/data/simulated/debian-work');
- await evaluate('[...document.querySelectorAll("#iw-files button")].find(b=>b.textContent.startsWith("partition_universal.json")).click()');
+ delayNextWorkspaceRead=true;
+ await evaluate('document.querySelector(\'#iw-files button[title="partition_universal.json"]\').click()');
+ for(let n=0;n<50 && !releaseWorkspaceRead;n++)await delay(20);
+ assert.ok(releaseWorkspaceRead,'the first partition read must be pending');
+ await evaluate('document.querySelector(\'#iw-files button[title="rootfs.ext4"]\').click()');
+ assert.equal(await evaluate('!document.querySelector("#iw-binary").hidden'),true);
+ await evaluate('document.querySelector(\'#iw-files button[title="partition_universal.json"]\').click()');
  await wait('!document.querySelector("#iw-code").hidden && window.ace && ace.edit("iw-code").getValue().includes("1M")');
+ releaseWorkspaceRead();releaseWorkspaceRead=null;
+ const staleReadTimeout=setTimeout(()=>onStaleReadFinished(false),3000);
+ try {assert.equal(await staleReadFinished,true,'the older read must reach Chromium');}
+ finally {clearTimeout(staleReadTimeout);}
+ await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+ assert.equal(await evaluate('ace.edit("iw-code").getValue().includes("88M")'),false);
  assert.equal(await evaluate('document.querySelector("#iw-files .iw-folder summary").textContent'),'factory/');
  assert.equal(await evaluate('ace.edit("iw-code").session.getMode().$id'),'ace/mode/json');
  assert.equal(await evaluate('document.querySelector("#iw-files [aria-pressed=true]").title'),'partition_universal.json');
@@ -174,5 +203,5 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await wait('$("flash-dialog").dataset.entry === "home" && !$("fl-target-picker").hidden');
  assert.equal(await evaluate('!!($("fl-image-section").compareDocumentPosition($("fl-connect")) & Node.DOCUMENT_POSITION_FOLLOWING)'),true);
  assert.equal(requests.filter(request => request === 'POST /api/task-start').length,2);
- assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,automatic_optional_firmware_association:true,paired_downloads:downloads.length,copy_host_path:true,edit_partition_table:true,replace_partition_file:true,control_host_directory_selection:true,control_host_archive_selection:true,combined_preview:true,fast_flash_store_url:true,device_first_layout:true,home_image_first_layout:true,download_shortcut_tasks:shortcutTasks,no_write_submitted:true,mobile_fits:true},null,2));console.log('Controller image workspaces, firmware pairing and independent download shortcut passed');
-})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
+ assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,automatic_optional_firmware_association:true,paired_downloads:downloads.length,copy_host_path:true,edit_partition_table:true,stale_workspace_read_ignored:true,replace_partition_file:true,control_host_directory_selection:true,control_host_archive_selection:true,combined_preview:true,fast_flash_store_url:true,device_first_layout:true,home_image_first_layout:true,download_shortcut_tasks:shortcutTasks,no_write_submitted:true,mobile_fits:true},null,2));console.log('Controller image workspaces, guarded editor reads, firmware pairing and independent download shortcut passed');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(releaseWorkspaceRead)releaseWorkspaceRead();if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
