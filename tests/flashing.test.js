@@ -10,7 +10,7 @@ const source = ['tasks.js', 'flash-evidence.js', 'flashing.js'].map(name =>
 class Element {
   constructor(tag = 'div', register) {
     this.tagName = tag; this.register = register; this.children = []; this.events = {}; this.dataset = {}; this.style = {};
-    this.value = ''; this.files = []; this.disabled = false; this.hidden = false; this.onclick = this.ontoggle = null;
+    this.value = ''; this.files = []; this.checked = false; this.disabled = false; this.hidden = false; this.onclick = this.ontoggle = null;
   }
   get id() { return this.elementId; }
   set id(value) { this.elementId = value; if (value && this.register) this.register(value, this); }
@@ -56,7 +56,7 @@ class Element {
   focus() { this.focused = true; }
 }
 prepareElements(Element);
-for (const event of ['mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
+for (const event of ['change', 'mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
 
 function dataKey(name) {
   return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
@@ -101,6 +101,32 @@ async function open(h) {
   h.api.open(board); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
   h.take('/api/tasks').resolve({tasks: []}); await drain();
   h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+}
+function partitionRows(h) {
+  return h.get('fl-partitions').children.filter(row => row.className === 'fl-partition').map(row => {
+    const label = row.children.find(child => child.tagName === 'label');
+    const [current, replacement] = row.children.filter(child => child.className === 'fl-content');
+    return {
+      node:row, storageId:row.dataset.storageId, partitionId:row.dataset.partitionId, current,
+      checkbox:label.children.find(child => child.tagName === 'input' && (child.type || child.getAttribute('type')) === 'checkbox'),
+      artifactSelect:replacement.children.find(child => child.tagName === 'select'),
+      chooseFile:replacement.children.find(child => child.className === 'fl-choose-file'),
+      sourceName:replacement.children.find(child => child.className === 'fl-partition-source'),
+      payload:replacement.children.find(child => child.className === 'fl-partition-payload'),
+    };
+  });
+}
+function checkPartition(row, checked = true) {
+  row.checkbox.checked = checked;
+  row.checkbox.emit('change');
+}
+function choosePartitionArtifact(row, id) {
+  checkPartition(row);
+  if (row.artifactSelect.value !== id) {
+    assert.ok(row.artifactSelect.children.some(option => option.value === id), 'partition offers the chosen artifact');
+    row.artifactSelect.value = id;
+    row.artifactSelect.emit('change');
+  }
 }
 const tests = [];
 function test(name, fn) { tests.push([name, fn]); }
@@ -669,15 +695,18 @@ test('OS package in a read workspace previews GPT and all package payloads witho
     {name:'partition_nor.json',selected:false,referenced:false,partitions:[{name:'uboot',payload:'edk2.itb'}]}]},inspection:os,payload_candidates:candidates});await drain();
   assert.equal(h.get('fl-mode').disabled,false);assert.equal(h.get('fl-mode').value,'full');
   assert.equal(h.get('fl-target-storage').disabled,false);assert.equal(h.get('fl-verify').disabled,false);
-  assert.equal(h.get('fl-partitions').children.length,2);assert.equal(h.get('fl-partitions-field').hidden,false);
+  assert.equal(partitionRows(h).length,2);assert.equal(h.get('fl-partitions-field').hidden,false);
   assert.match(h.get('fl-package-contents').textContent,/不在本次刷机配置/);
   assert.match(h.get('fl-current-layout').textContent,/整包拟写入布局/);
-  assert.equal(h.get('fl-partitions').children.find(row=>row.partitionId==='rootfs').currentContent,undefined);
+  const rootfs=partitionRows(h).find(row=>row.partitionId==='rootfs');
+  assert.match(rootfs.current.textContent,/尚未读取/);
+  assert.doesNotMatch(rootfs.current.textContent,/NOR-only fixture/);
+  assert.equal(rootfs.sourceName.textContent,'rootfs.ext4');
   assert.match(h.get('fl-nor-current').textContent,/NOR 分区与版本/);
   assert.match(h.get('fl-nor-current').textContent,/opensbi/);
-  assert.equal(h.get('fl-partitions').children.some(row=>row.checkbox.checked),false);
+  assert.equal(partitionRows(h).some(row=>row.checkbox.checked),false);
   const poll=[...h.timers.values()][0];poll();h.take('/api/task?id=').resolve({task:JSON.parse(JSON.stringify(norReady))});await drain();
-  assert.equal(h.get('fl-mode').value,'full');assert.equal(h.get('fl-partitions').children[0].partitionId,'ESP');
+  assert.equal(h.get('fl-mode').value,'full');assert.equal(partitionRows(h)[0].partitionId,'ESP');
   h.get('fl-select').click();const preview=h.take('/api/flash-selection');
   assert.equal(preview.payload.target_storage, undefined, 'keep the initial automatically resolved disk intent');
   assert.equal(preview.payload.plan_id,'catalogue-os');assert.equal(preview.payload.layout_digest,'nor-live');
@@ -857,7 +886,7 @@ test('reparsing for a partition preview retains only the explicitly selected par
   assert.equal(refresh.payload.mode,'partitions');
   refresh.resolve({plan:{id:'partition-retry-catalogue',verify:'if-supported',writes:[]},
     inspection:norReady.flash.inspection,payload_candidates:['opensbi','env'].map(partition=>({storage:'active',partition,artifact_id:pkg.id}))});await drain();
-  const row=h.get('fl-partitions').children[0];row.checkbox.checked=true;row.artifactSelect.value=pkg.id;row.checkbox.emit('change');
+  const row=partitionRows(h)[0];choosePartitionArtifact(row, pkg.id);
   h.get('fl-select').click();
   const preview=h.take('/api/flash-selection');
   assert.equal(preview.payload.preview,true);assert.deepEqual(preview.payload.selections.map(x=>x.partition),['opensbi']);
@@ -868,11 +897,11 @@ test('partition rows offer only the active package mapping, never arbitrary cach
   const h=harness(), pkg={id:'package',name:'firmware.tar.gz',size:1024}, other={id:'unrelated',name:'other.zip',size:2000};
   h.api.open(board);h.take('/api/flash-capabilities').resolve({...capabilities,artifacts:[artifact,pkg,other]});await drain();
   h.take('/api/tasks').resolve({tasks:[]});await drain();
-  let row=h.get('fl-partitions').children[0];
+  let row=partitionRows(h)[0];
   assert.equal(row.artifactSelect.children.some(o=>o.value===pkg.id||o.value===other.id),false);
-  row.checkbox.checked=true;row.checkbox.emit('change');
+  checkPartition(row);
   h.get('fl-artifact').value=pkg.id;h.get('fl-artifact').emit('change');
-  row=h.get('fl-partitions').children[0];
+  row=partitionRows(h)[0];
   assert.equal(row.artifactSelect.value,pkg.id);
   assert.match(row.artifactSelect.children.find(o=>o.value===pkg.id).textContent,/firmware.tar.gz/);
   assert.equal(row.artifactSelect.children.some(o=>o.value===other.id),false);
@@ -880,29 +909,29 @@ test('partition rows offer only the active package mapping, never arbitrary cach
 });
 
 test('single selected partition receives a chosen raw file without a second selection', async () => {
-  const h=harness();await open(h);let rows=h.get('fl-partitions').children;
-  rows[0].checkbox.checked=true;rows[0].checkbox.emit('change');
+  const h=harness();await open(h);let rows=partitionRows(h);
+  checkPartition(rows[0]);
   h.get('fl-store').click();h.chooseImage({id:'new-file',name:'opensbi.itb',size:32});
-  rows=h.get('fl-partitions').children;
+  rows=partitionRows(h);
   assert.equal(rows[0].artifactSelect.value,'new-file');assert.equal(rows[1].artifactSelect.value,'');
   assert.equal(rows[1].checkbox.checked,false);assert.equal(h.get('fl-start').disabled,true);
 });
 
 test('partition file picker excludes packages and binds only its requested row', async () => {
-  const h=harness();await open(h);let rows=h.get('fl-partitions').children;
+  const h=harness();await open(h);let rows=partitionRows(h);
   rows[1].chooseFile.click();assert.equal(h.imagePicker().fileOnly,true);assert.equal(h.imagePicker().partition,'rootfs');
   assert.throws(()=>h.chooseImage({id:'bad',name:'firmware.tar.gz'}),/整包请在镜像来源中导入/);
-  h.chooseImage({id:'replacement',name:'rootfs.ext4',size:32});rows=h.get('fl-partitions').children;
+  h.chooseImage({id:'replacement',name:'rootfs.ext4',size:32});rows=partitionRows(h);
   assert.equal(rows[1].artifactSelect.value,'replacement');assert.equal(rows[1].checkbox.checked,true);
   assert.equal(rows[0].artifactSelect.value,'');assert.equal(rows[0].checkbox.checked,false);
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
 test('a raw file is not automatically duplicated into multiple selected partitions', async () => {
-  const h=harness();await open(h);const rows=h.get('fl-partitions').children;
-  rows.forEach(row=>{row.checkbox.checked=true;row.checkbox.emit('change');});
+  const h=harness();await open(h);const rows=partitionRows(h);
+  rows.forEach(row=>checkPartition(row));
   h.get('fl-store').click();h.chooseImage({id:'new-raw',name:'payload.bin',size:32});
-  assert.equal(h.get('fl-partitions').children.some(row=>row.artifactSelect.value==='new-raw'),false);
+  assert.equal(partitionRows(h).some(row=>row.artifactSelect.value==='new-raw'),false);
 });
 
 test('choosing a new source file replaces the package when no partition override is selected', async () => {
@@ -917,18 +946,18 @@ test('a per-partition raw override keeps the source package for the other partit
   h.api.open(board);h.take('/api/flash-capabilities').resolve({...capabilities,artifacts:[pkg]});await drain();
   h.take('/api/tasks').resolve({tasks:[]});await drain();
   h.get('fl-mode').value='partitions';h.get('fl-artifact').value=pkg.id;h.get('fl-artifact').emit('change');
-  h.get('fl-partitions').children.forEach(row=>{row.checkbox.checked=true;row.checkbox.emit('change');});
-  h.get('fl-partitions').children[1].chooseFile.click();h.chooseImage({id:'override',name:'rootfs.ext4',size:32});
-  const rows=h.get('fl-partitions').children;
+  partitionRows(h).forEach(row=>checkPartition(row));
+  partitionRows(h)[1].chooseFile.click();h.chooseImage({id:'override',name:'rootfs.ext4',size:32});
+  const rows=partitionRows(h);
   assert.equal(h.get('fl-artifact').value,pkg.id);assert.equal(rows[0].artifactSelect.value,pkg.id);assert.equal(rows[1].artifactSelect.value,'override');
 });
 
 test('flash preview pins exact storage/partition and upload reference, never a host command', async () => {
   const h = harness(); await open(h);
   h.get('fl-mode').value = 'partitions'; h.get('fl-mode').emit('change');
-  const rows = h.get('fl-partitions').children;
-  assert.match(rows[0].textContent, /eMMC \/ rootfs/); assert.match(rows[1].textContent, /SD \/ rootfs/);
-  rows[1].checkbox.checked = true; rows[1].artifactSelect.value = artifact.id;
+  const rows = partitionRows(h);
+  assert.match(rows[0].node.textContent, /eMMC \/ rootfs/); assert.match(rows[1].node.textContent, /SD \/ rootfs/);
+  choosePartitionArtifact(rows[1], artifact.id);
   h.get('fl-plan').click();
   const preview = h.take('/api/flash-plan');
   assert.deepEqual(preview.payload.selections, [{storage: 'disk-b', partition: 'rootfs-b', artifact_id: artifact.id}]);
@@ -941,6 +970,40 @@ test('flash preview pins exact storage/partition and upload reference, never a h
   assert.equal(h.get('fl-start').disabled, false);
   h.get('fl-verify').value = 'required'; h.get('fl-verify').emit('change');
   assert.equal(h.get('fl-start').disabled, true, 'changing intent invalidates preview');
+});
+
+test('changes dispatched on a detached partition cannot alter the next board’s reviewed write scope', async () => {
+  const h = harness(); await open(h);
+  h.get('fl-mode').value = 'partitions'; h.get('fl-mode').emit('change');
+  const retired = partitionRows(h)[0];
+  choosePartitionArtifact(retired, artifact.id);
+  retired.chooseFile.click();
+  assert.equal(h.imagePicker().partition, 'rootfs');
+
+  const alternate = {...artifact, id:'new-board-replacement', name:'replacement.bin'};
+  h.api.open({...board, key:'board-2', serial:'SN-2'});
+  h.take('/api/flash-capabilities').resolve({...capabilities, artifacts:[artifact,alternate], storages:[capabilities.storages[1]]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.get('fl-mode').value = 'partitions'; h.get('fl-mode').emit('change');
+  h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+  const [active] = partitionRows(h);
+  assert.ok(!h.get('fl-partitions').children.includes(retired.node));
+  assert.equal(active.checkbox.checked, false);
+  choosePartitionArtifact(active, alternate.id);
+  assert.equal(active.artifactSelect.value, alternate.id);
+
+  h.get('fl-plan').click();
+  const preview = h.take('/api/flash-plan');
+  assert.deepEqual(preview.payload.selections, [{storage:'disk-b', partition:'rootfs-b', artifact_id:alternate.id}]);
+  preview.resolve({plan:{id:'new-board-plan',writes:[{storage:'disk-b',partition:'rootfs-b',size:32}]}}); await drain();
+  assert.equal(h.get('fl-start').disabled, false);
+  checkPartition(retired, false);
+  retired.artifactSelect.value = ''; retired.artifactSelect.emit('change');
+  assert.throws(() => h.chooseImage({...artifact,id:'stale-image-picker-result'}), /当前设备或任务状态已变化/);
+  assert.equal(partitionRows(h)[0].checkbox.checked, true);
+  assert.equal(partitionRows(h)[0].artifactSelect.value, alternate.id);
+  assert.equal(h.get('fl-start').disabled, false, 'an obsolete change cannot invalidate the current preview');
+  assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
 });
 
 test('EC has a peer medium section for both retained firmware and a planned update', async () => {
@@ -1113,7 +1176,7 @@ test('lost flash submission locks start and queries original request rather than
   h.take('/api/flash-plan').resolve({plan: {id: 'plan-1', writes: [{storage: 'disk-a', size: 32}]}}); await drain();
   h.get('fl-start').click(); const request = h.take('/api/task-start'); request.reject(new Error('network lost')); await drain();
   assert.equal(h.get('fl-start').disabled, true); assert.equal(h.get('fl-recover').hidden, false);
-  assert.ok(h.get('fl-partitions').children.every(row=>row.checkbox.disabled&&row.artifactSelect.disabled));
+  assert.ok(partitionRows(h).every(row=>row.checkbox.disabled&&row.artifactSelect.disabled));
   assert.equal(h.get('fl-all-partitions').disabled,true);
   h.get('fl-start').click(); assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
   h.get('fl-recover').click(); h.take('/api/tasks').resolve({tasks: [{id: 'original', kind: 'flash', state: 'completed',
@@ -1139,7 +1202,7 @@ test('unknown live layout explicitly prepares once then previews selected writes
   h.get('fl-start').click(); h.take('/api/task-start').resolve({task: {id: 'prepared-task', kind: 'flash', state: 'running',
     progress: {phase: 'awaiting-selection'}, flash: {inspection: {layout_digest: 'layout-live', storages: capabilities.storages}}}}); await drain();
   assert.equal(h.get('fl-select').hidden, false); assert.equal(h.get('fl-start').disabled, true);
-  const row = h.get('fl-partitions').children[0]; row.checkbox.checked = true; row.artifactSelect.value = artifact.id;
+  const row = partitionRows(h)[0]; choosePartitionArtifact(row, artifact.id);
   h.get('fl-select').click(); const preview = h.take('/api/flash-selection');
   assert.equal(preview.payload.id, 'prepared-task'); assert.equal(preview.payload.preview, true);
   assert.equal(preview.payload.layout_digest, 'layout-live'); assert.equal('request_id' in preview.payload, false);
@@ -1347,8 +1410,8 @@ test('live Go partition names are submitted with their storage id when no synthe
   h.take('/api/tasks').resolve({tasks: []}); await drain();
   h.get('fl-mode').value = 'partitions'; h.get('fl-artifact').value = artifact.id;
   h.get('fl-artifact').emit('change');
-  const row = h.get('fl-partitions').children[0]; assert.match(row.textContent, /NVMe disk \/ rootfs/);
-  row.checkbox.checked = true; row.artifactSelect.value = artifact.id;
+  const row = partitionRows(h)[0]; assert.match(row.node.textContent, /NVMe disk \/ rootfs/);
+  choosePartitionArtifact(row, artifact.id);
   h.get('fl-plan').click(); const preview = h.take('/api/flash-plan');
   assert.deepEqual(preview.payload.selections, [{storage: 'nvme', partition: 'rootfs', artifact_id: artifact.id}]);
 });
@@ -1426,7 +1489,7 @@ test('partition candidate artifact references are deduplicated across sector var
       payload_candidates: [{artifact_id: artifact.id, name: '512-byte sectors', size: 32},
         {artifact_id: artifact.id, name: '4096-byte sectors', size: 32}]}};
   h.api.open(board, current); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
-  const choices = h.get('fl-partitions').children[0].artifactSelect.children;
+  const choices = partitionRows(h)[0].artifactSelect.children;
   assert.equal(choices.length, 2, 'one placeholder and one unique artifact');
   assert.equal(choices[1].value, artifact.id); assert.match(choices[1].textContent, /image.bin/);
 });
@@ -1705,7 +1768,7 @@ for (const supported of [true, false]) test('BootROM image preparation is explic
     flash: {inspection: {layout_digest: 'actual-layout', storages: capabilities.storages}, payload_candidates: [artifact]}};
   submit.resolve({task: current}); await drain();
   assert.match(h.get('fl-task-id').textContent, /same-brom-task/);
-  const row = h.get('fl-partitions').children[0]; row.checkbox.checked = true; row.artifactSelect.value = artifact.id;
+  const row = partitionRows(h)[0]; choosePartitionArtifact(row, artifact.id);
   h.get('fl-select').click(); const selected = h.take('/api/flash-selection');
   assert.equal(selected.payload.id, current.id); assert.equal(selected.payload.preview, true);
   assert.equal(selected.payload.layout_digest, 'actual-layout');
@@ -1812,7 +1875,7 @@ test('refresh finds a prepared task before USB probing and preserves its origina
   history.resolve({tasks: [original]}); await drain();
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-target'), false, 'endpoint remains owned by the original task');
   assert.match(h.take('/api/flash-events').url, /target_generation=brom-initial/);
-  const row = h.get('fl-partitions').children[0]; row.checkbox.checked = true; row.artifactSelect.value = artifact.id;
+  const row = partitionRows(h)[0]; choosePartitionArtifact(row, artifact.id);
   h.get('fl-select').click(); const preview = h.take('/api/flash-selection');
   assert.equal(preview.payload.id, original.id); assert.equal(preview.payload.target_generation, 'brom-initial');
   preview.resolve({plan: {id: 'original-selection', writes: [{storage: row.storageId, partition: row.partitionId, size: 32}]}}); await drain();
@@ -1954,8 +2017,7 @@ test('reopening a prepared task restores reset capability without probing or cha
   const query=h.take('/api/flash-capabilities');
   assert.match(query.url,/target_id=nor-fixture/);assert.doesNotMatch(query.url,/target_generation=/);
   h.get('fl-mode').value='partitions';h.get('fl-mode').emit('change');
-  const row=h.get('fl-partitions').children[0];row.checkbox.checked=true;
-  row.artifactSelect.value=artifact.id;row.checkbox.emit('change');
+  const row=partitionRows(h)[0];choosePartitionArtifact(row, artifact.id);
   query.resolve({...capabilities,supported:false,reset_after_supported:true});await drain();
   assert.equal(h.get('fl-reset-after').disabled,false);
   assert.equal(h.get('fl-mode').value,'partitions');assert.equal(row.checkbox.checked,true);
@@ -2010,18 +2072,17 @@ test('NOR partition comparison shows real backup versions and file metadata afte
   assert.match(link.getAttribute('href'),/artifact-download\?id=bbbbbbbbbbbbbbbbbbbbbbbb/);
   assert.equal(h.get('fl-progress').hidden,true);
   assert.match(h.get('fl-progress-text').textContent,/等候核对写入范围/);
-  const row=h.get('fl-partitions').children[0];
+  const row=partitionRows(h)[0];
   assert.equal(row.artifactSelect.hidden,true);
-  assert.equal(row.payloadInfo.textContent,'');
+  assert.equal(row.payload.textContent,'');
   assert.doesNotMatch(h.get('fl-results').textContent,/未开始|未请求|启动结果/);
-  row.checkbox.checked=true;row.artifactSelect.value=artifact.id;
-  row.checkbox.emit('change');assert.equal(row.artifactSelect.hidden,false);h.get('fl-select').click();
+  choosePartitionArtifact(row, artifact.id);assert.equal(row.artifactSelect.hidden,false);h.get('fl-select').click();
   const preview=h.take('/api/flash-selection');assert.equal(preview.payload.id,'nor-task');
   assert.equal(preview.payload.target_generation,'brom-original');
   preview.resolve({plan:{id:'new-partition-plan',write_layout:false,writes:[{storage:'active',partition:'opensbi',size:32}],
     payload_metadata:[{storage:'active',partition:'opensbi',content:{version:'OpenSBI v1.7',version_state:'identified',sha256:'4'.repeat(64),size:32}}]}});await drain();
-  assert.match(row.payloadInfo.textContent,/OpenSBI v1.7/);assert.equal(row.checkbox.checked,true);
-  assert.match(row.payloadInfo.textContent,/载荷 SHA-256.*32.*字节/);
+  assert.match(row.payload.textContent,/OpenSBI v1.7/);assert.equal(row.checkbox.checked,true);
+  assert.match(row.payload.textContent,/载荷 SHA-256.*32.*字节/);
   h.get('fl-select').click();const commit=h.take('/api/flash-selection');
   assert.equal(commit.payload.id,'nor-task');assert.equal(commit.payload.plan_id,'new-partition-plan');
   assert.equal('selections' in commit.payload,false);
@@ -2047,8 +2108,8 @@ test('NOR readout refreshes facts without a new backup id and only links server 
 
 test('NOR preview compares replacement-file length before writing and clears it when changing files', async () => {
   const h=harness();h.api.open(norTarget,norReady);await drain();
-  let row=h.get('fl-partitions').children[0];
-  row.checkbox.checked=true;row.artifactSelect.value=artifact.id;row.checkbox.emit('change');
+  let row=partitionRows(h)[0];
+  choosePartitionArtifact(row, artifact.id);
   h.get('fl-select').click();
   const comparison={size:32,sha256:artifact.sha256,expected_sha256:artifact.sha256,matches:true,
     phase:'before',backup_id:norBackup.artifact.id,backup_sha256:norBackup.artifact.sha256};
@@ -2056,31 +2117,31 @@ test('NOR preview compares replacement-file length before writing and clears it 
     writes:[{storage:'active',partition:'opensbi',size:32}],payload_metadata:[{
       storage:'active',partition:'opensbi',sha256:artifact.sha256,
       content:{version:'OpenSBI v1.7',size:32,sha256:artifact.sha256},board_comparison:comparison}]}});await drain();
-  assert.match(row.currentInfo.textContent,/与替换文件一致.*32.*字节/);
-  assert.match(row.currentInfo.textContent,/按替换文件长度 SHA-256.*32.*字节/);
-  assert.match(row.currentInfo.textContent,/板上备份.*aaaa.*替换文件.*aaaa/);
-  assert.match(row.currentInfo.textContent,/整分区 SHA-256.*393216.*字节/);
+  assert.match(row.current.textContent,/与替换文件一致.*32.*字节/);
+  assert.match(row.current.textContent,/按替换文件长度 SHA-256.*32.*字节/);
+  assert.match(row.current.textContent,/板上备份.*aaaa.*替换文件.*aaaa/);
+  assert.match(row.current.textContent,/整分区 SHA-256.*393216.*字节/);
   assert.equal(row.checkbox.checked,true,'comparison never changes the reviewed write scope');
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
   h.get('fl-cache').click();h.chooseImage({...artifact,id:'different-file',name:'opensbi.itb',sha256:'5'.repeat(64)});
-  row=h.get('fl-partitions').children[0];
-  assert.doesNotMatch(row.currentInfo.textContent,/与替换文件一致|与替换文件不同|按替换文件长度/);
-  assert.match(row.currentInfo.textContent,/整分区 SHA-256/);
+  row=partitionRows(h)[0];
+  assert.doesNotMatch(row.current.textContent,/与替换文件一致|与替换文件不同|按替换文件长度/);
+  assert.match(row.current.textContent,/整分区 SHA-256/);
 });
 
 test('NOR preview reports unequal bytes and rejects comparisons from another backup or payload', async () => {
   for (const changed of [{matches:false},{backup_id:'wrong-backup'},{expected_sha256:'9'.repeat(64)}]) {
     const h=harness();h.api.open(norTarget,norReady);await drain();
-    const row=h.get('fl-partitions').children[0];
-    row.checkbox.checked=true;row.artifactSelect.value=artifact.id;row.checkbox.emit('change');
+    const row=partitionRows(h)[0];
+    choosePartitionArtifact(row, artifact.id);
     h.get('fl-select').click();
     const comparison={size:32,sha256:'6'.repeat(64),expected_sha256:artifact.sha256,matches:false,
       phase:'before',backup_id:norBackup.artifact.id,backup_sha256:norBackup.artifact.sha256,...changed};
     h.take('/api/flash-selection').resolve({plan:{id:'comparison-plan',writes:[{storage:'active',partition:'opensbi'}],
       payload_metadata:[{storage:'active',partition:'opensbi',sha256:artifact.sha256,
         content:{size:32,sha256:artifact.sha256},board_comparison:comparison}]}});await drain();
-    if (changed.matches===false) assert.match(row.currentInfo.textContent,/与替换文件不同.*32.*字节/);
-    else assert.doesNotMatch(row.currentInfo.textContent,/与替换文件一致|与替换文件不同/);
+    if (changed.matches===false) assert.match(row.current.textContent,/与替换文件不同.*32.*字节/);
+    else assert.doesNotMatch(row.current.textContent,/与替换文件一致|与替换文件不同/);
   }
 });
 
@@ -2125,7 +2186,11 @@ test('full package is the NOR default and never carries hidden partition selecti
   assert.equal(h.get('fl-mode').value,'full');assert.equal(h.get('fl-read-nor').hidden,true);
   assert.equal(h.get('fl-verify').value,'none');
   h.get('fl-artifact').value=artifact.id;h.get('fl-artifact').emit('change');
-  const row=h.get('fl-partitions').children[0];row.checkbox.checked=true;row.artifactSelect.value=artifact.id;
+  const disabled=partitionRows(h)[0];assert.equal(disabled.checkbox.disabled,true);
+  choosePartitionArtifact(disabled, artifact.id);
+  h.get('fl-mode').value='partitions';h.get('fl-mode').emit('change');
+  assert.equal(partitionRows(h)[0].checkbox.checked,false,'a change from the disabled control did not enter the partition selection');
+  h.get('fl-mode').value='full';h.get('fl-mode').emit('change');
   h.get('fl-plan').click();
   const request=h.take('/api/flash-plan');assert.equal(request.payload.mode,'full');assert.deepEqual(request.payload.selections,[]);
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
@@ -2137,10 +2202,10 @@ test('select all maps the package to every partition, deselection stays scoped a
   h.get('fl-artifact').value=pkg.id;h.get('fl-artifact').emit('change');
   h.get('fl-mode').value='partitions';h.get('fl-mode').emit('change');
   h.get('fl-all-partitions').checked=true;h.get('fl-all-partitions').emit('change');
-  const rows=h.get('fl-partitions').children;assert.ok(rows.every(row=>row.checkbox.checked&&row.artifactSelect.value===pkg.id));
+  const rows=partitionRows(h);assert.ok(rows.every(row=>row.checkbox.checked&&row.artifactSelect.value===pkg.id));
   h.get('fl-plan').click();const selected=h.take('/api/flash-plan');assert.equal(selected.payload.selections.length,2);
   selected.resolve({error:'fixture preview failure'},409);await drain();
-  rows[0].checkbox.checked=false;rows[0].checkbox.emit('change');assert.equal(h.get('fl-all-partitions').indeterminate,true);
+  checkPartition(rows[0], false);assert.equal(h.get('fl-all-partitions').indeterminate,true);
   h.get('fl-mode').value='full';h.get('fl-mode').emit('change');h.get('fl-plan').click();
   assert.deepEqual(h.take('/api/flash-plan').payload.selections,[]);
 });
@@ -2148,14 +2213,14 @@ test('select all maps the package to every partition, deselection stays scoped a
 test('selection preview errors survive task polling and clear when the user edits the selection', async () => {
   const h=harness();h.api.open(norTarget,norReady);await drain();
   h.get('fl-store').click();h.chooseImage(artifact);
-  const row=h.get('fl-partitions').children[0];row.checkbox.checked=true;row.artifactSelect.value=artifact.id;
+  const row=partitionRows(h)[0];choosePartitionArtifact(row, artifact.id);
   h.get('fl-select').click();h.take('/api/flash-selection').resolve({error:'fixture layout rejected: mismatched-size'},409);await drain();
   assert.match(h.get('fl-status').textContent,/mismatched-size/);
   const poll=[...h.timers.values()][0];poll();await drain();
   h.take('/api/task?id=').resolve({task:{...norReady,flash:{...norReady.flash,selection_deadline:1900000000}}});await drain();
   assert.match(h.get('fl-status').textContent,/mismatched-size/);
   assert.match(h.get('fl-task-status').textContent,/确认剩余/);
-  row.checkbox.emit('change');assert.equal(h.get('fl-status').textContent,'');
+  checkPartition(partitionRows(h)[0], false);assert.equal(h.get('fl-status').textContent,'');
 });
 
 test('pasting a URL downloads immediately and blur cannot submit it again after completion', async () => {
@@ -3065,7 +3130,7 @@ test('system storage metadata uses the proven default and changing views never c
   assert.match(h.get('fl-ec-running').textContent,/V00.24.*RW/);
   h.get('fl-system-parts').children[0].open = true;
   assert.match(h.get('fl-system-parts').textContent,/Debian 13/);
-  assert.ok(h.get('fl-partitions').children.every(row=>!row.checkbox.checked));
+  assert.ok(partitionRows(h).every(row=>!row.checkbox.checked));
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'||r.url==='/api/flash-selection'),false);
   h.api.open(norTarget,{...norReady,flash:{...norReady.flash,storage_inventory:{...inventory,default_storage:'',priority_source:'ram-policy'}}});await drain();
   assert.ok(!h.get('fl-system-parts').children.some(el=>el.open));assert.match(h.get('fl-system-origin').textContent,/未能确认默认介质/);
@@ -3078,7 +3143,7 @@ test('old EEPROM edit records resolve UFS to the unique SCSI disk for viewing on
   assert.match(h.get('fl-system-parts').children.find(el=>el.open).textContent,/scsi:0/);
   assert.match(h.get('fl-system-origin').textContent,/EEPROM.*UFS/);
   assert.match(h.get('fl-system-parts').textContent,/Debian 13/);
-  assert.ok(h.get('fl-partitions').children.every(row=>!row.checkbox.checked));
+  assert.ok(partitionRows(h).every(row=>!row.checkbox.checked));
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'||r.url==='/api/flash-selection'),false);
   for (const [disks,message] of [
     [[...inventory.storages,{id:'scsi:1',size:128*1024**3,partitions:[]}],/多个匹配/],
@@ -3100,7 +3165,7 @@ test('EEPROM priority edit sends a separate fixed action and retains the flash s
   save.resolve({task:{...norReady,flash:{...norReady.flash,storage_inventory:{...inventory,priority_source:'eeprom:SSD'},
     boot_priority_change:{state:'completed',verify_result:'verified'}}}});await drain();
   assert.match(h.get('fl-boot-status').textContent,/已回读校验.*下次启动/);
-  assert.ok(h.get('fl-partitions').children.every(row=>!row.checkbox.checked));
+  assert.ok(partitionRows(h).every(row=>!row.checkbox.checked));
 });
 
 test('uncertain EEPROM write cannot be resubmitted as another change', async () => {
