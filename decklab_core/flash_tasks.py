@@ -346,6 +346,9 @@ class FlashActions:
         return binding, executor
 
     def capabilities(self, device, actor='web', target_id=None, target_generation=None, serial=None, *, resolve_target=False):
+        registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+        if registry_owner is not None and registry_owner.supports_board:
+            return response(503, {'ok': False, 'error': 'flash capability readback is unavailable with this registry owner'})
         try:
             target = None
             discovery = _discovery(self.manager)
