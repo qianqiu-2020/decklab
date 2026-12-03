@@ -125,8 +125,35 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     await wait('!!window.pendingStationRead', 'start pending station read');
     await click('.settings-header button:last-child');
     await wait('window.pendingStationRead.aborted', 'closing the settings component cancels its pending read');
+    await click('#b-settings');
+    await wait('document.querySelector(".settings-dialog")?.open', 'reopen settings to leave the center');
+    await click('#settings-tab-fleet');
+    await wait('document.querySelector("#settings-panel-fleet .settings-actions button:last-child")?.textContent === "退出中心"',
+      'show owner exit action');
+    await evaluate(`(() => {
+      const before = confirm;
+      try {
+        window.confirm = () => false;
+        document.querySelector('#settings-panel-fleet .settings-actions button:last-child').click();
+      } finally { window.confirm = before; }
+    })()`);
+    assert.equal((await state()).enrolled, true);
+    await evaluate(`(() => {
+      const before = confirm;
+      try {
+        window.confirm = () => true;
+        document.querySelector('#settings-panel-fleet .settings-actions button:last-child').click();
+      } finally { window.confirm = before; }
+    })()`);
+    await feedback('已退出中心');
+    assert.equal((await state()).enrolled, false);
+    assert.deepEqual(await resources(), []);
+    await wait('document.querySelector("#settings-panel-fleet input[type=password]")?.value === ""', 'show a fresh enrollment form');
+    await click('.settings-header button:last-child');
+    await wait('!document.querySelector(".settings-dialog")', 'close unregistered station settings');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440, height:960, deviceScaleFactor:1, mobile:false});
     console.log('ok - workstation Web registration, board selection, pause/resume, persisted settings, mobile viewport and translation');
+    console.log('ok - workstation Web unenrollment clears sharing only after center confirmation');
   } finally {
     const stopped = new Promise(resolve => center.once('exit', resolve));
     if (center.exitCode === null && center.signalCode === null) { center.kill('SIGTERM'); await stopped; }

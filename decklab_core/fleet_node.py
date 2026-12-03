@@ -173,6 +173,40 @@ class FleetNode:
         self._wake.set()
         return self.snapshot()
 
+    def unenroll(self, revision):
+        if type(revision) is not int:
+            raise FleetError('无效的工位配置版本')
+        with (self._enroll_lock, self._poll_lock, _disk_lock(self.path.with_suffix('.dispatch')),
+              _disk_lock(self.path.with_suffix('.settings'))):
+            with self._lock:
+                cfg = self._config()
+                if not cfg['enrolled'] or cfg['revision'] != revision:
+                    raise FleetError('工位配置已变化，请刷新后重试', 409)
+                active = self._db.execute("SELECT 1 FROM allocations WHERE state!='released' LIMIT 1").fetchone()
+                pending = self._db.execute('SELECT 1 FROM commands WHERE pending=1 AND receipt IS NULL LIMIT 1').fetchone()
+                if active or pending:
+                    raise FleetError('请先完成或查清原中心分配，再退出工位登记', 409)
+            node_id = cfg['node_id']
+            try:
+                answer = self.transport(cfg['center_url'], '/api/fleet/unenroll', cfg['token'], {'node_id': node_id})
+            except FleetError as error:
+                if error.status == 404:
+                    raise FleetError('中心版本不支持从工位退出，请先更新中心', 409) from None
+                if error.status == 409:
+                    raise FleetError('中心仍有未结清的分配，请处理原分配后重试', 409) from None
+                raise
+            if answer.get('node_id') != node_id or answer.get('retired') is not True:
+                raise FleetError('中心未确认退出原工位，请查看原登记', 502)
+            fresh = {**DEFAULT, 'center_url': self._defaults[0], 'revision': revision + 1}
+            with self._lock, self._db:
+                # Retain historical receipts. They belong to the retired node
+                # and must stay out of the next enrollment's outbox.
+                self._db.execute('UPDATE commands SET pending=0 WHERE pending=1')
+                self._db.execute('UPDATE settings SET data=? WHERE id=1', (json.dumps(fresh),))
+                self._last_sync, self._error = 0, ''
+        self._wake.set()
+        return self.snapshot()
+
     def start(self):
         with self._lock:
             if self._config()['enrolled'] and self._thread is None and not self._stop.is_set():

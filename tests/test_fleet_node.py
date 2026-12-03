@@ -102,6 +102,56 @@ class FleetNodeTests(unittest.TestCase):
     def claim(self, cap=None):
         return self.cmd('claim', {'ttl': 90, 'project': 'test', 'capabilities': cap or ['serial']})
 
+    def test_unenroll_keeps_registration_until_exact_center_ack_and_preserves_receipts(self):
+        self.register()
+        prior = self.node.snapshot()
+        secret = self.node._config_locked()['token']
+        with self.node._db:
+            self.node._db.execute("INSERT INTO commands(id,signature,allocation,kind,receipt) VALUES(?,?,?,?,?)",
+                                  ('old-command', 'signature', 'old-allocation', 'release', '{}'))
+
+        def rejected(*_):
+            raise FleetError('old center', 404)
+
+        self.node.transport = rejected
+        with self.assertRaisesRegex(FleetError, '中心版本不支持'):
+            self.node.unenroll(prior['revision'])
+        self.assertEqual(self.node.snapshot(), prior)
+        self.node.transport = lambda *_: {'node_id':'0' * 32, 'retired':True}
+        with self.assertRaisesRegex(FleetError, '未确认退出'):
+            self.node.unenroll(prior['revision'])
+        self.assertEqual(self.node._config_locked()['token'], secret)
+
+        sent = []
+
+        def retired(origin, route, token, request):
+            sent.append((origin, route, token, request))
+            return {'node_id':prior['node_id'], 'retired':True}
+
+        self.node.transport = retired
+        state = self.node.unenroll(prior['revision'])
+        self.assertEqual(sent, [('https://center.example.test', '/api/fleet/unenroll', secret,
+                                 {'node_id':prior['node_id']})])
+        self.assertFalse(state['enrolled'])
+        self.assertEqual(state['shared_serials'], [])
+        self.assertNotIn('token', self.node._config_locked())
+        self.assertEqual(tuple(self.node._db.execute('SELECT receipt,pending FROM commands').fetchone()), ('{}', 0))
+
+    def test_unenroll_retains_unsettled_local_allocation_without_center_request(self):
+        self.register()
+        prior = self.node.snapshot()
+        grant = self.send(self.claim())
+        self.assertEqual(grant['status'], 'ok')
+
+        def touched(*_):
+            self.fail('retirement sent while application still owned the board')
+
+        self.node.transport = touched
+        with self.assertRaisesRegex(FleetError, '查清原中心分配'):
+            self.node.unenroll(prior['revision'])
+        self.assertEqual(self.node.snapshot(), prior)
+        self.assertIsNotNone(ownership_for(self.manager).current(self.sn))
+
     def test_idle_install_without_db_and_registration_retry_same_private_secret(self):
         self.assertFalse(self.node.start().snapshot()['enrolled'])
         self.assertFalse(self.node.path.exists())

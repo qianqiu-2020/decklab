@@ -45,6 +45,8 @@ def fleet_settings(handler, write=False):
             state = node.enroll(**body)
         elif action == 'configure' and set(body) == {'revision', 'paused', 'share_all', 'shared_serials'}:
             state = node.configure(**body)
+        elif action == 'unenroll' and set(body) == {'revision'}:
+            state = node.unenroll(**body)
         else:
             return handler._json(400, {'error': '工位配置字段无效'})
     except FleetError as error:

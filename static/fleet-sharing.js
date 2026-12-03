@@ -4,6 +4,11 @@
 (function (global) {
     'use strict';
     const { h, render, Component, Fragment, createRef } = global.preact;
+    const requestMessages = {
+        enroll: ['正在注册工位…', '工位已注册'],
+        configure: ['正在保存共享设置…', '共享设置已保存'],
+        unenroll: ['正在退出中心…', '已退出中心'],
+    };
     async function stationRequest(payload, signal) {
         // The administrative API has a strict schema; terminal client IDs do not belong in it.
         const response = await global.fetch('/api/fleet-node', payload ? {
@@ -96,8 +101,8 @@
                 return;
             const reading = new AbortController();
             this.pending = reading;
-            const enroll = payload?.action === 'enroll';
-            this.setState({ busy: true, message: payload ? (enroll ? '正在注册工位…' : '正在保存共享设置…') : '正在读取共享设置…' });
+            const [starting, finished] = payload ? requestMessages[payload.action] : ['正在读取共享设置…', ''];
+            this.setState({ busy: true, message: starting });
             try {
                 const station = await stationRequest(payload, reading.signal);
                 if (reading.signal.aborted)
@@ -108,7 +113,7 @@
                     return;
                 this.setState(({ version }) => ({ station, ...inventory, version: version + 1,
                     paused: station.paused, shareAll: station.share_all, selected: new Set(station.shared_serials),
-                    message: payload ? (enroll ? '工位已注册' : '共享设置已保存') : '' }));
+                    message: finished }));
             }
             catch (error) {
                 if (!reading.signal.aborted)
@@ -123,6 +128,11 @@
         refresh() {
             if (!this.hasDraft() || global.confirm(global.DeckLabI18n.translate('有未保存的修改，确定放弃吗？')))
                 this.update();
+        }
+        unenroll(station) {
+            if (global.confirm(global.DeckLabI18n.translate('退出后需要新注册码才能重新接入。是否继续？'))) {
+                this.update({ action: 'unenroll', revision: station.revision });
+            }
         }
         render(_, state) {
             const { station, busy, message } = state;
@@ -141,7 +151,8 @@
                     else
                         next.delete(serial);
                     return { selected: next };
-                }) }) : h(Registration, { station }), h('div', { class: 'settings-actions' }, h('button', { class: 'pri', type: 'submit', disabled: busy }, station.enrolled ? '保存共享设置' : '注册工位'), h('button', { type: 'button', disabled: busy, onClick: () => this.refresh() }, '刷新状态')))), h('p', { role: 'status' }, message), !station && !busy && h('button', { type: 'button', onClick: () => this.update() }, '刷新状态'));
+                }) }) : h(Registration, { station }), h('div', { class: 'settings-actions' }, h('button', { class: 'pri', type: 'submit', disabled: busy }, station.enrolled ? '保存共享设置' : '注册工位'), h('button', { type: 'button', disabled: busy, onClick: () => this.refresh() }, '刷新状态'), station.enrolled && h('button', { type: 'button', disabled: busy,
+                onClick: () => this.unenroll(station) }, '退出中心')))), h('p', { role: 'status' }, message), !station && !busy && h('button', { type: 'button', onClick: () => this.update() }, '刷新状态'));
         }
     }
     function create(pane) {

@@ -12,6 +12,7 @@ from decklab_core.board_cases import save_case
 from decklab_core.board_ownership import ownership_for
 from decklab_core.devices import Manager
 from decklab_core.fleet_node import FleetNode
+from decklab_core.fleet_node_execution import FleetError
 from decklab_core.hardware import HardwareBook
 from decklab_core.httpd import BoundedThreadingTCPServer
 from decklab_core.storage import Store
@@ -121,3 +122,26 @@ class CICaseTests(unittest.TestCase):
             self.assertTrue(report['released'])
             self.assertIsNone(ownership_for(manager).current(SERIAL))
             self.assertEqual(manager.tasks.store.get(report['task_id'])['actor'], executed[0][1])
+            revision = station.snapshot()['revision']
+            transport = station.transport
+            lost_reply = False
+
+            def lose_first_retirement_reply(url, route, body, credential):
+                nonlocal lost_reply
+                reply = transport(url, route, body, credential)
+                if route == '/api/fleet/unenroll' and not lost_reply:
+                    lost_reply = True
+                    raise FleetError('fixture lost retirement reply', 502)
+                return reply
+
+            with patch.object(station, 'transport', lose_first_retirement_reply):
+                with self.assertRaisesRegex(FleetError, 'fixture lost retirement reply'):
+                    station.unenroll(revision)
+                self.assertTrue(station.snapshot()['enrolled'])
+                self.assertEqual(station.snapshot()['revision'], revision)
+                self.assertEqual(client.tool('list_resources')['resources'], [])
+                retired = station.unenroll(revision)
+            self.assertFalse(retired['enrolled'])
+            self.assertEqual(retired['revision'], revision + 1)
+            self.assertTrue(peer.snapshot()['enrolled'])
+            self.assertEqual(manager.tasks.store.get(report['task_id'])['outcome'], 'observed')

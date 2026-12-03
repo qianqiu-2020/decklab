@@ -99,6 +99,11 @@ kubectl -n decklab-fleet exec deployment/decklab-center -- \
 `/var/lib/decklab-center/center.sqlite3`，文件归 UID 10001 读写。原先的工位继续使用相同的
 HTTPS 地址时可沿用已登记身份。卸载 Deployment 时保留数据库所在的 PVC。
 
+升级前保留旧镜像或旧代码 ConfigMap，并用备份副本验证新旧版本依次打开同一个 SQLite 数据库。
+验证工位恢复同步后，原分配编号、操作回执及已退出的工位状态仍可查。回滚时切回旧代码并沿用原
+SQLite 数据库，以保留升级期间写入的记录。若旧版无法读取新版数据库，先确认原操作状态与可恢复
+的数据范围，再决定如何恢复备份。
+
 ### 在 Linux 登录账户下长期运行
 
 使用带 systemd 用户服务的工位时，将已经验收的中心包和仓库中的服务文件安装一次。
@@ -171,6 +176,11 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
 离开团队的工位用 `revoke-node NODE_ID` 注销。若注销时已有无法确认是否执行的写操作，
 先在工位核对原任务和板端状态。确认停止后，用
 `resolve-allocation ALLOCATION_ID --stopped --reason "核对原任务的记录"` 保存处理依据。
+
+工位主人可以在「系统配置 → 资源共享」点「退出中心」。中心确认该工位的分配已全部结清后，
+停止调度它，并删除该工位的共享清单。工位保留已存的任务、日志和操作回执，重新接入需要
+新的注册码。系统沿用该工位已有的节点凭据请求中心的 `POST /api/fleet/unenroll`，并核对
+回执中的原节点编号后才清除本地登记。中心未部署此接口或暂时无法确认时，本地登记继续保留。
 
 `python3 tools/test_fleet_station.py` 使用临时中心和模拟工位检查共享选择、并发占用、
 终端读取以及中心重启后的原任务回查。它不会打开真实板卡的串口或 USB。

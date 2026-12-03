@@ -62,6 +62,15 @@ class FleetWebTests(unittest.TestCase):
             self.assertEqual(self.request(enroll, Origin=self.origin), (200, {'enrolled': True}))
             submit.assert_called_once_with(center_url=enroll['center_url'], name='bench', registration_code='example')
 
+    def test_only_owner_can_unenroll_from_current_web_origin(self):
+        leave = {'action': 'unenroll', 'revision': 5}
+        with patch.object(self.server.fleet_node, 'unenroll', return_value={'enrolled':False}) as submit:
+            self.assertEqual(self.request(leave, Origin='https://another.example.test')[0], 403)
+            self.assertEqual(self.request({**leave, 'node_id':'elsewhere'}, Origin=self.origin)[0], 400)
+            submit.assert_not_called()
+            self.assertEqual(self.request(leave, Origin=self.origin), (200, {'enrolled':False}))
+            submit.assert_called_once_with(revision=5)
+
     def test_scoped_credentials_do_not_inherit_local_admin_rights(self):
         handler = self.server.RequestHandlerClass
         handler.auth_token = 'workspace-owner-fixture'

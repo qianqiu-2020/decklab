@@ -137,6 +137,33 @@ class FleetCenterTests(unittest.TestCase):
         self.assertEqual(self.store.allocation(self.project, claim['allocation_id'])['allocation']['state'], 'queued')
         self.assertEqual(self.store.allocations(self.other)['allocations'], [])
 
+    def test_unenroll_is_exact_idempotent_and_requires_settled_lease(self):
+        station, node_id = self.node('temporary')
+        peer, peer_id = self.node('other', project='other-team')
+        self.sync(station, 'PICO')
+        self.sync(peer, 'OTHER')
+        allocation_id = self.allocate()['id']
+        claim, = self.sync(station, 'PICO')
+        self.sync(station, 'PICO', False, [self.receipt(claim)])
+        for token, selected in ((self.project, node_id), (peer, node_id), (station, peer_id)):
+            with self.assertRaisesRegex(FleetError, 'invalid-token'):
+                self.store.unenroll(token, {'node_id':selected})
+        with self.assertRaisesRegex(FleetError, 'node-has-unsettled-allocations'):
+            self.store.unenroll(station, {'node_id':node_id})
+        self.assertEqual(self.store.allocation(self.project, allocation_id)['allocation']['state'], 'active')
+        operation = self.command(allocation_id, 'release-original', 'release', {})
+        release, = self.sync(station, 'PICO', False)
+        self.sync(station, 'PICO', True, [self.receipt(release, result={'released':True})])
+        expected = {'node_id':node_id, 'retired':True}
+        for _ in range(2):
+            self.assertEqual(self.store.unenroll(station, {'node_id':node_id}), expected)
+        with self.assertRaisesRegex(FleetError, 'invalid-token'):
+            self.sync(station, 'PICO')
+        self.assertEqual(self.store.resources(self.project)['resources'], [])
+        self.assertEqual([row['node_id'] for row in self.store.resources(self.other)['resources']], [peer_id])
+        self.assertEqual(self.store.result(self.project, allocation_id, operation['id'])['command']['result'],
+                         {'released':True})
+
     def test_confine_handles_and_preserve_cleanup_in_recovery(self):
         node, _ = self.node('rack')
         self.sync(node, 'S')

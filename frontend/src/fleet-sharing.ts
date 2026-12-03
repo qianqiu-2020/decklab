@@ -30,7 +30,17 @@
     shared_serials: string[];
   }
 
-  type StationRequest = EnrollRequest | ConfigureRequest;
+  interface UnenrollRequest {
+    action: 'unenroll';
+    revision: number;
+  }
+
+  type StationRequest = EnrollRequest | ConfigureRequest | UnenrollRequest;
+  const requestMessages = {
+    enroll: ['正在注册工位…', '工位已注册'],
+    configure: ['正在保存共享设置…', '共享设置已保存'],
+    unenroll: ['正在退出中心…', '已退出中心'],
+  };
   interface BoardInventory {
     devices: {serial?: string; identity_error?: string; info?: {identity_status?: string}; label?: string; key: string}[];
   }
@@ -142,7 +152,7 @@
     componentDidMount() { this.update(); }
     componentWillUnmount() { this.pending?.abort(); }
 
-    payload(): StationRequest | undefined {
+    payload(): EnrollRequest | ConfigureRequest | undefined {
       const {station, shareAll, paused, selected} = this.state;
       if (!station || !this.form.current) return;
       if (station.enrolled) {
@@ -173,8 +183,8 @@
       if (this.pending) return;
       const reading = new AbortController();
       this.pending = reading;
-      const enroll = payload?.action === 'enroll';
-      this.setState({busy: true, message: payload ? (enroll ? '正在注册工位…' : '正在保存共享设置…') : '正在读取共享设置…'});
+      const [starting, finished] = payload ? requestMessages[payload.action] : ['正在读取共享设置…', ''];
+      this.setState({busy: true, message: starting});
       try {
         const station = await stationRequest(payload, reading.signal);
         if (reading.signal.aborted) return;
@@ -183,7 +193,7 @@
         if (reading.signal.aborted) return;
         this.setState(({version}) => ({station, ...inventory, version: version + 1,
           paused: station.paused, shareAll: station.share_all, selected: new Set(station.shared_serials),
-          message: payload ? (enroll ? '工位已注册' : '共享设置已保存') : ''}));
+          message: finished}));
       } catch (error) {
         if (!reading.signal.aborted) this.setState({message: error instanceof Error ? error.message : String(error)});
       } finally {
@@ -194,6 +204,12 @@
 
     refresh() {
       if (!this.hasDraft() || global.confirm(global.DeckLabI18n.translate('有未保存的修改，确定放弃吗？'))) this.update();
+    }
+
+    unenroll(station: Station) {
+      if (global.confirm(global.DeckLabI18n.translate('退出后需要新注册码才能重新接入。是否继续？'))) {
+        this.update({action: 'unenroll', revision: station.revision});
+      }
     }
 
     render(_: object, state: Readonly<SharingState>) {
@@ -216,7 +232,9 @@
             })}) : h(Registration, {station}),
           h('div', {class: 'settings-actions'},
             h('button', {class: 'pri', type: 'submit', disabled: busy}, station.enrolled ? '保存共享设置' : '注册工位'),
-            h('button', {type: 'button', disabled: busy, onClick: () => this.refresh()}, '刷新状态')))),
+            h('button', {type: 'button', disabled: busy, onClick: () => this.refresh()}, '刷新状态'),
+            station.enrolled && h('button', {type: 'button', disabled: busy,
+              onClick: () => this.unenroll(station)}, '退出中心')))),
         h('p', {role: 'status'}, message),
         !station && !busy && h('button', {type: 'button', onClick: () => this.update()}, '刷新状态'));
     }

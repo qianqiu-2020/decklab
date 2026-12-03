@@ -263,6 +263,20 @@ class FleetStore:
             db.execute('UPDATE invites SET node=? WHERE token=?', (node, digest(invite)))
             return {'node_id': node}
 
+    def unenroll(self, token, body):
+        keys(body, {'node_id'}, {'node_id'})
+        node_id = text(body['node_id'])
+        with self.transaction() as db:
+            node = db.execute('SELECT id FROM nodes WHERE token=?', (token_hash(token),)).fetchone()
+            if not node or node['id'] != node_id:
+                raise FleetError(401, 'invalid-token')
+            if db.execute("SELECT 1 FROM allocations WHERE node=? AND state!='released' LIMIT 1", (node_id,)).fetchone():
+                raise FleetError(409, 'node-has-unsettled-allocations')
+            # Keep the revoked identity so an exact retry can recover a lost reply.
+            db.execute('UPDATE nodes SET revoked=1,paused=1 WHERE id=?', (node_id,))
+            db.execute('DELETE FROM resources WHERE node=?', (node_id,))
+            return {'node_id': node_id, 'retired': True}
+
     @staticmethod
     def _resource(item):
         required = {'id', 'serial', 'model', 'capabilities', 'available', 'connection_id'}

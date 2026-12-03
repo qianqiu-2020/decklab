@@ -108,6 +108,8 @@ class FleetHandler(BaseHTTPRequestHandler):
             method = self.command
             if path == '/api/fleet/enroll' and method == 'POST':
                 response = store.enroll(token, self.body())
+            elif path == '/api/fleet/unenroll' and method == 'POST':
+                response = store.unenroll(token, self.body())
             elif path == '/api/fleet/sync' and method == 'POST':
                 response = store.sync(token, self.body(limit=8 * 1024 * 1024))
             elif path == '/api/fleet/resources' and method == 'GET':
