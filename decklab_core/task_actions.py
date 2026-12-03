@@ -38,7 +38,13 @@ class TaskActions:
             if reader is not None:
                 writer = getattr(self.tasks, 'registry_owner', None)
                 board_task = kind in BOARD_COMMAND_TASK_KINDS and getattr(writer, 'supports_board', False)
-                if reader is not writer or not (board_task or transfer and getattr(writer, 'supports_transfer', False)):
+                storage_inventory = (kind == 'nor-backup' and payload.get('inventory_only') is True
+                                     and payload.get('read_system') is True and bool(payload.get('target_id'))
+                                     and getattr(writer, 'supports_board', False))
+                if storage_inventory and actor != 'web':
+                    raise TaskError('USB storage inventory requires the web owner', 403)
+                if reader is not writer or not (board_task or storage_inventory
+                                                  or transfer and getattr(writer, 'supports_transfer', False)):
                     raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:
                 raise TaskError('unsupported task kind')

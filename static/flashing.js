@@ -1808,7 +1808,10 @@
         if (!target) throw new Error(translate('读取后 USB 连接已变化，请重新检测设备。'));
         discovered = result.targets;
         if (normal) {
-          var refreshed = await client.request('/api/flash-target', scope(Object.assign({}, target, {target_id:selected.target_id, target_generation:generation})));
+          var attached = Object.assign({}, target, {target_id:selected.target_id, target_generation:generation});
+          var refreshed = current.flash.storage_inventory_only
+            ? {target, capabilities:await client.request('/api/flash-capabilities?' + query(attached).slice(1))}
+            : await client.request('/api/flash-target', scope(attached));
           if (!same(selected, seq)) return;
           var resolved = refreshed.target || target, caps = refreshed.capabilities || refreshed;
           if ((resolved.target_generation || resolved.generation) !== generation
@@ -1868,7 +1871,8 @@
           || capabilities.chip === 'k1' && $('fl-mode').value === 'partitions');
     }
     function canReadBoardStorage() {
-      return !!(capabilities?.nor_workspace_supported && (capabilities.storage_inventory_supported
+      return capabilities?.storage_inventory_only === true
+        || !!(capabilities?.nor_workspace_supported && (capabilities.storage_inventory_supported
         || capabilities.chip === 'k1' || $('fl-mode').value === 'partitions'));
     }
     function isStorageRead(current) {
@@ -1880,6 +1884,10 @@
     async function readNOR(inventoryOnly, includeVersions) {
       if (!board || busy || uploading || submissionUnknown || task && ['queued', 'running'].includes(task.state)
           || !canReadBoardStorage()) return;
+      if (capabilities.storage_inventory_only === true) {
+        inventoryOnly = true;
+        if (flow === 'normal' && includeVersions === undefined) includeVersions = true;
+      }
       if (capabilities.chip === 'k1') {
         $('fl-mode').value = 'partitions';
         imageInputs.applyWrite('required');

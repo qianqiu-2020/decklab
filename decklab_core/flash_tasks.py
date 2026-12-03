@@ -838,6 +838,11 @@ class FlashActions:
             if expected_serial:
                 identity['expected_serial'] = expected_serial
             input_digest = _digest(dict(identity, operation='nor-workspace'))
+            if getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None:
+                if not inventory_only or identity_only or not payload.get('target_id'):
+                    raise TaskError('only read-only USB storage inventory is available with this registry owner', 503)
+                from .native_flash_prepare import prepare_inventory
+                return prepare_inventory(self, payload, actor, input_digest)
             with self.manager._flash_plans_lock:
                 previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
                 if previous:
@@ -1237,11 +1242,15 @@ class FlashActions:
                 task = registry_owner.query(task_id=task_id, actor=actor, serial=serial, target_id=target_id,
                                             connection_id=connection_id)['task']
                 details = task.get('flash') or {}
-                if details.get('native_probe') != 'native-usb-capability-v1':
-                    raise TaskError('flash events are unavailable with this registry owner', 503)
                 cursor = int(after)
                 if cursor < 0:
                     raise TaskError('invalid flash event cursor')
+                if details.get('native_prepare') == 'native-storage-inventory-v1':
+                    record = registry_owner.flash_prepare('events', actor=actor, task_id=task_id, after=cursor)['events']
+                    return response(200, dict(record, details=_public(details), next_after=record['next_cursor'],
+                                              truncated_before=record['gap']))
+                if details.get('native_probe') != 'native-usb-capability-v1':
+                    raise TaskError('flash events are unavailable with this registry owner', 503)
                 return response(200, {'events': [], 'next_cursor': cursor, 'next_after': cursor, 'has_more': False,
                                       'gap': False, 'truncated_before': False, 'details': _public(details)})
             task = self.manager.tasks.store.get(task_id)
@@ -1270,14 +1279,28 @@ class FlashActions:
                 raise TaskError('invalid flash recovery confirmation')
             registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
             if registry_owner is not None and registry_owner.supports_board:
+                if actor != 'web':
+                    raise TaskError('only a human operator can confirm flash recovery', 403)
                 if not payload.get('target_id'):
                     raise TaskError('select the original USB target for capability probe recovery', 409)
                 runtime = self.manager.tasks
+                task = registry_owner.query(task_id=payload.get('id'), actor=actor, target_id=payload['target_id'])['task']
+                prepared = (task.get('flash') or {}).get('native_prepare') == 'native-storage-inventory-v1'
                 with runtime._lock:
-                    registry_owner.flash_probe('recover', actor=actor, target_id=payload['target_id'],
-                        task_id=payload.get('id'), attempt_id=payload.get('attempt_id'),
-                        stopped=payload.get('confirm_stopped') is True, reason=payload.get('reason'),
-                        worker_active=payload.get('id') in runtime._active)
+                    options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
+                                   attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
+                                   reason=payload.get('reason'), worker_active=payload.get('id') in runtime._active)
+                    if prepared:
+                        result = registry_owner.flash_prepare('recover', **options)
+                    else:
+                        registry_owner.flash_probe('recover', **options)
+                        result = {}
+                if result.get('workspace'):
+                    try:
+                        _services(self.manager)[1].cleanup_plan(result['workspace'])
+                    except (OSError, TaskError):
+                        return response(200, {'ok': True, 'cache_cleanup_pending': True,
+                                              'task': registry_owner.query(task_id=payload['id'], actor=actor)['task']})
                 return response(200, {'ok': True, 'task': registry_owner.query(task_id=payload['id'], actor=actor)['task']})
             device = self._device(device, payload, actor, require_present=False)
             if device is None or not payload.get('target_id') and (not device.serial or payload.get('serial') != device.serial):

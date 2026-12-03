@@ -699,6 +699,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		}
 		var pending []recovery
 		var interruptedProbes []string
+		var interruptedPreparations []string
 		for rows.Next() {
 			var id string
 			row := request{Event: "restart"}
@@ -712,6 +713,10 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 					interruptedProbes = append(interruptedProbes, id)
 					continue
 				}
+			}
+			if row.Kind == flashPrepareKind && metadata.Valid && validFlashPrepareQueueRow(id, metadata.String) {
+				interruptedPreparations = append(interruptedPreparations, id)
+				continue
 			}
 			var binding boardTaskBinding
 			stationTask := desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
@@ -750,6 +755,22 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			return 0, err
 		}
 		now := desktopJournalTime()
+		for _, id := range interruptedPreparations {
+			prepared, state, _, _, err := readFlashPrepare(ctx, tx, id)
+			if err != nil {
+				return 0, err
+			}
+			if state != "running" {
+				return 0, flashPrepareStale
+			}
+			if err := prepared.validateHolds(ctx, tx, "active"); err != nil {
+				return 0, err
+			}
+			request := flashPrepareRequest{Cleanup: !prepared.Issued, Error: interruptedReason}
+			if err := finishFlashPrepare(ctx, tx, request, prepared, "interrupted", now); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedProbes {
 			probe, state, _, err := probeTaskState(ctx, tx, id)
 			if err != nil {
@@ -789,6 +810,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
-		return len(pending) + len(interruptedProbes), nil
+		return len(pending) + len(interruptedProbes) + len(interruptedPreparations), nil
 	})
 }

@@ -113,14 +113,19 @@ def inspection_capabilities(discovery, target_id, generation, serial):
     if serial is not None and row['serial'] != serial:
         raise TaskError('USB flash target board identity changed', 403)
     data = row['document']
+    profile = data.get('profile') or {}
+    inventory = (data.get('supported') is True and bool(row.get('serial')) and bool(discovery.argv)
+                 and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
+                 and getattr(discovery.executor, 'supports_storage_metadata', False)
+                 and getattr(discovery.executor, 'supports_nor_snapshot', False))
     return dict(discovery.public(row), board_serial=row['serial'] or '', binding_revision=1,
-                profile=(data.get('profile') or {}).get('id', ''),
+                profile=profile.get('id', ''),
                 control={'provider': 'manual', 'node': 'local'}, console={'provider': 'none'},
                 executor={'provider': 'goflash', 'node': 'local', 'endpoint': 'auto-' + target_id},
                 storages=(data.get('inspection') or {}).get('storages', []),
                 maintenance=discovery.registry_owner.flash_probe('holds', target_id=target_id),
                 modes=[], verification=[], artifacts=[], can_upload=False, reset_required=False,
-                supported=False, reason='This registry owner supports USB capability inspection only',
+                supported=False, reason='This registry owner supports read-only USB inspection',
                 readback_supported=False, reset_after_supported=False, preparable=False,
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
-                storage_inventory_supported=False, ram_boot_supported=False)
+                storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False)

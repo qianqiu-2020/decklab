@@ -61,6 +61,7 @@ type registryReply struct {
 	FlashObservation *flashObservationReply  `json:"flash_observation,omitempty"`
 	FlashProbe       *flashProbeReply        `json:"flash_probe,omitempty"`
 	TitanxEvidence   *titanxEvidenceReply    `json:"titanx_evidence,omitempty"`
+	FlashPrepare     *flashPrepareReply      `json:"flash_prepare,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -95,6 +96,7 @@ type boardRegistryHandlers struct {
 	observeFlash   func(context.Context, flashObservationRequest) (flashObservationReply, error)
 	probeFlash     func(context.Context, flashProbeRequest) (flashProbeReply, error)
 	titanxEvidence func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
+	prepareFlash   func(context.Context, flashPrepareRequest) (flashPrepareReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -204,6 +206,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			probeFlash: func(ctx context.Context, request flashProbeRequest) (flashProbeReply, error) {
 				return flashProbeJournal(ctx, conn, request)
 			},
+			prepareFlash: func(ctx context.Context, request flashPrepareRequest) (flashPrepareReply, error) {
+				return flashPrepareJournal(ctx, conn, request)
+			},
 		}
 	}
 	if desktopEnabled && boardEnabled {
@@ -238,13 +243,14 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
 				return false, err
 			}
-		case kind == flashProbeKind && boardEnabled && request.Operation == "cancel":
+		case (kind == flashProbeKind || kind == flashPrepareKind) && boardEnabled && request.Operation == "cancel":
 			var document string
 			err := conn.QueryRowContext(ctx, "SELECT document FROM flash_details WHERE task_id=?", request.TaskID).
 				Scan(&document)
 			var probe flashProbeDetails
-			if errors.Is(err, sql.ErrNoRows) || err == nil && (json.Unmarshal([]byte(document), &probe) != nil ||
-				!probe.valid(request.TaskID)) {
+			probeValid := kind == flashProbeKind && json.Unmarshal([]byte(document), &probe) == nil && probe.valid(request.TaskID)
+			prepareValid := kind == flashPrepareKind && validFlashPrepareQueueRow(request.TaskID, document)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !probeValid && !prepareValid {
 				return false, &QueueFailure{404, "task not found"}
 			}
 			if err != nil {
@@ -313,7 +319,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			switch header.Operation {
 			case "board-state":
 				requestLimit = maxSerialResultBytes + MaxRegistryRequestBytes
-			case "board-identity", "transfer-state":
+			case "board-identity", "transfer-state", "flash-prepare":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
@@ -378,6 +384,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	switch header.Operation {
+	case "flash-prepare":
+		var request struct {
+			registryHeader
+			flashPrepareRequest
+		}
+		if board == nil || board.prepareFlash == nil || decoder.Decode(&request) != nil {
+			return reply, nil
+		}
+		result, err := board.prepareFlash(ctx, request.flashPrepareRequest)
+		if err == nil {
+			reply.FlashPrepare = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "flash-probe":
 		var request struct {
 			registryHeader
@@ -753,7 +772,8 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil ||
 			reply.Artifact != nil && reply.Artifact.Mutation ||
 			reply.FlashObservation != nil && reply.FlashObservation.Seen != nil ||
-			reply.FlashProbe != nil && reply.FlashProbe.Changed != nil {
+			reply.FlashProbe != nil && reply.FlashProbe.Changed != nil ||
+			reply.FlashPrepare != nil && (reply.FlashPrepare.Changed != nil || reply.FlashPrepare.Replayed != nil) {
 			return errors.New("cannot acknowledge registry transition")
 		}
 		failure := readFailure(503, "task receipt unavailable")

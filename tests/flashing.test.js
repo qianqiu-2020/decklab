@@ -3269,6 +3269,37 @@ test('unified storage read starts once from full mode and requests system metada
   h.get('fl-read-nor').click();assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('read-only storage uses the prepared USB generation without re-probing or enabling writes', async () => {
+  const h = harness();
+  h.api.open(norTarget);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const readOnly = {...capabilities, supported:false, nor_workspace_supported:false,
+    storage_inventory_supported:true, storage_inventory_only:true, modes:[], artifacts:[]};
+  h.take('/api/flash-target').resolve({target:norTarget,capabilities:readOnly}); await drain();
+  assert.equal(h.get('fl-read-nor').disabled,false);
+  h.get('fl-read-nor').click();
+  const request = h.take('/api/task-start');
+  assert.equal(request.payload.kind,'nor-backup');
+  assert.equal(request.payload.read_system,true);
+  assert.equal(request.payload.inventory_only,true);
+  assert.equal(request.payload.include_versions,true);
+  const replacement = {...norTarget,target_generation:'prepared-read-only-generation'};
+  request.resolve({task:{id:'read-only-inventory',kind:'flash',state:'completed',request_id:request.payload.request_id,
+    result:{target_generation:replacement.target_generation},
+    flash:{operation:'storage-inventory',storage_inventory_only:true,
+      storage_inventory:{storages:[{id:'nvme:0',size:200,capacity_verified:true}],read_only:true}}}});
+  await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[replacement]}); await drain();
+  const readback = h.take('/api/flash-capabilities?');
+  assert.equal(new URL(readback.url, 'https://decklab.example').searchParams.get('target_generation'),
+    replacement.target_generation);
+  assert.equal(readback.payload,undefined);
+  readback.resolve({...readOnly,storage_inventory_only:false}); await drain();
+  assert.equal(h.get('fl-plan').disabled,true);
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-target'),false);
+});
+
 test('K1 NOR reads automatically on entering partition mode and requires verification', async () => {
   const h = harness();
   h.api.open(norTarget);

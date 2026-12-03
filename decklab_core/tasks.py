@@ -1182,6 +1182,27 @@ class TaskManager:
 
     def run_native_flash_probe(self, task_id, actor, accept, run, worker_not_started):
         """The synchronous HTTP caller waits on an ordinary drain-tracked worker."""
+        _, worker, result = self._start_native_flash_worker(task_id, actor, accept, run, worker_not_started)
+        worker.join()
+        value, error = result[0]
+        if error is not None:
+            raise error
+        return value
+
+    def start_native_flash_prepare(self, task_id, actor, accept, run, worker_not_started, replay):
+        def execute(context):
+            try:
+                run(context)
+            except RegistryUnavailable:
+                logging.getLogger(__name__).warning('Task %s lost its native flash preparation receipt', context.id)
+
+        original, _, _ = self._start_native_flash_worker(task_id, actor, accept, execute, worker_not_started, replay)
+        try:
+            return self.store.get(original)
+        except RegistryUnavailable as error:
+            raise RegistryOutcomeUnknown(original, 'flash-prepare') from error
+
+    def _start_native_flash_worker(self, task_id, actor, accept, run, worker_not_started, replay=None):
         context = TaskContext(task_id, self.store, lambda: self._check_actor(actor))
         result = []
 
@@ -1196,12 +1217,18 @@ class TaskManager:
 
         with self._lock:
             self._check_actor(actor)
+            if replay is not None:
+                original = replay()
+                if original is not None:
+                    return original, None, None
             if self._closing:
                 raise TaskError('collector is stopping', 503)
             if len(self._active) >= self.max_active:
                 raise TaskError('too many active tasks', 429)
-            accept()
-            worker = threading.Thread(target=invoke, daemon=True, name='flash-capability-probe')
+            admission = accept()
+            if admission is not None and admission['replayed']:
+                return admission['task_id'], None, None
+            worker = threading.Thread(target=invoke, daemon=True, name='flash-inspection')
             self._active[task_id] = (context, worker)
             try:
                 worker.start()
@@ -1209,13 +1236,9 @@ class TaskManager:
                 if worker.ident is None:
                     self._active.pop(task_id, None)
                     worker_not_started()
-                    raise TaskError('USB capability probe worker could not start', 503) from None
+                    raise TaskError('USB inspection worker could not start', 503) from None
                 raise
-        worker.join()
-        value, error = result[0]
-        if error is not None:
-            raise error
-        return value
+        return task_id, worker, result
 
     def _run(self, context, run):
         entered = False

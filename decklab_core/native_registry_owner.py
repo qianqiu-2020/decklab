@@ -72,6 +72,17 @@ _FLASH_PROBE_ERRORS = {
           'confirm that the original flashing process has stopped and provide a reason'),
     423: ('board or flash endpoint is reserved by another operation', *_BOARD_DENIALS),
 }
+_FLASH_PREPARE_ERRORS = {
+    400: ('invalid USB storage inventory request',),
+    403: ('USB storage inventory requires the web owner',),
+    409: ('USB storage inventory task or attachment changed',
+          'USB storage inventory requires a verified K3 flashing profile',
+          'flash USB target generation or identity changed',
+          'conflicting USB board identity; resolve the duplicate before probing'),
+    413: ('USB storage inventory receipt is too large',),
+    423: ('USB storage inventory endpoint is already reserved', *_BOARD_DENIALS),
+    502: ('flashing discovery returned an invalid USB selector',),
+}
 
 
 def _unavailable():
@@ -275,7 +286,7 @@ class NativeRegistryOwner:
             raise TaskError(_ERRORS[400], 400) from None
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
-                 'flash-probe': MAX_FLASH_PROBE}.get(request['operation'], MAX_REQUEST)
+                 'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE}.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -317,6 +328,8 @@ class NativeRegistryOwner:
                 if operation == 'flash-observation' and reply.get('detail') in _FLASH_OBSERVATION_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):
+                    raise TaskError(reply['detail'], status)
+                if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
                                                     'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
@@ -376,6 +389,8 @@ class NativeRegistryOwner:
                     probe = reply.get('flash_probe')
                     if not isinstance(probe, dict) or probe.keys() != {'changed'} or probe['changed'] is not True:
                         self._abort()
+                elif operation == 'flash-prepare' and not self._flash_prepare_ack(reply, params['action']):
+                    self._abort()
                 return reply
             except TaskError as error:
                 if isinstance(error, RegistryUnavailable) and mutates:
@@ -555,6 +570,40 @@ class NativeRegistryOwner:
         if (self._closed or proc is None or proc.poll() is not None
                 or not self._station_held() or not self._same_registry()):
             raise _unavailable()
+
+    def flash_prepare(self, action, **params):
+        self._require_board_runtime()
+        return self._call('flash-prepare', dict(params, action=action),
+                          mutates=action not in ('match', 'events'))['flash_prepare']
+
+    @staticmethod
+    def _flash_prepare_ack(reply, action):
+        prepared = reply.get('flash_prepare')
+        if not isinstance(prepared, dict):
+            return False
+        task_id = prepared.get('task_id')
+        valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
+        if action == 'match':
+            return prepared.keys() == {'task_id'} and (task_id is None or valid_id)
+        if action == 'accept':
+            return prepared.keys() == {'task_id', 'replayed'} and valid_id and type(prepared['replayed']) is bool
+        if task_id is not None:
+            return False
+        if action == 'events':
+            events = prepared.get('events')
+            return (isinstance(events, dict) and set(events) == {'events', 'next_cursor', 'has_more', 'gap'}
+                    and isinstance(events['events'], list) and len(events['events']) <= 100
+                    and all(isinstance(event, dict) for event in events['events'])
+                    and type(events['next_cursor']) is int and type(events['has_more']) is bool
+                    and type(events['gap']) is bool)
+        if prepared.get('changed') is not True:
+            return False
+        if action == 'handoff':
+            generation = prepared.get('generation')
+            return isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))
+        if action == 'recover':
+            return isinstance(prepared.get('workspace', ''), str)
+        return True
 
     @staticmethod
     def _flash_snapshot_ack(reply, params):
