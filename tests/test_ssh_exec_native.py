@@ -88,6 +88,7 @@ class NativeSSHExecTests(unittest.TestCase):
         station = adb_native.StationAdbWorker()
         ctx.callback(station.close)
         ctx.enter_context(patch.object(adb_native, '_worker', station))
+        ctx.enter_context(patch('decklab_core.native_binary.bundled_gateway', return_value=self.gateway))
         ctx.enter_context(patch('decklab_core.ssh_exec_native.bundled_gateway', return_value=self.gateway))
         ctx.enter_context(patch('decklab_core.ssh_command.ssh_address', return_value='127.0.0.1'))
         ctx.enter_context(patch('decklab_core.platform_tools.adb_executable', return_value=None))

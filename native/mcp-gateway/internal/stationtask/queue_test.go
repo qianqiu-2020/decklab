@@ -49,6 +49,27 @@ func TestDurableQueuePlans(t *testing.T) {
 	}
 }
 
+func TestTaskDispatchRequiresAnUncancelledRunningRow(t *testing.T) {
+	tests := []struct {
+		row  issueSnapshot
+		want string
+	}{
+		{issueSnapshot{State: "running"}, "issue"},
+		{issueSnapshot{State: "running", CancelRequested: true}, "cancelled"},
+		{issueSnapshot{State: "queued"}, "inactive"},
+		{issueSnapshot{State: "interrupted"}, "inactive"},
+		{issueSnapshot{State: "completed"}, "inactive"},
+	}
+	for _, test := range tests {
+		if action := planIssue(test.row); action != test.want {
+			t.Errorf("dispatch for %+v returned %q, want %q", test.row, action, test.want)
+		}
+	}
+	if _, err := Evaluate(json.RawMessage(`{"event":"issue"}`)); err == nil {
+		t.Fatal("missing dispatch snapshot was accepted")
+	}
+}
+
 func TestDurableQueueRefusesUnresolvedDispatch(t *testing.T) {
 	for _, outcome := range []string{"issued", "observed", "unknown"} {
 		if _, err := planQueue(queueSnapshot{Operation: "claim", State: "queued", Outcome: outcome}); err == nil {

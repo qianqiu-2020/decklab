@@ -374,6 +374,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"bmc_control":            true,
 		"home_assistant_control": true,
 		"flash_snapshot":         true,
+		"task_issue":             true,
 		"serial_relay":           stationuart.RelayAvailable,
 	}); err != nil {
 		return err

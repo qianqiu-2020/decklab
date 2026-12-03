@@ -22,6 +22,23 @@ type queuePlan struct {
 	Hold    string `json:"hold"`
 }
 
+type issueSnapshot struct {
+	State           string `json:"state"`
+	CancelRequested bool   `json:"cancel_requested"`
+}
+
+func planIssue(row issueSnapshot) string {
+	if row.CancelRequested {
+		return "cancelled"
+	}
+	if row.State != "running" {
+		return "inactive"
+	}
+	// A task can explicitly issue several steps. The durable running state
+	// and cancel flag authorize each step, regardless of the previous outcome.
+	return "issue"
+}
+
 func planQueue(row queueSnapshot) (queuePlan, error) {
 	queued, active := row.State == "queued", row.State == "running"
 	unstarted := queued && row.Outcome == "not-issued" && !row.CleanupUncertain

@@ -1,6 +1,6 @@
 """Open a noninteractive SSH channel to the board verified on the station's USB link."""
 import base64
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from ipaddress import ip_address
 import os
 from pathlib import Path
@@ -22,6 +22,10 @@ from .tasks import TaskError
 
 
 class LoginDenied(TaskError):
+    pass
+
+
+class SSHDispatchUncertain(ConnectionError):
     pass
 
 
@@ -75,8 +79,11 @@ class WindowsSSHCommand:
                 self.stdin = SSHCommandInput(channel)
             else:
                 threading.Thread(target=self.send_input, args=(source,), daemon=True).start()
-        except BaseException:
-            channel.close()
+        except BaseException as error:
+            with suppress(Exception):
+                channel.close()
+            if isinstance(error, Exception):
+                raise SSHDispatchUncertain('SSH exec was not confirmed') from error
             raise
 
     def send_input(self, source):

@@ -96,9 +96,32 @@ def _native_task_policy(payload):
         decision = decide_task_policy(binary, payload)
     except (OSError, RuntimeError, ValueError) as error:
         raise TaskPolicyUnavailable() from error
+    if decision is None and payload.get('event') == 'issue':
+        return None  # Older workers explicitly lack this operation.
     if not isinstance(decision, dict):
         raise TaskPolicyUnavailable()
     return decision
+
+
+def _source_issue_action(row):
+    if row['cancel_requested']:
+        return 'cancelled'
+    return 'issue' if row['state'] == 'running' else 'inactive'
+
+
+def _authorize_issue(row):
+    snapshot = {'state': row['state'], 'cancel_requested': bool(row['cancel_requested'])}
+    decision = _native_task_policy({'event': 'issue', 'issue': snapshot})
+    if decision is None:
+        action = _source_issue_action(snapshot)
+    elif set(decision) == {'action'} and decision['action'] in ('issue', 'cancelled', 'inactive'):
+        action = decision['action']
+    else:
+        raise TaskPolicyUnavailable()
+    if action == 'cancelled':
+        raise TaskCancelled('task cancelled')
+    if action != 'issue':
+        raise TaskError('task is no longer active before dispatch', 409)
 
 
 def _task_decision(event, row, result, *, cancelled=False, entered=False):
@@ -719,12 +742,17 @@ class TaskStore:
         if encoded:
             _check_result_fields(json.loads(encoded))
         with self.store.lock, self.store.db:
-            row = self.store.db.execute('SELECT kind,state,result FROM tasks WHERE id=?', (task_id,)).fetchone()
-            if row is None or row['state'] not in ('queued', 'running'):
+            row = self.store.db.execute('SELECT kind,state,result,cancel_requested FROM tasks WHERE id=?',
+                                        (task_id,)).fetchone()
+            issue = _event == 'issue'
+            if row is None or not issue and row['state'] not in ('queued', 'running'):
                 return False
             old = json.loads(row['result']) if row['result'] is not None else {}
             old_outcome = old.get(_OUTCOME_FIELD, 'unknown') if isinstance(old, dict) else 'unknown'
-            if _event:
+            if issue:
+                _authorize_issue(row)
+                outcome = 'issued'
+            elif _event:
                 transition = _task_decision(_event, row, old, cancelled=_cancelled, entered=_entered)
                 state, outcome = transition['state'], transition['outcome']
             if outcome is not None or encoded is not None:
@@ -744,13 +772,27 @@ class TaskStore:
                     assignments.append(field + '=?'); values.append(value)
             if state in ('failed', 'cancelled'):
                 assignments.append('error=?'); values.append(str(error)[:2048])
-            return bool(self.store.db.execute(
-                'UPDATE tasks SET ' + ','.join(assignments) + " WHERE id=? AND state IN ('queued','running')",
-                (*values, task_id)).rowcount)
+            statement = 'UPDATE tasks SET ' + ','.join(assignments) + ' WHERE id=?'
+            if issue:
+                changed = self.store.db.execute(statement + " AND state='running' AND cancel_requested=0 AND result IS ?",
+                                                (*values, task_id, row['result'])).rowcount
+                if not changed:
+                    current = self.store.db.execute('SELECT cancel_requested FROM tasks WHERE id=?',
+                                                    (task_id,)).fetchone()
+                    if current and current['cancel_requested']:
+                        raise TaskCancelled('task cancelled')
+                    raise TaskError('task changed before dispatch', 409)
+                return True
+            return bool(self.store.db.execute(statement + " AND state IN ('queued','running')",
+                                              (*values, task_id)).rowcount)
 
     def advance(self, task_id, event, *, result=None, error='', cancelled=False, entered=False):
         return self.update(task_id, result=result, error=error, _event=event,
                            _cancelled=cancelled, _entered=entered)
+
+    def issue(self, task_id, result=None):
+        if not self.update(task_id, result=result, _event='issue'):
+            raise TaskError('task not found before dispatch', 404)
 
     def fail_without_policy(self, task_id, error, cancelled, entered):
         with self.store.lock:
@@ -901,10 +943,10 @@ class TaskContext:
     def mark_outcome(self, outcome):
         self.store.update(self.id, outcome=outcome)
 
-    def issued(self):
+    def issued(self, result=None):
         """Persist before entering a transport: loss of receipt must remain unknown."""
         self.check()
-        self.mark_outcome('issued')
+        self.store.issue(self.id, result=result)
 
     def retain_cleanup_failure(self, serial):
         self.store.retain_cleanup_failure(self.id, serial)

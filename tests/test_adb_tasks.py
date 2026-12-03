@@ -12,15 +12,18 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from decklab_core import control_server, web
 from decklab_core.adb_native import NativeAdbCommand, NativeAdbTerminal
 from decklab_core.adb_protocol import read_exact
 from decklab_core.api_contract import ADB_STDIN_MAX_BYTES
 from decklab_core.board_maintenance import maintenance_for
 from decklab_core.device import Device
 from decklab_core.devices import Manager
+from decklab_core.httpd import BoundedThreadingTCPServer
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.transfer_shell import transfer_shell
+from test_connection_access import api_request
 
 
 @unittest.skipUnless(os.name == 'posix' and Path('/proc/sys/kernel/random/boot_id').exists(), 'uses a local shell fixture')
@@ -101,6 +104,29 @@ else:
     def finish(self, mode='success', **payload):
         self.mode.write_text(mode)
         return self.wait_task(self.start_task(**payload))
+
+    @contextmanager
+    def authenticated_tasks(self):
+        class Control(control_server.ControlHandler):
+            auth_token = 'fixture-owner-token'
+            trust_loopback = False
+            agent_tokens = {}
+        with BoundedThreadingTCPServer(('127.0.0.1', 0), web.Handler) as collector, \
+                BoundedThreadingTCPServer(('127.0.0.1', 0), Control) as control:
+            collector.manager, Control.collector_socket = self.manager, collector.server_address
+            threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in (collector, control)]
+            for thread in threads:
+                thread.start()
+            def request(route, payload=None, query=None):
+                return api_request('http://127.0.0.1:%d' % control.server_address[1], route,
+                                   Control.auth_token, payload, query)
+            try:
+                yield request
+            finally:
+                for server in (collector, control):
+                    server.shutdown()
+                for thread in threads:
+                    thread.join(3)
 
     @contextmanager
     def native_worker(self, prepare=None, *, use_default=False):
@@ -322,6 +348,133 @@ else:
             self.assertEqual(peer.recv(5), b'', 'cancelled preparation issued a command')
         self.assertEqual((task['state'], task['outcome']), ('cancelled', 'not-issued'))
         self.assertFalse(maintenance_for(self.manager).holds(self.device.serial))
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_http_cancel_before_dispatch_fence_never_creates_pending_cleanup(self):
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        entered, resume = threading.Event(), threading.Event()
+        store = self.manager.tasks.store
+        issue = store.issue
+        self.mode.write_text('success')
+        payload = dict(self.payload, key=self.device.key)
+
+        def pause_at_fence(*args, **kwargs):
+            entered.set()
+            self.assertTrue(resume.wait(4))
+            return issue(*args, **kwargs)
+
+        with (self.authenticated_tasks() as request,
+              patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='0'),
+              patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              patch('decklab_core.tasks._source_issue_action', side_effect=AssertionError('source dispatch policy')),
+              patch.object(store, 'issue', side_effect=pause_at_fence)):
+            code, started = request('/api/task-start', payload)
+            self.assertEqual(code, 202, started)
+            task_id = started['task']['id']
+            try:
+                self.assertTrue(entered.wait(3))
+                code, cancelled = request('/api/task-cancel', {'id': task_id})
+                self.assertEqual(code, 200, cancelled)
+                self.assertTrue(cancelled['task']['cancel_requested'])
+                self.assertEqual(cancelled['task']['outcome'], 'not-issued')
+            finally:
+                resume.set()
+            self.wait_task(task_id)
+            code, found = request('/api/task', query={'id': task_id})
+            self.assertEqual(code, 200, found)
+            task = found['task']
+            self.assertEqual((task['state'], task['outcome']), ('cancelled', 'not-issued'))
+            self.assertEqual(task['result']['adb_receipt']['state'], 'cancelled')
+            self.assertNotIn('cleanup_confirmed', task['result'])
+            self.assertFalse(maintenance_for(self.manager).holds(self.device.serial))
+            self.assertFalse((self.root / 'commands').exists())
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_http_cancel_after_dispatch_fence_preserves_lost_receipt_without_replay(self):
+        from decklab_core.adb_tasks import AdbCommand
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        fenced, resume = threading.Event(), threading.Event()
+        spawn = AdbCommand.spawn
+        self.mode.write_text('drop')
+        payload = dict(self.payload, key=self.device.key)
+
+        def pause_after_fence(*args):
+            fenced.set()
+            self.assertTrue(resume.wait(4))
+            process = spawn(*args)
+            process.wait(timeout=3)
+            return process
+
+        with (self.authenticated_tasks() as request,
+              patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='0'),
+              patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              patch('decklab_core.tasks._source_issue_action', side_effect=AssertionError('source dispatch policy')),
+              patch.object(AdbCommand, 'spawn', staticmethod(pause_after_fence))):
+            code, started = request('/api/task-start', payload)
+            self.assertEqual(code, 202, started)
+            task_id = started['task']['id']
+            try:
+                self.assertTrue(fenced.wait(3))
+                code, found = request('/api/task', query={'id': task_id})
+                self.assertEqual(code, 200, found)
+                self.assertEqual(found['task']['outcome'], 'issued')
+                self.assertIs(found['task']['result']['cleanup_confirmed'], False)
+                pending = found['task']['result']['adb_receipt']
+                self.assertEqual(pending['state'], 'running')
+                self.assertEqual(pending['serial_window']['connection_id'], self.device.connection_id)
+                self.assertFalse((self.root / 'commands').exists())
+                code, cancelled = request('/api/task-cancel', {'id': task_id})
+                self.assertEqual(code, 200, cancelled)
+                self.assertTrue(cancelled['task']['cancel_requested'])
+            finally:
+                resume.set()
+            self.wait_task(task_id)
+            code, found = request('/api/task', query={'request_id': payload['request_id']})
+            self.assertEqual(code, 200, found)
+            task = found['task']
+            self.assertEqual((task['id'], task['state'], task['outcome']), (task_id, 'failed', 'unknown'))
+            self.assertEqual(task['result']['adb_receipt']['stdout'], 'partial stdout\n')
+            coordinator = maintenance_for(self.manager)
+            self.assertEqual([row['state'] for row in coordinator.holds(self.device.serial)], ['recovery'])
+            code, replay = request('/api/task-start', payload)
+            self.assertEqual(code, 202, replay)
+            self.assertEqual((replay['task']['id'], replay['task']['outcome']), (task_id, 'unknown'))
+            code, recovered = request('/api/task-recovery', {'id': task_id, 'expected_updated': task['updated'],
+                'process_stopped_confirmed': True, 'reason': 'Fixture observed the original command stop'})
+            self.assertEqual(code, 200, recovered)
+            self.assertEqual(recovered['task']['outcome'], 'unknown')
+            self.assertFalse(coordinator.holds(self.device.serial))
+            self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_http_connection_change_during_fence_cannot_run_on_new_generation(self):
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        store = self.manager.tasks.store
+        issue = store.issue
+        self.mode.write_text('success')
+        payload = dict(self.payload, key=self.device.key)
+
+        def replace_connection(*args, **kwargs):
+            issue(*args, **kwargs)
+            self.device.connection_id = 'b' * 24
+
+        with (self.authenticated_tasks() as request,
+              patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='0'),
+              patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              patch.object(store, 'issue', side_effect=replace_connection)):
+            code, started = request('/api/task-start', payload)
+            self.assertEqual(code, 202, started)
+            task_id = started['task']['id']
+            self.wait_task(task_id)
+            code, found = request('/api/task', query={'id': task_id})
+            self.assertEqual(code, 200, found)
+            task = found['task']
+            receipt = task['result']['adb_receipt']
+            self.assertEqual((task['state'], task['outcome'], receipt['state']), ('failed', 'not-issued', 'rejected'))
+            self.assertEqual(receipt['serial_window']['connection_id'], payload['connection_id'])
+            self.assertIs(task['result']['cleanup_confirmed'], True)
+            self.assertFalse(maintenance_for(self.manager).holds(self.device.serial))
+            self.assertFalse((self.root / 'commands').exists())
 
     def test_native_input_read_error_closes_command_and_preserves_artifact(self):
         spool = self.manager.artifacts

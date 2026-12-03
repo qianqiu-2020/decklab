@@ -19,7 +19,9 @@ from .agent_grants import GrantRevoked
 from .flash_store import validate_request
 from .native_binary import bundled_gateway
 from .session_base import valid_ssh_user, valid_ssh_password
-from .ssh_command import LoginDenied, WindowsSSHCommand, command_channel, serial_ssh_identity
+from .ssh_command import (
+    LoginDenied, SSHDispatchUncertain, WindowsSSHCommand, command_channel, serial_ssh_identity,
+)
 from .ssh_exec_native import NativeSshCommandChannel
 from .tasks import TaskCancelled, TaskError
 from .transactions import TransactionError
@@ -96,7 +98,8 @@ class BoardCommand:
         confirmed = True
         receipt = {'command': self.command, 'state': 'checking', 'usb_port': self.port,
                    'stdout': '', 'stderr': '', 'exit_code': None}
-        result = {self.transport.lower() + '_receipt': receipt}
+        receipt_name = self.transport.lower() + '_receipt'
+        result = {receipt_name: receipt}
         if self.reservation_id:
             receipt['reservation_id'] = self.reservation_id
         if self.titanx is not None:
@@ -145,25 +148,41 @@ class BoardCommand:
                     input_stream.seek(0)
                 context.check()
                 self.check_board()
-                receipt['state'] = 'running'
                 if isinstance(channel, NativeAdbCommand):
                     receipt['transport_engine'] = 'native-adb-shell-v2'
                 elif self.transport == 'ADB':
                     receipt['transport_engine'] = 'adb-shell-cli'
                 elif isinstance(channel, NativeSshCommandChannel):
                     receipt['transport_engine'] = 'native-ssh-exec'
-                result['cleanup_confirmed'] = False
-                save()
-                context.issued()
+                command = remote_command(self.command, self.serial, self.boot_id, marker, stdin=claimed)
+                pending = {receipt_name: dict(receipt, state='running'), 'cleanup_confirmed': False}
                 try:
-                    command = remote_command(self.command, self.serial, self.boot_id, marker, stdin=claimed)
+                    context.issued(result=pending)
+                except TaskCancelled:
+                    receipt.update(state='cancelled', finished_at=time.time())
+                    save()
+                    raise
+                receipt['state'] = 'running'
+                result['cleanup_confirmed'] = False
+                confirmed = False
+                try:
+                    self.check_board()
+                except TaskError:
+                    receipt.update(state='rejected', finished_at=time.time())
+                    result['cleanup_confirmed'] = True
+                    save('not-issued')
+                    raise
+                try:
                     process = self.spawn(channel, command, input_stream)
+                except SSHDispatchUncertain as error:
+                    receipt.update(state='disconnected', finished_at=time.time())
+                    save()
+                    raise TaskError('SSH 未收到退出回执，请从串口核对原命令', 502) from error
                 except OSError as error:
                     receipt['state'] = 'unavailable'
                     result['cleanup_confirmed'] = True
                     save('not-issued')
                     raise TaskError(f'控制机无法启动 {self.transport}，命令未执行', 409) from error
-                confirmed = False
                 return self.wait(process, context, receipt, result, frame, save)
         except TaskError as error:
             if receipt['state'] == 'checking':

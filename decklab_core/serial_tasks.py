@@ -92,10 +92,9 @@ def start(manager, device, payload, actor):
         def stage(phase):
             nonlocal issued
             if phase == 'sending-probe':
-                context.check()
                 receipt.update(state='running', started_at=time.time(), serial_window=serial_window(device))
+                context.issued(result=dict(result, cleanup_confirmed=False))
                 result['cleanup_confirmed'] = False
-                context.store.update(context.id, result=result, outcome='issued')
                 issued = True
             context.stage(phase)
 

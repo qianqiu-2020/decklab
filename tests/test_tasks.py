@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from decklab_core.storage import Store
-from decklab_core.tasks import TaskContext, TaskError, TaskManager, TaskStore
+from decklab_core.tasks import TaskCancelled, TaskContext, TaskError, TaskManager, TaskStore
 
 TARGET = {'serial': 'SN-ONE', 'connection_id': 'connection-one'}
 
@@ -114,11 +114,14 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(len((Path(self.tmp.name) / '.task-request-hmac.key').read_bytes()), 32)
 
     def test_outcome_is_independent_of_lifecycle_and_internal_metadata_is_hidden(self):
+        observed = threading.Event()
         def run(context):
             context.issued()
             context.mark_outcome('observed')
+            observed.set()
             return {'ok': True}
         task = self.tasks.start('identify', 'agent', '', [TARGET], run, tracks_outcome=True)
+        self.wait(observed)
         self.assertTrue(self.tasks.close())
         record = self.tasks.store.get(task['id'])
         self.assertEqual((record['state'], record['outcome']), ('completed', 'observed'))
@@ -147,6 +150,8 @@ class TaskTests(unittest.TestCase):
                 return {'action': 'create', 'task_id': 'c' * 24}
             if payload['event'] == 'queue' and payload['queue']['operation'] == 'claim':
                 return {'action': 'start', 'state': 'running', 'outcome': 'not-issued', 'hold': 'keep'}
+            if payload['event'] == 'issue':
+                return {'action': 'issue'}
             raise ConnectionError('decision worker stopped')
 
         def run(context):
@@ -185,6 +190,83 @@ class TaskTests(unittest.TestCase):
         maintenance.admission.assert_not_called()
         with self.store.lock:
             self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM flash_resource_holds').fetchone()[0], 0)
+
+    def test_native_dispatch_policy_failure_does_not_save_an_issued_receipt(self):
+        task_id = self.tasks.store.create('adb-command', 'web', '', [TARGET])
+        self.assertTrue(self.tasks.store.claim(task_id, tracks=True))
+        self.tasks.store.update(task_id, result={'before': 'dispatch'})
+        for response in (ConnectionError('issue decision lost'), {'action': 'release'}):
+            with (patch('decklab_core.native_binary.bundled_gateway', return_value=Path('/fixture/gateway')),
+                  patch('decklab_core.tasks._source_issue_action', side_effect=AssertionError('source dispatch policy')),
+                  patch('decklab_core.adb_native.decide_task_policy', side_effect=(response,))):
+                with self.assertRaisesRegex(TaskError, 'native task policy unavailable'):
+                    self.tasks.store.issue(task_id, {'cleanup_confirmed': False})
+            stored = self.tasks.store.get(task_id)
+            self.assertEqual((stored['outcome'], stored['result']), ('not-issued', {'before': 'dispatch'}))
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_native_dispatch_preserves_previous_receipt_and_permits_explicit_next_step(self):
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        task_id = self.tasks.store.create('board-test', 'web', 'page', [TARGET])
+        self.assertTrue(self.tasks.store.claim(task_id, tracks=True))
+        context = TaskContext(task_id, self.tasks.store, tracks_outcome=True)
+        with (patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              patch('decklab_core.tasks._source_issue_action', side_effect=AssertionError('source dispatch policy'))):
+            context.issued(result={'round': 1})
+            context.mark_outcome('observed')
+            context.issued()
+            stored = self.tasks.store.get(task_id)
+            self.assertEqual((stored['state'], stored['outcome'], stored['result']),
+                             ('running', 'issued', {'round': 1}))
+            self.assertTrue(self.tasks.store.request_cancel(task_id))
+            with self.assertRaises(TaskCancelled):
+                context.issued(result={'round': 2})
+            self.assertEqual(self.tasks.store.get(task_id)['result'], {'round': 1})
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_dispatch_compare_and_swap_rejects_cancel_after_native_decision(self):
+        from decklab_core import tasks
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        task_id = self.tasks.store.create('ssh-command', 'agent-a', '', [TARGET])
+        self.assertTrue(self.tasks.store.claim(task_id, tracks=True))
+        self.tasks.store.update(task_id, result={'before': 'dispatch'})
+        second = Store(self.path)
+        self.addCleanup(second.close)
+        selected, commit = threading.Event(), threading.Event()
+        authorize = tasks._authorize_issue
+
+        def pause_after_decision(row):
+            authorize(row)
+            selected.set()
+            self.assertTrue(commit.wait(4))
+
+        with (patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              patch('decklab_core.tasks._source_issue_action', side_effect=AssertionError('source dispatch policy')),
+              patch.object(tasks, '_authorize_issue', side_effect=pause_after_decision), ThreadPoolExecutor(1) as worker):
+            pending = worker.submit(self.tasks.store.issue, task_id, {'cleanup_confirmed': False})
+            try:
+                self.wait(selected)
+                self.assertTrue(TaskStore(second).request_cancel(task_id, 'agent-a'))
+            finally:
+                commit.set()
+            with self.assertRaises(TaskCancelled):
+                pending.result(5)
+        stored = self.tasks.store.get(task_id)
+        self.assertEqual((stored['outcome'], stored['result']), ('not-issued', {'before': 'dispatch'}))
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_OLD_NATIVE_GATEWAY'), 'set the prior native gateway')
+    def test_confirmed_legacy_worker_can_commit_the_dispatch_fence(self):
+        from decklab_core import adb_native, tasks
+        gateway = Path(os.environ['DECKLAB_TEST_OLD_NATIVE_GATEWAY']).resolve()
+        task_id = self.tasks.store.create('serial-command', 'web', 'page', [TARGET])
+        self.assertTrue(self.tasks.store.claim(task_id, tracks=True))
+        with (patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              patch.object(tasks, '_source_issue_action', wraps=tasks._source_issue_action) as source):
+            self.assertFalse(adb_native._worker.supports_task_issue(gateway))
+            self.tasks.store.issue(task_id, {'cleanup_confirmed': False})
+            source.assert_called_once_with({'state': 'running', 'cancel_requested': False})
+        stored = self.tasks.store.get(task_id)
+        self.assertEqual((stored['outcome'], stored['result']), ('issued', {'cleanup_confirmed': False}))
 
     @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
     def test_native_admission_reserves_one_worker_and_same_task_id_through_replay(self):

@@ -17,6 +17,7 @@ type request struct {
 	Entered          bool               `json:"entered"`
 	Admission        *admissionSnapshot `json:"admission"`
 	Queue            *queueSnapshot     `json:"queue"`
+	Issue            *issueSnapshot     `json:"issue"`
 }
 
 type decision struct {
@@ -111,6 +112,12 @@ func Evaluate(payload json.RawMessage) ([]byte, error) {
 			return nil, err
 		}
 		return json.Marshal(result)
+	}
+	if req.Event == "issue" {
+		if req.Issue == nil {
+			return nil, errors.New("missing task dispatch snapshot")
+		}
+		return json.Marshal(map[string]string{"action": planIssue(*req.Issue)})
 	}
 	result, err := decide(req)
 	if err != nil {

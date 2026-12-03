@@ -10,7 +10,9 @@ from unittest.mock import Mock, patch
 
 import paramiko
 
-from decklab_core.ssh_command import command_channel, LoginDenied, serial_ssh_identity, WindowsSSHCommand
+from decklab_core.ssh_command import (
+    command_channel, LoginDenied, serial_ssh_identity, SSHDispatchUncertain, WindowsSSHCommand,
+)
 from decklab_core.tasks import TaskError
 
 
@@ -109,6 +111,15 @@ class CommandChannelTests(unittest.TestCase):
             self.assertEqual(process.wait(), 7)
         self.assertEqual(self.peer.commands, [b'fixture-command'])
         self.assertEqual(self.peer.users, ['fixture'])
+
+    def test_paramiko_loss_after_calling_exec_is_dispatch_uncertain(self):
+        client = Mock()
+        channel = client.get_transport.return_value.open_session.return_value
+        channel.exec_command.side_effect = ConnectionError('fixture lost exec reply')
+        with self.assertRaisesRegex(SSHDispatchUncertain, 'SSH exec was not confirmed'):
+            WindowsSSHCommand(client, 'fixture-command', subprocess.DEVNULL)
+        channel.exec_command.assert_called_once_with('fixture-command')
+        channel.close.assert_called_once_with()
 
     def test_verified_serial_keys_can_establish_ssh_without_adb(self):
         from contextlib import nullcontext

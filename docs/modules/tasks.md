@@ -41,6 +41,14 @@ the existing registry. An exact retry returns its existing task even when all
 workers are occupied. If the decision component is unavailable, new submissions
 fail before they reach an executor. The original task records stay accessible.
 
+Before sending a command or other board action, the packaged station's Go task
+component checks the durable task state and cancellation flag. The collector
+saves the dispatch marker and any available pending receipt together.
+Cancellation recorded before that write prevents dispatch. If a board command
+loses its exit reply after dispatch, its outcome remains unknown and the board
+stays reserved for recovery. The original request ID can retrieve the task
+without running the action again.
+
 ```sh
 python3 decklabctl.py --device riscv-118 task-start identify
 python3 decklabctl.py --device riscv-118 tasks
