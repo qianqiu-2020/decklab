@@ -306,14 +306,14 @@ class DeviceActions:
             except TransferError as error:
                 return response(error.status, {'ok': False, 'error': str(error)})
 
-        native_send = action == 'send' and d.serial and self.manager.store is None
-        if d.serial and action in ('send', 'rescue', 'identify', 'ssh-enable') and not native_send:
+        native_input = action in ('send', 'probe') and d.serial and self.manager.store is None
+        if d.serial and action in ('send', 'rescue', 'identify', 'ssh-enable') and not native_input:
             self.manager.store.event(d.serial, actor, action.rsplit('/', 1)[-1],
                             'request: sid=' + str(payload.get('sid') or 'serial'))
 
         if action == 'send':
             text = str(payload.get('data') or '')
-            if native_send:
+            if native_input:
                 return self._session_send(d, actor, 'serial', text, report_device=True)
             if not text:
                 return response(400, {'error': 'data required'})
@@ -321,7 +321,13 @@ class DeviceActions:
             return response(200 if ok else 503, {'ok': ok, 'error': err, 'dev': d.dev})
 
         if action == 'probe':
-            ok, err = d.send('\r')
+            if native_input:
+                result = self._session_send(d, actor, 'serial', '\r')
+                if result.status != 200:
+                    return result
+                ok, err = result.payload['ok'], result.payload['error']
+            else:
+                ok, err = d.send('\r')
             if ok:
                 d.last_probe = time.time()
                 d.probed += 1

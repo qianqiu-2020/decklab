@@ -1128,6 +1128,27 @@ class HandlerTests(unittest.TestCase):
             handler.do_POST()
         dispatch.assert_called_once_with('/api/send', payload, self.device, 'web')
 
+    def test_native_manual_probe_audits_the_carriage_return(self):
+        self.manager.tasks = SimpleNamespace(registry_owner=SimpleNamespace(supports_board=True, supports_desktop=False))
+        self.manager.store = None
+        self.device.probed = 0
+        self.device.send.return_value = (True, '')
+        self.device.prepare_input_audit.side_effect = [OSError(), 'audit-reference']
+        payload = {'key': 'board-key', 'data': 'not probe input'}
+        with mock.patch('decklab_core.board_ownership.ownership_for', return_value=mock.MagicMock()):
+            refused = self.handler('/api/probe', json.dumps(payload).encode())
+            refused.do_POST()
+            status, result = self.result(refused)
+            self.assertEqual((status, result['code']), (503, 'input-audit-unavailable'))
+            self.device.send.assert_not_called()
+            completed = self.handler('/api/probe', json.dumps(payload).encode())
+            completed.do_POST()
+            status, result = self.result(completed)
+            self.assertEqual((status, result['ok']), (200, True))
+        self.device.send.assert_called_once_with('\r')
+        self.device.record_input.assert_called_once_with('serial', 'web', '\r', audit='audit-reference')
+        self.assertEqual(self.device.probed, 1)
+
     def test_rescue_step_success_requires_new_capture_bytes_to_confirm_recovery(self):
         self.device.operation_lock = threading.Lock()
         self.device.write_lock = threading.Lock()
