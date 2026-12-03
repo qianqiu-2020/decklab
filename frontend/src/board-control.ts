@@ -1,0 +1,173 @@
+/* Board power and boot controls. Capabilities and wiring revisions come from the station. */
+(function (browser: Window) {
+  'use strict';
+
+  const buttons = [
+    {action:'reset', label:'复位板子', icon:'refresh'},
+    {action:'enter-download', label:'进入下载模式', icon:'device-usb'},
+    {action:'power-on', label:'上电', icon:'power'},
+    {action:'power-off', label:'断电', icon:'power-off'},
+  ] as const;
+  type Action = typeof buttons[number]['action'];
+  interface View {key: string; serial?: string; connectionId?: string}
+  interface Wiring {name: string; number: number; revision?: string}
+  interface Hardware {supported?: boolean; actions?: string[]; wiring?: Wiring; slot_handoff?: boolean}
+  interface Capability {scope: string; owner: boolean; actions: Action[]; wiring?: Wiring; handoff?: boolean}
+  interface Selection {
+    view: View & {connectionId: string}; capability: Capability; phase: 'ready' | 'running' | 'failed'; status: string; taskId: string;
+  }
+  interface Options {
+    byId(id: string): HTMLElement;
+    getView(): View | null;
+    fetch: typeof browser.fetch;
+    canBind?(): boolean;
+    onTask?(): void;
+    notice?(message: string, view: View | null, taskId: string): void;
+    openTaskDetails?(view: View | null, id: string): void;
+  }
+  interface Client {
+    request(url: string): Promise<Hardware>;
+    start(payload: {key: string; serial?: string; connection_id?: string; kind: string; actor: 'web'; request_id: string; wiring_revision: string},
+      update: (task: {id: string}) => void): Promise<{control_result?: string}>;
+  }
+  interface FormActions {
+    close(selection: Selection): void;
+    bind(selection: Selection): void;
+    details(selection: Selection): void;
+    submit(selection: Selection, action: Action): void;
+  }
+  const global = browser as Window & {
+    DeckLabTasks: {createClient(fetch: typeof browser.fetch): Client};
+    DeckLabControlSlots: {open(serial?: string, pending?: {key: string; connection_id: string} | null,
+      details?: ((id: string) => void) | null): void};
+  };
+  const {h, Fragment, render} = global.preact;
+
+  function ControlForm({selection, actions, showDetails}: {selection: Selection; actions: FormActions; showDetails: boolean}) {
+    const {capability, view, phase, status} = selection;
+    const wiring = capability.wiring;
+    return h(Fragment, null,
+      h('div', {class:'agent-share-head'}, h('strong', {id:'board-control-title'}, '板卡控制'),
+        h('button', {id:'board-control-close', type:'button', onClick:() => actions.close(selection)}, '关闭')),
+      h('p', {id:'board-control-target', 'data-i18n-ignore':''},
+        (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')),
+      h('button', {id:'board-slot-bind', type:'button', hidden:!capability.owner,
+        onClick:() => actions.bind(selection)}, capability.handoff ? '确认换板接线' : '绑定控制槽位'),
+      h('div', {id:'board-control-actions', role:'group', 'aria-label':'电源与启动'},
+        buttons.map(({action, label, icon}) => h('button', {key:action, id:'board-control-' + action, type:'button',
+          hidden:!capability.actions.includes(action), disabled:phase !== 'ready', onClick:() => actions.submit(selection, action)},
+          h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + icon})), h('span', null, label)))),
+      h('p', {id:'board-control-status', role:'status'}, status,
+        phase === 'failed' && selection.taskId && showDetails ? h('button', {type:'button',
+          onClick:() => actions.details(selection)}, '任务详情') : null));
+  }
+  function scope(view: View | null) {
+    return view?.connectionId ? JSON.stringify([view.key, view.serial || '', view.connectionId]) : '';
+  }
+
+  function create(options: Options) {
+    const $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
+    const dialog = $('board-control-dialog') as HTMLDialogElement;
+    const pending = new Set<string>();
+    let observed: Capability | null = null, active: Selection | null = null, retryCapabilities = false;
+    dialog.textContent = '';
+
+    function owner() { return !!options.canBind?.(); }
+    function current(capability: Capability) {
+      return observed === capability && !!capability.scope && scope(options.getView()) === capability.scope
+        && owner() === capability.owner;
+    }
+    function present(selection: Selection) {
+      return active === selection && current(selection.capability);
+    }
+    function clear() {
+      if (active?.phase === 'failed') retryCapabilities = true;
+      active = null;
+      render(null, dialog);
+    }
+    function close() {
+      if (active) clear();
+      if (dialog.open) dialog.close();
+    }
+    function draw(selection: Selection) {
+      render(h(ControlForm, {selection, actions, showDetails:!!options.openTaskDetails}), dialog);
+    }
+    function refresh(view: View | null) {
+      const key = scope(view), canBind = owner();
+      if (!retryCapabilities && observed?.scope === key && observed.owner === canBind) return;
+      close();
+      const capability: Capability = {scope:key, owner:canBind, actions:[]};
+      observed = capability;
+      retryCapabilities = false;
+      $('b-board-control').hidden = true;
+      $('b-board-slot-bind').hidden = !key || !canBind;
+      if (!view?.serial || !view.connectionId) return;
+      const query = new URLSearchParams({key:view.key, serial:view.serial, connection_id:view.connectionId});
+      client.request('/api/hardware?' + query).then(data => {
+        if (!current(capability)) return;
+        capability.wiring = data.wiring;
+        capability.handoff = data.slot_handoff;
+        capability.actions = data.supported ? buttons.map(item => item.action).filter(action => data.actions?.includes(action)) : [];
+        $('b-board-control').hidden = !capability.actions.length && !canBind;
+        $('b-board-slot-bind').hidden = !canBind || !!capability.wiring && !capability.handoff;
+      }).catch(() => { if (observed === capability) retryCapabilities = true; });
+    }
+    function open() {
+      const view = options.getView(), capability = observed;
+      if (!view?.connectionId || !capability || active || !current(capability) || pending.has(view.connectionId)
+          || (!capability.actions.length && !capability.owner)) return;
+      active = {view:{key:view.key, serial:view.serial, connectionId:view.connectionId}, capability,
+        phase:'ready', status:'', taskId:''};
+      draw(active);
+      dialog.showModal();
+    }
+    function bind(view: View | null) {
+      if (!view?.connectionId || scope(options.getView()) !== scope(view) || !owner()) return;
+      const details = options.openTaskDetails;
+      global.DeckLabControlSlots.open(view.serial, view.serial ? null : {key:view.key, connection_id:view.connectionId},
+        details ? id => details(null, id) : null);
+    }
+    async function submit(selection: Selection, action: Action) {
+      const {view, capability} = selection;
+      if (!present(selection) || selection.phase !== 'ready' || pending.has(view.connectionId) || !capability.actions.includes(action)) return;
+      selection.phase = 'running';
+      selection.status = '正在执行…';
+      pending.add(view.connectionId);
+      draw(selection);
+      try {
+        // The browser may resend a POST after a dropped HTTP connection. Both copies must address one task.
+        const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+          byte => byte.toString(16).padStart(2, '0')).join('');
+        const receipt = await client.start({key:view.key, serial:view.serial, connection_id:view.connectionId,
+          kind:'hardware-' + action, actor:'web', request_id:requestId, wiring_revision:capability.wiring?.revision || ''}, task => {
+          selection.taskId = task.id;
+          if (current(capability)) options.onTask?.();
+        });
+        if (!present(selection)) return;
+        close();
+        options.notice?.(receipt.control_result === 'acknowledged'
+          ? '控制请求已确认，请查看终端启动输出。' : '操作已完成。', options.getView(), selection.taskId);
+      } catch (error) {
+        if (!present(selection)) return;
+        const failure = error as {submissionUnknown?: boolean; message?: string} | null;
+        selection.phase = 'failed';
+        selection.status = failure?.submissionUnknown ? '提交结果未知，请先在任务中检查记录。' : failure?.message || String(error);
+        draw(selection);
+      } finally {
+        pending.delete(view.connectionId);
+      }
+    }
+    const actions: FormActions = {
+      close(selection) { if (active === selection) close(); },
+      bind(selection) { if (present(selection)) bind(selection.view); },
+      details(selection) { if (present(selection) && selection.taskId) options.openTaskDetails?.(options.getView(), selection.taskId); },
+      submit,
+    };
+    $('b-board-control').addEventListener('click', open);
+    $('b-board-slot-bind').addEventListener('click', () => bind(options.getView()));
+    dialog.addEventListener('cancel', close);
+    dialog.addEventListener('close', () => { if (!dialog.open && active) clear(); });
+    return {refresh, close, bind, invalidate() { retryCapabilities = true; refresh(options.getView()); }};
+  }
+  Object.assign(global, {DeckLabBoardControl:{create}});
+})(window);
