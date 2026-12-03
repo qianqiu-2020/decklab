@@ -107,7 +107,7 @@ def run_probe(discovery, target_id, generation, serial, actor, client_id):
     return discovery.public(discovery.get(target_id, generation))
 
 
-def inspection_capabilities(discovery, target_id, generation, serial):
+def inspection_capabilities(discovery, target_id, generation, serial, actor='web'):
     """Read the persisted inspection and its lease without opening hardware."""
     row = discovery.get(target_id, generation)
     if serial is not None and row['serial'] != serial:
@@ -118,7 +118,7 @@ def inspection_capabilities(discovery, target_id, generation, serial):
                  and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
                  and getattr(discovery.executor, 'supports_storage_metadata', False)
                  and getattr(discovery.executor, 'supports_nor_snapshot', False))
-    return dict(discovery.public(row), board_serial=row['serial'] or '', binding_revision=1,
+    result = dict(discovery.public(row), board_serial=row['serial'] or '', binding_revision=1,
                 profile=profile.get('id', ''),
                 control={'provider': 'manual', 'node': 'local'}, console={'provider': 'none'},
                 executor={'provider': 'goflash', 'node': 'local', 'endpoint': 'auto-' + target_id},
@@ -129,3 +129,24 @@ def inspection_capabilities(discovery, target_id, generation, serial):
                 readback_supported=False, reset_after_supported=False, preparable=False,
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
                 storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False)
+    if (actor == 'web' and bool(row['serial']) and data.get('supported') is True and profile
+            and data.get('mode') != 'bootrom' and not discovery.manager.board_registry.has_conflict(row['serial'])):
+        from .image_workspaces import public_directory_info
+        from .native_flash_preview import ready_loader
+        binding = discovery.binding(target_id, generation)
+        artifacts = discovery.manager.artifacts
+        if artifacts is not None and ready_loader(binding):
+            rows = discovery.registry_owner.transfer_artifact('scan', scan='flash-ready', after='')['rows']
+            for value in rows:
+                source = value['artifact']
+                item = {key: source[key] for key in ('id', 'name', 'size', 'sha256')}
+                item.update(public_directory_info(artifacts._path(source['id'], '.bin')))
+                result['artifacts'].append(item)
+            readback = bool(result['storages']) and all(
+                storage.get('verify') is True for storage in result['storages'])
+            result.update(supported=True, reason='', modes=data.get('modes') or ['full'], can_upload=True,
+                          readback_supported=readback, verification={'required': readback},
+                          reset_after_supported=bool(getattr(discovery.executor, 'supports_reset_after', False)),
+                          skip_verification_supported=bool(getattr(discovery.executor, 'supports_skip_verification', False)),
+                          image_preparation_supported=bool(getattr(discovery.executor, 'supports_image_preparation', False)))
+    return result

@@ -738,8 +738,9 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		}
 		var pending []recovery
 		var interruptedProbes []string
-		var interruptedPreparations []string
+		var interruptedPreparations, interruptedExecutions []string
 		var interruptedImages []string
+		var interruptedPreviews []string
 		for rows.Next() {
 			var id string
 			row := request{Event: "restart"}
@@ -753,6 +754,14 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 					interruptedProbes = append(interruptedProbes, id)
 					continue
 				}
+			}
+			if row.Kind == flashPrepareKind && metadata.Valid && validFlashExecuteQueueRow(id, metadata.String) {
+				interruptedExecutions = append(interruptedExecutions, id)
+				continue
+			}
+			if row.Kind == flashPreviewKind && metadata.Valid && validFlashPreviewQueueRow(id, metadata.String) {
+				interruptedPreviews = append(interruptedPreviews, id)
+				continue
 			}
 			if row.Kind == flashPrepareKind && metadata.Valid && validFlashPrepareQueueRow(id, metadata.String) {
 				interruptedPreparations = append(interruptedPreparations, id)
@@ -803,8 +812,18 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			return 0, err
 		}
 		now := desktopJournalTime()
+		for _, id := range interruptedPreviews {
+			if err := restartFlashPreview(ctx, tx, id, now); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedImages {
 			if err := restartImagePreparation(ctx, tx, id); err != nil {
+				return 0, err
+			}
+		}
+		for _, id := range interruptedExecutions {
+			if err := restartFlashExecute(ctx, tx, id, now); err != nil {
 				return 0, err
 			}
 		}
@@ -863,6 +882,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
-		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedImages), nil
+		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedExecutions) + len(interruptedImages) + len(interruptedPreviews), nil
 	})
 }

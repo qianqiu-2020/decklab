@@ -65,6 +65,7 @@ type registryReply struct {
 	FlashProbe       *flashProbeReply        `json:"flash_probe,omitempty"`
 	TitanxEvidence   *titanxEvidenceReply    `json:"titanx_evidence,omitempty"`
 	FlashPrepare     *flashPrepareReply      `json:"flash_prepare,omitempty"`
+	FlashPreview     *flashPreviewReply      `json:"flash_preview,omitempty"`
 	ImageDownload    *imageDownloadReply     `json:"image_download,omitempty"`
 	ImagePrepare     *imagePrepareReply      `json:"image_prepare,omitempty"`
 }
@@ -102,6 +103,7 @@ type boardRegistryHandlers struct {
 	probeFlash     func(context.Context, flashProbeRequest) (flashProbeReply, error)
 	titanxEvidence func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
 	prepareFlash   func(context.Context, flashPrepareRequest) (flashPrepareReply, error)
+	previewFlash   func(context.Context, flashPreviewRequest) (flashPreviewReply, error)
 	imageDownload  func(context.Context, imageDownloadRequest) (imageDownloadReply, error)
 	imagePrepare   func(context.Context, imagePrepareRequest) (imagePrepareReply, error)
 }
@@ -222,6 +224,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			prepareFlash: func(ctx context.Context, request flashPrepareRequest) (flashPrepareReply, error) {
 				return flashPrepareJournal(ctx, conn, request)
 			},
+			previewFlash: func(ctx context.Context, request flashPreviewRequest) (flashPreviewReply, error) {
+				return flashPreviewJournal(ctx, conn, request)
+			},
 		}
 	}
 	if desktopEnabled && boardEnabled {
@@ -261,14 +266,15 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
 				return false, err
 			}
-		case (kind == flashProbeKind || kind == flashPrepareKind) && boardEnabled && request.Operation == "cancel":
+		case (kind == flashProbeKind || kind == flashPrepareKind || kind == flashPreviewKind) && boardEnabled && request.Operation == "cancel":
 			var document string
 			err := conn.QueryRowContext(ctx, "SELECT document FROM flash_details WHERE task_id=?", request.TaskID).
 				Scan(&document)
 			var probe flashProbeDetails
 			probeValid := kind == flashProbeKind && json.Unmarshal([]byte(document), &probe) == nil && probe.valid(request.TaskID)
 			prepareValid := kind == flashPrepareKind && validFlashPrepareQueueRow(request.TaskID, document)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && !probeValid && !prepareValid {
+			previewValid := kind == flashPreviewKind && validFlashPreviewQueueRow(request.TaskID, document)
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !probeValid && !prepareValid && !previewValid {
 				return false, &QueueFailure{404, "task not found"}
 			}
 			if err != nil {
@@ -339,6 +345,8 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxSerialResultBytes + MaxRegistryRequestBytes
 			case "image-prepare", "image-download":
 				requestLimit = maxImageTaskRequestBytes
+			case "flash-preview":
+				requestLimit = maxFlashPreviewRequestBytes
 			case "board-identity", "transfer-state", "flash-prepare":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
@@ -458,6 +466,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		result, err := board.prepareFlash(ctx, request.flashPrepareRequest)
 		if err == nil {
 			reply.FlashPrepare = &result
+		}
+		return mutationReply(ctx, reply, err)
+	case "flash-preview":
+		var request struct {
+			registryHeader
+			flashPreviewRequest
+		}
+		if board == nil || board.previewFlash == nil || decoder.Decode(&request) != nil {
+			return reply, nil
+		}
+		result, err := board.previewFlash(ctx, request.flashPreviewRequest)
+		if err == nil {
+			reply.FlashPreview = &result
 		}
 		return mutationReply(ctx, reply, err)
 	case "flash-probe":

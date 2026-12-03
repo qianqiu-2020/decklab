@@ -14,7 +14,7 @@ from .board_maintenance import maintenance_for
 from .flash_store import AUDIT_EVENTS, FlashStore
 from .protocol import stock_os_id
 from .results import response
-from .tasks import RegistryOutcomeUnknown, TaskCancelled, TaskError
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 from .transactions import TransactionError
 
 
@@ -336,7 +336,8 @@ class FlashActions:
     def _target(self, device, actor, payload=None):
         if payload and payload.get('target_id'):
             device = self._device(device, payload, actor)
-            if device.serial and self.manager.store.has_conflict(device.serial):
+            registry = getattr(self.manager, 'board_registry', self.manager.store)
+            if device.serial and registry.has_conflict(device.serial):
                 raise TaskError('resolve the board identity conflict before flashing', 409)
             if payload.get('mode') and payload['mode'] not in device.row['document'].get('modes', []):
                 raise TaskError('selected USB device does not provide that flashing mode', 409)
@@ -360,7 +361,7 @@ class FlashActions:
                 if target_id is None:
                     raise TaskError('select a USB target to read its verified capabilities', 503)
                 from .native_flash_probe import inspection_capabilities
-                return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation, serial))
+                return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation, serial, actor))
             target = None
             discovery = _discovery(self.manager)
             if target_id is not None:
@@ -535,7 +536,8 @@ class FlashActions:
         return output
 
     def _make_plan(self, binding, executor, intent, actor, serial, check=lambda: None, task_id=None,
-                   inspection_scope=None, prepared=None, previous_device=None, baseline_record=None, on_event=None):
+                   inspection_scope=None, prepared=None, previous_device=None, baseline_record=None, on_event=None,
+                   put_plan=None, artifact_task_id=None):
         if intent.get('reset_after') and not getattr(executor, 'supports_reset_after', False):
             raise TaskError('刷机执行器不支持刷后自动复位')
         if prepared is not None and hasattr(executor, 'check_plan'):
@@ -559,7 +561,7 @@ class FlashActions:
                 result['execution_device'] = dict(binding.device)
         else:
             with ExitStack() as stack:
-                artifacts = self._artifacts(intent, actor, serial, stack, task_id, check, on_event)
+                artifacts = self._artifacts(intent, actor, serial, stack, artifact_task_id or task_id, check, on_event)
                 _check_package_chip(binding, artifacts.values(), getattr(self.manager, 'image_preparations', None), actor)
                 selections = [dict(storage=value['storage'], partition=value['partition'],
                                    artifact=artifacts[value['artifact_id']]) for value in intent['selections']]
@@ -587,7 +589,8 @@ class FlashActions:
                         error.artifact_ids = sorted(artifacts)
                     raise
         try:
-            return self._store_plan(binding, intent, actor, serial, result, task_id, prepared or baseline_record, check)
+            return self._store_plan(binding, intent, actor, serial, result, task_id, prepared or baseline_record, check,
+                                    put_plan=put_plan)
         except BaseException:
             if (prepared is None and isinstance(result, dict) and result.get('workspace')
                     and hasattr(executor, 'cleanup_plan')):
@@ -597,7 +600,7 @@ class FlashActions:
                     pass
             raise
 
-    def _store_plan(self, binding, intent, actor, serial, result, task_id, prepared=None, check=lambda: None):
+    def _store_plan(self, binding, intent, actor, serial, result, task_id, prepared=None, check=lambda: None, *, put_plan=None):
         if not isinstance(result, dict):
             raise TaskError('invalid flash executor plan', 502)
         if type(result.get('requires_prepare', False)) is not bool:
@@ -633,7 +636,7 @@ class FlashActions:
         if backup and not profile.get('system_storage') and not any(value.get('physical_device') for value in storages):
             from .nor_backups import compare_payloads
             metadata = compare_payloads(self.manager.artifacts, backup, metadata, actor, serial, check)
-        return self.store.put_plan({
+        return (put_plan or self.store.put_plan)({
             'actor': actor, 'serial': serial, 'binding_revision': _binding_revision(binding),
             'target_id': binding.target_id or None, 'target_generation': binding.target_generation or None,
             'binding_digest': (prepared or {}).get('binding_digest') or _binding_digest(binding), 'intent': intent,
@@ -682,6 +685,9 @@ class FlashActions:
                     'artifact_id', 'firmware_artifact_id', 'firmware_table', 'mode', 'selections', 'verify', 'target_storage', 'reset_after', 'loader_source', 'skip_ec',
                     'target_id', 'target_generation', 'request_id'}:
                 raise TaskError('invalid flash plan request')
+            if getattr(self.manager.tasks, 'registry_owner', None) is not None:
+                from .native_flash_preview import start as start_preview
+                return start_preview(self, payload, actor)
             device = self._device(device, payload, actor)
             binding, executor = self._target(device, actor, payload)
             if 'binding_revision' in payload and (type(payload['binding_revision']) is not int
@@ -1188,14 +1194,26 @@ class FlashActions:
             if payload.get('target_id'):
                 identity.update(target_id=payload['target_id'], target_generation=payload.get('target_generation'))
             input_digest = _digest(identity)
-            previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
+            owner = getattr(self.manager.tasks, 'registry_owner', None)
+            if owner is not None:
+                if actor != 'web' or not payload.get('target_id'):
+                    raise TaskError('ordinary flashing requires an already verified local USB board', 409)
+                from . import native_flash_execution
+                previous = native_flash_execution.match(owner, actor, payload.get('request_id'), input_digest)
+            else:
+                previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
             if previous:
                 return response(202, {'ok': True, 'task': self.manager.tasks.store.get(previous)})
             device = self._device(device, payload, actor)
             binding, executor = self._target(device, actor, payload)
             serial = device.serial
-            record = self.store.get_plan(payload.get('plan_id'), actor, serial,
-                                         target_id=binding.target_id or None)
+            if owner is not None:
+                record = owner.flash_prepare('execute-plan', actor=actor, plan_id=payload.get('plan_id'),
+                                            serial=serial, target_id=binding.target_id,
+                                            generation=binding.target_generation)['plan']
+            else:
+                record = self.store.get_plan(payload.get('plan_id'), actor, serial,
+                                             target_id=binding.target_id or None)
             if (type(payload.get('binding_revision')) is not int
                     or payload['binding_revision'] != _binding_revision(binding)
                     or record['binding_revision'] != _binding_revision(binding)
@@ -1217,18 +1235,21 @@ class FlashActions:
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             operation = FlashOperation(self, binding, executor, record, actor)
+            details = {'plan_id': record['plan_id'], 'plan_digest': record['digest'],
+                       'retain_backup': payload.get('retain_backup', False),
+                       'temporary_snapshot': payload.get('temporary_snapshot', False),
+                       'workspace': record.get('workspace'),
+                       'source_workspaces': record.get('source_workspaces', []),
+                       'target_id': binding.target_id, 'target_generation': binding.target_generation,
+                       'binding_revision': record['binding_revision'], 'executor': binding.endpoint,
+                       'attempt_id': operation.attempt_id, 'write_result': 'not-started',
+                       'verify_result': 'not-started', 'boot_result': 'not-requested',
+                       'plan': self._preview(record)}
+            if owner is not None:
+                return native_flash_execution.start(self, payload, operation, details, client, input_digest)
             task = self.manager.tasks.start_board('flash', actor, client, serial, operation.run,
                 request_id=payload.get('request_id'), input_digest=input_digest,
-                details={'plan_id': record['plan_id'], 'plan_digest': record['digest'],
-                         'retain_backup': payload.get('retain_backup', False),
-                         'temporary_snapshot': payload.get('temporary_snapshot', False),
-                         'workspace': record.get('workspace'),
-                         'source_workspaces': record.get('source_workspaces', []),
-                         'target_id': binding.target_id, 'target_generation': binding.target_generation,
-                         'binding_revision': record['binding_revision'], 'executor': binding.endpoint,
-                         'attempt_id': operation.attempt_id, 'write_result': 'not-started',
-                         'verify_result': 'not-started', 'boot_result': 'not-requested',
-                         'plan': self._preview(record)}, resources=_resources(binding),
+                details=details, resources=_resources(binding),
                 maintenance=maintenance_for(self.manager), target_id=binding.target_id or None,
                 target_generation=binding.target_generation or None)
             return response(202, {'ok': True, 'task': task})
@@ -1279,11 +1300,16 @@ class FlashActions:
                 runtime = self.manager.tasks
                 task = registry_owner.query(task_id=payload.get('id'), actor=actor, target_id=payload['target_id'])['task']
                 prepared = (task.get('flash') or {}).get('native_prepare') == 'native-storage-inventory-v1'
+                executing = (task.get('flash') or {}).get('native_execute') == 'native-ready-flash-v1'
+                preview = (task.get('flash') or {}).get('native_preview') == 'native-ready-flash-preview-v1'
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
                                    attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
                                    reason=payload.get('reason'), worker_active=payload.get('id') in runtime._active)
-                    if prepared:
+                    if executing or preview:
+                        from .native_flash_execution import recover
+                        result = recover(self.manager, task['id'], options, preview=preview)
+                    elif prepared:
                         result = registry_owner.flash_prepare('recover', **options)
                     else:
                         registry_owner.flash_probe('recover', **options)
@@ -1506,6 +1532,12 @@ class FlashActions:
         try:
             if set(payload) - {'id', 'action', 'key', 'serial', 'actor', 'client_id', 'target_id', 'target_generation'}:
                 raise TaskError('invalid skip verification request')
+            owner = getattr(self.manager.tasks, 'registry_owner', None)
+            if owner is not None:
+                task = self._owned_task(payload.get('id'), actor, payload.get('serial'))
+                owner.flash_prepare('execute-skip', task_id=task['id'], actor=actor, target_id=payload.get('target_id'),
+                                    generation=payload.get('target_generation'))
+                return response(200, {'ok': True, 'task': self.manager.tasks.store.get(task['id'])})
             with self.manager.store.lock:
                 task = self._owned_task(payload.get('id'), actor, payload.get('serial'))
                 if task['kind'] != 'flash':
@@ -1532,6 +1564,8 @@ class FlashActions:
         if isinstance(payload, dict) and payload.get('action') == 'boot-priority':
             return self.boot_priority(payload, actor)
         try:
+            if getattr(self.manager.tasks, 'registry_owner', None) is not None:
+                raise TaskError('prepared partition selection is unavailable with this registry owner', 503)
             if not isinstance(payload, dict) or set(payload) - {
                     'id', 'key', 'serial', 'actor', 'client_id', 'layout_digest', 'selections',
                     'preview', 'plan_id', 'request_id', 'target_id', 'target_generation',
@@ -1741,16 +1775,21 @@ class FlashOperation:
         self.preparing, self.final_generation = False, None
         self.resolved_serial = record['serial']
         self.attempt_id = secrets.token_hex(12)
+        self.native = None
 
     def run(self, context):
         actions, record = self.actions, self.record
-        store, maintenance = actions.store, maintenance_for(self.manager)
+        store = self.native or actions.store
+        maintenance = None if self.native else maintenance_for(self.manager)
         claimed, cleanup_confirmed, write_started, outcome = [], True, False, {}
         write_progress = None
         submitted_full_review = False
         nor_baseline = None
         def check():
             context.check()
+            if self.native:
+                self.native.check(context.id)
+                return
             from .board_ownership import ownership_for
             ownership = ownership_for(self.manager)
             if ownership is not None:
@@ -1772,6 +1811,11 @@ class FlashOperation:
                 raise TaskError('board identity conflict was detected during flashing', 409)
             if _binding_digest(current) != record['binding_digest']:
                 raise TaskError('flash binding changed during execution', 409)
+        def progress(done, total, phase, **data):
+            if self.native:
+                self.native.progress(context.id, done, total, phase, **data)
+            else:
+                context.progress(done, total, phase, **data)
         def event(value):
             value = _public(value)
             store.append_event(context.id, value)
@@ -1781,10 +1825,10 @@ class FlashOperation:
             done, total = value.get('done', 0), value.get('total', 0)
             if type(done) is int and type(total) is int and 0 <= done and (done <= total
                     or total == 0 and phase == 'reading-system-metadata'):
-                progress = {}
+                data = {}
                 if write_progress is not None and phase == 'writing':
-                    done, total, progress = write_progress.measure(value)
-                context.progress(done, total, phase, **progress)
+                    done, total, data = write_progress.measure(value)
+                progress(done, total, phase, **data)
         self.check = check
         try:
             check()
@@ -1802,7 +1846,7 @@ class FlashOperation:
             for artifact_id in sorted(_source_ids(record['intent'])):
                 self.manager.artifacts.claim(artifact_id, context.id, self.actor, None if self.actor == 'web' else record['serial'])
                 claimed.append(artifact_id)
-            if record['serial']:
+            if record['serial'] and not self.native:
                 self.manager.store.event(record['serial'], self.actor, 'flash-start', context.id)
             if record['requires_prepare']:
                 submitted_full_review = record['executor_plan'].get('confirm_after_prepare') is True
@@ -1918,28 +1962,37 @@ class FlashOperation:
                 if not inspected_nor:
                     raise TaskError('confirmed NOR backup scope is no longer available', 409)
                 self._backup_before(context.id, record, inspected_nor, None, event, check)
-            store.update_details(context.id, {'plan_id': record['plan_id'], 'plan_digest': record['digest'],
-                                             'workspace': record.get('workspace'),
-                                             'source_workspaces': record.get('source_workspaces', []),
-                                             'plan': actions._preview(record), 'write_inspection': _public(record.get('inspection') or {}),
-                                             'payload_candidates': _public(record.get('payload_candidates') or []), 'write_result': 'running'})
+            write_details = {'write_inspection': _public(record.get('inspection') or {}),
+                             'payload_candidates': _public(record.get('payload_candidates') or [])}
+            if not self.native:
+                write_details.update(plan_id=record['plan_id'], plan_digest=record['digest'],
+                                     workspace=record.get('workspace'), source_workspaces=record.get('source_workspaces', []),
+                                     plan=actions._preview(record), write_result='running')
+            store.update_details(context.id, write_details)
             system_os = _system_os(plan, record.get('payload_metadata') or [])
             if system_os is not None:
                 store.update_details(context.id, {'system_os': ''})
-            context.progress(0, 0, 'checking-image')
+            progress(0, 0, 'checking-image')
             from .flash_progress import FlashWriteProgress
             write_progress = FlashWriteProgress(plan)
-            write_started = True
             execution_args = dict(task_id=context.id, attempt_id=self.attempt_id)
             if getattr(self.executor, 'supports_skip_verification', False) and not details.get('k1_nor_only'):
                 store.update_details(context.id, {'can_skip_verification': True})
-                execution_args['skip_verification'] = lambda: store.details(context.id).get('verify_skip_requested') is True
+                def skip_verification():
+                    if self.native:
+                        return self.native.skip_verification(context.id)
+                    return store.details(context.id).get('verify_skip_requested') is True
+                execution_args['skip_verification'] = skip_verification
             if record['intent'].get('reset_after'):
                 if not getattr(self.executor, 'supports_reset_after', False):
                     raise TaskError('刷机执行器不支持刷后自动复位')
                 execution_args['reset_after'] = True
             if getattr(self.executor, 'supports_nor_snapshot', False):
                 execution_args.update(workspace=record.get('workspace'), nor_baseline=nor_baseline)
+            if self.native:
+                check()
+                self.native.issue(context.id)
+            write_started = True
             if plan.get('image_type') == 'bundle':
                 from .flash_bundle import execute_bundle
                 result = execute_bundle(self.executor, self.binding, plan, event, check, **execution_args)
@@ -1971,12 +2024,16 @@ class FlashOperation:
             output.update(ok=True, plan_id=record['plan_id'], plan_digest=record['digest'])
             if system_os is not None:
                 output['system_os'] = system_os
-            store.update_details(context.id, output)
-            context.mark_outcome('verified' if output.get('verify_result') == 'verified' else 'acknowledged')
-            if record['serial']:
-                self.manager.store.event(record['serial'], self.actor, 'flash-complete', context.id)
+            if not self.native:
+                store.update_details(context.id, output)
+                context.mark_outcome('verified' if output.get('verify_result') == 'verified' else 'acknowledged')
+                if record['serial']:
+                    self.manager.store.event(record['serial'], self.actor, 'flash-complete', context.id)
             return output
         except BaseException as error:
+            if self.native and isinstance(error, RegistryUnavailable):
+                cleanup_confirmed = False
+                raise
             cleanup_confirmed = getattr(error, 'cleanup_confirmed', True)
             if not cleanup_confirmed:
                 actions._retain_sources(error, context.id, self.actor, record['serial'], claimed)
@@ -1998,11 +2055,14 @@ class FlashOperation:
                        'verify_result': 'not-completed', 'boot_result': 'not-requested',
                        'recovery_required': not cleanup_confirmed}
             failure.update(outcome)
-            if not cleanup_confirmed:
+            if not cleanup_confirmed and not self.native:
                 failure['workspace'] = getattr(error, 'workspace', None)
-            store.update_details(context.id, failure)
-            if record['serial']:
-                self.manager.store.event(record['serial'], self.actor, 'flash-stopped', context.id)
+            if self.native:
+                self.native.failure = {key: value for key, value in failure.items() if key != 'recovery_required'}
+            else:
+                store.update_details(context.id, failure)
+                if record['serial']:
+                    self.manager.store.event(record['serial'], self.actor, 'flash-stopped', context.id)
             raise
         finally:
             with self.manager._flash_waiters_lock:
@@ -2016,13 +2076,21 @@ class FlashOperation:
                 try:
                     for artifact_id in claimed:
                         self.manager.artifacts.finish_claim(artifact_id, context.id)
-                    maintenance.release(context.id, confirmed=True)
+                    if maintenance is not None:
+                        maintenance.release(context.id, confirmed=True)
                 except BaseException:
-                    maintenance.keep_recovery(context.id)
-                    store.update_details(context.id, {'recovery_required': True})
+                    cleanup_confirmed = False
+                    if maintenance is not None:
+                        maintenance.keep_recovery(context.id)
+                        store.update_details(context.id, {'recovery_required': True})
                     raise
-            else:
+                finally:
+                    if self.native:
+                        self.native.cleanup = cleanup_confirmed
+            elif maintenance is not None:
                 maintenance.keep_recovery(context.id)
+            else:
+                self.native.cleanup = False
 
     def _backup_before(self, task_id, record, inspection, snapshot, event, check):
         from .nor_backups import publish_backup
@@ -2037,7 +2105,7 @@ class FlashOperation:
             raise TaskError('NOR backup does not cover the checked live storage', 502)
         backup = publish_backup(self.manager.artifacts, raw, workspace, task_id, self.attempt_id,
                                 record['serial'], check=check, actor=self.actor)
-        self.actions.store.update_details(task_id, {'nor_before': backup})
+        (self.native or self.actions.store).update_details(task_id, {'nor_before': backup})
         return dict(id=backup['artifact']['id'], path=raw['path'], size=raw['size'], sha256=raw['sha256'])
 
     def _wait_selection(self, context, record, event, check, claimed):

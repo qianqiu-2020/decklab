@@ -136,7 +136,7 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 	}
 	reply := ReceiptReply{Status: 200, Task: &record}
 	if req.FlashEventsAfter != nil {
-		if (record.Kind != "flash" && record.Kind != "flash-inspect" && record.Kind != "ram-boot") ||
+		if (record.Kind != "flash" && record.Kind != "flash-inspect" && record.Kind != "ram-boot" && record.Kind != flashPreviewKind) ||
 			len(record.Flash) == 0 || req.ConnectionID != nil || req.ConnectionScope {
 			return readFailure(404, "task not found")
 		}

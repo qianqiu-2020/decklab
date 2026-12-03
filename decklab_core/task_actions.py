@@ -43,11 +43,13 @@ class TaskActions:
                 storage_inventory = (kind == 'nor-backup' and payload.get('inventory_only') is True
                                      and payload.get('read_system') is True and bool(payload.get('target_id'))
                                      and getattr(writer, 'supports_board', False))
+                ordinary_flash = (kind == 'flash' and bool(payload.get('target_id'))
+                                  and getattr(writer, 'supports_board', False))
                 if storage_inventory and actor != 'web':
                     raise TaskError('USB storage inventory requires the web owner', 403)
                 native_control = (kind in BOARD_CONTROL_TASK_KINDS and getattr(writer, 'supports_board', False)
                                   and payload.get('resolve_flash_target', False) is False)
-                if reader is not writer or not (board_task or storage_inventory or native_control
+                if reader is not writer or not (board_task or storage_inventory or ordinary_flash or native_control
                                                  or transfer and getattr(writer, 'supports_transfer', False)):
                     raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:

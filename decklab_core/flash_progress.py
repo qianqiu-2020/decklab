@@ -62,7 +62,7 @@ PHASES = ('checking-upload', 'checking-image-sha256', 'expanding-image',
 
 
 class PreviewProgress:
-    def __init__(self, store, task_id, source, executor, compressed=True, clock=time.monotonic, phases=PHASES):
+    def __init__(self, store, task_id, source, executor, compressed=True, clock=time.monotonic, phases=PHASES, *, records=None):
         self.store, self.task_id, self.clock = store, task_id, clock
         self.phases = phases
         self.start = self.phase_start = clock()
@@ -74,11 +74,13 @@ class PreviewProgress:
         defaults = [self.size/(150*mib), self.size/(150*mib), self.size/(60*mib),
                     self.size*3.5/(175*mib), 5, 3]
         histories = []
-        with store.store.lock:
-            rows = store.store.db.execute("SELECT f.document FROM flash_details f JOIN tasks t ON t.id=f.task_id "
-                "WHERE t.kind IN ('flash-preview','image-prepare') AND t.state='completed' ORDER BY t.updated DESC LIMIT 20").fetchall()
-        for row in rows:
-            old = json.loads(row[0]).get('preview_progress', {})
+        if records is None:
+            with store.store.lock:
+                rows = store.store.db.execute("SELECT f.document FROM flash_details f JOIN tasks t ON t.id=f.task_id "
+                    "WHERE t.kind IN ('flash-preview','image-prepare') AND t.state='completed' ORDER BY t.updated DESC LIMIT 20").fetchall()
+            records = [json.loads(row[0]) for row in rows]
+        for record in records:
+            old = record.get('preview_progress', {})
             if (old.get('executor') == executor and old.get('compressed') == compressed
                     and old.get('source_bytes', 0) > 0 and old.get('state') == 'completed'):
                 histories.append(old)

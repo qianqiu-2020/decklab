@@ -662,12 +662,14 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if registry_owner is not None and registry_owner.supports_board:
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
             desktop = registry_owner.supports_desktop and route in ('/api/desktop/open', '/api/desktop/input', '/api/desktop/close')
-            staging = (route in ('/api/artifact-create', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
-                       and not payload.get('target_id'))
+            staging = (route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
+                       or route == '/api/artifact-create' and (not payload.get('target_id') or not payload.get('task_id')))
             flash_probe = (route == '/api/flash-target' and 'action' not in payload
                            or route == '/api/flash-recovery' and bool(payload.get('target_id')))
+            flash_review = (bool(payload.get('target_id')) and (route == '/api/flash-plan'
+                            or route == '/api/flash-selection' and payload.get('action') == 'skip-verification'))
             host_image = route in ('/api/image-download', '/api/image-prepare')
-            if not board_lease and not desktop and not staging and not flash_probe and not host_image and route not in (
+            if not (board_lease or desktop or staging or flash_probe or host_image or flash_review) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})

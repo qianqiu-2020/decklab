@@ -316,11 +316,16 @@ const temporaryArtifactSnapshot = `(direction='download' AND state='available' A
 
 func scanArtifactJournal(ctx context.Context, conn *sql.Conn, req artifactJournalRequest) (*[]artifactScanRow, error) {
 	query := "SELECT " + artifactColumns + ",0" + artifactFrom + " WHERE id>?"
-	if req.Scan == "expire" {
+	order := " ORDER BY id LIMIT 128"
+	switch req.Scan {
+	case "expire":
 		query = "SELECT " + artifactColumns + "," + temporaryArtifactSnapshot + artifactFrom +
 			" WHERE id>? AND state IN ('receiving','ready','available')"
+	case "flash-ready":
+		query += " AND direction='upload' AND state IN ('ready','claimed')"
+		order = " ORDER BY updated DESC LIMIT 100"
 	}
-	rows, err := conn.QueryContext(ctx, query+" ORDER BY id LIMIT 128", req.After)
+	rows, err := conn.QueryContext(ctx, query+order, req.After)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +368,7 @@ func artifactJournal(ctx context.Context, conn *sql.Conn, req artifactJournalReq
 		task, err := artifactTask(ctx, conn, req.ID)
 		return artifactJournalReply{Task: task}, err
 	case req.Action == "scan" && (req.After == "" || artifactID.MatchString(req.After)) &&
-		(req.Scan == "recover" || req.Scan == "expire"):
+		(req.Scan == "recover" || req.Scan == "expire" || req.Scan == "flash-ready" && req.After == ""):
 		rows, err := scanArtifactJournal(ctx, conn, req)
 		return artifactJournalReply{Rows: rows}, err
 	default:

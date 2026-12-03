@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import secrets
 import subprocess
 import sys
@@ -74,14 +75,16 @@ _FLASH_PROBE_ERRORS = {
     423: ('board or flash endpoint is reserved by another operation', *_BOARD_DENIALS),
 }
 _FLASH_PREPARE_ERRORS = {
-    400: ('invalid USB storage inventory request',),
-    403: ('USB storage inventory requires the web owner',),
+    400: ('invalid USB storage inventory request', 'invalid ordinary flash request'),
+    403: ('USB storage inventory requires the web owner', 'ordinary flash requires the web owner'),
     409: ('USB storage inventory task or attachment changed',
           'USB storage inventory requires a verified K3 flashing profile',
           'flash USB target generation or identity changed',
-          'conflicting USB board identity; resolve the duplicate before probing'),
-    413: ('USB storage inventory receipt is too large',),
-    423: ('USB storage inventory endpoint is already reserved', *_BOARD_DENIALS),
+          'conflicting USB board identity; resolve the duplicate before probing',
+          'ordinary flash task, plan or attachment changed', 'ordinary flash source artifacts changed'),
+    413: ('USB storage inventory receipt is too large', 'ordinary flash receipt is too large'),
+    423: ('USB storage inventory endpoint is already reserved', 'board operation or recovery hold is active',
+          'board task is still active', *_BOARD_DENIALS),
     502: ('flashing discovery returned an invalid USB selector',),
 }
 
@@ -288,7 +291,8 @@ class NativeRegistryOwner:
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
-                 'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK}.get(request['operation'], MAX_REQUEST)
+                 'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
+                 'flash-preview': MAX_IMAGE_TASK}.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -333,7 +337,7 @@ class NativeRegistryOwner:
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
-                if operation in ('image-download', 'image-prepare'):
+                if operation in ('image-download', 'image-prepare', 'flash-preview'):
                     detail = reply.get('detail')
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
                         raise TaskError(detail, status)
@@ -399,6 +403,8 @@ class NativeRegistryOwner:
                     if not isinstance(probe, dict) or probe.keys() != {'changed'} or probe['changed'] is not True:
                         self._abort()
                 elif operation == 'flash-prepare' and not self._flash_prepare_ack(reply, params['action']):
+                    self._abort()
+                elif operation == 'flash-preview' and not self._flash_preview_ack(reply, params['action']):
                     self._abort()
                 return reply if consume is None else consume(reply)
             except TaskError as error:
@@ -613,7 +619,29 @@ class NativeRegistryOwner:
     def flash_prepare(self, action, **params):
         self._require_board_runtime()
         return self._call('flash-prepare', dict(params, action=action),
-                          mutates=action not in ('match', 'events'))['flash_prepare']
+                          mutates=action not in ('match', 'events', 'execute-match', 'execute-plan', 'execute-claims'))['flash_prepare']
+
+    def flash_preview(self, action, **params):
+        self._require_board_runtime()
+        return self._call('flash-preview', dict(params, action=action),
+                          mutates=action in ('accept', 'issue', 'event', 'details', 'finish', 'recover'))['flash_preview']
+
+    @staticmethod
+    def _flash_preview_ack(reply, action):
+        preview = reply.get('flash_preview')
+        if not isinstance(preview, dict):
+            return False
+        task_id = preview.get('task_id')
+        valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
+        if action == 'match':
+            return preview.keys() == {'task_id'} and (task_id is None or valid_id)
+        if action == 'accept':
+            return preview.keys() == {'task_id', 'replayed'} and valid_id and type(preview['replayed']) is bool
+        if action == 'claims':
+            claims = preview.get('claims')
+            return (task_id is None and isinstance(claims, list)
+                    and all(isinstance(value, str) and TASK_ID.fullmatch(value) for value in claims))
+        return task_id is None and preview.get('changed') is True
 
     @staticmethod
     def _flash_events_ack(page):
@@ -630,10 +658,19 @@ class NativeRegistryOwner:
             return False
         task_id = prepared.get('task_id')
         valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
-        if action == 'match':
+        if action in ('match', 'execute-match'):
             return prepared.keys() == {'task_id'} and (task_id is None or valid_id)
-        if action == 'accept':
+        if action in ('accept', 'execute-accept'):
             return prepared.keys() == {'task_id', 'replayed'} and valid_id and type(prepared['replayed']) is bool
+        if action == 'execute-plan':
+            plan = prepared.get('plan')
+            return (prepared.keys() == {'task_id', 'plan'} and task_id is None and isinstance(plan, dict)
+                    and isinstance(plan.get('plan_id'), str) and bool(TASK_ID.fullmatch(plan['plan_id']))
+                    and isinstance(plan.get('digest'), str) and bool(re.fullmatch(r'[0-9a-f]{64}', plan['digest'])))
+        if action == 'execute-claims':
+            claims = prepared.get('claims')
+            return (prepared.keys() == {'task_id', 'claims'} and task_id is None and isinstance(claims, list)
+                    and all(isinstance(value, str) and TASK_ID.fullmatch(value) for value in claims))
         if task_id is not None:
             return False
         if action == 'events':

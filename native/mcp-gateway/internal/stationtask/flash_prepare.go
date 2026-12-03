@@ -39,6 +39,13 @@ type flashPrepareRequest struct {
 	WorkerActive    bool             `json:"worker_active"`
 	Stopped         bool             `json:"stopped"`
 	Reason          string           `json:"reason"`
+	PlanID          string           `json:"plan_id"`
+	PlanDigest      string           `json:"plan_digest"`
+	BindingRevision int              `json:"binding_revision"`
+	Progress        json.RawMessage  `json:"progress"`
+	Details         json.RawMessage  `json:"details"`
+	Result          json.RawMessage  `json:"result"`
+	Claims          []string         `json:"claims"`
 }
 
 type flashPrepareDetails struct {
@@ -73,6 +80,8 @@ type flashPrepareReply struct {
 	Generation string           `json:"generation,omitempty"`
 	Workspace  string           `json:"workspace,omitempty"`
 	Events     *flashEventsPage `json:"events,omitempty"`
+	Plan       json.RawMessage  `json:"plan,omitempty"`
+	Claims     *[]string        `json:"claims,omitempty"`
 }
 
 var flashPrepareInvalid = &QueueFailure{400, "invalid USB storage inventory request"}
@@ -113,17 +122,20 @@ func (d flashPrepareDetails) attachment(proof *boardLeaseProof, actor, client st
 }
 
 func (d flashPrepareDetails) validateHolds(ctx context.Context, tx *sql.Tx, state string) error {
-	holds, err := manualRecoveryHolds(ctx, tx, d.Attempt)
+	return requireFlashTaskHolds(ctx, tx, d.Attempt, state, d.resources(), flashPrepareBusy)
+}
+
+func requireFlashTaskHolds(ctx context.Context, tx *sql.Tx, id, state string, keys []string, failure error) error {
+	holds, err := manualRecoveryHolds(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	keys := d.resources()
 	if len(holds) != len(keys) {
-		return flashPrepareBusy
+		return failure
 	}
 	for _, hold := range holds {
 		if hold.State != state || !slices.Contains(keys, hold.Resource) {
-			return flashPrepareBusy
+			return failure
 		}
 	}
 	return nil
@@ -159,7 +171,7 @@ func readFlashPrepare(ctx context.Context, tx *sql.Tx, id string) (flashPrepareD
 
 func validFlashPrepareQueueRow(id, document string) bool {
 	var details flashPrepareDetails
-	return json.Unmarshal([]byte(document), &details) == nil && details.valid(id)
+	return json.Unmarshal([]byte(document), &details) == nil && details.valid(id) || validFlashExecuteQueueRow(id, document)
 }
 
 func findFlashPrepareRequest(ctx context.Context, tx *sql.Tx, req flashPrepareRequest) (*string, error) {
@@ -244,27 +256,36 @@ func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
-	for _, entry := range []struct {
-		sql  string
-		args []any
-	}{
-		{`INSERT INTO tasks VALUES(?,'flash',?,?,'running','{"phase":"preparing-loader"}',
-			'{"_task_outcome":"not-issued","write_result":"not-started"}','',?,?,0)`, []any{req.TaskID, req.Actor, req.ClientID, now, now}},
-		{"INSERT INTO task_flash_targets VALUES(?,?,?)", []any{req.TaskID, d.TargetID, d.Generation}},
-		{"INSERT INTO task_board_targets VALUES(?,?)", []any{req.TaskID, d.Serial}},
-		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, req.RequestID, req.InputDigest, req.TaskID}},
-		{"INSERT INTO flash_details VALUES(?,?,0)", []any{req.TaskID, string(encoded)}},
-	} {
-		if _, err := tx.ExecContext(ctx, entry.sql, entry.args...); err != nil {
-			return flashPrepareReply{}, err
-		}
-	}
-	for _, key := range d.resources() {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", key, req.TaskID, now); err != nil {
-			return flashPrepareReply{}, err
-		}
+	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), "preparing-loader", string(encoded), now); err != nil {
+		return flashPrepareReply{}, err
 	}
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
+}
+
+func reserveFlashAttempt(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, resources []string,
+	phase, encodedDetails string, now float64) error {
+	for _, entry := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO tasks VALUES (?,'flash',?,?,'running',json_object('phase',?),
+			'{"_task_outcome":"not-issued","write_result":"not-started"}','',?,?,0)`,
+			[]any{req.TaskID, req.Actor, req.ClientID, phase, now, now}},
+		{"INSERT INTO task_flash_targets VALUES(?,?,?)", []any{req.TaskID, req.TargetID, req.Generation}},
+		{"INSERT INTO task_board_targets VALUES(?,?)", []any{req.TaskID, req.Serial}},
+		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, req.RequestID, req.InputDigest, req.TaskID}},
+		{"INSERT INTO flash_details VALUES(?,?,0)", []any{req.TaskID, encodedDetails}},
+	} {
+		if _, err := tx.ExecContext(ctx, entry.query, entry.args...); err != nil {
+			return err
+		}
+	}
+	for _, key := range resources {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", key, req.TaskID, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func saveFlashPrepare(ctx context.Context, tx *sql.Tx, d flashPrepareDetails) error {
@@ -543,6 +564,9 @@ func recoverFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 }
 
 func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
+	if strings.HasPrefix(req.Action, "execute-") {
+		return flashExecuteJournal(ctx, db, req)
+	}
 	if req.Actor != "web" {
 		return flashPrepareReply{}, &QueueFailure{403, "USB storage inventory requires the web owner"}
 	}
