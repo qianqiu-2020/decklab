@@ -109,6 +109,11 @@ async function until(check, description) {
   }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  if (process.argv.includes('--device-usage-only')) {
+    await require('./browser_device_usage')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (process.argv.includes('--flash-review-only')) {
     await require('./browser_flash_review')({evaluate, rpc, until});
     assert.deepEqual(errors, []);
@@ -126,6 +131,7 @@ async function until(check, description) {
   await require('./browser_usb_topology')({evaluate, rpc, until});
   if (process.argv.includes('--usb-topology-only')) { assert.deepEqual(errors, []); return; }
   await require('./browser_flash_review')({evaluate, rpc, until});
+  await require('./browser_device_usage')({evaluate, rpc, until});
   await evaluate(`window.beforeLoginSettingsFetch = window.fetch;
     window.fetch = (url, init) => {
       if (url !== '/api/settings' || init) return beforeLoginSettingsFetch(url, init);
