@@ -9,6 +9,7 @@ const {launchBrowser, stopBrowser} = require('./browser_launch');
 const root = path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-browser-'));
 const posts = [], errors = [];
+const probeSettingsReplies = {GET:[], POST:[]};
 const probeSettingsPosts = [], grantPosts = [], sshConnectPosts = [];
 // This private fixture store survives page reloads. Only username/status metadata
 // goes through /api/devices; passwords never appear in a fixture API response.
@@ -52,6 +53,14 @@ const server = http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   res.setHeader('Cache-Control', 'no-store');
   const json = data => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(data)); };
+  function sendProbeSettings(defaultReply) {
+    const reply = ({status = 200, result} = {}) => {
+      res.statusCode = status;
+      json(result === undefined ? defaultReply() : result);
+    };
+    const deferred = probeSettingsReplies[req.method].shift();
+    if (deferred) deferred(reply); else reply();
+  }
   if (req.method === 'POST') {
     posts.push(u.pathname);
     if (u.pathname === '/api/desktop/discover') return json({candidates:[]});
@@ -137,7 +146,8 @@ const server = http.createServer((req, res) => {
       req.on('end', () => {
         const payload = JSON.parse(body);
         if (u.pathname === '/api/probe-settings') {
-          probeSettingsPosts.push(payload); probeSettings = {...probeSettings, ...payload}; return json({ok:true, ...probeSettings});
+          probeSettingsPosts.push(payload);
+          return sendProbeSettings(() => { probeSettings = {...probeSettings, ...payload}; return {ok:true, ...probeSettings}; });
         }
         if (u.pathname === '/api/task-start') {
           if (payload.kind === 'hardware-reset') {
@@ -234,7 +244,7 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/api/access') return json({ share_enabled: false, agent_share_enabled: true, lan_hosts: ['127.0.0.1'],
     mcp_enabled: true, mcp_url: '/mcp', mcp_error: '' });
   if (u.pathname === '/api/agent-grants') return json({grants: []});
-  if (u.pathname === '/api/probe-settings') return json(probeSettings);
+  if (u.pathname === '/api/probe-settings') return sendProbeSettings(() => probeSettings);
   if (u.pathname === '/api/flash-discover') return json({available:true,targets:flashUsbTargets});
   if (u.pathname === '/api/image-catalog') {
     if(u.searchParams.get('source') === 'internal') {res.statusCode=502;return json({error:'内部镜像源暂不可访问（模拟）'});}
@@ -287,6 +297,15 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  const runProbeSettings = () => require('./browser_probe_settings')({
+    evaluate, rpc, out, posts, fixtures, probeSettingsPosts, probeSettingsReplies
+  });
+  if (process.argv.includes('--probe-settings-only')) {
+    await runProbeSettings();
+    assert.deepEqual(errors, []);
+    console.log('Probe settings browser checks passed: mode drafts, one save without execution, stale reads and saves, replaced connection and denied access.');
+    return;
+  }
   const runSshChecks = () => require('./browser_ssh_credentials')({
     evaluate, rpc, address, out, posts, fixtures, sshConnectPosts, sshAuthentications
   });
@@ -824,21 +843,8 @@ let chrome, ws;
   await evaluate(`(() => {const banner=document.createElement('div'); banner.textContent='浏览器测试夹具 · 模拟设备与令牌';
     banner.style.cssText='position:fixed;top:8px;left:8px;z-index:10000;background:#713f12;color:white;padding:8px 12px;border-radius:6px;font:13px sans-serif';
     document.body.appendChild(banner);})()`);
-  await evaluate('document.querySelector(\'[data-key="unprovisioned-demo"]\').click();document.querySelector("#b-probe-settings").click()');
-  for(let n=0;n<30 && await evaluate('document.querySelector("#probe-settings-mode").disabled');n++)await delay(50);
-  assert.equal(await evaluate('document.querySelector("#probe-settings-dialog").open'),true);
-  await evaluate(`document.querySelector('#probe-settings-mode').value='custom';document.querySelector('#probe-settings-mode').dispatchEvent(new Event('change'));
-    document.querySelector('#probe-settings-command').value="echo HOST=buildroot\\necho MODEL=K3";
-    document.querySelector('#probe-settings-command').dispatchEvent(new Event('input'))`);
-  assert.equal(await evaluate('document.querySelector("#probe-settings-save").disabled'),false);
-  await evaluate('document.querySelector("#probe-settings-save").click()');
-  for(let n=0;n<30 && !probeSettingsPosts.length;n++)await delay(50);
-  assert.equal(probeSettingsPosts[0].mode,'custom');
-  assert.equal(probeSettingsPosts[0].connection_id,'test-unprovisioned-demo');
-  assert.equal(posts.includes('/api/task-start'),false,'save must not execute the probe');
-  const probeSettingsShot=await rpc('Page.captureScreenshot',{format:'png'});
-  fs.writeFileSync(path.join(out,'ui-probe-settings.png'),Buffer.from(probeSettingsShot.data,'base64'));
-  await evaluate('document.querySelector("#probe-settings-close").click();document.querySelector("#b-agent-share").click()');
+  await runProbeSettings();
+  await evaluate('document.querySelector("#b-agent-share").click()');
   assert.equal(await evaluate('document.querySelector("#agent-share-create").disabled'),false);
   assert.ok(await evaluate('document.querySelector("#agent-share-hint").textContent.includes("无需识别")'));
   await evaluate('document.querySelector("#agent-share-create").click()');
