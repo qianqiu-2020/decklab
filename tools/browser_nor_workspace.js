@@ -16,6 +16,13 @@ const source = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 let dialog = source.slice(source.indexOf('<dialog id="flash-dialog"'), source.indexOf('<dialog id="probe-settings-dialog"'));
 dialog = dialog.replace('  <div class="fl-head">', '<p style="position:sticky;top:0;z-index:3;background:var(--surface);margin:0;padding:5px 0;color:var(--ink-2);font-size:12px" data-i18n-ignore>SIMULATED · 模拟验收数据，无真实设备操作</p>\n  <div class="fl-head">');
 const target = {target_id: 'a'.repeat(24), target_generation: 'b'.repeat(24), label:'浏览器验收 · 模拟 NOR', mode:'bootrom'};
+const fastTarget = {...target, target_id:'6'.repeat(24), mode:'loader', chip:'k3', stream_flash_extended:true};
+const fastInventory = {id:'fast-inventory', kind:'flash', state:'completed',
+  result:{target_generation:fastTarget.target_generation},
+  flash:{operation:'storage-inventory', target_id:fastTarget.target_id, storage_inventory:{storages:[
+    {id:'nvme:0', size:119 * 1024 ** 3, capacity_verified:true},
+    {id:'scsi:0', size:112 * 1024 ** 3, capacity_verified:true},
+  ]}}};
 const artifactId = 'c'.repeat(24), taskId = 'd'.repeat(24);
 const before = Buffer.alloc(8 << 20, 0xff);
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
@@ -34,6 +41,7 @@ function backup(id, phase, bytes) {
 let previewTask = null, previewSubmissions = 0, verificationSkips = 0, preparations = 0, fullWrites = 0;
 let current = null, upload = Buffer.alloc(0), artifact = null, preview = null, rejectPreview = true, urlDownloads = 0;
 let automaticStorage = false;
+let fastTargetUnderTest = null;
 const packageArtifact = {id:'9'.repeat(24),name:'firmware-fixture.tar.gz',size:2<<20,sha256:'a'.repeat(64),state:'ready'};
 const urlArtifact = {id:'8'.repeat(24),name:'url-fixture.itb',size:512,sha256:'b'.repeat(64),state:'ready'};
 const submissions = [], selections = [], errors = [], targetReads = [];
@@ -48,6 +56,14 @@ const server = http.createServer((req,res) => {
     let body='';req.on('data',data=>body+=data);req.on('end',()=>{
       try {
         const payload=JSON.parse(body || '{}');
+        if (fastTargetUnderTest) {
+          assert.equal(url.pathname, '/api/flash-target', 'URL selection must stay read-only');
+          assert.equal(payload.target_id, fastTargetUnderTest.target_id);
+          assert.equal(payload.target_generation, fastTargetUnderTest.target_generation);
+          targetReads.push(payload);
+          return json({target:fastTargetUnderTest, capabilities:{supported:true, chip:'k3',
+            stream_flash_supported:true, stream_flash_extended:true, storage_inventory_supported:true}});
+        }
         if(url.pathname==='/api/image-prepare' && current?.id==='read-to-cancel') {
           assert.equal(payload.id, urlArtifact.id);
           return json({task:{id:'prepare-replacement',kind:'image-prepare',state:'completed',result:{preparation:{}}}});
@@ -131,8 +147,8 @@ const server = http.createServer((req,res) => {
           }
           selections.push(payload);
           if(payload.preview) {
-            if(rejectPreview) {rejectPreview=false;res.statusCode=409;return json({error:'模拟预览错误：分区载荷不匹配'});}
             assert.deepEqual(payload.selections,[{storage:'active',partition:'opensbi',artifact_id:artifactId}]);
+            if(rejectPreview) {rejectPreview=false;res.statusCode=409;return json({error:'模拟预览错误：分区载荷不匹配'});}
             preview={id:'f'.repeat(24),write_layout:false,ready:true,digest:'6'.repeat(64),writes:[{storage:'active',partition:'opensbi',kind:'partition',
               size:upload.length,write_size:512,offset:1769472,capacity:393216,sha256:digest(upload),write_sha256:digest(Buffer.concat([upload,Buffer.alloc(512-upload.length)]))}],
               erase_ranges:[{storage:'active',offset:1769472,size:393216}],payload_metadata:[{storage:'active',partition:'opensbi',sha256:digest(upload),
@@ -154,7 +170,7 @@ const server = http.createServer((req,res) => {
       'formatBytes:n=>n>=1048576?(n/1048576).toFixed(1)+" MiB":n>=1024?(n/1024).toFixed(1)+" KiB":n+" B"});ui.open('+JSON.stringify(target)+');</script></body></html>');
   }
   if(url.pathname==='/api/tasks') return json({tasks:url.searchParams.get('category') === 'flashing'
-    ? history.slice(Number(url.searchParams.get('offset'))) : current ? [current] : []});
+    ? history.slice(Number(url.searchParams.get('offset'))) : fastTargetUnderTest ? [fastInventory] : current ? [current] : []});
   if(url.pathname==='/api/flash-discover') return json({targets:[target]});
   if(url.pathname==='/api/flash-capabilities' && url.searchParams.has('serial') && url.searchParams.get('serial')!==target.serial) {
     res.statusCode=403;return json({error:'USB flash target board identity changed'});
@@ -309,11 +325,16 @@ let chrome,ws;
   const doc=await rpc('DOM.getDocument');const input=await rpc('DOM.querySelector',{nodeId:doc.root.nodeId,selector:'#fl-files'});
   await rpc('DOM.setFileInputFiles',{nodeId:input.nodeId,files:[path.resolve(file)]});
   await wait('document.querySelectorAll("#fl-artifact option").length===2');
-  await evaluate('(()=>{const row=[...document.querySelectorAll(".fl-partition")].find(r=>r.partitionId==="opensbi");row.chooseFile.click();})()');
+  const opensbi = '#fl-partitions .fl-partition[data-storage-id="active"][data-partition-id="opensbi"]';
+  await evaluate(`document.querySelector(${JSON.stringify(opensbi + ' .fl-choose-file')}).click()`);
   assert.equal(await evaluate('window.fixturePicker.fileOnly'),true);
   await evaluate('window.fixtureChooseFile('+JSON.stringify(artifact)+')');
-  assert.equal(await evaluate('document.querySelectorAll(".fl-partition input:checked").length'),1,'file selection checks only its own partition');
-  assert.equal(await evaluate('[...document.querySelectorAll(".fl-partition")].find(r=>r.partitionId==="opensbi").artifactSelect.value'),artifactId,'file is bound without a second selection');
+  const selectedRows = await evaluate(`Array.from(document.querySelectorAll('#fl-partitions .fl-partition'), row => ({
+    storage:row.dataset.storageId, partition:row.dataset.partitionId,
+    checked:row.querySelector('input[type="checkbox"]').checked, artifact_id:row.querySelector('select').value,
+  })).filter(row => row.checked).map(({storage,partition,artifact_id}) => ({storage,partition,artifact_id}))`);
+  assert.deepEqual(selectedRows,[{storage:'active',partition:'opensbi',artifact_id:artifactId}],
+    'choosing a file checks only the intended partition and fills its file selection');
   await evaluate('document.querySelector("#fl-partitions-field").scrollIntoView({block:"start"})');
   await shot('nor-partitions-light-fixture');
   const download=await evaluate('fetch(document.querySelector("#fl-backups a").href).then(r=>r.arrayBuffer()).then(b=>b.byteLength)');assert.equal(download,before.length);
@@ -328,6 +349,7 @@ let chrome,ws;
   await evaluate('document.querySelector("#fl-select").click()');
   await wait('document.querySelector("#fl-select").textContent.includes("确认分区")');
   assert.equal(selections.length,2);assert.equal(submissions.length,1);
+  assert.deepEqual(selections[1].selections,selectedRows,'review receives the exact checked storage, partition and file');
   assert.ok(await evaluate('document.querySelector("#fl-confirm-options #fl-verify").checkVisibility()'));
   await evaluate('(()=>{const v=document.querySelector("#fl-verify");v.value="if-supported";v.dispatchEvent(new Event("change"));})()');
   await wait('document.querySelector("#fl-select").textContent.includes("确认分区") && !document.querySelector("#fl-select").disabled');
@@ -344,7 +366,8 @@ let chrome,ws;
   await evaluate('document.querySelector("#fl-partitions-field").scrollIntoView({block:"start"})');await shot('nor-partitions-dark-fixture');
   await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.ok(await evaluate(fits),'mobile dialog must not overflow');
-  await evaluate('(()=>{const d=document.querySelector("#flash-dialog");[...document.querySelectorAll(".fl-partition")].find(r=>r.partitionId==="opensbi").scrollIntoView({block:"start"});d.scrollTop-=45})()');await shot('nor-partitions-mobile-fixture');
+  await evaluate(`document.querySelector(${JSON.stringify(opensbi)}).scrollIntoView({block:'start'});document.querySelector('#flash-dialog').scrollTop-=45`);
+  await shot('nor-partitions-mobile-fixture');
   assert.equal(await evaluate('getComputedStyle(document.querySelector(".fl-partition")).gridTemplateColumns.split(" ").length'),1);
   assert.ok(await evaluate('(()=>{const t=document.querySelector("#fl-preview table");return t.scrollWidth<=t.clientWidth+1})()'),'mobile selected write scope fits without horizontal scrolling');
   await evaluate('document.querySelector("#fl-select").click()');await wait('document.querySelector("#fl-progress-text").textContent.includes("检查备份")');
@@ -367,7 +390,9 @@ let chrome,ws;
   await evaluate('document.querySelector(".fl-execution").scrollIntoView({block:"center"})');await shot('nor-results-dark-fixture');
   await evaluate('DeckLabI18n.setLocale("en");document.querySelector("#flash-dialog").scrollTop=0');await delay(100);await shot('nor-results-english-fixture');
   assert.equal(await evaluate('document.querySelector("#fl-title").textContent'),'Flashing workspace');
-  assert.ok(await evaluate('[...document.querySelectorAll(".fl-partition")].every(r=>r.artifactSelect.hidden===!r.checkbox.checked)'),'language changes preserve selection visibility');
+  assert.ok(await evaluate(`Array.from(document.querySelectorAll('#fl-partitions .fl-partition')).every(row =>
+    row.querySelector('select').hidden === !row.querySelector('input[type="checkbox"]').checked)`),
+    'language changes preserve selection visibility');
   current={...current,id:'skip-readback-fixture',state:'running',progress:{phase:'verifying-nor',done:4<<20,total:8<<20},
     flash:{...current.flash,can_skip_verification:true,verify_result:'running'},result:null};
   await evaluate('DeckLabI18n.setLocale("zh-CN");ui.open('+JSON.stringify(target)+','+JSON.stringify(current)+')');
@@ -488,10 +513,42 @@ let chrome,ws;
   assert.equal(await evaluate('document.querySelector("#fl-history-next").disabled'), true);
   await evaluate('document.querySelector("#fl-history-close").click()');
   assert.deepEqual({submissions:submissions.length,targetReads:targetReads.length},beforeHistory);
+
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+  fastTargetUnderTest = fastTarget;
+  await evaluate('ui.open('+JSON.stringify(fastTargetUnderTest)+',null,false,"fast")');
+  const fastDisk = 'document.querySelector("#fl-fast-storage")';
+  const fastManual = 'document.querySelector("#fl-fast-manual-disks")';
+  const fastStart = 'document.querySelector("#fl-fast-start")';
+  await wait(fastManual+'.checkVisibility() && !'+fastManual+'.disabled');
+  assert.equal(await evaluate(fastDisk+' instanceof HTMLSelectElement'),true);
+  assert.deepEqual(await evaluate('Array.from('+fastDisk+'.options,o=>o.value)'),['auto','','nvme:0','scsi:0']);
+  assert.equal(await evaluate(fastDisk+'.options[0].disabled && '+fastDisk+'.value === ""'),true);
+  await evaluate(`{ const url=document.querySelector("#fl-fast-url");
+    url.value="https://example.test/fixture.tar.gz"; url.dispatchEvent(new Event("input",{bubbles:true})); }`);
+  assert.equal(await evaluate(fastStart+'.disabled'),true);
+  await evaluate(`{ const disk=${fastDisk}; disk.value="nvme:0"; disk.dispatchEvent(new Event("change",{bubbles:true})); }`);
+  assert.equal(await evaluate(fastStart+'.disabled'),false);
+  await evaluate(fastManual+'.click()');
+  assert.equal(await evaluate(fastManual+'.getAttribute("aria-expanded")'),'true');
+  assert.deepEqual(await evaluate('Array.from('+fastDisk+'.querySelector("optgroup").children,o=>o.value).slice(0,2)'),['usb:0','mmc:0']);
+  await evaluate(`{ const disk=${fastDisk}; disk.value="usb:0"; disk.dispatchEvent(new Event("change",{bubbles:true})); }`);
+  assert.equal(await evaluate(fastDisk+'.value'),'usb:0');
+  await shot('url-fast-manual-slots-fixture');
+  await evaluate(fastManual+'.click()');
+  assert.equal(await evaluate(fastDisk+'.value'),'');
+  assert.equal(await evaluate(fastStart+'.disabled'),true);
+
+  fastTargetUnderTest = {...fastTarget, target_generation:'f'.repeat(24)};
+  await evaluate('ui.open('+JSON.stringify(fastTargetUnderTest)+',null,false,"fast")');
+  await wait(fastManual+'.checkVisibility() && !'+fastManual+'.disabled');
+  assert.deepEqual(await evaluate('Array.from('+fastDisk+'.options,o=>o.value)'),['auto']);
+  assert.deepEqual({submissions:submissions.length,targetReads:targetReads.length},
+    {submissions:beforeHistory.submissions,targetReads:beforeHistory.targetReads+2});
   assert.deepEqual(errors,[]);
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,unified_storage_read:true,automatic_storage_read:true,eeprom_priority_edit:true,eeprom_serial_fixture:true,full_package_preview:true,preparations,fullWrites,async_preview_progress:true,pasted_url_downloads:urlDownloads,automatic_file_upload:true,persistent_preview_error:true,submissions:submissions.length,selections:selections.length,
     verification_skips:verificationSkips,redetect_after_completed_task:true,redetect_after_failed_storage_read:true,
-    flash_result:true,flash_history:true,
+    flash_result:true,flash_history:true,url_fast_selector:true,
     screenshots:fs.readdirSync(out).filter(name=>name.endsWith('.png')),desktop:[1600,1100],mobile:[390,844]},null,2)+'\n');
-  console.log('NOR browser workflow passed: full package review, URL/file import, image-free read, progress, write receipts and paginated historical commands (simulated data).');
+  console.log('Flash browser workflow passed: NOR and full-package review, URL/file import, image-free read, write receipts, paginated history and URL-fast disk selection (simulated data).');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
