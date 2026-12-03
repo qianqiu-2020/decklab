@@ -56,6 +56,7 @@ type registryReply struct {
 	*boardLeaseReply
 	BoardMatch       *boardRequestMatchReply `json:"-"`
 	Directory        *boardDirectoryReply    `json:"directory,omitempty"`
+	CaseLibrary      *boardCaseLibraryReply  `json:"board_case_library,omitempty"`
 	Identity         *boardIdentityReply     `json:"identity,omitempty"`
 	Activity         *stationActivity        `json:"activity,omitempty"`
 	Artifact         *artifactJournalReply   `json:"artifact_journal,omitempty"`
@@ -92,6 +93,7 @@ type boardRegistryHandlers struct {
 	fence           func(context.Context, string) (bool, error)
 	stopped         func(context.Context, string) (bool, error)
 	directory       func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
+	caseLibrary     func(context.Context, boardCaseLibraryRequest) (boardCaseLibraryReply, error)
 	identity        func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
 	activity        func(context.Context) (stationActivity, error)
 	artifact        func(context.Context, artifactJournalRequest) (artifactJournalReply, error)
@@ -200,6 +202,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			directory: func(ctx context.Context, request boardDirectoryRequest) (boardDirectoryReply, error) {
 				return readBoardDirectory(ctx, conn, request)
+			},
+			caseLibrary: func(ctx context.Context, request boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
+				return handleBoardCaseLibrary(ctx, conn, request)
 			},
 			identity: func(ctx context.Context, request boardIdentityRequest) (boardIdentityReply, error) {
 				return mutateBoardIdentity(ctx, conn, request)
@@ -358,7 +363,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxImageTaskRequestBytes
 			case "flash-preview":
 				requestLimit = maxFlashPreviewRequestBytes
-			case "board-identity", "transfer-state", "flash-prepare", "terminal-journal":
+			case "board-identity", "transfer-state", "flash-prepare", "terminal-journal", "board-case-library":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
@@ -848,6 +853,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			reply.Directory = &result
 		}
 		return mutationReply(ctx, reply, err)
+	case "board-case-library":
+		var req struct {
+			registryHeader
+			boardCaseLibraryRequest
+		}
+		if board == nil || board.caseLibrary == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.caseLibrary(ctx, req.boardCaseLibraryRequest)
+		if err == nil {
+			reply.CaseLibrary = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "station-activity":
 		var req registryHeader
 		if board == nil || board.activity == nil || decoder.Decode(&req) != nil {
@@ -891,6 +909,7 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 	frame, err := json.Marshal(packet)
 	if err != nil || len(frame)+1 > MaxReceiptBytes {
 		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil ||
+			reply.CaseLibrary != nil && reply.CaseLibrary.Saved ||
 			reply.Artifact != nil && reply.Artifact.Mutation ||
 			reply.FlashObservation != nil && reply.FlashObservation.Seen != nil ||
 			reply.FlashProbe != nil && reply.FlashProbe.Changed != nil ||

@@ -300,7 +300,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
                 return self._json(403, {'error': '用例库仅限主访问身份'})
             try:
-                return self._json(200, library(self.manager.store))
+                owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+                return self._json(200, library(self.manager.store, registry_owner=owner))
+            except TaskError as error:
+                return self._json(error.status, {'error': str(error)})
             except sqlite3.Error:
                 return self._json(503, {'error': '读取用例库失败'})
 
@@ -675,7 +678,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                  '/api/operation-cancel')
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
-                    '/api/log-alias', '/api/label'):
+                    '/api/log-alias', '/api/label', '/api/board-test-cases'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -745,7 +748,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
                 return self._json(403, {'error': '用例库仅限主访问身份'})
             try:
-                return self._json(200, {'case': save_case(self.manager.store, payload)})
+                owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+                return self._json(200, {'case': save_case(self.manager.store, payload, registry_owner=owner)})
+            except RegistryOutcomeUnknown:
+                return self._json(503, {'error': '无法确认用例是否保存，请重新打开用例库核对'})
             except (TaskError, UnicodeError) as error:
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
             except sqlite3.Error:

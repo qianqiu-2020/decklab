@@ -93,10 +93,13 @@ def saved_case(row):
     return dict(row, kind='shell', commands=json.loads(row['commands']))
 
 
-def library(store):
-    with store.lock:
-        custom = [saved_case(row) for row in store.db.execute(
-            'SELECT * FROM board_test_cases ORDER BY name, id')]
+def library(store, *, registry_owner=None):
+    if registry_owner is not None:
+        custom = [dict(row, kind='shell') for row in registry_owner.board_case_library('list')]
+    else:
+        with store.lock:
+            custom = [saved_case(row) for row in store.db.execute(
+                'SELECT * FROM board_test_cases ORDER BY name, id')]
     return {'cases': [dict(case, script=BUILTIN_COMMANDS[case['id']]) for case in BUILTIN_CASES] + custom}
 
 
@@ -125,7 +128,7 @@ def command_steps(value):
     return steps
 
 
-def save_case(store, payload):
+def save_case(store, payload, *, registry_owner=None):
     if set(payload) - {'id', 'name', 'script', 'commands', 'timeout', 'revision'}:
         raise TaskError('无法识别用例字段')
     name = payload.get('name')
@@ -138,16 +141,23 @@ def save_case(store, payload):
     script = '' if commands else shell_text(payload.get('script'))
     if type(timeout) is not int or not 1 <= timeout <= 180:
         raise TaskError('每轮超时须为 1 到 180 秒')
-    name, document = name.strip(), json.dumps(commands, ensure_ascii=False)
+    name = name.strip()
     case_id = payload.get('id')
+    create = case_id is None and revision is None
+    if not create and (not isinstance(case_id, str) or not CUSTOM_CASE.fullmatch(case_id)
+                       or type(revision) is not int or not 1 <= revision < (1 << 63) - 1):
+        raise TaskError('请选择要编辑的 Shell 用例')
+    if registry_owner is not None:
+        row = registry_owner.board_case_library('save', id=case_id, revision=revision, name=name,
+                                               script=script, timeout=timeout, commands=commands)
+        return dict(row, kind='shell')
+    document = json.dumps(commands, ensure_ascii=False)
     with store.lock, store.db:
-        if case_id is None and revision is None:
+        if create:
             case_id, revision = 'shell-' + secrets.token_hex(12), 1
             store.db.execute('INSERT INTO board_test_cases (id,name,script,timeout,revision,commands) VALUES (?,?,?,?,?,?)',
                              (case_id, name, script, timeout, revision, document))
         else:
-            if not isinstance(case_id, str) or not CUSTOM_CASE.fullmatch(case_id) or type(revision) is not int or revision < 1:
-                raise TaskError('请选择要编辑的 Shell 用例')
             changed = store.db.execute('UPDATE board_test_cases SET name=?, script=?, timeout=?, commands=?, revision=revision+1 '
                                        'WHERE id=? AND revision=?', (name, script, timeout, document, case_id, revision))
             if changed.rowcount != 1:
@@ -860,11 +870,15 @@ def start(manager, device, payload, actor):
         raise TaskError('软件重启老化用例需要配置预期的启动环境', 409)
     custom = None
     if custom_case:
-        with manager.store.lock:
-            saved = manager.store.db.execute('SELECT * FROM board_test_cases WHERE id=? AND revision=?', (case, revision)).fetchone()
-        if saved is None:
-            raise TaskError('用例已更新，重新选择后再运行', 409)
-        custom = saved_case(saved)
+        registry_owner = getattr(manager.tasks, 'registry_owner', None)
+        if registry_owner is not None:
+            custom = dict(registry_owner.board_case_library('lookup', id=case, revision=revision), kind='shell')
+        else:
+            with manager.store.lock:
+                saved = manager.store.db.execute('SELECT * FROM board_test_cases WHERE id=? AND revision=?', (case, revision)).fetchone()
+            if saved is None:
+                raise TaskError('用例已更新，重新选择后再运行', 409)
+            custom = saved_case(saved)
     if not device.present or device.connection_id != payload['connection_id']:
         raise TaskError('板卡串口连接已变化', 409)
     if manager.hardware.board_tests.get(device.serial) != registered:

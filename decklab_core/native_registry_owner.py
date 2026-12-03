@@ -290,6 +290,7 @@ class NativeRegistryOwner:
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
+                 'board-case-library': MAX_BOARD_STATE,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
                  'control-download': MAX_FLASH_PROBE,
@@ -345,6 +346,11 @@ class NativeRegistryOwner:
                     409: ('terminal session identity changed',),
                 }.get(status, ()):
                     raise TaskError(reply['detail'], status)
+                if operation == 'board-case-library' and status in (400, 409, 413):
+                    detail = reply.get('detail')
+                    if detail in ('无法识别用例字段', '请选择要编辑的 Shell 用例', '用例已更新，请重新打开后编辑',
+                                  '用例已更新，重新选择后再运行', '用例库过大'):
+                        raise TaskError(detail, status)
                 if (operation in ('image-download', 'image-prepare', 'flash-preview', 'control-download')
                         or operation == 'flash-prepare' and params['action'].startswith('ram-')):
                     detail = reply.get('detail')
@@ -522,6 +528,32 @@ class NativeRegistryOwner:
         if not isinstance(reply, dict):
             raise _unavailable()
         return reply
+
+    def board_case_library(self, action, **params):
+        self._require_board_runtime()
+        mutation = action == 'save'
+
+        def consume(reply):
+            result = reply.get('board_case_library')
+            if isinstance(result, dict):
+                if action == 'list' and isinstance(result.get('cases'), list):
+                    return result['cases']
+                item = result.get('case')
+                if action != 'list' and isinstance(item, dict):
+                    case_id, revision = item.get('id'), item.get('revision')
+                    selected = params.get('id')
+                    if (isinstance(case_id, str) and re.fullmatch(r'shell-[0-9a-f]{24}', case_id)
+                            and (selected is None or case_id == selected) and type(revision) is int
+                            and revision == (params.get('revision') or 0) + mutation
+                            and isinstance(item.get('commands'), list)
+                            and (not mutation or all(item.get(field) == params[field]
+                                                    for field in ('name', 'script', 'timeout', 'commands')))):
+                        return item
+            if mutation:
+                self._abort()
+            raise _unavailable()
+
+        return self._call('board-case-library', dict(params, action=action), mutates=mutation, consume=consume)
 
     def station_activity(self):
         self._require_board_runtime()
