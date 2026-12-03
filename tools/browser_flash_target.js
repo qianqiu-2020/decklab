@@ -1,0 +1,183 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+function fixture() {
+  const slow = {target_id:'usb-slow', target_generation:'generation-a', label:'Fixture A <K1>',
+    chip:'k1', serial:'FIXTURE-A', mode:'bootrom', usb:{port_path:[1,2,3]}, usb_link_speed:3, present:true};
+  const fast = {target_id:'usb-fast', target_generation:'generation-b', label:'Fixture B',
+    chip:'k3', serial:'FIXTURE-B', mode:'loader', usb:{port_path:[2,4]}, usb_link_speed:4, present:true};
+  const targets = [slow, fast], enumerations = [], probes = [];
+  let pending = null;
+  function serve(req, res, url, json) {
+    if (req.method === 'GET' && url.pathname === '/api/flash-discover') {
+      enumerations.push(targets.map(target => [target.target_id, target.usb_link_speed, target.usb.port_path.join('.')]));
+      json({available:true, targets});
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/tasks') {
+      json({tasks:[]});
+      return true;
+    }
+    if (req.method !== 'POST' || url.pathname !== '/api/flash-target') return false;
+    let raw = '';
+    req.on('data', data => {raw += data;});
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      probes.push(body);
+      const target = targets.find(row => row.target_id === body.target_id && row.target_generation === body.target_generation);
+      if (!target) {
+        res.statusCode = 409;
+        json({error:'Simulated attachment changed'});
+        return;
+      }
+      const result = {target:structuredClone(target), capabilities:{supported:true, can_upload:true, chip:target.chip,
+        target_id:target.target_id, target_generation:target.target_generation, modes:['full','partitions'],
+        binding_revision:1, storages:[], artifacts:[], stream_flash_supported:target === fast, stream_flash_extended:true}};
+      if (pending?.id === target.target_id) {
+        pending.release = () => json(result);
+        pending = null;
+      } else json(result);
+    });
+    return true;
+  }
+  return {targets, slow, fast, enumerations, probes, serve,
+    hold(id) {pending = {id}; return pending;}
+  };
+}
+
+async function run({evaluate, rpc, out, mock, posts}) {
+  const {slow, fast} = mock, frames = [];
+  const browser = (await rpc('Browser.getVersion')).product;
+  const read = () => evaluate(`(() => {
+    const byId = id => document.getElementById(id);
+    const select = byId('fl-device');
+    return {open:byId('flash-dialog').open, flow:byId('flash-dialog').dataset.flow, selected:select.value,
+      locked:select.disabled, options:Array.from(select.options, opt => [opt.value,opt.textContent]),
+      board:byId('fl-board').textContent, speed:byId('fl-usb-speed').textContent,
+      fastVisible:!byId('fl-usb-fast').hidden && !byId('fl-usb-link').hidden,
+      hint:byId('fl-usb-hint').textContent, urlWritable:!byId('fl-fast-url').disabled,
+      status:byId('fl-status').textContent};
+  })()`);
+  const persist = extra => fs.writeFileSync(path.join(out,'receipt.json'), JSON.stringify({browser, frames,
+    enumerations:mock.enumerations, probes:mock.probes, otherPosts:posts,...extra},null,2)+'\n');
+  async function until(fn, label) {
+    for (let n=0;n<130;n++) {
+      if (await fn()) return;
+      await new Promise(resolve => setTimeout(resolve,60));
+    }
+    const last = await read();
+    persist({failed:label,last});
+    throw new Error(label + ' ' + JSON.stringify(last));
+  }
+  const click = id => evaluate('document.getElementById('+JSON.stringify(id)+').click()');
+  async function open(flow) {
+    const hasMenu = await evaluate("!!document.getElementById('b-home-flash-menu')");
+    if (hasMenu) await click('b-home-flash-menu');
+    await click(flow === 'normal' ? 'b-flash-discover' : 'b-fast-flash');
+    await until(async () => {
+      const v = await read();
+      return v.open && v.flow === flow && !v.locked && v.options.length === 3;
+    },'two attachments enumerated in '+flow);
+  }
+  async function choose(target) {
+    const before = mock.probes.length;
+    await evaluate(`(() => {
+      const select=document.getElementById('fl-device');
+      if (select.disabled) throw new Error('Target selection is locked');
+      select.value=${JSON.stringify(target.target_id)};
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await until(() => mock.probes.slice(before).some(p => p.target_id === target.target_id
+      && p.target_generation === target.target_generation),'probe selected attachment '+target.target_id);
+  }
+  async function settled(target) {
+    await until(async () => {
+      const v=await read();
+      return v.selected===target.target_id && !v.locked && v.board.includes(target.serial);
+    },'capabilities applied to '+target.target_id);
+  }
+  async function frame(name) {
+    const {data}=await rpc('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(data,'base64'));
+    frames.push({name,...await read()});
+    persist({});
+  }
+  const waitPaint = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  const probeResponses = () => evaluate("performance.getEntriesByType('resource').filter(e => new URL(e.name).pathname==='/api/flash-target').length");
+
+  await open('normal');
+  const choices = Object.fromEntries((await read()).options);
+  assert.match(choices[slow.target_id], /Fixture A <K1>.*K1.*SN FIXTURE-A.*1\.2\.3.*480 Mb\/s/);
+  assert.match(choices[fast.target_id], /K3.*SN FIXTURE-B.*2\.4.*5 Gb\/s/);
+  assert.equal((await read()).selected,'');
+  await choose(slow); await settled(slow);
+  let view=await read();
+  assert.match(view.board,/Fixture A <K1>.*USB 端口 1\.2\.3/);
+  assert.match(view.speed,/USB 2\.0.*480 Mb\/s/);
+  assert.match(view.hint,/BootROM/);
+  assert.equal(view.fastVisible,false);
+  await frame('01-bootrom-high-speed');
+
+  await choose(fast); await settled(fast);
+  view=await read();
+  assert.match(view.board,/FIXTURE-B.*USB 端口 2\.4/);
+  assert.match(view.speed,/USB 3\.0.*5 Gb\/s/);
+  assert.equal(view.fastVisible,true);
+  assert.doesNotMatch(view.hint,/BootROM/);
+  await frame('02-loader-super-speed');
+
+  mock.targets.reverse();
+  await until(() => mock.enumerations.at(-1)?.[0][0] === fast.target_id,'normal USB poll returned reversed enumeration');
+  await waitPaint();
+  assert.equal((await read()).selected,fast.target_id);
+  assert.equal(mock.probes.length,2,'reordering cannot probe a different device or restart the selected probe');
+  await frame('03-reordered-physical-devices');
+
+  const held=mock.hold(slow.target_id);
+  await choose(slow);
+  await until(() => typeof held.release === 'function','hold old target capability response');
+  await click('fl-close');
+  await open('fast');
+  await choose(fast); await settled(fast);
+  await until(async () => (await read()).urlWritable,'new target URL flash capabilities ready');
+  const received=await probeResponses();
+  held.release();
+  await until(async () => await probeResponses() > received,'old probe response reached the browser');
+  await waitPaint();
+  view=await read();
+  assert.equal(view.flow,'fast');
+  assert.equal(view.selected,fast.target_id);
+  assert.match(view.board,/FIXTURE-B.*USB 端口 2\.4/);
+  assert.match(view.speed,/5 Gb\/s/);
+  assert.equal(view.fastVisible,true);
+  assert.equal(view.urlWritable,true);
+  assert.doesNotMatch(view.status,/当前设备不支持/);
+  await frame('04-stale-capability-response');
+
+  fast.usb_link_speed=5;
+  fast.usb.port_path=[2,4,1];
+  await until(() => mock.enumerations.at(-1)?.[0][1] === 5,'next enumeration has updated link information');
+  await until(async () => {
+    const v=await read(), option=Object.fromEntries(v.options)[fast.target_id];
+    return v.selected===fast.target_id && /10 Gb\/s/.test(v.speed) && /USB 端口 2\.4\.1/.test(v.board)
+      && /USB 端口 2\.4\.1.*10 Gb\/s/.test(option);
+  },'same-generation link change appears in both header and target picker');
+  assert.equal((await read()).fastVisible,true);
+  await frame('05-updated-negotiated-speed');
+  fast.usb_link_speed=3;
+  await until(async () => {
+    const v=await read(), option=Object.fromEntries(v.options)[fast.target_id];
+    return v.selected===fast.target_id && /480 Mb\/s/.test(v.speed) && /480 Mb\/s/.test(option) && !v.fastVisible;
+  },'downgraded link hides uncompressed transfer hint on the same attachment');
+  assert.deepEqual(mock.probes.map(p => [p.target_id,p.target_generation]),
+    [slow,fast,slow,fast].map(t => [t.target_id,t.target_generation]));
+  assert.deepEqual(posts,[],'the workflow only reads simulated target capabilities');
+  await frame('06-downgraded-link');
+  persist({passed:true});
+  console.log('USB target selection, live link details, reordering and stale capabilities passed.');
+}
+
+module.exports={fixture,run};

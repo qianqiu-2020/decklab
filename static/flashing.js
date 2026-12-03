@@ -11,6 +11,9 @@
     });
     var readout = global.DeckLabFlashEvidence.mountReadout($, format);
     var selectors = global.DeckLabFlashEvidence.mountSelectors($, format);
+    var targetView = global.DeckLabFlashEvidence.mountTargets({
+      byId:$, select:chooseTarget, discover:discover, bind:function () { if (pageBoard) options.bindControl(pageBoard); }
+    });
     var fastSource = global.DeckLabFlashEvidence.mountStreamSource({
       byId:$, extended:extendedStream, openStore:options.openImageStore, change:updateControls,
       pickScope:function () {
@@ -22,7 +25,7 @@
       }
     });
     var eeprom = global.DeckLabFlashEvidence.mountEEPROM({
-      byId:$, client:client, requestId:id, scope:scope, current:same, port:usbPortLabel, observe:observe, status:status,
+      byId:$, client:client, requestId:id, scope:scope, current:same, port:targetView.portLabel, observe:observe, status:status,
       context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy,
         identitySupported:(capabilities || board)?.eeprom_identity_supported === true, selecting:!!task && awaitingSelection(task)}; },
       busy:function (value) { busy = value; updateControls(); },
@@ -46,8 +49,6 @@
     var discoveryReason = '', manualUSBChoices = false;
     var fastFirmwareTables = new Set();
     var loaderLinkSpeed = null;
-    var usbSpeeds = {1:'USB Low Speed · 1.5 Mb/s', 2:'USB Full Speed · 12 Mb/s', 3:'USB 2.0 · 480 Mb/s',
-      4:'USB 3.0 · 5 Gb/s', 5:'USB 3.x · 10 Gb/s', 6:'USB 3.x · 20 Gb/s'};
     var reenterOffer = null, reenterCheckedTask = '';
     var sequence = 0, busy = false, uploading = false, requestId = '', cursor = 0;
     var imageUpload = null;
@@ -651,24 +652,7 @@
       var storageReadAction = storageReadable && !active && !targetMissing;
       var enterDownload = canResolve && !!downloadWiring;
       $('fl-fast').hidden = flow !== 'fast';
-      $('fl-target-picker').hidden = !!pageBoard && !manualUSBChoices;
-      $('fl-board-context').hidden = !pageBoard;
-      renderUsbLink();
-      if (pageBoard) {
-        var linked = !!(board && board.target_id && board.present !== false && capabilities);
-        var boardChip = (capabilities && capabilities.chip) || board?.chip || pageBoard.chip;
-        $('fl-board-name').textContent = pageBoard.label || pageBoard.key;
-        $('fl-board-identity').textContent = [/^(k1|k3)$/i.test(boardChip) && boardChip.toUpperCase(),
-          pageBoard.serial ? 'SN ' + pageBoard.serial : translate('序列号待识别')].filter(Boolean).join(' · ');
-        $('fl-board-link').dataset.connected = linked ? 'true' : '';
-        setMessage('fl-board-link', linked ? '已连接刷机 USB' : preparingBoard ? '正在准备开发板…'
-          : busy ? '正在核对刷机 USB…' : '等待刷机 USB 连接');
-      }
-      $('fl-fast-attach-hint').hidden = !pageBoard || !manualUSBChoices;
-      $('fl-fast-bind').hidden = !pageBoard?.connection_id || !!downloadWiring || !(options.canBind && options.canBind());
-      $('fl-fast-bind').disabled = busy || preparingBoard || submissionUnknown || !!task;
-      $('fl-fast-connect').hidden = !pageBoard || hasDownloadTarget() || $('fl-fast-bind').hidden;
-      $('fl-discover').hidden = !board?.target_id || capabilities?.supported !== false || preparationPending();
+      renderTarget();
       var prepare = $('fl-prepare-board');
       prepare.hidden = flow !== 'normal' || !pageBoard || !(enterDownload || storageReadAction && !canReadPartitions);
       prepare.disabled = busy || uploading || preparingBoard || submissionUnknown || !!active || !!downloadControl || !!previewTask
@@ -779,8 +763,6 @@
       $('fl-image-tools').hidden = $('fl-delete').hidden;
       $('fl-source-clear').disabled = $('fl-delete').disabled;
       if (selecting) uploadAvailable = true;
-      $('fl-device').disabled = busy || preparingBoard || submissionUnknown || !!active || uploading;
-      $('fl-discover').disabled = busy || preparingBoard || submissionUnknown || !!active || uploading;
       ['fl-mode', 'fl-artifact', 'fl-files', 'fl-verify', 'fl-target-storage', 'fl-reset-after'].forEach(function (name) {
         $(name).disabled = busy || preparingBoard || submissionUnknown || !!active;
       });
@@ -1162,7 +1144,6 @@
     function renderCapabilities() {
       if (board && /^(k1|k3)$/i.test(capabilities.chip)) {
         board.chip = capabilities.chip;
-        if (board.target_id) $('fl-board').textContent = targetName(board);
       }
       var storages = capabilities.storages || [];
       renderSystemInventory();
@@ -1202,45 +1183,17 @@
         : '', capabilities.supported === false && !preparationPending());
       updateControls();
     }
-    function renderUsbLink() {
-      var visible = loaderLinkSpeed != null || !!(board && board.target_id && board.present !== false);
-      var speed = loaderLinkSpeed ?? board?.usb_link_speed;
-      var initial = loaderLinkSpeed == null && board?.mode === 'bootrom';
-      var port = usbPortLabel(board);
-      $('fl-usb-link').hidden = !visible;
-      setMessage('fl-usb-speed', usbSpeeds[speed] || 'USB 速率待确认');
-      $('fl-usb-fast').hidden = !visible || initial || flow === 'ram' || !(speed >= 4 && speed <= 6);
-      setMessage('fl-usb-hint', [initial ? 'BootROM' : '', pageBoard ? port : ''].filter(Boolean).join(' · '));
+    function renderTarget() {
+      var active = task && ['queued', 'running'].includes(task.state);
+      targetView.show({board:board, pageBoard:pageBoard, discovered:discovered, manual:manualUSBChoices,
+        linked:hasDownloadTarget(), chip:capabilities?.chip,
+        loaderSpeed:loaderLinkSpeed, ram:flow === 'ram', busy:busy, preparing:preparingBoard,
+        locked:busy || preparingBoard || submissionUnknown || !!active || uploading,
+        canDiscover:!!board?.target_id && capabilities?.supported === false && !preparationPending(),
+        offerBinding:!!(pageBoard?.connection_id && !downloadWiring && options.canBind && options.canBind()),
+        bindLocked:busy || preparingBoard || submissionUnknown || !!task});
     }
-    function usbPortLabel(target) {
-      var ports = target?.usb?.port_path || target?.device?.port_path;
-      var location = Array.isArray(ports) && ports.length ? ports.join('.') : target?.usb_location;
-      return location ? translate('USB 端口') + ' ' + String(location).replace(/^USB\s*(?=\d)/i, '') : '';
-    }
-    function targetName(target, showSpeed) {
-      var attachment = usbPortLabel(target);
-      var link = target.console_link || {};
-      var serial = target.serial ? 'SN ' + target.serial
-        : link.state === 'linked' && link.serial ? 'SN ' + link.serial + ' · ' + translate('串口已配对') : translate('序列号待识别');
-      return [target.label || target.product || translate('下载模式设备'), /^(k1|k3)$/i.test(target.chip) && target.chip.toUpperCase(), serial,
-        target.mode === 'unknown' ? translate('模式待确认') : target.mode,
-        attachment, showSpeed && target.present !== false && usbSpeeds[target.usb_link_speed],
-        target.present === false ? translate('设备未连接，原任务待处理') : ''].filter(Boolean).join(' · ');
-    }
-    function renderDiscovered() {
-      var targets = discovered.filter(target => !pageBoard || manualFlashTarget(target))
-        .map(target => ({id:target.target_id || target.id, label:targetName(target, true)}));
-      if (board?.target_id && !discovered.some(target => (target.target_id || target.id) === board.target_id))
-        targets.push({id:board.target_id, label:targetName(board, true)});
-      selectors.showTargets(targets);
-      $('fl-device').value = board?.target_id || '';
-    }
-    function manualFlashTarget(target) {
-      var link = target.console_link || {};
-      var serial = linkedSerial(target);
-      return target.present !== false && !['mismatch','ambiguous'].includes(link.state)
-        && (!serial || !pageBoard.serial || serial === pageBoard.serial);
-    }
+    function manualFlashTarget(target) { return targetView.eligible(target, pageBoard); }
     function setFastDisks(inventory, previouslySelected) {
       var select = $('fl-fast-storage');
       var disks = inventory && inventory.storages || [];
@@ -1305,7 +1258,8 @@
       var selected = { target_id: target.target_id || target.id, serialIdentity: pageBoard && pageBoard.serial,
         stream_flash_extended: target.stream_flash_extended, eeprom_identity_supported: target.eeprom_identity_supported,
         target_generation: target.target_generation || target.generation, label: target.label, serial: target.serial || '',
-        present: target.present, usb: target.usb, chip: target.chip, mode: target.mode, usb_link_speed: target.usb_link_speed };
+        present:target.present, product:target.product, usb:target.usb, chip:target.chip, mode:target.mode,
+        device:target.device, usb_location:target.usb_location, console_link:target.console_link, usb_link_speed:target.usb_link_speed };
       preferredUSB = selected.target_id;
       $('fl-target-storage').value = '';
       rememberImage(); board = selected; var seq = ++sequence; clearTimeout(pollTimer); ++eventSequence;
@@ -1318,7 +1272,6 @@
       evidence.clearTask();
       $('fl-task-status').textContent = '';
       resetEventLog();
-      $('fl-board').textContent = targetName(target); $('fl-device').value = selected.target_id;
       updateControls(); status('正在读取下载设备身份和刷机能力…');
       try {
         // Recover a running task before any USB probe tries to acquire its
@@ -1332,7 +1285,7 @@
         var result = probed || await client.request('/api/flash-target', scope(selected));
         if (!same(selected, seq)) return;
         var resolved = result.target || target;
-        var resolvedSerial = linkedSerial(resolved);
+        var resolvedSerial = targetView.linkedSerial(resolved);
         if (pageBoard && resolvedSerial !== pageBoard.serial || manualBoard && (
             ['mismatch', 'ambiguous'].includes((resolved.console_link || {}).state) ||
             resolvedSerial && manualBoard.serial && resolvedSerial !== manualBoard.serial)) {
@@ -1345,12 +1298,12 @@
         selected.label = resolved.label || selected.label;
         capabilities = result.capabilities || result; renderCapabilities();
         selected.chip = capabilities.chip || resolved.chip;
-        Object.assign(selected, {mode:resolved.mode, console_link:resolved.console_link, usb_location:resolved.usb_location, usb:resolved.usb,
+        Object.assign(selected, {mode:resolved.mode, product:resolved.product || selected.product, console_link:resolved.console_link,
+          usb_location:resolved.usb_location, usb:resolved.usb, device:resolved.device,
           usb_link_speed:resolved.usb_link_speed});
         discovered = discovered.map(function (item) { return (item.target_id || item.id) === selected.target_id
           ? Object.assign({}, item, {chip:selected.chip, mode:selected.mode, usb_link_speed:selected.usb_link_speed}) : item; });
-        renderDiscovered();
-        $('fl-board').textContent = targetName(Object.assign({}, resolved, {chip:selected.chip}));
+        renderTarget();
         if (selected.fastInventoryReceipt?.result.target_generation === selected.target_generation) {
           selected.fastInventory = selected.fastInventoryReceipt.flash.storage_inventory;
           setFastDisks(selected.fastInventory);
@@ -1379,11 +1332,6 @@
         status(translate('已找到对应串口，但未能自动绑定：') + (link.reason || ''), true);
       }
     }
-    function linkedSerial(target) {
-      var link = target.console_link || {};
-      if (link.state === 'mismatch' || link.state === 'ambiguous') return '';
-      return target.serial || (link.state === 'linked' ? link.serial || '' : '');
-    }
     async function flashTargets() {
       var result;
       try { result = await client.request('/api/flash-discover'); }
@@ -1403,7 +1351,7 @@
           && [target.serial, link.serial, link.usb_serial].includes(context.serial);
       }
       if (candidates.some(conflicting)) throw new Error(translate('USB 与串口身份冲突，请核对当前开发板接线。'));
-      var matched = candidates.filter(function (target) { return linkedSerial(target) === context.serial; });
+      var matched = candidates.filter(function (target) { return targetView.linkedSerial(target) === context.serial; });
       if (matched.length === 1) return {target:matched[0]};
       if (matched.length > 1) throw new Error(translate('同一序列号对应多个 USB 设备，请检查接线。'));
       // BootROM may lack a serial in the USB descriptor. Probe identity only;
@@ -1418,7 +1366,7 @@
         try { probe = await client.request('/api/flash-target', scope({target_id:targetId, target_generation:generation})); }
         catch (error) { if (error.result && error.result.recovery_required) throw error; continue; }
         if (probe.target && conflicting(probe.target)) throw new Error(translate('USB 与串口身份冲突，请核对当前开发板接线。'));
-        if (probe.target && linkedSerial(probe.target) === context.serial) return {target:probe.target, probe:probe};
+        if (probe.target && targetView.linkedSerial(probe.target) === context.serial) return {target:probe.target, probe:probe};
         if (probe.target) Object.assign(candidate, probe.target);
       }
       return null;
@@ -1569,12 +1517,11 @@
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
       $('flash-dialog').dataset.taskState = '';
       $('fl-target-storage').value = '';
-      $('fl-device').value = ''; $('fl-package-contents').textContent = '';
+      $('fl-package-contents').textContent = '';
       clearPartitions();
       renderStorages();
       $('fl-task-status').textContent = ''; evidence.clearTask();
       resetEventLog(); renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
-      $('fl-board').textContent = pageBoard ? pageBoardName() : translate('尚未选择刷机设备');
       $('fl-reset-after').checked = writeOptions.reset_after;
       invalidatePlan();
     }
@@ -1582,11 +1529,6 @@
       return $('flash-dialog').open && !document.hidden && $('flash-dialog').dataset.stage === 'setup'
         && !openingView && !busy && !preparingBoard && !uploading && !submissionUnknown
         && !downloadConsent && !downloadControl && !task && !plan && !previewTask;
-    }
-    function usbListKey(targets) {
-      return JSON.stringify(targets.map(target => [target.target_id || target.id,
-        target.target_generation || target.generation, target.present !== false, linkedSerial(target),
-        target.console_link?.state || '']).sort());
     }
     async function refreshUSB() {
       if (scanningUSB || !canWatchUSB()) return;
@@ -1599,7 +1541,7 @@
         var targets = result.targets;
         var current = targets.find(t => t.present !== false && (t.target_id || t.id) === selected?.target_id);
         var stable = current && (current.target_generation || current.generation) === selected.target_generation;
-        if ((!selected?.target_id || stable) && usbListKey(targets) === usbListKey(discovered)) return;
+        if ((!selected?.target_id || stable) && targetView.inventoryKey(targets) === targetView.inventoryKey(discovered)) return;
         if (selected?.target_id && !stable) {
           var wiring = downloadWiring;
           resetDiscovery();
@@ -1609,7 +1551,15 @@
         discovered = targets; discoveryReason = result.reason || '';
         var present = targets.filter(t => t.present !== false);
         if (pageBoard) manualUSBChoices = !stable && present.some(manualFlashTarget);
-        renderDiscovered();
+        if (stable) {
+          // The same connection can renegotiate its speed without invalidating the operator's draft.
+          if ('usb_link_speed' in current) selected.usb_link_speed = current.usb_link_speed;
+          if (current.usb?.port_path || current.device?.port_path || current.usb_location) {
+            selected.usb = current.usb; selected.device = current.device; selected.usb_location = current.usb_location;
+          }
+          if (current.mode) selected.mode = current.mode;
+        }
+        renderTarget();
         if (stable) return;
         var match;
         if (pageBoard && pageBoard.serial) {
@@ -1640,7 +1590,7 @@
         var result = await flashTargets();
         if (!same(selected, seq)) return;
         discovered = result.targets;
-        renderDiscovered(); $('fl-device').value = '';
+        renderTarget();
         if (pageBoard) {
           var candidates = expectedTargetId ? discovered.filter(target => (target.target_id || target.id) === expectedTargetId) : discovered;
           var match = pageBoard.serial && await findBoardTarget(candidates, pageBoard, new Set());
@@ -1653,7 +1603,7 @@
           downloadWiring = wiring;
           manualUSBChoices = discovered.some(manualFlashTarget);
           discoveryReason = result.reason || '';
-          renderDiscovered();
+          renderTarget();
           status(wiring && !manualUSBChoices && !discoveryReason ? '' : manualDownloadMessage());
           return true;
         }
@@ -1879,7 +1829,7 @@
           (result.events || []).forEach(function (event) {
             if (current.flash?.operation === 'stream' && !task.progress?.stream && event.event === 'progress') progressView.rememberStream(event);
             if (event.event === 'firmware-skipped') fastFirmwareTables.add(event.partition);
-            var speed = event.event === 'usb-link' && Number.isInteger(event.usb_link_speed) && usbSpeeds[event.usb_link_speed];
+            var speed = event.event === 'usb-link' && Number.isInteger(event.usb_link_speed) && targetView.speedLabel(event.usb_link_speed);
             if (speed) loaderLinkSpeed = event.usb_link_speed;
             evidence.append(event, speed || undefined);
           });
@@ -1990,16 +1940,16 @@
           if (!same(selected, seq)) return;
           var resolved = refreshed.target || target, caps = refreshed.capabilities || refreshed;
           if ((resolved.target_generation || resolved.generation) !== generation
-              || selected.serial && linkedSerial(resolved) !== selected.serial
-              || pageBoard?.serial && linkedSerial(resolved) !== pageBoard.serial)
+              || selected.serial && targetView.linkedSerial(resolved) !== selected.serial
+              || pageBoard?.serial && targetView.linkedSerial(resolved) !== pageBoard.serial)
             throw new Error(translate('读取后 USB 连接已变化，请重新检测设备。'));
           Object.assign(selected, resolved, {target_generation:generation, observingTask:false,
             diskInventory:current.flash.storage_inventory});
           capabilities = caps; task = null; inspection = null;
           $('flash-dialog').dataset.taskState = '';
-          $('fl-task-status').textContent = ''; $('fl-board').textContent = targetName(selected);
+          $('fl-task-status').textContent = '';
           $('fl-target-storage').value = '';
-          renderDiscovered(); renderStorages(); renderSystemInventory(); renderPartitions();
+          renderTarget(); renderStorages(); renderSystemInventory(); renderPartitions();
           setProgress('', 0, 0, false); updateControls();
           status(selected.diskInventory.storages.length > 1 ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
             : selected.diskInventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
@@ -2433,7 +2383,7 @@
       return pageBoard ? '镜像已选择；请准备当前开发板。' : '镜像已选择；请选择下载模式设备。';
     }
     function pageBoardName() {
-      if (!pageBoard) return board ? targetName(board) : '';
+      if (!pageBoard) return board ? targetView.targetName(board) : '';
       return (pageBoard.label || pageBoard.key) + ' · SN ' + (pageBoard.serial || translate('序列号待识别'));
     }
     function applyFlow(next) {
@@ -2497,10 +2447,8 @@
       readout.showSystem();
       $('fl-system').hidden = true; $('fl-system').dataset.signature = '';
       clearPartitions();
-      $('fl-board').textContent = selected.target_id ? targetName(selected)
-        : selected.key ? (selected.label || selected.key) + ' · SN ' + (selected.serial || '未知') : translate('尚未选择刷机设备');
       setProgress('', 0, 0, false); renderBackups();
-      discovered = []; renderDiscovered();
+      discovered = []; renderTarget();
       updateControls(); $('flash-dialog').show(); status('正在读取刷机能力…');
       if (selected.target_id && existing) {
         if (existing.kind === 'flash-preview') await resumePreview(existing, selected, seq);
@@ -2687,10 +2635,6 @@
         status('已重新进入下载模式，可以重试原操作。');
       }
     });
-    $('fl-discover').addEventListener('click', function () { if (!$('fl-discover').disabled) discover(); });
-    $('fl-fast-bind').addEventListener('click', function () {
-      if (pageBoard && !$('fl-fast-bind').hidden && !$('fl-fast-bind').disabled) options.bindControl(pageBoard);
-    });
     async function readDeviceStorage(button) {
       if (button.hidden || button.disabled) return;
       var entering = !hasDownloadTarget(), mode = $('fl-mode').value;
@@ -2716,8 +2660,7 @@
         discover(task.flash.target_id);
       } else discover();
     }
-    $('fl-device').addEventListener('change', function () {
-      var target = discovered.find(function (entry) { return (entry.target_id || entry.id) === $('fl-device').value; });
+    function chooseTarget(target) {
       var manualBoard = pageBoard;
       if (pageBoard) {
         if (!manualUSBChoices || !target || !manualFlashTarget(target) || busy || preparingBoard || submissionUnknown) return;
@@ -2731,12 +2674,11 @@
         task = null; capabilities = null; inspection = null; payloadCandidates = [];
         sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
         $('fl-package-contents').textContent = ''; renderStorages();
-        invalidatePlan(); clearPartitions();
+        resetEventLog(); invalidatePlan(); clearPartitions();
         evidence.clearTask();
-        $('fl-board').textContent = translate('尚未选择刷机设备');
         status('选择下载模式设备');
       }
-    });
+    }
     $('fl-mode').addEventListener('change', changeMode);
     $('fl-all-partitions').addEventListener('change', function () {
       var state = partitionControls();
@@ -3053,14 +2995,12 @@
     }
     if (global.addEventListener) global.addEventListener('decklab-language-change', function () {
       if (!board || !$('flash-dialog').open) return;
-      renderDiscovered(); delete $('fl-target-storage').dataset.signature; renderStorages(); renderPartitions();
+      renderTarget(); delete $('fl-target-storage').dataset.signature; renderStorages(); renderPartitions();
       $('fl-image-information').dataset.signature = '';
       $('fl-backups').dataset.signature = ''; renderBackups();
       $('fl-nor-current').dataset.signature = ''; renderCurrentNOR();
       $('fl-system').dataset.signature = ''; renderSystemInventory();
       renderReplacementInfo(selectionPlan || plan);
-      if (board.target_id) $('fl-board').textContent = targetName(board);
-      else if (!board.key) $('fl-board').textContent = translate('尚未选择刷机设备');
       updateControls();
     });
     updateControls();

@@ -66,6 +66,10 @@ function harness(storage, controls = {}, now = Date.now) {
   const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;
   const make = tag => new Element(tag, (id, node) => elements.set(id, node));
   const get = id => { if (!elements.has(id)) elements.set(id, make('div')); return elements.get(id); };
+  const identity = make('div');
+  for (const name of ['name', 'identity', 'link']) identity.appendChild(get('fl-board-' + name));
+  get('fl-board-context').appendChild(identity);
+  get('fl-connect').appendChild(get('fl-discover'));
   const steps = make('ol'), footer = make('div');
   for (const name of ['setup', 'review', 'run']) steps.appendChild(get('fl-step-' + name));
   for (const name of ['edit', 'new', 'target-storage-field', 'confirm-options', 'fast-start', 'ram-boot', 'plan',
@@ -1613,7 +1617,19 @@ test('hotplug follows the selected USB connection without switching boards or di
   await tick([one]); await probe(one);
   h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
   h.get('fl-target-storage').value = 'disk-b';
+  const picker = h.get('fl-device'), option = picker.children.find(node => node.value === 'one');
   await tick([one, two]); await tick([two, one]);
+  await tick([two, {...one, usb_link_speed:5, usb:{port_path:[2, 4]}}]);
+  assert.equal(h.get('fl-device'), picker);
+  assert.equal(picker.children.find(node => node.value === 'one'), option);
+  assert.match(option.textContent, /USB 端口 2\.4.*10 Gb\/s/);
+  assert.match(h.get('fl-board').textContent, /USB 端口 2\.4/);
+  assert.match(h.get('fl-usb-speed').textContent, /10 Gb\/s/);
+  assert.equal(h.get('fl-usb-fast').hidden, false);
+  await tick([{...one, usb_link_speed:3, usb_location:'USB 2.4'}, two]);
+  assert.match(h.get('fl-usb-speed').textContent, /480 Mb\/s/);
+  assert.equal(h.get('fl-usb-fast').hidden, true);
+  assert.equal(h.get('fl-artifact').value, artifact.id);
   assert.equal(h.get('fl-device').value, 'one');
   assert.equal(h.get('fl-target-storage').value, 'disk-b');
   assert.equal(h.requests.length, 0);

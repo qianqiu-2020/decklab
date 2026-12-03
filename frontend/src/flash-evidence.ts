@@ -774,11 +774,6 @@
   function mountSelectors(byId: EvidenceOptions['byId'], format: Bytes) {
     type Disk = Storage & {id: string};
     return {
-      showTargets(targets: {id: string; label: string}[]) {
-        render(h(Fragment, null, h('option', {value:''}, '选择下载模式设备'),
-          targets.map(target => h('option', {...unlocalized, key:target.id, value:target.id}, target.label))),
-        byId('fl-device'));
-      },
       showDestinations(stores: Disk[], inspected: boolean) {
         render(h(Fragment, null, h('option', {value:''}, inspected && stores.length > 1
           ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘'),

@@ -23,6 +23,7 @@ const hardwarePosts = [];
 const boardControlFixture = process.argv.includes('--board-control-only')
   ? require('./browser_board_control').fixture() : null;
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
+const flashTarget = process.argv.includes('--flash-target-only') ? require('./browser_flash_target').fixture() : null;
 const flashActions = process.argv.includes('--flash-actions-only') ? require('./browser_flash_actions').fixture() : null;
 const fastSource = process.argv.includes('--fast-source-only') ? require('./browser_fast_source').fixture() : null;
 const eeprom = process.argv.includes('--flash-eeprom-only') ? require('./browser_flash_eeprom').fixture() : null;
@@ -75,6 +76,7 @@ const server = http.createServer((req, res) => {
     if (deferred) deferred(reply); else reply();
   }
   if (fileTransfer?.serve(req, res, u, json)) return;
+  if (flashTarget?.serve(req, res, u, json)) return;
   if (flashActions?.serve(req, res, u, json)) return;
   if (caseEditor?.serve(req, res, u, json)) return;
   if (commandHistory?.serve(req, u, json)) return;
@@ -331,6 +333,11 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (flashTarget) {
+    await require('./browser_flash_target').run({evaluate, rpc, out, mock:flashTarget, posts});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (flashActions) {
     await require('./browser_flash_actions').run({evaluate, rpc, out, mock:flashActions, posts});
     assert.deepEqual(errors, []);
