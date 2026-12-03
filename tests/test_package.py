@@ -21,6 +21,7 @@ from decklab_core import __version__
 from tools.build_deb import ROOT, WEB_AGENT_MODULES, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
 from tools import build_linux_mcp as mcp_builder
 from tools.build_deb import stage_desktop_runtime
+from tools.verify_release import verify_frontend_components
 from test_linux_mcp_runtime import prepare_desktop_runtime_fixture
 from test_native_gateway import package_gateway_fixture
 
@@ -169,7 +170,8 @@ class PackageTests(unittest.TestCase):
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
             code = extracted / 'usr/lib/decklab'
-            for tree in ('novnc', 'python'):
+            verify_frontend_components(code)
+            for tree in ('novnc', 'python', 'preact'):
                 original = SOURCE_ROOT / 'vendor' / tree
                 installed = code / 'vendor' / tree
                 expected = {path.relative_to(original) for path in original.rglob('*') if path.is_file()}

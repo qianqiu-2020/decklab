@@ -3,13 +3,13 @@ param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [
       [string]$FlashExecutor, [string]$FlashNotices, [string]$FlashLoaders,
       [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime, [switch]$WithoutDesktop, [string]$NativeGateway,
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
-      [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults,
+      [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
       [string]$FleetCenterURL, [string]$FleetCenterCA, [switch]$CoreOnly)
 
 if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
 if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
-if (($FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
+if (($LegacyComponents -or $FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
     throw 'Organization defaults, host tools, test cases, media and private CA require an internal release channel.'
 }
 
@@ -198,6 +198,11 @@ try {
     }
     & $python -c 'import sys; from decklab_core.fleet_defaults import write_packaged_center; write_packaged_center(*sys.argv[1:])' @fleetArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid resource center defaults.' }
+    $edition = if ($NexusUpdateBase) { 'internal' } else { 'community' }
+    $legacyArguments = @((Split-Path -Parent $updateChannel), $edition)
+    if ($LegacyComponents) { $legacyArguments += (Resolve-Path -LiteralPath $LegacyComponents).Path }
+    & $python -c 'import sys; from decklab_core.legacy_components import stage_legacy_components; stage_legacy_components(*sys.argv[1:])' @legacyArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid legacy component configuration.' }
     $defaultsTarget = Join-Path $bundle '_internal\station-defaults.json'
     if ($StationDefaults) {
         $validateDefaults = @'
@@ -232,7 +237,7 @@ if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
     if ($VisualCases) {
         $catalogue = Join-Path $bundle '_internal\visual-cases.json'
         Copy-Item -LiteralPath $VisualCases -Destination $catalogue
-        & $python -c 'import sys; from pathlib import Path; from decklab_core.visual_suites import load_catalogue; assert load_catalogue(Path(sys.argv[1])).get(''cases'')' $catalogue
+        & $python -c 'import sys; from pathlib import Path; from decklab_core.visual_suites import load_catalogue; assert load_catalogue(Path(sys.argv[1]), component_root=Path(sys.argv[1]).parent).get(''cases'')' $catalogue
         if ($LASTEXITCODE -ne 0) { throw 'The registered graphical case catalogue is invalid.' }
     }
     if ($VisualFixtures) {

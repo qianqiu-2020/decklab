@@ -162,15 +162,16 @@ class NexusRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def open_nexus(url, base):
+def open_nexus(url, base, *, config_root=None):
     handler = NexusRedirects(base)
     if not handler.allows(url):
         raise UpdateError('安装包不在配置的 Nexus 更新目录下')
     request = Request(url, headers={'User-Agent': 'DeckLab/' + __version__})
-    channel = packaged_update_channel()
+    channel = packaged_update_channel(config_root) if config_root is not None else packaged_update_channel()
     if channel and channel['nexus_base'] == base and channel['nexus_ca']:
         try:
-            context = ssl.create_default_context(cafile=str(UPDATE_CONFIG_ROOT / NEXUS_CA_FILE))
+            root = UPDATE_CONFIG_ROOT if config_root is None else Path(config_root)
+            context = ssl.create_default_context(cafile=str(root / NEXUS_CA_FILE))
         except (OSError, ValueError) as error:
             raise UpdateError('无法读取随包安装的 Nexus CA 证书') from error
         return build_opener(handler, HTTPSHandler(context=context)).open(request, timeout=12)

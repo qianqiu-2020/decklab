@@ -1,0 +1,91 @@
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+
+from decklab_core import updates
+from tools.check_published_editions import audit_channel, candidate_assets, read_release, summarize
+
+
+class PublishedEditionTests(unittest.TestCase):
+    version = '1.2.3'
+    base = 'https://updates.example.test/repository/software/decklab'
+
+    def metadata(self, version=None):
+        version = version or self.version
+        return {'schema': 1, 'edition': 'internal', 'version': version, 'packages': {
+            platform: {'name': updates.package_name(platform, version), 'size': 1024, 'sha256': 'a' * 64}
+            for platform in ('linux', 'windows')}}
+
+    def response(self, obj):
+        return io.BytesIO(json.dumps(obj).encode())
+
+    def test_real_update_urls_and_digests_required_for_public_assets(self):
+        assets = [{'name': item['name'], 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
+                   'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + item['name'],
+                   'size': item['size']} for item in self.metadata()['packages'].values()]
+        data = {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': assets}
+        result = read_release('url', lambda _: self.response(data), requested=self.version)
+        self.assertEqual(result['assets'], self.metadata()['packages'])
+        assets[0]['browser_download_url'] = 'https://example.test/other'
+        self.assertEqual(read_release('url', lambda _: self.response(data))['missing_installers'], ['linux'])
+        data['draft'] = True
+        self.assertEqual(read_release('url', lambda _: self.response(data))['status'], 'not_formal')
+
+    def test_reading_latest_and_version_independently_detects_asset_mismatch(self):
+        old = self.metadata()
+        old['packages']['linux']['sha256'] = 'b' * 64
+        channel = audit_channel('latest', 'release', Mock(side_effect=[self.response(old), self.response(self.metadata())]),
+                                self.base, self.version, old['packages'])
+        self.assertEqual(channel['candidate_asset_differences'], ['linux'])
+        self.assertFalse(channel['latest_matches_versioned_assets'])
+        result = summarize({'community': channel, 'internal': channel}, self.version)
+        self.assertEqual(result['result'], 'artifact_mismatch')
+
+    def test_mixed_versions_and_partial_publication_are_distinct(self):
+        latest = self.metadata('1.2.1')
+        missing = HTTPError('https://example.test/private', 404, 'not found', {}, io.BytesIO())
+        first = audit_channel('latest', 'release', Mock(side_effect=[self.response(latest), missing]), self.base,
+                              self.version, None)
+        other = audit_channel('latest', 'release', Mock(side_effect=[self.response(self.metadata()),
+                                                                    self.response(self.metadata())]), self.base,
+                              self.version, None)
+        result = summarize({'community': first, 'internal': other}, self.version)
+        self.assertEqual(result['result'], 'partially_published')
+        self.assertEqual(result['latest_comparison'], 'different')
+        self.assertEqual(result['latest_versions'], {'community': '1.2.1', 'internal': '1.2.3'})
+        self.assertEqual(summarize({'community': other, 'internal': other}, self.version)['result'], 'both_current')
+        first['requested'] = other['requested']
+        self.assertEqual(summarize({'community': first, 'internal': other}, self.version)['result'], 'published_not_current')
+
+    def test_request_or_version_error_does_not_report_absence_or_leak_sites(self):
+        errors = [HTTPError(self.base, 403, 'denied', {}, io.BytesIO()), TimeoutError(self.base)]
+        for error in errors:
+            item = read_release('url', Mock(side_effect=error), self.base)
+            self.assertEqual(item['status'], 'request_error')
+            self.assertNotIn('example.test', json.dumps(item))
+            self.assertEqual(summarize({'internal': {'requested': item, 'latest': item}}, self.version)['result'],
+                             'check_failed')
+        result = read_release('url', lambda _: self.response(self.metadata()), self.base, requested='2.0.0')
+        self.assertEqual(result['status'], 'wrong_version')
+
+    def test_paired_candidate_version_and_full_asset_set_required(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            path.write_text(json.dumps({'schema': 1, 'version': self.version, 'assets': {'community': {}, 'internal': {}}}))
+            with self.assertRaisesRegex(ValueError, 'complete distributions'):
+                candidate_assets(path, self.version)
+            with self.assertRaisesRegex(ValueError, 'requested version'):
+                candidate_assets(path, '2.0.0')
+
+    def test_only_the_explicit_installation_supplies_the_internal_ca(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            updates.write_packaged_update_channel(root, self.base)
+            (root / updates.UPDATE_CHANNEL).write_text(json.dumps({'nexus_base': self.base, 'nexus_ca': True}))
+            with patch.object(updates.ssl, 'create_default_context') as context, patch.object(updates, 'build_opener'):
+                updates.open_nexus(self.base + '/latest.json', self.base, config_root=root)
+                context.assert_called_once_with(cafile=str(root / updates.NEXUS_CA_FILE))

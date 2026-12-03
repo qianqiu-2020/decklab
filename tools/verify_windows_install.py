@@ -14,7 +14,8 @@ from tools.windows_app_sources import check_archive
 from tools.windows_crypto_sources import package as check_crypto_sources
 from tools.build_third_party_notices import verify_installed_markdown
 from tools.collect_windows_notices import verify as verify_notices
-from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition
+from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition, verify_frontend_components
+from tools.verify_release import browser_source_digest
 from tools.build_native_gateway import verify_gateway
 from tools.installed_desktop_check import check_pixel_executable
 from tools.windows_desktop_component import verify as verify_desktop_component
@@ -32,7 +33,8 @@ def inspect(installation, installer, staging, station_desktop=None):
     markdown = verify_installed_markdown(installation / '_internal')
     source_root = Path(__file__).resolve().parents[1]
     frozen = check_archive(source_root, installation / 'decklab.exe', installation / '_internal')
-    for relative in ('static/board-links.js', 'index.html', 'decklab_core/ramboot-root.sh',
+    verify_frontend_components(installation / '_internal')
+    for relative in ('static/board-links.js', 'decklab_core/ramboot-root.sh',
                      'decklab_core/ramboot-buildroot-init.sh'):
         source = source_root / relative
         if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
@@ -48,6 +50,9 @@ def inspect(installation, installer, staging, station_desktop=None):
             or len(notices.get('corresponding_sources', [])) != 1):
         raise ValueError('Windows third-party source and notice inventory is incomplete')
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
+              'browser_sources_sha256': browser_source_digest({
+                  path.removeprefix('_internal/'): item['sha256'] for path, item in manifest['files'].items()
+                  if path.startswith('_internal/')}),
               **markdown, **frozen, 'native_source_archive': notices['native_source_archive'],
               'version': __version__, 'edition': edition,
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),

@@ -12,14 +12,17 @@ from tools.package_docs import LINK, publish, render
 
 
 class PackageDocsTests(unittest.TestCase):
-    def test_ace_browser_assets_match_the_pinned_distribution(self):
+    def test_browser_assets_match_the_pinned_distributions(self):
         root = Path(__file__).resolve().parents[1]
-        directory = root / 'vendor/ace'
-        source = json.loads((directory / 'source.json').read_text())
-        self.assertEqual(source['license'], 'BSD-3-Clause')
-        self.assertEqual(set(source['files']), {path.name for path in directory.iterdir() if path.name != 'source.json'})
-        for name, expected in source['files'].items():
-            self.assertEqual(hashlib.sha256((directory / name).read_bytes()).hexdigest(), expected, name)
+        for name, license_id in [('ace', 'BSD-3-Clause'), ('preact', 'MIT')]:
+            with self.subTest(component=name):
+                directory = root / 'vendor' / name
+                source = json.loads((directory / 'source.json').read_text())
+                self.assertEqual(source['license'], license_id)
+                self.assertIn('LICENSE', source['files'])
+                self.assertEqual(set(source['files']), {path.name for path in directory.iterdir() if path.name != 'source.json'})
+                for filename, expected in source['files'].items():
+                    self.assertEqual(hashlib.sha256((directory / filename).read_bytes()).hexdigest(), expected, filename)
 
     def test_desktop_vendor_sources_cover_exact_hashes_and_complete_module_closure(self):
         root = Path(__file__).resolve().parents[1]

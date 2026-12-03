@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
 from tools.build_third_party_notices import markdown_receipt, VENDOR
 from tools.build_linux_mcp import SOURCES, TARGET_SCRIPTS
+from tools.verify_release import FRONTEND_COMPONENT_FILES, verify_frontend_components
 
 
 class ReleaseVerificationTests(unittest.TestCase):
@@ -18,6 +19,23 @@ class ReleaseVerificationTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+
+    def test_installed_component_entry_pages_runtime_and_license_match_release(self):
+        for name in FRONTEND_COMPONENT_FILES:
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, target)
+        verify_frontend_components(self.root)
+        for name in FRONTEND_COMPONENT_FILES:
+            with self.subTest(name=name):
+                path = self.root / name
+                path.write_bytes(b'different')
+                with self.assertRaisesRegex(ValueError, 'frontend resource differs'):
+                    verify_frontend_components(self.root)
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, 'frontend resource differs'):
+                    verify_frontend_components(self.root)
+                shutil.copyfile(ROOT / name, path)
 
     @unittest.skipUnless(shutil.which('dpkg-deb'), 'requires dpkg-deb')
     def test_debian_community_archive_rejects_embedded_visual_inputs_after_extract(self):
@@ -49,7 +67,7 @@ class ReleaseVerificationTests(unittest.TestCase):
         resources.mkdir()
         (resources / 'release-edition.txt').write_text('community\n')
         self.assertEqual(inspect_edition(resources), 'community')
-        for name in ('visual-cases.json', 'visual-fixtures'):
+        for name in ('visual-cases.json', 'visual-fixtures', 'legacy-components.json'):
             entry = resources / name
             if name.endswith('.json'):
                 entry.write_text('{}')

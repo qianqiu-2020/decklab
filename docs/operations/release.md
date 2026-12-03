@@ -41,6 +41,28 @@ Linux 传 `--local-fast` 使用快速 Debian 压缩。Windows 的 `Build-decklab
 应用遵循项目许可证。刷机执行器、板卡加载材料、MCP SDK、远程桌面库和 Windows 驱动分别有独立的来源和许可。默认发布流水线下载固定 SHA-256 的公开输入，用当前提交的材料覆盖允许更新的组件。缺失材料时构建会失败。[第三方声明](../../THIRD_PARTY.md) · [完整包构建](../development/complete-build.md)
 
 
+### 两个渠道同时更新时核对实际成品
+
+在两个独立目录各放入同一版本的七件成品（Linux 和 Windows 的完整包、工位包、桌面组件，以及资源中心），另放入对应的 `windows-install-verification.json` 和 `windows-station-install-verification.json`。用与该版本匹配的发布工具执行下列命令。`--public-source` 指向已完成公开审查的 Git 检出，`--public-commit` 固定本次共同开发所用的提交。通过 `--internal-build-record` 可多次传入私有构建系统已有的输入清单，例如可选组件的版本、摘要和组织配置的封存记录。报告仅记录清单的文件名、大小和 SHA-256。将报告保存在内部的构建记录中。
+
+```sh
+python3 tools/check_release_editions.py --version "$VERSION" \
+  --public-source "$PUBLIC_SOURCE" --public-commit "$CORE_COMMIT" \
+  --community "$COMMUNITY_DIST" --internal "$INTERNAL_DIST" \
+  --internal-build-record "$INTERNAL_INPUTS" > paired-release.json
+```
+
+该命令从公共提交直接读取源码，逐文件对照两渠道完整包、工位包内的 Linux 应用和浏览器文件。Windows 通过真实安装回执核对安装器、冻结的 Python 模块和浏览器资源。桌面组件和中心包沿用各自的发行验收。原生组件、驱动、组织配置及更新地址沿用所属渠道的构建输入与发行验收。代码有差异或关键回执缺失时，命令以非零状态退出并报告差异。本地记录说明候选包与公共提交的对应关系；各渠道发布后的版本和附件仍须从 GitHub Release 和 Nexus 版本清单分别回读。
+
+在内部工位执行以下只读命令，核对两边的默认更新版本、指定版本的发布记录以及附件名称、大小和 SHA-256。内部更新目录和 CA 取自已安装发行版。`--candidates` 可省略，提供时还会将两边的发布元数据分别与七件本地候选成品核对。
+
+```sh
+python3 tools/check_published_editions.py --version "$VERSION" \
+  --internal-config /usr/lib/decklab --candidates paired-release.json
+```
+
+`both_current` 表示两个渠道都将指定版本作为当前正式更新，且已提供的候选摘要全部匹配。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出与候选或同版清单不符的附件。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。
+
 ### Desktop components on an installed station
 
 A station keeps its release channel and installed profile when it checks for an

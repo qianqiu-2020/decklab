@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from decklab_core import __version__
 from decklab_core.fleet_defaults import write_packaged_center
+from decklab_core.legacy_components import stage_legacy_components
 from decklab_core.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
@@ -184,7 +185,7 @@ def stage_desktop_runtime(source, destination, inventory):
 def build(output, version, runtime=None, flash_executor=None, flash_notices=None, flash_loaders=None,
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
           visual_cases=None, visual_fixtures=None, device_agent_docker_group=False, nexus_update_base=None,
-          nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None):
+          nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None, legacy_components=None):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
     if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None) and not nexus_update_base:
@@ -248,6 +249,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                       stage / 'usr/share/doc/decklab/mcp-gateway', ubuntu=True)
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
+        stage_legacy_components(update_dir, edition, legacy_components)
         if titanx_tools:
             bundle = Path(titanx_tools)
             manifest = json.loads((bundle / 'manifest.json').read_text())
@@ -293,7 +295,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         if visual_cases is not None:
             from decklab_core.visual_suites import load_catalogue
             put(Path(visual_cases).resolve(), 'usr/lib/decklab/visual-cases.json')
-            if not load_catalogue(stage / 'usr/lib/decklab/visual-cases.json')['cases']:
+            if not load_catalogue(update_dir / 'visual-cases.json', component_root=update_dir)['cases']:
                 raise ValueError('invalid graphical case catalogue')
             put(Path(visual_cases).resolve(), 'etc/decklab/visual-cases.json')
         if visual_fixtures is not None:
@@ -426,6 +428,7 @@ if __name__ == '__main__':
     parser.add_argument('--flash-notices', type=Path,
                         help='license/build notices accompanying the optional local executor')
     parser.add_argument('--flash-loaders', type=Path, help='prebuilt RAM-only FSBL/U-Boot bundle')
+    parser.add_argument('--legacy-components', type=Path, help='compatibility data for existing organization inputs')
     parser.add_argument('--visual-cases', type=Path, help='registered graphical case catalogue')
     parser.add_argument('--visual-fixtures', type=Path, help='directory of four pinned graphical test samples')
     parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')
@@ -445,4 +448,4 @@ if __name__ == '__main__':
                 device_agent_docker_group=args.device_agent_docker_group,
                 nexus_update_base=args.nexus_update_base, nexus_update_ca=args.nexus_update_ca,
                 separate_desktop=args.separate_desktop, fleet_center_url=args.fleet_center_url,
-                fleet_center_ca=args.fleet_center_ca))
+                fleet_center_ca=args.fleet_center_ca, legacy_components=args.legacy_components))

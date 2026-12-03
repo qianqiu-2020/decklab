@@ -17,6 +17,7 @@ from .device_agent import (DEFAULT_MODEL, AgentError, BoardTools, DESKTOP_INPUTS
                            model_request, model_settings, read_json, run, runtime_state)
 from .device_agent_chats import ChatError, chat_store, checked_id
 from .visual_fixtures import ACCOUNT, BOOT_ID, DIGEST, NAMES, FixtureBoard, FixtureOutcomeUnknown, prepare_samples
+from .legacy_components import read_legacy_components
 from .visual_login import LOGIN_ACTIONS, REJECT, LoginRun, load_account
 
 POST_SETUP = 'post-setup'
@@ -145,7 +146,7 @@ def draft_case(payload):
         raise ChatError('模型未返回完整的用例草稿，请重试或手动填写', 502) from error
 
 
-def load_catalogue(path):
+def load_catalogue(path, *, component_root=None):
     try:
         with path.open('rb') as stream:
             raw = stream.read(512 * 1024 + 1)
@@ -162,6 +163,7 @@ def load_catalogue(path):
         if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
             raise ValueError
         cases = []
+        legacy_actions = None
         ids = set()
         for row in rows:
             key = row['id']
@@ -175,6 +177,10 @@ def load_catalogue(path):
                     raise ValueError
             action = row.get('login_action')
             if row['session'] == 'login':
+                if 'login_action' not in row:
+                    if legacy_actions is None:
+                        legacy_actions = read_legacy_components(component_root)['login_actions']
+                    action = legacy_actions.get(key)
                 if action not in LOGIN_ACTIONS:
                     raise ChatError('登录用例需要有效的 login_action', 503)
             elif 'login_action' in row:

@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 
 from .flash_store import AUDIT_EVENTS
 from .hardware import PosixProcess
+from .legacy_components import read_legacy_components
 from .profiles import _unique_object
 from .tasks import TaskError, _check_result_fields
 
@@ -327,9 +328,20 @@ def _executor_capabilities(argv, identity):
     capabilities = json.loads(result.stdout)
     if not isinstance(capabilities, dict):
         raise ValueError('invalid executor capabilities')
-    return frozenset(key for key in ('ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'k3_usb_speed',
-                                     'eeprom_identity', 'stream_flash_v2')
-                     if capabilities.get(key) is True)
+    flags = {key for key in ('ram_boot', 'ram_boot_k1', 'ram_boot_k3_stock', 'k3_usb_speed',
+                             'eeprom_identity', 'stream_flash_v2') if capabilities.get(key) is True}
+    if 'stream_flash_v2' not in capabilities and len(argv) == 1:
+        # Older helpers could implement this protocol before advertising it. Match
+        # the exact vendor-supplied executable once per observed file identity.
+        reviewed = read_legacy_components()['stream_v2_executors']
+        if reviewed:
+            digest = hashlib.sha256()
+            with Path(argv[0]).open('rb') as helper:
+                for block in iter(lambda: helper.read(1024 * 1024), b''):
+                    digest.update(block)
+            if digest.hexdigest() in reviewed:
+                flags.add('stream_flash_v2')
+    return frozenset(flags)
 
 
 def flash_features(argv):

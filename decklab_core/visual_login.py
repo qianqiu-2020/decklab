@@ -10,13 +10,13 @@ import time
 
 from . import visual_frames
 from .device_agent import AgentError
+from .legacy_components import LOGIN_ACTIONS
 from .visual_fixtures import ACCOUNT, BOOT_ID, FixtureOutcomeUnknown
 from .web_settings import _atomic
 
-REJECT, LOGIN, UNLOCK, LOGOUT = 'reject-password', 'sign-in', 'lock-unlock', 'logout-login'
 # Rejection needs the greeter, then the successful login supplies the desktop
 # for locking or logging out. An individual action can also establish its own session.
-LOGIN_ACTIONS = (REJECT, LOGIN, UNLOCK, LOGOUT)
+REJECT, LOGIN, UNLOCK, LOGOUT = LOGIN_ACTIONS
 GDM_LOG = 'journalctl -b --no-pager -q -o json _COMM=gdm-session-wor'
 PAM_FAILURE = r'pam_unix\(gdm-password:auth\): authentication failure'
 LOGIN_STATE = """set -eu

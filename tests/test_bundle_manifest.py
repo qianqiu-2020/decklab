@@ -35,11 +35,11 @@ class BundleManifestTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[1] / 'vendor'
         with tempfile.TemporaryDirectory() as directory:
             root = self.fixture(directory)
-            for tree in ('novnc', 'python'):
+            for tree in ('novnc', 'python', 'preact'):
                 shutil.copytree(source / tree, root / '_internal/vendor' / tree)
             manifest = create(root)
             self.assertEqual(verify(root), manifest)
-            for tree in ('novnc', 'python'):
+            for tree in ('novnc', 'python', 'preact'):
                 for path in (source / tree).rglob('*'):
                     if path.is_file():
                         name = '_internal/vendor/' + path.relative_to(source).as_posix()

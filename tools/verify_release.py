@@ -11,6 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, read_legacy_components
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
@@ -22,6 +23,19 @@ from tools.build_native_gateway import verify_gateway
 from tools.package_desktop_runtime import validate as inspect_desktop_runtime
 from tools.build_fleet_center import build as build_center
 from decklab_core.version import __version__
+
+FRONTEND_COMPONENT_FILES = (
+    'index.html', 'static/device-overview.js', 'static/device-card.js', 'static/fleet-sharing.js',
+    'vendor/preact/preact.umd.js', 'vendor/preact/LICENSE', 'vendor/preact/source.json',
+)
+
+
+def verify_frontend_components(resources):
+    """Check the browser entry point, its components and the offline framework against this release."""
+    for name in FRONTEND_COMPONENT_FILES:
+        path = resources / name
+        if not path.is_file() or path.is_symlink() or path.read_bytes() != (ROOT / name).read_bytes():
+            raise ValueError('Installed frontend resource differs from the release checkout: ' + name)
 
 
 def inspect_complete_install(root, platform, profile='complete'):
@@ -141,10 +155,11 @@ def inspect_edition(resources):
     channel = packaged_update_channel(resources)
     if channel:
         deployment_center(resources, environ={})
+        read_legacy_components(resources)
         if channel['nexus_ca'] != (resources / 'update-nexus-ca.pem').is_file():
             raise ValueError('Nexus trust configuration differs from the installed files')
         return 'internal'
-    private_files = [resources / FLEET_CENTER_FILE, resources / 'station-defaults.json', resources / 'station-docker-installer.txt']
+    private_files = [resources / LEGACY_COMPONENTS_FILE, resources / FLEET_CENTER_FILE, resources / 'station-defaults.json', resources / 'station-docker-installer.txt']
     private_files.extend((resources / 'visual-cases.json', resources / 'visual-fixtures'))
     if resources.name == '_internal':
         private_files.extend((resources.parent / 'lan-firewall.json', resources.parent / 'titanx'))
@@ -170,7 +185,7 @@ def check_windows_receipt(path, version, digest, edition):
     return report
 
 
-def inspect_linux_packages(package, version, edition, addon=None):
+def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False):
     profile = 'station' if addon else 'complete'
     def metadata(path, name):
         fields = subprocess.run(['dpkg-deb', '--field', str(path), 'Package', 'Version', 'Architecture',
@@ -188,6 +203,8 @@ def inspect_linux_packages(package, version, edition, addon=None):
             raise ValueError('Expected a matching edition in the Debian package')
         if version_key(version) >= (1, 19, 111):
             verify_installed_markdown(code)
+        if version_key(version) > (1, 19, 113) or (code / 'vendor/preact').exists():
+            verify_frontend_components(code)
         if addon:
             metadata(addon, 'decklab-desktop')
             dependencies = subprocess.check_output(['dpkg-deb', '--field', str(addon), 'Depends'], text=True)
@@ -211,6 +228,40 @@ def inspect_linux_packages(package, version, edition, addon=None):
         for name, digest in runtime['source_files'].items():
             if name.startswith('decklab_core/') and hashlib.sha256((code / name).read_bytes()).hexdigest() != digest:
                 raise ValueError('Debian desktop module differs from frozen runtime: ' + name)
+        if collect_sources:
+            return shipped_station_sources(code)
+
+
+def shipped_station_sources(code):
+    """Fingerprint distributed application and browser files, excluding installation configuration."""
+    paths = [p for p in code.iterdir() if p.suffix in ('.py', '.html', '.js')]
+    for directory in ('decklab_core', 'decklab_fleet', 'static', 'vendor'):
+        paths.extend((code / directory).rglob('*'))
+    sources = {}
+    for path in paths:
+        if path.is_symlink():
+            raise ValueError('Unexpected symbolic link in packaged application: ' + str(path.relative_to(code)))
+        if path.is_file():
+            with path.open('rb') as stream:
+                sources[path.relative_to(code).as_posix()] = fingerprint(stream)['sha256']
+    return sources
+
+
+def source_digest(sources):
+    result = hashlib.sha256()
+    for name, digest in sorted(sources.items()):
+        result.update(name.encode('utf-8') + b'\0' + bytes.fromhex(digest))
+    return result.hexdigest()
+
+
+def browser_source_digest(sources):
+    """Use the same browser asset names on Linux and Windows."""
+    browser = {name: digest for name, digest in sources.items()
+               if name == 'index.html' or name.startswith('static/')
+               or (name.startswith('vendor/') and not name.startswith('vendor/python/'))}
+    if 'index.html' not in browser or not any(name.startswith('static/') for name in browser):
+        raise ValueError('Incomplete packaged browser resources')
+    return source_digest(browser)
 
 
 def fingerprint(stream):
@@ -248,7 +299,7 @@ def inspect_center(path, version):
     return item
 
 
-def inspect_components(version, edition, linux_dir=None, windows_dir=None):
+def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -259,7 +310,10 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None):
             raise ValueError('A station installer and matching desktop component are required for ' + platform)
         files = {platform + '-station': release_file(station), platform + '-desktop': release_file(desktop)}
         if platform == 'linux':
-            inspect_linux_packages(station, version, edition, desktop)
+            if station_sources is None:
+                inspect_linux_packages(station, version, edition, desktop)
+            else:
+                station_sources.update(inspect_linux_packages(station, version, edition, desktop, collect_sources=True))
         else:
             report = check_windows_receipt(station.with_name(STATION_RECEIPT), version,
                                            files['windows-station']['sha256'], edition)
