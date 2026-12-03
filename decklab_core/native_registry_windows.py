@@ -75,7 +75,7 @@ def open_guard(path):
     handle = _open(kernel, path, GENERIC_READ_WRITE, 0, OPEN_ALWAYS)
     try:
         _identity(kernel, handle)
-        descriptor = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY)
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY | os.O_NOINHERIT)
     except BaseException:
         kernel.CloseHandle(handle)
         raise
