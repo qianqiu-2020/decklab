@@ -106,7 +106,8 @@ func TestVerifiedADBShell(t *testing.T) {
 				stationDone <- serve(local, testKey, func() {}, func() (net.Conn, error) { return driver, nil })
 			}()
 			go func() { boardDone <- adbPeer(adb, reject) }()
-			if err := json.NewEncoder(client).Encode(request{testKey, "open-terminal", "7", "T'123", testBoot, "serial=fixture", 32, 120}); err != nil {
+			if err := json.NewEncoder(client).Encode(request{Key: testKey, Operation: "open-terminal", TransportID: "7",
+				Serial: "T'123", BootID: testBoot, IdentityScript: "serial=fixture", Rows: 32, Cols: 120}); err != nil {
 				t.Fatal(err)
 			}
 			read := func(c byte, value string) {
@@ -155,6 +156,42 @@ func TestLoopbackClientMustAuthenticateBeforeDialingADB(t *testing.T) {
 	}
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "鉴权失败") {
 		t.Fatalf("expected authentication failure, got %v", err)
+	}
+}
+
+func TestStationDecisionsReuseConnectionWithoutDialingADB(t *testing.T) {
+	client, local := pair(t)
+	if err := client.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(local, testKey, func() {}, func() (net.Conn, error) { return nil, errors.New("must not reach adb") })
+	}()
+	req := request{Key: testKey, Operation: "station-policy"}
+	if err := json.NewEncoder(client).Encode(req); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := readFrame(client)
+	if err != nil || reply.channel != readyChannel {
+		t.Fatalf("unexpected policy handshake %v: %v", reply, err)
+	}
+	for _, tc := range []struct{ request, expected string }{
+		{`{"operation":"board-lease","payload":{"action":"check"}}`, `{"code":"allow"}`},
+		{`{"operation":"task-policy","payload":{"event":"complete","state":"running","outcome":"issued"}}`,
+			`{"state":"completed","outcome":"acknowledged","hold":"keep"}`},
+	} {
+		if _, err := io.WriteString(client, tc.request+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		reply, err := readFrame(client)
+		if err != nil || reply.channel != policyChannel || string(reply.data) != tc.expected {
+			t.Fatalf("unexpected policy reply %v: %v", reply, err)
+		}
+	}
+	_ = client.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 

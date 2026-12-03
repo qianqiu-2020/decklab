@@ -1,4 +1,4 @@
-"""Collector client for the station-wide Go USB terminal service."""
+"""Collector client for the station-wide Go terminal and lease service."""
 import atexit
 import json
 import re
@@ -19,6 +19,7 @@ _RESIZE = 5
 _READY = 6
 _ERROR = 7
 _USB_ENDPOINTS = 8
+_POLICY_DECISION = 9
 _MAX_FRAME = 1024 * 1024
 
 
@@ -26,9 +27,11 @@ class StationAdbWorker:
     def __init__(self):
         self._lock = threading.Lock()
         self._process = self._bootstrap = None
+        self._binary = None
 
     def _stop(self):
         process, self._process, self._bootstrap = self._process, None, None
+        self._binary = None
         if process is None:
             return
         process.stdin.close()
@@ -46,7 +49,7 @@ class StationAdbWorker:
 
     def bootstrap(self, binary):
         with self._lock:
-            if self._process is not None and self._process.poll() is None:
+            if self._binary == binary and self._process is not None and self._process.poll() is None:
                 return self._bootstrap
             self._stop()
             process = self._process = subprocess.Popen(
@@ -66,6 +69,7 @@ class StationAdbWorker:
                 if process.poll() is not None:
                     raise ValueError
                 self._bootstrap = port, key
+                self._binary = binary
                 return self._bootstrap
             except (ValueError, TypeError, KeyError, OSError) as error:
                 self._stop()
@@ -83,10 +87,10 @@ class NativeAdbTerminal:
         self._sock = sock
 
     @classmethod
-    def _request(cls, binary, operation, **parameters):
+    def _request(cls, binary, operation, *, timeout=11, **parameters):
         port, key = _worker.bootstrap(binary)
         request = json.dumps({'key': key, 'operation': operation, **parameters})
-        sock = socket.create_connection(('127.0.0.1', port), timeout=11)
+        sock = socket.create_connection(('127.0.0.1', port), timeout=timeout)
         terminal = cls(sock)
         try:
             sock.sendall(request.encode() + b'\n')
@@ -155,3 +159,56 @@ class NativeAdbTerminal:
 
     def close(self):
         self._sock.close()
+
+
+class StationPolicyClient:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._connection = self._identity = None
+
+    def _close(self):
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = self._identity = None
+
+    def close(self):
+        with self._lock:
+            self._close()
+
+    def evaluate(self, binary, operation, payload):
+        message = json.dumps({'operation': operation, 'payload': payload}, ensure_ascii=False).encode() + b'\n'
+        with self._lock:
+            identity = _worker.bootstrap(binary)
+            try:
+                if self._identity != identity:
+                    self._close()
+                    connection, channel, data = NativeAdbTerminal._request(binary, 'station-policy', timeout=2)
+                    self._connection = connection
+                    if channel != _READY or data:
+                        raise ConnectionError('工位组件未确认任务或占用决策通道')
+                    connection._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    connection._sock.settimeout(2)
+                    self._identity = identity
+                self._connection._sock.sendall(message)
+                channel, data = self._connection._read_frame()
+                if channel != _POLICY_DECISION:
+                    raise ConnectionError('工位组件未返回任务或占用决策')
+                result = json.loads(data)
+                if not isinstance(result, dict):
+                    raise ConnectionError('工位组件返回了无效的任务或占用决策')
+                return result
+            except (OSError, ValueError):
+                self._close()
+                raise
+
+
+_policy = StationPolicyClient()
+atexit.register(_policy.close)
+
+
+def decide_board_lease(binary, payload):
+    return _policy.evaluate(binary, 'board-lease', payload)
+
+
+def decide_task_policy(binary, payload):
+    return _policy.evaluate(binary, 'task-policy', payload)

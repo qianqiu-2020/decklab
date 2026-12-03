@@ -28,11 +28,12 @@ const (
 	exitChannel   byte = 3
 	resizeChannel byte = 5
 	// These channels are private to the station's authenticated loopback service.
-	readyChannel byte = 6
-	errorChannel byte = 7
-	usbChannel   byte = 8
-	frameLimit        = 1 << 20
-	setupTimeout      = 5 * time.Second
+	readyChannel  byte = 6
+	errorChannel  byte = 7
+	usbChannel    byte = 8
+	policyChannel byte = 9
+	frameLimit         = 1 << 20
+	setupTimeout       = 5 * time.Second
 )
 
 type request struct {
@@ -75,6 +76,9 @@ func (f frame) write(writer io.Writer) error {
 	if _, err := writer.Write(header[:]); err != nil {
 		return err
 	}
+	if len(f.data) == 0 {
+		return nil
+	}
 	_, err := writer.Write(f.data)
 	return err
 }
@@ -88,7 +92,7 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 	if subtle.ConstantTimeCompare([]byte(req.Key), []byte(key)) != 1 {
 		return req, errors.New("ADB 终端组件鉴权失败")
 	}
-	if req.Operation == "list-usb" {
+	if req.Operation == "list-usb" || req.Operation == "station-policy" {
 		return req, nil
 	}
 	if req.Operation != "open-terminal" || !validTransportID(req.TransportID) ||
@@ -191,6 +195,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 		return err
 	}
 	authenticated()
+	if req.Operation == "station-policy" {
+		return servePolicies(input, client)
+	}
 	if req.Operation == "list-usb" {
 		transports, err := listUSB(dial)
 		if err != nil {

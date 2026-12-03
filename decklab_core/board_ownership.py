@@ -11,6 +11,8 @@ import threading
 import time
 
 from .transactions import TransactionError
+from .adb_native import decide_board_lease
+from .native_binary import bundled_gateway
 
 
 def ownership_for(manager):
@@ -33,6 +35,7 @@ class BoardInputOwnership:
         self.maintenance = maintenance
         self.manager, self.store = maintenance.manager, maintenance.store
         self.local = threading.local()
+        self.native = bundled_gateway()
         with self._transaction():
             # A process restart is not proof that an external operation stopped.
             self.store.db.execute("UPDATE board_input_owners SET state='recovery',updated=? WHERE state='active'",
@@ -69,10 +72,21 @@ class BoardInputOwnership:
     def _proof(value):
         if (not isinstance(value, dict) or set(value) != {'id', 'generation', 'token'}
                 or not isinstance(value['id'], str) or len(value['id']) != 32
-                or type(value['generation']) is not int or value['generation'] < 1
+                or type(value['generation']) is not int or not 1 <= value['generation'] <= 2**63-1
                 or not isinstance(value['token'], str) or not 32 <= len(value['token']) <= 128):
             raise TransactionError('invalid-lease', 'invalid execution_lease', 400)
         return dict(value)
+
+    def _decision(self, action, row, *codes, **params):
+        if self.native is None:
+            return None  # Unbuilt source checkouts run without a Go artifact.
+        try:
+            result = decide_board_lease(self.native, dict(action=action, owner=row, **params))
+            if result.get('code') in codes:
+                return result
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        raise self._error('工位的板卡占用组件无法确认请求，请查询原占用后重试', 'lease-worker-unavailable', 503)
 
     @contextmanager
     def scope(self, actor, client_id='', proof=None):
@@ -130,6 +144,9 @@ class BoardInputOwnership:
             return self._public(self._row(serial))
 
     def _matches(self, row, actor, client_id, proof):
+        native = self._decision('match', row, 'allow', 'stale-lease', actor=actor, client_id=client_id, proof=proof)
+        if native is not None:
+            return native['code'] == 'allow'
         return (proof is not None and row['id'] == proof['id'] and row['generation'] == proof['generation']
                 and row['actor'] == actor and (actor != 'web' or row['client_id'] == client_id)
                 and secrets.compare_digest(row['token_hash'], hashlib.sha256(proof['token'].encode()).hexdigest()))
@@ -155,6 +172,19 @@ class BoardInputOwnership:
         with self.maintenance._lock, self.store.lock:
             with self._transaction():
                 row = self._row(serial)
+            if proof is None and (row is None or row['state'] == 'released'):
+                return
+            decision = self._decision('check', row, 'allow', 'stale-lease', 'lease-recovery', 'input-owned',
+                                      actor=actor, client_id=client_id, proof=proof)
+            if decision is not None:
+                code = decision['code']
+                if code == 'allow':
+                    return
+                if code == 'stale-lease':
+                    raise self._error('执行占用已结束，拒绝旧请求', code)
+                if code == 'lease-recovery':
+                    raise self._error('开发板执行占用等待恢复；须先核对原操作已停止', code)
+                raise self._error()
             if row is None or row['state'] == 'released':
                 if proof is not None:
                     raise self._error('执行占用已结束，拒绝旧请求', 'stale-lease')
@@ -180,9 +210,7 @@ class BoardInputOwnership:
         self._ttl(ttl)
         if serial not in getattr(self.manager, 'boards', {}):
             raise self._error('执行占用需要已登记的板卡身份', 'not-found', 404)
-        if fleet_claim is None:
-            token, lease_id = secrets.token_urlsafe(32), secrets.token_hex(16)
-        else:
+        if fleet_claim is not None:
             if (not actor.startswith('fleet/') or not connection_id or not isinstance(fleet_claim, dict)
                     or set(fleet_claim) != {'id', 'token', 'expires_before'}
                     or type(fleet_claim['expires_before']) is not int or not 0 <= fleet_claim['expires_before'] <= 2**63-1
@@ -210,19 +238,36 @@ class BoardInputOwnership:
             except TaskError as error:
                 raise self._error(str(error), 'busy', error.status) from None
             now = time.time()
-            expires = now + ttl
-            if fleet_claim and fleet_claim['expires_before']:
-                expires = min(expires, fleet_claim['expires_before'])
-                if expires <= now:
+            decision = self._decision('claim', row, 'issued', 'not-issued', 'input-owned',
+                                      allocation=fleet_claim, now=now, ttl=ttl)
+            if decision is None:
+                expires = min(now + ttl, fleet_claim['expires_before']) if (
+                    fleet_claim and fleet_claim['expires_before']) else now + ttl
+                if fleet_claim is None:
+                    token, lease_id = secrets.token_urlsafe(32), secrets.token_hex(16)
+                generation = row['generation'] + 1 if row else 1
+                token_hash = hashlib.sha256(token.encode()).hexdigest()
+            else:
+                if decision['code'] == 'input-owned':
+                    raise self._error('已有板级执行占用；请查询原占用，不重复申请')
+                if decision['code'] == 'not-issued':
                     raise self._error('分配已到期，工位尚未签发占用', 'not-issued', 409)
-            generation = row['generation'] + 1 if row else 1
+                proof = self._proof(decision.get('proof'))
+                expires = decision.get('expires')
+                token_hash = decision.get('token_hash')
+                if (type(expires) not in (int, float) or not now < expires <= now + ttl
+                        or not isinstance(token_hash, str) or not re.fullmatch('[a-f0-9]{64}', token_hash)):
+                    raise self._error('工位组件返回了无效的占用凭证', 'lease-worker-unavailable', 503)
+                token, lease_id, generation = proof['token'], proof['id'], proof['generation']
+            if expires <= time.time():
+                raise self._error('分配已到期，工位尚未签发占用', 'not-issued', 409)
             if fleet_claim is not None:
                 self.store.db.execute('INSERT INTO fleet_claims(id,serial,connection_id,actor,generation) '
                                       'VALUES(?,?,?,?,?)', (lease_id, serial, connection_id, actor, generation))
             self.store.db.execute('INSERT OR REPLACE INTO board_input_owners '
                 '(serial,id,actor,client_id,generation,token_hash,state,expires,updated) VALUES(?,?,?,?,?,?,?,?,?)',
                 (serial, lease_id, actor, client_id if actor == 'web' else '', generation,
-                 hashlib.sha256(token.encode()).hexdigest(), 'active', expires, now))
+                 token_hash, 'active', expires, now))
             result = self._public(self._row(serial))
             self.store.db.execute('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',
                                   (serial, now, actor, 'input-claim-board', lease_id))
@@ -234,24 +279,40 @@ class BoardInputOwnership:
         proof = self._proof(proof)
         with self.maintenance._lock, self._transaction():
             row = self._row(serial)
-            if row is None or row['state'] != 'active' or not self._matches(row, actor, client_id, proof):
-                raise self._error('执行占用已过期或被替换，未续期', 'stale-lease')
             now = time.time()
+            decision = self._decision('renew', row, 'allow', 'stale-lease', actor=actor, client_id=client_id,
+                                      proof=proof, now=now, ttl=ttl)
+            if (decision is not None and decision['code'] != 'allow') or (decision is None and (
+                    row is None or row['state'] != 'active' or not self._matches(row, actor, client_id, proof))):
+                raise self._error('执行占用已过期或被替换，未续期', 'stale-lease')
+            expires = now + ttl if decision is None else decision.get('expires')
+            if type(expires) not in (int, float) or not now < expires <= now + ttl:
+                raise self._error('工位组件返回了无效的续期时间', 'lease-worker-unavailable', 503)
             self.store.db.execute('UPDATE board_input_owners SET expires=?,updated=? WHERE serial=?',
-                                  (now + ttl, now, serial))
+                                  (expires, now, serial))
             return {'ok': True, 'input_owner': self._public(self._row(serial)), 'execution_lease': proof}
 
     def release(self, serial, actor, client_id, proof, *, stopped=False, reason=''):
         proof = self._proof(proof)
         with self.maintenance._lock, self._transaction():
             row = self._row(serial)
-            if row is None or not self._matches(row, actor, client_id, proof):
-                raise self._error('只能释放自己的当前执行占用', 'stale-lease')
-            if row['state'] == 'released':
-                return {'ok': True, 'input_owner': None}
-            if row['state'] == 'recovery' and (stopped is not True or not isinstance(reason, str)
-                    or not reason.strip() or len(reason.encode()) > 2048):
-                raise self._error('请核对原操作停止并填写恢复原因', 'lease-recovery')
+            confirmed = stopped is True and isinstance(reason, str) and bool(reason.strip()) and len(reason.encode()) <= 2048
+            decision = self._decision('release', row, 'allow', 'stale-lease', 'already-released', 'lease-recovery',
+                                      actor=actor, client_id=client_id, proof=proof, stopped=confirmed)
+            if decision is None:
+                if row is None or not self._matches(row, actor, client_id, proof):
+                    raise self._error('只能释放自己的当前执行占用', 'stale-lease')
+                if row['state'] == 'released':
+                    return {'ok': True, 'input_owner': None}
+                if row['state'] == 'recovery' and not confirmed:
+                    raise self._error('请核对原操作停止并填写恢复原因', 'lease-recovery')
+            else:
+                if decision['code'] == 'stale-lease':
+                    raise self._error('只能释放自己的当前执行占用', 'stale-lease')
+                if decision['code'] == 'already-released':
+                    return {'ok': True, 'input_owner': None}
+                if decision['code'] == 'lease-recovery':
+                    raise self._error('请核对原操作停止并填写恢复原因', 'lease-recovery')
             self._idle(serial)
             self._release(serial, actor, row, reason)
             return {'ok': True, 'input_owner': None}
@@ -260,11 +321,13 @@ class BoardInputOwnership:
         if actor != 'web':
             raise self._error('仅人工主访问身份可以恢复其他执行者的占用', 'forbidden', 403)
         if (type(expected_generation) is not int or stopped is not True or not isinstance(reason, str)
-                or not reason.strip() or len(reason.encode()) > 2048):
+                or not reason.strip() or len(reason.encode()) > 2048 or not 1 <= expected_generation <= 2**63-1):
             raise self._error('恢复需要原占用代次、停止确认与原因', 'invalid-lease', 400)
         with self.maintenance._lock, self._transaction():
             row = self._row(serial)
-            if row is None or row['generation'] != expected_generation or row['state'] == 'released':
+            decision = self._decision('recover', row, 'allow', 'stale-lease', expected_generation=expected_generation)
+            if (decision is not None and decision['code'] != 'allow') or (decision is None and (
+                    row is None or row['generation'] != expected_generation or row['state'] == 'released')):
                 raise self._error('原占用已变化，请重新观察', 'stale-lease')
             # Fence the old owner before asking it to stop. The caller retries
             # recovery after observing termination; no input is replayed here.
@@ -272,8 +335,11 @@ class BoardInputOwnership:
                                   (time.time(), serial))
         with self.maintenance._lock, self._transaction():
             current = self._row(serial)
-            if (current is None or current['id'] != row['id'] or current['generation'] != row['generation']
-                    or current['state'] != 'recovery'):
+            decision = self._decision('recover', current, 'allow', 'stale-lease',
+                                      expected_generation=row['generation'], expected_id=row['id'])
+            if (decision is not None and decision['code'] != 'allow') or (decision is None and (
+                    current is None or current['id'] != row['id'] or current['generation'] != row['generation']
+                    or current['state'] != 'recovery')):
                 raise self._error('原占用已变化，请重新观察', 'stale-lease')
             self._idle(serial)
             self._release(serial, actor, current, reason)

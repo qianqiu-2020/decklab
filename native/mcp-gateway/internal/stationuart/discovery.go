@@ -1,0 +1,174 @@
+// Package stationuart resolves serial attachment candidates without opening a port.
+package stationuart
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode"
+)
+
+const (
+	Protocol = 1
+	maxFrame = 1024 * 1024
+)
+
+type Port struct {
+	Key      string    `json:"key"`
+	Device   string    `json:"device"`
+	Identity [3]uint64 `json:"identity"`
+}
+
+// WindowsPort carries the raw fields from the station's Windows SetupAPI adapter.
+// The fingerprint format follows the earlier collector so saved handoffs survive
+// a Web upgrade and a USB attachment does not depend on a transient COM number.
+type WindowsPort struct {
+	Device     string `json:"device"`
+	Vendor     string `json:"vendor"`
+	Product    string `json:"product"`
+	Serial     string `json:"serial"`
+	Location   string `json:"location"`
+	Interface  string `json:"interface"`
+	HardwareID string `json:"hardware_id"`
+}
+
+type request struct {
+	Mode      string         `json:"mode"`
+	Directory string         `json:"directory"`
+	Preferred []string       `json:"preferred"`
+	Key       string         `json:"key"`
+	Identity  [3]uint64      `json:"identity"`
+	Windows   []WindowsPort  `json:"windows"`
+	Evidence  []LinkEvidence `json:"evidence"`
+}
+
+type response struct {
+	Version int          `json:"version"`
+	Ports   []Port       `json:"ports"`
+	Matches bool         `json:"matches"`
+	Error   string       `json:"error,omitempty"`
+	Links   []BoardLinks `json:"links,omitempty"`
+}
+
+var comSuffix = regexp.MustCompile(`(?i)\(COM\p{Nd}+\)`)
+
+func portSpace(r rune) bool {
+	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
+}
+
+func windowsInterface(label string) string {
+	label = strings.TrimFunc(label, portSpace)
+	parts := comSuffix.Split(label, -1)
+	for index := 0; index < len(parts)-1; index++ {
+		parts[index] = strings.TrimRightFunc(parts[index], portSpace)
+	}
+	return strings.Join(parts, "")
+}
+
+func windowsSnapshot(rows []WindowsPort) ([]Port, error) {
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Device < rows[j].Device })
+	ports := make([]Port, 0, len(rows))
+	byDevice := make(map[string]Port, len(rows))
+	ambiguous := make(map[string]bool)
+	for _, row := range rows {
+		if row.Device == "" || strings.ContainsRune(row.Device, '\x00') {
+			continue
+		}
+		label := windowsInterface(row.Interface)
+		location := strings.TrimFunc(row.Location, portSpace)
+		key := row.Device
+		if location != "" {
+			key = "usb-" + location
+			if label != "" {
+				key += "-" + label
+			}
+		}
+		details := strings.Join([]string{row.Vendor, row.Product, row.Serial, row.Location, label, row.HardwareID}, "|")
+		digest := sha256.Sum256([]byte(details))
+		identity := [3]uint64{
+			uint64(binary.BigEndian.Uint32(digest[:4])),
+			uint64(binary.BigEndian.Uint32(digest[4:8])),
+			uint64(binary.BigEndian.Uint32(digest[8:12])),
+		}
+		port := Port{Key: key, Device: row.Device, Identity: identity}
+		device := strings.ToUpper(row.Device)
+		if previous, seen := byDevice[device]; seen {
+			if previous.Key != port.Key || previous.Identity != port.Identity {
+				ambiguous[device] = true
+			}
+			continue
+		}
+		byDevice[device] = port
+		ports = append(ports, port)
+	}
+	byKey := make(map[string]int, len(ports))
+	valid := ports[:0]
+	for _, port := range ports {
+		if ambiguous[strings.ToUpper(port.Device)] {
+			continue
+		}
+		valid = append(valid, port)
+		key := port.Key
+		byKey[key]++
+	}
+	for index := range valid {
+		port := &valid[index]
+		if byKey[port.Key] > 1 {
+			port.Key = port.Device
+		}
+	}
+	return valid, nil
+}
+
+func resolve(req request) (response, error) {
+	result := response{Version: Protocol, Ports: []Port{}}
+	var err error
+	switch req.Mode {
+	case "linux-snapshot":
+		result.Ports, err = linuxSnapshot(req.Directory, req.Preferred)
+	case "linux-match":
+		result.Matches, err = linuxMatch(req.Directory, req.Key, req.Identity)
+	case "windows-snapshot":
+		result.Ports, err = windowsSnapshot(req.Windows)
+	case "link-snapshots":
+		result.Links = linkSnapshots(req.Evidence)
+	default:
+		err = errors.New("unsupported UART discovery request")
+	}
+	return result, err
+}
+
+// Run serves newline-delimited, bounded request/reply frames over inherited pipes.
+func Run(input io.Reader, output io.Writer) error {
+	requests := bufio.NewScanner(input)
+	requests.Buffer(make([]byte, 64*1024), maxFrame)
+	for requests.Scan() {
+		var req request
+		result := response{Version: Protocol, Ports: []Port{}, Error: "invalid UART discovery request"}
+		if json.Unmarshal(requests.Bytes(), &req) == nil {
+			var err error
+			result, err = resolve(req)
+			if err != nil {
+				result.Ports = []Port{}
+				result.Error = "UART discovery unavailable"
+			}
+		}
+		line, err := json.Marshal(result)
+		if err != nil {
+			return err
+		}
+		if len(line) >= maxFrame {
+			return errors.New("UART discovery response exceeds limit")
+		}
+		if _, err := output.Write(append(line, '\n')); err != nil {
+			return err
+		}
+	}
+	return requests.Err()
+}

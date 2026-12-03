@@ -6,6 +6,7 @@ import os
 import threading
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from decklab_core.storage import Store
 from decklab_core.tasks import TaskContext, TaskError, TaskManager, TaskStore
@@ -135,6 +136,75 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(self.tasks.store.get(waiting)['outcome'], 'not-issued')
         self.assertEqual(self.tasks.store.get(issued)['outcome'], 'unknown')
         self.assertEqual(self.tasks.store.get(issued)['state'], 'interrupted')
+
+    def test_native_policy_outage_after_adapter_entry_preserves_unknown_outcome(self):
+        executions = []
+        entered = threading.Event()
+
+        def decide(_binary, payload):
+            if payload['event'] == 'begin':
+                return {'state': 'running', 'outcome': 'not-issued', 'hold': 'keep'}
+            raise ConnectionError('decision worker stopped')
+
+        def run(context):
+            context.issued()
+            executions.append(context.id)
+            entered.set()
+            return {'done': True}
+
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=Path('/fixture/gateway')), \
+                patch('decklab_core.adb_native.decide_task_policy', side_effect=decide):
+            task = self.tasks.start('adb-command', 'agent', '', [TARGET], run, tracks_outcome=True)
+            self.wait(entered)
+            self.assertTrue(self.tasks.close())
+        saved = self.tasks.store.get(task['id'])
+        self.assertEqual(executions, [task['id']])
+        self.assertEqual((saved['state'], saved['outcome']), ('failed', 'unknown'))
+        self.assertIn('native task policy unavailable', saved['error'])
+
+    def test_native_policy_outage_during_restart_keeps_existing_holds(self):
+        task_id = self.tasks.store.create('ssh-command', 'agent', '', [TARGET])
+        self.tasks.store.update(task_id, state='running', result={'cleanup_confirmed': True}, outcome='observed')
+        with self.store.lock, self.store.db:
+            self.store.db.execute('INSERT INTO flash_resource_holds VALUES(?,?,?,?)',
+                                  ('board:' + TARGET['serial'], task_id, 'active', 0))
+
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=Path('/fixture/gateway')), \
+                patch('decklab_core.adb_native.decide_task_policy', side_effect=ConnectionError('worker stopped')):
+            self.assertEqual(self.tasks.store.recover(), 1)
+
+        saved = self.tasks.store.get(task_id)
+        self.assertEqual((saved['state'], saved['outcome']), ('interrupted', 'unknown'))
+        self.assertIn('Native task policy unavailable', saved['error'])
+        self.assertEqual(self.store.db.execute('SELECT state FROM flash_resource_holds WHERE task_id=?',
+                                              (task_id,)).fetchone()[0], 'recovery')
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_packaged_task_lifecycle_and_restart_use_the_original_registry(self):
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        finished = threading.Event()
+
+        def run(context):
+            context.mark_outcome('observed')
+            finished.set()
+            return {'done': True}
+
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=gateway):
+            completed = self.tasks.start('identify', 'agent', '', [TARGET], run)
+            self.wait(finished)
+            self.assertTrue(self.tasks.close())
+            original = self.tasks.store.create('adb-command', 'agent', '', [TARGET])
+            self.tasks.store.update(original, state='running', outcome='issued')
+            self.assertEqual(self.tasks.store.recover(), 1)
+        reopened = Store(self.path)
+        try:
+            history = TaskStore(reopened)
+            self.assertEqual(history.get(completed['id'])['result'], {'done': True})
+            self.assertEqual(history.get(completed['id'])['outcome'], 'observed')
+            self.assertEqual(history.get(original)['state'], 'interrupted')
+            self.assertEqual(history.get(original)['outcome'], 'unknown')
+        finally:
+            reopened.close()
 
     def test_revoke_check_precedes_replay_and_actor_stopped_waits_for_cleanup(self):
         ready, cleanup, release = threading.Event(), threading.Event(), threading.Event()
@@ -386,6 +456,19 @@ class TaskTests(unittest.TestCase):
         self.assertEqual([t['id'] for t in history.list(flash_history=True, limit=1)], [wanted])
         self.assertEqual(history.list(flash_history=True, serials=['SN-ONE']), [])
         self.assertEqual(history.list(flash_history=True, actor='agent'), [])
+
+    def test_file_transfer_history_filters_before_pagination_and_checks_scope(self):
+        history = self.tasks.store
+        alone = history.create('file-download', 'agent', '', [TARGET])
+        copy = history.create('file-copy', 'agent', '', [TARGET, {'serial': 'SN-TWO', 'connection_id': 'two'}])
+        history.create('flash', 'agent', '', [TARGET])
+        records = history.list(file_transfer_history=True, actor='agent', connection_id=TARGET['connection_id'])
+        self.assertEqual([record['id'] for record in records], [copy, alone])
+        records = history.list(file_transfer_history=True, actor='agent', connection_id=TARGET['connection_id'],
+                               connection_scope=True, limit=1)
+        self.assertEqual([record['id'] for record in records], [alone])
+        records = history.list(file_transfer_history=True, actor='agent', serials=[TARGET['serial']], limit=1)
+        self.assertEqual([record['id'] for record in records], [alone])
 
     def test_connection_filter_is_applied_before_pagination_and_preserves_serial_scope(self):
         history = self.tasks.store

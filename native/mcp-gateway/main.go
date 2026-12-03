@@ -21,6 +21,7 @@ import (
 	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/logscan"
 	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/visualframe"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -183,6 +184,9 @@ func service(b *bridge, proxyKey string) (http.Handler, error) {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "station-uart-discovery" {
+		return stationuart.Run(os.Stdin, os.Stdout)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "station-adb-terminal" {
 		return stationadb.Run(os.Stdin, os.Stdout)
 	}

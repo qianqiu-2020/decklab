@@ -59,10 +59,10 @@ def collector_build_id(root=ROOT):
     sources.extend((root / 'vendor/terminal').glob('*.js'))
     # The collector imports these pinned pure-Python protocol implementations.
     sources.extend((root / 'vendor/python').glob('*.whl'))
-    # The collector owns the Go ADB worker for its entire lifetime. Hash the
-    # hardware component, while Web/MCP-only changes can keep the collector.
-    station_adb = root / 'native/mcp-gateway/internal/stationadb'
-    sources.extend(path for path in station_adb.rglob('*.go') if not path.name.endswith('_test.go'))
+    # The collector holds the native station workers across Web-only upgrades.
+    for component in ('stationadb', 'stationlease', 'stationtask', 'stationuart'):
+        sources.extend(path for path in (root / 'native/mcp-gateway/internal' / component).rglob('*.go')
+                       if not path.name.endswith('_test.go'))
     digest = hashlib.sha256()
     for path in sorted(sources):
         relative = path.relative_to(root).as_posix().encode('utf-8')

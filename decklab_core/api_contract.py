@@ -9,6 +9,7 @@ CONTRACT_NAME = 'decklab-execution'
 CONTRACT_REVISION = 1
 RESERVED_COMMAND_MAX_SECONDS = 7 * 24 * 60 * 60
 ADB_STDIN_MAX_BYTES = 1024 ** 2
+FILE_TRANSFER_CHANNELS = ('serial', 'adb', 'ssh')
 
 OUTCOMES = ('not-issued', 'issued', 'acknowledged', 'observed', 'verified', 'unknown')
 BASE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy',

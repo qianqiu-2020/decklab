@@ -57,6 +57,20 @@ class BoardOwnershipTests(unittest.TestCase):
             self.assertEqual(denied.status, 423)
             self.assertEqual(write.call_count, 3)
 
+    def test_lease_worker_failure_does_not_write_or_clear_proof(self):
+        proof = self.claim()
+        with mock.patch.object(self.owner, 'native', Path('fixture-station-worker')), \
+                mock.patch('decklab_core.board_ownership.decide_board_lease', side_effect=ConnectionError), \
+                mock.patch.object(self.device, '_write') as write:
+            denied = self.actions.execute('send', {'data': 'x', 'execution_lease': proof}, self.device,
+                                          'platform')
+            self.assertEqual(denied.status, 503)
+            self.assertEqual(denied.payload['code'], 'lease-worker-unavailable')
+            with self.assertRaises(TransactionError):
+                self.owner.release('BOARD-A', 'platform', '', proof)
+            write.assert_not_called()
+        self.assertEqual(self.owner.current('BOARD-A')['id'], proof['id'])
+
     def test_platform_tracker_allows_execution_claim_and_fences_second_plan(self):
         from decklab_core.board_maintenance import maintenance_for
         from decklab_core.tasks import TaskError

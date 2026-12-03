@@ -6,19 +6,22 @@ commands: queued/running records become interrupted, keeping partial progress.
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
 import secrets
 import stat
+import sys
 import tempfile
 import threading
 import time
 
-from .api_contract import OUTCOMES
+from .api_contract import FILE_TRANSFER_CHANNELS, OUTCOMES
 
 
 _OUTCOME_FIELD = '_task_outcome'
+FILE_TRANSFER_TASK_KINDS = ('file-copy', 'file-upload', 'file-download')
 DISCRETE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy', 'file-upload',
                        'file-download', 'hardware-reset', 'hardware-power-on',
                        'hardware-power-off', 'hardware-enter-download', 'hardware-flash')
@@ -34,6 +37,79 @@ class TaskCancelled(Exception):
     pass
 
 
+class TaskPolicyUnavailable(TaskError):
+    def __init__(self):
+        super().__init__('native task policy unavailable', 503)
+
+
+def _source_task_decision(event, kind, outcome, cleanup, tracks, cancelled, entered):
+    """Source-only task policy for development without a built native worker."""
+    hold = 'keep'
+    remote_command = kind in ('adb-command', 'ssh-command')
+    if event == 'begin':
+        state = 'running'
+        if not tracks:
+            outcome = 'issued'
+    elif event == 'complete':
+        state = 'completed'
+        if outcome == 'issued':
+            outcome = 'acknowledged'
+    elif event == 'fail':
+        state = 'cancelled' if cancelled else 'failed'
+        outcome = 'not-issued' if not entered or outcome == 'not-issued' else 'unknown'
+    elif event == 'restart':
+        state = 'interrupted'
+        if outcome != 'not-issued' and not ((remote_command or kind == 'serial-command') and cleanup is True):
+            outcome = 'unknown'
+        if remote_command and (cleanup is True or outcome == 'not-issued'):
+            hold = 'release'
+        elif kind == 'serial-command' and cleanup is False:
+            hold = 'restore'
+    elif event == 'cleanup':
+        state = ''
+        if not entered or remote_command and outcome == 'not-issued':
+            hold = 'release'
+    else:
+        raise TaskError('unknown task policy event')
+    return {'state': state, 'outcome': outcome, 'hold': hold}
+
+
+def _task_decision(event, row, result, *, tracks=False, cancelled=False, entered=False):
+    from .adb_native import decide_task_policy
+    from .native_binary import bundled_gateway
+
+    result = result if isinstance(result, dict) else {}
+    outcome = result.get(_OUTCOME_FIELD)
+    if outcome not in OUTCOMES:
+        outcome = 'unknown'
+    cleanup = result.get('cleanup_confirmed')
+    if type(cleanup) is not bool:
+        cleanup = None
+    try:
+        binary = bundled_gateway()
+    except RuntimeError as error:
+        raise TaskPolicyUnavailable() from error
+    if binary is None:
+        if getattr(sys, 'frozen', False) or (Path(__file__).resolve().parents[1] / 'installation.json').is_file():
+            raise TaskPolicyUnavailable()
+        return _source_task_decision(event, row['kind'], outcome, cleanup, tracks, cancelled, entered)
+    try:
+        decision = decide_task_policy(binary, {
+            'event': event, 'kind': row['kind'], 'state': row['state'], 'outcome': outcome,
+            'cleanup_confirmed': cleanup, 'tracks_outcome': tracks, 'cancelled': cancelled, 'entered': entered,
+        })
+    except (OSError, RuntimeError, ValueError) as error:
+        raise TaskPolicyUnavailable() from error
+    states = {'begin': ('running',), 'complete': ('completed',), 'fail': ('failed', 'cancelled'),
+              'restart': ('interrupted',), 'cleanup': ('',)}
+    holds = {'restart': ('keep', 'release', 'restore'), 'cleanup': ('keep', 'release')}
+    if (not isinstance(decision, dict) or set(decision) != {'state', 'outcome', 'hold'}
+            or decision['state'] not in states[event] or decision['outcome'] not in OUTCOMES
+            or decision['hold'] not in holds.get(event, ('keep',))):
+        raise TaskPolicyUnavailable()
+    return decision
+
+
 def _check_result_fields(value):
     if isinstance(value, dict):
         for key, item in value.items():
@@ -45,6 +121,62 @@ def _check_result_fields(value):
     elif isinstance(value, list):
         for item in value:
             _check_result_fields(item)
+
+
+def _check_transfer_progress(transfer):
+    invalid = TaskError('invalid file transfer progress')
+    if (not isinstance(transfer, dict)
+            or set(transfer) - {'direction', 'source', 'destination', 'total_bytes', 'sha256', 'stages',
+                               'failed_side', 'failed_operation'}
+            or transfer.get('direction') not in ('copy', 'upload', 'download')):
+        raise invalid
+    total = transfer.get('total_bytes')
+    if total is not None and (type(total) is not int or total < 0):
+        raise invalid
+    if 'sha256' in transfer and (not isinstance(transfer['sha256'], str)
+                                 or not re.fullmatch(r'[a-f0-9]{64}', transfer['sha256'])):
+        raise invalid
+    if ('failed_side' in transfer and transfer['failed_side'] not in ('source', 'destination')
+            or 'failed_operation' in transfer and transfer['failed_operation'] not in
+            ('preparing', 'reading', 'writing', 'verifying')):
+        raise invalid
+
+    def timestamp(value):
+        return type(value) in (int, float) and 0 <= value and math.isfinite(value)
+
+    stages = transfer.get('stages')
+    if not isinstance(stages, list) or not 1 <= len(stages) <= 6 or any(
+            not isinstance(stage, dict) or set(stage) != {'phase', 'at'}
+            or stage['phase'] not in ('checking', 'copying', 'uploading', 'downloading', 'verifying', 'completed')
+            or not timestamp(stage['at']) for stage in stages):
+        raise invalid
+    for side in ('source', 'destination'):
+        endpoint = transfer.get(side)
+        if (not isinstance(endpoint, dict)
+                or endpoint.get('state') not in ('waiting', 'running', 'complete', 'failed', 'cancelled', 'stopped')):
+            raise invalid
+        kind = endpoint.get('kind')
+        expected_kind = 'host' if (side, transfer['direction']) in (('source', 'upload'), ('destination', 'download')) else 'board'
+        if kind != expected_kind:
+            raise invalid
+        fields = {'device': 1024, 'serial': 100, 'connection_id': 80, 'path': 1024} if kind == 'board' else {'name': 255}
+        allowed = {'kind', 'state', 'bytes', 'verified_bytes', 'started_at', 'finished_at', *fields}
+        if kind == 'board':
+            allowed.add('channel')
+            if endpoint.get('channel') not in FILE_TRANSFER_CHANNELS or not all(name in endpoint for name in fields):
+                raise invalid
+        if side == 'destination':
+            allowed.add('attempted_bytes')
+        if (set(endpoint) - allowed or any(
+                not isinstance(endpoint[name], str) or len(endpoint[name].encode()) > size
+                for name, size in fields.items() if name in endpoint) or any(
+                not timestamp(endpoint[name]) for name in ('started_at', 'finished_at') if name in endpoint)):
+            raise invalid
+        counts = ('verified_bytes', 'bytes', 'attempted_bytes') if side == 'destination' else ('verified_bytes', 'bytes')
+        values = [endpoint.get(name) for name in counts]
+        if (any(type(value) is not int or value < 0 or (total is not None and value > total) for value in values)
+                or values != sorted(values)):
+            raise invalid
 
 
 class TaskStore:
@@ -271,7 +403,7 @@ class TaskStore:
         return record
 
     def list(self, actor=None, serials=None, limit=20, offset=0, connection_id=None, target_serial=None,
-             target_id=None, flash_history=False):
+             target_id=None, flash_history=False, file_transfer_history=False, connection_scope=False):
         if type(limit) is not int or not 1 <= limit <= 100 or type(offset) is not int or offset < 0:
             raise TaskError('invalid task pagination')
         if target_id is not None and (not isinstance(target_id, str)
@@ -280,6 +412,9 @@ class TaskStore:
         clauses, arguments = [], []
         if flash_history:
             clauses.append("kind IN ('flash','flash-inspect','flash-preview','ram-boot')")
+        if file_transfer_history:
+            clauses.append('kind IN (?, ?, ?)')
+            arguments.extend(FILE_TRANSFER_TASK_KINDS)
         if actor is not None:
             clauses.append('actor=?')
             arguments.append(actor)
@@ -316,6 +451,9 @@ class TaskStore:
                 raise TaskError('invalid task connection')
             clauses.append('EXISTS (SELECT 1 FROM task_targets WHERE task_id=tasks.id AND connection_id=?)')
             arguments.append(connection_id)
+            if connection_scope:
+                clauses.append('NOT EXISTS (SELECT 1 FROM task_targets WHERE task_id=tasks.id AND connection_id!=?)')
+                arguments.append(connection_id)
         if target_id is not None:
             clauses.append('EXISTS (SELECT 1 FROM task_flash_targets f WHERE f.task_id=tasks.id AND target_id=?)')
             arguments.append(target_id)
@@ -410,7 +548,8 @@ class TaskStore:
             return task['kind'] == 'identify' and (task.get('result') or {}).get('serial') == serial
         return all(target.get('resolved_serial', target['serial']) == serial for target in targets)
 
-    def update(self, task_id, state=None, progress=None, result=None, error='', outcome=None):
+    def update(self, task_id, state=None, progress=None, result=None, error='', outcome=None, *,
+               _event=None, _tracks=False, _cancelled=False, _entered=False):
         if state is not None and state not in ('running', 'completed', 'failed', 'cancelled'):
             raise TaskError('invalid task state')
         if progress is not None:
@@ -422,8 +561,15 @@ class TaskStore:
                 labels.update(('component', 'storage', 'partition'))
             elif progress.get('phase') == 'writing-nor':
                 labels.add('partition')
-            if set(progress) - counts - labels - {'stages', 'stream'}:
+            for key in ('channel', 'source_channel', 'destination_channel'):
+                if key in progress:
+                    if progress[key] not in FILE_TRANSFER_CHANNELS:
+                        raise TaskError('invalid file transfer channel')
+                    labels.add(key)
+            if set(progress) - counts - labels - {'stages', 'stream', 'transfer'}:
                 raise TaskError('invalid task progress')
+            if 'transfer' in progress:
+                _check_transfer_progress(progress['transfer'])
             if 'stream' in progress:
                 stream = progress['stream']
                 phases = {'read': ('streaming-image',), 'write': ('writing-gpt', 'writing', 'writing-nor')}
@@ -464,11 +610,14 @@ class TaskStore:
         if encoded:
             _check_result_fields(json.loads(encoded))
         with self.store.lock, self.store.db:
-            row = self.store.db.execute('SELECT result FROM tasks WHERE id=?', (task_id,)).fetchone()
-            if row is None:
+            row = self.store.db.execute('SELECT kind,state,result FROM tasks WHERE id=?', (task_id,)).fetchone()
+            if row is None or row['state'] not in ('queued', 'running'):
                 return False
             old = json.loads(row['result']) if row['result'] is not None else {}
             old_outcome = old.get(_OUTCOME_FIELD, 'unknown') if isinstance(old, dict) else 'unknown'
+            if _event:
+                transition = _task_decision(_event, row, old, tracks=_tracks, cancelled=_cancelled, entered=_entered)
+                state, outcome = transition['state'], transition['outcome']
             if outcome is not None or encoded is not None:
                 # Keep physical outcome independent of the adapter's business
                 # result, including when failure metadata is written later.
@@ -489,6 +638,28 @@ class TaskStore:
             return bool(self.store.db.execute(
                 'UPDATE tasks SET ' + ','.join(assignments) + " WHERE id=? AND state IN ('queued','running')",
                 (*values, task_id)).rowcount)
+
+    def advance(self, task_id, event, *, result=None, error='', tracks=False, cancelled=False, entered=False):
+        return self.update(task_id, result=result, error=error, _event=event, _tracks=tracks,
+                           _cancelled=cancelled, _entered=entered)
+
+    def fail_without_policy(self, task_id, error, cancelled, entered):
+        with self.store.lock:
+            existing = self.get(task_id)['outcome']
+            return self.update(task_id, state='cancelled' if cancelled else 'failed', error=error,
+                               outcome='not-issued' if not entered or existing == 'not-issued' else 'unknown')
+
+    def release_after_worker(self, task_id, entered):
+        with self.store.lock:
+            row = self.store.db.execute('SELECT kind,state,result FROM tasks WHERE id=?', (task_id,)).fetchone()
+            if row is None:
+                return False
+            result = json.loads(row['result']) if row['result'] else {}
+            try:
+                return _task_decision('cleanup', row, result, entered=entered)['hold'] == 'release'
+            except TaskPolicyUnavailable:
+                # No adapter ran when its wrapper was never entered.
+                return not entered
 
     def request_cancel(self, task_id):
         self.get(task_id)
@@ -524,27 +695,39 @@ class TaskStore:
 
     def recover(self):
         with self.store.lock, self.store.db:
-            for row in self.store.db.execute("SELECT id,kind,result FROM tasks WHERE state IN ('queued','running')").fetchall():
+            rows = self.store.db.execute("""SELECT id,kind,state,result FROM tasks
+                WHERE state IN ('queued','running') OR (state='interrupted'
+                    AND kind IN ('adb-command','ssh-command')
+                    AND id IN (SELECT task_id FROM flash_resource_holds))""").fetchall()
+            count = 0
+            now = time.time()
+            for row in rows:
                 result = json.loads(row['result']) if row['result'] else {}
                 if not isinstance(result, dict):
                     result = {}
-                known_command_exit = row['kind'] in ('adb-command', 'ssh-command', 'serial-command') and result.get('cleanup_confirmed') is True
-                if result.get(_OUTCOME_FIELD) != 'not-issued' and not known_command_exit:
-                    result[_OUTCOME_FIELD] = 'unknown'
-                self.store.db.execute('UPDATE tasks SET result=? WHERE id=?', (json.dumps(result), row['id']))
-                if row['kind'] == 'serial-command' and result.get('cleanup_confirmed') is False:
+                reason = 'collector restarted; execution outcome may be partial; not automatically replayed'
+                try:
+                    decision = _task_decision('restart', row, result)
+                except TaskPolicyUnavailable:
+                    # Keep all unresolved holds if the packaged decision worker is unavailable.
+                    restore_serial = row['kind'] == 'serial-command' and result.get('cleanup_confirmed') is False
+                    decision = {'outcome': 'not-issued' if result.get(_OUTCOME_FIELD) == 'not-issued' else 'unknown',
+                                'hold': 'restore' if restore_serial else 'keep'}
+                    reason += '. Native task policy unavailable, unfinished operations require review.'
+                if row['state'] != 'interrupted':
+                    result[_OUTCOME_FIELD] = decision['outcome']
+                    self.store.db.execute("UPDATE tasks SET state='interrupted',result=?,updated=?,error=? WHERE id=?",
+                                          (json.dumps(result), now, reason, row['id']))
+                    count += 1
+                if decision['hold'] == 'restore':
                     self.store.db.execute(
                         "INSERT OR IGNORE INTO flash_resource_holds "
                         "SELECT 'board:' || serial, task_id, 'recovery', ? FROM task_targets "
-                        "WHERE task_id=? AND serial<>''", (time.time(), row['id']))
-            count = self.store.db.execute(
-                "UPDATE tasks SET state='interrupted',updated=?,error=? WHERE state IN ('queued','running')",
-                (time.time(), 'collector restarted; execution outcome may be partial; not automatically replayed')).rowcount
-            self.store.db.execute("DELETE FROM flash_resource_holds WHERE task_id IN "
-                "(SELECT id FROM tasks WHERE kind IN ('adb-command','ssh-command') AND state='interrupted' AND "
-                "(json_extract(result,'$.cleanup_confirmed')=1 OR json_extract(result,'$._task_outcome')='not-issued'))")
+                        "WHERE task_id=? AND serial<>''", (now, row['id']))
+                elif decision['hold'] == 'release':
+                    self.store.db.execute('DELETE FROM flash_resource_holds WHERE task_id=?', (row['id'],))
             self.store.db.execute("UPDATE flash_resource_holds SET state='recovery',updated=? "
-                                  "WHERE task_id IN (SELECT id FROM tasks WHERE state='interrupted')", (time.time(),))
+                                  "WHERE task_id IN (SELECT id FROM tasks WHERE state='interrupted')", (now,))
             return count
 
 
@@ -575,6 +758,10 @@ class TaskContext:
 
     def progress(self, done, total, phase='', **details):
         self.check()
+        self._progress(done, total, phase, details)
+
+    def record_progress(self, done, total, phase='', **details):
+        # Store what has already happened even when cancellation arrived.
         self._progress(done, total, phase, details)
 
     def stage(self, phase, endpoint=None, *, done=0, total=0):
@@ -655,7 +842,7 @@ class TaskManager:
                 worker.start()
             except Exception:
                 self._active.pop(task_id)
-                self.store.update(task_id, state='failed', error='worker could not start')
+                self._record_failure(task_id, 'worker could not start', False, False)
                 raise
         return self.store.get(task_id)
 
@@ -687,18 +874,18 @@ class TaskManager:
                     details if details is not None else {}, selected, connection_id,
                     target_id=target_id, target_generation=target_generation)
             context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
-            worker = threading.Thread(target=self._run_board, args=(context, run, maintenance, kind), daemon=True)
+            worker = threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True)
             self._active[task_id] = (context, worker)
             try:
                 worker.start()
             except Exception:
                 self._active.pop(task_id)
-                self.store.update(task_id, state='failed', error='worker could not start')
+                self._record_failure(task_id, 'worker could not start', False, False)
                 maintenance.release(task_id, confirmed=True)
                 raise
         return self.store.get(task_id)
 
-    def _run_board(self, context, run, maintenance, kind):
+    def _run_board(self, context, run, maintenance):
         entered = False
         context.defer_active_release = True
         def invoke(current):
@@ -711,37 +898,37 @@ class TaskManager:
             # Cancellation before the worker enters the adapter has no external
             # side effects. Once entered, only the adapter can confirm cleanup.
             try:
-                if not entered or kind in ('adb-command', 'ssh-command') and self.store.get(context.id)['outcome'] == 'not-issued':
+                if self.store.release_after_worker(context.id, entered):
                     maintenance.release(context.id, confirmed=True)
             finally:
                 with self._lock:
                     self._active.pop(context.id, None)
 
     def _run(self, context, run):
+        entered = False
         try:
             context.check()
-            self.store.update(context.id, state='running')
-            if not context.tracks_outcome:
-                context.issued()
+            if not self.store.advance(context.id, 'begin', tracks=context.tracks_outcome):
+                return
+            context.check()
+            entered = True
             result = run(context)
-            if self.store.get(context.id)['outcome'] == 'issued':
-                context.mark_outcome('acknowledged')
             # Cancellation is a request, not rollback. A completed command can win a race.
-            self.store.update(context.id, state='completed', result=result)
-        except TaskCancelled as error:
-            self.store.update(context.id, state='cancelled', error=str(error),
-                              outcome=self._failed_outcome(context.id))
+            self.store.advance(context.id, 'complete', result=result)
         except Exception as error:
-            state = 'cancelled' if getattr(error, 'code', '') in ('cancelled', 'authorization-revoked') else 'failed'
-            self.store.update(context.id, state=state, error=str(error),
-                              outcome=self._failed_outcome(context.id))
+            cancelled = isinstance(error, TaskCancelled) or getattr(error, 'code', '') in ('cancelled', 'authorization-revoked')
+            self._record_failure(context.id, str(error), cancelled, entered)
         finally:
             if not getattr(context, 'defer_active_release', False):
                 with self._lock:
                     self._active.pop(context.id, None)
 
-    def _failed_outcome(self, task_id):
-        return 'not-issued' if self.store.get(task_id)['outcome'] == 'not-issued' else 'unknown'
+    def _record_failure(self, task_id, error, cancelled, entered):
+        try:
+            self.store.advance(task_id, 'fail', error=error, cancelled=cancelled, entered=entered)
+        except TaskPolicyUnavailable as unavailable:
+            message = error if error == str(unavailable) else f'{error}. {unavailable}'
+            self.store.fail_without_policy(task_id, message, cancelled, entered)
 
     def actor_stopped(self, actor):
         """Do not acknowledge revoke while any actor worker/cleanup remains active."""
