@@ -1,9 +1,12 @@
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
+import socket
 import stat
 from tempfile import TemporaryDirectory
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
@@ -11,7 +14,7 @@ from zipfile import ZipFile, ZipInfo
 from decklab_core.control_server import ControlHandler, WebTCPServer
 from decklab_core.updates import UpdateError
 from decklab_core.web_assets import MANIFEST, WEB_ENTRY, WEB_MODULES, WebAssets
-from decklab_core.web_assets_update import LinuxWebService, _installation_lock, compatible_release, online_package
+from decklab_core.web_assets_update import LinuxWebService, _installation_lock, _verify_peer, compatible_release, online_package
 from tools.build_web_assets import build
 
 
@@ -217,6 +220,25 @@ class WebAssetsTest(unittest.TestCase):
             finally:
                 server.shutdown()
                 worker.join(timeout=3)
+
+    def test_peer_is_verified_after_the_server_accepts_the_queued_connection(self):
+        wait = time.sleep
+        with ExitStack() as stack:
+            listener = stack.enter_context(socket.socket())
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            client = stack.enter_context(socket.create_connection(listener.getsockname(), timeout=1))
+            accepted = None
+
+            def wait_for_accept(delay):
+                nonlocal accepted
+                if accepted is None:
+                    accepted = stack.enter_context(listener.accept()[0])
+                wait(delay)
+
+            with patch('decklab_core.web_assets_update.time.sleep', side_effect=wait_for_accept):
+                _verify_peer(client, os.getpid())
+            self.assertIsNotNone(accepted)
 
     def test_restart_uses_only_selected_web_unit(self):
         from decklab_core.web_assets_update import SYSTEMCTL, compatibility

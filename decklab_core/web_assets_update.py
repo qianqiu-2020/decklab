@@ -56,29 +56,35 @@ def _proc_address(endpoint, version):
 def _verify_peer(connection, pid):
     """Check the accepted socket before sending the locally configured token."""
     process = Path('/proc') / str(pid)
-    peer = connection.getpeername()
-    local = connection.getsockname()
+    endpoints = connection.getpeername(), connection.getsockname()
+    tables = []
     for protocol, version in (('tcp', 4), ('tcp6', 6)):
-        addresses = [_proc_address(endpoint, version) for endpoint in (peer, local)]
-        if None in addresses:
-            continue
-        with (process / 'net' / protocol).open() as table:
-            for line in table:
-                fields = line.split()
-                if len(fields) > 9 and fields[1:3] == addresses and fields[3] == '01':
-                    inode = fields[9]
-                    break
-            else:
+        addresses = [_proc_address(endpoint, version) for endpoint in endpoints]
+        if None not in addresses:
+            tables.append((process / 'net' / protocol, addresses))
+
+    # The TCP handshake can finish while the socket is still queued for accept.
+    # Refresh the table until the kernel assigns the socket an owned inode.
+    deadline = time.monotonic() + .5
+    while time.monotonic() < deadline:
+        accepted = set()
+        for path, addresses in tables:
+            try:
+                with path.open() as table:
+                    for line in table:
+                        fields = line.split()
+                        if len(fields) > 9 and fields[1:3] == addresses and fields[3] == '01' and fields[9] != '0':
+                            accepted.add('socket:[' + fields[9] + ']')
+            except FileNotFoundError:
                 continue
-        deadline = time.monotonic() + .5
-        while time.monotonic() < deadline:
+        if accepted:
             for fd in (process / 'fd').iterdir():
                 try:
-                    if os.readlink(fd) == 'socket:[' + inode + ']':
+                    if os.readlink(fd) in accepted:
                         return
                 except FileNotFoundError:
                     continue
-            time.sleep(.02)
+        time.sleep(.02)
     raise UpdateError('本机网页端口未由预期的工位进程接收')
 
 
