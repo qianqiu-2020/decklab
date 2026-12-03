@@ -193,6 +193,19 @@ def check_windows_receipt(path, version, digest, edition):
         manifest = report[WINDOWS_DESKTOP_SDK]
         if not isinstance(manifest, str) or not re.fullmatch(r'[0-9a-f]{64}', manifest):
             raise ValueError('Windows installed-file verification has an invalid desktop SDK digest')
+    if report.get('terminal_engine') == 'go':
+        from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, worker_name
+
+        worker = report.get('terminal_worker')
+        files = worker.get('files') if isinstance(worker, dict) else None
+        if (not isinstance(files, dict) or worker.get('directory') != '_internal/terminal-worker'
+                or worker.get('xterm_go_revision') != XTERM_GO_REVISION
+                or set(files) != NOTICES | {worker_name('windows-amd64')}
+                or not all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
+                           for value in (*files.values(), worker.get('manifest_sha256')))):
+            raise ValueError('Windows installed-file verification lacks the native terminal worker inventory')
+    elif report.get('terminal_engine', 'node') != 'node' or 'terminal_worker' in report:
+        raise ValueError('Windows installed-file verification has an inconsistent terminal engine')
     return report
 
 

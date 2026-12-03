@@ -212,6 +212,23 @@ class ReleaseVerificationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'differs from the installed receipt'):
                 check_windows_sdk(archive, '0' * 64, '0' * 64)
 
+    def test_windows_native_terminal_receipt_requires_the_verified_worker_inventory(self):
+        from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, worker_name
+
+        path = self.root / 'report.json'
+        worker = {'directory': '_internal/terminal-worker', 'manifest_sha256': 'b' * 64,
+                  'xterm_go_revision': XTERM_GO_REVISION,
+                  'files': {name: 'c' * 64 for name in NOTICES | {worker_name('windows-amd64')}}}
+        report = {'schema': 1, 'version': '1.19.117', 'sha256': 'a' * 64, 'edition': 'community',
+                  'bundle_files': 3, 'distribution_notice_sets': 1, 'terminal_engine': 'go',
+                  'terminal_worker': worker, **markdown_receipt(VENDOR)}
+        path.write_text(json.dumps(report))
+        self.assertEqual(check_windows_receipt(path, '1.19.117', 'a' * 64, 'community'), report)
+        del worker['files'][worker_name('windows-amd64')]
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, 'native terminal worker inventory'):
+            check_windows_receipt(path, '1.19.117', 'a' * 64, 'community')
+
     def linux_runtime(self, architecture='amd64'):
         runtime = self.root / ('runtime-' + architecture)
         runtime.mkdir()

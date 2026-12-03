@@ -128,6 +128,8 @@ python3 tools/build_terminal_worker.py --platform linux-amd64 \
 
 构建 Ubuntu 包时，将整个构建目录传给 `tools/build_deb.py --terminal-worker build/terminal-worker-linux`。安装后自动使用该解析器，包的依赖清单省去 Node.js。切换解析器会更新采集器构建指纹，按正常工位升级加载。
 
+构建 Windows 安装包时，将对应目录传给 `tools/build_windows.ps1 -TerminalWorker <目录>`。安装器包含 Go 可执行文件和许可证，并在升级时根据原安装清单更新终端运行时。
+
 也可在启动采集进程前，通过 `DECKLAB_TERMINAL_GO_WORKER` 指定已核对的绝对路径。Linux 安装版在 `/etc/decklab/decklab.env` 配置，Windows 由启动器继承该变量。清空变量并重启采集进程后，恢复该安装包携带的解析器。
 
 开发自测覆盖屏幕和原始字节游标、串口固件网格、Vim 控制回复、带像素坐标的鼠标模式接续及内部探测。带颜色的曲线下划线和 OSC 8 超链接在两种解析器的整屏快照中都会丢失扩展属性。采用新默认前还需验证真实浏览器输入事件、安装后的重连与终端接管，并按[工位性能文档](workstation-performance.md)测量长期并发与端到端延迟。
