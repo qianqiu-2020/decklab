@@ -632,9 +632,13 @@ service_action() {
             self.assertIn('DECKLAB_BASE=/data/decklab-data', package_env)
             self.assertIn('DECKLAB_BIND=0.0.0.0', package_env)
             collector_unit = (extracted / 'lib/systemd/system/decklab-collector.service').read_text()
+            backend_unit = (extracted / 'lib/systemd/system/decklab-backend.service').read_text()
             control_unit = (extracted / 'lib/systemd/system/decklab.service').read_text()
             agent_unit = (extracted / 'lib/systemd/system/decklab-agent-runner.service').read_text()
             self.assertIn('RuntimeDirectory=decklab', collector_unit)
+            for hardware_unit in (collector_unit, backend_unit):
+                self.assertIn('KillMode=mixed', hardware_unit)
+                self.assertIn('TimeoutStopSec=20', hardware_unit)
             self.assertNotIn('RuntimeDirectory=decklab', control_unit)
             self.assertIn('UMask=0007', collector_unit)
             self.assertIn('UMask=0007', control_unit)

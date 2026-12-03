@@ -16,7 +16,9 @@ ExecStart=/usr/bin/decklab-backend
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
-KillMode=control-group
+# Let the backend drain its workers and commit their final receipts before
+# systemd force-kills any remaining processes at the stop timeout.
+KillMode=mixed
 UMask=0077
 PrivateTmp=true
 ProtectHome=true

@@ -14,7 +14,9 @@ ExecStart=/usr/bin/decklab-collector
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20
-KillMode=control-group
+# Let the collector drain its workers and commit their final receipts before
+# systemd force-kills any remaining processes at the stop timeout.
+KillMode=mixed
 RuntimeDirectory=decklab
 RuntimeDirectoryMode=0750
 UMask=0007
