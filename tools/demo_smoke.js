@@ -109,6 +109,11 @@ async function until(check, description) {
   }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  if (process.argv.includes('--archive-catalog-only')) {
+    await require('./browser_archive_catalog')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (process.argv.includes('--boot-compare-only')) {
     await require('./browser_boot_compare')({evaluate, rpc, until});
     assert.deepEqual(errors, []);
