@@ -4,7 +4,7 @@
   var fetch = UI.fetch;
   function ownsInput(owner) { return owner && owner.scope !== 'board' && owner.actor === 'web' && owner.client_id === UI.clientId; }
   var boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
-  var webUpdate = window.DeckLabWebUpdate.create();
+  var webUpdate = window.DeckLabWebUpdate.create(refreshAccess);
   var accessLoaded = false, accessPending = false;
   async function refreshAccess() {
     if (accessPending) return;

@@ -271,8 +271,8 @@ const server = http.createServer(async (request, response) => {
   await until(`${webButton}.disabled && /安装|更新网页/.test(${installStatus})`, 'reopen after installation was accepted');
   assert.equal(checks.length, checksAtStart);
   assert.equal(installs.length, 1);
-  await readAccess('installed');
-  await until(`!${refreshNotice}.hidden && /刷新|完成|已安装|已更新/.test(${installStatus})`, 'completed web-only refresh');
+  webStatus = 'installed';
+  await until(`!${refreshNotice}.hidden && /刷新|完成|已安装|已更新/.test(${installStatus})`, 'installation reports completion without a visibility change');
   assert.equal(await evaluate(element('web-refresh-label') + '.textContent'), 'DeckLab 网页已更新');
   assert.equal(await evaluate(element('web-refresh-version') + '.textContent'), 'v' + latest);
   assert.equal(await evaluate(element('decklab-version') + '.textContent'), 'v' + baseline);

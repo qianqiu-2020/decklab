@@ -63,13 +63,23 @@
         }
         return offer;
     }
-    function create() {
+    function create(refreshAccess) {
         const { byId: $, fetch, copyText } = global.DeckLabUI;
         const dialog = $('update-dialog');
         const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
         let offer = { status: '' }, installStatus = '', hidePackage = false, hideWeb = false;
         let checking, starting = false, installing = null;
         let pagePackage, pageWeb;
+        let installPoll;
+        function followInstallation(remaining = 120) {
+            installPoll = undefined;
+            if (!installing || remaining === 0)
+                return;
+            installPoll = global.setTimeout(() => {
+                followInstallation(remaining - 1);
+                refreshAccess();
+            }, 1000);
+        }
         function draw() {
             render(h(UpdateDialog, { offer, busy: !!checking || starting || !!installing, hidePackage, hideWeb, installStatus,
                 close, check, start, copy: command => { if (command)
@@ -139,6 +149,7 @@
                 installing = { version, component, restart: web ? undefined : result.state === 'installer-opened' ? 'windows' : 'linux' };
                 if (installing.restart === 'windows')
                     installStatus = '正在安装更新，DeckLab 将自动重新启动。';
+                followInstallation();
             }
             catch (error) {
                 installStatus = message(error);
@@ -186,6 +197,8 @@
                     hidePackage = installed;
                 }
                 installing = null;
+                global.clearTimeout(installPoll);
+                installPoll = undefined;
                 draw();
             }
             else if (matching && receipt?.state === 'installing') {

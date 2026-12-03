@@ -733,7 +733,7 @@ test('local Ubuntu update starts the system installer and reports a busy station
 test('Ubuntu web-only update waits for its component activation and prompts reload without changing the package', async () => {
   let reloads = 0;
   const h = harness({reload: () => { reloads++; }});
-  const poll = h.intervals.find(item => item.delay === 20000).fn;
+  const poll = () => h.fire(h.timer(1000)[0]);
   const baseline = {version:'1.19.116', package_version:'1.19.116', web_component_version:null};
   h.take('/api/access').resolve(baseline);
   h.get('decklab-version').click();
@@ -774,6 +774,7 @@ test('Ubuntu web-only update waits for its component activation and prompts relo
   assert.match(h.get('update-install-status').textContent, /网页已更新/);
   assert.equal(h.get('web-refresh-label').textContent, 'DeckLab 网页已更新');
   assert.equal(h.get('web-refresh-version').textContent, 'v1.20.0');
+  assert.equal(h.timer(1000), undefined, 'a settled update stops the short receipt poll');
   h.get('web-refresh-page').click();
   assert.equal(reloads, 1);
 });

@@ -130,13 +130,22 @@
     return offer;
   }
 
-  function create() {
+  function create(refreshAccess: () => void) {
     const {byId: $, fetch, copyText} = global.DeckLabUI;
     const dialog = $('update-dialog') as HTMLDialogElement;
     const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
     let offer: Offer = {status:''}, installStatus = '', hidePackage = false, hideWeb = false;
     let checking: AbortController | undefined, starting = false, installing: Install | null = null;
     let pagePackage: string | undefined, pageWeb: string | null | undefined;
+    let installPoll: number | undefined;
+    function followInstallation(remaining = 120) {
+      installPoll = undefined;
+      if (!installing || remaining === 0) return;
+      installPoll = global.setTimeout(() => {
+        followInstallation(remaining - 1);
+        refreshAccess();
+      }, 1000);
+    }
     function draw() {
       render(h(UpdateDialog, {offer, busy:!!checking || starting || !!installing, hidePackage, hideWeb, installStatus,
         close, check, start, copy:command => { if (command) void copyText(command); }}), dialog);
@@ -192,6 +201,7 @@
         }
         installing = {version, component, restart:web ? undefined : result.state === 'installer-opened' ? 'windows' : 'linux'};
         if (installing.restart === 'windows') installStatus = '正在安装更新，DeckLab 将自动重新启动。';
+        followInstallation();
       } catch (error) {
         installStatus = message(error);
       } finally {
@@ -235,6 +245,8 @@
           hidePackage = installed;
         }
         installing = null;
+        global.clearTimeout(installPoll);
+        installPoll = undefined;
         draw();
       } else if (matching && receipt?.state === 'installing') {
         const next = component === 'web' ? '正在安装网页组件…' : '正在安装更新，DeckLab 将自动重新启动。';
