@@ -1,7 +1,8 @@
 'use strict';
 // Real Vim, local PTYs, two real browser tabs; never connects to a board.
 // Run with --ime for the CJK composition scenarios. DECKLAB_TEST_TERMINAL_WORKER
-// selects a local worker binary and DECKLAB_TEST_TERMINAL_RECEIPT saves the evidence.
+// substitutes a local test worker. DECKLAB_TERMINAL_GO_WORKER tests normal selection.
+// DECKLAB_TEST_TERMINAL_RECEIPT saves the evidence.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -100,12 +101,16 @@ async function checkIme(owner, observer, channel) {
 async function runImeFixture(port, url) {
   const owner=await tab(port,url,1500,900), observer=await tab(port,url,950,620);
   const idlePrompt = 'testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().trim()==="root@fixture:~#"';
-  const select = (browser, channel) => browser.evaluate(`[...document.querySelectorAll('#d-tabs button')]
-    .find(button => button.dataset.kind === ${JSON.stringify(channel)}).click()`);
+  const select = (browser, channel, role) => wait(() => browser.evaluate(`(() => {
+    const tab = [...document.querySelectorAll('#d-tabs button')]
+      .find(button => button.dataset.kind === ${JSON.stringify(channel)});
+    if (!tab) return false;
+    tab.click();
+    return true;
+  })()`), role+' sees the '+channel+' tab');
   for (const channel of ['ssh', 'serial']) {
-    if (channel === 'ssh') await wait(()=>owner.evaluate('!!document.querySelector("#d-tabs [data-kind=ssh]")'),'SSH fixture tab');
-    await select(owner, channel);
-    await select(observer, channel);
+    await select(owner, channel, 'controller');
+    await select(observer, channel, 'observer');
     await wait(()=>owner.evaluate(idlePrompt), channel+' IME fixture shell is idle');
     if (channel === 'serial') await owner.evaluate('document.querySelector("#b-input-owner").click()');
     else await owner.evaluate('if (document.querySelector("#d-in").disabled) document.querySelector("#b-takeover").click()');
@@ -121,8 +126,9 @@ async function runImeFixture(port, url) {
   }
   const worker = JSON.parse(fs.readFileSync(path.join(path.dirname(geometryFile), 'terminal-worker.json'), 'utf8'));
   const candidate = process.env.DECKLAB_TEST_TERMINAL_WORKER;
-  assert.equal(worker.mode, candidate ? 'candidate' : 'stock');
-  if (candidate) assert.equal(worker.executable, fs.realpathSync(candidate));
+  const configured = process.env.DECKLAB_TERMINAL_GO_WORKER;
+  assert.equal(worker.mode, configured ? 'configured' : candidate ? 'candidate' : 'stock');
+  if (configured || candidate) assert.equal(worker.executable, fs.realpathSync(configured || candidate));
   const output = process.env.DECKLAB_TEST_TERMINAL_RECEIPT;
   if (output) {
     const digest = createHash('sha256');

@@ -71,15 +71,23 @@ def configure_terminal_engine(directory):
 
     override = os.environ.get('DECKLAB_TEST_TERMINAL_WORKER')
     alternate = Path(override).resolve(strict=True) if override else None
+    configured = os.environ.get('DECKLAB_TERMINAL_GO_WORKER')
+    expected = Path(configured).resolve(strict=True) if configured else None
+    if alternate and expected:
+        raise ValueError('Choose only one terminal worker for the fixture')
 
     def launch(command, **kwargs):
-        if Path(command[-1]).resolve() != ROOT / 'decklab_core/terminal_worker.js':
+        if expected:
+            if len(command) != 1 or Path(command[0]).resolve() != expected:
+                raise ValueError('Terminal engine did not select the configured worker')
+        elif Path(command[-1]).resolve() != ROOT / 'decklab_core/terminal_worker.js':
             raise ValueError('Unexpected fixture worker command')
         start = [str(alternate)] if alternate else command
         process = subprocess.Popen(start, **kwargs)
         executable = Path(f'/proc/{process.pid}/exe').resolve(strict=True)
+        mode = 'configured' if expected else 'candidate' if alternate else 'stock'
         identity = {'pid': process.pid, 'executable': str(executable),
-                    'mode': 'candidate' if alternate else 'stock'}
+                    'mode': mode}
         Path(directory, 'terminal-worker.json').write_text(json.dumps(identity), encoding='utf-8')
         return process
 
