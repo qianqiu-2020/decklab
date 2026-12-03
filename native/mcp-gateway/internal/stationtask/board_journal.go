@@ -783,7 +783,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			release    bool
 		}
 		var pending []recovery
-		var interruptedProbes []string
+		var interruptedProbes, interruptedEEPROMReads []string
 		var interruptedPreparations, interruptedExecutions, interruptedStreams []string
 		var interruptedImages, interruptedRAMBoots []string
 		var interruptedPreviews []string
@@ -795,6 +795,10 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 			if row.Kind == flashProbeKind && metadata.Valid {
+				if validFlashEEPROMQueueRow(id, metadata.String) {
+					interruptedEEPROMReads = append(interruptedEEPROMReads, id)
+					continue
+				}
 				var probe flashProbeDetails
 				if json.Unmarshal([]byte(metadata.String), &probe) == nil && probe.valid(id) {
 					interruptedProbes = append(interruptedProbes, id)
@@ -929,6 +933,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
+		for _, id := range interruptedEEPROMReads {
+			if err := restartFlashEEPROM(ctx, tx, id, now); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedProbes {
 			probe, state, _, err := probeTaskState(ctx, tx, id)
 			if err != nil {
@@ -969,6 +978,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 		}
 		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedExecutions) + len(interruptedImages) +
-			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams), nil
+			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams) + len(interruptedEEPROMReads), nil
 	})
 }

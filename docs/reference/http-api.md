@@ -1209,3 +1209,5 @@ or cleanup closes the native connection. Summaries omit keys, text and images.
 Managed external devices query the **original console**, not DeckLab, at `GET /api/ops/v1/devices`; activity updates go to that console's `/api/ops/v1/devices/<device>/reservations/<lease>`. These are integration dependencies, not additional DeckLab public routes. See [desktop configuration and reservation boundaries](../modules/remote-desktop.md).
 
 主访问身份可以对 `POST /api/flash-target` 提交 `action=eeprom-read` 或 `eeprom-save`，通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。
+
+Go 工位在刷机执行器声明板载身份能力时提供 `eeprom-read`。任务按物理 USB 口识别设备，支持空白或重复序列号。Go 工位暂不提供 `eeprom-save`。

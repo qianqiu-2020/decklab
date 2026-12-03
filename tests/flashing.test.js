@@ -1710,8 +1710,8 @@ test('multiple USB candidates require an explicit target and pin its generation'
   assert.equal(h.get('fl-start').disabled, true);
 });
 
-async function selectDuplicateSerialPort(h) {
-  const targets=[4,5].map(n=>({eeprom_identity_supported:true,target_id:'usb-'+n,target_generation:'gen-'+n,serial:'DUPLICATE',usb:{port_path:[1,n]}}));
+async function selectDuplicateSerialPort(h, features={}) {
+  const targets=[4,5].map(n=>({eeprom_identity_supported:true,target_id:'usb-'+n,target_generation:'gen-'+n,serial:'DUPLICATE',usb:{port_path:[1,n]},...features}));
   h.api.discover();h.take('/api/flash-discover').resolve({targets});await drain();
   h.get('fl-device').value='usb-5';h.get('fl-device').emit('change');
   h.take('/api/tasks').resolve({tasks:[]});await drain();
@@ -1760,6 +1760,24 @@ test('a completed identity read from the other physical port never enables EEPRO
   assert.match(h.get('fl-identity-status').textContent,/重新检测 USB/);
   h.get('fl-identity-read').click();
   assert.equal(h.take('/api/flash-target').payload.target_generation,target.target_generation);
+});
+
+test('read-only EEPROM keeps the original USB request after a lost acknowledgement', async () => {
+  const h=harness(), target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:false});
+  h.get('fl-identity-read').click();
+  const request=h.take('/api/flash-target');
+  assert.equal(request.payload.serial,undefined);
+  request.resolve({error:'registry outcome unknown'},503);await drain();
+  assert.match(h.get('fl-identity-status').textContent,/原读取任务/);
+  h.get('fl-identity-read').click();
+  const original=h.take('/api/task?request_id=');
+  assert.match(original.url,new RegExp('request_id='+request.payload.request_id+'&target_id='+target.target_id+'$'));
+  original.resolve({task:{id:'retained-read',state:'completed',result:{operation:'eeprom-read',
+    target_id:target.target_id,target_generation:'verified-loader',usb:target.usb,serial:'DUPLICATE',mac:'02:01:02:03:04:05'}}});
+  await drain();
+  assert.match(h.get('fl-identity-current').textContent,/DUPLICATE.*02:01:02:03:04:05/);
+  assert.equal(h.get('fl-identity-save').hidden,true);
+  assert.equal(h.get('fl-identity-save').disabled,true);
 });
 
 test('a serial board without a fixed binding probes only its console-paired USB port', async () => {

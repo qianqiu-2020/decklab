@@ -226,6 +226,14 @@ class FlashActions:
             discovery = _discovery(self.manager)
             result = discovery.refresh()
             features = _flash_features(discovery.executor, discovery.argv)
+            if discovery.registry_owner is not None:
+                targets = [dict(target, **features) for target in result['targets']]
+                for target in targets:
+                    usb = target.get('usb') or {}
+                    target.update(eeprom_identity_supported=bool(actor == 'web' and target['present']
+                        and usb.get('vendor_id') == 0x361c and usb.get('usb_address')
+                        and features['eeprom_identity_supported']), eeprom_identity_write_supported=False)
+                return response(200, dict(result, targets=targets))
             return response(200, dict(result, targets=[dict(target, **features) for target in result['targets']]))
         except RegistryOutcomeUnknown:
             return response(503, {'ok': False, 'error': 'USB discovery snapshot could not be confirmed'})
@@ -235,8 +243,12 @@ class FlashActions:
     def probe(self, payload, actor='web'):
         try:
             if isinstance(payload, dict) and payload.get('action') in ('eeprom-read', 'eeprom-save'):
+                discovery = _discovery(self.manager)
+                if discovery.registry_owner is not None:
+                    from .native_flash_identity import start
+                    return start(self, discovery, payload, actor)
                 from .flash_identity import start
-                task = start(self, _discovery(self.manager), payload, actor)
+                task = start(self, discovery, payload, actor)
                 return response(202, {'ok': True, 'task': task})
             if (not isinstance(payload, dict) or set(payload) - {
                     'target_id', 'target_generation', 'actor', 'client_id', 'serial'}):
@@ -1384,6 +1396,7 @@ class FlashActions:
                 preview = (task.get('flash') or {}).get('native_preview') == 'native-ready-flash-preview-v1'
                 ram_boot = (task.get('flash') or {}).get('native_ram_boot') == 'native-ready-ram-boot-v1'
                 streaming = (task.get('flash') or {}).get('native_stream') == 'native-url-stream-v1'
+                eeprom = (task.get('flash') or {}).get('native_eeprom') == 'native-flash-eeprom-read-v1'
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
                                    attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
@@ -1396,6 +1409,8 @@ class FlashActions:
                             options['generation'] = payload['target_generation']
                         action = 'stream-recover' if streaming else 'ram-recover' if ram_boot else 'recover'
                         result = registry_owner.flash_prepare(action, **options)
+                    elif eeprom:
+                        result = registry_owner.flash_eeprom('recover', **options)
                     else:
                         registry_owner.flash_probe('recover', **options)
                         result = {}

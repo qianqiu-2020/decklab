@@ -58,7 +58,9 @@
     var eeprom = global.DeckLabFlashEvidence.mountEEPROM({
       byId:$, client:client, requestId:id, scope:scope, current:same, port:targetView.portLabel, observe:observe, status:status,
       context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy,
-        identitySupported:(capabilities || board)?.eeprom_identity_supported === true, selecting:!!task && awaitingSelection(task)}; },
+        identitySupported:(capabilities || board)?.eeprom_identity_supported === true,
+        identityWriteSupported:(capabilities || board)?.eeprom_identity_write_supported !== false,
+        selecting:!!task && awaitingSelection(task)}; },
       busy:function (value) { busy = value; updateControls(); },
       invalidate:function () { capabilities = null; invalidatePlan(); }
     });
@@ -1201,6 +1203,7 @@
       var selected = { target_id: target.target_id || target.id, serialIdentity: pageBoard && pageBoard.serial,
         discoveryGeneration: target.target_generation || target.generation,
         stream_flash_extended: target.stream_flash_extended, eeprom_identity_supported: target.eeprom_identity_supported,
+        eeprom_identity_write_supported: target.eeprom_identity_write_supported,
         target_generation: target.target_generation || target.generation, label: target.label, serial: target.serial || '',
         present:target.present, product:target.product, usb:target.usb, chip:target.chip, mode:target.mode,
         device:target.device, usb_location:target.usb_location, console_link:target.console_link, usb_link_speed:target.usb_link_speed };

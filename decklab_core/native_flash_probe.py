@@ -126,6 +126,9 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         raise TaskError('USB flash target board identity changed', 403)
     data = row['document']
     profile = data.get('profile') or {}
+    from .flash_tasks import _flash_features
+    eeprom = (actor == 'web' and data['device'].get('vendor_id') == 0x361c and 'usb_address' in data['device']
+              and _flash_features(discovery.executor, discovery.argv)['eeprom_identity_supported'])
     inventory = (data.get('supported') is True and bool(row.get('serial')) and bool(discovery.argv)
                  and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
                  and getattr(discovery.executor, 'supports_storage_metadata', False)
@@ -140,7 +143,8 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 supported=False, reason='This registry owner supports read-only USB inspection',
                 readback_supported=False, reset_after_supported=False, preparable=False,
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
-                storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False)
+                storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False,
+                eeprom_identity_supported=bool(eeprom), eeprom_identity_write_supported=False)
     if (row['serial'] and data.get('supported') is True and profile.get('chip_family') == 'k3'
             and (profile.get('ram_loader_protocol') == 'spacemit-ram-v1' or data.get('mode') == 'bootrom')
             and not discovery.manager.board_registry.has_conflict(row['serial'])):
@@ -151,7 +155,6 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
             result['ram_boot_reason'] = reason
     if (actor == 'web' and bool(row['serial']) and data.get('supported') is True and profile
             and not discovery.manager.board_registry.has_conflict(row['serial'])):
-        from .flash_tasks import _flash_features
         from .image_workspaces import public_directory_info
         from .native_flash_preview import bootrom_preview_supported, ready_loader
         from .native_flash_stream import bootrom_stream_supported

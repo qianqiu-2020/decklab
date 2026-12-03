@@ -370,7 +370,7 @@ class NativeRegistryOwner:
                     if detail in ('用例已更新，重新选择后再运行', '已保存的用例内容无效', 'invalid shell case result',
                                   'invalid shell case transition', 'board task result too large'):
                         raise TaskError(detail, status)
-                if (operation in ('image-download', 'image-prepare', 'flash-preview', 'control-download')
+                if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download')
                         or operation == 'flash-prepare' and params['action'].startswith('ram-')):
                     detail = reply.get('detail')
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
@@ -439,6 +439,8 @@ class NativeRegistryOwner:
                 elif operation == 'flash-prepare' and not self._flash_prepare_ack(reply, params['action']):
                     self._abort()
                 elif operation == 'flash-preview' and not self._flash_preview_ack(reply, params['action']):
+                    self._abort()
+                elif operation == 'flash-eeprom' and not self._flash_eeprom_ack(reply, params['action']):
                     self._abort()
                 elif operation == 'control-download' and not self._control_download_ack(reply, params['action']):
                     self._abort()
@@ -734,6 +736,11 @@ class NativeRegistryOwner:
                           mutates=action in ('accept', 'issue', 'event', 'details', 'handoff',
                                              'loader-observation', 'finish', 'recover'))['flash_preview']
 
+    def flash_eeprom(self, action, **params):
+        self._require_board_runtime()
+        return self._call('flash-eeprom', dict(params, action=action),
+                          mutates=action not in ('match', 'check', 'checkpoint'))['flash_eeprom']
+
     def control_download(self, action, **params):
         self._require_board_runtime()
         return self._call('control-download', dict(params, action=action), mutates=True)['control_download']
@@ -754,6 +761,26 @@ class NativeRegistryOwner:
                     and all(isinstance(target[key], str) and TASK_ID.fullmatch(target[key])
                             for key in ('target_id', 'target_generation')))
         return result.get('changed') is True
+
+    @staticmethod
+    def _flash_eeprom_ack(reply, action):
+        result = reply.get('flash_eeprom')
+        if not isinstance(result, dict) or 'task_id' not in result:
+            return False
+        task_id = result['task_id']
+        valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
+        if action in ('match', 'accept'):
+            return (set(result) == {'task_id', 'replayed'} and type(result['replayed']) is bool
+                    and (valid_id or (action == 'match' and task_id is None and not result['replayed'])))
+        if task_id is not None or result.get('changed') is not True:
+            return False
+        if action == 'handoff':
+            generation = result.get('generation')
+            return (set(result) == {'task_id', 'changed', 'generation'}
+                    and isinstance(generation, str) and bool(TASK_ID.fullmatch(generation)))
+        if action == 'recover':
+            return set(result) <= {'task_id', 'changed', 'workspace'} and isinstance(result.get('workspace', ''), str)
+        return set(result) == {'task_id', 'changed'}
 
     @staticmethod
     def _flash_preview_ack(reply, action):

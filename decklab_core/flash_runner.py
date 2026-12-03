@@ -28,7 +28,7 @@ from .flash_store import AUDIT_EVENTS
 from .hardware import PosixProcess
 from .legacy_components import read_legacy_components
 from .profiles import _unique_object
-from .tasks import TaskError, _check_result_fields
+from .tasks import RegistryUnavailable, TaskError, _check_result_fields
 
 
 MAX_LINE = 256 * 1024
@@ -1206,25 +1206,32 @@ class LocalFlashExecutor:
                        attempt_id=attempt_id, mode='partitions')
         return self._run(binding, 'snapshot-nor', request, on_event, check)
 
-    def prepare_identity_reader(self, binding, context, attempt):
+    def prepare_identity_reader(self, binding, context, attempt, *, on_event=None, workspace_ready=None):
         # A repeated USB serial cannot disambiguate a move to a SuperSpeed peer.
         prepared = self._loader_workspace(binding, 'nor-read-profile', context.check, identity_reader=True)
         workspace = self._owned_workspace(prepared['workspace'])
         try:
+            if workspace_ready is not None:
+                workspace_ready(workspace)
             selected = self.execution_binding(binding, prepared['execution_profile'], workspace, context.check)
             request = dict(self._request(selected), task_id=context.id, attempt_id=attempt,
                            skip_usb3=True, identity_only=selected.profile_data['chip_family'] == 'k3')
             if selected.profile_data['chip_family'] == 'k1':
                 request['mode'] = 'partitions'
-            result = self._run(selected, 'prepare', request, check=context.check)
+            result = self._run(selected, 'prepare', request, on_event=on_event, check=context.check)
         except BaseException as error:
-            if getattr(error, 'cleanup_confirmed', True):
+            retained = workspace_ready is not None and (isinstance(error, RegistryUnavailable)
+                                                        or not getattr(error, 'cleanup_confirmed', True))
+            if retained:
+                error.workspace = str(workspace)
+            elif getattr(error, 'cleanup_confirmed', True):
                 shutil.rmtree(workspace)
             raise
-        shutil.rmtree(workspace)
+        if workspace_ready is None:
+            shutil.rmtree(workspace)
         return result
 
-    def board_eeprom(self, binding, field, value, expected, check):
+    def board_eeprom(self, binding, field, value, expected, check, *, on_event=None):
         if not self.features(binding.argv)['eeprom_identity_supported']:
             raise TaskError('请安装支持板载身份维护的刷机执行器', 409)
         request = {'version': 1, 'device': binding.device}
@@ -1233,7 +1240,7 @@ class LocalFlashExecutor:
             discard_training(binding, self.root)
         if field is not None:
             request.update(field=field, value=value, expected=expected)
-        return self._run(binding, 'eeprom-identity', request, check=check, timeout=45)
+        return self._run(binding, 'eeprom-identity', request, on_event=on_event, check=check, timeout=45)
 
     def set_boot_priority(self, binding, expected, value, check=lambda: None):
         request = dict(self._request(binding), boot_priority={'expected': expected, 'value': value})
