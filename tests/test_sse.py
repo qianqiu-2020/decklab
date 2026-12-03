@@ -1,6 +1,7 @@
 """SSE output must traverse the control proxy without 64 KiB buffering."""
 import base64
 import http.client
+import io
 import json
 import tempfile
 import threading
@@ -16,6 +17,33 @@ from decklab_core.terminal_backend import node_binary
 
 
 class SseTests(unittest.TestCase):
+    def test_queued_serial_bytes_use_the_owner_observed_after_the_read(self):
+        board = mock.Mock(key='fixture-board', connection_id='fixture-connection', dev='COM7', terminal=None)
+        board.now_off.return_value = 5
+        board.read.return_value = (5, b'hello', False)
+        handler = object.__new__(web.Handler)
+        handler._dev = mock.Mock(return_value=board)
+        handler._read_guard = (board, board.connection_id)
+        handler.headers = {}
+        handler.wfile = io.BytesIO()
+        handler.send_response = mock.Mock()
+        handler.send_header = mock.Mock()
+        handler.end_headers = mock.Mock()
+        ownership = mock.Mock()
+
+        def observed_owner():
+            board.read.assert_called_once_with(0, wait=0)
+            return {'id': 'new-owner'}
+
+        ownership.ownership.side_effect = observed_owner
+        with mock.patch.object(web, 'transactions_for', return_value=ownership):
+            handler._session_events({'sid': ['serial']})
+        ownership.ownership.assert_called_once_with()
+        event = self._event(io.BytesIO(handler.wfile.getvalue()))
+        self.assertEqual(event['input_owner'], {'id': 'new-owner'})
+        self.assertEqual(base64.b64decode(event['data_b64']), b'hello')
+        self.assertEqual(event['off'], 5)
+
     @unittest.skipUnless(node_binary(), 'requires the packaged Node terminal runtime')
     def test_shared_ssh_snapshot_and_quiet_takeover_are_forwarded_without_replaying_bytes(self):
         with tempfile.TemporaryDirectory() as root, mock.patch.object(device_module, 'LOG_ROOT', root):

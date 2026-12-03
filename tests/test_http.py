@@ -471,6 +471,7 @@ class HandlerTests(unittest.TestCase):
 
     def test_generation_change_inside_sse_read_emits_no_replacement_event(self):
         self.device.connection_id = 'attachment-1'
+        self.device.now_off.return_value = 18
         def replacement(*args, **kwargs):
             self.device.connection_id = 'replacement'
             return 18, b'replacement-secret', True
@@ -478,6 +479,7 @@ class HandlerTests(unittest.TestCase):
         handler = self.handler('/api/session-events?key=board-key&connection_id=attachment-1&sid=serial')
         handler.do_GET()
         self.assertEqual(handler.send_response.call_args.args[0], 200)
+        self.device.read.assert_called_once_with(0, wait=0)
         self.assertEqual(handler.wfile.getvalue(), b'')
 
     def test_agent_credentials_cannot_read_or_write_managed_probe_settings(self):
