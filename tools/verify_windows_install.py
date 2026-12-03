@@ -40,7 +40,8 @@ def inspect(installation, installer, staging, station_desktop=None):
         if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
             raise ValueError('Installed source differs from release checkout: ' + relative)
     inspect_complete_install(installation, 'windows-amd64', profile)
-    verify_gateway(installation / 'decklab-mcp-gateway.exe', 'windows-amd64', installation / 'third-party/mcp-gateway')
+    gateway = verify_gateway(installation / 'decklab-mcp-gateway.exe', 'windows-amd64',
+                             installation / 'third-party/mcp-gateway', require_current_source=True)
     component = installation / 'desktop-component'
     notices = verify_notices(installation / 'third-party')
     if (len(notices.get('native_crypto_providers', [])) != 2
@@ -50,6 +51,7 @@ def inspect(installation, installer, staging, station_desktop=None):
             or len(notices.get('corresponding_sources', [])) != 1):
         raise ValueError('Windows third-party source and notice inventory is incomplete')
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
+              'native_gateway_sources_sha256': gateway['source']['sha256'],
               'browser_sources_sha256': browser_source_digest({
                   path.removeprefix('_internal/'): item['sha256'] for path, item in manifest['files'].items()
                   if path.startswith('_internal/')}),

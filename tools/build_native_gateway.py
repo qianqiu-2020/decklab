@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -12,6 +13,7 @@ import tempfile
 
 SOURCE = Path(__file__).resolve().parents[1] / 'native/mcp-gateway'
 TARGETS = {'linux-amd64': 62, 'linux-arm64': 183, 'linux-riscv64': 243, 'windows-amd64': 0x8664}
+GATEWAY_SOURCE_SCHEMA = 1
 
 
 VISUAL_STATIC = SOURCE.parents[1] / 'packaging/visual-static-linux-amd64.json'
@@ -48,7 +50,33 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def verify_gateway(executable, platform, notices):
+def source_digest(files):
+    data = json.dumps(files, sort_keys=True, separators=(',', ':')).encode('ascii')
+    return hashlib.sha256(data).hexdigest()
+
+
+def gateway_source_inputs(project=None):
+    """Fingerprint the station and MCP Go inputs, independent of checkout EOLs."""
+    root = SOURCE if project is None else project / 'native/mcp-gateway'
+    recipe = Path(__file__) if project is None else project / 'tools/build_native_gateway.py'
+    static = VISUAL_STATIC if project is None else project / 'packaging/visual-static-linux-amd64.json'
+    paths = {f'native/mcp-gateway/{name}': root / name for name in ('go.mod', 'go.sum')}
+    for path in root.rglob('*'):
+        if path.suffix in ('.go', '.c', '.cc', '.cpp', '.h', '.s', '.S', '.syso') and not path.name.endswith('_test.go'):
+            paths[f'native/mcp-gateway/{path.relative_to(root).as_posix()}'] = path
+    paths.update({'tools/build_native_gateway.py': recipe, 'packaging/visual-static-linux-amd64.json': static})
+    files = {}
+    for name, path in sorted(paths.items()):
+        if not path.is_file() or path.is_symlink():
+            raise ValueError('Native gateway source input is missing or is a symbolic link: ' + name)
+        data = path.read_bytes()
+        if path.suffix != '.syso':
+            data = data.replace(b'\r\n', b'\n')
+        files[name] = hashlib.sha256(data).hexdigest()
+    return {'schema': GATEWAY_SOURCE_SCHEMA, 'sha256': source_digest(files), 'files': files}
+
+
+def verify_gateway(executable, platform, notices, *, require_current_source=False):
     verify_binary(executable, platform)
     if platform.startswith('linux-') and not Path(executable).stat().st_mode & 0o111:
         raise ValueError('MCP gateway is not executable')
@@ -62,6 +90,15 @@ def verify_gateway(executable, platform, notices):
               if p.is_file() and p != directory / 'inventory.json'}
     if not actual or manifest.get('notices') != actual:
         raise ValueError('MCP gateway notices differ from inventory')
+    provenance = manifest.get('source')
+    if provenance is not None:
+        files = provenance.get('files') if isinstance(provenance, dict) else None
+        if (not isinstance(files, dict) or not files or provenance.get('schema') != GATEWAY_SOURCE_SCHEMA
+                or any(not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
+                       for digest in files.values()) or provenance.get('sha256') != source_digest(files)):
+            raise ValueError('Invalid source fingerprint in native gateway inventory')
+    if require_current_source and provenance != gateway_source_inputs():
+        raise ValueError('Native gateway was built from different or unrecorded source inputs')
     native = manifest.get('native_libraries', {})
     if native and (platform != 'linux-amd64' or native != json.loads(VISUAL_STATIC.read_text(encoding='utf-8'))):
         raise ValueError('Unexpected native libraries in gateway inventory')
@@ -93,6 +130,7 @@ def build(platform, output, notices=None, *, ubuntu=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     notices = Path(notices) if notices else output.parent / 'third-party/mcp-gateway'
     goos, arch = platform.split('-')
+    provenance = gateway_source_inputs()
     env = {**os.environ, 'GOOS': goos, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOWORK': 'off'}
     def go(*args, capture=False):
         return subprocess.run(['go', *args], cwd=SOURCE, env=env, check=True,
@@ -140,11 +178,12 @@ def build(platform, output, notices=None, *, ubuntu=False):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(notice, dest)
                 files[dest.relative_to(licenses).as_posix()] = sha256(dest)
-        manifest = {'native_libraries': native, 'platform': platform, 'sha256': sha256(exe), 'modules': modules, 'notices': files,
+        manifest = {'native_libraries': native, 'platform': platform, 'sha256': sha256(exe), 'modules': modules,
+                    'notices': files, 'source': provenance,
                     'go_version': go('env', 'GOVERSION', capture=True).strip()}
         (licenses / 'inventory.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n',
                                                 encoding='utf-8')
-        verify_gateway(exe, platform, licenses)
+        verify_gateway(exe, platform, licenses, require_current_source=True)
         if notices.exists():
             if not (notices / 'inventory.json').is_file():
                 raise ValueError('refusing to replace a directory without gateway inventory')

@@ -3,7 +3,8 @@ import subprocess
 import unittest
 from tempfile import TemporaryDirectory
 
-from tools.check_release_editions import compare, public_sources
+from tools.build_native_gateway import gateway_source_inputs
+from tools.check_release_editions import compare, public_native_gateway, public_sources
 from tools.verify_release import browser_source_digest, shipped_station_sources
 
 
@@ -20,9 +21,9 @@ class ReleaseEditionTests(unittest.TestCase):
             candidates[edition] = {'linux': linux, 'windows': windows, 'assets': {}}
         return candidates
 
-    def report(self, editions):
+    def report(self, editions, public_native=None):
         reference = {'index.html': '0' * 64, 'static/app.js': '1' * 64}
-        return compare('1.2.3', editions, 'c' * 40, reference, 'a' * 64)
+        return compare('1.2.3', editions, 'c' * 40, reference, 'a' * 64, public_native)
 
     def test_all_four_profiles_share_sources(self):
         self.assertTrue(self.report(self.candidates())['application_matches'])
@@ -42,6 +43,44 @@ class ReleaseEditionTests(unittest.TestCase):
             for profile in candidate['windows'].values():
                 profile['python'] = None
         self.assertEqual(self.report(editions)['missing_or_different_digests'], ['python'])
+
+    def test_public_native_gateway_requires_proof_for_both_platforms_and_editions(self):
+        digest = 'f' * 64
+        candidates = self.candidates()
+        self.assertEqual(self.report(candidates, digest)['missing_or_different_digests'], ['native-gateway'])
+        for candidate in candidates.values():
+            candidate['native'] = {'complete': digest, 'station': digest}
+            for profile in candidate['windows'].values():
+                profile['native-gateway'] = digest
+        self.assertTrue(self.report(candidates, digest)['application_matches'])
+        candidates['internal']['native']['station'] = 'e' * 64
+        self.assertEqual(self.report(candidates, digest)['missing_or_different_digests'], ['native-gateway'])
+
+    def test_public_native_source_reads_the_pinned_commit_and_supports_old_archives(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, content in {'tools/build_native_gateway.py': 'GATEWAY_SOURCE_SCHEMA = 1\n',
+                                  'native/mcp-gateway/go.mod': 'module example.test/station\n',
+                                  'native/mcp-gateway/go.sum': '',
+                                  'native/mcp-gateway/internal/stationadb/terminal.go': 'package stationadb\n',
+                                  'packaging/visual-static-linux-amd64.json': '{}\n'}.items():
+                path = root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text(content)
+            git = ['git', '-C', str(root)]
+            subprocess.run([*git, 'init', '--quiet'], check=True)
+            subprocess.run([*git, 'add', '.'], check=True)
+            commit = [*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test', 'commit', '-qm']
+            subprocess.run([*commit, 'provenance fixture'], check=True)
+            pinned = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            expected = gateway_source_inputs(root)['sha256']
+            recipe = root / 'tools/build_native_gateway.py'
+            recipe.write_text('old build recipe without source inventory\n')
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*commit, 'legacy recipe fixture'], check=True)
+            self.assertNotEqual(gateway_source_inputs(root)['sha256'], expected)
+            self.assertEqual(public_native_gateway(root, pinned), expected)
+            self.assertIsNone(public_native_gateway(root, 'HEAD'))
 
     def test_cross_edition_agreement_does_not_hide_a_difference_from_the_public_commit(self):
         editions = self.candidates()

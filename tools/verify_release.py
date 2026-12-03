@@ -185,7 +185,7 @@ def check_windows_receipt(path, version, digest, edition):
     return report
 
 
-def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False):
+def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None):
     profile = 'station' if addon else 'complete'
     def metadata(path, name):
         fields = subprocess.run(['dpkg-deb', '--field', str(path), 'Package', 'Version', 'Architecture',
@@ -221,7 +221,9 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
                     raise ValueError('Desktop component contains files outside the desktop runtime')
             desktop_runtime.rename(code / 'mcp-runtime')
         inspect_platform_tools(code / 'platform-tools')
-        verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway')
+        gateway = verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway')
+        if native_sources is not None:
+            native_sources[profile] = (gateway.get('source') or {}).get('sha256')
         inspect_desktop_runtime(code / 'mcp-runtime' / DESKTOP_RUNTIME, 'linux-amd64')
         runtime = inspect_linux_runtime(code / 'mcp-runtime', 'amd64')
         check_target_scripts(code / 'mcp-runtime', code / 'decklab_core')
@@ -299,7 +301,8 @@ def inspect_center(path, version):
     return item
 
 
-def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None):
+def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
+                       native_sources=None):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -311,9 +314,10 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         files = {platform + '-station': release_file(station), platform + '-desktop': release_file(desktop)}
         if platform == 'linux':
             if station_sources is None:
-                inspect_linux_packages(station, version, edition, desktop)
+                inspect_linux_packages(station, version, edition, desktop, native_sources=native_sources)
             else:
-                station_sources.update(inspect_linux_packages(station, version, edition, desktop, collect_sources=True))
+                station_sources.update(inspect_linux_packages(station, version, edition, desktop,
+                                                              collect_sources=True, native_sources=native_sources))
         else:
             report = check_windows_receipt(station.with_name(STATION_RECEIPT), version,
                                            files['windows-station']['sha256'], edition)

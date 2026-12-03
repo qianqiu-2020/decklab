@@ -11,6 +11,7 @@ from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import package_name, version_key
+from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
 from tools.verify_release import (STATION_RECEIPT, browser_source_digest, check_windows_receipt, fingerprint,
                                   inspect_components, inspect_linux_packages, release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES
@@ -55,13 +56,38 @@ def build_public_center(repository, commit, version):
         return release_file(center)
 
 
-def inspect_candidate(directory, version, edition, public_center):
+def public_native_gateway(repository, commit):
+    """An archived public checkout may predate the Go source inventory."""
+    git = ['git', '-C', str(repository)]
+    recipe = 'tools/build_native_gateway.py'
+    files = subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', commit, '--', recipe])
+    if not files:
+        return None
+    source = subprocess.check_output([*git, 'show', f'{commit}:{recipe}'], text=True)
+    schema = re.search(r'^GATEWAY_SOURCE_SCHEMA\s*=\s*(\d+)\s*$', source, re.MULTILINE)
+    if not schema:
+        return None
+    if int(schema[1]) != GATEWAY_SOURCE_SCHEMA:
+        raise ValueError('Unsupported native gateway inventory schema in the pinned public checkout')
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        archive = root / 'native.zip'
+        subprocess.run([*git, 'archive', '--format=zip', '--output', str(archive), commit, '--', recipe,
+                        'native/mcp-gateway', 'packaging/visual-static-linux-amd64.json'], check=True)
+        with ZipFile(archive) as files:
+            files.extractall(root)
+        return gateway_source_inputs(root)['sha256']
+
+
+def inspect_candidate(directory, version, edition, public_center, *, collect_native=False):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
-    complete = inspect_linux_packages(linux, version, edition, collect_sources=True)
+    native = {} if collect_native else None
+    complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native)
     station = {}
-    assets.update(inspect_components(version, edition, directory, directory, station_sources=station))
+    assets.update(inspect_components(version, edition, directory, directory, station_sources=station,
+                                    native_sources=native))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
@@ -75,10 +101,13 @@ def inspect_candidate(directory, version, edition, public_center):
             'python': receipt.get('application_sources_sha256'),
             'browser': receipt.get('browser_sources_sha256'),
         }
-    return {'assets': assets, 'linux': {'complete': complete, 'station': station}, 'windows': receipts}
+        if collect_native:
+            receipts[profile]['native-gateway'] = receipt.get('native_gateway_sources_sha256')
+    return {'assets': assets, 'linux': {'complete': complete, 'station': station}, 'windows': receipts,
+            'native': native}
 
 
-def compare(version, candidates, commit, reference, windows_python):
+def compare(version, candidates, commit, reference, windows_python, public_native=None):
     linux = {f'{edition}-{profile}': files for edition, result in candidates.items()
              for profile, files in result['linux'].items()}
     linux['public-commit'] = reference
@@ -86,10 +115,15 @@ def compare(version, candidates, commit, reference, windows_python):
     differences = [name for name in names if len({files.get(name) for files in linux.values()}) != 1]
     fingerprints = {'python': {'public-commit': windows_python},
                     'browser': {'public-commit': browser_source_digest(reference)}}
+    if public_native is not None:
+        fingerprints['native-gateway'] = {'public-commit': public_native}
     for edition, result in candidates.items():
         for profile, receipt in result['windows'].items():
             for component, digest in receipt.items():
                 fingerprints.setdefault(component, {})[f'windows-{edition}-{profile}'] = digest
+            if public_native is not None:
+                fingerprints['native-gateway'][f'windows-{edition}-{profile}'] = receipt.get('native-gateway')
+                fingerprints['native-gateway'][f'linux-{edition}-{profile}'] = (result.get('native') or {}).get(profile)
             fingerprints['browser'][f'linux-{edition}-{profile}'] = browser_source_digest(result['linux'][profile])
     mismatched = [name for name, digests in fingerprints.items()
                   if len(set(digests.values())) != 1 or
@@ -119,9 +153,11 @@ def main():
             raise ValueError('Use a separate candidate directory for each edition')
         commit, reference, python = public_sources(args.public_source, args.public_commit)
         center = build_public_center(args.public_source, commit, args.version)
-        candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center)
+        native = public_native_gateway(args.public_source, commit)
+        candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center,
+                                                collect_native=native is not None)
                       for edition in ('community', 'internal')}
-        report = compare(args.version, candidates, commit, reference, python)
+        report = compare(args.version, candidates, commit, reference, python, native)
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:
