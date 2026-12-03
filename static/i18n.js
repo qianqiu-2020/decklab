@@ -1576,6 +1576,7 @@
     '每设备终端会话上限': 'Terminal sessions per device', '终端会话空闲超时（秒）': 'Terminal idle timeout (seconds)',
     '网页分享有效期（秒）': 'Web share lifetime (seconds)', '监听端口': 'Listening port',
     '内置 HTTPS 端口': 'Built-in HTTPS port', '使用外部 HTTPS 代理时填 0。': 'Enter 0 when using an external HTTPS proxy.',
+    '请先配置工位对外 HTTPS 地址': 'Configure the public station HTTPS URL first',
     '工位对外地址': 'Public station URL', '请使用管理员配置的工位地址': 'Use the station URL set by the administrator',
     '工位链接已复制': 'Station link copied', '工位链接已生成': 'Station link ready', '复制工位链接：': 'Copy station link:',
     '填入同事能访问的 HTTPS 地址，供设备、日志和 MCP 分享使用。留空使用局域网地址。': 'Use an HTTPS address colleagues can reach for device links, logs and MCP. Leave empty to use LAN addresses.',

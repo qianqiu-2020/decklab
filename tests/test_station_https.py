@@ -1,7 +1,9 @@
 """Reverse proxy acceptance using two real TLS connections and synthetic devices."""
 from contextlib import ExitStack, closing, contextmanager
+import http.client
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -17,8 +19,8 @@ from unittest import mock
 
 from decklab_core.agent_grants import AgentGrantStore
 from decklab_core.control_server import ControlHandler
-from decklab_core.httpd import BoundedThreadingTCPServer
-from decklab_core.web_tls import local_certificate
+from decklab_core.httpd import BoundedThreadingTCPServer, WebTCPServer
+from decklab_core.web_tls import https_listener, local_certificate
 from decklab_core.websocket_io import WSConnection, _protocol_modules
 from tools.check_station_https import CheckError, StationProbe
 
@@ -172,6 +174,97 @@ class StationUpstreamTests(unittest.TestCase):
                 with mock.patch.object(Control, 'auth_token', ''), self.assertRaisesRegex(CheckError, 'HTTP 200'):
                     StationProbe(origin, trusted, upstream=server.server_address,
                                  upstream_name=name).upstream_access()
+
+
+class DedicatedListenerTests(unittest.TestCase):
+    def test_private_http_and_authenticated_https_share_grants(self):
+        with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
+            fixtures = stack.enter_context(listening(Fixtures))
+            grants = AgentGrantStore(str(Path(folder) / 'grants.sqlite3'))
+            stack.callback(grants.close)
+            token, grant = grants.issue('device', SERIAL)
+
+            class Control(QuietControl):
+                auth_token, grant_store = OWNER, grants
+
+            station = stack.enter_context(WebTCPServer(('127.0.0.1', 0), Control))
+            station.open_update_installer = mock.Mock()
+            station.mcp_host = SimpleNamespace(target=fixtures.server_address,
+                snapshot=lambda: {'mcp_enabled': True, 'mcp_url': '/mcp'})
+            with socket.socket() as reservation:
+                reservation.bind(('127.0.0.2', 0))
+                port = reservation.getsockname()[1]
+            origin = f'https://127.0.0.2:{port}'
+            stack.enter_context(mock.patch.dict(os.environ, DECKLAB_HTTPS_BIND='127.0.0.2', DECKLAB_HTTPS_PORT=str(port),
+                DECKLAB_HTTPS_CERT='', DECKLAB_HTTPS_KEY='', DECKLAB_TRUST_LOOPBACK='1'))
+            stack.enter_context(https_listener(station, folder))
+            worker = threading.Thread(target=station.serve_forever)
+            worker.start()
+            stack.callback(worker.join)
+            stack.callback(station.shutdown)
+            local_port = station.server_address[1]
+
+            def local_access(headers=None):
+                connection = http.client.HTTPConnection('127.0.0.1', local_port, timeout=3)
+                try:
+                    connection.request('GET', '/api/access', headers=headers or {})
+                    response = connection.getresponse()
+                    return response.status, json.load(response)
+                finally:
+                    connection.close()
+
+            self.assertTrue(local_access()[1]['loopback_open'])
+            self.assertEqual(local_access({'Forwarded': 'proto=https'})[0], 401)
+            ca = Path(folder) / 'public-ca.pem'
+            ca.write_text(ssl.DER_cert_to_PEM_cert(station.https_ca))
+            probe = StationProbe(origin, ca)
+            with self.assertRaises(ssl.SSLCertVerificationError):
+                with StationProbe(origin).request('/api/access'):
+                    pass
+            for headers in ({}, {'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Proto': 'https'}):
+                with probe.request('/api/access', extra_headers=headers) as response:
+                    self.assertEqual(response.status, 401)
+            with probe.request('/api/access', OWNER) as response:
+                access = json.load(response)
+                self.assertFalse(access['loopback_open'])
+                self.assertFalse(access['open_access'])
+                self.assertEqual(access['local_origin'], f'http://127.0.0.1:{local_port}')
+            for headers in ({'Host': 'unassigned.example.test'}, {'Origin': 'https://unassigned.example.test'}):
+                with probe.request('/api/access', OWNER, extra_headers=headers) as response:
+                    self.assertEqual(response.status, 403)
+            with probe.request('/api/update-install', OWNER, {}, {'Host': f'localhost:{port}',
+                    'Origin': f'https://localhost:{port}'}) as response:
+                self.assertEqual(response.status, 403)
+            station.open_update_installer.assert_not_called()
+            external = 'https://station.example.test'
+            with mock.patch('decklab_core.control_server.PUBLIC_ORIGIN', external):
+                with probe.request('/api/access', OWNER, extra_headers={'Host': 'station.example.test', 'Origin': external}) as response:
+                    access = json.load(response)
+                    self.assertEqual(access['public_origin'], external)
+                    self.assertTrue(access['share_host_allowed'])
+            self.assertEqual(probe.scoped_board(token, SERIAL), (KEY, '2025-11-25'))
+            self.assertEqual(local_access({'Authorization': 'Bearer ' + token})[0], 200)
+            grants.revoke(grant['id'])
+            self.assertEqual(local_access({'Authorization': 'Bearer ' + token})[0], 401)
+            with probe.request('/mcp', token, {'jsonrpc':'2.0', 'id':1, 'method':'tools/list'}) as response:
+                self.assertEqual(response.status, 401)
+
+    def test_dedicated_listener_requires_loopback_http_and_an_owner(self):
+        for web_bind, owner in (('127.0.0.1', ''), ('0.0.0.0', OWNER)):
+            with self.subTest(web_bind=web_bind), tempfile.TemporaryDirectory() as folder:
+                class Control(QuietControl):
+                    auth_token = owner
+
+                # Only create a real private HTTP socket in this test.
+                with WebTCPServer(('127.0.0.1', 0), Control) as station:
+                    station.server_address = (web_bind, station.server_address[1])
+                    with mock.patch.dict(os.environ, DECKLAB_HTTPS_BIND='127.0.0.2', DECKLAB_HTTPS_PORT='8444'), \
+                            mock.patch('decklab_core.web_tls.WebTLSListener') as tls:
+                        with https_listener(station, folder):
+                            self.assertEqual(station.https_status['state'], 'failed')
+                            self.assertEqual(station.https_status['phase'], 'configuration')
+                        tls.assert_not_called()
+                        self.assertIs(station.RequestHandlerClass, Control)
 
 
 @unittest.skipUnless(NGINX, 'Nginx is required for the reverse proxy integration test')

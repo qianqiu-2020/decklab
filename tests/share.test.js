@@ -267,7 +267,7 @@ async function main() {
 
   const publicOrigin = 'https://station.example.test:9443';
   rejectPageShare = false;
-  for (const configured of [publicOrigin, '']) {
+  for (const [configured, dedicated] of [[publicOrigin, false], ['', false], [publicOrigin, true], ['', true]]) {
     const fields = {}, get = id => fields[id] ||= new Element();
     const proxyView = {...context, window: {...context.window},
       location: {origin: 'https://unknown.example.test', hostname: 'unknown.example.test'},
@@ -275,12 +275,21 @@ async function main() {
       fetch: async (route, options) => {
         if (route !== '/api/access') return fetch(route, options);
         return {ok: true, json: async () => ({share_enabled:true, agent_share_enabled:true, mcp_enabled:true,
-          mcp_url:'/mcp', public_origin:configured, local_origin:'http://127.0.0.1:8898', share_host_allowed:false,
+          mcp_url:'/mcp', public_origin:configured, dedicated_https:dedicated, local_origin:'http://127.0.0.1:8898', share_host_allowed:false,
           lan_hosts:['192.0.2.161']})};
       }
     };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static/share.js'), 'utf8'), proxyView);
     await new Promise(resolve => setImmediate(resolve));
+    if (dedicated && !configured) {
+      assert.equal(proxyView.window.DeckLabPageShareOrigin(), '');
+      const copies = clipboard.length;
+      await get('b-device-share').click();
+      assert.equal(clipboard.length, copies);
+      await get('b-agent-share').click();
+      assert.equal(get('agent-share-create').disabled, true);
+      continue;
+    }
     const expected = configured || 'http://192.0.2.161:8898';
     assert.equal(proxyView.window.DeckLabPageShareOrigin(), expected, 'archives share the station URL');
     await get('b-device-share').click();

@@ -191,7 +191,12 @@ def public_mcp_host_allowed(server, authority):
     except ValueError:
         return False
     bind, port = getattr(server, 'server_address', ('127.0.0.1', 8898))[:2]
-    ports = {port, getattr(server, 'https_port', port)}
+    tls_port = getattr(server, 'https_port', port)
+    tls_bind = getattr(server, 'organization_https_bind', None)
+    if tls_bind and tls_bind not in ('0.0.0.0', '::') and requested[0] == tls_bind and (
+            requested[1] == tls_port or requested[1] is None and tls_port == 443):
+        return True
+    ports = {port, tls_port}
     # Local launchers and the Go gateway address the exact listener. Checking
     # these names needs neither a reverse DNS lookup nor a LAN adapter scan.
     fixed_names = {'localhost', '127.0.0.1', '::1'}
@@ -251,6 +256,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     agent_tokens = {}
     grant_store = None
     trust_loopback = False
+    organization_https = False
     share_seconds = SHARE_SECONDS
     default_language = ''
     settings = None
@@ -272,6 +278,24 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     agent_denied_posts = frozenset(('/api/label', '/api/switch-mode', '/api/rescue',
                                     '/api/ssh-enable', '/api/session-takeover', '/api/session-release', '/api/probe-settings', '/api/flash-recovery',
                                     '/api/flash-calibrate'))
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if self.organization_https:
+            authority = self.headers.get('Host', '')
+            origin = self.headers.get('Origin')
+            if (not public_mcp_host_allowed(self.server, authority)
+                    or len(self.headers.get_all('Host', [])) != 1
+                    or len(self.headers.get_all('Origin', [])) > 1
+                    or origin is not None and origin.lower() != 'https://' + authority.lower()
+                    or self.command != 'GET' and self.headers.get('Sec-Fetch-Site') == 'cross-site'):
+                self.close_connection = True
+                if self.command == 'POST':
+                    self._discard_denied_tls_body(4096)
+                self._json(403, {'error': 'Request does not match this HTTPS origin'})
+                return False
+        return True
 
     def guess_type(self, path):
         route = urlparse(self.path).path
@@ -434,15 +458,20 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             raise ValueError('incomplete body')
         return load_object(body)
 
-    def _discard_denied_update_body(self, limit):
+    def _discard_denied_tls_body(self, limit):
         # A small body can still be in flight after authorization fails. Closing
         # TLS over unread bytes can reset the connection before the denial arrives.
-        if not isinstance(self.connection, ssl.SSLSocket):
+        if not isinstance(getattr(self, 'connection', None), ssl.SSLSocket):
+            return
+        try:
+            length = self._small_body_length(limit)
+        except ValueError:
+            return
+        if not length:
             return
         timeout = self.connection.gettimeout()
         deadline = time.monotonic() + (min(timeout, 0.25) if timeout is not None else 0.25)
         try:
-            length = self._small_body_length(limit)
             while length:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -492,7 +521,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         origin = self._local_update_origin()
         installer_body_limit = 128
         if origin is None or self.headers.get('Origin') != origin:
-            self._discard_denied_update_body(installer_body_limit)
+            self._discard_denied_tls_body(installer_body_limit)
             return self._json(403, {'error': '请在控制机本机的 DeckLab 网页更新'})
         try:
             if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
@@ -1188,6 +1217,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                  and isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
                  and self._owner_authorized())
         if not owner and not self._agent_grant():
+            if self.command == 'POST':
+                self._discard_denied_tls_body(4096)
             self.send_response(401)
             self.send_header('WWW-Authenticate', 'Bearer')
             self.send_header('Content-Type', 'application/json')
@@ -1627,7 +1658,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             tls = isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
             scheme = 'https' if tls else 'http'
             listener_port = getattr(self.server, 'server_address', ('', 8898))[1]
-            if tls:
+            local_host = '127.0.0.1'
+            if self.organization_https:
+                local_host = url_host(self.server.server_address[0])
+                scheme = 'http'  # The management URL always uses the private HTTP listener.
+            elif tls:
                 listener_port = getattr(self.server, 'https_port', listener_port)
             return self._json(200, {'version': __version__,
                                     'package_version': installation_version(self.static_root),
@@ -1642,7 +1677,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'loopback_open': bool(self.trust_loopback),
                                     'default_language': self.default_language,
                                     'public_origin': PUBLIC_ORIGIN,
-                                    'local_origin': f'{scheme}://127.0.0.1:{listener_port}',
+                                    'dedicated_https': bool(getattr(self.server, 'organization_https_bind', None)),
+                                    'local_origin': f'{scheme}://{local_host}:{listener_port}',
                                     'share_host_allowed': public_mcp_host_allowed(self.server, self.headers.get('Host', '')),
                                     'lan_hosts': lan_hosts(), **self._mcp_status(),
                                     **({'update_install_status': update_progress} if update_progress else {}),

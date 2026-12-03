@@ -27,7 +27,7 @@
   var canPageShare = false;
   var selected = null;
   var lanHosts = [];
-  var publicOrigin = '', localOrigin = '', shareHostAllowed = false;
+  var publicOrigin = '', localOrigin = '', shareHostAllowed = false, dedicatedHTTPS = false;
   var instructions = null;
   var mcpEnabled = false;
   var mcpPath = '';
@@ -45,6 +45,7 @@
       mcpError = access.mcp_error || '服务端 MCP 尚未启用，请联系上位机管理员。';
       lanHosts = Array.isArray(access.lan_hosts) ? access.lan_hosts : [];
       publicOrigin = access.public_origin || '';
+      dedicatedHTTPS = access.dedicated_https === true;
       localOrigin = access.local_origin || '';
       shareHostAllowed = access.share_host_allowed === true;
       if (publicOrigin && addressMode.options) addressMode.options[1].textContent = '工位对外地址';
@@ -103,6 +104,7 @@
   }
   function lanUrl() {
     if (publicOrigin) return publicOrigin;
+    if (dedicatedHTTPS) return '';
     if (shareHostAllowed && !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return location.origin;
     var host = lanHosts[0];
     if (!host) return '';
@@ -113,8 +115,8 @@
   window.DeckLabPageShareOrigin = lanUrl;
   function selectAddress() {
     address.value = addressMode.value === 'lan' ? lanUrl() : localUrl();
-    address.readOnly = !!publicOrigin;
-    agentStatus.textContent = address.value ? '' : '未发现局域网地址，请在下方填写上位机 IP。';
+    address.readOnly = !!publicOrigin || dedicatedHTTPS;
+    agentStatus.textContent = address.value ? '' : (dedicatedHTTPS ? '请先配置工位对外 HTTPS 地址' : '未发现局域网地址，请在下方填写上位机 IP。');
     renderInstructions();
     updateHint();
   }
@@ -144,6 +146,8 @@
     if (creating || instructions) create.disabled = true;
   }
   function baseUrl() {
+    if (dedicatedHTTPS && addressMode.value !== 'local' && !publicOrigin)
+      throw new Error('请先配置工位对外 HTTPS 地址');
     var url = new URL(address.value.trim());
     if (!/^https?:$/.test(url.protocol) || url.username || url.password || url.search || url.hash
         || (url.pathname !== '/' && url.pathname !== ''))
@@ -228,7 +232,7 @@
     scope.disabled = false;
     selected = selectedDevice();
     scope.value = initialScope;
-    addressMode.value = lanUrl() ? 'lan' : 'local';
+    addressMode.value = (dedicatedHTTPS || lanUrl()) ? 'lan' : 'local';
     instructions = null;
     selectAddress();
     dialog.showModal();
@@ -339,7 +343,7 @@
     shareStatus('正在创建分享链接…');
     try {
       var lan = lanUrl();
-      if (!lan) throw new Error('未发现局域网 IP，请先确认上位机已连接局域网');
+      if (!lan) throw new Error(dedicatedHTTPS ? '请先配置工位对外 HTTPS 地址' : '未发现局域网 IP，请先确认上位机已连接局域网');
       var url = new URL('/', lan);
       if (!openAccess) {
         var response = await fetch('/api/share-link', { method: 'POST' });

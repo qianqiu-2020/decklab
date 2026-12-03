@@ -113,6 +113,7 @@ class WebTLSListener(WebTCPServer):
 def https_listener(control, base):
     bind = getattr(control, 'bind_host', control.server_address[0])
     listener = None
+    original_handler = control.RequestHandlerClass
     phase, port = 'configuration', None
     control.https_status = {'state': 'disabled', 'port': 0}
     try:
@@ -120,8 +121,26 @@ def https_listener(control, base):
         if port:
             if not 1 <= port <= 65535 or port == control.server_address[1]:
                 raise ValueError('HTTPS requires a separate port in 1..65535')
+            tls_handler = original_handler
+            dedicated_bind = os.environ.get('DECKLAB_HTTPS_BIND', '')
+            if dedicated_bind:
+                if not ip_address(control.server_address[0]).is_loopback:
+                    raise ValueError('DECKLAB_HTTPS_BIND requires HTTP bound to loopback')
+                if not getattr(original_handler, 'auth_token', ''):
+                    raise ValueError('DECKLAB_HTTPS_BIND requires a Web owner credential')
+                bind = str(ip_address(dedicated_bind))
+
+                class OrganizationHTTPS(original_handler):
+                    organization_https = True
+                    trust_loopback = False
+
+                    # This port remains remote even for an on-host proxy or tunnel.
+                    def _direct_loopback_origin(self):
+                        return None
+
+                tls_handler = OrganizationHTTPS
             phase = 'bind'
-            listener = WebTLSListener((bind, port), control.RequestHandlerClass)
+            listener = WebTLSListener((bind, port), tls_handler)
             listener.control = control
             phase = 'certificate'
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -147,8 +166,14 @@ def https_listener(control, base):
             ctx.load_cert_chain(cert, key or None)
             listener.context = ctx
             control.https_port, control.https_ca = port, ca
+            control.organization_https_bind = bind if dedicated_bind else None
             worker = threading.Thread(target=listener.serve_forever, name='decklab-https', daemon=True)
             worker.start()
+            if dedicated_bind and os.environ.get('DECKLAB_TRUST_LOOPBACK') == '1':
+                class LocalHTTP(original_handler):
+                    trust_loopback = True
+
+                control.RequestHandlerClass = LocalHTTP
             control.https_status = {'state': 'active', 'port': port,
                                     'certificate': 'decklab-local' if ca else 'provided'}
             print('decklab control on https://%s:%d/' % (url_host(bind), port), flush=True)
@@ -161,6 +186,7 @@ def https_listener(control, base):
     try:
         yield
     finally:
+        control.RequestHandlerClass = original_handler
         if listener:
             listener.shutdown()
             worker.join()
