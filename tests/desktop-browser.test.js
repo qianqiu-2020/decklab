@@ -12,7 +12,8 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-desktop-browser-'
 const errors = [], requests = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const bootstrap = `
-window.fixture = {sent: [], posts: [], streams: [], sockets: [], previews: [], configured:true, connection:{}, discovered:[
+window.fixture = {sent: [], posts: [], streams: [], sockets: [], previews: [], previewHolds: [],
+  configured:true, connection:{}, discovered:[
  {id:'rdp-found',provider:'rdp',host:'10.0.0.88',port:3389,certificate_sha256:'a'.repeat(64)},
  {id:'vnc-found',provider:'vnc',host:'10.0.0.88',port:5901}]};
 DeckLabI18n.setLocale('zh-CN');
@@ -23,6 +24,14 @@ $('d-dev').textContent = 'Synthetic session · no hardware'; $('d-key').textCont
 $('grid').innerHTML = '<article class="dev sel"><strong>Desktop fixture</strong><p>VNC / RDP viewer fixture</p></article>';
 $('d-tabs').innerHTML = '<button class="on" type="button">SSH</button><button type="button">串口</button>';
 window.DeckLabShareSelection = () => ({key:'fixture', serial:'FIXTURE-SN', connection_id:'fixture-board-link'});
+const nativeDecode = HTMLImageElement.prototype.decode;
+HTMLImageElement.prototype.decode = function () {
+  const decoded = nativeDecode.call(this);
+  if (this.isConnected || !fixture.previewDecode || this.src !== 'data:image/png;base64,' + fixture.previewDecode) return decoded;
+  fixture.previewDecode = null;
+  // Decode with Chromium, then hold the result across paint frames before the viewer can promote it.
+  return decoded.then(() => new Promise(resolve => {fixture.finishPreviewDecode = resolve;}));
+};
 window.fetch = async (url, options) => {
   const body = options && options.body ? JSON.parse(options.body) : null;
   if (body) fixture.posts.push({url, body});
@@ -42,8 +51,14 @@ window.fetch = async (url, options) => {
   if(url==='/api/desktop/discover')data={candidates:fixture.discovered,reason:fixture.discovered.length?'':'未发现 VNC／RDP 服务，可填写地址手工连接'};
   if(url.startsWith('/api/desktop/preview?')) {
     fixture.previews.push(Object.fromEntries(new URL(url, location.href).searchParams));
-    data=fixture.previewLive?{state:'watching',png_base64:picture(640,400,'#1d4971','Agent desktop') }:
+    const failure = fixture.previewError;
+    data=fixture.previewLive?{state:'watching',png_base64:fixture.previewPng || picture(640,400,'#1d4971','Agent desktop') }:
       {state:fixture.previewBusy?'busy':'waiting'};
+    if (fixture.holdNextPreview) {
+      fixture.holdNextPreview = false;
+      await new Promise(finish => fixture.previewHolds.push({finish, signal:options?.signal}));
+    }
+    if (failure) return {ok:false, status:403, json:async()=>({error:failure})};
   }
   if (url === '/api/device-agent') data={available:!!fixture.agentConfigured, configured:!!fixture.agentConfigured,
     url:'https://model.example.test', runtime:fixture.agentConfigured?'ready':'unconfigured', board_commands:true};
@@ -466,6 +481,8 @@ let chrome, ws;
   assert.equal(await evaluate('document.getElementById("desktop-user").value'),'');
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/discover").length'),discoveryCount);
   const beforePreview = await evaluate('fixture.posts.filter(x=>x.url.startsWith("/api/desktop/")).length');
+  const terminalGrid = '(({cols, rows}) => [cols, rows])(fixture.controller.current.term)';
+  const spectatorGrid = await evaluate(terminalGrid);
   await evaluate("$('b-desktop-observe').click()");
   await until('fixture.previews.length===1 && !$("desktop-preview").hidden', 'preview waits without opening a session');
   assert.deepEqual(await evaluate('fixture.previews[0]'), {key:'fixture',serial:'FIXTURE-SN',connection_id:'fixture-board-link'});
@@ -480,6 +497,53 @@ let chrome, ws;
   await evaluate('fixture.previewBusy=false');
   await until('$("desktop-preview-status").textContent.includes("会话恢复")', 'in-between sessions keep the last frame');
   assert.equal(await evaluate('$("desktop-preview-image").src'), previewFrame);
+  await evaluate(`fixture.previewLive=true;
+    fixture.previewDecode = fixture.previewPng = picture(800,500,'#ad490f','Next Agent frame');
+    fixture.previewPaints=[];
+    fixture.previewMutations=new MutationObserver(() => {
+      const image=$('desktop-preview-image');
+      fixture.previewPaints.push(!!image && !image.hidden && !!image.getAttribute('src'));
+    });
+    fixture.previewMutations.observe($('desktop-preview'), {subtree:true,childList:true,
+      attributes:true,attributeFilter:['hidden','src']});`);
+  await until('!!fixture.finishPreviewDecode', 'the next spectator frame has decoded offscreen');
+  await evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+  assert.equal(await evaluate('$("desktop-preview-image").src'), previewFrame);
+  assert.equal(await evaluate('$("desktop-preview-image").hidden'), false);
+  await evaluate('fixture.finishPreviewDecode()');
+  await until('$("desktop-preview-image").naturalWidth===800 && !$("desktop-preview-image").hidden',
+    'decoded frame replaces its predecessor');
+  assert.ok(await evaluate('fixture.previewPaints.length>0 && fixture.previewPaints.every(Boolean)'),
+    'the spectator image is never cleared during a successful frame swap');
+  await evaluate('fixture.previewMutations.disconnect()');
+
+  await evaluate('fixture.holdNextPreview=true; fixture.previewError="stale permission response"');
+  await until('fixture.previewHolds.length===1', 'hold a permission response from the old spectator');
+  await evaluate(`$('desktop-close').click(); fixture.previewError=null;
+    fixture.previewPng=picture(720,450,'#276946','Reopened Agent frame'); $('b-desktop-observe').click();`);
+  await until('$("desktop-preview-image").naturalWidth===720 && !$("desktop-preview-image").hidden', 'reopened spectator frame');
+  const reopenedAt = await evaluate('fixture.previews.length');
+  const reopenedFrame = await evaluate('$("desktop-preview-image").src');
+  assert.equal(await evaluate('fixture.previewHolds[0].signal?.aborted'), true);
+  await evaluate('fixture.holdNextPreview=true; fixture.previewHolds.shift().finish()');
+  await until('fixture.previewHolds.length===1', 'only the reopened spectator starts another poll');
+  assert.equal(await evaluate('fixture.previews.length'), reopenedAt + 1);
+  await delay(1100);
+  assert.equal(await evaluate('fixture.previews.length'), reopenedAt + 1,
+    'a stale observer cannot restart and a current poll does not overlap');
+  assert.deepEqual(await evaluate('[$("desktop-preview-image").src, $("desktop-preview-image").hidden]'), [reopenedFrame, false],
+    'late permission loss from the old spectator does not clear the reopened image');
+  await evaluate('fixture.previewError="fixture preview denied"; fixture.previewHolds.shift().finish()');
+  await until('$("desktop-preview-status").textContent==="fixture preview denied"', 'current spectator loses permission');
+  assert.ok(await evaluate('$("desktop-preview-image").hidden && !$("desktop-preview-image").hasAttribute("src")'));
+  await evaluate(`$('desktop-close').click(); fixture.previewError=null;`);
+  await until('fixture.controller.current.term.element.contains(document.activeElement)',
+    'closing the floating spectator restores terminal focus');
+  assert.deepEqual(await evaluate(terminalGrid), spectatorGrid);
+  await evaluate("$('b-desktop-observe').click()");
+  await until('$("desktop-preview-image").naturalWidth===720 && !$("desktop-preview-image").hidden',
+    'spectator opens after permission is restored');
+
   await evaluate('DeckLabDeviceAgent.openArchive("fixture-replay")');
   await until('!!document.querySelector(".device-agent-replay-link")', 'visual replay fixture loaded');
   await evaluate('document.querySelector(".device-agent-replay-link").click()');
@@ -523,8 +587,20 @@ let chrome, ws;
   assert.equal(await evaluate('$("desktop-input-tools").hidden'), true);
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url.startsWith("/api/desktop/")).length'), beforePreview,
     'preview does not create a competing desktop session');
-  await evaluate('fixture.controller.current.connectionId="fixture-replacement"');
+  await evaluate('fixture.holdNextPreview=true; fixture.previewPng=picture(960,600,"#81521e","Previous board")');
+  await until('fixture.previewHolds.length===1', 'hold a frame from the previous board');
+  await evaluate('fixture.controller.current.connectionId="fixture-replacement"; fixture.desktop.refresh(fixture.controller.current)');
   await until('$("desktop-panel").hidden && !$("desktop-preview-image").hasAttribute("src")', 'preview clears on board replacement');
+  assert.equal(await evaluate('fixture.previewHolds[0].signal?.aborted'), true);
+  await evaluate(`fixture.previewPng=picture(820,512,'#2e6b74','Replacement board'); $('b-desktop-observe').click()`);
+  await until('$("desktop-preview-image").naturalWidth===820 && !$("desktop-preview-image").hidden', 'replacement board spectator frame');
+  const replacementFrame = await evaluate('$("desktop-preview-image").src');
+  await evaluate('fixture.previewHolds.shift().finish(); new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+  assert.deepEqual(await evaluate('[$("desktop-preview-image").src, $("desktop-preview-image").hidden]'), [replacementFrame, false],
+    'a late frame for the previous attachment does not replace the new frame');
+  assert.equal(await evaluate('fixture.previews.at(-1).connection_id'), 'fixture-replacement');
+  await evaluate("$('desktop-close').click()");
+  console.log('Read-only spectator frame swap, permission, re-entry, attachment scope and terminal restoration passed');
   assert.equal(requests.filter(r=>r.startsWith('/api/desktop/frame')).length,0, 'viewer must never poll screenshots');
   assert.ok(requests.includes('/vendor/novnc/core/display.js') && requests.includes('/vendor/novnc/core/input/keyboard.js'));
   const plain = address.replace('127.0.0.1', 'desktop.test');
