@@ -12,7 +12,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core import updates
 
 COMPONENTS = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
-OPTIONAL_COMPONENTS = ('linux-web-assets', 'linux-web-assets-metadata')
+PRIVATE_COMPONENTS = ('linux-titanx', 'windows-titanx')
+OPTIONAL_COMPONENTS = tuple(platform + '-' + kind for platform in ('linux','windows')
+                            for kind in ('web-assets','web-assets-metadata'))
 
 
 def read_release(url, opener, base=None, requested=None):
@@ -36,7 +38,7 @@ def read_release(url, opener, base=None, requested=None):
         if requested is not None and version != requested:
             return {'status': 'wrong_version', 'version': version}
         assets = {}
-        component_set = (*COMPONENTS, *OPTIONAL_COMPONENTS)
+        component_set = (*COMPONENTS, *OPTIONAL_COMPONENTS, *(PRIVATE_COMPONENTS if base else ()))
         for kind in ('linux', 'windows', *component_set):
             platform = kind.partition('-')[0]
             component = kind if kind in component_set else None
@@ -132,6 +134,8 @@ def candidate_assets(path, version):
     for edition in ('community', 'internal'):
         names = set(report['assets'][edition])
         names.difference_update(OPTIONAL_COMPONENTS)
+        if edition == 'internal':
+            names.difference_update(PRIVATE_COMPONENTS)
         if names != required:
             raise ValueError('Candidate report must contain both complete distributions')
     return report['assets']

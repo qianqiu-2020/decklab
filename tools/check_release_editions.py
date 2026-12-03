@@ -48,9 +48,12 @@ def build_public_center(repository, commit, version):
     with TemporaryDirectory() as folder:
         root = Path(folder)
         archive = root / 'source.zip'
-        subprocess.run(['git', '-C', str(repository), 'archive', '--format=zip', '--output', str(archive), commit,
-                        'tools/build_fleet_center.py', 'decklab_fleet', 'decklab_core/version.py', 'LICENSE', 'NOTICE'],
-                       check=True)
+        git = ['git', '-C', str(repository)]
+        inputs = ['tools/build_fleet_center.py', 'decklab_fleet', 'decklab_core/version.py', 'LICENSE', 'NOTICE']
+        preact = 'vendor/preact'
+        if subprocess.check_output([*git, 'ls-tree', '--name-only', commit, '--', preact]).strip():
+            inputs.append(preact)
+        subprocess.run([*git, 'archive', '--format=zip', '--output', str(archive), commit, *inputs], check=True)
         with ZipFile(archive) as source:
             source.extractall(root)
         center = root / f'decklab-center-{version}.pyz'

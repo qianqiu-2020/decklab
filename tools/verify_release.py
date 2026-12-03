@@ -426,6 +426,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
                     raise ValueError('Windows desktop archive metadata differs from its station')
         titanx_kind = platform + '-titanx'
         titanx = Path(directory) / component_name(titanx_kind, version)
+        if platform == 'windows' and report.get('titanx_component') is True and not titanx.is_file():
+            raise ValueError('Windows station receipt declares a TitanX addon missing from the release')
         if titanx.is_file():
             if edition != 'internal':
                 raise ValueError('TitanX component requires an internal station')
@@ -435,7 +437,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
             else:
                 from decklab_core.titanx_component import inspect_archive
                 inspect_archive(titanx, version)
-                if report.get('titanx_sha256') != artifact['sha256']:
+                if (report.get('titanx_component') is not True
+                        or report.get('titanx_sha256') != artifact['sha256']):
                     raise ValueError('Windows station receipt must verify installation of the exact TitanX archive')
             files[titanx_kind] = artifact
         web_kind = platform + '-web-assets'
