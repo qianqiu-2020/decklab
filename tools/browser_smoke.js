@@ -370,6 +370,19 @@ let chrome, ws;
     console.log('Flash recovery browser checks passed for original task binding, evidence entry and single release.');
     return;
   }
+  if (process.argv.includes('--agent-replay-only')) {
+    const until = async (test, label) => {
+      for (let step = 0; step < 100; step++) {
+        if (await test()) return;
+        await delay(100);
+      }
+      throw new Error('Timed out: ' + label);
+    };
+    const result = await require('./browser_agent_replay')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   if (process.argv.includes('--image-store-navigation-only')) {
     const until = async (test, label) => {
       for (let step = 0; step < 100; step++) {

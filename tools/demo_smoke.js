@@ -127,6 +127,12 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
+  if (process.argv.includes('--agent-replay-only')) {
+    const result = await require('./browser_agent_replay')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   if (process.argv.includes('--image-store-navigation-only')) {
     const result = await require('./browser_image_store_navigation')({evaluate, until});
     assert.deepEqual(errors, []);

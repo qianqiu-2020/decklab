@@ -84,7 +84,10 @@
     playing: boolean;
     images: Map<string, CachedFrame>;
     revision: number;
-    renderedGroup: FrameGroup | null;
+    displayed?: {group: FrameGroup; index: number; event: ReplayStep};
+    picture?: {width: number; height: number; label: string};
+    placeholder: string;
+    eventsOpen: boolean;
   }
   interface MarkdownToken {content: string; attrSet(name: string, value: string): void}
   interface MarkdownRenderer {
@@ -102,17 +105,14 @@
     DeckLabShareSelection?: () => AgentBoard | null;
     markdownit?: (options: {html: boolean; linkify: boolean; breaks: boolean}) => Markdown;
   }
-  type ButtonId = 'b-device-agent' | 'device-agent-new' | 'device-agent-close'
-    | 'device-agent-history-toggle'
-    | 'device-agent-replay-previous' | 'device-agent-replay-next' | 'device-agent-replay-play';
-  type InputId = 'device-agent-url' | 'device-agent-key' | 'device-agent-replay-seek';
+  type ButtonId = 'b-device-agent' | 'device-agent-new' | 'device-agent-close' | 'device-agent-history-toggle';
+  type InputId = 'device-agent-url' | 'device-agent-key';
   interface AgentElement {
     (id: ButtonId): HTMLButtonElement;
     (id: InputId): HTMLInputElement;
-    (id: 'device-agent-config' | 'device-agent-replay-events'): HTMLDetailsElement;
+    (id: 'device-agent-config'): HTMLDetailsElement;
     (id: 'device-agent-form' | 'device-agent-config-form'): HTMLFormElement;
     (id: 'device-agent-replay'): HTMLDialogElement;
-    (id: 'device-agent-replay-image'): HTMLCanvasElement;
     (id: string): HTMLElement;
   }
 
@@ -127,11 +127,7 @@
   const log = $('device-agent-log');
   const history = $('device-agent-history'), historyToggle = $('device-agent-history-toggle');
   const settings = $('device-agent-config');
-  const replay = $('device-agent-replay'), replayCanvas = $('device-agent-replay-image');
-  const replayPlaceholder = $('device-agent-replay-placeholder'), seek = $('device-agent-replay-seek');
-  const replayPrevious = $('device-agent-replay-previous'), replayNext = $('device-agent-replay-next');
-  const replayPlay = $('device-agent-replay-play');
-  const replayEvents = $('device-agent-replay-events'), replayEventList = $('device-agent-replay-event-list');
+  const replay = $('device-agent-replay'), replayCanvas = createRef<HTMLCanvasElement>();
   const selected = () => global.DeckLabShareSelection ? global.DeckLabShareSelection() : null;
   const labels: Record<string, string> = {call_model: '请求模型', list_devices: '读取设备列表', get_device_status: '读取设备状态',
     read_serial: '读取串口片段', capture_desktop: '桌面截图', click_desktop: '桌面点击',
@@ -189,7 +185,7 @@
   let chatReadSeq = 0;
 
   // Installed Web shells may still contain the original controls in these roots.
-  history.textContent = form.textContent = settings.textContent = '';
+  history.textContent = form.textContent = settings.textContent = replay.textContent = '';
 
   function identity() {
     return Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -437,21 +433,76 @@
       }
       groups[groups.length - 1].events.push(event);
     }
-    const index = selectedEvent ? groups.findIndex(group => group.events.includes(selectedEvent)) : 0;
-    playback = {chat: active, turn, groups, frames, index, selectedEvent, caseRun, playing: false,
-      images: new Map(), revision: 0, renderedGroup: null};
-    replayCanvas.hidden = true;
-    seek.max = String(groups.length - 1);
-    seek.disabled = replayPlay.disabled = groups.length < 2;
-    replay.showModal();
-    showReplayStep();
+    const index = selectedEvent ? Math.max(0, groups.findIndex(group => group.events.includes(selectedEvent))) : 0;
+    playback = {chat:active, turn, groups, frames, index, selectedEvent, caseRun, playing:false,
+      images:new Map(), revision:0, placeholder:'正在读取截图…', eventsOpen:false};
+    paintReplay();
+    if (!replay.open) replay.showModal();
+    void showReplayStep();
     return true;
   }
 
+  function eventForFrame(state: Playback, group: FrameGroup) {
+    return state.selectedEvent || group.events.find(step => framesAvailableForMarker(step, state.frames))
+      || group.events.find(step => step.input) || group.events.find(step => step.replay_frame || step.frame)
+      || group.events[0];
+  }
+
+  function paintReplay() {
+    const state = playback, picture = state?.picture, displayed = state?.displayed;
+    const count = state?.groups.length || 0, index = state?.index || 0;
+    const requested = state && eventForFrame(state, state.groups[index]);
+    const title = requested && (labels[requested.tool] || requested.tool);
+    const event = displayed?.event;
+    const position = (frame: number) => (frame + 1) + ' / ' + count;
+    render(h(Fragment, null,
+      h('div', {className:'agent-share-head'}, h('strong', {id:'device-agent-replay-title'}, '图形执行回放'),
+        h('form', {method:'dialog'}, h('button', {type:'submit'}, '关闭'))),
+      h('div', {className:'device-agent-replay-screen'},
+        h('canvas', {id:'device-agent-replay-image', role:'img', hidden:!picture, ref:replayCanvas,
+          width:picture?.width || 0, height:picture?.height || 0, 'aria-label':picture?.label}),
+        h('span', {id:'device-agent-replay-placeholder', className:'log-note', role:'status',
+          hidden:!state?.placeholder}, state?.placeholder || '')),
+      h('div', {className:'device-agent-replay-controls'},
+        h('button', {id:'device-agent-replay-previous', type:'button', disabled:index === 0,
+          onClick:() => scrubReplay(index - 1)}, '上一帧'),
+        h('button', {id:'device-agent-replay-play', type:'button', className:'pri', disabled:count < 2,
+          onClick:togglePlayback}, state?.playing ? '暂停' : '播放'),
+        h('button', {id:'device-agent-replay-next', type:'button', disabled:index >= count - 1,
+          onClick:() => scrubReplay(index + 1)}, '下一帧'),
+        h('input', {id:'device-agent-replay-seek', type:'range', min:0, max:Math.max(0,count - 1),
+          value:String(index), disabled:count < 2, 'aria-label':'回放画面',
+          'aria-valuetext':title && position(index) + ' · ' + title,
+          onInput:input => scrubReplay(Number(input.currentTarget.value))}),
+        h('span', {id:'device-agent-replay-position', 'data-i18n-ignore':''}, displayed ? position(displayed.index) : '')),
+      h('section', {className:'device-agent-replay-caption', 'aria-live':'polite'},
+        h('strong', {id:'device-agent-replay-step'}, state && event
+          ? (labels[event.tool] || event.tool) + ' · ' + stepOutcome(event, state.turn) : ''),
+        h('p', {id:'device-agent-replay-decision', 'data-i18n-ignore':''}, event?.decision || ''),
+        h('p', {id:'device-agent-replay-facts', className:'log-note', 'data-i18n-ignore':''}, event ? stepFacts(event) : '')),
+      h('details', {id:'device-agent-replay-events', className:'device-agent-trace device-agent-replay-events',
+        open:!!state?.eventsOpen, onToggle:(change: import('preact').TargetedEvent<HTMLDetailsElement>) => {
+          const open = change.currentTarget.open;
+          if (state && playback === state && state.eventsOpen !== open) {
+            state.eventsOpen = open;
+            paintReplay();
+          }
+        }},
+        h('summary', {id:'device-agent-replay-event-count'}, displayed ? '此帧 ' + displayed.group.events.length + ' 个步骤' : ''),
+        h('ol', {id:'device-agent-replay-event-list'},
+          state && displayed && h(TraceRows, {steps:displayed.group.events, turn:state.turn,
+            action:step => framesAvailableForMarker(step, state.frames) ? {
+              label:'标记位置', open:() => {
+                if (playback !== state || state.groups[state.index] !== displayed.group) return;
+                state.playing = false;
+                state.selectedEvent = step;
+                void showReplayStep();
+              },
+            } : undefined})))), replay);
+  }
+
   function drawReplay(image: HTMLImageElement, input: ReplayInput | null | undefined, outcome?: string) {
-    if (replayCanvas.width !== image.naturalWidth) replayCanvas.width = image.naturalWidth;
-    if (replayCanvas.height !== image.naturalHeight) replayCanvas.height = image.naturalHeight;
-    const ctx = replayCanvas.getContext('2d');
+    const ctx = replayCanvas.current?.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, image.naturalWidth, image.naturalHeight);
     ctx.drawImage(image, 0, 0);
@@ -479,7 +530,7 @@
     if (cached) return cached.ready;
     const controller = new AbortController();
     const ready = (async () => {
-      let url;
+      let url: string | undefined;
       try {
         const query = new URLSearchParams(state.caseRun
           ? {...state.caseRun, frame_id: frameId, format: 'png'}
@@ -506,19 +557,11 @@
   async function showReplayStep() {
     const state = playback;
     if (!state) return;
-    const {groups, index, turn} = state, group = groups[index];
-    const event = state.selectedEvent || group.events.find(step => framesAvailableForMarker(step, state.frames)) || group.events.find(step => step.input) ||
-      group.events.find(step => step.replay_frame || step.frame) || group.events[0];
+    const {groups, index} = state, group = groups[index];
+    const event = eventForFrame(state, group);
     clearTimeout(state.timer);
     const revision = ++state.revision;
     const current = () => replay.open && playback === state && state.revision === revision;
-    const title = labels[event.tool] || event.tool;
-    const outcome = stepOutcome(event, turn);
-    seek.value = String(index);
-    seek.setAttribute('aria-valuetext', (index + 1) + ' / ' + groups.length + ' · ' + title);
-    replayPlay.textContent = state.playing ? '暂停' : '播放';
-    replayPrevious.disabled = index === 0;
-    replayNext.disabled = index === groups.length - 1;
     const frameId = group.id;
     const wanted = new Set(groups.slice(index, index + 4).map(({id}) => id));
     for (const [id, entry] of state.images) {
@@ -528,52 +571,34 @@
     }
     const pendingImage = loadReplayImage(state, frameId);
     for (const id of wanted) loadReplayImage(state, id);
-    if (state.renderedGroup !== group) {
-      replayPlaceholder.hidden = false;
-      replayPlaceholder.textContent = replayCanvas.hidden ? '正在读取截图…' : '正在读取下一帧…';
+    if (state.displayed?.group !== group) {
+      state.placeholder = state.picture ? '正在读取下一帧…' : '正在读取截图…';
     }
+    paintReplay();
     const image = await pendingImage;
     if (!current()) return;
-    $('device-agent-replay-step').textContent = title + ' · ' + outcome;
-    $('device-agent-replay-decision').textContent = event.decision || '';
-    $('device-agent-replay-facts').textContent = stepFacts(event);
-    $('device-agent-replay-position').textContent = (index + 1) + ' / ' + groups.length;
-    if (state.renderedGroup !== group) {
-      replayEvents.open = false;
-      $('device-agent-replay-event-count').textContent = '此帧 ' + group.events.length + ' 个步骤';
-      render(h(TraceRows, {steps:group.events, turn,
-        action: step => framesAvailableForMarker(step, state.frames) ? {
-          label:'标记位置', open: () => {
-            if (playback !== state || state.groups[state.index] !== group) return;
-            state.playing = false;
-            state.selectedEvent = step;
-            showReplayStep();
-          },
-        } : undefined,
-      }), replayEventList);
-    }
+    if (state.displayed?.group !== group) state.eventsOpen = false;
+    state.displayed = {group, index, event};
     if (image) {
-      drawReplay(image, framesAvailableForMarker(event, state.frames) ? event.input : null, event.outcome);
-      replayCanvas.setAttribute('aria-label', title + ' · 原始截图 · ' + stepFacts(event));
-      replayCanvas.hidden = false;
-      replayPlaceholder.hidden = true;
+      state.picture = {width:image.naturalWidth, height:image.naturalHeight,
+        label:(labels[event.tool] || event.tool) + ' · 原始截图 · ' + stepFacts(event)};
+      state.placeholder = '';
     } else {
       state.images.delete(frameId);
-      replayPlaceholder.hidden = false;
-      replayPlaceholder.textContent = replayCanvas.hidden ? '无法读取此帧截图' : '无法读取此帧截图 · 显示上一帧';
+      state.placeholder = state.picture ? '无法读取此帧截图 · 显示上一帧' : '无法读取此帧截图';
     }
-    state.renderedGroup = group;
+    if (state.playing && index === groups.length - 1) state.playing = false;
+    paintReplay();
+    if (image) drawReplay(image, framesAvailableForMarker(event, state.frames) ? event.input : null, event.outcome);
     if (state.playing) {
-      if (index < groups.length - 1) {
-        const elapsed = (groups[index + 1].at || 0) - (group.at || 0);
-        state.timer = setTimeout(() => {
-          if (current()) { state.index++; state.selectedEvent = null; showReplayStep(); }
-        },
-          Math.max(800, Math.min(elapsed, 2400)));
-      } else {
-        state.playing = false;
-        replayPlay.textContent = '播放';
-      }
+      const elapsed = (groups[index + 1].at || 0) - (group.at || 0);
+      state.timer = setTimeout(() => {
+        if (current()) {
+          state.index++;
+          state.selectedEvent = null;
+          void showReplayStep();
+        }
+      }, Math.max(800, Math.min(elapsed, 2400)));
     }
   }
 
@@ -586,31 +611,29 @@
     playback.playing = false;
     playback.index = index;
     playback.selectedEvent = null;
-    showReplayStep();
+    void showReplayStep();
   }
 
-  seek.oninput = () => scrubReplay(Number(seek.value));
-  replayPrevious.onclick = () => { if (playback) scrubReplay(playback.index - 1); };
-  replayNext.onclick = () => { if (playback) scrubReplay(playback.index + 1); };
-  replayPlay.onclick = () => {
+  function togglePlayback() {
     if (!playback) return;
     playback.playing = !playback.playing;
     if (playback.playing && playback.index === playback.groups.length - 1) {
       playback.index = 0;
       playback.selectedEvent = null;
     }
-    showReplayStep();
-  };
+    void showReplayStep();
+  }
+
   function releaseReplay() {
     clearTimeout(playback?.timer);
     for (const entry of playback?.images.values() || []) entry.controller.abort();
-    replayCanvas.width = 0;
     playback = null;
-    render(null, replayEventList);
+    paintReplay();
   }
-  replay.onclose = () => {
+  replay.addEventListener('close', () => {
     if (!replay.open) releaseReplay();
-  };
+  });
+  paintReplay();
 
   function TurnAnswer({text}: {text: string}) {
     const attrs = {className:'device-agent-markdown', 'data-i18n-ignore':''};

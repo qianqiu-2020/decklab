@@ -164,6 +164,10 @@ function harness(options = {}) {
       const field = findId(elements.get('record-panel-tasks'), id);
       if (field) return field;
     }
+    if (id.startsWith('device-agent-replay-')) {
+      const field = findId(elements.get('device-agent-replay'), id);
+      if (field) return field;
+    }
     if (id.startsWith('boot-search-') && id !== 'boot-search-results') {
       const field = findId(elements.get('boot-search-results'), id);
       if (field) return field;
