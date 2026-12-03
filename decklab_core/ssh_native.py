@@ -63,8 +63,13 @@ class NativeSshSession(SessionBase):
         fd.resize(self.cols, self.rows)
 
     def _interrupt_transport(self):
-        if self.fd is not None:
-            self.fd.interrupt()
+        fd = self.fd
+        if fd is not None:
+            try:
+                fd.interrupt()
+            except OSError:
+                if self.fd is fd:
+                    raise
 
     def _dispose_transport(self, fd):
         self._transport.close()
