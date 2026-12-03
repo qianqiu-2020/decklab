@@ -8,7 +8,7 @@ python3 decklab-center.pyz --db center.sqlite3 serve
 
 This starts the center on the loopback interface, port 8900. Use a private database directory. The command-line operations `project-token PROJECT` and `invite PROJECT --pool rack` issue separate credentials for client access and station registration. Remote clients and stations require a trusted HTTPS origin. The Web front end and the Streamable HTTP MCP endpoint use the same project grants as the HTTP API. Station software must implement the outbound registration, inventory, claim and receipt protocol before a real device can be allocated.
 
-The native gateway builds with Go 1.25 and the dependencies pinned in `native/mcp-gateway/go.sum`. It speaks Streamable HTTP on loopback. Its supervising station must implement the authenticated private catalog and call endpoints and supply the proxy and bridge keys. The standalone source includes a simulated host for protocol tests. To build the Linux gateway and collect the license notices for its linked modules, run the following from the checkout root.
+Build the native gateway with Go 1.26 or newer and the dependencies pinned in `native/mcp-gateway/go.sum`. The Windows packaging script can also use a cross-built gateway from the same sources and its license inventory. The gateway speaks Streamable HTTP on loopback. Its supervising station must implement the authenticated private catalog and call endpoints and supply the proxy and bridge keys. The standalone source includes a simulated host for protocol tests. To build the Linux gateway and collect the license notices for its linked modules, run the following from the checkout root.
 
 ```sh
 python3 tools/build_native_gateway.py --platform linux-amd64 --output build/decklab-mcp-gateway
