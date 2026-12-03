@@ -50,6 +50,7 @@ type registryReply struct {
 	IdentityConflict *bool  `json:"identity_conflict,omitempty"`
 	*boardLeaseReply
 	BoardMatch *boardRequestMatchReply `json:"-"`
+	Directory  *boardDirectoryReply    `json:"directory,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -65,12 +66,13 @@ type desktopRegistryHandlers struct {
 }
 
 type boardRegistryHandlers struct {
-	accept  func(context.Context, boardAdmission) (desktopAdmissionResult, error)
-	change  func(context.Context, boardTransition) (bool, error)
-	lease   func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
-	match   func(context.Context, boardRequestMatch) (*string, error)
-	fence   func(context.Context, string) (bool, error)
-	stopped func(context.Context, string) (bool, error)
+	accept    func(context.Context, boardAdmission) (desktopAdmissionResult, error)
+	change    func(context.Context, boardTransition) (bool, error)
+	lease     func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
+	match     func(context.Context, boardRequestMatch) (*string, error)
+	fence     func(context.Context, string) (bool, error)
+	stopped   func(context.Context, string) (bool, error)
+	directory func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -152,6 +154,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			stopped: func(ctx context.Context, actor string) (bool, error) {
 				return actorStopped(ctx, conn, actor)
+			},
+			directory: func(ctx context.Context, request boardDirectoryRequest) (boardDirectoryReply, error) {
+				return readBoardDirectory(ctx, conn, request)
 			},
 		}
 	}
@@ -459,6 +464,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		id, err := board.match(ctx, req.boardRequestMatch)
 		if err == nil {
 			reply.BoardMatch = &boardRequestMatchReply{TaskID: id}
+		}
+		return mutationReply(ctx, reply, err)
+	case "board-directory":
+		var req struct {
+			registryHeader
+			boardDirectoryRequest
+		}
+		if board == nil || board.directory == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.directory(ctx, req.boardDirectoryRequest)
+		if err == nil {
+			reply.Directory = &result
 		}
 		return mutationReply(ctx, reply, err)
 	}
