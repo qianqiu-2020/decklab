@@ -20,6 +20,8 @@ const flashPlans = [], flashSubmissions = [], flashRecords = [], flashRecoveryPo
 const flashTargetReads = [];
 const flashCalibrations = [];
 const hardwarePosts = [];
+const boardControlFixture = process.argv.includes('--board-control-only')
+  ? require('./browser_board_control').fixture() : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
 const flashUsbTargets = [2, 3].map(port => ({target_id:'fixture-usb-' + port,
   target_generation:'fixture-generation-' + port, label:'模拟 USB 下载设备 ' + port,
@@ -62,6 +64,7 @@ const server = http.createServer((req, res) => {
     const deferred = probeSettingsReplies[req.method].shift();
     if (deferred) deferred(reply); else reply();
   }
+  if (boardControlFixture?.serve(req, res, u, json)) return;
   if (req.method === 'POST') {
     posts.push(u.pathname);
     if (u.pathname === '/api/desktop/discover') return json({candidates:[]});
@@ -305,6 +308,12 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (boardControlFixture) {
+    await require('./browser_board_control').run({evaluate, rpc, out, fixtures, mock:boardControlFixture});
+    assert.deepEqual(errors, []);
+    console.log('Board control browser checks passed: four scoped actions, binding, task receipts, duplicate prevention, and stale replies.');
+    return;
+  }
   if (process.argv.includes('--terminal-records-only')) {
     const marker = 'terminal-before-records-sidebar';
     serialPayload = 'board output: ' + marker + '\r\n';
