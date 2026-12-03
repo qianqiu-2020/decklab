@@ -38,7 +38,10 @@
         var followButton = $('archive-live-follow');
         var positionSteps = Number(position.max) || 10000;
         var aliasDialog = $('archive-alias-dialog'), aliasTarget = null;
-        var bootMatches = $('boot-search-matches');
+        const bootPanel = $('boot-search-results');
+        // Installed pages may still contain the old inline form and pager.
+        bootPanel.textContent = '';
+        const bootDraft = { since: '', until: '', page: '1' };
         const catalogBox = $('d-logs'), captureBox = $('archive-connections');
         let catalogView = null;
         function connectionQuery(ctx) {
@@ -492,50 +495,45 @@
         function clearBootSearch() {
             bootSearch?.controller.abort();
             bootSearch = null;
-            $('boot-search-since').value = $('boot-search-until').value = '';
-            $('boot-search-results').hidden = true;
-            render(null, bootMatches);
+            Object.assign(bootDraft, { since: '', until: '', page: '1' });
+            paintBootSearch();
         }
         function timeInput(date) {
             return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
         }
         function searchBootLogs() {
-            var useDefault = !bootSearch || (bootSearch.recent && bootSearch.since === $('boot-search-since').value
-                && bootSearch.until === $('boot-search-until').value);
+            const useDefault = !bootSearch || (bootSearch.recent && bootSearch.since === bootDraft.since
+                && bootSearch.until === bootDraft.until);
             submitBootSearch($('terminal-search').value.trim(), useDefault);
         }
         function searchAllBootLogs(query) {
             if (bootSearch?.query === query && !bootSearch.since && !bootSearch.until
-                && !bootSearch.failed && activeBootSearch(bootSearch)) {
+                && !bootSearch.error && activeBootSearch(bootSearch)) {
                 if (!options.logsVisible())
                     options.openLogs();
                 return;
             }
-            $('boot-search-since').value = $('boot-search-until').value = '';
+            bootDraft.since = bootDraft.until = '';
             submitBootSearch(query);
         }
         function submitBootSearch(query, recent = false) {
             var ctx = options.getView();
             if (!isCurrent(ctx))
                 return;
-            var since = $('boot-search-since'), until = $('boot-search-until');
             if (recent) {
-                var now = new Date();
-                since.value = timeInput(new Date(now.getTime() - 86400000));
-                until.value = timeInput(now);
+                const now = new Date();
+                bootDraft.since = timeInput(new Date(now.getTime() - 86400000));
+                bootDraft.until = timeInput(now);
             }
+            bootDraft.page = '1';
             bootSearch?.controller.abort();
-            var search = bootSearch = { ctx, query, since: since.value, until: until.value, recent,
+            bootSearch = { ctx, query, since: bootDraft.since, until: bootDraft.until, recent,
                 pageSeq: 0, offset: 0, total: null, countState: '', controller: new AbortController() };
-            $('boot-search-pager').hidden = true;
-            $('boot-search-results').hidden = false;
             options.openLogs();
-            if (!query) {
-                $('boot-search-summary').textContent = '输入关键词搜索启动日志';
-                render(null, bootMatches);
-                return;
-            }
-            loadBootSearchPage(0);
+            if (query)
+                loadBootSearchPage(0);
+            else
+                paintBootSearch();
         }
         function activeBootSearch(search) {
             var view = options.getView(), ctx = search.ctx;
@@ -565,20 +563,69 @@
                 throw new Error(data.error);
             return data;
         }
-        function renderBootSearchSummary(search) {
+        function bootSearchSummary(search) {
+            if (!search?.query)
+                return '输入关键词搜索启动日志';
+            if (search.error)
+                return '搜索失败：' + search.error;
             if (!search.page)
-                return;
-            var { offset, total, countState } = search;
-            var count = search.page.results.length;
-            var page = offset / bootPageSize + 1;
-            var lastPage = total === null ? null : Math.ceil(total / bootPageSize);
-            var detail = lastPage !== null ? ' / ' + total
+                return '正在搜索当前设备的全部启动日志…';
+            const { offset, total, countState } = search;
+            const count = search.page.results.length, page = offset / bootPageSize + 1;
+            const lastPage = total === null ? null : Math.ceil(total / bootPageSize);
+            const detail = lastPage !== null ? ' / ' + total
                 : countState === 'failed' ? ' · 总页数暂不可用' : ' · 正在统计总页数…';
-            $('boot-search-summary').textContent = count
-                ? '页码 ' + page + (lastPage !== null ? ' / ' + lastPage : '')
-                    + ' · 结果 ' + (offset + 1) + '–' + (offset + count) + detail
-                : '无匹配 · 共 0 页';
-            $('boot-search-page').max = lastPage === null ? '' : String(Math.max(1, lastPage));
+            if (!count) {
+                if (!offset && !total)
+                    return '无匹配 · 共 0 页';
+                return '本页无匹配' + (lastPage === null ? detail : ' · 共 ' + lastPage + ' 页');
+            }
+            return '页码 ' + page + (lastPage !== null ? ' / ' + lastPage : '')
+                + ' · 结果 ' + (offset + 1) + '–' + (offset + count) + detail;
+        }
+        function paintBootSearch() {
+            const search = bootSearch;
+            const offset = search?.offset || 0, page = search?.page;
+            const loading = !!search?.query && !page && !search?.error;
+            const lastPage = search?.total == null ? undefined : Math.max(1, Math.ceil(search.total / bootPageSize));
+            const currentPage = search?.pageSeq;
+            const query = () => search?.query || $('terminal-search').value.trim();
+            bootPanel.hidden = !search;
+            render(h(Fragment, null, h('div', { className: 'boot-search-heading' }, h('strong', null, '搜索结果'), h('button', { id: 'boot-search-close', type: 'button', onClick: clearBootSearch }, '关闭搜索')), h('form', { id: 'boot-search-filter', className: 'boot-search-filter', 'aria-label': '按采集时间筛选',
+                onSubmit: (event) => {
+                    event.preventDefault();
+                    bootDraft.since = $('boot-search-since').value;
+                    bootDraft.until = $('boot-search-until').value;
+                    submitBootSearch(query());
+                } }, h('div', { className: 'boot-search-times' }, h('label', null, '开始时间', h('input', { id: 'boot-search-since', type: 'datetime-local', step: 1, value: bootDraft.since,
+                onInput: event => { bootDraft.since = event.currentTarget.value; } })), h('label', null, '结束时间', h('input', { id: 'boot-search-until', type: 'datetime-local', step: 1, value: bootDraft.until,
+                onInput: event => { bootDraft.until = event.currentTarget.value; } }))), h('div', { className: 'boot-search-actions' }, h('small', null, '采集器本地时间'), h('button', { type: 'submit' }, '应用时间'), h('button', { id: 'boot-search-reset-time', type: 'button', onClick: () => {
+                    bootDraft.since = bootDraft.until = '';
+                    submitBootSearch(query());
+                } }, '不限时间'))), h('div', { id: 'boot-search-summary', role: 'status' }, bootSearchSummary(search)), h('form', { id: 'boot-search-pager', className: 'boot-search-actions boot-search-pager',
+                'aria-label': '启动日志搜索分页', hidden: !offset && !page?.more, onSubmit: (event) => {
+                    event.preventDefault();
+                    const page = Number($('boot-search-page').value), target = (page - 1) * bootPageSize;
+                    if (search?.query && Number.isSafeInteger(page) && Number.isSafeInteger(target) && target >= 0) {
+                        loadBootSearchPage(target);
+                    }
+                } }, h('button', { id: 'boot-search-prev', type: 'button', disabled: loading || !offset,
+                onClick: () => loadBootSearchPage(Math.max(0, offset - bootPageSize)) }, '上一页'), h('button', { id: 'boot-search-next', type: 'button', disabled: loading || !page?.more,
+                onClick: () => loadBootSearchPage(offset + bootPageSize) }, '下一页'), h('label', null, '页码 ', h('input', { id: 'boot-search-page', type: 'number', min: 1, max: lastPage, step: 1,
+                required: true, value: bootDraft.page, onInput: event => { bootDraft.page = event.currentTarget.value; } })), h('button', { type: 'submit' }, '跳转')), h('div', { id: 'boot-search-matches', 'aria-busy': loading }, search && page && h(BootMatches, { matches: page.results, query: search.query, open: match => {
+                    if (!activeBootSearch(search) || search.pageSeq !== currentPage)
+                        return;
+                    openBootLog(options.getView(), match, search.query);
+                    $('terminal-search').value = search.query;
+                } }))), bootPanel);
+        }
+        function redirectToLastBootPage(search, matches) {
+            const { offset, total } = search;
+            if (!matches.length && offset && total !== null && offset >= total) {
+                void loadBootSearchPage(Math.max(0, Math.ceil(total / bootPageSize) - 1) * bootPageSize);
+                return true;
+            }
+            return false;
         }
         async function countBootSearch(search) {
             search.countState = 'pending';
@@ -596,7 +643,9 @@
                     return;
                 search.countState = 'failed';
             }
-            renderBootSearchSummary(search);
+            if (search.page && redirectToLastBootPage(search, search.page.results))
+                return;
+            paintBootSearch();
         }
         async function loadBootSearchPage(offset) {
             const search = bootSearch;
@@ -605,22 +654,19 @@
             var seq = ++search.pageSeq;
             search.offset = offset;
             search.page = null;
-            search.failed = false;
-            $('boot-search-page').value = String(offset / bootPageSize + 1);
-            $('boot-search-summary').textContent = '正在搜索当前设备的全部启动日志…';
-            render(null, bootMatches);
-            $('boot-search-prev').disabled = $('boot-search-next').disabled = true;
+            search.error = '';
+            bootDraft.page = String(offset / bootPageSize + 1);
+            paintBootSearch();
             var isCurrentPage = () => activeBootSearch(search) && search.pageSeq === seq;
             try {
                 var data = await requestBootSearch(search, offset, bootPageSize);
                 if (!isCurrentPage())
                     return;
                 if (data.bounds && search.recent) {
-                    var since = $('boot-search-since'), until = $('boot-search-until');
-                    if (since.value === search.since)
-                        since.value = data.bounds.since;
-                    if (until.value === search.until)
-                        until.value = data.bounds.until;
+                    if (bootDraft.since === search.since)
+                        bootDraft.since = data.bounds.since;
+                    if (bootDraft.until === search.until)
+                        bootDraft.until = data.bounds.until;
                     search.since = data.bounds.since;
                     search.until = data.bounds.until;
                     search.recent = false;
@@ -632,33 +678,18 @@
                 }
                 if (typeof data.total === 'number' && Number.isSafeInteger(data.total))
                     search.total = data.total;
-                if (!matches.length && offset && search.total !== null && offset >= search.total) {
-                    loadBootSearchPage(Math.max(0, Math.ceil(search.total / bootPageSize) - 1) * bootPageSize);
+                if (redirectToLastBootPage(search, matches))
                     return;
-                }
-                search.page = { results: matches };
-                $('boot-search-pager').hidden = offset === 0 && !data.more;
-                $('boot-search-prev').disabled = offset === 0;
-                $('boot-search-next').disabled = !data.more;
-                render(h(BootMatches, { matches, query: search.query,
-                    open: (match) => {
-                        if (!isCurrentPage())
-                            return;
-                        openBootLog(options.getView(), match, search.query);
-                        $('terminal-search').value = search.query;
-                    },
-                }), bootMatches);
-                renderBootSearchSummary(search);
+                search.page = { results: matches, more: !!data.more };
+                paintBootSearch();
                 if (data.more && search.total === null && !search.countState)
                     countBootSearch(search);
             }
             catch (error) {
                 if (!isCurrentPage())
                     return;
-                search.failed = true;
-                $('boot-search-summary').textContent = '搜索失败：' + errorMessage(error);
-                $('boot-search-pager').hidden = offset === 0;
-                $('boot-search-prev').disabled = offset === 0;
+                search.error = errorMessage(error);
+                paintBootSearch();
             }
         }
         function archiveDate(file) {
@@ -866,30 +897,7 @@
                     showCatalogMessage('读取日志列表失败：' + errorMessage(e));
             });
         }
-        $('boot-search-prev').addEventListener('click', function () {
-            if (bootSearch)
-                loadBootSearchPage(Math.max(0, bootSearch.offset - bootPageSize));
-        });
-        $('boot-search-next').addEventListener('click', function () {
-            if (bootSearch)
-                loadBootSearchPage(bootSearch.offset + bootPageSize);
-        });
-        $('boot-search-pager').addEventListener('submit', function (event) {
-            event.preventDefault();
-            var page = Number($('boot-search-page').value), offset = (page - 1) * bootPageSize;
-            if (bootSearch?.query && Number.isSafeInteger(page) && Number.isSafeInteger(offset) && offset >= 0) {
-                loadBootSearchPage(offset);
-            }
-        });
-        $('boot-search-filter').addEventListener('submit', function (event) {
-            event.preventDefault();
-            submitBootSearch(bootSearch?.query || $('terminal-search').value.trim());
-        });
-        $('boot-search-reset-time').addEventListener('click', function () {
-            $('boot-search-since').value = $('boot-search-until').value = '';
-            submitBootSearch(bootSearch?.query || $('terminal-search').value.trim());
-        });
-        $('boot-search-close').addEventListener('click', clearBootSearch);
+        paintBootSearch();
         $('archive-filter').addEventListener('input', function () {
             var ctx = options.getView();
             if (isCurrent(ctx) && ctx.archiveFiles)

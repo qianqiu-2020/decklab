@@ -98,6 +98,7 @@ Element.prototype.title = '';
 Element.prototype.onchange = null;
 Element.prototype.onkeydown = null;
 Element.prototype.oninput = null;
+Element.prototype.onsubmit = null;
 Element.prototype.onpaste = null;
 Element.prototype.onblur = null;
 Element.prototype.readOnly = false;
@@ -147,6 +148,10 @@ function harness(options = {}) {
     if (id === 'd-activity' || id.startsWith('activity-') || id === 'd-events' || id.startsWith('event-')) {
       const panel = id === 'd-events' || id.startsWith('event-') ? 'events' : 'sessions';
       const field = findId(elements.get('record-panel-' + panel), id);
+      if (field) return field;
+    }
+    if (id.startsWith('boot-search-') && id !== 'boot-search-results') {
+      const field = findId(elements.get('boot-search-results'), id);
       if (field) return field;
     }
     if (id.startsWith('ia-')) {
@@ -2774,7 +2779,7 @@ test('all-boot search pages results and opens a complete read-only boot', async 
 
 test('all-boot search jumps with the submitted time range and opens the exact matching row', async () => {
   const h = await setup(); h.select('A');
-  const submit = { preventDefault() {} };
+  const submit = {type:'submit', preventDefault() {}};
   const request = () => {
     const req = h.take('/api/boot-search');
     return [req, new URL(req.url, 'https://example.test').searchParams];
@@ -2811,7 +2816,7 @@ test('all-boot search jumps with the submitted time range and opens the exact ma
   count.resolve({total:59}); await drain();
   assert.match(h.get('boot-search-summary').textContent, /页码 3 \/ 3/);
   assert.equal(h.get('boot-search-page').value, '3');
-  assert.equal(h.get('boot-search-page').max, '3');
+  assert.equal(h.get('boot-search-page').getAttribute('max'), '3');
   const result = h.get('boot-search-matches').children[0];
   assert.equal(result.textContent, 'PANIC example');
   assert.equal(result.children[0].children[0].className, 'shell-search-hit');

@@ -265,24 +265,7 @@ PasswordAuthentication yes</code></pre>
           <div class="logs" id="d-logs"></div>
           <div id="log-location" class="archive-location"></div>
         </div>
-        <section id="boot-search-results" class="boot-search-results" hidden aria-label="全部启动日志搜索结果">
-          <div class="boot-search-heading"><strong>搜索结果</strong><button id="boot-search-close" type="button">关闭搜索</button></div>
-          <form id="boot-search-filter" class="boot-search-filter" aria-label="按采集时间筛选">
-            <div class="boot-search-times">
-              <label>开始时间<input id="boot-search-since" type="datetime-local" step="1"></label>
-              <label>结束时间<input id="boot-search-until" type="datetime-local" step="1"></label>
-            </div>
-            <div class="boot-search-actions"><small>采集器本地时间</small><button type="submit">应用时间</button><button id="boot-search-reset-time" type="button">不限时间</button></div>
-          </form>
-          <div id="boot-search-summary" role="status"></div>
-          <form id="boot-search-pager" class="boot-search-actions boot-search-pager" aria-label="启动日志搜索分页" hidden>
-            <button id="boot-search-prev" type="button">上一页</button>
-            <button id="boot-search-next" type="button">下一页</button>
-            <label>页码 <input id="boot-search-page" type="number" min="1" step="1" required></label>
-            <button type="submit">跳转</button>
-          </form>
-          <div id="boot-search-matches"></div>
-        </section>
+        <section id="boot-search-results" class="boot-search-results" hidden aria-label="全部启动日志搜索结果"></section>
       </div>
       <div class="records-panel" id="record-panel-inputs" role="region" aria-labelledby="records-heading" hidden>
         <div class="command-nav-controls"><button id="command-nav-prev" type="button">↑ 上一条</button><span id="command-nav-count">0 条</span><button id="command-nav-next" type="button">下一条 ↓</button></div>
