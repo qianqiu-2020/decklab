@@ -35,6 +35,10 @@ TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
 WEB_AGENT_MODULES = frozenset({'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
                                'visual_login.py', 'visual_fixtures.py', 'visual_frames.py'})
 NODE_TERMINAL_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
+NATIVE_COLLECTOR_PACKAGES = (
+    'stationentry', 'stationadb', 'stationdriver', 'stationflash', 'stationlease', 'stationowner', 'stationtask',
+    'stationuart', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
+)
 
 
 def agent_build_id(docker_group, root=ROOT):
@@ -67,10 +71,13 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None):
     sources.extend(root / name for name in terminal_sources if (root / name).is_file())
     # The collector imports these pinned pure-Python protocol implementations.
     sources.extend((root / 'vendor/python').glob('*.whl'))
-    # The station worker owns hardware operations and board-lease decisions.
-    # Web/MCP-only Go changes do not require replacing the collector.
-    for component in ('stationadb', 'stationlease', 'stationtask', 'stationuart'):
-        directory = root / 'native/mcp-gateway/internal' / component
+    # Track the collector dispatch, its packages, and shared Go dependencies.
+    # Web-only changes to the native gateway's MCP and archive code can reload
+    # the Web service without replacing the collector.
+    gateway = root / 'native/mcp-gateway'
+    sources.extend(path for path in (gateway / 'go.mod', gateway / 'go.sum') if path.is_file())
+    for component in NATIVE_COLLECTOR_PACKAGES:
+        directory = gateway / 'internal' / component
         sources.extend(path for path in directory.rglob('*.go') if not path.name.endswith('_test.go'))
     digest = hashlib.sha256()
     for path in sorted(sources):

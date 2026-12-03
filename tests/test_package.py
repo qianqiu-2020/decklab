@@ -360,6 +360,17 @@ class PackageTests(unittest.TestCase):
             station_adb.mkdir(parents=True)
             native = station_adb / 'terminal.go'
             native.write_text('collector-owned Go transport')
+            gateway = root / 'native/mcp-gateway'
+            worker_sources = []
+            for directory in ('stationentry', 'stationowner', 'stationdriver', 'stationflash',
+                              'redfish', 'spacemitbmc', 'modbusrtu', 'strictjson'):
+                module = gateway / 'internal' / directory / 'worker.go'
+                module.parent.mkdir()
+                module.write_text(directory)
+                worker_sources.append(module)
+            go_sum = gateway / 'go.sum'
+            go_sum.write_text('pinned dependency')
+            worker_sources.append(go_sum)
             original = collector_build_id(root)
             worker_manifest = root / 'terminal-worker.json'
             worker_manifest.write_text('first terminal worker')
@@ -382,7 +393,16 @@ class PackageTests(unittest.TestCase):
             for name in WEB_AGENT_MODULES:
                 (root / 'decklab_core' / name).write_text('new Web Agent code')
             (station_adb / 'terminal_test.go').write_text('new Go tests')
+            (gateway / 'main.go').write_text('updated Web MCP server')
+            (gateway / 'internal/logscan').mkdir()
+            (gateway / 'internal/logscan/scan.go').write_text('updated Web archive search')
             self.assertEqual(collector_build_id(root), original)
+            for source in worker_sources:
+                with self.subTest(native_worker=source.parent.name):
+                    content = source.read_text()
+                    source.write_text(content + ' changed')
+                    self.assertNotEqual(collector_build_id(root), original)
+                    source.write_text(content)
             native.write_text('new native collector behavior')
             self.assertNotEqual(collector_build_id(root), original)
             native.write_text('collector-owned Go transport')
