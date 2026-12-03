@@ -955,7 +955,8 @@ class Manager:
                     d.close_session(s)
                 d.close_log()
                 d.terminal.screen.close()
-            if self.terminal_registry is not None and not self.terminal_registry.flush_capture_events(closing=True):
+            terminal_registry = getattr(self, 'terminal_registry', None)
+            if terminal_registry is not None and not terminal_registry.flush_capture_events(closing=True):
                 print('decklab: serial capture event archive was not confirmed', file=sys.stderr, flush=True)
         for entry in handoff:
             device = entry.pop('device')
@@ -971,8 +972,9 @@ class Manager:
                 self.refresh_management_targets()
                 self.refresh_flash_presence()
                 devices = self.all_devices()
-                if self.terminal_registry is not None:
-                    self.terminal_registry.flush_capture_events()
+                terminal_registry = getattr(self, 'terminal_registry', None)
+                if terminal_registry is not None:
+                    terminal_registry.flush_capture_events()
                 self.board_usage.tick(self, devices)
                 for d in devices:
                     d.reap_sessions()
