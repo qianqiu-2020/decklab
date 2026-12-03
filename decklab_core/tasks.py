@@ -23,7 +23,7 @@ from .api_contract import FILE_TRANSFER_CHANNELS, OUTCOMES
 
 _OUTCOME_FIELD = '_task_outcome'
 FILE_TRANSFER_TASK_KINDS = ('file-copy', 'file-upload', 'file-download')
-BOARD_COMMAND_TASK_KINDS = ('adb-command', 'ssh-command', 'serial-command')
+BOARD_COMMAND_TASK_KINDS = ('adb-command', 'ssh-command', 'serial-command', 'ssh-enable')
 TERMINAL_OPEN_TASK_KINDS = ('ssh-connect', 'adb-connect')
 BOARD_CONTROL_TASK_KINDS = ('hardware-reset', 'hardware-power-on', 'hardware-power-off',
                             'hardware-enter-download', 'hardware-flash')

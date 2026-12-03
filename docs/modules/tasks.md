@@ -83,6 +83,13 @@ including leases acquired after an earlier interaction. A cancelled SSH-connect
 task closes a newly created session; an existing reused session remains available.
 Final results contain selected operation metadata, not raw probe dumps.
 
+With the Go registry, the Web owner submits `ssh-enable` through
+`POST /api/task-start` with the identified board, current serial connection,
+and board execution lease. The task runs the existing fixed SSH setup command
+and records the service status and the serial output offsets. If the original
+command has no confirmed response, the board stays reserved until the owner
+verifies that operation has stopped and confirms recovery on the original task.
+
 For `kind=identify`, a web task can finish with `state=failed` and
 `task.result.code=identity-confirmation-required`.
 `task.result.identity_confirmation` contains a 600-second offer to associate the

@@ -23,7 +23,7 @@ const sshBoardTask = "ssh-command"
 const serialBoardTask = "serial-command"
 
 func boardCommandKind(kind string) bool {
-	return remoteBoardCommand(kind) || kind == serialBoardTask
+	return remoteBoardCommand(kind) || kind == serialBoardTask || kind == sshEnableKind
 }
 
 func boundBoardTaskKind(kind string) bool {
@@ -42,6 +42,8 @@ func boardReceiptKey(kind string) string {
 		return "ssh_receipt"
 	case serialBoardTask:
 		return "serial_receipt"
+	case sshEnableKind:
+		return "ssh_enable_receipt"
 	default:
 		return ""
 	}
@@ -118,7 +120,7 @@ func validBoardUSBPort(port, serial string) bool {
 func validBoardCommandPort(kind, port, serial string) bool {
 	return (remoteBoardCommand(kind) || kind == shellBoardTask) && validBoardUSBPort(port, serial) ||
 		(kind == serialBoardTask || kind == sshBoardTask || controlTaskKind(kind) || terminalOpenTaskKind(kind) ||
-			kind == uartIdentifyKind) && port == ""
+			kind == uartIdentifyKind || kind == sshEnableKind) && port == ""
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
@@ -201,7 +203,7 @@ func boardRequestConflict() error {
 
 func matchBoardRequest(ctx context.Context, db *sql.Conn, needle boardRequestMatch) (*string, error) {
 	if needle.Actor == "" || utf8.RuneCountInString(needle.Actor) > 80 ||
-		needle.Kind != "" && needle.Kind != shellBoardTask && !terminalOpenTaskKind(needle.Kind) && needle.Kind != uartIdentifyKind ||
+		needle.Kind != "" && needle.Kind != shellBoardTask && !terminalOpenTaskKind(needle.Kind) && needle.Kind != uartIdentifyKind && needle.Kind != sshEnableKind ||
 		!requestIDPattern.MatchString(needle.RequestID) || !desktopDigest.MatchString(needle.InputDigest) {
 		return nil, &QueueFailure{400, "invalid board task request"}
 	}
@@ -213,7 +215,7 @@ func matchBoardRequest(ctx context.Context, db *sql.Conn, needle boardRequestMat
 	if err != nil {
 		return nil, err
 	}
-	if !boundBoardTaskKind(kind) || (kind == shellBoardTask || terminalOpenTaskKind(kind) || kind == uartIdentifyKind || needle.Kind != "") && kind != needle.Kind ||
+	if !boundBoardTaskKind(kind) || (kind == shellBoardTask || terminalOpenTaskKind(kind) || kind == uartIdentifyKind || kind == sshEnableKind || needle.Kind != "") && kind != needle.Kind ||
 		subtle.ConstantTimeCompare([]byte(digest), []byte(needle.InputDigest)) != 1 {
 		return nil, boardRequestConflict()
 	}
@@ -230,6 +232,14 @@ func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection str
 }
 
 func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktopAdmissionResult, error) {
+	if req.Kind == sshEnableKind {
+		if req.Actor != "web" {
+			return desktopAdmissionResult{}, &QueueFailure{403, "only the web owner can enable SSH"}
+		}
+		if !taskReceiptID.MatchString(req.ConnectionID) {
+			return desktopAdmissionResult{}, &QueueFailure{400, "invalid SSH enable connection"}
+		}
+	}
 	admission := req.desktopAdmission
 	if req.Identify != nil || req.Kind == uartIdentifyKind {
 		if !pendingUARTTaskKind(req.Kind) || req.Actor != "web" || req.Serial != "" || req.Proof != nil ||
@@ -456,11 +466,12 @@ func sshBoardIdentityProved(receipt adbBoardReceipt) bool {
 }
 
 type boardResult struct {
-	kind    string
-	values  map[string]json.RawMessage
-	receipt adbBoardReceipt
-	serial  *serialBoardReceipt
-	cleanup *bool
+	kind      string
+	values    map[string]json.RawMessage
+	receipt   adbBoardReceipt
+	serial    *serialBoardReceipt
+	sshEnable *sshEnableReceipt
+	cleanup   *bool
 }
 
 func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
@@ -479,7 +490,7 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 				return parsed, invalid
 			}
 			parsed.cleanup = &clean
-		case "adb_receipt", "ssh_receipt", "serial_receipt":
+		case "adb_receipt", "ssh_receipt", "serial_receipt", "ssh_enable_receipt":
 			if parsed.kind != "" {
 				return parsed, invalid
 			}
@@ -490,11 +501,22 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 				parsed.kind = sshBoardTask
 			case "serial_receipt":
 				parsed.kind = serialBoardTask
+			case "ssh_enable_receipt":
+				parsed.kind = sshEnableKind
 			}
 		case "reservation_id":
 		default:
 			return parsed, invalid
 		}
+	}
+	if parsed.kind == sshEnableKind {
+		receipt, ok := parseSSHEnableReceipt(parsed.values["ssh_enable_receipt"])
+		if !ok || len(raw) > maxBoardResultBytes {
+			return parsed, invalid
+		}
+		parsed.sshEnable = &receipt
+		parsed.receipt = adbBoardReceipt{Command: sshEnableKind, State: receipt.State, SerialWindow: receipt.SerialWindow}
+		return parsed, nil
 	}
 	if parsed.kind == serialBoardTask {
 		receipt, serial, ok := parseSerialBoardReceipt(parsed.values["serial_receipt"])
@@ -537,7 +559,12 @@ func canonicalBoardReceiptFields(raw json.RawMessage) bool {
 }
 
 func boardRecordedError(value string, cancelled bool) string {
+	if state, ok := strings.CutPrefix(value, "sshd 未能启动: "); ok && sshEnableServiceState(state) {
+		return value
+	}
 	switch value {
+	case "SSH 服务状态回执未确认", "串口未进入可用 Shell，SSH 启用命令未执行":
+		return value
 	case "板卡串口连接已变化，命令未执行", "USB 调试接线配置已变化，命令未执行", "原 USB 调试连接不可用，命令未执行",
 		"板卡已重新启动，命令未执行", "控制机无法准备 ADB 原生命令通道，命令未执行", "控制机无法启动 ADB，命令未执行",
 		"ADB 未收到退出回执，请从串口核对原命令", "板端身份或启动编号已变化，命令未执行", "ADB 已停止等待，板端结果未知",
@@ -621,13 +648,13 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			return false, invalid
 		}
 	case "retain":
-		if req.Outcome != "" || parsed.kind != serialBoardTask || parsed.cleanup == nil || *parsed.cleanup ||
+		if req.Outcome != "" || parsed.kind != serialBoardTask && parsed.kind != sshEnableKind || parsed.cleanup == nil || *parsed.cleanup ||
 			(parsed.receipt.State != "unconfirmed" && parsed.receipt.State != "input-unconfirmed") {
 			return false, invalid
 		}
 	case "complete":
 		if req.Outcome != "" || parsed.cleanup == nil || !*parsed.cleanup ||
-			parsed.receipt.State != "exited" || parsed.receipt.ExitCode == nil {
+			parsed.receipt.State != "exited" || parsed.receipt.ExitCode == nil && (parsed.sshEnable == nil || !parsed.sshEnable.successful()) {
 			return false, invalid
 		}
 	case "fail":
@@ -652,7 +679,8 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 		if err != nil {
 			return false, err
 		}
-		if (parsed.kind != "" && parsed.kind != row.Kind) || (req.Progress != nil && row.Kind != serialBoardTask) {
+		if (parsed.kind != "" && parsed.kind != row.Kind) || (req.Progress != nil && row.Kind != serialBoardTask) ||
+			(row.Kind == sshEnableKind && req.Event == "update" && req.Outcome != "observed") {
 			return false, invalid
 		}
 		var binding boardTaskBinding
@@ -741,10 +769,16 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			}
 			if raw := previous[receiptKey]; raw != nil {
 				var savedReceipt adbBoardReceipt
-				if json.Unmarshal(raw, &savedReceipt) != nil || savedReceipt.Command != parsed.receipt.Command {
+				if json.Unmarshal(raw, &savedReceipt) != nil || row.Kind != sshEnableKind && savedReceipt.Command != parsed.receipt.Command {
 					return false, &QueueFailure{409, "board receipt command changed"}
 				}
-				if (row.Kind == serialBoardTask || row.Kind == sshBoardTask) && (binding.Issued || staged) &&
+				if row.Kind == sshEnableKind {
+					saved, ok := parseSSHEnableReceipt(raw)
+					if !ok || *saved.StartedAt != *parsed.sshEnable.StartedAt {
+						return false, &QueueFailure{409, "SSH enable receipt start changed"}
+					}
+				}
+				if (row.Kind == serialBoardTask || row.Kind == sshBoardTask || row.Kind == sshEnableKind) && (binding.Issued || staged) &&
 					(savedReceipt.SerialWindow == nil || savedReceipt.SerialWindow.StartOff == nil ||
 						parsed.receipt.SerialWindow == nil ||
 						*savedReceipt.SerialWindow.StartOff != *parsed.receipt.SerialWindow.StartOff) {
@@ -753,6 +787,10 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				if row.Kind == sshBoardTask && binding.Issued && !reflect.DeepEqual(savedReceipt.TransportID, parsed.receipt.TransportID) {
 					return false, &QueueFailure{409, "SSH receipt identity channel changed"}
 				}
+			}
+			if parsed.sshEnable != nil && parsed.sshEnable.State == "exited" {
+				parsed.values["sshd"] = json.RawMessage(strconv.Quote(parsed.sshEnable.Service))
+				parsed.values["ok"] = json.RawMessage(strconv.FormatBool(parsed.sshEnable.successful()))
 			}
 			if parsed.serial != nil {
 				if err := checkSerialInput(ctx, tx, req, *parsed.serial, previous[receiptKey], binding, actor, serial, connection); err != nil {
@@ -779,13 +817,20 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			outcome = "not-issued"
 		case "issue":
 			outcome = "issued"
+			if row.Kind == sshEnableKind {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO events (serial,ts,actor,action,detail)
+					VALUES (?,?,?,'ssh-enable',?)`, serial, now, actor, req.TaskID); err != nil {
+					return false, err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE flash_details
 				SET document=json_set(document,'$.board_dispatch_issued',json('true')) WHERE task_id=?`, req.TaskID); err != nil {
 				return false, err
 			}
 		case "update":
 			if req.Outcome != "" {
-				observed := req.Outcome == "observed" && parsed.receipt.State == "exited" && parsed.receipt.ExitCode != nil
+				observed := req.Outcome == "observed" && parsed.receipt.State == "exited" &&
+					(parsed.sshEnable != nil || parsed.receipt.ExitCode != nil)
 				rejected := req.Outcome == "not-issued" && (parsed.receipt.State == "rejected" || parsed.receipt.State == "unavailable")
 				if !binding.Issued || row.State != "running" || row.Outcome != "issued" ||
 					parsed.cleanup == nil || !*parsed.cleanup || !(observed || rejected) {
@@ -813,6 +858,9 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				return false, err
 			}
 			state, outcome = plan.State, plan.Outcome
+			if row.Kind == sshEnableKind && row.Outcome == "observed" && row.CleanupConfirmed != nil && *row.CleanupConfirmed {
+				outcome = "observed"
+			}
 		}
 		value["reservation_id"] = json.RawMessage(strconv.Quote(binding.LeaseID))
 		value["_task_outcome"] = json.RawMessage(strconv.Quote(outcome))
@@ -994,7 +1042,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
 			release := remoteBoardCommand(row.Kind) && plan.Hold == "release" && (!binding.Issued || confirmed) ||
-				row.Kind == serialBoardTask && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued") ||
+				(row.Kind == serialBoardTask || row.Kind == sshEnableKind) && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued") ||
 				controlTaskKind(row.Kind) && !binding.Issued && row.CleanupConfirmed == nil && row.Outcome == "not-issued" ||
 				downloadStopped || caseStopped || (terminalOpenTaskKind(row.Kind) || row.Kind == uartIdentifyKind) && (!binding.Issued || confirmed)
 			pending = append(pending, recovery{id, string(encoded), release})

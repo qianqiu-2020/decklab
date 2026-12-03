@@ -50,6 +50,15 @@ SSH_CMD = (
     + SSH_STATE_CMD + "; fi; fi"
 )
 
+SSH_ENABLE_STATES = frozenset(('active', 'activating', 'inactive', 'requires-root',
+                              'unsupported-systemd', 'unsupported-package-manager', 'install-failed'))
+
+
+def ssh_enable_state(output):
+    states = re.findall(r'^SSHD=([^\r\n]+)$', output or '', re.M)
+    return states[-1].strip() if states else 'unknown'
+
+
 # 登录提示符 / 密码提示符 —— **必须中英双认**。
 # 实测:k1 跑 Bianbu 2.3.5 且是中文 locale,getty 显示的是 `密码：`(全角冒号)、
 # `用户名`、`登录错误`。只认 `Password:` 会永远等不到,自动登录静默失败。

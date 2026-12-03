@@ -243,8 +243,8 @@ func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID
 		)) AND NOT (h.task_id=? AND h.state='active' AND h.resource=? AND EXISTS (
 			SELECT 1 FROM tasks t WHERE t.id=h.task_id AND t.state='running'
 			AND t.kind IN ('serial-command','hardware-reset','hardware-power-on','hardware-power-off',
-				'hardware-enter-download','hardware-flash','ssh-connect','adb-connect')
-		)))`, "board:"+serial, serial, serialTaskID, "board:"+serial).Scan(&held)
+				'hardware-enter-download','hardware-flash','ssh-connect','adb-connect',?)
+		)))`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind).Scan(&held)
 	if err != nil {
 		return err
 	}

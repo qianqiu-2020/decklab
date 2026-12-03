@@ -21,7 +21,7 @@ from .terminal_backend import control_session
 from .console_visibility import ConsoleVisibility
 from .serial_health import SerialHealth
 from .serial_log import SerialLog
-from .protocol import PROBE_CMD, RE_LOGIN, RE_PROMPT, SSH_CMD, parse_probe, stock_os_id
+from .protocol import PROBE_CMD, RE_LOGIN, RE_PROMPT, SSH_CMD, parse_probe, ssh_enable_state, stock_os_id
 if sys.platform == 'win32':
     from serial import SerialException
     from .sessions_windows import SshSession, check_password_login
@@ -1108,10 +1108,7 @@ class Device:
         ok, raw = self._run_cmd(SSH_CMD, timeout=240)
         if not ok:
             return {'ok': False, 'error': raw}
-        m = None
-        for m in re.finditer(r'^SSHD=([^\r\n]+)$', raw or '', re.M):
-            pass
-        state = m.group(1).strip() if m else 'unknown'
+        state = ssh_enable_state(raw)
         good = state in ('active', 'activating')
         self._say('一键开 SSH: sshd=%s' % state)
         return {'ok': good, 'sshd': state,

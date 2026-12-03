@@ -68,7 +68,7 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 			return recoveryPlan{Action: "changed"}
 		}
 		remote := row.Kind == adbBoardTask || row.Kind == sshBoardTask || row.Kind == shellBoardTask
-		if !operation.NeedsCleanup || !(remote || row.Kind == "serial-command" || strings.HasPrefix(row.Kind, "hardware-") ||
+		if !operation.NeedsCleanup || !(remote || row.Kind == "serial-command" || row.Kind == sshEnableKind || strings.HasPrefix(row.Kind, "hardware-") ||
 			terminalOpenTaskKind(row.Kind) || row.Kind == uartIdentifyKind && operation.PendingIdentify) {
 			return recoveryPlan{Action: "missing"}
 		}

@@ -70,7 +70,7 @@ func decide(req request) (decision, error) {
 		}
 	case "restart":
 		result.State = "interrupted"
-		if req.Outcome != "not-issued" && !((usbOrSSH || req.Kind == "serial-command") && cleanupConfirmed) {
+		if req.Outcome != "not-issued" && !((usbOrSSH || req.Kind == "serial-command" || req.Kind == sshEnableKind) && cleanupConfirmed) {
 			result.Outcome = "unknown"
 		}
 		if usbOrSSH && (cleanupConfirmed || result.Outcome == "not-issued") {

@@ -90,6 +90,9 @@ class TaskActions:
                 raise TaskError('unsupported task kind')
             if not isinstance(actor, str) or not actor or len(actor) > 80:
                 raise TaskError('invalid task actor')
+            native_ssh_enable = reader is not None and kind == 'ssh-enable'
+            if native_ssh_enable and actor != 'web':
+                raise TaskError('只有主访问身份可以启用 SSH', 403)
             submit = task_handler(kind)
             if submit:
                 self.tasks._check_actor(actor)
@@ -106,7 +109,7 @@ class TaskActions:
                 return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
             self.tasks._check_actor(actor)
             request_id, input_digest = payload.get('request_id'), None
-            if request_id is None and (native_terminal or native_identify
+            if request_id is None and (native_terminal or native_identify or native_ssh_enable
                                        or native_control and payload.get('resolve_flash_target') is not True):
                 request_id = secrets.token_hex(16)
             recovery_boot = None
@@ -137,7 +140,7 @@ class TaskActions:
                 document = self._request_input(payload)
                 store = self.tasks.transfer_store if transfer else self.tasks.store
                 input_digest = store.request_digest(document)
-                request_kind = {'kind': kind} if native_terminal or native_identify else {}
+                request_kind = {'kind': kind} if native_terminal or native_identify or native_ssh_enable else {}
                 previous = store.find_request(actor, request_id, input_digest, **request_kind)
                 if previous is not None:
                     return response(202, {'ok': True, 'task': self.tasks.store.get(previous)})
@@ -151,6 +154,9 @@ class TaskActions:
             client = payload.get('client_id', '') if actor == 'web' else ''
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid task client')
+            if native_ssh_enable:
+                from .ssh_enable_tasks import start
+                return response(202, {'ok': True, 'task': start(self.manager, device, payload, client, submission)})
             connection, stop = device.connection_id, device.stop
             source_serial = device.serial or ''
             pending_ssh = native_terminal and kind == 'ssh-connect' and not source_serial

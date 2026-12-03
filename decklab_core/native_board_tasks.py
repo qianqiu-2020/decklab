@@ -173,7 +173,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
                 raise TaskError('native board command requires one verified USB connection')
             port = resources[0].removeprefix('board-test-usb:')
-        elif kind not in ('serial-command', 'ssh-command', 'identify', *BOARD_CONTROL_TASK_KINDS, *TERMINAL_OPEN_TASK_KINDS) or resources:
+        elif kind not in ('serial-command', 'ssh-command', 'ssh-enable', 'identify',
+                          *BOARD_CONTROL_TASK_KINDS, *TERMINAL_OPEN_TASK_KINDS) or resources:
             raise TaskError('native serial task requires the board resource')
         if slot_control is None and identify_attachment is None:
             check_local_attachment(self.ownership.manager, serial, actor, client_id)
