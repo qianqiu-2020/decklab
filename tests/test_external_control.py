@@ -230,6 +230,61 @@ class ExternalControlTests(unittest.TestCase):
             book.command('TEST-01', 'reset', 'web').bind(device).run(lambda: None)
         self.assertEqual(self.requests(), [])
 
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.environ.get('DECKLAB_TEST_MODBUS_DRIVER'),
+                         'set DECKLAB_TEST_MODBUS_DRIVER to the compiled Linux binary')
+    def test_installed_native_driver_keeps_task_receipt_and_sends_only_once(self):
+        installed = self.directory / 'installed-driver'
+        shutil.copy2(os.environ['DECKLAB_TEST_MODBUS_DRIVER'], installed)
+        self.configure(id='modbus-relay', argv=[str(installed), '--controller', 'relay-test', '--unit', '3'])
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        port = os.ttyname(slave)
+        with patch('decklab_core.device.LOG_ROOT', str(self.directory / 'logs')), \
+             patch('decklab_core.devices.LOG_ROOT', str(self.directory / 'logs')):
+            store = Store(str(self.directory / 'store.sqlite3'))
+            self.addCleanup(store.close)
+            manager = DemoManager(store)
+            self.addCleanup(manager.close)
+        first, second = manager.resolve('demo-k1'), manager.resolve('demo-k3')
+        manager.hardware = HardwareBook({'boards': {
+            first.serial: self.route(1, port=port), second.serial: self.route(2, port=port)}})
+        actions = TaskActions(manager)
+
+        for board, slot, acknowledged in ((first, 1, True), (second, 2, False)):
+            with self.subTest(slot=slot):
+                args = {'kind': 'hardware-reset', 'serial': board.serial, 'connection_id': board.connection_id,
+                        'request_id': 'native-reset-' + board.serial}
+                response = actions.start(args, board, 'web')
+                self.assertEqual(response.status, 202, response.payload)
+                task_id = response.payload['task']['id']
+                frame = bytearray()
+                end = time.monotonic() + 3
+                while len(frame) < 8:
+                    self.assertTrue(select.select([master], [], [], max(0, end - time.monotonic()))[0])
+                    frame.extend(os.read(master, 8 - len(frame)))
+                self.assertEqual(frame, coil_frame(3, slot, True))
+                if not acknowledged:
+                    frame[7] ^= 1
+                os.write(master, frame[:4])
+                os.write(master, frame[4:])
+                end = time.monotonic() + 3
+                task = manager.tasks.store.get(task_id)
+                while task['state'] in ('queued', 'running') and time.monotonic() < end:
+                    time.sleep(.01)
+                    task = manager.tasks.store.get(task_id)
+                if acknowledged:
+                    self.assertEqual(task['state'], 'completed', task)
+                    self.assertEqual(task['outcome'], 'acknowledged')
+                    self.assertRegex(task['result']['driver_receipt_id'], r'^[a-f0-9]{32}$')
+                    self.assertEqual(task['result']['control']['slot'], slot)
+                else:
+                    self.assertEqual(task['state'], 'failed', task)
+                    self.assertEqual(task['outcome'], 'unknown', task)
+                replay = actions.start(args, board, 'web')
+                self.assertEqual(replay.payload['task']['id'], task_id)
+                self.assertFalse(select.select([master], [], [], .05)[0], 'replay sent another command')
+
     @unittest.skipUnless(sys.platform.startswith('linux') and importlib.util.find_spec('serial'),
                          'external example needs pyserial and a Linux pseudo-terminal')
     def test_installed_example_resets_the_two_configured_relay_slots(self):

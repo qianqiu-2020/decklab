@@ -23,8 +23,8 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 ## 安装独立板控驱动
 
-1. 将可信的驱动程序及其依赖安装到工位上由管理员维护的位置。程序以工位服务账户运行，仅在收到执行请求后操作硬件。Windows 使用本机可执行文件，Linux 使用可执行文件或脚本解释器。[多槽位 Modbus 示例驱动](../../examples/modbus_control_driver.py)需要在自己的 Python 环境安装 `pyserial`，复位使用带硬件定时回弹的槽位。
-2. 保存驱动清单 `manifest.json`。`argv` 的首项是可执行文件绝对路径，后续参数由管理员固定。可用 Go、Rust 或 Python 编写驱动。清单示例适用于 Linux，在 Windows 将 `argv` 中的解释器和脚本路径换成工位实际路径。
+1. 将可信的驱动程序安装到工位上由管理员维护的位置。程序以工位服务账户运行，仅在收到执行请求后操作硬件。可单独安装 [Go Modbus 驱动](../../native/mcp-gateway/cmd/modbus-driver)，它在 Linux 和 Windows 直接打开本地串口，并只为带硬件定时回弹的槽位提供复位。驱动的运行只需要一个可执行文件。也可用 [Python 示例](../../examples/modbus_control_driver.py)参考协议。
+2. 保存驱动清单 `manifest.json`。`argv` 的首项是可执行文件绝对路径，后续参数由管理员固定。可用 Go、Rust 或 Python 编写驱动。清单示例适用于 Linux，在 Windows 使用实际的 `decklab-modbus-driver.exe` 绝对路径。
 
    ```json
    {
@@ -32,7 +32,7 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
      "id": "modbus-relay",
      "platforms": ["linux", "windows"],
      "actions": ["reset"],
-     "argv": ["/opt/decklab-driver/bin/python", "/opt/decklab-driver/modbus_control_driver.py", "--controller", "relay-a"]
+     "argv": ["/opt/decklab-driver/decklab-modbus-driver", "--controller", "relay-a"]
    }
    ```
 
@@ -52,6 +52,10 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
    ```
 
 `port` 可用于专用串口，例如 Windows 的 `COM12`。工位从板卡串口发现中排除该端口，同一物理口的动作依次执行。网络控制器可省略 `port`，同一驱动和控制器名称下的槽位依次执行。一个槽位归属一块板。动作在 `power-on`、`power-off`、`reset`、`enter-download` 中选择，并且要在驱动清单中声明。
+
+### 单独构建和安装 Go Modbus 驱动
+
+在源码的 `native/mcp-gateway/` 目录运行 `go build -trimpath -ldflags="-s -w" -o decklab-modbus-driver ./cmd/modbus-driver`。Windows 的输出文件名使用 `decklab-modbus-driver.exe`。也可从同一源码用 `GOOS` 和 `GOARCH` 交叉构建。把可执行文件复制到清单中的位置即可启用，工位无需安装 Go 或 Python，也无需重装 DeckLab。通过 `--controller` 指定与板卡绑定一致的控制器名，`--unit` 和 `--baud` 默认分别为 1 和 9600，串口使用 8N1。收到正常 Modbus 回显后，任务记录驱动回执 ID。控制器接受指令后，可查板端启动日志验证实际复位。
 
 ### JSON-RPC 第 1 版
 
