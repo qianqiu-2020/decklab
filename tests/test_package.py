@@ -339,6 +339,12 @@ class PackageTests(unittest.TestCase):
             native = station_adb / 'terminal.go'
             native.write_text('collector-owned Go transport')
             original = collector_build_id(root)
+            worker_manifest = root / 'terminal-worker.json'
+            worker_manifest.write_text('first terminal worker')
+            first_worker = collector_build_id(root, terminal_worker_manifest=worker_manifest)
+            self.assertNotEqual(first_worker, original)
+            worker_manifest.write_text('second terminal worker')
+            self.assertNotEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
             for name in ('fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py'):
                 (root / 'decklab_core' / name).write_text('new Web-side dispatcher')
             (root / 'decklab_core/control_server.py').write_text('new control')

@@ -250,6 +250,17 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
         installation = inspect_complete_install(root, 'linux-amd64', profile=profile)
         code = root / 'usr/lib/decklab'
+        terminal_engine = installation.get('terminal_engine')
+        terminal_worker = code / 'terminal-worker'
+        if terminal_engine is not None or terminal_worker.exists() or terminal_worker.is_symlink():
+            depends = subprocess.check_output(['dpkg-deb', '--field', str(package), 'Depends'], text=True)
+            depends_on_node = bool(re.search(r'\bnodejs\b', depends))
+            if terminal_engine == 'go' and not depends_on_node:
+                from tools.build_terminal_worker import verify_worker
+                verify_worker(terminal_worker, 'linux-amd64', require_current_source=False)
+            elif (terminal_engine != 'node' or not depends_on_node or
+                    terminal_worker.exists() or terminal_worker.is_symlink()):
+                raise ValueError('Debian terminal worker differs from the installation profile')
         if inspect_edition(code) != edition:
             raise ValueError('Expected a matching edition in the Debian package')
         if version_key(version) >= (1, 19, 111):

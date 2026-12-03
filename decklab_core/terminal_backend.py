@@ -30,9 +30,18 @@ def node_binary():
     return shutil.which('node') or shutil.which('nodejs')
 
 
+def packaged_worker():
+    # Web assets can change independently of the installed collector.
+    installed = getattr(sys, '_MEIPASS', None) or Path(__file__).resolve().parents[1]
+    folder = Path(installed) / 'terminal-worker'
+    name = 'decklab-terminal-worker.exe' if sys.platform == 'win32' else 'decklab-terminal-worker'
+    worker = folder / name
+    return str(worker) if worker.is_file() else ''
+
+
 class TerminalEngine:
     def __init__(self):
-        self.go_worker = os.environ.get('DECKLAB_TERMINAL_GO_WORKER', '')
+        self.go_worker = os.environ.get('DECKLAB_TERMINAL_GO_WORKER') or packaged_worker()
         self.lock = threading.Lock()
         self.outgoing = None
         self.process = None

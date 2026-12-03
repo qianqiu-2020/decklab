@@ -1,19 +1,85 @@
-"""Build the optional terminal worker from pinned, local Go source."""
+"""Build or stage the native terminal worker from reviewed inputs."""
 import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 
 
-SOURCE = Path(__file__).resolve().parents[1] / 'native/terminal-worker'
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.build_native_gateway import verify_binary
+
+SOURCE = ROOT / 'native/terminal-worker'
 XTERM_GO_REVISION = 'dae5128cb6b377a559b07d4a2d9eb1321f05e390'
 PLATFORMS = ('linux-amd64', 'linux-arm64', 'linux-riscv64', 'windows-amd64')
+NOTICES = frozenset({'xterm-go-LICENSE', 'Go-LICENSE', 'Go-PATENTS',
+                     'xterm-headless-LICENSE', 'xterm-serialize-LICENSE'})
+
+
+def worker_name(platform):
+    return 'decklab-terminal-worker' + ('.exe' if platform == 'windows-amd64' else '')
+
+
+def source_inputs():
+    return {path.name: path.read_bytes().replace(b'\r\n', b'\n') for path in sorted(SOURCE.iterdir())
+            if path.suffix == '.go' or path.name in ('go.mod', 'xterm-go.patch')}
+
+
+def verify_worker(bundle, platform, *, require_current_source=True):
+    """Read back the whole bundle without executing its contents."""
+    if platform not in PLATFORMS:
+        raise ValueError('Unsupported terminal worker platform: ' + platform)
+    bundle = Path(bundle)
+    if bundle.is_symlink() or not bundle.is_dir():
+        raise ValueError('Expected a native terminal worker directory')
+    executable = worker_name(platform)
+    names = NOTICES | {executable}
+    entries = tuple(bundle.iterdir())
+    if ({path.name for path in entries} != names | {'source.json'} or
+            any(path.is_symlink() or not path.is_file() for path in entries)):
+        raise ValueError('Native terminal worker files are missing or unexpected')
+    manifest = json.loads((bundle / 'source.json').read_text(encoding='utf-8'))
+    if (not isinstance(manifest, dict) or manifest.get('platform') != platform or manifest.get('worker') != executable
+            or manifest.get('xterm_go_revision') != XTERM_GO_REVISION or not manifest.get('go_version')):
+        raise ValueError('Invalid native terminal worker provenance')
+    source = manifest.get('source')
+    if (not isinstance(source, dict) or not source or
+            any(not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value) for value in source.values())):
+        raise ValueError('Invalid native terminal worker source inventory')
+    if require_current_source and source != {name: sha256(data).hexdigest() for name, data in source_inputs().items()}:
+        raise ValueError('Native terminal worker source differs from this checkout')
+    if manifest.get('sha256') != {name: sha256((bundle / name).read_bytes()).hexdigest() for name in names}:
+        raise ValueError('Native terminal worker files differ from their inventory')
+    try:
+        verify_binary(bundle / executable, platform)
+    except ValueError as error:
+        raise ValueError('Native terminal worker architecture mismatch: ' + platform) from error
+    if platform.startswith('linux-') and not (bundle / executable).stat().st_mode & 0o111:
+        raise ValueError('Native terminal worker is not executable')
+    return manifest
+
+
+def stage_worker(bundle, destination, platform):
+    """Copy a verified same-source build and verify the installed copy again."""
+    verify_worker(bundle, platform)
+    destination = Path(destination)
+    if destination.exists() or destination.is_symlink():
+        raise FileExistsError(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as folder:
+        staged = Path(folder) / 'worker'
+        shutil.copytree(bundle, staged, symlinks=True)
+        manifest = verify_worker(staged, platform)
+        staged.rename(destination)
+    return manifest
 
 
 def export_xterm(repository, destination, patch):
@@ -52,15 +118,14 @@ def build(platform, repository, output, go='go'):
         workspace = Path(temporary)
         application = workspace / 'worker'
         application.mkdir()
-        inputs = sorted(path for path in SOURCE.iterdir()
-                        if path.suffix == '.go' or path.name in ('go.mod', 'xterm-go.patch'))
-        for path in inputs:
-            (application / path.name).write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
+        inputs = source_inputs()
+        for name, data in inputs.items():
+            (application / name).write_bytes(data)
         upstream = application / 'upstream'
         export_xterm(repository, upstream, application / 'xterm-go.patch')
         bundle = workspace / 'bundle'
         bundle.mkdir()
-        name = 'decklab-terminal-worker' + ('.exe' if goos == 'windows' else '')
+        name = worker_name(platform)
         subprocess.run([go, 'build', '-trimpath', '-buildvcs=false', '-mod=readonly',
                         '-ldflags=-s -w', '-o', str(bundle / name), '.'],
                        cwd=application, env=env, check=True)
@@ -77,12 +142,12 @@ def build(platform, repository, output, go='go'):
         manifest = {
             'platform': platform, 'worker': name, 'go_version': version,
             'xterm_go_revision': XTERM_GO_REVISION,
-            'source': {path.name:sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
-                       for path in inputs},
+            'source': {filename: sha256(data).hexdigest() for filename, data in inputs.items()},
             'sha256': {path.name:sha256(path.read_bytes()).hexdigest() for path in sorted(bundle.iterdir())},
         }
         (bundle / 'source.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n',
                                            encoding='utf-8')
+        verify_worker(bundle, platform)
         bundle.rename(output)
     return output / name
 
@@ -90,11 +155,17 @@ def build(platform, repository, output, go='go'):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--platform', choices=PLATFORMS, required=True)
-    cli.add_argument('--xterm-go', type=Path, required=True, help='local Git repository containing the pinned revision')
+    source = cli.add_mutually_exclusive_group(required=True)
+    source.add_argument('--xterm-go', type=Path, help='local Git repository containing the pinned revision')
+    source.add_argument('--stage', type=Path, help='verified worker bundle to stage into an installation')
     cli.add_argument('--output', type=Path, required=True, help='new output directory')
     cli.add_argument('--go', default='go')
     args = cli.parse_args()
-    print(build(args.platform, args.xterm_go, args.output, args.go))
+    if args.stage:
+        stage_worker(args.stage, args.output, args.platform)
+        print(args.output / worker_name(args.platform))
+    else:
+        print(build(args.platform, args.xterm_go, args.output, args.go))
 
 
 if __name__ == '__main__':

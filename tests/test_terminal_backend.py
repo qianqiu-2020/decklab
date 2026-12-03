@@ -107,6 +107,29 @@ for line in sys.stdin:
                             engine.call('create', 'fixture')
                     process.assert_not_called()
 
+    def test_packaged_worker_is_the_default_with_an_explicit_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / 'terminal-worker' / ('decklab-terminal-worker.exe'
+                                                     if sys.platform == 'win32' else 'decklab-terminal-worker')
+            executable.parent.mkdir()
+            module = str(root / 'decklab_core' / 'terminal_backend.py')
+            with mock.patch('decklab_core.terminal_backend.__file__', module), \
+                    mock.patch('decklab_core.terminal_backend.STATIC', str(root / 'updated-web')), \
+                    mock.patch.dict(os.environ, DECKLAB_TERMINAL_GO_WORKER=''):
+                self.assertEqual(TerminalEngine().go_worker, '')
+                executable.touch()
+                self.assertEqual(TerminalEngine().go_worker, str(executable.resolve()))
+                frozen = root / 'frozen'
+                frozen_worker = frozen / 'terminal-worker' / executable.name
+                frozen_worker.parent.mkdir(parents=True)
+                frozen_worker.touch()
+                with mock.patch.object(sys, '_MEIPASS', str(frozen), create=True):
+                    self.assertEqual(TerminalEngine().go_worker, str(frozen_worker))
+                override = str(root / 'other-worker')
+                with mock.patch.dict(os.environ, DECKLAB_TERMINAL_GO_WORKER=override):
+                    self.assertEqual(TerminalEngine().go_worker, override)
+
     @unittest.skipUnless(node_binary(), 'requires the packaged Node terminal runtime')
     def test_idle_shutdown_retains_a_new_session_and_reaps_the_last(self):
         engine = TerminalEngine()

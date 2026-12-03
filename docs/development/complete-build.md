@@ -113,7 +113,7 @@ goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公
 
 ## 可选 Go 终端解析器
 
-正式安装包的终端使用 Node.js。可选 Go 解析器和现有采集器通过相同的本机终端协议通信，串口、SSH、ADB 和网页会话继续沿用原来的入口。
+Go 和 Node.js 解析器通过相同的本机终端协议与采集器通信。串口、SSH、ADB 和网页会话沿用原来的入口。构建可选择把 Go 解析器作为随包默认项。
 
 在构建机准备带有固定提交的 [xterm-go Git 仓库](https://github.com/gitpod-io/xterm-go)。使用 Go 1.25 或更新的本机工具链，构建器从 Git 对象读取源码并应用已纳入项目的补丁。
 
@@ -126,6 +126,8 @@ python3 tools/build_terminal_worker.py --platform linux-amd64 \
 
 将输出目录复制到目标控制机。Linux 的文件名是 `decklab-terminal-worker`，Windows 使用 `--platform windows-amd64`，文件名带 `.exe`。目录里的 `source.json` 记录工具链、源码版本、可执行文件和许可证摘要。
 
-在启动 DeckLab 硬件采集进程前，将 `DECKLAB_TERMINAL_GO_WORKER` 设为该文件的绝对路径。Linux 安装版在 `/etc/decklab/decklab.env` 配置，Windows 由启动器继承该变量。清空变量并重启采集进程可恢复 Node.js。
+构建 Ubuntu 包时，将整个构建目录传给 `tools/build_deb.py --terminal-worker build/terminal-worker-linux`。安装后自动使用该解析器，包的依赖清单省去 Node.js。切换解析器会更新采集器构建指纹，按正常工位升级加载。
+
+也可在启动采集进程前，通过 `DECKLAB_TERMINAL_GO_WORKER` 指定已核对的绝对路径。Linux 安装版在 `/etc/decklab/decklab.env` 配置，Windows 由启动器继承该变量。清空变量并重启采集进程后，恢复该安装包携带的解析器。
 
 开发自测覆盖屏幕和原始字节游标、串口固件网格、Vim 控制回复、带像素坐标的鼠标模式接续及内部探测。带颜色的曲线下划线和 OSC 8 超链接在两种解析器的整屏快照中都会丢失扩展属性。采用新默认前还需验证真实浏览器输入事件、安装后的重连与终端接管，并按[工位性能文档](workstation-performance.md)测量长期并发与端到端延迟。
