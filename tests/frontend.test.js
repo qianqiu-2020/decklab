@@ -92,6 +92,7 @@ function dataKey(name) {
 
 prepareElements(Element);
 Element.prototype.title = '';
+Element.prototype.onchange = null;
 
 function harness(options = {}) {
   const elements = new Map();
@@ -239,6 +240,10 @@ function harness(options = {}) {
     sandbox.DeckLabFlashing = {create: () => ({open: (...args) => flashCalls.push(args), discover() {}})};
   }
   vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
+  if (options.bootCompare) {
+    const bootCompare = fs.readFileSync(path.join(__dirname, '..', 'static', 'boot-compare.js'), 'utf8');
+    vm.runInNewContext(bootCompare, sandbox);
+  }
   if (options.transfer) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'file-transfer.js'), 'utf8'), sandbox);
   if (options.agent) {
     get('device-agent').hidden = get('device-agent-history').hidden = get('device-agent-restricted').hidden = true;
@@ -265,7 +270,7 @@ function harness(options = {}) {
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, transfer: sandbox.DeckLabFileTransfer,
-    agent: sandbox.DeckLabDeviceAgent, taskOptions, flashCalls };
+    agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare, taskOptions, flashCalls };
 }
 
 async function drain() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
@@ -2252,6 +2257,46 @@ test('a cross-midnight boot opens directly from either date', async () => {
   assert.deepEqual(earlier.map(row => row.children[0].textContent), ['启动 #2', '启动 #1']);
   earlier[0].click();
   assert.ok(h.take('/api/boot-log').url.includes('id=boot-2'));
+});
+
+test('boot comparison preserves archive selection and rejects a result for an earlier selection', async () => {
+  const h = harness({bootCompare:true});
+  const dialog = h.get('boot-compare-dialog');
+  const elements = node => [node, ...(node.children || []).flatMap(elements)];
+  const item = id => elements(dialog).find(node => node.getAttribute?.('id') === id);
+  const first = {key:'A', serial:'SN-A'};
+  const second = {key:'B', serial:'SN-B'};
+  h.bootCompare.open(first, [first, second, {key:'pending'}]);
+  assert.equal(dialog.open, true);
+  for (let index = 0; index < 2; index++) {
+    h.take('/api/logs').resolve({boots:[{id:'new', number:2}, {id:'old', number:1}]});
+  }
+  await drain();
+  assert.equal(item('bc-left-boot').value, 'old');
+  assert.equal(item('bc-right-boot').value, 'new');
+  assert.equal(item('bc-left-device').children.length, 2);
+  item('bc-run').click();
+  const outdated = h.take('/api/boot-compare');
+  const changedBoard = item('bc-right-device');
+  changedBoard.value = 'B';
+  changedBoard.emit('change', {type:'change', currentTarget:changedBoard});
+  h.take('/api/logs', req => req.url.includes('serial=SN-B')).resolve({boots:[{id:'other', number:3}]});
+  outdated.resolve({counts:{added:0,removed:0,changed:1}, clues:[], rows:[{type:'replace', right:'outdated'}]});
+  await drain();
+  assert.equal(item('bc-results').hidden, true);
+  assert.equal(item('bc-run').disabled, false);
+  item('bc-run').click();
+  const current = h.take('/api/boot-compare');
+  const query = new URL(current.url, 'https://station.example.test').searchParams;
+  assert.deepEqual([...query.values()], ['A','SN-A','old','B','SN-B','other']);
+  current.resolve({counts:{added:0,removed:0,changed:1}, clues:[{line:3,text:'timeout <fixture>'}], rows:[
+    {type:'replace', left_no:2, right_no:3, left:'old', right_spans:[{text:'<fixture>',changed:true}]},
+  ]});
+  await drain();
+  assert.equal(item('bc-results').hidden, false);
+  assert.match(item('bc-clues').textContent, /第 3 行.*timeout <fixture>/);
+  const inline = elements(item('bc-diff')).find(node => node.className === 'bc-inline-add');
+  assert.equal(inline.textContent, '<fixture>');
 });
 
 test('a terminal search miss opens an unfiltered archive search and retries after errors', async () => {
