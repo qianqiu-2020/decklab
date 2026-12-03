@@ -123,9 +123,17 @@ class FirstInstallComparisonTest(unittest.TestCase):
                 reader = row['live'][name]
                 for k in ('rdev', 'tty', 'sysfs_device', 'exclusive_flock'):
                     del reader[k]
+                instance = r'USB\VID_1234&PID_0001\EXAMPLE'
                 reader.update(source='windows-com-handle', com_port='COM3', share_mode=0,
-                              pnp_instance_id=r'USB\VID_1234&PID_0001\EXAMPLE')
+                              pnp_instance_id=instance, uart_id=instance, collector_pid=20,
+                              collector_start_id='10000', process_start_id='10001', boot_id='example-boot')
         self.assertTrue(summarize(rows, 'old', 'new', require_physical=True)['meets_30_percent_in_this_scenario'])
+        for field, value in (('collector_start_id', '10002'), ('collector_pid', 22), ('boot_id', 'next-boot')):
+            with self.subTest(field=field):
+                changed = deepcopy(rows)
+                changed[1]['live']['reader_after'][field] = value
+                with self.assertRaisesRegex(ValueError, 'collector process or host boot'):
+                    summarize(changed, 'old', 'new', require_physical=True)
         for name in ('reader_before', 'reader_after'):
             rows[1]['live'][name]['pnp_instance_id'] = r'ROOT\VIRTUALPORT\0001'
         with self.assertRaises(ValueError):

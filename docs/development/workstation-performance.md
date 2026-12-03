@@ -19,6 +19,16 @@ Ubuntu 的 `dpkg-deb -f 文件.deb Installed-Size` 返回安装载荷的估计 K
 
 浏览器保留 `expecting` 和 `visible` 原始回执，后者包含渲染器、浏览器版本、设备、连接和实时增量的字节范围。MCP 保留远程 `read_terminal` 的起始游标、后续请求游标、结果偏移、缺口和截断数。两端的标记必须在各自起始游标之后，且在同一原始字节范围内。每轮验证前后串口读者均属于本次安装的采集器。Linux 从宿主进程的实际文件描述符核对字符设备号、排他文件锁和 sysfs 硬件路径。Windows 从原生串口句柄核对 COM 名、硬件设备实例和独占打开模式。保留原始取证记录，比较脚本会检查它们之间的关系。
 
+Windows 工位可用 64 位 Python 调用 `tools/benchmark_windows_uart.py`，在发出标记之前和两端收到它之后各采样一次。给出本轮安装的采集器 PID、工位报告的连接编号，以及已核对的 COM 名和 PnP 实例。工具查找采集器及其子进程的现有读句柄，核对设备映射，并拒绝第二个可读的重复句柄。回执还包含主机启动时间和采集器进程创建时间。运行账号需能查询进程、系统句柄及对应设备。包摘要由下载与安装记录提供，PnP 实例来自现场的独立接线核对。
+
+```powershell
+python tools/benchmark_windows_uart.py `
+  --com-port $ComPort --pnp-instance $PnpInstance `
+  --collector-pid $CollectorPid --connection $ConnectionId --package-sha256 $InstallerSha256
+```
+
+Windows 通讯资源按系统约定独占打开。此工具只观察已有句柄并及时释放观察所用的副本，串口采集沿用本轮安装的进程。模拟 COM 的取证回执用于检验工具，实体冷装仍须记录从设备发出的新输出和同一下载起点。[Windows 通讯资源句柄](https://learn.microsoft.com/en-us/windows/win32/devio/communications-resource-handles)
+
 每轮包含阶段时间时，比较工具还会给出下载安装器并校验、执行安装器、从安装完成到各端读出目标行的中位耗时。Ubuntu 的安装阶段包含 APT 下载系统依赖。Windows 的同一阶段记录安装程序耗时。各阶段先逐轮计时，再单独取中位数。
 
 将两个安装器传给 `--artifacts`，即可核对报告与实际准备交付的文件。若完整安装还下载单独的载荷，回执在 `payload_downloads` 中按文件名记录实际传输字节数 `bytes` 和 `sha256`，核对时将载荷放在对应安装器旁。总下载量包含安装器、载荷和系统依赖。即使文件名和版本号相同，重新打包后字节有变化也会提示摘要不符。

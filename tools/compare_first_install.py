@@ -74,6 +74,7 @@ def physical_uart(row, reader):
         instance = reader['pnp_instance_id']
         if (not re.fullmatch(r'COM[1-9][0-9]*', reader['com_port'], re.I)
                 or not re.fullmatch(r'(USB|FTDIBUS|PCI|ACPI)\\[^\s]+', instance, re.I)
+                or reader['uart_id'] != instance.upper()
                 or type(reader.get('share_mode')) is not int or reader['share_mode'] != 0):
             raise ValueError('expected a native COM handle associated with its hardware instance')
         return source, instance.upper(), reader['com_port'].upper()
@@ -106,6 +107,16 @@ def verify_live(row, markers):
     hardware = physical_uart(row, before)
     if hardware != physical_uart(row, after):
         raise ValueError('physical serial device changed within the installation')
+    if hardware[0] == 'windows-com-handle':
+        collector = before.get('collector_pid')
+        opened = str(before.get('collector_start_id', ''))
+        reader_started = str(before['process_start_id'])
+        if (type(collector) is not int or collector <= 4 or not opened.isdecimal()
+                or not reader_started.isdecimal() or not 0 < int(opened) <= int(reader_started)
+                or before.get('collector_pid') != after.get('collector_pid')
+                or before.get('collector_start_id') != after.get('collector_start_id')
+                or any(witness.get('boot_id') != receipt.get('boot_id') for witness in (before, after))):
+            raise ValueError('Windows collector process or host boot changed during the measurement')
     stamps = ('start_ns', 'download_verified_ns', 'installer_exited_ns', 'browser_armed_ns', 'mcp_armed_ns',
               'issued_ns', 'browser_visible_ns', 'mcp_read_ns')
     start, verified, installed, browser_armed, mcp_armed, issued, browser_time, mcp_time = [receipt[k] for k in stamps]
