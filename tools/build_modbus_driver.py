@@ -14,16 +14,19 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from decklab_core.version import __version__
+from decklab_core.updates import component_name
 from tools.build_native_gateway import SOURCE, verify_binary
 
 
-PLATFORMS = {'linux-amd64': '.tar.gz', 'windows-amd64': '.zip'}
+PLATFORMS = ('linux-amd64', 'windows-amd64')
 GUIDE = 'packaging/modbus-driver/README.md'
 COMMON_FILES = ('README.md', 'LICENSE', 'NOTICE', 'licenses/Go-LICENSE', 'licenses/golang-x-sys-LICENSE')
 
 
 def archive_name(platform, version):
-    return f'decklab-modbus-driver-{version}-{platform}{PLATFORMS[platform]}'
+    if platform not in PLATFORMS:
+        raise ValueError('Unsupported Modbus driver platform')
+    return component_name(platform.split('-')[0] + '-modbus-driver', version)
 
 
 def executable_name(platform):

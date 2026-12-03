@@ -77,6 +77,27 @@ class PublishedEditionTests(unittest.TestCase):
         self.assertNotIn(self.base, json.dumps(result))
         self.assertEqual(summarize({'internal': result}, self.version)['result'], 'download_verification_failed')
 
+    def test_modbus_attachments_use_normal_readback_and_require_both_matching_editions(self):
+        data = self.metadata()
+        data['components'] = {role: {'name': updates.component_name(role, self.version), 'size': 414,
+                                     'sha256': 'b' * 64} for role in updates.MODBUS_COMPONENTS}
+        public = {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': [
+            {'name': asset['name'], 'size': asset['size'], 'state': 'uploaded', 'digest': 'sha256:' + asset['sha256'],
+             'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + asset['name']}
+            for asset in (*data['packages'].values(), *data['components'].values())]}
+        first = read_release('public', lambda _: self.response(public))
+        second = read_release('internal', lambda _: self.response(data), self.base)
+        self.assertEqual(first['assets'], second['assets'])
+        channels = {'community': {'latest': first, 'requested': first},
+                    'internal': {'latest': second, 'requested': second}}
+        self.assertEqual(summarize(channels, self.version)['result'], 'both_current')
+        data['components']['linux-modbus-driver']['sha256'] = 'a' * 64
+        del data['components']['windows-modbus-driver']
+        channels['internal']['requested'] = read_release('internal', lambda _: self.response(data), self.base)
+        report = summarize(channels, self.version)
+        self.assertEqual(report['result'], 'artifact_mismatch')
+        self.assertEqual(report['shared_modbus_differences'], list(updates.MODBUS_COMPONENTS))
+
     def test_reading_latest_and_version_independently_detects_asset_mismatch(self):
         old = self.metadata()
         old['packages']['linux']['sha256'] = 'b' * 64

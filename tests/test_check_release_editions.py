@@ -3,9 +3,11 @@ from pathlib import Path
 import subprocess
 import unittest
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+from decklab_core.updates import MODBUS_COMPONENTS, component_name
 from tools.build_native_gateway import gateway_source_inputs
-from tools.check_release_editions import compare, public_native_gateway, public_sources, public_windows_rows
+from tools.check_release_editions import compare, inspect_shared_modbus, public_native_gateway, public_sources, public_windows_rows
 from tools.verify_release import browser_source_digest, browser_source_files, shipped_station_sources
 
 
@@ -28,6 +30,29 @@ class ReleaseEditionTests(unittest.TestCase):
 
     def test_all_four_profiles_share_sources(self):
         self.assertTrue(self.report(self.candidates())['application_matches'])
+
+    def test_both_editions_must_ship_identical_verified_driver_archives(self):
+        with TemporaryDirectory() as folder:
+            directories = {edition: Path(folder) / edition for edition in ('community', 'internal')}
+            for directory in directories.values():
+                directory.mkdir()
+            self.assertEqual(inspect_shared_modbus(directories, '1.2.3'), {})
+            with self.assertRaises(FileNotFoundError):
+                inspect_shared_modbus(directories, '1.2.3', required=True)
+            for directory in directories.values():
+                for role in MODBUS_COMPONENTS:
+                    (directory / component_name(role, '1.2.3')).write_bytes(role.encode())
+            with patch('tools.check_release_editions.verify_archive') as verify:
+                assets = inspect_shared_modbus(directories, '1.2.3', required=True)
+                self.assertEqual(assets['community'], assets['internal'])
+                self.assertEqual(verify.call_count, 4)
+                path = directories['internal'] / component_name('windows-modbus-driver', '1.2.3')
+                path.write_bytes(b'different Windows driver archive')
+                with self.assertRaisesRegex(ValueError, 'same independent Modbus'):
+                    inspect_shared_modbus(directories, '1.2.3')
+                path.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    inspect_shared_modbus(directories, '1.2.3')
 
     def test_missing_or_different_file_and_stale_receipt_distinguished(self):
         editions = self.candidates()

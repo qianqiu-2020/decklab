@@ -15,7 +15,7 @@ from decklab_core import updates
 COMPONENTS = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
 PRIVATE_COMPONENTS = ('linux-titanx', 'windows-titanx')
 OPTIONAL_COMPONENTS = tuple(platform + '-' + kind for platform in ('linux','windows')
-                            for kind in ('web-assets','web-assets-metadata'))
+                            for kind in ('web-assets','web-assets-metadata')) + updates.MODBUS_COMPONENTS
 
 
 def read_release(url, opener, base=None, requested=None):
@@ -122,16 +122,28 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
     return result
 
 
+def shared_modbus_differences(assets):
+    community, internal = assets['community'], assets['internal']
+    if not (community.keys() | internal.keys()).intersection(updates.MODBUS_COMPONENTS):
+        return []
+    return [role for role in updates.MODBUS_COMPONENTS
+            if role not in community or role not in internal or community[role] != internal[role]]
+
+
 def summarize(channels, version):
     status = {edition: state['requested']['status'] for edition, state in channels.items()}
     count = sum(value == 'published' for value in status.values())
     latest = {edition: state['latest'].get('version') for edition, state in channels.items()}
     payload_status = {asset['status'] for channel in channels.values() for asset in channel.get('downloads', {}).values()}
+    modbus = shared_modbus_differences({edition: channel['requested']['assets'] for edition, channel in channels.items()}) \
+        if count == 2 and set(channels) == {'community', 'internal'} else []
     error = {'request_error', 'invalid_metadata', 'wrong_version'}
     if any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested')):
         outcome = 'check_failed'
     elif any(state.get('candidate_asset_differences') or state.get('latest_matches_versioned_assets') is False
              for state in channels.values()):
+        outcome = 'artifact_mismatch'
+    elif modbus:
         outcome = 'artifact_mismatch'
     elif payload_status - {'verified'}:
         outcome = 'download_verification_failed'
@@ -147,8 +159,11 @@ def summarize(channels, version):
         outcome = 'published_not_current'
     latest_ok = all(state['latest']['status'] == 'published' for state in channels.values())
     comparison = ('same' if len(set(latest.values())) == 1 else 'different') if latest_ok else 'unknown'
-    return {'result': outcome, 'latest_versions': latest, 'latest_comparison': comparison, 'channels': channels, 'version': version,
-            'checked_at': datetime.now(timezone.utc).isoformat()}
+    report = {'result': outcome, 'latest_versions': latest, 'latest_comparison': comparison, 'channels': channels,
+              'version': version, 'checked_at': datetime.now(timezone.utc).isoformat()}
+    if modbus:
+        report['shared_modbus_differences'] = modbus
+    return report
 
 
 def candidate_assets(path, version):
@@ -165,6 +180,8 @@ def candidate_assets(path, version):
             names.difference_update(PRIVATE_COMPONENTS)
         if names != required:
             raise ValueError('Candidate report must contain both complete distributions')
+    if shared_modbus_differences(report['assets']):
+        raise ValueError('Candidate report must contain the same two Modbus archives in both editions')
     return report['assets']
 
 

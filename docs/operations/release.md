@@ -51,11 +51,13 @@ Linux 传 `--local-fast` 使用快速 Debian 压缩。Windows 的 `Build-decklab
 
 在两个独立目录各放入同一版本的七件成品（Linux 和 Windows 的完整包、工位包、桌面组件，以及资源中心），另放入对应的 `windows-install-verification.json` 和 `windows-station-install-verification.json`。用与该版本匹配的发布工具执行下列命令。`--public-source` 指向已完成公开审查的 Git 检出，`--public-commit` 固定本次共同开发所用的提交。通过 `--internal-build-record` 可多次传入私有构建系统已有的输入清单，例如可选组件的版本、摘要和组织配置的封存记录。报告仅记录清单的文件名、大小和 SHA-256。将报告保存在内部的构建记录中。
 
+另将同次构建生成的 Linux 和 Windows Modbus 独立驱动各复制到两个目录。使用 `--require-modbus-driver` 核对驱动包结构并要求两边的文件逐字节一致。内部发布清单的 `components` 使用 `linux-modbus-driver`、`windows-modbus-driver` 两个键，值取核验报告中对应的名称、大小和 SHA-256。GitHub 正式附件使用相同文件名。
+
 ```sh
 python3 tools/check_release_editions.py --version "$VERSION" \
   --public-source "$PUBLIC_SOURCE" --public-commit "$CORE_COMMIT" \
   --community "$COMMUNITY_DIST" --internal "$INTERNAL_DIST" \
-  --internal-build-record "$INTERNAL_INPUTS" > paired-release.json
+  --internal-build-record "$INTERNAL_INPUTS" --require-modbus-driver > paired-release.json
 ```
 
 该命令从公共提交直接读取源码，逐文件对照两渠道完整包、工位包内的 Linux 应用和浏览器文件。Windows 安装回执保存安装器摘要和逐文件摘要。Python 摘要来自安装后的源档案及其逐模块 PYZ 核验，浏览器摘要来自安装目录的实测文件。核对报告列出公共提交期望的逐文件摘要和两个平台各完整包、工位包的实际摘要。Linux 的逐文件证据来自解包校验后的 Debian 载荷。桌面组件和中心包沿用各自的发行验收。原生组件、驱动、组织配置及更新地址沿用所属渠道的构建输入与发行验收。代码有差异或关键回执缺失时，命令以非零状态退出并报告差异。本地记录说明候选包与公共提交的对应关系；各渠道发布后的版本和附件仍须从 GitHub Release 和 Nexus 版本清单分别回读。

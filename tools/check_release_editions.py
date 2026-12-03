@@ -12,6 +12,7 @@ from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import package_name, version_key
+from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
 from tools.verify_release import (STATION_RECEIPT, browser_source_digest, browser_source_files,
                                   check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
@@ -137,6 +138,23 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
             'native': native, 'windows_rows': rows}
 
 
+def inspect_shared_modbus(directories, version, *, required=False):
+    paths = {edition: {platform: directory / modbus_archive(platform, version) for platform in MODBUS_PLATFORMS}
+             for edition, directory in directories.items()}
+    if not required and not any(path.exists() for edition in paths.values() for path in edition.values()):
+        return {}
+    assets = {}
+    for edition, files in paths.items():
+        assets[edition] = {}
+        for platform, path in files.items():
+            descriptor = release_file(path)
+            verify_archive(path, platform)
+            assets[edition][platform.split('-')[0] + '-modbus-driver'] = descriptor
+    if assets['community'] != assets['internal']:
+        raise ValueError('Both editions must deliver the same independent Modbus driver archives')
+    return assets
+
+
 def source_rows(candidates, reference, windows):
     """Match exact hashes in the installer receipts and Linux package payloads."""
     def linux_rows(files):
@@ -222,6 +240,8 @@ def main():
                         help='existing private build-input record to fingerprint locally (repeatable)')
     parser.add_argument('--community', type=Path, required=True, help='community candidate files and installation receipts')
     parser.add_argument('--internal', type=Path, required=True, help='internal candidate files and installation receipts')
+    parser.add_argument('--require-modbus-driver', action='store_true',
+                        help='require the same independently installable Modbus archives in both editions')
     args = parser.parse_args()
     try:
         version_key(args.version)
@@ -234,12 +254,17 @@ def main():
         candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center,
                                                 collect_native=native is not None, collect_rows=rows is not None)
                       for edition in ('community', 'internal')}
+        driver_assets = inspect_shared_modbus({name: getattr(args, name) for name in candidates}, args.version,
+                                            required=args.require_modbus_driver)
+        for edition, drivers in driver_assets.items():
+            candidates[edition]['assets'].update(drivers)
         report = compare(args.version, candidates, commit, reference, python, native, rows)
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:
                 report['internal_build_records'].append({'name': path.name, **fingerprint(record)})
-    except (AttributeError, BadZipFile, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+    except (AttributeError, BadZipFile, KeyError, OSError, tarfile.TarError,
+            TypeError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Edition verification failed: {error}\n')
     print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if report['application_matches'] else 1
