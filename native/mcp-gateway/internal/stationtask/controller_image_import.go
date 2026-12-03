@@ -17,14 +17,8 @@ func acceptControllerImageImport(ctx context.Context, db *sql.Conn, req imagePre
 		return imagePrepareReply{}, badImagePrepare
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (imagePrepareReply, error) {
-		saved, err := lookupImagePreparation(ctx, tx, "web", req.RequestID, req.InputDigest)
+		saved, err := lookupImagePreparation(ctx, tx, "web", req.RequestID, req.InputDigest, controllerImageImport)
 		if saved != nil || err != nil {
-			if err == nil {
-				details, err := nativeImagePrepareBinding(ctx, tx, *saved)
-				if err != nil || details.Operation != controllerImageImport {
-					return imagePrepareReply{}, imageRequestConflict
-				}
-			}
 			return imagePrepareReply{TaskID: saved, Replayed: saved != nil}, err
 		}
 		if err := imagePreparationBlocked(ctx, tx); err != nil {

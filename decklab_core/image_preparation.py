@@ -75,8 +75,8 @@ class ImagePreparations:
             if owner is None:
                 previous = self.manager.tasks.store.find_request(actor, request_id, identity)
             else:
-                previous = image_preparation(owner, 'match', actor, request_id=request_id,
-                                             input_digest=identity).get('task_id')
+                previous = image_preparation(owner, 'match', actor, artifact_id=artifact_id,
+                                             request_id=request_id, input_digest=identity).get('task_id')
             if previous is not None:
                 return self.manager.tasks.store.get(previous)
         argv = executor_command()

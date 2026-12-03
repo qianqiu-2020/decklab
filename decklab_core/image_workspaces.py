@@ -157,7 +157,7 @@ class ImageWorkspaces:
         request_id = payload.get('request_id')
         digest = runtime.store.request_digest({'operation':'controller-image-import', 'path':str(path)})
         if request_id is not None:
-            previous = (image_preparation(owner, 'match', 'web', request_id=request_id, input_digest=digest).get('task_id')
+            previous = (image_preparation(owner, 'match-import', 'web', request_id=request_id, input_digest=digest).get('task_id')
                         if owner is not None else runtime.store.find_request('web', request_id, digest))
             if previous:
                 return runtime.store.get(previous)

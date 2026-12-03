@@ -108,16 +108,20 @@ func imagePreparationBlocked(ctx context.Context, db artifactQueryer) error {
 	return nil
 }
 
-func lookupImagePreparation(ctx context.Context, db artifactQueryer, actor, requestID, digest string) (*string, error) {
+func lookupImagePreparation(ctx context.Context, db artifactQueryer, actor, requestID, digest, connectionID string) (*string, error) {
 	var id, stored, kind string
-	err := db.QueryRowContext(ctx, boardSavedRequest, actor, requestID).Scan(&id, &stored, &kind)
+	var bound bool
+	err := db.QueryRowContext(ctx, `SELECT r.task_id,r.input_digest,t.kind,
+		EXISTS(SELECT 1 FROM task_targets WHERE task_id=t.id AND connection_id=?)
+		FROM flash_requests r JOIN tasks t ON t.id=r.task_id AND t.actor=r.actor
+		WHERE r.actor=? AND r.request_id=?`, connectionID, actor, requestID).Scan(&id, &stored, &kind, &bound)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if kind != imagePrepareKind || subtle.ConstantTimeCompare([]byte(stored), []byte(digest)) != 1 {
+	if !bound || kind != imagePrepareKind || subtle.ConstantTimeCompare([]byte(stored), []byte(digest)) != 1 {
 		return nil, boardRequestConflict()
 	}
 	return &id, nil
@@ -143,7 +147,7 @@ func acceptImagePreparation(ctx context.Context, db *sql.Conn, req imagePrepareR
 		return imagePrepareReply{}, badImagePrepare
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (reply imagePrepareReply, err error) {
-		prior, err := lookupImagePreparation(ctx, tx, req.Actor, req.RequestID, req.InputDigest)
+		prior, err := lookupImagePreparation(ctx, tx, req.Actor, req.RequestID, req.InputDigest, imagePrepareTarget+req.ArtifactID)
 		if prior != nil || err != nil {
 			return imagePrepareReply{TaskID: prior, Replayed: prior != nil}, err
 		}
@@ -206,11 +210,20 @@ func imagePrepareJournal(ctx context.Context, db *sql.Conn, req imagePrepareRequ
 		return acceptImagePreparation(ctx, db, req)
 	case "accept-import":
 		return acceptControllerImageImport(ctx, db, req)
-	case "match":
+	case "match", "match-import":
 		if !requestIDPattern.MatchString(req.RequestID) || !desktopDigest.MatchString(req.InputDigest) {
 			return imagePrepareReply{}, badImagePrepare
 		}
-		id, err := lookupImagePreparation(ctx, db, req.Actor, req.RequestID, req.InputDigest)
+		connection := controllerImageImport
+		if req.Action == "match" {
+			if !taskReceiptID.MatchString(req.ArtifactID) {
+				return imagePrepareReply{}, badImagePrepare
+			}
+			connection = imagePrepareTarget + req.ArtifactID
+		} else if req.Actor != "web" {
+			return imagePrepareReply{}, badImagePrepare
+		}
+		id, err := lookupImagePreparation(ctx, db, req.Actor, req.RequestID, req.InputDigest, connection)
 		return imagePrepareReply{TaskID: id}, err
 	case "latest":
 		if !taskReceiptID.MatchString(req.ArtifactID) {
