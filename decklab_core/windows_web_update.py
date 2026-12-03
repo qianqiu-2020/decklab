@@ -1,5 +1,6 @@
 """Install a verified Web component for the current Windows split station."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib.abc
 import importlib.machinery
@@ -8,13 +9,62 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
+import time
 from zipfile import BadZipFile
 
 from .collector_lock import CollectorLock
-from .updates import UpdateError, check_update, installation_root
+from .updates import UpdateError, check_update, installation_root, version_key
 from .web_assets import WEB_MODULES, WebAssets, _trusted, compatibility
 from .web_assets_update import _activate_online, compatible_release
+
+
+STATUS_FILE = 'windows-web-update.json'
+
+
+def browser_status(base):
+    from .windows_station import _read_record
+
+    try:
+        record = _read_record(Path(base) / STATUS_FILE, maximum=4096)
+        version_key(record.get('version'))
+        state = record['state']
+        if state in ('downloading', 'installing') and time.time() - record['updated'] > 25 * 60:
+            state = 'failed'
+            record.update(exit_code=1, error='网页更新进程已中断，请检查更新后重试')
+        if state in ('downloading', 'installing', 'installed', 'failed'):
+            return dict({key: record[key] for key in ('version', 'error', 'exit_code') if key in record},
+                        state=state, component='web')
+    except (KeyError, OSError, TypeError, ValueError):
+        pass
+    return {}
+
+
+def launch_browser_update(version):
+    version_key(version)
+    return subprocess.Popen([sys.executable, 'update-web', '--version', version],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1'),
+                            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+
+
+@contextmanager
+def _online_progress(base, version):
+    from .windows_station import _write_record
+
+    def update(state, **fields):
+        _write_record(base / STATUS_FILE, dict(version=version, state=state, updated=time.time(), **fields))
+
+    update('downloading')
+    try:
+        yield update
+    except (BadZipFile, OSError, RuntimeError, ValueError) as error:
+        message = str(error) if isinstance(error, UpdateError) else '未能下载或安装网页组件，请在本机查看诊断'
+        update('failed', exit_code=1, error=message)
+        raise
+    else:
+        update('installed')
 
 
 class _WebSource(importlib.machinery.SourceFileLoader):
@@ -106,17 +156,18 @@ def change(args, assets, base):
             staged = assets.stage(args.archive, args.sha256, required)
             selected = assets.change(staged.digest, activate, required)
         else:
-            release = check_update(target='windows')
-            if args.version != release['latest']:
-                raise UpdateError('Web 组件版本已变化，请重新检查更新')
-            active = station.get('web_component') or {}
-            binding = compatible_release(release, assets.installation, active_version=active.get('version'),
-                                         runtime_supported=True, platform='windows')
-            if binding is None:
-                raise UpdateError('没有与当前工位匹配的新版 Web 组件')
-            assets.initialize()
-            selected = _activate_online(assets, activate, required, release['web_package'], args.version,
-                                        binding=binding)
+            with _online_progress(base, args.version) as report:
+                release = check_update(target='windows')
+                if args.version != release['latest']:
+                    raise UpdateError('Web 组件版本已变化，请重新检查更新')
+                active = station.get('web_component') or {}
+                binding = compatible_release(release, assets.installation, active_version=active.get('version'),
+                                             runtime_supported=True, platform='windows')
+                if binding is None:
+                    raise UpdateError('没有与当前工位匹配的新版 Web 组件')
+                assets.initialize()
+                selected = _activate_online(assets, activate, required, release['web_package'], args.version,
+                                            before_activate=lambda: report('installing'), binding=binding)
         return {'active': selected.digest, 'web_version': selected.version} if selected else {'active': None}
 
 

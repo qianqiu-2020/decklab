@@ -1549,17 +1549,18 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/update-check':
             if not self._owner_authorized():
                 return self._json(403, {'error': '需要主访问凭证才能检查更新'})
-            from .updates import UpdateError, check_update
+            from .updates import UpdateError, check_update, installation_root
             try:
                 update = check_update()
                 update['local_install'] = update['platform'] in ('linux', 'windows') and self._local_update_origin() is not None
-                if (update['platform'] == 'linux' and update['local_install']
+                if (update['local_install']
                         and self.web_assets_enabled and not self.collector_link):
                     from .web_assets_update import compatible_release
                     try:
-                        binding = compatible_release(update, self.static_root,
+                        root = installation_root() if update['platform'] == 'windows' else self.static_root
+                        binding = compatible_release(update, root,
                             active_version=self.web_assets.version if self.web_assets else None,
-                            runtime_supported=self.web_runtime_supported)
+                            runtime_supported=self.web_runtime_supported, platform=update['platform'])
                     except (OSError, ValueError, http.client.HTTPException):
                         binding = None
                     if binding:
@@ -1587,7 +1588,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(404, {'error': 'not found'})
         if route == '/api/access':
             update_failure = getattr(self.server, 'update_install_failure', None)
-            update_status = getattr(self.server, 'linux_update_status', None)
+            update_status = getattr(self.server, 'update_install_status', None)
             update_progress = None
             if update_status is not None and self._local_update_origin():
                 receipt = update_status()
@@ -1662,7 +1663,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/fleet-node':
             return fleet_settings(self, write=True)
         if route in AGENT_POST_ROUTES:
-            update_status = getattr(self.server, 'linux_update_status', None)
+            update_status = getattr(self.server, 'update_install_status', None)
             receipt = update_status() if update_status else {}
             if receipt.get('state') == 'installing' and receipt.get('component') != 'web':
                 return self._json(423, {'error': 'DeckLab 正在安装更新'})
@@ -1957,7 +1958,7 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
                 if SOCKET == linux_update.COLLECTOR_SOCKET:
                     server.open_update_installer = linux_update.request_install
                     server.update_installer_available = linux_update.installer_available
-                    server.linux_update_status = linux_update.status
+                    server.update_install_status = linux_update.status
             else:
                 from .remote_settings import configure_remote_control
                 configure_remote_control(server, SETTINGS)

@@ -68,7 +68,8 @@
                 const release = update.channel === 'nexus' ? 'Nexus 内部版' : 'GitHub 正式版';
                 status.textContent = translate('当前版本') + ' v' + update.current + ' · ' + translate(release) + ' v' + update.latest;
                 const candidate = update.web_component;
-                if (update.platform === 'linux' && candidate?.can_install === true && typeof candidate.version === 'string'
+                if ((update.platform === 'linux' || update.platform === 'windows')
+                    && candidate?.can_install === true && typeof candidate.version === 'string'
                     && targetVersion.test(candidate.version) && Number.isSafeInteger(candidate.size) && candidate.size > 0) {
                     webOffer = candidate.version;
                     webButton.hidden = false;

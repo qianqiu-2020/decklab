@@ -141,7 +141,7 @@ class ConnectionAccessTests(unittest.TestCase):
     def test_web_only_update_requires_local_owner_and_reports_its_own_receipt(self):
         with protected_connection() as fixture:
             fixture.control.RequestHandlerClass.web_assets_enabled = True
-            fixture.control.linux_update_status = mock.Mock(return_value={})
+            fixture.control.update_install_status = mock.Mock(return_value={})
             launch = fixture.control.open_update_installer = mock.Mock(return_value='install-started')
             local = {'Origin': fixture.url}
             payload = {'version': '1.19.117', 'component': 'web'}
@@ -165,10 +165,42 @@ class ConnectionAccessTests(unittest.TestCase):
                              (200, {'ok': True, 'state': 'install-started', 'component': 'web'}))
             launch.assert_called_once_with(payload['version'], web=True)
             receipt = {'version': payload['version'], 'state': 'installing', 'component': 'web'}
-            fixture.control.linux_update_status.return_value = receipt
+            fixture.control.update_install_status.return_value = receipt
             access = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
             self.assertIsNone(access['web_component_version'])
             self.assertEqual(access['update_install_status'], receipt)
+
+    def test_windows_web_only_offer_uses_the_frozen_installation_and_local_origin(self):
+        with protected_connection() as fixture:
+            fixture.control.RequestHandlerClass.web_assets_enabled = True
+            fixture.control.RequestHandlerClass.web_runtime_supported = True
+            update = {'current': '1.19.117', 'latest': '1.19.118', 'platform': 'windows',
+                      'web_package': {}, 'web_metadata': {}}
+            pending = {'component': 'web', 'state': 'downloading', 'version': '1.19.118'}
+            fixture.control.update_install_status = mock.Mock(return_value=pending)
+            launch = fixture.control.open_update_installer = mock.Mock(return_value='install-started')
+            with mock.patch('decklab_core.updates.check_update', side_effect=lambda: update.copy()), \
+                    mock.patch('decklab_core.updates.installation_root', return_value='frozen-installation'), \
+                    mock.patch('decklab_core.web_assets_update.compatible_release', return_value={
+                        'version': update['latest'], 'size': 760000}) as binding:
+                offer = api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]
+                self.assertTrue(offer['local_install'])
+                self.assertEqual(offer['web_component']['version'], update['latest'])
+                binding.assert_called_once()
+                self.assertEqual(binding.call_args.args[1], 'frozen-installation')
+                self.assertEqual(binding.call_args.kwargs, {'active_version': None, 'runtime_supported': True,
+                                                            'platform': 'windows'})
+                offsite = api_request(fixture.url, '/api/update-check', fixture.owner_token,
+                                      headers={'Host': 'updates.example.test'})[1]
+                self.assertNotIn('web_component', offsite)
+                self.assertEqual(binding.call_count, 1)
+            payload = {'version': update['latest'], 'component': 'web'}
+            self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.owner_token, payload,
+                                        headers={'Origin': fixture.url}),
+                             (200, {'ok': True, 'state': 'install-started', 'component': 'web'}))
+            launch.assert_called_once_with('1.19.118', web=True)
+            self.assertEqual(api_request(fixture.url, '/api/access', fixture.owner_token)[1]
+                             ['update_install_status'], pending)
 
     def test_only_the_owner_can_sample_usb_throughput(self):
         with protected_connection() as fixture:

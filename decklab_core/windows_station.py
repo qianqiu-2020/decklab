@@ -100,31 +100,39 @@ class _LocalStationWeb:
     def configure_updates(self, server):
         from . import updates
         from .config import BASE, read_ui_language
+        from .windows_web_update import browser_status, launch_browser_update
 
         if not getattr(sys, 'frozen', False) or not updates.interactive_windows_desktop():
             return
         install_root = Path(sys.executable).resolve().parent
         update_lock = threading.Lock()
 
-        def open_installer(version, *, desktop=False):
+        def open_installer(version, *, desktop=False, web=False):
+            if web and self.agent_link is None:
+                raise updates.UpdateError('当前工位未启用独立 Web 更新')
+            if self.agent_link is not None and browser_status(BASE).get('state') in ('downloading', 'installing'):
+                raise SettingsError('已有更新正在下载或安装', 409)
             if not update_lock.acquire(blocking=False):
                 raise SettingsError('已有更新正在下载或安装', 409)
             lease = ExitStack()
             try:
                 server.update_install_failure = None
-                package = (updates.desktop_package(version, 'windows') if desktop else
-                           updates.package_for_version(updates.check_update(target='windows'), version))
-                if desktop and package['name'].endswith('.zip'):
-                    updates.install_windows_desktop(package, version)
-                    update_lock.release()
-                    return 'installed'
+                if web:
+                    setup = launch_browser_update(version)
+                else:
+                    package = (updates.desktop_package(version, 'windows') if desktop else
+                               updates.package_for_version(updates.check_update(target='windows'), version))
+                    if desktop and package['name'].endswith('.zip'):
+                        updates.install_windows_desktop(package, version)
+                        update_lock.release()
+                        return 'installed'
 
-                def hold_collector():
-                    lease.enter_context(_update_lease(self.link))
-                    return nullcontext()
+                    def hold_collector():
+                        lease.enter_context(_update_lease(self.link))
+                        return nullcontext()
 
-                setup = updates.install_windows(package, install_dir=install_root, language=read_ui_language(BASE),
-                                                launch_context=hold_collector)
+                    setup = updates.install_windows(package, install_dir=install_root, language=read_ui_language(BASE),
+                                                    launch_context=hold_collector)
             except BaseException:
                 lease.close()
                 update_lock.release()
@@ -135,13 +143,19 @@ class _LocalStationWeb:
                     code = setup.wait()
                     if code:
                         server.update_install_failure = {'version': version, 'exit_code': code}
+                        if web:
+                            server.update_install_failure['component'] = 'web'
                 finally:
                     lease.close()
                     update_lock.release()
 
             threading.Thread(target=wait_for_setup, daemon=True).start()
+            if web:
+                return 'install-started'
 
         server.open_update_installer = open_installer
+        if self.agent_link is not None:
+            server.update_install_status = lambda: browser_status(BASE)
 
 
 def _write_record(path, record):

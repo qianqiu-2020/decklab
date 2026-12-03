@@ -8,10 +8,13 @@ const path = require('node:path');
 const {launchBrowser, stopBrowser} = require('../tools/browser_launch');
 
 const root = path.resolve(__dirname, '..');
-const evidence = path.join(root, 'build', 'web-component-browser');
+const platform = process.argv[2] || 'linux';
+assert.ok(['linux', 'windows'].includes(platform));
+const evidence = path.join(root, 'build', platform === 'linux' ? 'web-component-browser' : 'web-component-browser-windows');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-web-component-browser-'));
 const baseline = '1.19.116', latest = '1.20.0';
-const fullPackageURL = 'https://updates.example.test/decklab_1.20.0_amd64.deb';
+const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/decklab_1.20.0_amd64.deb'
+  : 'https://updates.example.test/decklab-1.20.0-windows-x64-setup.exe';
 const installs = [], access = [], errors = [];
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
@@ -33,7 +36,7 @@ const server = http.createServer(async (request, response) => {
       return json(response, result);
     }
     if (pathname === '/api/update-check') {
-      return json(response, {current:baseline, latest, available:true, platform:'linux', channel:'github',
+      return json(response, {current:baseline, latest, available:true, platform, channel:'github',
         local_install:true, package:{url:fullPackageURL}, notes:'- Fixture release notes',
         web_component:{version:latest, size:123456, can_install:webStatus !== 'installed'}});
     }
@@ -46,7 +49,7 @@ const server = http.createServer(async (request, response) => {
         webStatus = 'downloading';
         return json(response, {ok:true, state:'install-started', component:'web'});
       }
-      return json(response, {ok:true, state:'install-started'});
+      return json(response, {ok:true, state:platform === 'linux' ? 'install-started' : 'installer-opened'});
     }
     if (pathname.startsWith('/api/')) return json(response, {devices:[]});
     const target = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
@@ -189,7 +192,7 @@ const server = http.createServer(async (request, response) => {
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({installs, access,
     browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','refresh.png']}, null, 2) + '\n');
-  console.log('ok - Chromium separates Ubuntu web-only and full updates, observes each web receipt, and reloads without a package or collector version change');
+  console.log(`ok - Chromium separates ${platform} web-only and full updates, observes each web receipt, and reloads without a package or collector version change`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();
   await stopBrowser(chrome);

@@ -1,6 +1,8 @@
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import http.client
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -11,15 +13,17 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from decklab_core.updates import UpdateError
 from decklab_core.web_assets import WEB_ENTRY, WEB_MODULES
-from decklab_core.windows_station import RECEIPT
-from decklab_core.windows_web_update import change, required_assets, windows_assets
+from decklab_core.windows_station import RECEIPT, _LocalStationWeb
+from decklab_core.windows_web_update import browser_status, change, required_assets, windows_assets
 from tools.build_web_assets import build
 
 
@@ -28,6 +32,20 @@ OWNER = 'windows-web-update-fixture'
 
 
 class WindowsWebUpdateTests(unittest.TestCase):
+    def test_browser_starts_a_separate_web_updater_without_a_collector_lease(self):
+        server = SimpleNamespace()
+        process = Mock()
+        process.wait.return_value = 0
+        station = _LocalStationWeb(object(), object())
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch('decklab_core.updates.interactive_windows_desktop', return_value=True),
+              patch('decklab_core.windows_web_update.launch_browser_update', return_value=process) as launch,
+              patch('decklab_core.windows_station._update_lease') as lease):
+            station.configure_updates(server)
+            self.assertEqual(server.open_update_installer('1.19.118', web=True), 'install-started')
+            launch.assert_called_once_with('1.19.118')
+            lease.assert_not_called()
+
     def prepare(self, parent):
         installation = parent / 'installed'
         config = installation / '_internal'
@@ -63,8 +81,9 @@ class WindowsWebUpdateTests(unittest.TestCase):
             self.assertIn(old, basic)
             module.write_text(basic.replace(old, old + "'windows_update_proof': 'verified-source',"), encoding='utf-8')
             archive = parent / 'windows-web.zip'
+            metadata = archive.with_suffix('.json')
             sha256 = build(source, assets.installation, '1.19.118', archive, required,
-                           include_runtime=True, platform='windows')
+                           include_runtime=True, platform='windows', metadata_output=metadata)
             module.write_text("raise RuntimeError('intentional readiness failure')\n", encoding='utf-8')
             broken = parent / 'broken-web.zip'
             broken_sha = build(source, assets.installation, '1.19.119', broken, required,
@@ -184,8 +203,21 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                         if time.monotonic() >= deadline:
                             self.fail('Agent did not start')
                         time.sleep(.05)
-                    apply = Namespace(status=False, rollback=False, archive=archive, sha256=sha256)
-                    self.assertEqual(change(apply, assets, base), {'active': sha256, 'web_version': '1.19.118'})
+                    apply = Namespace(status=False, rollback=False, archive=None, sha256=None, version='1.19.118')
+                    endpoint = 'https://github.com/qianqiu-2020/decklab/releases/download/v1.19.118/'
+                    offers = {}
+                    bodies = {}
+                    for name, file in (('web_package', archive), ('web_metadata', metadata)):
+                        raw = file.read_bytes()
+                        offers[name] = {'name': file.name, 'url': endpoint + file.name,
+                                        'size': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+                        bodies[endpoint + file.name] = raw
+                    with (patch('decklab_core.windows_web_update.check_update',
+                                return_value={'platform': 'windows', 'latest': apply.version, **offers}),
+                          patch('decklab_core.updates.packaged_update_base', return_value=None),
+                          patch('decklab_core.updates.open_github', side_effect=lambda url: BytesIO(bodies[url]))):
+                        self.assertEqual(change(apply, assets, base), {'active': sha256, 'web_version': '1.19.118'})
+                    self.assertEqual(browser_status(base), {'version': '1.19.118', 'component': 'web', 'state': 'installed'})
                     after = receipt()
                     self.assertNotEqual(before['web_pid'], after['web_pid'])
                     self.assertEqual(before['backend_pid'], after['backend_pid'])
