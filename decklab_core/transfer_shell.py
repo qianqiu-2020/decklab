@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 from . import platform_tools
 from .adb_tasks import AdbCommand, SshCommand, remote_command
+from .adb_transfer_native import NativeAdbFileChannel
 from .board_cases import find_transport
 from .file_transfer import TransferError
 from .ssh_command import serial_ssh_identity
@@ -318,32 +319,50 @@ def transfer_shell(manager, device, actor, client_id, channel, check):
         operation.check_board()
 
     guard(check)
-    # Each file step needs its own bidirectional pipe. The native ADB command
-    # channel is reserved for one durable command and its captured receipt.
-    if channel == 'adb':
-        channel_scope = nullcontext(operation.cli_arguments(endpoint))
-    else:
-        channel_scope = operation.channel(endpoint, SimpleNamespace(check=lambda: guard(check)))
-    with channel_scope as verified_channel:
-        def run(command, timeout, *, check=check):
+    ssh_scope = (operation.channel(endpoint, SimpleNamespace(check=lambda: guard(check)))
+                 if channel == 'ssh' else nullcontext())
+    adb_close_unconfirmed = False
+    with ssh_scope as ssh_channel:
+        @contextmanager
+        def file_step(check):
+            nonlocal adb_close_unconfirmed
             guard(check)
-            return _run_script(operation, verified_channel, command, timeout, lambda: guard(check))
+            if channel == 'ssh':
+                yield ssh_channel
+                return
+            if adb_close_unconfirmed:
+                raise TransferError('ADB 文件通道未确认关闭，无法继续本次文件操作', 502)
+            try:
+                native = (NativeAdbFileChannel.prepare(endpoint)
+                          if os.environ.get('DECKLAB_NATIVE_ADB_COMMAND') != '0' else None)
+            except (OSError, RuntimeError):
+                raise TransferError('控制机无法准备 ADB 文件通道', 502) from None
+            try:
+                guard(check)
+                yield native if native is not None else operation.cli_arguments(endpoint)
+            finally:
+                if native is not None and not native.close():
+                    adb_close_unconfirmed = True
+
+        def run(command, timeout, *, check=check):
+            with file_step(check) as transport:
+                return _run_script(operation, transport, command, timeout, lambda: guard(check))
 
         @contextmanager
         def open_stream(command, timeout=45, *, check=check):
-            guard(check)
-            marker = 'DECKLAB-TRANSFER-' + secrets.token_hex(12)
-            wrapper = remote_command(command, operation.serial, operation.boot_id, marker, stdin=True,
-                                     receipt_stderr=True)
-            try:
-                process = operation.spawn(verified_channel, wrapper, subprocess.PIPE)
-            except (OSError, EOFError):
-                raise TransferError(f'控制机无法打开 {operation.transport} 文件通道', 502) from None
-            pipe = BinaryTransfer(process, operation.transport, marker, timeout, lambda: guard(check))
-            try:
-                yield pipe
-            finally:
-                pipe.close()
+            with file_step(check) as transport:
+                marker = 'DECKLAB-TRANSFER-' + secrets.token_hex(12)
+                wrapper = remote_command(command, operation.serial, operation.boot_id, marker, stdin=True,
+                                         receipt_stderr=True)
+                try:
+                    process = operation.spawn(transport, wrapper, subprocess.PIPE)
+                except (OSError, EOFError):
+                    raise TransferError(f'控制机无法打开 {operation.transport} 文件通道', 502) from None
+                pipe = BinaryTransfer(process, operation.transport, marker, timeout, lambda: guard(check))
+                try:
+                    yield pipe
+                finally:
+                    pipe.close()
 
         run.open_stream = open_stream
         yield run

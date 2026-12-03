@@ -185,11 +185,12 @@ else:
         self.assertEqual(task['result']['adb_receipt']['transport_engine'], 'adb-shell-cli')
         self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
 
-    def test_adb_file_channel_keeps_its_script_and_binary_pipes_with_native_gateway(self):
+    def test_legacy_adb_file_channel_keeps_its_script_and_binary_pipes(self):
         self.mode.write_text('success')
         payload = b'\0\xfffile data' * 1000
         with (patch.dict(os.environ),
               patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch('decklab_core.transfer_shell.NativeAdbFileChannel.prepare', return_value=None),
               patch.object(NativeAdbCommand, 'supported_by', return_value=True),
               patch.object(NativeAdbCommand, 'prepare',
                            side_effect=AssertionError('file transfer selected the one-shot command channel'))):

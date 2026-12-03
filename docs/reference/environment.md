@@ -108,7 +108,7 @@ process for a single request. The search term stays out of the command line.
 | `DECKLAB_SOCKET` | Linux source `<base>/decklab.sock`; Ubuntu `/run/decklab/collector.sock`; ignored by Windows loopback collector |
 | `DECKLAB_HANDOFF` | `<base>/collector-handoff.json`; short-lived same-host connection handoff |
 | `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`; Windows `Windows COM` display value, discovery uses pySerial |
-| `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands when the worker supports the operation and the selected ADB transport advertises shell v2. Set to `0` to select the ADB client, or to `1` to require a compatible worker. Older transports use the existing ADB client. The collector selects the path before issuing the command and records the engine in the task receipt. |
+| `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands and file steps when both the worker and the selected ADB shell v2 transport support them. Set to `0` to select the ADB client. Set to `1` to require a compatible worker for durable commands. File steps and legacy shells can use the ADB client. The collector records the engine in the durable command receipt. |
 | `DECKLAB_RESCUE_BIN` | Linux source `/usr/local/sbin/decklab-rescue.sh`; Ubuntu `/usr/libexec/decklab/rescue.sh`; no Windows USB helper |
 | `DECKLAB_AUTH_TOKEN` | Empty: open access. Nonempty: primary Basic/Bearer credential; browser Basic username is `decklab` |
 | `DECKLAB_TEST_PLATFORM_URL` | Optional HTTPS origin of the team test catalogue |

@@ -36,7 +36,7 @@ func commandFixture(t *testing.T, features string) (client, adb net.Conn, statio
 				next = nil
 			}
 			return conn, nil
-		}, nil, nil)
+		}, nil, nil, nil)
 	}()
 	if err := json.NewEncoder(client).Encode(request{Key: testKey, Operation: "run-command", TransportID: "7"}); err != nil {
 		t.Fatal(err)

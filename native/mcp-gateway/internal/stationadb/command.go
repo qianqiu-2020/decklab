@@ -2,6 +2,8 @@ package stationadb
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net"
@@ -9,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -23,6 +27,40 @@ const (
 )
 
 var rawTerminalType = regexp.MustCompile(`^[A-Za-z0-9_.+\-]{1,64}$`)
+
+type adbFileService struct {
+	commands sync.Map
+}
+
+func (files *adbFileService) run(input io.Reader, client, adb net.Conn, endpoint string) error {
+	// A normal TCP close may leave queued file bytes in flight after a stop
+	// acknowledgment. The shell-v2 close frame handles normal stdin EOF.
+	if connection, ok := adb.(*net.TCPConn); ok {
+		if err := connection.SetLinger(0); err != nil {
+			return err
+		}
+	}
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(secret[:])
+	files.commands.Store(token, adb)
+	defer func() {
+		_ = adb.Close()
+		files.commands.Delete(token)
+	}()
+	return serveCommand(input, client, adb, endpoint, token)
+}
+
+func (files *adbFileService) stop(client net.Conn, token string) error {
+	if command, ok := files.commands.Load(token); ok {
+		_ = command.(net.Conn).Close()
+	}
+	// Tokens are retired only after closing the selected ADB socket. This
+	// also acknowledges a command that finished before cancellation arrived.
+	return (frame{channel: readyChannel}).write(client)
+}
 
 func supportsRawCommand(dial func() (net.Conn, error), endpoint string) (bool, error) {
 	adb, err := dial()
@@ -56,7 +94,7 @@ func supportsRawCommand(dial func() (net.Conn, error), endpoint string) (bool, e
 	return false, nil
 }
 
-func serveCommand(input io.Reader, client, adb net.Conn, endpoint string) error {
+func serveCommand(input io.Reader, client, adb net.Conn, endpoint, fileToken string) error {
 	if err := adb.SetDeadline(time.Now().Add(setupTimeout)); err != nil {
 		return err
 	}
@@ -66,7 +104,7 @@ func serveCommand(input io.Reader, client, adb net.Conn, endpoint string) error 
 	if err := client.SetDeadline(time.Now().Add(setupTimeout)); err != nil {
 		return err
 	}
-	if err := (frame{channel: readyChannel}).write(client); err != nil {
+	if err := (frame{channel: readyChannel, data: []byte(fileToken)}).write(client); err != nil {
 		return err
 	}
 	start, err := readFrame(input)
@@ -86,9 +124,11 @@ func serveCommand(input io.Reader, client, adb net.Conn, endpoint string) error 
 	}
 	started, done := make(chan struct{}), make(chan struct{})
 	defer close(done)
+	var inputFailed atomic.Bool
+	transfer := fileToken != ""
 	// Watch the client even during shell negotiation. No input may reach
 	// the ADB smart socket before it has accepted the shell service.
-	go forwardCommandInput(input, adb, started, done)
+	go forwardCommandInput(input, adb, started, done, transfer, &inputFailed)
 	service := "shell,v2,"
 	if term := os.Getenv("TERM"); rawTerminalType.MatchString(term) {
 		service += "TERM=" + term + ","
@@ -120,6 +160,13 @@ func serveCommand(input io.Reader, client, adb net.Conn, endpoint string) error 
 			if len(part.data) != 1 {
 				return errors.New("ADB 命令退出通道无效")
 			}
+			if transfer {
+				failed := inputFailed.Load()
+				_ = adb.Close() // A received file exit also acknowledges socket disposal.
+				if failed {
+					return errors.New("ADB 未确认本次文件输入")
+				}
+			}
 			return part.write(client)
 		default:
 			return errors.New("ADB 返回了未知命令通道")
@@ -127,9 +174,13 @@ func serveCommand(input io.Reader, client, adb net.Conn, endpoint string) error 
 	}
 }
 
-func forwardCommandInput(input io.Reader, adb net.Conn, started, done <-chan struct{}) {
+func forwardCommandInput(input io.Reader, adb net.Conn, started, done <-chan struct{}, transfer bool, inputFailed *atomic.Bool) {
 	defer adb.Close()
 	remaining := frameLimit
+	writeTimeout := setupTimeout
+	if transfer {
+		writeTimeout = 120 * time.Second
+	}
 	closed := false
 	writable := true
 	for {
@@ -138,10 +189,12 @@ func forwardCommandInput(input io.Reader, adb net.Conn, started, done <-chan str
 			return
 		}
 		if closed || (part.channel != stdinChannel && (part.channel != closeStdin || len(part.data) != 0)) ||
-			len(part.data) > remaining {
+			(!transfer && len(part.data) > remaining) {
 			return
 		}
-		remaining -= len(part.data)
+		if !transfer {
+			remaining -= len(part.data)
+		}
 		closed = part.channel == closeStdin
 		select {
 		case <-done:
@@ -151,7 +204,10 @@ func forwardCommandInput(input io.Reader, adb net.Conn, started, done <-chan str
 		// Input failure alone does not discard a simultaneously delivered
 		// output/exit receipt. Keep watching for cancellation.
 		if writable {
-			writable = adb.SetWriteDeadline(time.Now().Add(setupTimeout)) == nil && part.write(adb) == nil
+			writable = adb.SetWriteDeadline(time.Now().Add(writeTimeout)) == nil && part.write(adb) == nil
+			if !writable && part.channel == stdinChannel {
+				inputFailed.Store(true)
+			}
 		}
 		// CLOSE_STDIN belongs to the board shell. Keep the connection open
 		// for its output and separately detect cancellation by client EOF.

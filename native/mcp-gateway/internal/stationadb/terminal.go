@@ -57,6 +57,7 @@ type request struct {
 	SSH            *sshRequest                 `json:"ssh"`
 	SSHHostKeys    [][]string                  `json:"ssh_host_keys"`
 	SSHConnection  string                      `json:"ssh_connection"`
+	ADBFileToken   string                      `json:"adb_file_token"`
 }
 
 type frame struct {
@@ -108,7 +109,10 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 		((req.Operation == "open-uart" || req.Operation == "open-com") && req.UART != nil) {
 		return req, nil
 	}
-	if req.Operation == "run-command" && validTransportID(req.TransportID) {
+	if (req.Operation == "run-command" || req.Operation == "run-adb-transfer") && validTransportID(req.TransportID) {
+		return req, nil
+	}
+	if req.Operation == "stop-adb-transfer" && len(req.ADBFileToken) == 64 {
 		return req, nil
 	}
 	if req.Operation == "open-ssh" {
@@ -213,7 +217,9 @@ func forwardInput(reader io.Reader, conn net.Conn) {
 	}
 }
 
-func serve(client net.Conn, key string, authenticated func(), dial func() (net.Conn, error), com *comService, sshCommand *sshCommandService) error {
+func serve(client net.Conn, key string, authenticated func(), dial func() (net.Conn, error), com *comService,
+	sshCommand *sshCommandService, adbFiles *adbFileService,
+) error {
 	if err := client.SetDeadline(time.Now().Add(2 * setupTimeout)); err != nil {
 		return err
 	}
@@ -244,6 +250,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "start-ssh-command" {
 		return sshCommand.start(input, client, req.SSHConnection)
 	}
+	if req.Operation == "stop-adb-transfer" {
+		return adbFiles.stop(client, req.ADBFileToken)
+	}
 	if req.Operation == "list-usb" {
 		transports, err := listUSB(dial)
 		if err != nil {
@@ -255,7 +264,7 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 		}
 		return (frame{usbChannel, data}).write(client)
 	}
-	if req.Operation == "run-command" {
+	if req.Operation == "run-command" || req.Operation == "run-adb-transfer" {
 		supported, err := supportsRawCommand(dial, req.TransportID)
 		if err != nil {
 			return errors.New("控制机无法确认 ADB 命令能力")
@@ -270,7 +279,10 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	}
 	defer conn.Close()
 	if req.Operation == "run-command" {
-		return serveCommand(input, client, conn, req.TransportID)
+		return serveCommand(input, client, conn, req.TransportID, "")
+	}
+	if req.Operation == "run-adb-transfer" {
+		return adbFiles.run(input, client, conn, req.TransportID)
 	}
 	initial, err := open(conn, req)
 	if err != nil {
@@ -324,6 +336,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"com_capture":      stationuart.COMAvailable,
 		"ssh_terminal":     true,
 		"adb_command":      true,
+		"adb_transfer":     true,
 		"ssh_command":      true,
 		"terminal_control": true,
 	}); err != nil {
@@ -338,6 +351,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 	pending := make(chan struct{}, 64)
 	com := &comService{open: stationuart.OpenCOM, ports: make(map[string]stationuart.COMPort)}
 	sshCommand := &sshCommandService{connections: make(map[string]*sshCommandConnection)}
+	adbFiles := &adbFileService{}
 	for {
 		client, err := listener.Accept()
 		if errors.Is(err, net.ErrClosed) {
@@ -354,7 +368,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 				defer client.Close()
 				if err := serve(client, key, release, func() (net.Conn, error) {
 					return net.DialTimeout("tcp4", "127.0.0.1:5037", setupTimeout)
-				}, com, sshCommand); err != nil {
+				}, com, sshCommand, adbFiles); err != nil {
 					_ = client.SetWriteDeadline(time.Now().Add(time.Second))
 					_ = (frame{errorChannel, []byte(err.Error())}).write(client)
 				}

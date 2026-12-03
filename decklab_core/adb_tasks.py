@@ -10,6 +10,7 @@ import time
 
 from . import platform_tools
 from .adb_native import NativeAdbCommand
+from .adb_transfer_native import NativeAdbFileChannel
 from .api_contract import ADB_STDIN_MAX_BYTES, RESERVED_COMMAND_MAX_SECONDS
 from .board_cases import READ_IDENTITY, find_transport
 from .board_maintenance import maintenance_for
@@ -293,7 +294,7 @@ class AdbCommand(BoardCommand):
 
     @staticmethod
     def spawn(channel, command, input_stream):
-        if isinstance(channel, NativeAdbCommand):
+        if isinstance(channel, (NativeAdbCommand, NativeAdbFileChannel)):
             return channel.start(command, input_stream)
         return subprocess.Popen([*channel, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=input_stream, env={**os.environ, 'ADB_SERVER_SOCKET': platform_tools.LOCAL_ADB_SOCKET})

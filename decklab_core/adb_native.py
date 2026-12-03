@@ -40,6 +40,7 @@ class StationAdbWorker:
         self._com_supported = False
         self._ssh_supported = False
         self._adb_command_supported = False
+        self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._terminal_control_supported = False
 
@@ -49,6 +50,7 @@ class StationAdbWorker:
         self._com_supported = False
         self._ssh_supported = False
         self._adb_command_supported = False
+        self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._terminal_control_supported = False
         if process is None:
@@ -91,6 +93,7 @@ class StationAdbWorker:
                 self._com_supported = info.get('com_capture') is True
                 self._ssh_supported = info.get('ssh_terminal') is True
                 self._adb_command_supported = info.get('adb_command') is True
+                self._adb_transfer_supported = info.get('adb_transfer') is True
                 self._ssh_command_supported = info.get('ssh_command') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
@@ -112,6 +115,10 @@ class StationAdbWorker:
     def supports_adb_command(self, binary):
         self.bootstrap(binary)
         return self._adb_command_supported
+
+    def supports_adb_transfer(self, binary):
+        self.bootstrap(binary)
+        return self._adb_transfer_supported
 
     def supports_ssh_command(self, binary):
         self.bootstrap(binary)
