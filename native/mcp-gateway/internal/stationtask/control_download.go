@@ -89,7 +89,10 @@ func (d controlDownloadBinding) valid() bool {
 		candidate.RequireUART != slices.Contains(d.Ports, candidate.Endpoint)
 }
 
-func (binding boardTaskBinding) controlResources(serial string) []string {
+func (binding boardTaskBinding) controlResources(serial, connection string) []string {
+	if binding.SlotControl != nil {
+		return binding.SlotControl.resources(connection)
+	}
 	resources := boardResources(serial, binding.USBPort)
 	if binding.Download == nil {
 		return resources
@@ -106,12 +109,12 @@ func (binding boardTaskBinding) controlResources(serial string) []string {
 	return resources
 }
 
-func validateControlDownloadHolds(ctx context.Context, tx *sql.Tx, id, serial string, binding boardTaskBinding) error {
+func validateControlDownloadHolds(ctx context.Context, tx *sql.Tx, id, serial, connection string, binding boardTaskBinding) error {
 	holds, err := manualRecoveryHolds(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	expected := binding.controlResources(serial)
+	expected := binding.controlResources(serial, connection)
 	if len(holds) != len(expected) {
 		return controlDownloadHeld
 	}
@@ -235,11 +238,11 @@ func prepareControlDownload(ctx context.Context, tx *sql.Tx, req controlDownload
 	return saveControlDownload(ctx, tx, req.TaskID, download)
 }
 
-func issueControlDownload(ctx context.Context, tx *sql.Tx, id, serial string, binding boardTaskBinding, now float64) error {
+func issueControlDownload(ctx context.Context, tx *sql.Tx, id, serial, connection string, binding boardTaskBinding, now float64) error {
 	if binding.Download == nil || binding.Download.IssuedAt != 0 {
 		return controlDownloadStale
 	}
-	if err := validateControlDownloadHolds(ctx, tx, id, serial, binding); err != nil {
+	if err := validateControlDownloadHolds(ctx, tx, id, serial, connection, binding); err != nil {
 		return err
 	}
 	baseline, err := controlDownloadBaseline(ctx, tx, serial, binding.Download.Ports)
@@ -494,7 +497,7 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 				return controlDownloadReply{}, err
 			}
 		}
-		if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, binding); err != nil {
+		if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
 			return controlDownloadReply{}, err
 		}
 		changed := true

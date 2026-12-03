@@ -6,7 +6,7 @@ from .agent_grants import GrantRevoked
 from .board_maintenance import check_local_attachment
 from .board_ownership import BoardInputOwnership
 from .native_desktop_tasks import NativeDesktopTaskStore
-from .tasks import BOARD_CONTROL_TASK_KINDS, RegistryUnavailable, TaskError
+from .tasks import BOARD_CONTROL_TASK_KINDS, RegistryUnavailable, TASK_ID, TaskError
 from .transactions import TransactionError
 
 
@@ -46,9 +46,11 @@ class NativeBoardOwnership(BoardInputOwnership):
                     _LEASE_CODES.get(str(error), 'input-owned'))
             raise self._error(str(error), code, error.status) from error
 
-    def check_serial_access(self, serial, task_id=''):
-        if serial:
-            self._lease('serial-access', serial, 'service', '', task_id=task_id)
+    def check_serial_access(self, serial, task_id='', connection_id=''):
+        if not TASK_ID.fullmatch(connection_id):
+            connection_id = ''
+        if serial or connection_id:
+            self._lease('serial-access', serial, 'service', '', task_id=task_id, connection_id=connection_id)
 
     def current(self, serial):
         if not serial:

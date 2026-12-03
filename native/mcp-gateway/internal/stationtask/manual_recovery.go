@@ -53,10 +53,10 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 			operation.ExpectedUpdated = req.ExpectedUpdated
 		}
 		snapshot := recoverySnapshot{WorkerActive: req.WorkerActive, Operation: &operation}
-		var saved, metadata, serial sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT t.kind,t.state,t.updated,t.result,d.document,x.serial
+		var saved, metadata, serial, connection sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT t.kind,t.state,t.updated,t.result,d.document,x.serial,x.connection_id
 			FROM tasks t LEFT JOIN flash_details d ON d.task_id=t.id LEFT JOIN `+boardSingleTarget+`
-			WHERE t.id=?`, req.TaskID).Scan(&snapshot.Kind, &snapshot.State, &operation.Updated, &saved, &metadata, &serial)
+			WHERE t.id=?`, req.TaskID).Scan(&snapshot.Kind, &snapshot.State, &operation.Updated, &saved, &metadata, &serial, &connection)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, &QueueFailure{404, "task not found"}
 		}
@@ -68,7 +68,7 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		case boundBoardTaskKind(snapshot.Kind) && allowBoard:
 			// Legacy serial commands have no native dispatch document, but
 			// their single exact board hold still supports explicit recovery.
-			if !serial.Valid || serial.String == "" ||
+			if !serial.Valid || !metadata.Valid && serial.String == "" ||
 				(snapshot.Kind != serialBoardTask && !metadata.Valid) ||
 				(metadata.Valid && (json.Unmarshal([]byte(metadata.String), &binding) != nil ||
 					!binding.valid(serial.String, snapshot.Kind))) {
@@ -86,6 +86,10 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		}
 		operation.NeedsCleanup = bytes.Equal(bytes.TrimSpace(document["cleanup_confirmed"]), []byte("false"))
 		operation.Download = binding.ResolveDownload && binding.Download != nil
+		operation.SlotControl = binding.SlotControl != nil
+		if operation.SlotControl && !taskReceiptID.MatchString(connection.String) {
+			return false, missing
+		}
 		var previous struct {
 			Updated *float64 `json:"previous_updated"`
 			Reason  string   `json:"reason"`
@@ -110,7 +114,7 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		case "unready":
 			return false, unready
 		case "release":
-			expected := binding.controlResources(serial.String)
+			expected := binding.controlResources(serial.String, connection.String)
 			if len(plan.Resources) != len(expected) {
 				return false, unready
 			}

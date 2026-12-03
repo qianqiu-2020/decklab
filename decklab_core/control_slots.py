@@ -2,6 +2,7 @@
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from pathlib import PurePath
+import hashlib
 import secrets
 import threading
 import time
@@ -11,6 +12,10 @@ from .board_maintenance import maintenance_for
 from .hardware import HardwareBook
 from .tasks import TaskError
 from .transactions import transactions_for
+
+
+def _slot_digest(origin, key):
+    return hashlib.sha256((origin + '\0' + key).encode('utf-8')).hexdigest()
 
 
 def legacy_slots(document, url, inventory):
@@ -64,7 +69,7 @@ class ControlSlots:
         owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
         return owner if getattr(owner, 'supports_board', False) else None
 
-    def _apply(self, edited, revision, *, native_targets=None):
+    def _apply(self, edited, revision, *, native_targets=None, native_slots=()):
         active = HardwareBook(edited)
         document = {'version': 1, 'documents': {'hardware': edited}}
 
@@ -79,7 +84,7 @@ class ControlSlots:
             def commit(persist):
                 # Keep the file CAS and the live provider update in the same
                 # owner admission window. The callback cannot call the owner.
-                owner.commit_control_wiring(native_targets, lambda: activate(persist()))
+                owner.commit_control_wiring(native_targets, native_slots, lambda: activate(persist()))
 
             saved = self.settings.save(document, revision, commit=commit)
         else:
@@ -193,7 +198,9 @@ class ControlSlots:
             slots = conn['slots']
             # Replacing a controller credential also changes providers for
             # unchanged slots on that controller.
-            affected = {value['serial'] for value in slots.values()} if conn.get('secret_token') != token else set()
+            rotate = conn.get('secret_token') != token
+            affected = {value['serial'] for value in slots.values()} if rotate else set()
+            slot_keys = changes.keys() | slots.keys() | inventory.keys() if rotate else changes.keys()
             conn['secret_token'] = token
             assigned = set()
             for key, change in changes.items():
@@ -224,7 +231,8 @@ class ControlSlots:
             if affected & self.in_use or maintenance and any(maintenance.holds(sn) for sn in affected):
                 raise TaskError('所选板卡仍被任务占用，请结束后再改接线', 423)
             native_targets = {serial: serial in assigned for serial in sorted(affected)} if owner is not None else None
-            revision = self._apply(edited, snapshot['revision'], native_targets=native_targets)
+            native_slots = [_slot_digest(url, key) for key in sorted(slot_keys)] if owner is not None else ()
+            revision = self._apply(edited, snapshot['revision'], native_targets=native_targets, native_slots=native_slots)
             self.scans.pop(payload['scan'])
             return {'ok': True, 'revision': revision}
 

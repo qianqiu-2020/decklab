@@ -550,7 +550,7 @@ class NativeRegistryOwner:
             raise _unavailable()
         return reply
 
-    def commit_control_wiring(self, targets, commit):
+    def commit_control_wiring(self, targets, slots, commit):
         self._require_board_runtime()
 
         def consume(reply):
@@ -561,7 +561,7 @@ class NativeRegistryOwner:
         # The inherited owner has no other client. Consume the approval
         # before releasing its request lock, so later task/lease admissions
         # see the activated hardware configuration.
-        return self._call('check-control-wiring', {'targets': targets}, consume=consume)
+        return self._call('check-control-wiring', {'targets': targets, 'slots': slots}, consume=consume)
 
     def board_case_library(self, action, **params):
         self._require_board_runtime()

@@ -60,6 +60,7 @@ type boardAdmission struct {
 	Remote          *remoteBoardAdmission `json:"remote,omitempty"`
 	ResolveDownload bool                  `json:"resolve_flash_target,omitempty"`
 	CaseRun         *shellCaseAttempt     `json:"case_run,omitempty"`
+	SlotControl     *slotControlAdmission `json:"slot_control,omitempty"`
 }
 
 type boardRequestMatch struct {
@@ -92,6 +93,7 @@ type boardTaskBinding struct {
 	Download             *controlDownloadBinding `json:"control_download,omitempty"`
 	CaseRun              *shellCaseRunBinding    `json:"case_run,omitempty"`
 	RecoveryRequired     bool                    `json:"recovery_required,omitempty"`
+	SlotControl          *slotControlAdmission   `json:"slot_control,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -113,6 +115,15 @@ func validBoardCommandPort(kind, port, serial string) bool {
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
+	if binding.SlotControl != nil {
+		return serial == "" && kind == controlDownloadKind && binding.SlotControl.valid() &&
+			requestIDPattern.MatchString(binding.Attempt) && binding.LeaseID == "" && binding.LeaseRevision == 0 &&
+			binding.Remote == nil && binding.CaseRun == nil && binding.InputArtifact == "" &&
+			binding.USBPort == "" && !binding.Offline && !binding.ResolveDownload && binding.Download == nil
+	}
+	if serial == "" {
+		return false
+	}
 	leaseBound := boardLeaseID.MatchString(binding.LeaseID) && binding.LeaseRevision > 0
 	if kind == shellBoardTask {
 		return requestIDPattern.MatchString(binding.Attempt) && validBoardUSBPort(binding.USBPort, serial) &&
@@ -200,7 +211,18 @@ func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection str
 }
 
 func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktopAdmissionResult, error) {
-	if err := validateDesktopAdmission(req.desktopAdmission); err != nil {
+	admission := req.desktopAdmission
+	if req.SlotControl != nil {
+		if req.Kind != controlDownloadKind || req.Actor != "web" || req.Serial != "" ||
+			req.Proof != nil || req.Offline || req.ResolveDownload || req.Remote != nil ||
+			!req.SlotControl.valid() || !taskReceiptID.MatchString(req.ConnectionID) {
+			return desktopAdmissionResult{}, &QueueFailure{400, "invalid pending slot control target"}
+		}
+		// The ordinary validator still checks the actor, client, request ID,
+		// connection generation, digest and queue capacity.
+		admission.Serial = req.ConnectionID
+	}
+	if err := validateDesktopAdmission(admission); err != nil {
 		return desktopAdmissionResult{}, err
 	}
 	control := controlTaskKind(req.Kind)
@@ -225,10 +247,26 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		switch plan.Action {
 		case "replay":
-			if savedKind == req.Kind {
-				return desktopAdmissionResult{TaskID: plan.TaskID, Replayed: true}, nil
+			if savedKind != req.Kind {
+				return reply, boardRequestConflict()
 			}
-			return reply, boardRequestConflict()
+			if req.Kind == controlDownloadKind {
+				var origin, connection sql.NullString
+				err := tx.QueryRowContext(ctx, `SELECT
+					(SELECT json_extract(document,'$.slot_control') FROM flash_details WHERE task_id=?),
+					(SELECT connection_id FROM task_targets WHERE task_id=?)`, plan.TaskID, plan.TaskID).
+					Scan(&origin, &connection)
+				if err != nil {
+					return reply, err
+				}
+				var previous slotControlAdmission
+				if origin.Valid != (req.SlotControl != nil) || req.SlotControl != nil &&
+					(connection.String != req.ConnectionID || json.Unmarshal([]byte(origin.String), &previous) != nil ||
+						previous != *req.SlotControl) {
+					return reply, boardRequestConflict()
+				}
+			}
+			return desktopAdmissionResult{TaskID: plan.TaskID, Replayed: true}, nil
 		case "conflict":
 			return reply, boardRequestConflict()
 		case "stopping":
@@ -236,7 +274,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		case "busy":
 			return reply, &QueueFailure{429, "too many active tasks"}
 		}
-		if err := validateControlAttachment(ctx, tx, req.Serial, req.ConnectionID, req.Offline); err != nil {
+		if req.SlotControl != nil {
+			if err := req.SlotControl.validateTarget(ctx, tx, req.ConnectionID, ""); err != nil {
+				return reply, err
+			}
+		} else if err := validateControlAttachment(ctx, tx, req.Serial, req.ConnectionID, req.Offline); err != nil {
 			return reply, err
 		}
 		var caseRun *shellCaseRunBinding
@@ -251,12 +293,17 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			client = ""
 		}
 		now := desktopJournalTime()
-		if control || shell {
-			if err := checkControlLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now); err != nil {
+		// An unidentified UART has no board lease. Its previous slot
+		// occupant's lease was checked along with its identity above.
+		if req.SlotControl == nil {
+			if control || shell {
+				err = checkControlLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
+			} else {
+				err = requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
+			}
+			if err != nil {
 				return reply, err
 			}
-		} else if err := requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now); err != nil {
-			return reply, err
 		}
 		var desktopPending bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
@@ -268,10 +315,12 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		if desktopPending {
 			return reply, &QueueFailure{423, "board task is still active"}
 		}
-		if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {
+		resources := boardResources(req.Serial, req.USBPort)
+		if req.SlotControl != nil {
+			resources = req.SlotControl.resources(req.ConnectionID)
+		} else if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {
 			return reply, err
 		}
-		resources := boardResources(req.Serial, req.USBPort)
 		if req.USBPort != "" && !strings.HasPrefix(req.USBPort, "win-") {
 			endpoint := strings.Replace(req.USBPort, "-", ".", 1)
 			if err := flashEndpointAvailable(ctx, tx, endpoint, ""); err != nil {
@@ -297,7 +346,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			}
 		}
 		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote,
-			ResolveDownload: req.ResolveDownload, CaseRun: caseRun}
+			ResolveDownload: req.ResolveDownload, CaseRun: caseRun, SlotControl: req.SlotControl}
 		if req.Proof != nil {
 			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
 		}
@@ -312,7 +361,6 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			{`INSERT INTO tasks (id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested)
 				VALUES (?,?,?,?,'queued','{}','{"_task_outcome":"not-issued"}','',?,?,0)`,
 				[]any{plan.TaskID, req.Kind, req.Actor, client, now, now}},
-			{"INSERT INTO task_board_targets (task_id,serial) VALUES (?,?)", []any{plan.TaskID, req.Serial}},
 			{"INSERT INTO task_targets (task_id,serial,connection_id) VALUES (?,?,?)", []any{plan.TaskID, req.Serial, req.ConnectionID}},
 			{"INSERT INTO flash_requests (actor,request_id,input_digest,task_id) VALUES (?,?,?,?)",
 				[]any{req.Actor, req.RequestID, req.InputDigest, plan.TaskID}},
@@ -320,6 +368,12 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		for _, item := range writes {
 			if _, err := tx.ExecContext(ctx, item.statement, item.args...); err != nil {
+				return reply, err
+			}
+		}
+		if req.Serial != "" {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO task_board_targets(task_id,serial) VALUES(?,?)",
+				plan.TaskID, req.Serial); err != nil {
 				return reply, err
 			}
 		}
@@ -835,7 +889,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			var binding boardTaskBinding
 			stationTask := row.Kind == "image-download" || desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
 			if !stationTask {
-				if !boundBoardTaskKind(row.Kind) || !metadata.Valid || !serial.Valid || serial.String == "" ||
+				if !boundBoardTaskKind(row.Kind) || !metadata.Valid || !serial.Valid ||
 					json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String, row.Kind) {
 					return 0, &QueueFailure{409, "other unfinished tasks require the original registry owner"}
 				}

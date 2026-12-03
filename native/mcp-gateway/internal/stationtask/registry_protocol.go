@@ -100,7 +100,7 @@ type boardRegistryHandlers struct {
 	stopped         func(context.Context, string) (bool, error)
 	directory       func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
 	caseLibrary     func(context.Context, boardCaseLibraryRequest) (boardCaseLibraryReply, error)
-	checkWiring     func(context.Context, map[string]bool) error
+	checkWiring     func(context.Context, map[string]bool, []string) error
 	preferences     func(context.Context, devicePreferencesRequest) (devicePreferencesReply, error)
 	identity        func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
 	activity        func(context.Context) (stationActivity, error)
@@ -222,8 +222,8 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			caseLibrary: func(ctx context.Context, request boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
 				return handleBoardCaseLibrary(ctx, conn, request)
 			},
-			checkWiring: func(ctx context.Context, targets map[string]bool) error {
-				return checkControlWiring(ctx, conn, targets)
+			checkWiring: func(ctx context.Context, targets map[string]bool, slots []string) error {
+				return checkControlWiring(ctx, conn, targets, slots)
 			},
 			preferences: func(ctx context.Context, request devicePreferencesRequest) (devicePreferencesReply, error) {
 				return devicePreferences(ctx, conn, request)
@@ -918,11 +918,12 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		var req struct {
 			registryHeader
 			Targets map[string]bool `json:"targets"`
+			Slots   []string        `json:"slots"`
 		}
 		if board == nil || board.checkWiring == nil || decoder.Decode(&req) != nil {
 			return reply, nil
 		}
-		err := board.checkWiring(ctx, req.Targets)
+		err := board.checkWiring(ctx, req.Targets, req.Slots)
 		reply.WiringChecked = err == nil
 		return mutationReply(ctx, reply, err)
 	case "board-case-library":

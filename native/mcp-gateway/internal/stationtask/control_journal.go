@@ -245,6 +245,9 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				string(req.Progress), desktopJournalTime(), req.TaskID)
 			return err == nil, err
 		}
+		if req.Result != nil && binding.SlotControl != nil && !binding.SlotControl.matchesReceipt(after.Control) {
+			return false, invalid
+		}
 		var before controlReceipt
 		hasControl := value["control"] != nil
 		if hasControl && json.Unmarshal(value["control"], &before) != nil {
@@ -271,23 +274,32 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				(req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision) {
 				return false, deniedBoardLease("stale-lease")
 			}
-			if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline); err != nil {
-				return false, err
-			}
-			if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
-				return false, err
-			}
-			var held int
-			err := tx.QueryRowContext(ctx, `SELECT 1 FROM flash_resource_holds
-				WHERE resource=? AND task_id=? AND state='active'`, "board:"+serial, req.TaskID).Scan(&held)
-			if errors.Is(err, sql.ErrNoRows) {
-				return false, &QueueFailure{423, "hardware task no longer owns its board"}
-			}
-			if err != nil {
-				return false, err
+			if binding.SlotControl != nil {
+				if err := binding.SlotControl.validateTarget(ctx, tx, connection, req.TaskID); err != nil {
+					return false, err
+				}
+				if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
+					return false, err
+				}
+			} else {
+				if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline); err != nil {
+					return false, err
+				}
+				if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
+					return false, err
+				}
+				var held int
+				err := tx.QueryRowContext(ctx, `SELECT 1 FROM flash_resource_holds
+					WHERE resource=? AND task_id=? AND state='active'`, "board:"+serial, req.TaskID).Scan(&held)
+				if errors.Is(err, sql.ErrNoRows) {
+					return false, &QueueFailure{423, "hardware task no longer owns its board"}
+				}
+				if err != nil {
+					return false, err
+				}
 			}
 			if binding.ResolveDownload {
-				if err := issueControlDownload(ctx, tx, req.TaskID, serial, binding, now); err != nil {
+				if err := issueControlDownload(ctx, tx, req.TaskID, serial, connection, binding, now); err != nil {
 					return false, err
 				}
 			}
@@ -333,7 +345,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				return false, err
 			}
 		case "complete":
-			if req.Result == nil || req.Outcome != "" || outcome != "acknowledged" || !before.Acknowledged ||
+			if binding.SlotControl != nil || req.Result == nil || req.Outcome != "" || outcome != "acknowledged" || !before.Acknowledged ||
 				binding.ControlCleanupFailed || !after.completed(action) {
 				return false, &QueueFailure{409, "hardware task has no matching controller acknowledgement"}
 			}
@@ -401,7 +413,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			state, string(encoded), now, message, req.TaskID); err != nil {
 			return false, err
 		}
-		if audit != "" {
+		if audit != "" && serial != "" {
 			if err := boardLeaseEvent(ctx, tx, boardLeaseRequest{Serial: serial, Actor: actor}, now, audit, action); err != nil {
 				return false, err
 			}

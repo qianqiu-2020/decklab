@@ -14,6 +14,7 @@ type operationRecovery struct {
 	SameReason      bool     `json:"same_reason"`
 	NeedsCleanup    bool     `json:"needs_cleanup"`
 	Download        bool     `json:"controlled_download,omitempty"`
+	SlotControl     bool     `json:"slot_control"`
 }
 
 type flashRecovery struct {
@@ -76,7 +77,9 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 			board := strings.HasPrefix(hold.Resource, "board:")
 			download := row.Kind == controlDownloadKind && operation.Download &&
 				(strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
-			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download) {
+			slot := row.Kind == controlDownloadKind && operation.SlotControl &&
+				(strings.HasPrefix(hold.Resource, "control-slot:") || strings.HasPrefix(hold.Resource, "control-uart:"))
+			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot) {
 				return recoveryPlan{Action: "unready"}
 			}
 			if board {

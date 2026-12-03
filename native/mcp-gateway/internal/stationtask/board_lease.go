@@ -93,7 +93,8 @@ func validBoardLeaseProof(proof *boardLeaseProof) bool {
 }
 
 func validateBoardLeaseRequest(req boardLeaseRequest) error {
-	if req.Serial == "" || len(req.Serial) > 100 || req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 ||
+	pendingUART := req.Action == "serial-access" && taskReceiptID.MatchString(req.ConnectionID)
+	if req.Serial == "" && !pendingUART || len(req.Serial) > 100 || req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 ||
 		utf8.RuneCountInString(req.ClientID) > 80 || utf8.RuneCountInString(req.ConnectionID) > 80 {
 		return &QueueFailure{400, "invalid execution lease target"}
 	}
@@ -111,7 +112,8 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 			return &QueueFailure{400, "recovery requires the lease generation, stop confirmation and reason"}
 		}
 	case "serial-access":
-		if req.Actor != "service" || req.Proof != nil || (req.TaskID != "" && !taskReceiptID.MatchString(req.TaskID)) {
+		if req.Actor != "service" || req.Proof != nil || (req.TaskID != "" && !taskReceiptID.MatchString(req.TaskID)) ||
+			(req.ConnectionID != "" && !pendingUART) {
 			return &QueueFailure{400, "invalid serial maintenance check"}
 		}
 	case "release", "check", "status":
@@ -479,6 +481,9 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
 		if req.Action == "serial-access" {
+			if err := checkPendingSlotUART(ctx, tx, req.ConnectionID, req.TaskID); err != nil || req.Serial == "" {
+				return boardLeaseReply{}, err
+			}
 			return boardLeaseReply{}, checkBoardHoldsExcept(ctx, tx, req.Serial, req.TaskID)
 		}
 		now := desktopJournalTime()

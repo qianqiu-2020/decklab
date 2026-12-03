@@ -1,0 +1,106 @@
+package stationtask
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"unicode"
+)
+
+// slotControlAdmission identifies a controller slot and the previous board,
+// if any. The pending UART generation is the task's connection_id. It is
+// deliberately not treated as an enrolled board.
+type slotControlAdmission struct {
+	SlotDigest  string `json:"slot_digest"`
+	PriorSerial string `json:"prior_serial"`
+	Controller  string `json:"controller"`
+	SlotNumber  int    `json:"slot_number"`
+}
+
+func (slot slotControlAdmission) valid() bool {
+	return desktopDigest.MatchString(slot.SlotDigest) &&
+		(slot.PriorSerial == "" || validRegistrySerial(slot.PriorSerial)) &&
+		slot.Controller != "" && len(slot.Controller) <= 2048 && !strings.ContainsFunc(slot.Controller, unicode.IsControl) &&
+		slot.SlotNumber >= 0 && slot.SlotNumber <= 4
+}
+
+func (slot slotControlAdmission) resources(connection string) []string {
+	resources := []string{"control-uart:" + connection, "control-slot:" + slot.SlotDigest}
+	if slot.PriorSerial != "" {
+		resources = append(resources, "board:"+slot.PriorSerial)
+	}
+	return resources
+}
+
+func (slot slotControlAdmission) matchesReceipt(receipt controlReceipt) bool {
+	return receipt.Provider == "home-assistant" && receipt.Controller == slot.Controller &&
+		receipt.Slot != nil && *receipt.Slot == slot.SlotNumber
+}
+
+func (slot slotControlAdmission) validateTarget(ctx context.Context, tx *sql.Tx, connection, taskID string) error {
+	changed := &QueueFailure{409, "pending UART or previous slot identity changed"}
+	if !taskReceiptID.MatchString(connection) {
+		return changed
+	}
+	var bound bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connection_identities WHERE connection_id=?)`, connection).
+		Scan(&bound)
+	if err != nil {
+		return err
+	}
+	if bound {
+		return changed
+	}
+	var busy bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_targets x JOIN tasks t ON t.id=x.task_id
+		WHERE x.connection_id=? AND t.id<>? AND t.state IN ('queued','running'))`, connection, taskID).Scan(&busy)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return &QueueFailure{423, "pending UART already has an active task"}
+	}
+	if slot.PriorSerial == "" {
+		return nil
+	}
+	var known, leased bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?
+		AND NOT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)),
+		EXISTS(SELECT 1 FROM board_input_owners WHERE serial=? AND state!='released')`,
+		slot.PriorSerial, slot.PriorSerial, slot.PriorSerial).Scan(&known, &leased)
+	if err != nil {
+		return err
+	}
+	if !known {
+		return changed
+	}
+	if leased {
+		return &QueueFailure{423, "previous board still has an execution lease"}
+	}
+	if taskID == "" {
+		return boardLeaseIdle(ctx, tx, slot.PriorSerial)
+	}
+	return checkBoardHoldsExcept(ctx, tx, slot.PriorSerial, taskID)
+}
+
+// Reads are allowed for observers. A writer to this UART must be the
+// running task that reserved this exact pending attachment.
+func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID string) error {
+	if connection == "" {
+		return nil
+	}
+	var held bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds h
+		WHERE h.resource=? AND NOT (h.task_id=? AND h.state='active' AND EXISTS(
+			SELECT 1 FROM tasks t JOIN flash_details d ON d.task_id=t.id
+			WHERE t.id=h.task_id AND t.kind=? AND t.state='running'
+			AND json_type(d.document,'$.slot_control')='object'
+		)))`, "control-uart:"+connection, taskID, controlDownloadKind).Scan(&held)
+	if err != nil {
+		return err
+	}
+	if held {
+		return &QueueFailure{423, "pending UART is reserved for slot identification"}
+	}
+	return nil
+}

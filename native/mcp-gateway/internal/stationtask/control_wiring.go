@@ -10,8 +10,9 @@ import (
 
 // Check the entire proposed change before the collector commits WebSettings.
 // The host keeps the private registry request locked through activation.
-func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]bool) error {
-	if targets == nil || len(targets) > 8192 {
+func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]bool, slots []string) error {
+	if targets == nil || len(targets) > 8192 || len(slots) > 8192 ||
+		slices.ContainsFunc(slots, func(digest string) bool { return !desktopDigest.MatchString(digest) }) {
 		return &QueueFailure{400, "槽位变更无效"}
 	}
 	for serial, assigning := range targets {
@@ -22,6 +23,17 @@ func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]
 		}
 	}
 	_, err := desktopTransaction(ctx, conn, func(tx *sql.Tx) (bool, error) {
+		for _, slot := range slots {
+			var held bool
+			err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM flash_resource_holds WHERE resource=?)",
+				"control-slot:"+slot).Scan(&held)
+			if err != nil {
+				return false, err
+			}
+			if held {
+				return false, &QueueFailure{423, "所选槽位正在识别新板或等待恢复"}
+			}
+		}
 		for _, serial := range slices.Sorted(maps.Keys(targets)) {
 			if targets[serial] {
 				var known bool
