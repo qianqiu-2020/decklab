@@ -24,7 +24,7 @@ _ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404:
            409: 'task request conflict', 413: 'task query response too large'}
 _INPUT_ERRORS = {'invalid task query', 'invalid task actor', 'invalid flash request ID', 'invalid task pagination',
                  'invalid task target serial', 'invalid flash target filter', 'invalid task connection',
-                 'select a task ID or request ID, not both'}
+                 'select a task ID or request ID, not both', 'invalid fleet allocation'}
 _BOARD_DENIALS = frozenset((
     'execution lease is stale', 'execution lease requires recovery', 'board execution is owned by another client',
     'current execution lease is required', 'board operation or recovery hold is active', 'board task is still active',
@@ -262,7 +262,7 @@ class NativeRegistryOwner:
                         'flash request ID was already used with different input', 'board connection identity changed',
                         'task changed before dispatch', 'operation changed or its worker has not stopped',
                         'task has no operation cleanup recovery', 'operation recovery resources changed',
-                        'task recovery resources changed')
+                        'task recovery resources changed', 'fleet allocation deadline passed')
                     known_identity = (operation == 'board-identity' and status in (400, 409)
                                       and isinstance(detail, str) and detail in _BOARD_IDENTITY_ERRORS)
                     if not (known_input or known_conflict or known_identity):

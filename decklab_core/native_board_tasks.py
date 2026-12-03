@@ -12,6 +12,7 @@ from .transactions import TransactionError
 
 _LEASE_CODES = {'execution lease is stale': 'stale-lease', 'execution lease requires recovery': 'lease-recovery',
                 'current execution lease is required': 'lease-required',
+                'invalid fleet allocation': 'invalid-lease', 'fleet allocation deadline passed': 'not-issued',
                 'board operation or recovery hold is active': 'busy', 'board task is still active': 'busy'}
 
 
@@ -68,19 +69,27 @@ class NativeBoardOwnership(BoardInputOwnership):
                     scoped_client if client_id is None else client_id, proof=proof, required=required)
 
     def claim(self, serial, actor, client_id='', ttl=300, *, fleet_claim=None, connection_id=''):
-        if fleet_claim is not None:
-            raise self._error('native board runtime does not accept fleet claims', 'lease-worker-unavailable', 503)
         self._ttl(ttl)
-        board = self.manager.boards.get(serial)
-        device = board.connection if board is not None else None
-        if device is None or not device.present or device.stop.is_set():
-            raise self._error('执行占用需要当前在线板卡', 'not-found', 404)
+        fields = {}
         with self.manager.tasks._lock:
+            board = self.manager.boards.get(serial)
+            device = board.connection if board is not None else None
+            if device is None or not device.present or device.stop.is_set():
+                raise self._error('执行占用需要当前在线板卡', 'not-found', 404)
+            if fleet_claim is not None:
+                if connection_id != device.connection_id:
+                    raise self._error('分配目标连接已变化', 'stale-lease', 409)
+                fields['fleet_claim'] = fleet_claim
             try:
                 check_local_attachment(self.manager, serial, actor, client_id)
             except TaskError as error:
-                raise self._error(str(error), 'busy', error.status) from error
-            lease = self._lease('claim', serial, actor, client_id, ttl=ttl, connection_id=device.connection_id)
+                if fleet_claim is None:
+                    raise self._error(str(error), 'busy', error.status) from error
+                fields['local_busy'] = True
+            if (board.connection is not device or not device.present or device.stop.is_set()
+                    or fleet_claim is not None and connection_id != device.connection_id):
+                raise self._error('分配目标连接已变化', 'stale-lease', 409)
+            lease = self._lease('claim', serial, actor, client_id, ttl=ttl, connection_id=device.connection_id, **fields)
         return {'ok': True, **lease}
 
     def renew(self, serial, actor, client_id, proof, ttl=300):

@@ -14,18 +14,19 @@ import (
 type boardLeaseProof = stationlease.Proof
 
 type boardLeaseRequest struct {
-	Action             string           `json:"action"`
-	Serial             string           `json:"serial"`
-	ConnectionID       string           `json:"connection_id"`
-	Actor              string           `json:"actor"`
-	ClientID           string           `json:"client_id"`
-	TTL                int              `json:"ttl"`
-	Proof              *boardLeaseProof `json:"proof"`
-	Required           bool             `json:"required"`
-	Stopped            bool             `json:"stopped"`
-	Reason             string           `json:"reason"`
-	ExpectedGeneration int64            `json:"expected_generation"`
-	LocalBusy          bool             `json:"local_busy"`
+	Action             string                   `json:"action"`
+	Serial             string                   `json:"serial"`
+	ConnectionID       string                   `json:"connection_id"`
+	Actor              string                   `json:"actor"`
+	ClientID           string                   `json:"client_id"`
+	TTL                int                      `json:"ttl"`
+	Proof              *boardLeaseProof         `json:"proof"`
+	FleetClaim         *stationlease.Allocation `json:"fleet_claim"`
+	Required           bool                     `json:"required"`
+	Stopped            bool                     `json:"stopped"`
+	Reason             string                   `json:"reason"`
+	ExpectedGeneration int64                    `json:"expected_generation"`
+	LocalBusy          bool                     `json:"local_busy"`
 }
 
 type boardLeasePublic struct {
@@ -57,6 +58,7 @@ type boardLeaseExpiry struct{ *QueueFailure }
 func (failure *boardLeaseExpiry) Unwrap() error { return failure.QueueFailure }
 
 var boardLeaseID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var fleetLeaseToken = regexp.MustCompile(`^[a-zA-Z0-9_-]{43}$`)
 var boardGrantActor = regexp.MustCompile(`^shared-agent/[0-9a-f]{16}$`)
 
 func fenceBoardActor(ctx context.Context, db *sql.Conn, actor string) (bool, error) {
@@ -120,7 +122,13 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 	if req.Action == "claim" && (req.ConnectionID == "" || req.Proof != nil) {
 		return &QueueFailure{400, "invalid execution lease target"}
 	}
-	if req.LocalBusy && req.Action != "recover" {
+	if allocation := req.FleetClaim; allocation != nil &&
+		(req.Action != "claim" || !strings.HasPrefix(req.Actor, "fleet/") ||
+			!boardLeaseID.MatchString(allocation.ID) || !fleetLeaseToken.MatchString(allocation.Token) ||
+			allocation.ExpiresBefore < 0) {
+		return &QueueFailure{400, "invalid fleet allocation"}
+	}
+	if req.LocalBusy && req.Action != "recover" && req.FleetClaim == nil {
 		return &QueueFailure{400, "invalid execution lease action"}
 	}
 	if len(req.Reason) > 2048 || (req.Proof != nil && strings.Contains(req.Reason, req.Proof.Token)) {
@@ -166,7 +174,7 @@ func leasePolicy(req boardLeaseRequest, row *boardLeaseRow, now float64) (statio
 		owner = &row.Owner
 	}
 	return stationlease.DecideLocal(stationlease.LocalRequest{Action: req.Action, Owner: owner,
-		Actor: req.Actor, ClientID: req.ClientID, Proof: req.Proof, Now: now, TTL: req.TTL,
+		Actor: req.Actor, ClientID: req.ClientID, Proof: req.Proof, Allocation: req.FleetClaim, Now: now, TTL: req.TTL,
 		Stopped: req.Stopped && strings.TrimSpace(req.Reason) != ""})
 }
 
@@ -251,6 +259,15 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 	if req.Action == "status" {
 		return reply, nil
 	}
+	if req.FleetClaim != nil {
+		replayed, found, err := replayFleetBoardLease(ctx, tx, req, row, now)
+		if found || err != nil {
+			return replayed, err
+		}
+		if req.LocalBusy {
+			return boardLeaseReply{}, &QueueFailure{423, "board operation or recovery hold is active"}
+		}
+	}
 	decision, err := leasePolicy(req, row, now)
 	if err != nil {
 		return boardLeaseReply{}, err
@@ -259,6 +276,8 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 	case "allow", "issued":
 	case "already-released":
 		return boardLeaseReply{}, nil
+	case "not-issued":
+		return boardLeaseReply{}, &QueueFailure{409, "fleet allocation deadline passed"}
 	default:
 		return boardLeaseReply{}, deniedBoardLease(decision.Code)
 	}
@@ -275,6 +294,15 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 			return boardLeaseReply{}, err
 		}
 		proof := decision.Proof
+		if allocation := req.FleetClaim; allocation != nil {
+			if decision.Expires <= desktopJournalTime() {
+				return boardLeaseReply{}, &QueueFailure{409, "fleet allocation deadline passed"}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO fleet_claims(id,serial,connection_id,actor,generation)
+				VALUES(?,?,?,?,?)`, proof.ID, req.Serial, req.ConnectionID, req.Actor, proof.Generation); err != nil {
+				return boardLeaseReply{}, err
+			}
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO board_input_owners
 			(serial,id,actor,client_id,generation,token_hash,state,expires,updated) VALUES (?,?,?,?,?,?,'active',?,?)
 			ON CONFLICT(serial) DO UPDATE SET id=excluded.id,actor=excluded.actor,client_id=excluded.client_id,
@@ -300,6 +328,33 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 		return boardLeaseReply{}, releaseBoardLease(ctx, tx, req, row, now)
 	}
 	return reply, nil
+}
+
+func replayFleetBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row *boardLeaseRow,
+	now float64) (boardLeaseReply, bool, error) {
+	var serial, connection, actor string
+	var generation int64
+	err := tx.QueryRowContext(ctx, `SELECT serial,connection_id,actor,generation FROM fleet_claims WHERE id=?`,
+		req.FleetClaim.ID).Scan(&serial, &connection, &actor, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return boardLeaseReply{}, false, nil
+	}
+	if err != nil {
+		return boardLeaseReply{}, false, err
+	}
+	if serial != req.Serial || connection != req.ConnectionID || actor != req.Actor ||
+		row == nil || row.State != "active" {
+		return boardLeaseReply{}, true, deniedBoardLease("stale-lease")
+	}
+	proof := &boardLeaseProof{ID: req.FleetClaim.ID, Generation: generation, Token: req.FleetClaim.Token}
+	decision, err := leasePolicy(boardLeaseRequest{Action: "check", Actor: req.Actor, Proof: proof}, row, now)
+	if err != nil {
+		return boardLeaseReply{}, true, err
+	}
+	if decision.Code != "allow" {
+		return boardLeaseReply{}, true, deniedBoardLease("stale-lease")
+	}
+	return boardLeaseReply{InputOwner: publicBoardLease(serial, row), ExecutionLease: proof}, true, nil
 }
 
 func releaseBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row *boardLeaseRow, now float64) error {

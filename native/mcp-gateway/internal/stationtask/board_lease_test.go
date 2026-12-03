@@ -9,7 +9,72 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationlease"
 )
+
+func TestFleetClaimReplaysOnlyTheOriginalLiveLease(t *testing.T) {
+	conn, req := boardLeaseFixture(t)
+	ctx := t.Context()
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE fleet_claims(
+		id TEXT PRIMARY KEY, serial TEXT NOT NULL, connection_id TEXT NOT NULL, actor TEXT NOT NULL, generation INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	req.Actor = "fleet/fixture/allocation"
+	grant := stationlease.Allocation{ID: strings.Repeat("b", 32), Token: strings.Repeat("t", 43),
+		ExpiresBefore: int64(desktopJournalTime()) - 1}
+	req.FleetClaim = &grant
+	_, err := mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 409)
+	grant.ExpiresBefore = int64(desktopJournalTime()) + 45
+	req.LocalBusy = true
+	_, err = mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 423)
+	req.LocalBusy = false
+	issued, err := mutateBoardLease(ctx, conn, req)
+	if err != nil || issued.ExecutionLease == nil || issued.InputOwner == nil ||
+		issued.ExecutionLease.ID != grant.ID || issued.ExecutionLease.Token != grant.Token ||
+		issued.InputOwner.Expires > float64(grant.ExpiresBefore) {
+		t.Fatalf("unexpected fleet claim: %+v %v", issued, err)
+	}
+	req.LocalBusy = true
+	replayed, err := mutateBoardLease(ctx, conn, req)
+	if err != nil || replayed.ExecutionLease == nil || replayed.InputOwner == nil ||
+		*replayed.ExecutionLease != *issued.ExecutionLease || *replayed.InputOwner != *issued.InputOwner {
+		t.Fatalf("exact replay must keep the original receipt: %+v %v", replayed, err)
+	}
+	req.LocalBusy = false
+	for _, change := range []func(*boardLeaseRequest){
+		func(retry *boardLeaseRequest) { retry.ConnectionID = "replacement" },
+		func(retry *boardLeaseRequest) { retry.Actor = "fleet/other/allocation" },
+		func(retry *boardLeaseRequest) { retry.FleetClaim.Token = strings.Repeat("x", 43) },
+	} {
+		retry, copy := req, grant
+		retry.FleetClaim = &copy
+		change(&retry)
+		_, err := mutateBoardLease(ctx, conn, retry)
+		checkDesktopFailure(t, err, 423)
+	}
+	if _, err := mutateBoardLease(ctx, conn, boardLeaseRequest{Action: "release", Serial: req.Serial,
+		Actor: req.Actor, Proof: issued.ExecutionLease}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 423)
+	var allocationID, hash string
+	var claims int
+	if err := conn.QueryRowContext(ctx, "SELECT id FROM fleet_claims").Scan(&allocationID); err != nil ||
+		allocationID != grant.ID {
+		t.Fatalf("original allocation was lost on release: %s %v", allocationID, err)
+	}
+	if err := conn.QueryRowContext(ctx, "SELECT token_hash FROM board_input_owners").Scan(&hash); err != nil ||
+		len(hash) != 64 || hash == grant.Token {
+		t.Fatalf("the claim did not store a credential hash: %v", err)
+	}
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM events WHERE action='input-claim-board'").Scan(&claims); err != nil || claims != 1 {
+		t.Fatalf("expected one durable claim event: %d %v", claims, err)
+	}
+}
 
 func boardLeaseFixture(t *testing.T) (*sql.Conn, boardLeaseRequest) {
 	t.Helper()
