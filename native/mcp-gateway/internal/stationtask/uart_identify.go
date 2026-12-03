@@ -222,7 +222,7 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 				binding.Association.Reason != req.ConflictResolution.Reason {
 				return nil, staleUARTAssociation
 			}
-			if err := checkBoardHoldsExcept(ctx, tx, req.Serial, id); err != nil {
+			if err := checkBoardHoldsExcept(ctx, tx, req.Serial, id, row.Connection); err != nil {
 				return nil, err
 			}
 		} else {
