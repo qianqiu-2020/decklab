@@ -168,6 +168,16 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		if err := requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now); err != nil {
 			return reply, err
 		}
+		var desktopPending bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM tasks t JOIN task_targets x ON x.task_id=t.id
+			WHERE t.kind=? AND t.state IN ('queued','running') AND x.serial=?)`,
+			desktopTaskKind, req.Serial).Scan(&desktopPending); err != nil {
+			return reply, err
+		}
+		if desktopPending {
+			return reply, &QueueFailure{423, "board task is still active"}
+		}
 		resources := boardResources(req.Serial, req.USBPort)
 		for _, name := range resources {
 			var held int
@@ -504,6 +514,15 @@ func finishBoardHolds(ctx context.Context, tx *sql.Tx, taskID string, now float6
 // RecoverBoard runs before task intake. The candidate may only repair its own
 // unfinished tasks and must never replay a command or retain a live old lease.
 func RecoverBoard(ctx context.Context, db *sql.Conn) (int, error) {
+	return recoverStationTasks(ctx, db, false)
+}
+
+// RecoverStation recovers both task families before serving either runtime.
+func RecoverStation(ctx context.Context, db *sql.Conn) (int, error) {
+	return recoverStationTasks(ctx, db, true)
+}
+
+func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool) (int, error) {
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (int, error) {
 		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.kind,t.state,t.result,d.document,x.serial
 			FROM tasks t LEFT JOIN flash_details d ON d.task_id=t.id LEFT JOIN `+boardSingleTarget+`
@@ -525,15 +544,20 @@ func RecoverBoard(ctx context.Context, db *sql.Conn) (int, error) {
 				return 0, err
 			}
 			var binding boardTaskBinding
-			if row.Kind != adbBoardTask || !metadata.Valid || !serial.Valid || serial.String == "" ||
-				json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String) {
-				return 0, &QueueFailure{409, "other unfinished tasks require the original registry owner"}
+			if row.Kind != desktopTaskKind || !desktopEnabled {
+				if row.Kind != adbBoardTask || !metadata.Valid || !serial.Valid || serial.String == "" ||
+					json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String) {
+					return 0, &QueueFailure{409, "other unfinished tasks require the original registry owner"}
+				}
 			}
 			value, err := readJournalResult(saved)
 			if err != nil {
 				return 0, err
 			}
-			row.Outcome, row.CleanupConfirmed = journalOutcome(value), boardCleanup(value)
+			row.Outcome = journalOutcome(value)
+			if row.Kind == adbBoardTask {
+				row.CleanupConfirmed = boardCleanup(value)
+			}
 			plan, err := decide(row)
 			if err != nil {
 				return 0, err
@@ -543,7 +567,7 @@ func RecoverBoard(ctx context.Context, db *sql.Conn) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-			pending = append(pending, recovery{id, string(encoded), plan.Hold == "release" &&
+			pending = append(pending, recovery{id, string(encoded), row.Kind == adbBoardTask && plan.Hold == "release" &&
 				(!binding.Issued || (row.CleanupConfirmed != nil && *row.CleanupConfirmed))})
 		}
 		if err := rows.Err(); err != nil {

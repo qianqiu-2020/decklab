@@ -43,10 +43,11 @@ type registryReply struct {
 	Version  int    `json:"version"`
 	Sequence uint64 `json:"sequence"`
 	ReceiptReply
-	Changed  *bool  `json:"changed,omitempty"`
-	TaskID   string `json:"task_id,omitempty"`
-	Replayed *bool  `json:"replayed,omitempty"`
-	Stopped  *bool  `json:"stopped,omitempty"`
+	Changed          *bool  `json:"changed,omitempty"`
+	TaskID           string `json:"task_id,omitempty"`
+	Replayed         *bool  `json:"replayed,omitempty"`
+	Stopped          *bool  `json:"stopped,omitempty"`
+	IdentityConflict *bool  `json:"identity_conflict,omitempty"`
 	*boardLeaseReply
 	BoardMatch *boardRequestMatchReply `json:"-"`
 }
@@ -56,9 +57,10 @@ type boardRequestMatchReply struct {
 }
 
 type desktopRegistryHandlers struct {
-	accept  func(context.Context, desktopAdmission) (desktopAdmissionResult, error)
-	change  func(context.Context, desktopTransition) (bool, error)
-	stopped func(context.Context, string) (bool, error)
+	accept           func(context.Context, desktopAdmission) (desktopAdmissionResult, error)
+	change           func(context.Context, desktopTransition) (bool, error)
+	stopped          func(context.Context, string) (bool, error)
+	identityConflict func(context.Context, string) (bool, error)
 }
 
 type boardRegistryHandlers struct {
@@ -85,79 +87,99 @@ func ServeRegistry(ctx context.Context, input io.Reader, output io.Writer, conn 
 // ServeDesktopRegistry serves the desktop task writer after startup has run
 // RecoverDesktop and established exclusive ownership.
 func ServeDesktopRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
-	if conn == nil {
-		return errors.New("registry owner connection required")
-	}
-	return serveRegistryWithDesktop(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {
-		return ReadReceipt(ctx, conn, query)
-	}, func(ctx context.Context, request QueueRequest) (bool, error) {
-		var kind string
-		err := conn.QueryRowContext(ctx, "SELECT kind FROM tasks WHERE id=?", request.TaskID).Scan(&kind)
-		if errors.Is(err, sql.ErrNoRows) || (err == nil && kind != desktopTaskKind) {
-			return false, &QueueFailure{404, "task not found"}
-		}
-		if err != nil {
-			return false, err
-		}
-		// Frames are dispatched serially on the sole pinned connection.
-		// Desktop inputs must persist dispatch separately from claiming.
-		if request.Operation == "claim" {
-			request.TracksOutcome = true
-		}
-		return Schedule(ctx, conn, request)
-	}, &desktopRegistryHandlers{
-		accept: func(ctx context.Context, request desktopAdmission) (desktopAdmissionResult, error) {
-			return acceptDesktop(ctx, conn, request)
-		},
-		change: func(ctx context.Context, request desktopTransition) (bool, error) {
-			return changeDesktop(ctx, conn, request)
-		},
-		stopped: func(ctx context.Context, actor string) (bool, error) {
-			return actorStopped(ctx, conn, actor)
-		},
-	})
+	return serveTaskRegistry(ctx, input, output, conn, true, false)
 }
 
 // ServeBoardRegistry allows the bounded board task and local lease transactions
 // only after the owner has pinned its registry and finished RecoverBoard.
 func ServeBoardRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
+	return serveTaskRegistry(ctx, input, output, conn, false, true)
+}
+
+// ServeStationRegistry exposes both runtime task families on the same connection.
+func ServeStationRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
+	return serveTaskRegistry(ctx, input, output, conn, true, true)
+}
+
+func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn,
+	desktopEnabled, boardEnabled bool) error {
 	if conn == nil {
 		return errors.New("registry owner connection required")
+	}
+	var desktop *desktopRegistryHandlers
+	if desktopEnabled {
+		desktop = &desktopRegistryHandlers{
+			accept: func(ctx context.Context, request desktopAdmission) (desktopAdmissionResult, error) {
+				return acceptDesktopTask(ctx, conn, request, boardEnabled)
+			},
+			change: func(ctx context.Context, request desktopTransition) (bool, error) {
+				return changeDesktopTask(ctx, conn, request, boardEnabled)
+			},
+			stopped: func(ctx context.Context, actor string) (bool, error) {
+				return actorStopped(ctx, conn, actor)
+			},
+			identityConflict: func(ctx context.Context, serial string) (bool, error) {
+				var conflict bool
+				err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)",
+					serial).Scan(&conflict)
+				return conflict, err
+			},
+		}
+	}
+	var board *boardRegistryHandlers
+	if boardEnabled {
+		board = &boardRegistryHandlers{
+			accept: func(ctx context.Context, request boardAdmission) (desktopAdmissionResult, error) {
+				return acceptBoard(ctx, conn, request)
+			},
+			change: func(ctx context.Context, request boardTransition) (bool, error) {
+				return changeBoard(ctx, conn, request)
+			},
+			lease: func(ctx context.Context, request boardLeaseRequest) (boardLeaseReply, error) {
+				return mutateBoardLease(ctx, conn, request)
+			},
+			match: func(ctx context.Context, request boardRequestMatch) (*string, error) {
+				return matchBoardRequest(ctx, conn, request)
+			},
+		}
 	}
 	return serveRegistryWithRuntime(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {
 		return ReadReceipt(ctx, conn, query)
 	}, func(ctx context.Context, request QueueRequest) (bool, error) {
-		var document, serial string
-		err := conn.QueryRowContext(ctx, `SELECT d.document,x.serial FROM tasks t JOIN flash_details d ON d.task_id=t.id
-			JOIN `+boardSingleTarget+` WHERE t.id=? AND t.kind=?`, request.TaskID, adbBoardTask).Scan(&document, &serial)
+		var kind string
+		err := conn.QueryRowContext(ctx, "SELECT kind FROM tasks WHERE id=?", request.TaskID).Scan(&kind)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, &QueueFailure{404, "task not found"}
 		}
 		if err != nil {
 			return false, err
 		}
-		var binding boardTaskBinding
-		if json.Unmarshal([]byte(document), &binding) != nil || !binding.valid(serial) {
+		switch {
+		case kind == desktopTaskKind && desktopEnabled:
+		case kind == adbBoardTask && boardEnabled:
+			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
+				return false, err
+			}
+		default:
 			return false, &QueueFailure{404, "task not found"}
 		}
+		// Both execution handlers persist dispatch separately from claiming.
 		if request.Operation == "claim" {
 			request.TracksOutcome = true
 		}
 		return Schedule(ctx, conn, request)
-	}, nil, &boardRegistryHandlers{
-		accept: func(ctx context.Context, request boardAdmission) (desktopAdmissionResult, error) {
-			return acceptBoard(ctx, conn, request)
-		},
-		change: func(ctx context.Context, request boardTransition) (bool, error) {
-			return changeBoard(ctx, conn, request)
-		},
-		lease: func(ctx context.Context, request boardLeaseRequest) (boardLeaseReply, error) {
-			return mutateBoardLease(ctx, conn, request)
-		},
-		match: func(ctx context.Context, request boardRequestMatch) (*string, error) {
-			return matchBoardRequest(ctx, conn, request)
-		},
-	})
+	}, desktop, board)
+}
+
+func verifyBoardQueueTask(ctx context.Context, conn *sql.Conn, taskID string) error {
+	var document, serial string
+	err := conn.QueryRowContext(ctx, `SELECT d.document,x.serial FROM tasks t JOIN flash_details d ON d.task_id=t.id
+		JOIN `+boardSingleTarget+` WHERE t.id=? AND t.kind=?`, taskID, adbBoardTask).Scan(&document, &serial)
+	var binding boardTaskBinding
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (json.Unmarshal([]byte(document), &binding) != nil || !binding.valid(serial))) {
+		return &QueueFailure{404, "task not found"}
+	}
+	return err
 }
 
 func serveRegistry(ctx context.Context, input io.Reader, output io.Writer,
@@ -272,6 +294,22 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			return reply, nil
 		}
 		reply.Stopped = &stopped
+		reply.ReceiptReply = ReceiptReply{Status: 200}
+	case "desktop-identity-conflict":
+		var req struct {
+			registryHeader
+			Serial string `json:"serial"`
+		}
+		if desktop == nil || desktop.identityConflict == nil || decoder.Decode(&req) != nil ||
+			req.Serial == "" || len(req.Serial) > 100 {
+			return reply, nil
+		}
+		conflict, err := desktop.identityConflict(ctx, req.Serial)
+		if err != nil {
+			reply.ReceiptReply = readFailure(503, "task registry unavailable")
+			return reply, nil
+		}
+		reply.IdentityConflict = &conflict
 		reply.ReceiptReply = ReceiptReply{Status: 200}
 	case "claim", "cancel":
 		var req registryMutation

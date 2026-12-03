@@ -36,7 +36,7 @@ class TaskActions:
             reader = self._receipt_reader()
             if reader is not None:
                 writer = getattr(self.tasks, 'registry_owner', None)
-                if reader is not writer or writer.runtime != 'board' or kind != 'adb-command':
+                if reader is not writer or not writer.supports_board or kind != 'adb-command':
                     raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:
                 raise TaskError('unsupported task kind')

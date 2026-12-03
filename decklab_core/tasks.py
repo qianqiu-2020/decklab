@@ -1026,17 +1026,20 @@ class TaskManager:
             raise TaskError('invalid worker limit')
         self.registry_owner = registry_owner
         if registry_owner is None:
-            self.store = TaskStore(store)
+            self.store = self._desktop_store = TaskStore(store)
         else:
             if store is not None:
                 raise ValueError('native task runtime cannot attach a Python registry')
             registry_owner.claim_task_runtime()
-            if registry_owner.runtime == 'board':
+            self._desktop_store = None
+            if registry_owner.supports_desktop:
+                from .native_desktop_tasks import NativeDesktopTaskStore
+                self._desktop_store = NativeDesktopTaskStore(registry_owner)
+            if registry_owner.supports_board:
                 from .native_board_tasks import NativeBoardTaskStore
                 self.store = NativeBoardTaskStore(registry_owner)
             else:
-                from .native_desktop_tasks import NativeDesktopTaskStore
-                self.store = NativeDesktopTaskStore(registry_owner)
+                self.store = self._desktop_store
         self.max_active = max_active
         self._lock, self._active = threading.RLock(), {}
         self._closing = False
@@ -1078,26 +1081,26 @@ class TaskManager:
                 run = self._execution_runner(run, actor, client_id)
                 self.store.create(kind, actor, client_id, targets, request_id, input_digest, flash_target, task_id=task_id)
             else:
-                if (self.registry_owner.runtime != 'desktop' or kind != 'desktop-input'
+                if (not self.registry_owner.supports_desktop or kind != 'desktop-input'
                         or flash_target is not None or not tracks_outcome):
                     raise TaskError('task kind is not supported by the native registry runtime', 503)
-                task_id, replayed = self.store.accept(actor, client_id, targets, request_id, input_digest,
-                                                       len(self._active), self.max_active, self._closing)
+                task_id, replayed = self._desktop_store.accept(actor, client_id, targets, request_id, input_digest,
+                                                              len(self._active), self.max_active, self._closing)
                 if replayed:
                     return self.store.get(task_id)
                 try:
                     run = self._execution_runner(run, actor, client_id)
                 except Exception:
-                    self._record_failure(task_id, 'worker could not start', False, False)
+                    self._record_failure(task_id, 'worker could not start', False, False, store=self._desktop_store)
                     raise
-            context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
+            context = TaskContext(task_id, self._desktop_store, lambda: self._check_actor(actor), tracks_outcome)
             worker = threading.Thread(target=self._run, args=(context, run), daemon=True)
             self._active[task_id] = (context, worker)
             try:
                 worker.start()
             except Exception:
                 self._active.pop(task_id)
-                self._record_failure(task_id, 'worker could not start', False, False)
+                self._record_failure(task_id, 'worker could not start', False, False, store=context.store)
                 raise
         return self.store.get(task_id)
 
@@ -1105,7 +1108,7 @@ class TaskManager:
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False):
         native = self.registry_owner is not None
-        if native and (self.registry_owner.runtime != 'board' or kind != 'adb-command'
+        if native and (not self.registry_owner.supports_board or kind != 'adb-command'
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):
@@ -1170,29 +1173,33 @@ class TaskManager:
         entered = False
         try:
             context.check()
-            if not self.store.claim(context.id, tracks=context.tracks_outcome):
+            if not context.store.claim(context.id, tracks=context.tracks_outcome):
                 return
             context.check()
             entered = True
             result = run(context)
             # Cancellation is a request, not rollback. A completed command can win a race.
-            self.store.advance(context.id, 'complete', result=result)
+            context.store.advance(context.id, 'complete', result=result)
         except RegistryUnavailable:
             logging.getLogger(__name__).warning('Task %s lost its native registry receipt', context.id)
         except Exception as error:
             cancelled = isinstance(error, TaskCancelled) or getattr(error, 'code', '') in ('cancelled', 'authorization-revoked')
-            self._record_failure(context.id, str(error), cancelled, entered)
+            if context.store is self.store:
+                self._record_failure(context.id, str(error), cancelled, entered)
+            else:
+                self._record_failure(context.id, str(error), cancelled, entered, store=context.store)
         finally:
             if not getattr(context, 'defer_active_release', False):
                 with self._lock:
                     self._active.pop(context.id, None)
 
-    def _record_failure(self, task_id, error, cancelled, entered):
+    def _record_failure(self, task_id, error, cancelled, entered, *, store=None):
+        store = self.store if store is None else store
         try:
-            self.store.advance(task_id, 'fail', error=error, cancelled=cancelled, entered=entered)
+            store.advance(task_id, 'fail', error=error, cancelled=cancelled, entered=entered)
         except TaskPolicyUnavailable as unavailable:
             message = error if error == str(unavailable) else f'{error}. {unavailable}'
-            self.store.fail_without_policy(task_id, message, cancelled, entered)
+            store.fail_without_policy(task_id, message, cancelled, entered)
         except RegistryUnavailable:
             logging.getLogger(__name__).warning('Task %s lost its native failure receipt', task_id)
 
@@ -1202,7 +1209,7 @@ class TaskManager:
             if any(self.store.get(task_id)['actor'] == actor for task_id in self._active):
                 return False
             if self.registry_owner is not None:
-                return self.registry_owner.actor_stopped(actor)
+                return self.registry_owner.supports_desktop and self.registry_owner.actor_stopped(actor)
             with self.store.store.lock:
                 held = self.store.store.db.execute(
                     'SELECT 1 FROM flash_resource_holds h JOIN tasks t ON t.id=h.task_id '

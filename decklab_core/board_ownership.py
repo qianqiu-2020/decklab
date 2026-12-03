@@ -20,7 +20,7 @@ def ownership_for(manager):
     from .board_maintenance import maintenance_for
     tasks = getattr(manager, 'tasks', None)
     native = getattr(tasks, 'registry_owner', None)
-    if native is not None and native.runtime == 'board':
+    if native is not None and native.supports_board:
         if getattr(manager, 'store', None) is not None:
             raise TransactionError('lease-worker-unavailable', 'native board runtime requires exclusive registry ownership', 503)
         with tasks._lock:

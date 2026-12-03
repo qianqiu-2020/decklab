@@ -84,7 +84,7 @@ class BoardCommand:
         self.serial_host_keys = facts.get('host_keys')
         self.actor, self.stdin, self.titanx = actor, stdin, titanx
         owner = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
-        self.native_registry = owner is not None and owner.runtime == 'board'
+        self.native_registry = owner is not None and owner.supports_board
         self.maintenance = None if self.native_registry else maintenance_for(manager)
 
     def check_board(self):
@@ -399,7 +399,7 @@ def _start(command_class, manager, device, payload, actor, **options):
                'request_id', 'command', 'timeout', 'execution_lease', 'stdin_artifact', 'titanx'}
     kind = command_class.kind
     native = getattr(manager.tasks, 'registry_owner', None)
-    native_board = native is not None and native.runtime == 'board'
+    native_board = native is not None and native.supports_board
     if native_board and (kind != 'adb-command' or 'stdin_artifact' in payload or 'titanx' in payload):
         raise TaskError('the native board runtime supports ADB commands without staged input', 503)
     if payload.get('kind') != kind or set(payload).difference(allowed, command_class.extra_fields):

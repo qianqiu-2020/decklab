@@ -170,8 +170,8 @@ func requireBoardLease(ctx context.Context, tx *sql.Tx, serial, actor, clientID 
 	return denied
 }
 
-func boardLeaseIdle(ctx context.Context, tx *sql.Tx, serial string) error {
-	var held, pending bool
+func checkBoardHolds(ctx context.Context, tx *sql.Tx, serial string) error {
+	var held bool
 	// An unbound download target with a hold cannot prove it belongs to a
 	// different board. Keep that uncertainty fenced until it is reconciled.
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
@@ -185,7 +185,15 @@ func boardLeaseIdle(ctx context.Context, tx *sql.Tx, serial string) error {
 	if held {
 		return &QueueFailure{423, "board operation or recovery hold is active"}
 	}
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks t
+	return nil
+}
+
+func boardLeaseIdle(ctx context.Context, tx *sql.Tx, serial string) error {
+	if err := checkBoardHolds(ctx, tx, serial); err != nil {
+		return err
+	}
+	var pending bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks t
 		WHERE t.state IN ('queued','running') AND t.kind!='team-plan' AND (
 			EXISTS (SELECT 1 FROM task_targets x LEFT JOIN connection_identities c
 				ON x.connection_id=c.connection_id WHERE x.task_id=t.id AND (x.serial=? OR c.serial=?)) OR

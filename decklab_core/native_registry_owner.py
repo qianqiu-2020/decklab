@@ -43,7 +43,7 @@ class NativeRegistryOwner:
     def __init__(self, binary, collector_lock, schema, *, original_identity=None, runtime=None):
         if type(schema) is not int or schema not in (16, 17):
             raise ValueError('unsupported native registry schema')
-        if runtime not in (None, 'desktop', 'board'):
+        if runtime not in (None, 'desktop', 'board', 'station'):
             raise ValueError('unsupported native registry runtime')
         self._station = collector_lock
         self._base = collector_lock.path.parent.resolve()
@@ -120,6 +120,14 @@ class NativeRegistryOwner:
     @property
     def runtime(self):
         return self._runtime
+
+    @property
+    def supports_desktop(self):
+        return self._runtime in ('desktop', 'station')
+
+    @property
+    def supports_board(self):
+        return self._runtime in ('board', 'station')
 
     def claim_task_runtime(self):
         with self._lock:
@@ -234,7 +242,8 @@ class NativeRegistryOwner:
                         or not self._same_registry()):
                     self._abort()
                 status = reply['status']
-                if status == 423 and operation in ('accept-board', 'board-state', 'board-lease'):
+                if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
+                                                    'accept-desktop', 'desktop-state'):
                     detail = reply.get('detail')
                     raise TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
                                     else 'board execution lease or resource unavailable', 423)
@@ -265,6 +274,8 @@ class NativeRegistryOwner:
                 elif operation in ('claim', 'cancel', 'desktop-state', 'board-state') and type(reply.get('changed')) is not bool:
                     self._abort()
                 elif operation == 'actor-stopped' and type(reply.get('stopped')) is not bool:
+                    self._abort()
+                elif operation == 'desktop-identity-conflict' and type(reply.get('identity_conflict')) is not bool:
                     self._abort()
                 elif operation == 'match-board-request':
                     task_id = reply.get('task_id')
@@ -307,13 +318,13 @@ class NativeRegistryOwner:
         return result['changed']
 
     def accept_desktop(self, **request):
-        if self._runtime != 'desktop' or not self._runtime_taken:
+        if not self.supports_desktop or not self._runtime_taken:
             raise _unavailable()
         reply = self._call('accept-desktop', request, mutates=True)
         return reply['task_id'], reply['replayed']
 
     def desktop_state(self, task_id, event, **document):
-        if self._runtime != 'desktop' or not self._runtime_taken:
+        if not self.supports_desktop or not self._runtime_taken:
             raise _unavailable()
         return self._call('desktop-state', dict(document, task_id=task_id, event=event), mutates=True)['changed']
 
@@ -322,8 +333,13 @@ class NativeRegistryOwner:
             raise _unavailable()
         return self._call('actor-stopped', {'actor': actor})['stopped']
 
+    def desktop_identity_conflict(self, serial):
+        if not self.supports_desktop or not self._runtime_taken:
+            raise _unavailable()
+        return self._call('desktop-identity-conflict', {'serial': serial})['identity_conflict']
+
     def _require_board_runtime(self):
-        if self._runtime != 'board' or not self._runtime_taken:
+        if not self.supports_board or not self._runtime_taken:
             raise _unavailable()
 
     def accept_board(self, **request):

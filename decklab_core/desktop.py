@@ -179,10 +179,16 @@ class DesktopSessions:
             settings = SETTINGS
         self.setup = DesktopSetup(self, settings)
 
+    def _identity_conflict(self, serial):
+        owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+        if owner is not None and owner.supports_desktop:
+            return owner.desktop_identity_conflict(serial)
+        return self.manager.store.has_conflict(serial)
+
     def config(self, device, actor):
         if not device or not device.serial:
             raise TaskError('图形操作需要已识别的板卡', 409)
-        if self.manager.store.has_conflict(device.serial):
+        if self._identity_conflict(device.serial):
             raise TaskError('请先处理板卡身份冲突', 409)
         config = self.book.boards.get(device.serial)
         if config is None and actor == 'web':
@@ -376,7 +382,7 @@ class DesktopSessions:
         def current():
             return bool(connection_id and device.present and device.connection_id == connection_id
                         and device.board is not None and device.board.connection is device
-                        and not self.manager.store.has_conflict(device.serial))
+                        and not self._identity_conflict(device.serial))
 
         if not device.serial or not current():
             raise TaskError('板卡连接已变化，请重新打开旁观窗口', 409)

@@ -103,6 +103,10 @@ func desktopValidateTarget(ctx context.Context, tx *sql.Tx, connection, serial s
 }
 
 func acceptDesktop(ctx context.Context, db *sql.Conn, a desktopAdmission) (desktopAdmissionResult, error) {
+	return acceptDesktopTask(ctx, db, a, false)
+}
+
+func acceptDesktopTask(ctx context.Context, db *sql.Conn, a desktopAdmission, inspectBoardHolds bool) (desktopAdmissionResult, error) {
 	if err := validateDesktopAdmission(a); err != nil {
 		return desktopAdmissionResult{}, err
 	}
@@ -137,6 +141,11 @@ func acceptDesktop(ctx context.Context, db *sql.Conn, a desktopAdmission) (deskt
 		// adapter also checks the live device/connection ID before physical input.
 		if err := desktopValidateTarget(ctx, tx, a.ConnectionID, a.Serial); err != nil {
 			return reply, err
+		}
+		if inspectBoardHolds {
+			if err := checkBoardHolds(ctx, tx, a.Serial); err != nil {
+				return reply, err
+			}
 		}
 		client := a.ClientID
 		if a.Actor != "web" {
@@ -237,6 +246,10 @@ func desktopRecordedError(value string, cancelled bool) string {
 }
 
 func changeDesktop(ctx context.Context, db *sql.Conn, req desktopTransition) (bool, error) {
+	return changeDesktopTask(ctx, db, req, false)
+}
+
+func changeDesktopTask(ctx context.Context, db *sql.Conn, req desktopTransition, inspectBoardHolds bool) (bool, error) {
 	value, err := validateDesktopTransition(req)
 	if err != nil {
 		return false, err
@@ -277,6 +290,11 @@ func changeDesktop(ctx context.Context, db *sql.Conn, req desktopTransition) (bo
 			}
 			if err := desktopValidateTarget(ctx, tx, connection, serial); err != nil {
 				return false, err
+			}
+			if inspectBoardHolds {
+				if err := checkBoardHolds(ctx, tx, serial); err != nil {
+					return false, err
+				}
 			}
 		} else if row.State != "queued" && row.State != "running" {
 			return false, nil

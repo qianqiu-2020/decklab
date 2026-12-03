@@ -656,9 +656,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if self.manager is None:
             return self._json(503, {'error': 'collector manager unavailable'})
         registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
-        if registry_owner is not None and registry_owner.runtime == 'board':
+        if registry_owner is not None and registry_owner.supports_board:
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
-            if not board_lease and route not in ('/api/task-start', '/api/task-cancel', '/api/input-renew', '/api/agent-revoke'):
+            desktop = registry_owner.supports_desktop and route in ('/api/desktop/open', '/api/desktop/input', '/api/desktop/close')
+            if not board_lease and not desktop and route not in ('/api/task-start', '/api/task-cancel', '/api/input-renew', '/api/agent-revoke'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor

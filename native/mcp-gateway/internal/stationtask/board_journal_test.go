@@ -246,3 +246,81 @@ func TestBoardRegistryWireReturnsExplicitMissingRequestAndLimitsLegacyMode(t *te
 		t.Fatalf("legacy mode exposed a board command: %q %v", &wired, err)
 	}
 }
+
+func TestStationRegistryFencesOverlappingTasksAndRecoversBothKinds(t *testing.T) {
+	conn, a := boardJournalFixture(t)
+	ctx := t.Context()
+	desktop := a.desktopAdmission
+	desktop.RequestID = "desktop-on-adb-board"
+	active, err := acceptDesktopTask(ctx, conn, desktop, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = acceptBoard(ctx, conn, a)
+	checkDesktopFailure(t, err, 423)
+	if changed, err := Schedule(ctx, conn, QueueRequest{
+		TaskID: active.TaskID, Operation: "cancel", Requester: a.Actor,
+	}); err != nil || !changed {
+		t.Fatalf("cancel queued desktop task: %v", err)
+	}
+	boardID := claimBoardJournalTask(t, conn, a)
+	if _, err := changeBoard(ctx, conn, boardTransition{
+		desktopTransition: desktopTransition{TaskID: boardID, Event: "issue", Result: json.RawMessage(runningBoardResult)},
+		Proof:             a.Proof,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	desktop.RequestID = "desktop-during-adb"
+	_, err = acceptDesktopTask(ctx, conn, desktop, true)
+	checkDesktopFailure(t, err, 423)
+
+	// The registry may serve a second board while the ADB command owns the first.
+	if _, err := conn.ExecContext(ctx, "INSERT INTO boards VALUES ('desktop-board')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO connection_identities VALUES ('desktop-connection','desktop-board')"); err != nil {
+		t.Fatal(err)
+	}
+	desktop.Serial, desktop.ConnectionID = "desktop-board", "desktop-connection"
+	running, err := acceptDesktopTask(ctx, conn, desktop, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := Schedule(ctx, conn, QueueRequest{
+		TaskID: running.TaskID, Operation: "claim", TracksOutcome: true,
+	}); err != nil || !changed {
+		t.Fatalf("claim desktop task: %v", err)
+	}
+	if _, err := changeDesktopTask(ctx, conn, desktopTransition{TaskID: running.TaskID, Event: "issue"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks (id,kind,state) VALUES ('foreign-task','flash','queued')"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = RecoverStation(ctx, conn)
+	checkDesktopFailure(t, err, 409)
+	for _, id := range []string{boardID, running.TaskID} {
+		var state string
+		if err := conn.QueryRowContext(ctx, "SELECT state FROM tasks WHERE id=?", id).Scan(&state); err != nil || state != "running" {
+			t.Fatalf("rejected startup changed %s: %s %v", id, state, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "UPDATE tasks SET state='interrupted' WHERE id='foreign-task'"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := RecoverStation(ctx, conn); err != nil || n != 2 {
+		t.Fatalf("mixed recovery: %d %v", n, err)
+	}
+	for _, id := range []string{boardID, running.TaskID} {
+		var state, outcome string
+		if err := conn.QueryRowContext(ctx, "SELECT state,json_extract(result,'$._task_outcome') FROM tasks WHERE id=?", id).
+			Scan(&state, &outcome); err != nil || state != "interrupted" || outcome != "unknown" {
+			t.Fatalf("wrong recovered receipt for %s: %s %s %v", id, state, outcome, err)
+		}
+	}
+	var holds int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='recovery'", boardID).
+		Scan(&holds); err != nil || holds != 2 {
+		t.Fatalf("board recovery holds were lost: %d %v", holds, err)
+	}
+}
