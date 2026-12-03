@@ -166,8 +166,30 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
     def retain_board_failure(self, task_id, result):
         return self._state(task_id, 'retain', result=result)
 
+    def titanx_case_receipts(self, serial, job_id, case_code, round_number, kind='adb-command', *, reservation=None):
+        scope = None
+        if reservation is not None:
+            lease, actor, start, end = reservation
+            scope = dict(lease=lease, actor=actor, start=start, end=end)
+        reply = self.owner.titanx_evidence('receipts', serial=serial, job_id=job_id, case_code=case_code or '',
+                                          round=round_number, kind=kind, reservation=scope)
+        if not isinstance(reply.get('receipts'), list):
+            raise RegistryUnavailable()
+        return reply['receipts']
+
+    def case_script_upload(self, serial, actor, path, start, end):
+        return self.owner.titanx_evidence('script', serial=serial, script_path=path,
+                                          reservation=dict(actor=actor, start=start, end=end)).get('script', {})
+
+    def stage_serial_input(self, task_id, result, artifact_id):
+        if not self._state(task_id, 'stage-input', result=result, artifact_id=artifact_id):
+            raise TaskError('task changed before dispatch', 409)
+
+    def discard_serial_input(self, task_id, result):
+        return self._state(task_id, 'discard-input', result=result)
+
     def _state(self, task_id, event, **document):
-        if event == 'issue':
+        if event in ('issue', 'stage-input', 'discard-input'):
             document['proof'] = self.ownership.proof() if self.ownership is not None else None
         error = document.get('error')
         if isinstance(error, str) and len(error.encode('utf-8', 'replace')) > 2048:

@@ -61,8 +61,9 @@ type boardRequestMatch struct {
 
 type boardTransition struct {
 	desktopTransition
-	Proof    *boardLeaseProof `json:"proof"`
-	Progress json.RawMessage  `json:"progress"`
+	Proof      *boardLeaseProof `json:"proof"`
+	Progress   json.RawMessage  `json:"progress"`
+	ArtifactID string           `json:"artifact_id"`
 }
 
 type boardTaskBinding struct {
@@ -71,6 +72,7 @@ type boardTaskBinding struct {
 	LeaseRevision int64  `json:"board_lease_generation"`
 	USBPort       string `json:"usb_port"`
 	Issued        bool   `json:"board_dispatch_issued,omitempty"`
+	InputArtifact string `json:"board_input_artifact,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -93,7 +95,8 @@ func validBoardCommandPort(kind, port, serial string) bool {
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
 	return requestIDPattern.MatchString(binding.Attempt) && boardLeaseID.MatchString(binding.LeaseID) &&
-		binding.LeaseRevision > 0 && validBoardCommandPort(kind, binding.USBPort, serial)
+		binding.LeaseRevision > 0 && validBoardCommandPort(kind, binding.USBPort, serial) &&
+		(binding.InputArtifact == "" || kind == serialBoardTask && artifactID.MatchString(binding.InputArtifact))
 }
 
 func boardResources(serial, port string) []string {
@@ -297,6 +300,7 @@ type boardResult struct {
 	kind    string
 	values  map[string]json.RawMessage
 	receipt adbBoardReceipt
+	serial  *serialBoardReceipt
 	cleanup *bool
 }
 
@@ -305,7 +309,7 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return parsed, nil
 	}
-	if len(raw) > maxBoardResultBytes || json.Unmarshal(raw, &parsed.values) != nil || len(parsed.values) == 0 {
+	if len(raw) > maxSerialResultBytes || json.Unmarshal(raw, &parsed.values) != nil || len(parsed.values) == 0 {
 		return parsed, invalid
 	}
 	for key, value := range parsed.values {
@@ -334,17 +338,17 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 		}
 	}
 	if parsed.kind == serialBoardTask {
-		receipt, ok := parseSerialBoardReceipt(parsed.values["serial_receipt"])
+		receipt, serial, ok := parseSerialBoardReceipt(parsed.values["serial_receipt"])
 		if !ok {
 			return parsed, invalid
 		}
-		parsed.receipt = receipt
+		parsed.receipt, parsed.serial = receipt, serial
 		return parsed, nil
 	}
 	remote := parsed.values[boardReceiptKey(parsed.kind)]
 	decoder := json.NewDecoder(bytes.NewReader(remote))
 	decoder.DisallowUnknownFields()
-	if !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
+	if len(raw) > maxBoardResultBytes || !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
 		parsed.kind == sshBoardTask && parsed.receipt.ADBExitCode != nil ||
 		parsed.kind == adbBoardTask && parsed.receipt.SSHExitCode != nil ||
 		parsed.receipt.Command == "" || len(parsed.receipt.Command) > 2048 ||
@@ -365,7 +369,7 @@ func canonicalBoardReceiptFields(raw json.RawMessage) bool {
 		return false
 	}
 	for name, field := range fields {
-		if !canonicalRegistryField(name) || ((name == "serial_window" || name == "titanx") && !canonicalBoardReceiptFields(field)) {
+		if (!canonicalRegistryField(name) && name != "stdin_sha256") || ((name == "serial_window" || name == "titanx") && !canonicalBoardReceiptFields(field)) {
 			return false
 		}
 	}
@@ -412,8 +416,9 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 	invalid := &QueueFailure{400, "invalid board task transition"}
 	if !taskReceiptID.MatchString(req.TaskID) || utf8.RuneCountInString(req.Error) > 2048 ||
 		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered)) ||
-		(req.Event != "issue" && req.Proof != nil) ||
-		(req.Progress != nil && (req.Event != "update" || req.Result != nil || req.Outcome != "" || !validSerialCommandProgress(req.Progress))) {
+		(req.Event != "issue" && req.Event != "stage-input" && req.Event != "discard-input" && req.Proof != nil) ||
+		(req.Event == "stage-input") != (req.ArtifactID != "") ||
+		(req.Progress != nil && (req.Event != "update" || req.Result != nil || req.Outcome != "")) {
 		return false, invalid
 	}
 	parsed, err := readBoardResult(req.Result)
@@ -421,6 +426,15 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 		return false, err
 	}
 	switch req.Event {
+	case "stage-input":
+		if req.Outcome != "" || parsed.cleanup == nil || *parsed.cleanup || parsed.receipt.State != "staging-input" ||
+			!artifactID.MatchString(req.ArtifactID) || parsed.serial.InputTransfer != nil {
+			return false, invalid
+		}
+	case "discard-input":
+		if req.Outcome != "" || parsed.cleanup == nil || !*parsed.cleanup || parsed.receipt.State != "input-discarded" {
+			return false, invalid
+		}
 	case "issue":
 		if req.Outcome != "" || parsed.cleanup == nil || *parsed.cleanup || parsed.receipt.State != "running" {
 			return false, invalid
@@ -435,7 +449,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 		}
 	case "retain":
 		if req.Outcome != "" || parsed.kind != serialBoardTask || parsed.cleanup == nil || *parsed.cleanup ||
-			parsed.receipt.State != "unconfirmed" {
+			(parsed.receipt.State != "unconfirmed" && parsed.receipt.State != "input-unconfirmed") {
 			return false, invalid
 		}
 	case "complete":
@@ -480,12 +494,16 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 		row.CleanupConfirmed = boardCleanup(previous)
 		now := desktopJournalTime()
 		resources := boardResources(serial, binding.USBPort)
-		if req.Event == "issue" {
-			action := planIssue(issueSnapshot{State: row.State, CancelRequested: cancelled})
-			if action == "cancelled" {
+		staged := binding.InputArtifact != ""
+		if req.Event == "issue" || req.Event == "stage-input" || req.Event == "discard-input" {
+			// Discard is allowed after cancellation, but can only attest cleanup
+			// on the still-current lease and attachment that created the input.
+			if cancelled && req.Event != "discard-input" {
 				return false, &QueueFailure{409, "task cancelled"}
 			}
-			if action != "issue" || binding.Issued || row.Outcome != "not-issued" {
+			if row.State != "running" || binding.Issued ||
+				(!staged && row.Outcome != "not-issued" || staged && row.Outcome != "issued") ||
+				(req.Event == "stage-input" && staged || req.Event == "discard-input" && !staged) {
 				return false, &QueueFailure{409, "task changed before dispatch"}
 			}
 			if req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision {
@@ -512,6 +530,14 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			return false, nil
 		}
 		if req.Progress != nil {
+			var savedReceipt serialBoardReceipt
+			serialProgress := validSerialCommandProgress(req.Progress)
+			stagingProgress := staged && !binding.Issued && row.Outcome == "issued" &&
+				json.Unmarshal(previous["serial_receipt"], &savedReceipt) == nil &&
+				savedReceipt.validInputProgress(req.Progress, serial, connection)
+			if !serialProgress && !stagingProgress {
+				return false, invalid
+			}
 			_, err := tx.ExecContext(ctx, "UPDATE tasks SET progress=?,updated=? WHERE id=?", string(req.Progress), now, req.TaskID)
 			return err == nil, err
 		}
@@ -534,7 +560,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			if row.CleanupConfirmed != nil && *row.CleanupConfirmed && (parsed.cleanup == nil || !*parsed.cleanup) {
 				return false, &QueueFailure{409, "board cleanup evidence cannot be withdrawn"}
 			}
-			if binding.Issued && parsed.cleanup == nil {
+			if (binding.Issued || staged) && parsed.cleanup == nil {
 				return false, &QueueFailure{409, "board receipt is missing cleanup evidence"}
 			}
 			if row.Kind == sshBoardTask && binding.Issued && !sshBoardIdentityProved(parsed.receipt) {
@@ -545,7 +571,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				if json.Unmarshal(raw, &savedReceipt) != nil || savedReceipt.Command != parsed.receipt.Command {
 					return false, &QueueFailure{409, "board receipt command changed"}
 				}
-				if (row.Kind == serialBoardTask || row.Kind == sshBoardTask) && binding.Issued &&
+				if (row.Kind == serialBoardTask || row.Kind == sshBoardTask) && (binding.Issued || staged) &&
 					(savedReceipt.SerialWindow == nil || savedReceipt.SerialWindow.StartOff == nil ||
 						parsed.receipt.SerialWindow == nil ||
 						*savedReceipt.SerialWindow.StartOff != *parsed.receipt.SerialWindow.StartOff) {
@@ -555,11 +581,24 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 					return false, &QueueFailure{409, "SSH receipt identity channel changed"}
 				}
 			}
+			if parsed.serial != nil {
+				if err := checkSerialInput(ctx, tx, req, *parsed.serial, previous[receiptKey], binding, actor, serial, connection); err != nil {
+					return false, err
+				}
+			}
 			value = parsed.values
 		}
 		state, outcome := row.State, row.Outcome
 		terminal := req.Event == "complete" || req.Event == "fail"
 		switch req.Event {
+		case "stage-input":
+			outcome = "issued"
+			if _, err := tx.ExecContext(ctx, `UPDATE flash_details SET document=json_set(document,
+				'$.board_input_artifact',?) WHERE task_id=?`, req.ArtifactID, req.TaskID); err != nil {
+				return false, err
+			}
+		case "discard-input":
+			outcome = "not-issued"
 		case "issue":
 			outcome = "issued"
 			if _, err := tx.ExecContext(ctx, `UPDATE flash_details
@@ -577,7 +616,9 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				outcome = req.Outcome
 			}
 		case "retain":
-			if !binding.Issued || row.State != "running" || row.Outcome != "issued" {
+			phaseMatches := binding.Issued && parsed.receipt.State == "unconfirmed" ||
+				staged && !binding.Issued && parsed.receipt.State == "input-unconfirmed"
+			if !phaseMatches || row.State != "running" || row.Outcome != "issued" {
 				return false, &QueueFailure{409, "board task has no matching dispatch receipt"}
 			}
 			outcome = "unknown"
@@ -601,7 +642,11 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 		if err != nil {
 			return false, err
 		}
-		if len(encoded) > maxBoardResultBytes {
+		limit := maxBoardResultBytes
+		if row.Kind == serialBoardTask {
+			limit = maxSerialResultBytes
+		}
+		if len(encoded) > limit {
 			return false, &QueueFailure{413, "board task result too large"}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,result=?,updated=?,
@@ -611,7 +656,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 		}
 		if terminal {
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
-			if err := finishBoardHolds(ctx, tx, req.TaskID, now, confirmed || (!binding.Issued && row.Outcome == "not-issued")); err != nil {
+			if err := finishBoardHolds(ctx, tx, req.TaskID, now, confirmed || (!binding.Issued && !staged && row.Outcome == "not-issued")); err != nil {
 				return false, err
 			}
 		}
@@ -695,7 +740,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
 			release := remoteBoardCommand(row.Kind) && plan.Hold == "release" && (!binding.Issued || confirmed) ||
-				row.Kind == serialBoardTask && (confirmed || !binding.Issued && row.Outcome == "not-issued")
+				row.Kind == serialBoardTask && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued")
 			pending = append(pending, recovery{id, string(encoded), release})
 		}
 		if err := rows.Err(); err != nil {

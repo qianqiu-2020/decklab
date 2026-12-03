@@ -276,7 +276,8 @@ def round_evidence(store, device, platform, task_id, number, actor='web'):
                 'scope': 'reservation' if shared else 'round' if entry['round'] else 'job',
                 'outcome': command_task.get('outcome'), 'error': command_task.get('error'),
                 'identity_channel': receipt.get('identity_channel'),
-                **{key: receipt.get(key) for key in ('stdout', 'stderr', 'stdout_truncated_bytes', 'stderr_truncated_bytes')}})
+                **{key: receipt.get(key) for key in ('stdout', 'stderr', 'stdout_truncated_bytes', 'stderr_truncated_bytes')},
+                **{key: receipt[key] for key in ('serial_window', 'end_off', 'stdin_transfer') if key in receipt}})
             if not shared:
                 if receipt.get('reservation_id'):
                     reservations.add((receipt['reservation_id'], command_task['actor']))

@@ -2,13 +2,14 @@
 import re
 import secrets
 import shlex
+import threading
 import time
 
 from .adb_tasks import OUTPUT_BYTES, command_input, serial_window, titanx_context
 from .api_contract import RESERVED_COMMAND_MAX_SECONDS
 from .board_ownership import ownership_for
 from .flash_store import validate_request
-from .tasks import TaskError
+from .tasks import RegistryUnavailable, TaskError
 from .transactions import TransactionError, transactions_for
 
 
@@ -18,8 +19,6 @@ def start(manager, device, payload, actor):
         raise TaskError('invalid serial command parameters')
     native = getattr(manager.tasks, 'registry_owner', None)
     native_board = native is not None and native.supports_board
-    if native_board and 'stdin_artifact' in payload:
-        raise TaskError('native serial commands do not yet support staged input', 503)
     if device is None or not device.serial or payload.get('serial') != device.serial:
         raise TaskError('串口命令需要已识别的板卡', 409)
     command, timeout = payload.get('command'), payload.get('timeout', 60)
@@ -67,7 +66,8 @@ def start(manager, device, payload, actor):
             receipt['titanx'] = titanx
         result = {'serial_receipt': receipt}
         context.store.update(context.id, result=result)
-        issued = False
+        issued = staged = False
+        path = None
         nonce = secrets.token_hex(12)
         marker = '__DECKLAB_SERIAL_RC_' + nonce + '__'
         # Keep the marker split in the echoed command. The child cannot change
@@ -82,22 +82,24 @@ def start(manager, device, payload, actor):
             if stdin.get('name') == 'titanx-case-script' and command.startswith("file='/tmp/shell-cases/"):
                 with manager.artifacts.open(stdin['id'], actor, serial) as source:
                     receipt['script_preview'] = source.read(65536).decode('utf-8', 'replace')
-            context.store.update(context.id, result=result)
             transfer = TransferFile(manager, device, actor, client, 'upload', path, stdin['id'],
                                     snapshot=(connection, stop, serial))
-            context.check()
-            check_target()
-            transfer.run(context)
             child = '{ rm -f ' + path + ' && ' + child + '; } <' + path
         else:
             child += ' </dev/null'
-        framed = child + "; printf '\\n%s%s:%s\\n' '__DECKLAB_SERIAL_RC_' '" + nonce + "__' \"$?\""
+        receipt_command = "printf '\\n%s%s:%s\\n' '__DECKLAB_SERIAL_RC_' '" + nonce + "__'"
+        if stdin:
+            framed = (child + '; __dl_input_rc=$?; if [ ! -e ' + path + ' ] && [ ! -L ' + path + ' ]; then '
+                      + receipt_command + ' "$__dl_input_rc"; fi; unset __dl_input_rc')
+        else:
+            framed = child + '; ' + receipt_command + ' "$?"'
 
         def stage(phase):
             nonlocal issued
             if phase == 'sending-probe':
                 check_target()
-                receipt.update(state='running', started_at=time.time(), serial_window=serial_window(device))
+                receipt.update(state='running', started_at=time.time(),
+                               serial_window=receipt.get('serial_window') or serial_window(device))
                 context.issued(result=dict(result, cleanup_confirmed=False))
                 result['cleanup_confirmed'] = False
                 issued = True
@@ -105,9 +107,21 @@ def start(manager, device, payload, actor):
 
         # The existing console lock spans login, write and response. Keep
         # uncertain operations protected before yielding the terminal lock.
+        registry_unknown = False
         try:
             with transactions.actor_scope(actor, client), transactions.task_scope(
                     context.cancelled, connection, stop, task_id=context.id if native_board else ''):
+                if stdin:
+                    context.check()
+                    check_target()
+                    receipt.update(state='staging-input', serial_window=serial_window(device))
+                    if native_board:
+                        context.store.stage_serial_input(context.id, dict(result, cleanup_confirmed=False), stdin['id'])
+                        result['cleanup_confirmed'] = False
+                    else:
+                        context.store.update(context.id, result=result)
+                    staged = True
+                    receipt['stdin_transfer'] = transfer.run(context)
                 with transactions.begin('serial-command', timeout, expected_connection=connection):
                     device.probing = True
                     try:
@@ -134,19 +148,35 @@ def start(manager, device, payload, actor):
                             else:
                                 context.store.update(context.id, result=result)
                                 context.retain_cleanup_failure(serial)
+        except RegistryUnavailable:
+            registry_unknown = True
+            raise
         except TransactionError:
             if result.get('cleanup_confirmed') is not True:
                 raise
         finally:
-            if stdin and not issued:
-                # Only clean up this task's private input on its original board.
-                # If the board has gone away, retain the path in the receipt.
+            if staged and not issued and not registry_unknown:
+                # The transfer's start reply can be lost after creating its
+                # temporary file. This unique prefix belongs to this task.
+                clean = False
                 try:
                     check_target()
-                    with transactions.actor_scope(actor, client):
-                        device._run_cmd('rm -f ' + path, timeout=5, expected_connection=connection)
+                    with transactions.actor_scope(actor, client), transactions.task_scope(
+                            threading.Event(), connection, stop, task_id=context.id if native_board else ''):
+                        ok, reply = device._run_cmd('rm -f ' + path + ' ' + path + '.decklab-*.part' +
+                            " && printf '\\n%s%s\\n' '__DECKLAB_INPUT_REMOVED_' '" + nonce + "__'",
+                            timeout=5, expected_connection=connection)
+                        clean = ok and ('__DECKLAB_INPUT_REMOVED_' + nonce + '__') in reply.splitlines()
                 except (TaskError, TransactionError, OSError):
                     pass
+                if native_board:
+                    receipt.pop('started_at', None)
+                    if clean:
+                        receipt.update(state='input-discarded', finished_at=time.time())
+                        context.store.discard_serial_input(context.id, dict(result, cleanup_confirmed=True))
+                    else:
+                        receipt.update(state='input-unconfirmed', finished_at=time.time())
+                        context.store.retain_board_failure(context.id, result)
         return result
 
     if native_board:

@@ -273,7 +273,7 @@ class NativeRegistryOwner:
             frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
-        limit = {'board-state': MAX_BOARD_STATE, 'board-identity': MAX_BOARD_STATE,
+        limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE}.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
@@ -329,7 +329,8 @@ class NativeRegistryOwner:
                     known_conflict = status == 409 and detail in (
                         'task cancelled', 'task request ID was already used with different input',
                         'flash request ID was already used with different input', 'board connection identity changed',
-                        'task changed before dispatch', 'operation changed or its worker has not stopped',
+                        'task changed before dispatch', 'serial command input evidence changed',
+                        'operation changed or its worker has not stopped',
                         'task has no operation cleanup recovery', 'operation recovery resources changed',
                         'task recovery resources changed', 'fleet allocation deadline passed')
                     known_identity = (operation == 'board-identity' and status in (400, 409)
@@ -582,6 +583,13 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         return self._call('match-board-request', dict(actor=actor, request_id=request_id,
                                                      input_digest=input_digest)).get('task_id')
+
+    def titanx_evidence(self, action, **document):
+        self._require_board_runtime()
+        reply = self._call('titanx-evidence', dict(document, action=action)).get('titanx_evidence')
+        if not isinstance(reply, dict):
+            raise RegistryUnavailable()
+        return reply
 
     def board_state(self, task_id, event, **document):
         self._require_board_runtime()

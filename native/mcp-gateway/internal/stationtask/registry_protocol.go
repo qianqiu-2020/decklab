@@ -60,6 +60,7 @@ type registryReply struct {
 	Login            *boardSSHLogin          `json:"board_ssh_login,omitempty"`
 	FlashObservation *flashObservationReply  `json:"flash_observation,omitempty"`
 	FlashProbe       *flashProbeReply        `json:"flash_probe,omitempty"`
+	TitanxEvidence   *titanxEvidenceReply    `json:"titanx_evidence,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -93,6 +94,7 @@ type boardRegistryHandlers struct {
 	usage          func(context.Context, boardUsageRequest) (boardUsageReply, error)
 	observeFlash   func(context.Context, flashObservationRequest) (flashObservationReply, error)
 	probeFlash     func(context.Context, flashProbeRequest) (flashProbeReply, error)
+	titanxEvidence func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -157,6 +159,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 	var board *boardRegistryHandlers
 	if boardEnabled {
 		board = &boardRegistryHandlers{
+			titanxEvidence: func(ctx context.Context, request titanxEvidenceRequest) (titanxEvidenceReply, error) {
+				return readTitanxEvidence(ctx, conn, request)
+			},
 			accept: func(ctx context.Context, request boardAdmission) (desktopAdmissionResult, error) {
 				return acceptBoard(ctx, conn, request)
 			},
@@ -306,7 +311,9 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 		requestLimit := MaxRegistryRequestBytes
 		if board != nil {
 			switch header.Operation {
-			case "board-state", "board-identity", "transfer-state":
+			case "board-state":
+				requestLimit = maxSerialResultBytes + MaxRegistryRequestBytes
+			case "board-identity", "transfer-state":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
@@ -530,6 +537,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		accepted, err := board.accept(ctx, req.boardAdmission)
 		if err == nil {
 			reply.TaskID, reply.Replayed = accepted.TaskID, &accepted.Replayed
+		}
+		return mutationReply(ctx, reply, err)
+	case "titanx-evidence":
+		var req struct {
+			registryHeader
+			titanxEvidenceRequest
+		}
+		if board == nil || board.titanxEvidence == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.titanxEvidence(ctx, req.titanxEvidenceRequest)
+		if err == nil {
+			reply.TitanxEvidence = &result
 		}
 		return mutationReply(ctx, reply, err)
 	case "board-state":

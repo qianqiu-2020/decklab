@@ -2,6 +2,8 @@ package stationtask
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"regexp"
 )
@@ -15,6 +17,11 @@ type serialBoardReceipt struct {
 	StartedAt            *float64           `json:"started_at"`
 	FinishedAt           *float64           `json:"finished_at"`
 	SerialWindow         *boardSerialWindow `json:"serial_window"`
+	InputSize            *int64             `json:"stdin_size"`
+	InputSHA256          string             `json:"stdin_sha256"`
+	InputPath            string             `json:"stdin_path"`
+	InputTransfer        json.RawMessage    `json:"stdin_transfer"`
+	ScriptPreview        string             `json:"script_preview"`
 	EndOff               *uint64            `json:"end_off"`
 	StdoutTruncatedBytes *uint64            `json:"stdout_truncated_bytes"`
 	TitanX               *serialCaseContext `json:"titanx"`
@@ -29,51 +36,137 @@ type serialCaseContext struct {
 
 var serialCaseIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
 
-func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, bool) {
+var serialInputPath = regexp.MustCompile(`^/tmp/\.decklab-stdin-[a-f0-9]{24}$`)
+
+const maxSerialInputBytes = 1 << 20
+const maxSerialResultBytes = 512 << 10
+
+func (value serialBoardReceipt) validInput() bool {
+	if value.InputSize == nil {
+		return value.InputSHA256 == "" && value.InputPath == "" && value.ScriptPreview == "" && value.InputTransfer == nil &&
+			value.State != "staging-input" && value.State != "input-discarded" && value.State != "input-unconfirmed"
+	}
+	return *value.InputSize >= 0 && *value.InputSize <= maxSerialInputBytes &&
+		desktopDigest.MatchString(value.InputSHA256) && serialInputPath.MatchString(value.InputPath) &&
+		len(value.ScriptPreview) <= 3*65536 && value.State != "checking"
+}
+
+func (value serialBoardReceipt) verifiedInput(serial, connection string) bool {
+	if value.InputSize == nil || !validateTransferResult(value.InputTransfer, "file-upload", []transferTarget{{serial, connection}}) {
+		return false
+	}
+	var transfer transferResult
+	return json.Unmarshal(value.InputTransfer, &transfer) == nil && transfer.Channel == "serial" &&
+		transfer.Path == value.InputPath && transfer.SHA256 == value.InputSHA256 && *transfer.Size == *value.InputSize
+}
+
+func (value serialBoardReceipt) validInputProgress(raw json.RawMessage, serial, connection string) bool {
+	if value.InputSize == nil || len(raw) > maxBoardResultBytes ||
+		!validateTransferProgress(raw, "file-upload", []transferTarget{{serial, connection}}) {
+		return false
+	}
+	var progress transferProgress
+	return json.Unmarshal(raw, &progress) == nil && progress.Channel == "serial" &&
+		progress.Transfer.Destination.Path == value.InputPath &&
+		(progress.Transfer.TotalBytes == nil || *progress.Transfer.TotalBytes == *value.InputSize)
+}
+
+func checkSerialInput(ctx context.Context, tx *sql.Tx, req boardTransition, value serialBoardReceipt,
+	saved json.RawMessage, binding boardTaskBinding, actor, serial, connection string) error {
+	invalid := &QueueFailure{409, "serial command input evidence changed"}
+	if binding.InputArtifact == "" && req.Event != "stage-input" {
+		if value.InputSize != nil {
+			return invalid
+		}
+		return nil
+	}
+	if value.InputSize == nil || value.InputTransfer != nil && !value.verifiedInput(serial, connection) {
+		return invalid
+	}
+	if req.Event != "stage-input" {
+		var before serialBoardReceipt
+		if json.Unmarshal(saved, &before) != nil || before.InputSize == nil ||
+			*before.InputSize != *value.InputSize || before.InputPath != value.InputPath ||
+			before.InputSHA256 != value.InputSHA256 || before.ScriptPreview != value.ScriptPreview ||
+			before.InputTransfer != nil && !sameBoardReceipt(before.InputTransfer, value.InputTransfer) {
+			return invalid
+		}
+	}
+	var id, state string
+	switch req.Event {
+	case "stage-input":
+		id, state = req.ArtifactID, "ready"
+	case "issue":
+		if !value.verifiedInput(serial, connection) {
+			return invalid
+		}
+		id, state = binding.InputArtifact, "consumed"
+	default:
+		return nil
+	}
+	artifact, err := readArtifact(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if artifact.Direction != "upload" || !ownsArtifact(artifact, actor, &serial) ||
+		artifact.State != state || artifact.Size != *value.InputSize || artifact.Received != artifact.Size ||
+		artifact.SHA256 != value.InputSHA256 ||
+		(state == "consumed" && (artifact.TaskID == nil || *artifact.TaskID != req.TaskID)) {
+		return invalid
+	}
+	return nil
+}
+
+func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoardReceipt, bool) {
 	var value serialBoardReceipt
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if !canonicalBoardReceiptFields(raw) || decoder.Decode(&value) != nil ||
 		len(value.Command) == 0 || len(value.Command) > 2048 || !boardLeaseID.MatchString(value.ReservationID) ||
-		len(value.Stdout) > 3*4096 {
-		return adbBoardReceipt{}, false
+		len(value.Stdout) > 3*4096 || !value.validInput() {
+		return adbBoardReceipt{}, nil, false
 	}
 	if test := value.TitanX; test != nil && (!serialCaseIdentifier.MatchString(test.JobID) ||
 		!serialCaseIdentifier.MatchString(test.CommandID) ||
 		(test.CaseCode != "" && !serialCaseIdentifier.MatchString(test.CaseCode)) ||
 		(test.Round != nil && (*test.Round < 1 || *test.Round > 1000000))) {
-		return adbBoardReceipt{}, false
+		return adbBoardReceipt{}, nil, false
 	}
 	window := value.SerialWindow
 	switch value.State {
 	case "checking":
 		if window != nil || value.StartedAt != nil || value.FinishedAt != nil {
-			return adbBoardReceipt{}, false
+			return adbBoardReceipt{}, nil, false
+		}
+	case "staging-input", "input-discarded", "input-unconfirmed":
+		if window == nil || window.StartOff == nil || value.StartedAt != nil ||
+			(value.State == "staging-input") != (value.FinishedAt == nil) {
+			return adbBoardReceipt{}, nil, false
 		}
 	case "running", "exited", "unconfirmed":
 		if window == nil || window.StartOff == nil || value.StartedAt == nil {
-			return adbBoardReceipt{}, false
+			return adbBoardReceipt{}, nil, false
 		}
 		if value.State == "running" {
 			if value.FinishedAt != nil {
-				return adbBoardReceipt{}, false
+				return adbBoardReceipt{}, nil, false
 			}
 		} else if value.FinishedAt == nil {
-			return adbBoardReceipt{}, false
+			return adbBoardReceipt{}, nil, false
 		}
 	default:
-		return adbBoardReceipt{}, false
+		return adbBoardReceipt{}, nil, false
 	}
 	if value.State == "exited" {
 		if value.ExitCode == nil || value.EndOff == nil || *value.EndOff < *window.StartOff ||
 			value.StdoutTruncatedBytes == nil {
-			return adbBoardReceipt{}, false
+			return adbBoardReceipt{}, nil, false
 		}
 	} else if value.ExitCode != nil || value.EndOff != nil || value.Stdout != "" || value.StdoutTruncatedBytes != nil {
-		return adbBoardReceipt{}, false
+		return adbBoardReceipt{}, nil, false
 	}
 	return adbBoardReceipt{Command: value.Command, State: value.State, ReservationID: &value.ReservationID,
-		ExitCode: value.ExitCode, SerialWindow: window}, true
+		ExitCode: value.ExitCode, SerialWindow: window}, &value, true
 }
 
 type serialCommandStep struct {

@@ -1,0 +1,198 @@
+package stationtask
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+)
+
+const titanxTaskTarget = `(EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=?) OR
+	EXISTS (SELECT 1 FROM task_targets d WHERE d.task_id=t.id AND d.serial=?))`
+
+var titanxScriptPath = regexp.MustCompile(`^/tmp/shell-cases/[A-Za-z0-9_.-]+\.sh$`)
+
+type titanxReservation struct {
+	Lease string  `json:"lease"`
+	Actor string  `json:"actor"`
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+func (scope *titanxReservation) valid() bool {
+	return scope != nil && validRegistrySerial(scope.Actor) && len(scope.Actor) <= 80 &&
+		scope.Start >= 0 && scope.End >= scope.Start
+}
+
+type titanxEvidenceRequest struct {
+	Action      string             `json:"action"`
+	Serial      string             `json:"serial"`
+	JobID       string             `json:"job_id"`
+	CaseCode    string             `json:"case_code"`
+	Round       int                `json:"round"`
+	Kind        string             `json:"kind"`
+	Reservation *titanxReservation `json:"reservation"`
+	ScriptPath  string             `json:"script_path"`
+}
+
+type titanxCommandReceipt struct {
+	ID        string  `json:"id"`
+	State     string  `json:"state"`
+	Created   float64 `json:"created"`
+	ExitCode  *int    `json:"exit_code"`
+	CommandID *string `json:"command_id"`
+	CaseCode  *string `json:"case_code"`
+	Round     *int    `json:"round"`
+}
+
+type titanxEvidenceReply struct {
+	Receipts *[]titanxCommandReceipt `json:"receipts,omitempty"`
+	Script   map[string]any          `json:"script,omitempty"`
+}
+
+func readTitanxEvidence(ctx context.Context, db *sql.Conn, req titanxEvidenceRequest) (titanxEvidenceReply, error) {
+	invalid := &QueueFailure{400, "invalid TitanX evidence query"}
+	if !validRegistrySerial(req.Serial) {
+		return titanxEvidenceReply{}, invalid
+	}
+	switch req.Action {
+	case "receipts":
+		if !serialCaseIdentifier.MatchString(req.JobID) || req.CaseCode != "" && !serialCaseIdentifier.MatchString(req.CaseCode) ||
+			req.Round < 1 || req.Round > 1000000 || req.ScriptPath != "" ||
+			req.Reservation != nil && (!req.Reservation.valid() || !boardLeaseID.MatchString(req.Reservation.Lease)) {
+			return titanxEvidenceReply{}, invalid
+		}
+		return readTitanxCommandReceipts(ctx, db, req)
+	case "script":
+		if req.Kind != "" || req.Round != 0 || req.CaseCode != "" || req.JobID != "" ||
+			len(req.ScriptPath) > 1024 || !titanxScriptPath.MatchString(req.ScriptPath) ||
+			!req.Reservation.valid() || req.Reservation.Lease != "" {
+			return titanxEvidenceReply{}, invalid
+		}
+		return readTitanxScript(ctx, db, req)
+	default:
+		return titanxEvidenceReply{}, invalid
+	}
+}
+
+func readTitanxCommandReceipts(ctx context.Context, db *sql.Conn, req titanxEvidenceRequest) (titanxEvidenceReply, error) {
+	var root string
+	switch req.Kind {
+	case "adb-command":
+		root = "$.adb_receipt"
+	case "ssh-command":
+		root = "$.ssh_receipt"
+	case "serial-command":
+		root = "$.serial_receipt"
+	default:
+		return titanxEvidenceReply{}, &QueueFailure{400, "invalid TitanX evidence query"}
+	}
+	// The receipt key comes only from the fixed kinds above. Scope values and
+	// job/case identifiers are bound data, including when reading older rows.
+	field := func(name string) string { return "json_extract(t.result,'" + root + "." + name + "')" }
+	job, code, round := field("titanx.job_id"), field("titanx.case_code"), field("titanx.round")
+	args := []any{req.Kind, req.Serial, req.Serial}
+	matches := job + "=?"
+	if scope := req.Reservation; scope != nil {
+		matches = job + " IS NULL AND " + field("reservation_id") + "=? AND (" +
+			field("stdin_sha256") + " IS NULL OR " + field("stdin_role") + "='command') AND t.actor=? AND t.created BETWEEN ? AND ?"
+		args = append(args, scope.Lease, scope.Actor, scope.Start, scope.End)
+	} else {
+		args = append(args, req.JobID)
+	}
+	args = append(args, req.CaseCode, req.Round)
+	rows, err := db.QueryContext(ctx, `SELECT t.id,t.state,t.created,`+field("exit_code")+","+field("titanx.command_id")+
+		","+code+","+round+` FROM tasks t WHERE t.kind=? AND `+titanxTaskTarget+` AND `+matches+
+		" AND ("+code+" IS NULL OR upper("+code+")=upper(?)) AND ("+round+" IS NULL OR "+round+
+		"=?) ORDER BY t.created DESC,t.id DESC LIMIT 20", args...)
+	if err != nil {
+		return titanxEvidenceReply{}, err
+	}
+	defer rows.Close()
+	found := make([]titanxCommandReceipt, 0)
+	for rows.Next() {
+		var receipt titanxCommandReceipt
+		if err := rows.Scan(&receipt.ID, &receipt.State, &receipt.Created, &receipt.ExitCode,
+			&receipt.CommandID, &receipt.CaseCode, &receipt.Round); err != nil {
+			return titanxEvidenceReply{}, err
+		}
+		found = append(found, receipt)
+	}
+	return titanxEvidenceReply{Receipts: &found}, rows.Err()
+}
+
+func readTitanxScript(ctx context.Context, db *sql.Conn, req titanxEvidenceRequest) (titanxEvidenceReply, error) {
+	scope := req.Reservation
+	rows, err := db.QueryContext(ctx, `WITH uploads AS (
+		SELECT t.id,t.kind,t.created,t.state,json_extract(t.result,'$._task_outcome') AS outcome,
+			coalesce(json_extract(t.result,'$.adb_receipt'), json_extract(t.result,'$.ssh_receipt'),
+						json_extract(t.result,'$.serial_receipt')) AS receipt
+		FROM tasks t WHERE t.actor=? AND t.created BETWEEN ? AND ?
+		AND t.kind IN ('adb-command','ssh-command','serial-command') AND `+titanxTaskTarget+`)
+		SELECT id,kind,created,state,outcome,receipt FROM uploads WHERE instr(json_extract(receipt,'$.command'), ?)=1
+		AND json_extract(receipt,'$.stdin_sha256') IS NOT NULL ORDER BY created DESC,id DESC LIMIT 2`,
+		scope.Actor, scope.Start, scope.End, req.Serial, req.Serial, "file='"+req.ScriptPath+"'\n")
+	if err != nil {
+		return titanxEvidenceReply{}, err
+	}
+	defer rows.Close()
+	empty := titanxEvidenceReply{Script: map[string]any{}}
+	if !rows.Next() {
+		return empty, rows.Err()
+	}
+	var id, kind, state, receipt string
+	var outcome *string
+	var created float64
+	if err := rows.Scan(&id, &kind, &created, &state, &outcome, &receipt); err != nil {
+		return titanxEvidenceReply{}, err
+	}
+	if rows.Next() {
+		return empty, nil
+	}
+	if err := rows.Err(); err != nil {
+		return titanxEvidenceReply{}, err
+	}
+	if err := rows.Close(); err != nil {
+		return titanxEvidenceReply{}, err
+	}
+
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(receipt), &values); err != nil {
+		return titanxEvidenceReply{}, err
+	}
+	upload := map[string]any{"id": id, "kind": kind, "created": created, "state": state, "outcome": outcome, "path": req.ScriptPath}
+	for _, name := range []string{"command", "identity_channel", "exit_code", "stdout", "stderr",
+		"stdout_truncated_bytes", "stderr_truncated_bytes"} {
+		upload[name] = values[name]
+	}
+	script := map[string]any{"upload": upload}
+	for _, name := range []string{"stdin_sha256", "stdin_size", "script_preview"} {
+		if value, ok := values[name]; ok {
+			script[name] = value
+		}
+	}
+	var size int64
+	var digest string
+	if _, hasPreview := script["script_preview"]; !hasPreview &&
+		json.Unmarshal(values["stdin_size"], &size) == nil && size > 0 && size <= 65536 &&
+		json.Unmarshal(values["stdin_sha256"], &digest) == nil && desktopDigest.MatchString(digest) {
+		var preview string
+		err := db.QueryRowContext(ctx, `SELECT json_extract(t.result,'$.adb_receipt.script_preview')
+			FROM task_board_targets b JOIN tasks t ON t.id=b.task_id
+			WHERE b.serial=? AND t.kind='adb-command' AND t.actor=?
+			AND json_extract(t.result,'$.adb_receipt.stdin_sha256')=?
+			AND json_extract(t.result,'$.adb_receipt.script_preview') IS NOT NULL LIMIT 1`,
+			req.Serial, scope.Actor, digest).Scan(&preview)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return titanxEvidenceReply{}, err
+		}
+		hash := sha256.Sum256([]byte(preview))
+		if err == nil && hex.EncodeToString(hash[:]) == digest {
+			script["script_preview"], script["matched_digest"] = preview, true
+		}
+	}
+	return titanxEvidenceReply{Script: script}, nil
+}

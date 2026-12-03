@@ -247,8 +247,11 @@ class SerialTransactions:
             self._local.web_serial_input = previous_serial_input
 
     @contextmanager
-    def task_scope(self, cancelled, connection_id, stop, *, task_id=''):
+    def task_scope(self, cancelled, connection_id, stop, *, task_id=None):
         previous = getattr(self._local, 'task', None)
+        if task_id is None:
+            # Chunk and abort calls run under the parent UART task's board hold.
+            task_id = previous[3] if previous and previous[1] == connection_id and previous[2] is stop else ''
         self._local.task = (cancelled, connection_id, stop, task_id)
         try:
             yield

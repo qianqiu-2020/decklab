@@ -98,3 +98,47 @@ func TestSerialCommandFencesOtherWritersAndRecoversOriginalHold(t *testing.T) {
 		})
 	}
 }
+
+func TestSerialStagedInputMustBelongToOriginalTask(t *testing.T) {
+	conn, admission := boardJournalFixture(t)
+	admission.Kind, admission.USBPort = serialBoardTask, ""
+	id := claimBoardJournalTask(t, conn, admission)
+	artifact := strings.Repeat("a", 24)
+	digest := strings.Repeat("b", 64)
+	if _, err := conn.ExecContext(t.Context(), `INSERT INTO transfer_artifacts
+		(id,actor,serial,direction,name,size,received,sha256,state,created,updated)
+		VALUES (?,?,?,'upload','fixture',1,1,?,'ready',100,100)`,
+		artifact, admission.Actor, admission.Serial, digest); err != nil {
+		t.Fatal(err)
+	}
+	receipt := func(state, sha, times string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"cleanup_confirmed":false,"serial_receipt":{"command":"cat",
+			"state":%q,"stdout":"","exit_code":null,"reservation_id":%q,"stdin_size":1,
+			"stdin_sha256":%q,"stdin_path":"/tmp/.decklab-stdin-123456789012345678901234",
+			"serial_window":{"connection_id":%q,"start_off":1}%s}}`,
+			state, admission.Proof.ID, sha, admission.ConnectionID, times))
+	}
+	stage := boardTransition{desktopTransition: desktopTransition{TaskID: id, Event: "stage-input",
+		Result: receipt("staging-input", strings.Repeat("d", 64), "")}, Proof: admission.Proof, ArtifactID: artifact}
+	_, err := changeBoard(t.Context(), conn, stage)
+	checkDesktopFailure(t, err, 409)
+	stage.Result = receipt("staging-input", digest, "")
+	if changed, err := changeBoard(t.Context(), conn, stage); err != nil || !changed {
+		t.Fatalf("stage: %v %v", changed, err)
+	}
+	issue := boardTransition{desktopTransition: desktopTransition{TaskID: id, Event: "issue",
+		Result: receipt("running", digest, `,"started_at":100`)}, Proof: admission.Proof}
+	_, err = changeBoard(t.Context(), conn, issue)
+	checkDesktopFailure(t, err, 409)
+	if count, err := RecoverBoard(t.Context(), conn); err != nil || count != 1 {
+		t.Fatalf("restart: %d %v", count, err)
+	}
+	var outcome, held, issued string
+	err = conn.QueryRowContext(t.Context(), `SELECT json_extract(t.result,'$._task_outcome'), h.state,
+		coalesce(json_extract(d.document,'$.board_dispatch_issued'),'false')
+		FROM tasks t JOIN flash_details d ON d.task_id=t.id JOIN flash_resource_holds h ON h.task_id=t.id
+		WHERE t.id=?`, id).Scan(&outcome, &held, &issued)
+	if err != nil || outcome != "unknown" || held != "recovery" || issued != "false" {
+		t.Fatalf("staging interruption: %s %s %s %v", outcome, held, issued, err)
+	}
+}
