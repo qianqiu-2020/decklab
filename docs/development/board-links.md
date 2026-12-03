@@ -52,7 +52,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 设备信息中的链路清单也在 `frontend/src/board-links.ts`。开发时运行 `npm --prefix frontend ci --ignore-scripts` 安装锁定的编译依赖，再运行 `npm --prefix frontend run build` 更新 `static/` 中的同名 JavaScript。提交源码和生成文件，CI 用 `npm --prefix frontend run check` 核对它们。Linux 和 Windows 安装包使用同一份生成资源，工位运行无需 TypeScript 或 npm。
 
-实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的分页、跟随和分享由 `frontend/src/archives.ts` 管理，其中跨启动搜索结果使用 Preact 渲染。打开分享链接时先读目标归档行，随后加载日志目录和终端会话列表。`frontend/src/terminal-sessions.ts` 用 Preact 渲染会话标签，并通过原有 API 处理共享 ADB 和 SSH 的接管、释放、交还及关闭。`frontend/src/device-agent.ts` 管理设备助手和图形用例回放，聊天和回放共用 Preact 执行步骤列表。`frontend/src/file-transfer.ts` 处理文件传输与回执，来源端、目标端和时间线由 Preact 渲染。后台任务抽屉在 `frontend/src/tasks.ts` 渲染 Preact 任务卡片，复用同一任务客户端、设备过滤、分页、取消和回执。
+实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的分页、跟随和分享由 `frontend/src/archives.ts` 管理，其中跨启动搜索结果使用 Preact 渲染。打开分享链接时先读目标归档行，随后加载日志目录和终端会话列表。`frontend/src/terminal-sessions.ts` 用 Preact 渲染会话标签，并通过原有 API 处理共享 ADB 和 SSH 的接管、释放、交还及关闭。`frontend/src/device-agent.ts` 用 Preact 渲染设备助手的对话、历史消息和执行步骤，按消息 ID 更新流式回复。对话与图形用例回放共用执行步骤列表。`frontend/src/file-transfer.ts` 处理文件传输与回执，来源端、目标端和时间线由 Preact 渲染。后台任务抽屉在 `frontend/src/tasks.ts` 渲染 Preact 任务卡片，复用同一任务客户端、设备过滤、分页、取消和回执。
 
 刷机工作区的下载设备、目标盘、分区选择及设备存储信息由 `frontend/src/flash-evidence.ts` 渲染。`static/flashing.js` 管理镜像选择、读取准备、写入预览、USB 连接代次核对与任务提交。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
 

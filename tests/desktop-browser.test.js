@@ -88,8 +88,9 @@ window.fetch = async (url, options) => {
     const finished = !!fixture.finishStream;
     const answer = finished ? '## Result\\n\\n- **Passed**\\n\\n<em>raw</em> ![unsafe](https://example.test/track.png)' :
       'A **partial** reply';
+    const events = [{step:1, tool:'call_model', phase:finished?'tool-end':'tool-start', ok:finished}];
     data = {chat:{id:'fixture-stream',source:'web'},turns:[
-      {id:'stream-turn',message:'<b>prompt</b>',state:finished?'completed':'running',answer,events:[]}]};
+      {id:'stream-turn',message:'<b>prompt</b>',state:finished?'completed':'running',answer,events}]};
   }
   if (url.startsWith('/api/device-agent/frame?')) {
     const id=new URL(url,location.href).searchParams.get('frame_id');
@@ -578,11 +579,18 @@ let chrome, ws;
   await until('document.querySelector(".device-agent-markdown strong")?.textContent==="partial"',
     'the assistant renders partial Markdown before completion');
   assert.equal(await evaluate('!!document.querySelector(".device-agent-user b")'), false);
+  await evaluate(`fixture.streamTurn=document.querySelector('.device-agent-turn');
+    fixture.streamTrace=fixture.streamTurn.querySelector('.device-agent-trace');
+    fixture.streamTrace.querySelector('summary').click()`);
+  await until('!fixture.streamTrace.open', 'a running turn can collapse its trace');
   await evaluate('fixture.finishStream=true');
   await until('document.querySelector(".device-agent-markdown h2")?.textContent==="Result"',
     'the stored final reply replaces the streamed preview');
   assert.equal(await evaluate('!!document.querySelector(".device-agent-markdown img, .device-agent-markdown em")'), false,
     'model Markdown cannot load external images or inject raw HTML');
+  assert.equal(await evaluate(`fixture.streamTurn===document.querySelector('.device-agent-turn') &&
+    fixture.streamTrace===document.querySelector('.device-agent-trace') && !fixture.streamTrace.open`), true,
+  'a streamed update keeps the existing turn and its collapsed trace');
   assert.equal(await evaluate(coexist), true);
   assert.equal(await evaluate('$("desktop-input-tools").hidden'), true);
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url.startsWith("/api/desktop/")).length'), beforePreview,

@@ -24,6 +24,7 @@ class Element {
     this.dataset = {}; this.style = {setProperty(name,value) { this[name]=value; }}; this.hidden = false;
     this.checked = true; this.disabled = false; this.value = ''; this._text = ''; this.files = []; this.onclick = null;
     this.attributes = {};
+    if (tag === 'details') { this.open = false; this.ontoggle = null; }
     const classes = new Set();
     this.classList = {
       contains: name => classes.has(name),
@@ -239,6 +240,15 @@ function harness(options = {}) {
   }
   vm.runInNewContext(appScript, sandbox, { filename: 'app.js' });
   if (options.transfer) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'file-transfer.js'), 'utf8'), sandbox);
+  if (options.agent) {
+    get('device-agent').hidden = get('device-agent-history').hidden = get('device-agent-restricted').hidden = true;
+    const chats = get('device-agent-chat-list');
+    chats.replaceChildren = () => { chats.textContent = ''; };
+    if (options.agent !== 'plaintext') {
+      vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'markdown-it', 'markdown-it.min.js'), 'utf8'), sandbox);
+    }
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'device-agent.js'), 'utf8'), sandbox);
+  }
   const take = (route, predicate = () => true) => {
     const request = requests.find(r => !r.taken && r.url.split('?')[0] === route && predicate(r));
     assert.ok(request, 'missing request: ' + route);
@@ -254,7 +264,8 @@ function harness(options = {}) {
   const timer = delay => [...timers.entries()].find(([, t]) => t.delay === delay);
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
-    clientId: sandbox.DeckLabUI.clientId, transfer: sandbox.DeckLabFileTransfer, taskOptions, flashCalls };
+    clientId: sandbox.DeckLabUI.clientId, transfer: sandbox.DeckLabFileTransfer,
+    agent: sandbox.DeckLabDeviceAgent, taskOptions, flashCalls };
 }
 
 async function drain() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
@@ -276,6 +287,84 @@ function chooseSSH(h, sid = 'ssh1') {
 
 const tests = [];
 function test(name, fn) { tests.push([name, fn]); }
+
+test('assistant timeline retains each turn and its trace while streaming and loading earlier messages', async () => {
+  const h = await setup({agent:true});
+  h.take('/api/device-agent').resolve({available:true, configured:true, board_commands:true});
+  await drain();
+  const log = h.get('device-agent-log');
+  Object.defineProperty(log, 'scrollHeight', {get: () => log.children.filter(child => child.className === 'device-agent-turn').length * 200});
+  log.clientHeight = 80;
+  const descendants = (node, name) => node.children.flatMap(child =>
+    (child.className === name ? [child] : []).concat(child.children ? descendants(child, name) : []));
+  const chat = {id:'fixture-chat', source:'web'};
+  const frame = {id:'evidence-frame', width:640, height:400};
+  const at = (answer, state = 'running') => ({id:'fixture-turn', message:'<b>prompt</b>', answer, state,
+    events:[{step:1, tool:'capture_desktop', phase:'tool-start'},
+      {step:1, tool:'capture_desktop', phase:'tool-end', ok:true, replay_frame:frame.id, frame}]});
+  const archive = (before = false) => h.take('/api/device-agent/chats', request =>
+    request.url.includes('chat_id=fixture-chat') && request.url.includes('before=') === before);
+  h.agent.openArchive(chat.id);
+  archive().resolve({chat, previous:'older-cursor', turns:[at('A **partial** reply')]});
+  await drain();
+  const [turn] = descendants(log, 'device-agent-turn');
+  const [trace] = descendants(turn, 'device-agent-trace');
+  assert.ok(trace.open);
+  assert.match(descendants(turn, 'device-agent-markdown')[0].textContent, /<strong>partial<\/strong>/);
+  assert.equal(descendants(turn, 'device-agent-user')[0].firstChild.textContent, '<b>prompt</b>');
+  assert.match(trace.children[0].textContent, /^1 个执行步骤$/);
+  trace.open = false;
+  trace.emit('toggle', {type:'toggle', currentTarget:trace});
+  const [poll] = h.timer(850);
+  h.fire(poll);
+  const final = '## Result\n\n<em>raw</em> ![unsafe](https://example.test/track.png) [bad](javascript:probe) [good](https://example.test/)';
+  archive().resolve({chat, previous:'older-cursor', turns:[at(final, 'completed')]});
+  await drain();
+  assert.equal(descendants(log, 'device-agent-turn')[0], turn);
+  assert.equal(descendants(turn, 'device-agent-trace')[0], trace);
+  assert.equal(trace.open, false);
+  const [answer] = descendants(turn, 'device-agent-markdown');
+  assert.match(answer.textContent, /<h2>Result<\/h2>/);
+  assert.doesNotMatch(answer.textContent, /<img|<em>|href="javascript:/);
+  assert.match(answer.textContent, /target="_blank" rel="noopener noreferrer"/);
+
+  log.scrollTop = 12;
+  const earlier = descendants(log, 'device-agent-earlier')[0];
+  earlier.emit('click', {type:'click', currentTarget:earlier});
+  assert.equal(earlier.disabled, true);
+  archive(true).resolve({chat, previous:'', turns:[{id:'older-turn', message:'older prompt', state:'completed'}, at('stale')]});
+  await drain();
+  const turns = descendants(log, 'device-agent-turn');
+  assert.equal(turns.length, 2);
+  assert.match(turns[0].textContent, /older prompt/);
+  assert.equal(turns[1], turn);
+  assert.equal(log.scrollTop, 212);
+  assert.equal(descendants(log, 'device-agent-earlier').length, 0);
+  const stepReplay = descendants(trace, 'device-agent-replay-link').find(button => button.textContent === '看此步画面');
+  stepReplay.click();
+  assert.equal(h.get('device-agent-replay').open, true);
+  const frameRequest = h.take('/api/device-agent/frame');
+  assert.match(frameRequest.url, /chat_id=fixture-chat&turn_id=fixture-turn&frame_id=evidence-frame/);
+  frameRequest.resolve({}, 404);
+  await drain();
+});
+
+test('assistant uses literal text when the Markdown renderer is absent', async () => {
+  const h = await setup({agent:'plaintext'});
+  h.take('/api/device-agent').resolve({available:true, configured:true, board_commands:true});
+  await drain();
+  const answer = '<strong>literal</strong>';
+  h.agent.openArchive('literal-chat');
+  h.take('/api/device-agent/chats', request => request.url.includes('chat_id=literal-chat')).resolve({
+    chat:{id:'literal-chat', source:'web'}, previous:'', turns:[{id:'literal-turn', message:'question', answer, state:'completed'}],
+  });
+  await drain();
+  const group = h.get('device-agent-log').children.find(child => child.className === 'device-agent-turn');
+  const reply = group.children.find(child => child.className === 'device-agent-answer');
+  const message = reply.children.find(child => child.className === 'device-agent-markdown');
+  assert.equal(message.firstChild.nodeValue, answer);
+  assert.equal(message.getAttribute('data-i18n-ignore'), '');
+});
 
 test('TitanX shows only the selected board in the case library and every slot in settings', async () => {
   const nodes = new Map();

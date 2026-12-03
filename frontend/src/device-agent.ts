@@ -47,6 +47,7 @@
   }
   interface ChatHistory {chat: AgentChat; turns: ChatTurn[]; previous: string; visual_run_state?: string}
   interface ChatList {chats: AgentChat[]; next: string}
+  interface ChatNotice {text: string; warning: boolean}
   interface RuntimeSettings {
     available?: boolean; configured?: boolean; board_commands?: boolean; terminal_observe?: boolean;
     url?: string; runtime?: string;
@@ -152,6 +153,7 @@
   let boardCommandSupport = false;
   let terminalObserveSupport = false;
   let active = '', conversation: ChatHistory | null = null, olderTurns: ChatTurn[] = [], previous = '', lastDisplay = '';
+  let chatNotice: ChatNotice | null = null, chatWarnings: string[] = [];
   let permissionTarget: string | null = null;
   let pollTimer: number | undefined, listRequest = 0, next = '', searchTimer: number | undefined;
   let playback: Playback | null = null;
@@ -302,13 +304,6 @@
     return facts.join(' · ');
   }
 
-  function replayButton(label: string, makeActive: () => void) {
-    const button = node('button', label, 'device-agent-replay-link');
-    button.type = 'button';
-    button.onclick = makeActive;
-    return button;
-  }
-
   function stepFrame(event: ReplayStep) { return event.replay_frame || event.frame?.id || event.frame_id || ''; }
 
   interface TraceAction {label: string; description?: string; open: () => void}
@@ -328,28 +323,23 @@
     }));
   }
 
-  function renderTools(turn: ChatTurn) {
+  function TurnTrace({turn}: {turn: ChatTurn}) {
     const steps = new Map<string | number | undefined, ReplayStep>();
     for (const event of turn.events || []) steps.set(event.step, event);
     if (!steps.size) return null;
     const frames = new Map(Object.entries(turn.recorded_frames || {}));
     for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
-    const label = steps.size + ' 个执行步骤';
-    const details = node('details', undefined, 'device-agent-trace');
-    details.open = expanded.get(turn.id) ?? turn.state === 'running';
-    details.ontoggle = () => { expanded.set(turn.id, details.open); };
-    details.append(node('summary', label));
-    const block = node('div', undefined, 'device-agent-trace-block');
-    if ([...steps.values()].some(event => frames.has(stepFrame(event))))
-      block.append(replayButton('查看回放', () => openReplay(turn, steps, frames)));
-    const rows = node('ol');
-    render(h(TraceRows, {steps:[...steps.values()], turn, action: event => frames.has(stepFrame(event)) ? {
-      label:'看此步画面', description:'看此步画面 · ' + (labels[event.tool] || event.tool),
-      open: () => openReplay(turn, steps, frames, event),
-    } : undefined}), rows);
-    block.append(rows);
-    details.append(block);
-    return details;
+    const events = [...steps.values()];
+    return h('details', {className:'device-agent-trace', open:expanded.get(turn.id) ?? turn.state === 'running',
+      onToggle: event => expanded.set(turn.id, (event.currentTarget as HTMLDetailsElement).open)},
+    h('summary', null, steps.size + ' 个执行步骤'),
+    h('div', {className:'device-agent-trace-block'},
+      events.some(event => frames.has(stepFrame(event))) && h('button', {type:'button', className:'device-agent-replay-link',
+        onClick:() => openReplay(turn, steps, frames)}, '查看回放'),
+      h('ol', null, h(TraceRows, {steps:events, turn, action: event => frames.has(stepFrame(event)) ? {
+        label:'看此步画面', description:'看此步画面 · ' + (labels[event.tool] || event.tool),
+        open:() => openReplay(turn, steps, frames, event),
+      } : undefined}))));
   }
 
   function openReplay(turn: ReplayTurn, steps: Map<string | number | undefined, ReplayStep>,
@@ -543,52 +533,71 @@
     if (!replay.open) releaseReplay();
   };
 
-  function renderTurn(turn: ChatTurn) {
-    const group = node('div', undefined, 'device-agent-turn');
-    const prompt = node('article', undefined, 'device-agent-user');
-    prompt.append(userText('p', turn.message));
-    group.append(prompt);
-    const reply = node('article', undefined, 'device-agent-answer');
-    const label = node('header');
-    const executor = turn.events?.some(event => event.tool === 'gnome_login') ? 'DeckLab 登录检查' :
-      executors[conversation?.chat.source || 'web'] || executors.web;
-    label.append(node('strong', executor), node('time', timestamp(turn.completed || turn.started)));
-    reply.append(label);
-    const trace = renderTools(turn);
-    if (trace) reply.append(trace);
-    if (turn.answer) {
-      const answer = userText('div', turn.answer, 'device-agent-markdown');
-      if (markdown) answer.innerHTML = markdown.render(turn.answer);
-      reply.append(answer);
-    }
-    if (turn.state === 'running') reply.append(node('p', turn.answer ? '正在生成…' : '正在处理…', 'log-note'));
-    else if (states[turn.state] && !turn.answer) reply.append(node('p', states[turn.state], 'device-agent-warning'));
-    if (turn.verdict) reply.append(node('p', ({PASS: '用例通过', FAIL: '用例失败', INCONCLUSIVE: '结果未确认'})[turn.verdict]));
-    if (turn.desktop_cleanup_confirmed === false)
-      reply.append(node('p', '请在设备页核对桌面会话是否已关闭。', 'device-agent-warning'));
-    group.append(reply);
-    return group;
+  function TurnAnswer({text}: {text: string}) {
+    const attrs = {className:'device-agent-markdown', 'data-i18n-ignore':''};
+    return markdown ? h('div', {...attrs, dangerouslySetInnerHTML:{__html:markdown.render(text)}})
+      : h('div', attrs, text);
   }
 
-  function renderChat(force = false) {
-    refreshComposer();
+  function TurnCard({turn, source}: {turn: ChatTurn; source: AgentSource}) {
+    const executor = turn.events?.some(event => event.tool === 'gnome_login') ? 'DeckLab 登录检查' :
+      executors[source] || executors.web;
+    return h('div', {className:'device-agent-turn'},
+      h('article', {className:'device-agent-user'}, h('p', {'data-i18n-ignore':''}, turn.message)),
+      h('article', {className:'device-agent-answer'},
+        h('header', null, h('strong', null, executor), h('time', null, timestamp(turn.completed || turn.started))),
+        h(TurnTrace, {turn}),
+        turn.answer ? h(TurnAnswer, {text:turn.answer}) : null,
+        turn.state === 'running' ? h('p', {className:'log-note'}, turn.answer ? '正在生成…' : '正在处理…') :
+          states[turn.state] && !turn.answer && h('p', {className:'device-agent-warning'}, states[turn.state]),
+        turn.verdict && h('p', null, ({PASS:'用例通过', FAIL:'用例失败', INCONCLUSIVE:'结果未确认'})[turn.verdict]),
+        turn.desktop_cleanup_confirmed === false && h('p', {className:'device-agent-warning'}, '请在设备页核对桌面会话是否已关闭。')));
+  }
+
+  function chatTurns() {
     const outgoing = pending.get(active);
     const turns = [...new Map([...olderTurns, ...(conversation ? conversation.turns : [])]
       .map(turn => [turn.id, turn])).values()];
     if (outgoing && !turns.some(turn => turn.id === outgoing.id)) turns.push(outgoing);
-    const signature = JSON.stringify([active, previous, turns]);
+    return turns;
+  }
+
+  function ChatTimeline({turns, source, cursor, notice, warnings}: {
+    turns: ChatTurn[]; source: AgentSource; cursor: string; notice: ChatNotice | null; warnings: string[];
+  }) {
+    return h(Fragment, null, notice ? h('p', {className:notice.warning ? 'device-agent-warning' : 'device-agent-empty'}, notice.text) : [
+      cursor ? h('button', {key:'before:' + cursor, type:'button', className:'device-agent-earlier',
+        onClick:(event: MouseEvent) => loadEarlier(event.currentTarget as HTMLButtonElement)}, '更早的消息') : null,
+      turns.length === 0 && h('p', {className:'device-agent-empty'}, '开始一段新会话，或从「会话」继续。'),
+      ...turns.map(turn => h(TurnCard, {key:turn.id, turn, source})),
+    ], warnings.map((warning, index) => h('p', {key:index, className:'device-agent-warning'}, warning)));
+  }
+
+  function paintTimeline(turns: ChatTurn[]) {
+    render(h(ChatTimeline, {key:active, turns, source:conversation?.chat.source || 'web', cursor:previous,
+      notice:chatNotice, warnings:chatWarnings}), log);
+  }
+
+  function showChatNotice(text: string, warning = false) {
+    lastDisplay = '';
+    chatNotice = {text, warning}; chatWarnings = [];
+    paintTimeline([]);
+  }
+
+  function appendChatWarning(text: string) {
+    chatWarnings.push(text);
+    paintTimeline(chatTurns());
+  }
+
+  function renderChat(force = false) {
+    refreshComposer();
+    const turns = chatTurns();
+    const signature = JSON.stringify([active, previous, conversation?.chat.source, turns]);
     if (!force && signature === lastDisplay) return;
     lastDisplay = signature;
     const stick = force || log.scrollHeight - log.scrollTop - log.clientHeight < 64;
-    const content = [];
-    if (previous) {
-      const earlier = node('button', '更早的消息', 'device-agent-earlier');
-      earlier.type = 'button'; earlier.onclick = () => loadEarlier(earlier);
-      content.push(earlier);
-    }
-    if (!turns.length) content.push(node('p', '开始一段新会话，或从「会话」继续。', 'device-agent-empty'));
-    for (const turn of turns) content.push(renderTurn(turn));
-    log.replaceChildren(...content);
+    chatNotice = null; chatWarnings = [];
+    paintTimeline(turns);
     if (stick) log.scrollTop = log.scrollHeight;
   }
 
@@ -610,7 +619,7 @@
       renderChat(force);
     } catch (error) {
       if (active !== id || seq !== chatReadSeq || pending.has(id)) return;
-      log.replaceChildren(node('p', errorMessage(error), 'device-agent-warning'));
+      showChatNotice(errorMessage(error), true);
       if (error instanceof AgentRequestError && error.status === 404) remember('');
     } finally {
       if (active === id && seq === chatReadSeq) refreshLater();
@@ -624,11 +633,11 @@
     try {
       const data = await api<ChatHistory>('/api/device-agent/chats?' + new URLSearchParams({chat_id: id, before: cursor}));
       if (active !== id || previous !== cursor) return;
-      const scroll = log.scrollHeight;
+      const height = log.scrollHeight, scroll = log.scrollTop;
       olderTurns = [...data.turns, ...olderTurns];
       previous = data.previous;
       renderChat();
-      log.scrollTop += log.scrollHeight - scroll;
+      log.scrollTop = scroll + log.scrollHeight - height;
     } catch (error) {
       button.textContent = errorMessage(error);
     } finally {
@@ -678,11 +687,10 @@
   function selectChat(id: string) {
     active = id; conversation = null; olderTurns = []; previous = ''; message.value = '';
     lastDisplay = ''; remember(id); resetPermissions(); showHistory(false);
-    renderChat(true);
     if (id) {
-      log.replaceChildren(node('p', '正在读取聊天记录…', 'device-agent-empty'));
+      showChatNotice('正在读取聊天记录…');
       loadChat(id, true);
-    }
+    } else renderChat(true);
   }
 
   function open(show: boolean) {
@@ -767,13 +775,14 @@
       pending.delete(id);
       if (active === id) {
         await loadChat(id);
-        if (data.history_error) log.append(node('p', data.history_error, 'device-agent-warning'));
+        if (active === id && data.history_error) appendChatWarning(data.history_error);
       }
     } catch (error) {
       pending.delete(id);
       if (active === id) {
         await loadChat(id);
-        log.append(node('p', errorMessage(error), 'device-agent-warning'));
+        if (active !== id) return;
+        appendChatWarning(errorMessage(error));
         if (!conversation) { active = ''; remember(''); }
       }
     } finally {
@@ -817,7 +826,8 @@
     active = ''; conversation = null; olderTurns = []; previous = ''; lastDisplay = '';
     url.value = key.value = message.value = sourceFilter.value = '';
     heading.textContent = executors.web;
-    list.replaceChildren(); log.replaceChildren();
+    chatNotice = null; chatWarnings = [];
+    list.replaceChildren(); render(null, log);
     historyToggle.setAttribute('aria-expanded', 'false');
     settings.hidden = historyToggle.hidden = newChat.hidden = targetLabel.hidden = true;
     history.hidden = log.hidden = form.hidden = true;
