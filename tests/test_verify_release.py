@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -7,11 +8,12 @@ import subprocess
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
+import zipfile
 
 from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
 from tools.build_third_party_notices import markdown_receipt, VENDOR
 from tools.build_linux_mcp import SOURCES, TARGET_SCRIPTS
-from tools.verify_release import FRONTEND_COMPONENT_FILES, verify_frontend_components
+from tools.verify_release import FRONTEND_COMPONENT_FILES, check_windows_sdk, verify_frontend_components
 
 
 class ReleaseVerificationTests(unittest.TestCase):
@@ -195,6 +197,20 @@ class ReleaseVerificationTests(unittest.TestCase):
             path.write_text(json.dumps(dict(old, version='1.19.111', **hashes)))
             with self.assertRaisesRegex(ValueError, 'Markdown browser bundle and notices'):
                 check_windows_receipt(path, '1.19.111', old['sha256'], 'community')
+
+    def test_windows_desktop_sdk_matches_profile_receipts_and_archive(self):
+        content = b'fixture installed runtime manifest'
+        checksum = hashlib.sha256(content).hexdigest()
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, 'w') as writer:
+            writer.writestr('_internal/desktop-runtime/freerdp/runtime-manifest.json', content)
+        with zipfile.ZipFile(stream) as archive:
+            check_windows_sdk(archive, checksum, checksum)
+            check_windows_sdk(archive, None, None)
+            with self.assertRaisesRegex(ValueError, 'different desktop SDK inputs'):
+                check_windows_sdk(archive, checksum, '0' * 64)
+            with self.assertRaisesRegex(ValueError, 'differs from the installed receipt'):
+                check_windows_sdk(archive, '0' * 64, '0' * 64)
 
     def linux_runtime(self, architecture='amd64'):
         runtime = self.root / ('runtime-' + architecture)

@@ -24,7 +24,7 @@ from tools.install_components import executor_metadata, tree_inventory
 from tools.package_flash_loaders import publish as inspect_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, SOURCES, check_target_scripts
 from tools.build_native_gateway import verify_gateway
-from tools.package_desktop_runtime import validate as inspect_desktop_runtime
+from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, validate as inspect_desktop_runtime
 from tools.build_fleet_center import build as build_center
 from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive
 from tools.build_modbus_driver import verify_archive as verify_modbus
@@ -34,6 +34,7 @@ FRONTEND_COMPONENT_FILES = (
     'index.html', 'static/device-overview.js', 'static/device-card.js', 'static/fleet-sharing.js',
     'vendor/preact/preact.umd.js', 'vendor/preact/LICENSE', 'vendor/preact/source.json',
 )
+WINDOWS_DESKTOP_SDK = 'desktop_runtime_manifest_sha256'
 
 
 def verify_frontend_components(resources):
@@ -188,6 +189,10 @@ def check_windows_receipt(path, version, digest, edition):
     if version_key(version) >= (1, 19, 111):
         if any(report.get(key) != expected for key, expected in markdown_receipt(VENDOR).items()):
             raise ValueError('Windows installed-file verification lacks matching Markdown browser bundle and notices')
+    if WINDOWS_DESKTOP_SDK in report:
+        manifest = report[WINDOWS_DESKTOP_SDK]
+        if not isinstance(manifest, str) or not re.fullmatch(r'[0-9a-f]{64}', manifest):
+            raise ValueError('Windows installed-file verification has an invalid desktop SDK digest')
     return report
 
 
@@ -395,8 +400,20 @@ def inspect_linux_web_assets(path, version, edition):
     return inspect_web_assets(path, version, edition)
 
 
+def check_windows_sdk(archive, station_manifest, complete_manifest):
+    if complete_manifest is not None and complete_manifest != station_manifest:
+        raise ValueError('Windows complete and station installs used different desktop SDK inputs')
+    if station_manifest is None:
+        return  # Historical installed receipts did not include an SDK digest.
+    name = (DESKTOP_RUNTIME / DESKTOP_MANIFEST).as_posix()
+    match = [entry for entry in archive.infolist() if entry.filename == name]
+    if (len(match) != 1 or not 0 < match[0].file_size <= 512 * 1024
+            or hashlib.sha256(archive.read(match[0])).hexdigest() != station_manifest):
+        raise ValueError('Windows desktop component SDK differs from the installed receipt')
+
+
 def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
-                       native_sources=None):
+                       native_sources=None, windows_sdk_manifest=None):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -427,6 +444,7 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
                             'version': version, 'edition': edition}
                 if not isinstance(info, dict) or any(info.get(key) != value for key, value in expected.items()):
                     raise ValueError('Windows desktop archive metadata differs from its station')
+                check_windows_sdk(archive, report.get(WINDOWS_DESKTOP_SDK), windows_sdk_manifest)
         titanx_kind = platform + '-titanx'
         titanx = Path(directory) / component_name(titanx_kind, version)
         if platform == 'windows' and report.get('titanx_component') is True and not titanx.is_file():
@@ -510,7 +528,7 @@ def inspect_release(directory, version, require_components=False, require_center
         raise ValueError('Expected Windows complete installer receipt')
 
     inspect_linux_packages(directory / deb, version, 'community')
-    inspect_components(version, 'community', **component_dirs)
+    inspect_components(version, 'community', **component_dirs, windows_sdk_manifest=report.get(WINDOWS_DESKTOP_SDK))
     if center.name in extra_files:
         inspect_center(center, version)
     for platform, name in driver_files.items():

@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import package_name, version_key
 from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
-from tools.verify_release import (STATION_RECEIPT, browser_source_digest, browser_source_files,
+from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_source_digest, browser_source_files,
                                   check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
                                   release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
@@ -112,16 +112,18 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
     native = {} if collect_native else None
     complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native)
     station = {}
+    complete_name = 'windows-install-verification.json'
+    complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'], edition)
     assets.update(inspect_components(version, edition, directory, directory, station_sources=station,
-                                    native_sources=native))
+                                    native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK)))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
     receipts = {}
     rows = {}
-    for profile, name, role in (('complete', 'windows-install-verification.json', 'windows'),
-                                ('station', STATION_RECEIPT, 'windows-station')):
-        receipt = check_windows_receipt(directory / name, version, assets[role]['sha256'], edition)
+    station_receipt = check_windows_receipt(directory / STATION_RECEIPT, version, assets['windows-station']['sha256'], edition)
+    for profile, name, receipt in (('complete', complete_name, complete_receipt),
+                                   ('station', STATION_RECEIPT, station_receipt)):
         if receipt.get('profile') != profile or receipt.get('platform') != 'windows-amd64':
             raise ValueError('Expected matching Windows profile and platform: ' + name)
         receipts[profile] = {
