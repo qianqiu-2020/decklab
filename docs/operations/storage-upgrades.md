@@ -100,6 +100,16 @@ them again after a later upgrade if needed.
 Application rollback must therefore consider both database versions; installing
 an older executable does not automatically downgrade or restore data.
 
+## Exporting a registry for a pre-audit release
+
+When rolling back an installation that enabled per-board terminal audits,
+stop the collector and run `decklab-admin --base <data-directory>
+export-legacy-registry --output <new-private-directory>`. On Windows, use
+`decklab-admin.cmd`. The command creates a schema-16 copy with the committed
+terminal audits and merged command history. It leaves the active registry and
+audit files in place. Use the verified copy as the registry for the older
+release, and preserve the original registry and audit files together.
+
 ## Adding a migration
 
 Append a migration to the appropriate tuple in `decklab_core/schema.py`; never

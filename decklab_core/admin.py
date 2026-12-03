@@ -193,6 +193,8 @@ def main():
     resolve.add_argument('--serial', required=True)
     resolve.add_argument('--reason', required=True, help='how uniqueness and archive ownership were verified')
     resolve.add_argument('--apply', action='store_true', help='clear conflict and audit; stop service first; default is dry-run')
+    export = commands.add_parser('export-legacy-registry', help='copy the registry with board audits for rollback')
+    export.add_argument('--output', required=True, help='new directory for the verified schema-16 copy')
     args = parser.parse_args()
     if args.action == 'correct-serial':
         print(json.dumps(correct_serial(args.base, args.old, args.new, args.apply), ensure_ascii=False, indent=2))
@@ -203,6 +205,15 @@ def main():
     if args.action == 'resolve-conflict':
         print(json.dumps(resolve_conflict(args.base, args.serial, args.reason, args.apply),
                          ensure_ascii=False, indent=2))
+        return
+    if args.action == 'export-legacy-registry':
+        from .terminal_audit_rollback import export_legacy_registry
+
+        try:
+            result = export_legacy_registry(args.base, args.output)
+        except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+            parser.error(str(error))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return
     with open(args.mapping, encoding='utf-8') as source:
         mapping = json.load(source)
