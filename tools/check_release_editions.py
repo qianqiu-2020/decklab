@@ -1,7 +1,8 @@
 """Check both editions' release candidates and compare their shipped application code offline."""
 import argparse
+from io import BytesIO
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -12,9 +13,10 @@ from zipfile import BadZipFile, ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import package_name, version_key
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
-from tools.verify_release import (STATION_RECEIPT, browser_source_digest, check_windows_receipt, fingerprint,
-                                  inspect_components, inspect_linux_packages, release_file, source_digest)
-from tools.windows_app_sources import ENTRY_MODULES
+from tools.verify_release import (STATION_RECEIPT, browser_source_digest, browser_source_files,
+                                  check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
+                                  release_file, source_digest)
+from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
 
 
 def public_sources(repository, revision):
@@ -79,7 +81,27 @@ def public_native_gateway(repository, commit):
         return gateway_source_inputs(root)['sha256']
 
 
-def inspect_candidate(directory, version, edition, public_center, *, collect_native=False):
+def public_windows_rows(repository, commit, reference):
+    """Release snapshots predating source rows retain aggregate verification."""
+    git = ['git', '-C', str(repository)]
+    recipe = 'tools/windows_app_sources.py'
+    if not subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', commit, '--', recipe]):
+        return None
+    source = subprocess.check_output([*git, 'show', f'{commit}:{recipe}'], text=True)
+    schema = re.search(r'^INSTALLED_SOURCE_ROWS_SCHEMA\s*=\s*(\d+)\s*$', source, re.MULTILINE)
+    if not schema:
+        return None
+    if int(schema[1]) != INSTALLED_SOURCE_ROWS_SCHEMA:
+        raise ValueError('Unsupported installed source row schema in the pinned public checkout')
+    windows_entries = {name + '.py' for name in ENTRY_MODULES}
+    sources = {name: digest for name, digest in reference.items()
+               if name in windows_entries or name.startswith('decklab_core/') and name.endswith('.py')}
+    entry = subprocess.check_output([*git, 'show', f'{commit}:decklab_windows.py'])
+    sources['decklab_windows.py'] = fingerprint(BytesIO(entry))['sha256']
+    return sources
+
+
+def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
@@ -92,6 +114,7 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
     receipts = {}
+    rows = {}
     for profile, name, role in (('complete', 'windows-install-verification.json', 'windows'),
                                 ('station', STATION_RECEIPT, 'windows-station')):
         receipt = check_windows_receipt(directory / name, version, assets[role]['sha256'], edition)
@@ -103,11 +126,56 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
         }
         if collect_native:
             receipts[profile]['native-gateway'] = receipt.get('native_gateway_sources_sha256')
+        if collect_rows and type(receipt.get('installed_source_rows_schema')) is int \
+                and receipt['installed_source_rows_schema'] == INSTALLED_SOURCE_ROWS_SCHEMA:
+            rows[profile] = {'python': receipt.get('application_source_files'),
+                             'browser': receipt.get('browser_source_files')}
     return {'assets': assets, 'linux': {'complete': complete, 'station': station}, 'windows': receipts,
-            'native': native}
+            'native': native, 'windows_rows': rows}
 
 
-def compare(version, candidates, commit, reference, windows_python, public_native=None):
+def source_rows(candidates, reference, windows):
+    """Match exact hashes in the installer receipts and Linux package payloads."""
+    def linux_rows(files):
+        return {'python': {name: digest for name, digest in files.items() if name.endswith('.py')
+                           and (name.startswith('decklab_core/') or '/' not in name)},
+                'browser': browser_source_files(files)}
+
+    def valid_rows(value):
+        if not isinstance(value, dict) or not value:
+            return None
+        if any(not isinstance(path, str) or not path or '\\' in path or ':' in path
+               or PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts
+               or PurePosixPath(path).as_posix() != path or not isinstance(digest, str)
+               or not re.fullmatch('[0-9a-f]{64}', digest) for path, digest in value.items()):
+            return None
+        return value
+
+    references = {'linux': linux_rows(reference),
+                  'windows': {'python': windows, 'browser': browser_source_files(reference)}}
+    proven = {}
+    discrepancies = {}
+    for edition, result in candidates.items():
+        for profile in ('complete', 'station'):
+            linux = linux_rows(result['linux'][profile])
+            windows_rows = (result.get('windows_rows') or {}).get(profile, {})
+            for platform, observed in (('linux', linux), ('windows', windows_rows)):
+                key = f'{platform}-{edition}-{profile}'
+                artifact = platform if profile == 'complete' else platform + '-station'
+                proven[key] = {'evidence': 'deb-payload' if platform == 'linux' else 'installed-windows-receipt',
+                               'installer_sha256': result['assets'].get(artifact, {}).get('sha256')}
+                for kind, expected in references[platform].items():
+                    actual = valid_rows(observed.get(kind))
+                    proven[key][kind] = actual
+                    differences = sorted(name for name in expected.keys() | (actual or {}).keys()
+                                         if expected.get(name) != (actual or {}).get(name))
+                    if differences or actual is None:
+                        discrepancies.setdefault(key, {})[kind] = differences
+    return {'schema': INSTALLED_SOURCE_ROWS_SCHEMA, 'reference': references, 'observed': proven,
+            'different_paths': discrepancies}
+
+
+def compare(version, candidates, commit, reference, windows_python, public_native=None, windows_rows=None):
     linux = {f'{edition}-{profile}': files for edition, result in candidates.items()
              for profile, files in result['linux'].items()}
     linux['public-commit'] = reference
@@ -129,12 +197,17 @@ def compare(version, candidates, commit, reference, windows_python, public_nativ
                   if len(set(digests.values())) != 1 or
                   any(not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest)
                       for digest in digests.values())]
-    return {
+    report = {
         'schema': 1, 'version': version, 'public_commit': commit, 'application_matches': not differences and not mismatched,
         'assets': {edition: data['assets'] for edition, data in candidates.items()},
         'linux_application': {'compared_files': len(names), 'different_paths': differences},
         'source_digests': fingerprints, 'missing_or_different_digests': mismatched,
     }
+    if windows_rows is not None:
+        rows = source_rows(candidates, reference, windows_rows)
+        report['installed_source_rows'] = rows
+        report['application_matches'] = report['application_matches'] and not rows['different_paths']
+    return report
 
 
 def main():
@@ -154,10 +227,11 @@ def main():
         commit, reference, python = public_sources(args.public_source, args.public_commit)
         center = build_public_center(args.public_source, commit, args.version)
         native = public_native_gateway(args.public_source, commit)
+        rows = public_windows_rows(args.public_source, commit, reference)
         candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center,
-                                                collect_native=native is not None)
+                                                collect_native=native is not None, collect_rows=rows is not None)
                       for edition in ('community', 'internal')}
-        report = compare(args.version, candidates, commit, reference, python, native)
+        report = compare(args.version, candidates, commit, reference, python, native, rows)
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:

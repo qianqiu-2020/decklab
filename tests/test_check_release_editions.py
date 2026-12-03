@@ -1,11 +1,12 @@
+import hashlib
 from pathlib import Path
 import subprocess
 import unittest
 from tempfile import TemporaryDirectory
 
 from tools.build_native_gateway import gateway_source_inputs
-from tools.check_release_editions import compare, public_native_gateway, public_sources
-from tools.verify_release import browser_source_digest, shipped_station_sources
+from tools.check_release_editions import compare, public_native_gateway, public_sources, public_windows_rows
+from tools.verify_release import browser_source_digest, browser_source_files, shipped_station_sources
 
 
 class ReleaseEditionTests(unittest.TestCase):
@@ -81,6 +82,52 @@ class ReleaseEditionTests(unittest.TestCase):
             self.assertNotEqual(gateway_source_inputs(root)['sha256'], expected)
             self.assertEqual(public_native_gateway(root, pinned), expected)
             self.assertIsNone(public_native_gateway(root, 'HEAD'))
+
+    def test_exact_installed_source_rows_reject_a_missing_windows_file_even_when_aggregates_match(self):
+        reference = {'index.html': '0' * 64, 'static/app.js': '1' * 64,
+                     'decklab.py': '2' * 64, 'decklab_core/common.py': '3' * 64}
+        windows = {'decklab_windows.py': '4' * 64, 'decklab_core/common.py': '3' * 64}
+        candidates = self.candidates()
+        installer = '5' * 64
+        for candidate in candidates.values():
+            candidate['assets'] = dict.fromkeys(('linux', 'linux-station', 'windows', 'windows-station'),
+                                                {'sha256': installer})
+            candidate['windows_rows'] = {}
+            for profile in ('complete', 'station'):
+                candidate['linux'][profile] = dict(reference)
+                candidate['windows_rows'][profile] = {'python': dict(windows), 'browser': browser_source_files(reference)}
+        report = compare('1.2.3', candidates, 'c' * 40, reference, 'a' * 64, windows_rows=windows)
+        self.assertTrue(report['application_matches'])
+        proof = report['installed_source_rows']
+        self.assertEqual(proof['observed']['windows-community-station']['installer_sha256'], installer)
+        self.assertEqual(proof['observed']['linux-internal-station']['python']['decklab_core/common.py'], '3' * 64)
+        del candidates['community']['windows_rows']['station']['python']['decklab_core/common.py']
+        report = compare('1.2.3', candidates, 'c' * 40, reference, 'a' * 64, windows_rows=windows)
+        self.assertFalse(report['application_matches'])
+        self.assertEqual(report['missing_or_different_digests'], [])
+        self.assertEqual(report['installed_source_rows']['different_paths'],
+                         {'windows-community-station': {'python': ['decklab_core/common.py']}})
+
+    def test_windows_source_rows_read_committed_entry_and_activate_only_for_new_archives(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry = root / 'decklab_windows.py'
+            entry.write_bytes(b'print("fixture")\n')
+            git = ['git', '-C', str(root)]
+            subprocess.run([*git, 'init', '--quiet'], check=True)
+            commit = [*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test', 'commit', '-qm']
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*commit, 'legacy fixture'], check=True)
+            self.assertIsNone(public_windows_rows(root, 'HEAD', {}))
+            recipe = root / 'tools/windows_app_sources.py'
+            recipe.parent.mkdir()
+            recipe.write_text('INSTALLED_SOURCE_ROWS_SCHEMA = 1\n')
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*commit, 'rows fixture'], check=True)
+            expected = hashlib.sha256(entry.read_bytes()).hexdigest()
+            entry.write_text('working copy changes')
+            self.assertEqual(public_windows_rows(root, 'HEAD', {'decklab_core/common.py': '3' * 64}),
+                             {'decklab_windows.py': expected, 'decklab_core/common.py': '3' * 64})
 
     def test_cross_edition_agreement_does_not_hide_a_difference_from_the_public_commit(self):
         editions = self.candidates()

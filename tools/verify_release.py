@@ -256,14 +256,18 @@ def source_digest(sources):
     return result.hexdigest()
 
 
-def browser_source_digest(sources):
+def browser_source_files(sources):
     """Use the same browser asset names on Linux and Windows."""
     browser = {name: digest for name, digest in sources.items()
                if name == 'index.html' or name.startswith('static/')
                or (name.startswith('vendor/') and not name.startswith('vendor/python/'))}
     if 'index.html' not in browser or not any(name.startswith('static/') for name in browser):
         raise ValueError('Incomplete packaged browser resources')
-    return source_digest(browser)
+    return browser
+
+
+def browser_source_digest(sources):
+    return source_digest(browser_source_files(sources))
 
 
 def fingerprint(stream):

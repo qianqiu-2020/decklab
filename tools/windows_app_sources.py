@@ -4,6 +4,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ARCHIVE = 'decklab-app-sources.zip'
+INSTALLED_SOURCE_ROWS_SCHEMA = 1
 ENTRY_MODULES = ('decklab_windows', 'decklab_demo', 'decklab_mcp', 'decklabctl')
 # These files are also read as data: one HTTP download, four board-side programs, a PTY helper.
 DISK_SOURCES = frozenset(('decklabctl.py', 'decklab_core/board_case_target.py',
@@ -37,12 +38,14 @@ def check_archive(root, host, directory):
     names = application_names(root)
     archive_path = directory / ARCHIVE
     source_digest = hashlib.sha256()
+    sources = {}
     with ZipFile(archive_path) as archive:
         if archive.namelist() != names:
             raise ValueError('Installed application source archive has different members')
         for name in names:
             data = archive.read(name)
-            source_digest.update(name.encode('utf-8') + b'\0' + hashlib.sha256(data).digest())
+            digest = hashlib.sha256(data)
+            source_digest.update(name.encode('utf-8') + b'\0' + digest.digest())
             if (root / name).read_bytes() != data:
                 raise ValueError('Installed application source differs: ' + name)
             module = name[:-3].replace('/', '.').removesuffix('.__init__')
@@ -56,7 +59,9 @@ def check_archive(root, host, directory):
                     raise ValueError('Installed filesystem script differs: ' + name)
             elif original_path.exists():
                 raise ValueError('Obsolete loose application module: ' + name)
+            sources[name] = digest.hexdigest()
         adb = hashlib.sha256(archive.read('decklab_core/adb_protocol.py')).hexdigest()
     return {'application_source_archive_sha256': hashlib.sha256(archive_path.read_bytes()).hexdigest(),
             'application_sources_sha256': source_digest.hexdigest(),
+            'application_source_files': sources,
             'application_pyz_modules': len(names), 'adb_protocol_sha256': adb}

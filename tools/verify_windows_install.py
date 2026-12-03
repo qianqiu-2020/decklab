@@ -10,12 +10,12 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.bundle_manifest import NAME, verify
-from tools.windows_app_sources import check_archive
+from tools.windows_app_sources import INSTALLED_SOURCE_ROWS_SCHEMA, check_archive
 from tools.windows_crypto_sources import package as check_crypto_sources
 from tools.build_third_party_notices import verify_installed_markdown
 from tools.collect_windows_notices import verify as verify_notices
 from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition, verify_frontend_components
-from tools.verify_release import browser_source_digest
+from tools.verify_release import browser_source_files, source_digest
 from tools.build_native_gateway import verify_gateway
 from tools.installed_desktop_check import check_pixel_executable
 from tools.windows_desktop_component import verify as verify_desktop_component
@@ -50,11 +50,12 @@ def inspect(installation, installer, staging, station_desktop=None):
             or not notices.get('native_source_archive')
             or len(notices.get('corresponding_sources', [])) != 1):
         raise ValueError('Windows third-party source and notice inventory is incomplete')
+    browser = browser_source_files({path.removeprefix('_internal/'): item['sha256']
+                                    for path, item in manifest['files'].items() if path.startswith('_internal/')})
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
+              'installed_source_rows_schema': INSTALLED_SOURCE_ROWS_SCHEMA,
               'native_gateway_sources_sha256': gateway['source']['sha256'],
-              'browser_sources_sha256': browser_source_digest({
-                  path.removeprefix('_internal/'): item['sha256'] for path, item in manifest['files'].items()
-                  if path.startswith('_internal/')}),
+              'browser_sources_sha256': source_digest(browser), 'browser_source_files': browser,
               **markdown, **frozen, 'native_source_archive': notices['native_source_archive'],
               'version': __version__, 'edition': edition,
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
