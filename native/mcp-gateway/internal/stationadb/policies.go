@@ -38,6 +38,8 @@ func servePolicies(input *bufio.Reader, client net.Conn) error {
 		switch req.Operation {
 		case "board-lease":
 			result, err = stationlease.Evaluate(req.Payload)
+		case "board-maintenance":
+			result, err = stationlease.EvaluateMaintenance(req.Payload)
 		case "terminal-control":
 			result, err = stationlease.EvaluateTerminalControl(req.Payload)
 		case "task-policy":

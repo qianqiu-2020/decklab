@@ -9,6 +9,7 @@ import time
 
 from .tasks import TaskError
 from .task_recovery import plan_recovery
+from .maintenance_policy import MaintenancePolicyUnavailable, plan_maintenance
 from .transactions import TransactionError
 
 
@@ -77,16 +78,31 @@ class BoardMaintenance:
         if self.holds(serial):
             raise TransactionError('board-maintenance', '开发板正在刷机或等待恢复；仍可查看输出', 423)
 
-    def _check_resources(self, resources):
+    def _plan_resources(self, operation, resources, *, target=None, background_task=False):
         placeholders = ','.join('?' for _ in resources)
         with self.store.lock:
-            row = self.store.db.execute('SELECT task_id,state FROM flash_resource_holds WHERE resource IN ('
-                                        + placeholders + ') LIMIT 1', resources).fetchone()
-        if row:
+            holds = {row['resource']: row for row in self.store.db.execute(
+                'SELECT resource,task_id,state FROM flash_resource_holds WHERE resource IN (' + placeholders + ')',
+                resources)}
+        snapshot = {'operation': operation, 'background_task': background_task,
+            'resources': [{'name': resource, 'held': resource in holds,
+                           'active': bool(self._active.get(resource, 0)),
+                           'exclusive': resource in self._exclusive} for resource in resources]}
+        if target is not None:
+            snapshot['target'] = target
+        return plan_maintenance(snapshot), holds
+
+    def _check_resources(self, resources, target=None):
+        decision, holds = self._plan_resources('admit', resources, target=target)
+        if decision['code'] == 'held':
+            row = holds[decision['resource']]
             raise TaskError('board or flash endpoint is reserved by task ' + row['task_id']
                             + ('; recovery must be confirmed' if row['state'] == 'recovery' else ''), 423)
-        if any(self._active.get(resource, 0) for resource in resources):
+        if decision['code'] == 'local-activity':
             raise TaskError('board or flash endpoint has an active operation', 409)
+        if decision['code'] == 'stale-target':
+            raise TaskError('flash USB target generation or identity changed', 409)
+        return decision['resources']
 
     def _check_attachment(self, serial, actor, client_id):
         board = getattr(self.manager, 'boards', {}).get(serial)
@@ -119,7 +135,7 @@ class BoardMaintenance:
         with self._lock:
             from .board_ownership import ownership_for
             ownership_for(self.manager).check(serial, actor, client_id)
-            self._check_resources(selected)
+            selected = self._check_resources(selected)
             self._check_attachment(serial, actor, client_id)
             yield selected
 
@@ -158,21 +174,22 @@ class BoardMaintenance:
             if serial:
                 from .board_ownership import ownership_for
                 ownership_for(self.manager).check(serial, actor, client_id)
-            self._check_resources(selected)
             with self.store.lock:
                 row = self.store.db.execute('SELECT generation,serial,present FROM flash_targets WHERE id=?',
                                              (target_id,)).fetchone()
-            if (row is None or not row['present'] or row['generation'] != generation
-                    or (row['serial'] or '') != serial):
-                raise TaskError('flash USB target generation or identity changed', 409)
+                observed = dict(row) if row else {}
+                selected = self._check_resources(selected, {
+                    'present': bool(observed.get('present')), 'serial': observed.get('serial') or '',
+                    'generation': observed.get('generation', ''), 'expected_serial': serial,
+                    'expected_generation': generation if isinstance(generation, str) else '',
+                })
             if serial:
                 self._check_attachment(serial, actor, client_id)
             yield selected
 
     @contextmanager
     def inspect_target_scope(self, target_id, generation, serial='', resources=(), actor='web', client_id=''):
-        selected = self.target_resources(target_id, serial, resources)
-        with self.target_admission(target_id, generation, serial, resources, actor, client_id):
+        with self.target_admission(target_id, generation, serial, resources, actor, client_id) as selected:
             inspections = getattr(self._local, 'inspections', None)
             if inspections is None:
                 inspections = self._local.inspections = {}
@@ -248,8 +265,7 @@ class BoardMaintenance:
 
     @contextmanager
     def inspect_scope(self, serial, resources=(), actor='web', client_id=''):
-        selected = self.resources(serial, resources)
-        with self.admission(serial, resources, actor, client_id):
+        with self.admission(serial, resources, actor, client_id) as selected:
             inspections = getattr(self._local, 'inspections', None)
             if inspections is None:
                 inspections = self._local.inspections = {}
@@ -448,14 +464,16 @@ class BoardMaintenance:
             yield
             return
         with self._lock:
-            self.check(serial)
-            if resource in self._exclusive:
-                raise TransactionError('busy', self._exclusive[resource])
-            if exclusive and self._active.get(resource, 0):
-                raise TransactionError('busy', '开发板仍有操作，结束后再更改连接或电源状态')
-            ordinary = self._active.get(resource, 0) - self._independent.get(resource, 0)
-            if not (allow_parallel or independent) and ordinary:
-                raise TransactionError('busy', '本板有其他控制台或设备操作，请稍后重试')
+            if exclusive:
+                self._check_exclusive(serial, resource)
+            else:
+                # Keystrokes and other ordinary writes keep the local gate.
+                self.check(serial)
+                if resource in self._exclusive:
+                    raise TransactionError('busy', self._exclusive[resource])
+                ordinary = self._active.get(resource, 0) - self._independent.get(resource, 0)
+                if not (allow_parallel or independent) and ordinary:
+                    raise TransactionError('busy', '本板有其他控制台或设备操作，请稍后重试')
             self._active[resource] = self._active.get(resource, 0) + 1
             if independent:
                 self._independent[resource] = self._independent.get(resource, 0) + 1
@@ -475,6 +493,20 @@ class BoardMaintenance:
                         counts[resource] = count
                     else:
                         del counts[resource]
+
+    def _check_exclusive(self, serial, resource):
+        from .board_ownership import ownership_for
+        ownership_for(self.manager).check(serial)
+        try:
+            decision, _ = self._plan_resources('exclusive', [resource])
+        except MaintenancePolicyUnavailable as error:
+            raise TransactionError('lease-worker-unavailable', str(error), error.status) from None
+        if decision['code'] == 'held':
+            raise TransactionError('board-maintenance', '开发板正在刷机或等待恢复；仍可查看输出', 423)
+        if decision['code'] == 'exclusive-active':
+            raise TransactionError('busy', self._exclusive[resource])
+        if decision['code'] == 'local-activity':
+            raise TransactionError('busy', '开发板仍有操作，结束后再更改连接或电源状态')
 
     def reserve(self, serial, task_id, resources=(), actor='web', client_id=''):
         with self.admission(serial, resources, actor, client_id) as selected:

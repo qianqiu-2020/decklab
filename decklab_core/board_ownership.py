@@ -13,6 +13,7 @@ import time
 from .transactions import TransactionError
 from .adb_native import decide_board_lease
 from .native_binary import bundled_gateway
+from .maintenance_policy import MaintenancePolicyUnavailable
 
 
 def ownership_for(manager):
@@ -216,14 +217,18 @@ class BoardInputOwnership:
 
     def _idle(self, serial):
         resource = 'board:' + serial
-        if self.maintenance._active.get(resource, 0) or self.maintenance.holds(serial):
-            raise self._error('开发板仍有操作或恢复占用', 'busy')
         active = self.store.db.execute(
             "SELECT 1 FROM tasks t WHERE t.state IN ('queued','running') AND t.kind != 'team-plan' AND ("
             'EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.serial=?) OR '
             'EXISTS(SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?)) LIMIT 1',
             (serial, serial)).fetchone()
-        if active:
+        try:
+            decision, _ = self.maintenance._plan_resources('lease-idle', [resource], background_task=bool(active))
+        except MaintenancePolicyUnavailable as error:
+            raise self._error(str(error), 'lease-worker-unavailable', error.status) from None
+        if decision['code'] in ('held', 'local-activity'):
+            raise self._error('开发板仍有操作或恢复占用', 'busy')
+        if decision['code'] == 'background-task':
             raise self._error('开发板后台任务尚未结束', 'busy')
 
     def claim(self, serial, actor, client_id='', ttl=300, *, fleet_claim=None, connection_id=''):

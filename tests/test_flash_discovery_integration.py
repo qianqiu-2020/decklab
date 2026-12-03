@@ -3,7 +3,7 @@
 Every USB result and write is supplied by an in-process fixture. No serial
 collector, USB library, reset helper or real flashing executable is started.
 """
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import base64
 import copy
 import hashlib
@@ -1085,6 +1085,47 @@ class FlashDiscoveryHTTPIntegrationTests(unittest.TestCase):
                 request_id='auto-disconnected-request-001'))
             self.assertEqual(code, 409, result)
             self.assertEqual(fixture.executor.executions, [])
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_fresh_generation_between_native_admission_and_task_registration_is_rejected(self):
+        from decklab_core import board_maintenance
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        with (mock.patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              mock.patch('decklab_core.maintenance_policy._source_plan', side_effect=AssertionError('source scope')),
+              automatic_flashing() as fixture):
+            target = self.probe(fixture, self.discover(fixture)[0])['target']
+            plan = self.plan(fixture, target, self.image(fixture, target))
+            expected = self.scope(target)
+            native_plan = board_maintenance.plan_maintenance
+            admitted = []
+            registry = fixture.manager.tasks.store
+            register = registry.create_board
+
+            def observe_approval(snapshot):
+                decision = native_plan(snapshot)
+                if snapshot.get('target') and decision['code'] == 'allow':
+                    admitted.append(snapshot['target']['expected_generation'])
+                return decision
+
+            def replace_before_registration(*args, **kwargs):
+                self.assertTrue(admitted)
+                with peer.lock, peer.db:
+                    peer.db.execute('UPDATE flash_targets SET generation=? WHERE id=?',
+                                    ('d' * 24, target['target_id']))
+                return register(*args, **kwargs)
+
+            with (closing(Store(fixture.store.path)) as peer,
+                  mock.patch.object(board_maintenance, 'plan_maintenance', side_effect=observe_approval),
+                  mock.patch.object(registry, 'create_board', side_effect=replace_before_registration) as write):
+                code, result = self.request(fixture, '/api/task-start', dict(expected, kind='flash',
+                    plan_id=plan['id'], binding_revision=1, request_id='native-admission-generation-race'))
+            write.assert_called_once()
+            self.assertEqual(set(admitted), {expected['target_generation']})
+            self.assertEqual(code, 409, result)
+            self.assertEqual(result['error'], 'flash USB target generation or identity changed')
+            self.assertFalse(fixture.manager.tasks.store.list())
+            self.assertFalse(maintenance_for(fixture.manager).target_holds(target['target_id']))
+            self.assertFalse(fixture.executor.executions)
 
     def test_only_reliable_serial_associates_an_existing_board_and_preserves_its_name(self):
         with automatic_flashing([('KNOWN-SERIAL-42', 'existing-label')]) as fixture:

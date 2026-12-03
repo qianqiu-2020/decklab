@@ -233,6 +233,39 @@ class FlashHTTPIntegrationTests(unittest.TestCase):
             time.sleep(.02)
         self.fail('fake flash task did not finish')
 
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_native_maintenance_keeps_original_board_owner_when_release_is_blocked(self):
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        payload = {'scope': 'board', 'key': 'offline-board', 'serial': 'FLASH-A', 'client_id': 'fixture-page'}
+        with (mock.patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              mock.patch('decklab_core.board_ownership.bundled_gateway', return_value=gateway),
+              mock.patch('decklab_core.maintenance_policy._source_plan', side_effect=AssertionError('source scope')),
+              protected_flashing() as fixture):
+            code, claimed = self.request(fixture, '/api/input-claim', payload)
+            self.assertEqual(code, 200, claimed)
+            proof = claimed['execution_lease']
+            release = dict(payload, execution_lease=proof)
+            from decklab_core.board_ownership import ownership_for
+            owner = ownership_for(fixture.manager)
+            with owner.scope('web', 'fixture-page', proof), owner.maintenance.operation('FLASH-A', independent=True):
+                code, denied = self.request(fixture, '/api/input-release', release)
+                self.assertEqual((code, denied['code']), (423, 'busy'), denied)
+            for reply in (ConnectionError('fixture lost reply'), {'code': 'allow', 'resources': ['board:other']}):
+                with mock.patch('decklab_core.adb_native.decide_board_maintenance', side_effect=(reply,)):
+                    code, denied = self.request(fixture, '/api/input-release', release)
+                    self.assertEqual((code, denied['code']), (503, 'lease-worker-unavailable'), denied)
+            current = owner.current('FLASH-A')
+            self.assertEqual((current['id'], current['generation'], current['state']),
+                             (proof['id'], proof['generation'], 'active'))
+            self.assertEqual(self.request(fixture, '/api/input-release', release)[0], 200)
+            self.assertIsNone(owner.current('FLASH-A'))
+            code, replacement = self.request(fixture, '/api/input-claim', payload)
+            self.assertEqual(code, 200, replacement)
+            self.assertEqual(replacement['execution_lease']['generation'], proof['generation'] + 1)
+            code, denied = self.request(fixture, '/api/input-release', release)
+            self.assertEqual((code, denied['code']), (423, 'stale-lease'), denied)
+            self.assertEqual(owner.current('FLASH-A')['id'], replacement['execution_lease']['id'])
+
     def test_skip_readback_is_scoped_idempotent_and_does_not_cancel_required_flash(self):
         with protected_flashing() as fixture:
             fixture.executor.supports_skip_verification = True

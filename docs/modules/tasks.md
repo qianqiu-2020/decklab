@@ -57,6 +57,12 @@ reusable state in that transaction, after their readers have closed. An
 interrupted confirmation can be retried against the original task without
 executing it again.
 
+The Go component also arbitrates exclusive board operations and task
+admission against existing resource holds and collector activity. Flash task
+registration rechecks the same USB generation in the registry transaction.
+An independent file transfer can still coexist with terminal input. It
+blocks an exclusive connection or power change until it finishes.
+
 ```sh
 python3 decklabctl.py --device riscv-118 task-start identify
 python3 decklabctl.py --device riscv-118 tasks

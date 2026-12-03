@@ -49,6 +49,7 @@ class StationAdbWorker:
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
         self._task_recovery_supported = False
+        self._maintenance_gate_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
 
@@ -66,6 +67,7 @@ class StationAdbWorker:
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
         self._task_recovery_supported = False
+        self._maintenance_gate_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
         if process is None:
@@ -116,6 +118,7 @@ class StationAdbWorker:
                 self._flash_snapshot_supported = info.get('flash_snapshot') is True
                 self._task_issue_supported = info.get('task_issue') is True
                 self._task_recovery_supported = info.get('task_recovery') is True
+                self._maintenance_gate_supported = info.get('maintenance_gate') is True
                 self._relay_supported = info.get('serial_relay') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
@@ -166,6 +169,10 @@ class StationAdbWorker:
     def supports_task_recovery(self, binary):
         self.bootstrap(binary)
         return self._task_recovery_supported
+
+    def supports_maintenance_gate(self, binary):
+        self.bootstrap(binary)
+        return self._maintenance_gate_supported
 
     def supports_home_assistant(self, binary):
         self.bootstrap(binary)
@@ -587,6 +594,12 @@ atexit.register(_policy.close)
 
 def decide_board_lease(binary, payload):
     return _policy.evaluate(binary, 'board-lease', payload)
+
+
+def decide_board_maintenance(binary, payload):
+    if not _worker.supports_maintenance_gate(binary):
+        return None
+    return _policy.evaluate(binary, 'board-maintenance', payload)
 
 
 def decide_terminal_control(payload):

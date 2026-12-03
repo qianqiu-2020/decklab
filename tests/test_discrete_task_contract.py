@@ -1,4 +1,6 @@
 """Public discrete task contracts use fake operations and private temporary state."""
+from contextlib import nullcontext
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -119,20 +121,28 @@ class DiscreteTaskContractTests(unittest.TestCase):
             copies.assert_called_once()
 
     def test_serial_session_send_preserves_uart_on_independent_transfer(self):
+        from decklab_core import adb_native
         coordinator = maintenance_for(self.manager)
         dispatch = DeviceActions(self.manager)
-        with coordinator.operation('SN1', independent=True), \
+        gateway = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+        native = mock.patch('decklab_core.native_binary.bundled_gateway', return_value=Path(gateway)) if gateway else nullcontext()
+        with native, coordinator.operation('SN1', independent=True), \
                 self.device.file_transfer.reserve_external(), \
+                mock.patch.object(adb_native, 'decide_board_maintenance', wraps=adb_native.decide_board_maintenance) as native_gate, \
                 mock.patch.object(self.device, '_write', return_value=(True, '')) as write:
             self.assertFalse(self.device.file_transfer.active, 'the other file link does not busy the UART')
             request = {'sid': 'serial', 'client_id': 'uart-page', 'data': 'x'}
             reply = dispatch.execute('session-send', request, self.device, 'web')
             self.assertEqual(reply.status, 200, reply.payload)
             write.assert_called_once_with('x')
+            native_gate.assert_not_called()
             reply = dispatch.execute('switch-mode', request, self.device, 'web')
             self.assertEqual(reply.status, 409, reply.payload)
             reply = dispatch.execute('rescue', request, self.device, 'web')
             self.assertEqual(reply.status, 409, reply.payload)
+            if gateway:
+                self.assertEqual([call.args[1]['operation'] for call in native_gate.call_args_list],
+                                 ['exclusive', 'exclusive'])
 
     def test_replay_after_connection_change_returns_original_without_reentering_adapter(self):
         payload = self.payload('identify', 'stale-original-request')

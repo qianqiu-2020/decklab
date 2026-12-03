@@ -1,5 +1,6 @@
 """Board input ownership with fake connections and private temporary SQLite."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -70,6 +71,20 @@ class BoardOwnershipTests(unittest.TestCase):
                 self.owner.release('BOARD-A', 'platform', '', proof)
             write.assert_not_called()
         self.assertEqual(self.owner.current('BOARD-A')['id'], proof['id'])
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_PRE_MAINTENANCE_GATEWAY'), 'set gateway without maintenance support')
+    def test_old_worker_without_maintenance_capability_keeps_exclusive_scope(self):
+        from decklab_core import adb_native, maintenance_policy
+        gateway = Path(os.environ['DECKLAB_TEST_PRE_MAINTENANCE_GATEWAY']).resolve()
+        scope = self.owner.maintenance
+        with (mock.patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              mock.patch.object(maintenance_policy, '_source_plan', wraps=maintenance_policy._source_plan) as source):
+            self.assertFalse(adb_native._worker.supports_maintenance_gate(gateway))
+            with scope.operation('BOARD-A', exclusive=True):
+                self.assertEqual(scope._active, {'board:BOARD-A': 1})
+            source.assert_called_once()
+        self.assertFalse(scope._active)
+        self.assertFalse(scope._exclusive)
 
     def test_read_only_checks_open_write_transaction_only_for_an_expired_owner(self):
         self.claim()

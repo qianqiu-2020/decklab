@@ -465,6 +465,10 @@ class TaskStore:
         encoded = encode_document(details)
         task_id, now = _task_identifier(task_id), time.time()
         with self.store.lock, self.store.db:
+            if target_id and initial_state == 'queued' and not self.store.db.in_transaction:
+                # Seal the generation check and task/hold inserts against a
+                # concurrent refresh on another registry connection.
+                self.store.db.execute('BEGIN IMMEDIATE')
             if serial and self.store.db.execute('SELECT serial FROM boards WHERE serial=?', (serial,)).fetchone() is None:
                 raise TaskError('flash board is not registered', 404)
             if target_id:
