@@ -23,7 +23,7 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 ## 安装独立板控驱动
 
-1. 将可信的驱动程序安装到工位上由管理员维护的位置。程序以工位服务账户运行，仅在收到执行请求后操作硬件。可单独安装 [Go Modbus 驱动](../../native/mcp-gateway/cmd/modbus-driver)，它在 Linux 和 Windows 直接打开本地串口，并只为带硬件定时回弹的槽位提供复位。驱动的运行只需要一个可执行文件。也可用 [Python 示例](../../examples/modbus_control_driver.py)参考协议。
+1. 将可信的驱动程序安装到工位上由管理员维护的位置。程序以工位服务账户运行，仅在收到执行请求后操作硬件。可单独安装 [Go Modbus 驱动](#单独构建和安装-go-modbus-驱动)，它在 Linux 和 Windows 直接打开本地串口，并只为带硬件定时回弹的槽位提供复位。驱动的运行只需要一个可执行文件。也可用 [Python 示例](../../examples/modbus_control_driver.py)参考协议。
 2. 保存驱动清单 `manifest.json`。`argv` 的首项是可执行文件绝对路径，后续参数由管理员固定。可用 Go、Rust 或 Python 编写驱动。清单示例适用于 Linux，在 Windows 使用实际的 `decklab-modbus-driver.exe` 绝对路径。
 
    ```json
