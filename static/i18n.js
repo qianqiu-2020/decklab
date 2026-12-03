@@ -1023,6 +1023,7 @@
     'SSH 设置 · 已保存': 'SSH settings · saved',
     ' · SSH 账号已保存': ' · SSH credentials saved',
     '设备尚未识别，SSH 凭据仅用于本次连接': 'The board is unidentified; these SSH credentials are used only for this connection',
+    '连接时先核实设备身份，确认后按板号保存账号。': 'DeckLab verifies the board identity before saving credentials against its serial number.',
     'SSH 已连接，但服务端凭据存储不可用': 'SSH connected, but server credential storage is unavailable',
     'SSH 已连接，但凭据保存失败，请检查服务端存储': 'SSH connected, but credentials could not be saved; check server storage',
     'SSH 已连接，但已保存配置或设备身份已变化，本次凭据未保存': 'SSH connected, but the saved configuration or board identity changed; these credentials were not saved',

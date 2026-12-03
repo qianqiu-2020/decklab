@@ -15,6 +15,10 @@ import (
 
 const uartIdentifyKind = "identify"
 
+func pendingUARTTaskKind(kind string) bool {
+	return kind == uartIdentifyKind || kind == sshOpenTask
+}
+
 var invalidUARTIdentify = &QueueFailure{400, "invalid pending UART identification"}
 var staleUARTIdentify = &QueueFailure{409, "pending UART identification attachment changed"}
 
@@ -44,6 +48,7 @@ func (binding boardTaskBinding) uartIdentifyResources(connection string) []strin
 
 type uartIdentifyRow struct {
 	Binding    boardTaskBinding
+	Kind       string
 	Connection string
 	State      string
 	Cancelled  bool
@@ -55,10 +60,10 @@ func readUARTIdentify(ctx context.Context, tx *sql.Tx, id string) (uartIdentifyR
 	var row uartIdentifyRow
 	var original, document string
 	var result sql.NullString
-	err := tx.QueryRowContext(ctx, `SELECT x.serial,x.connection_id,t.state,t.cancel_requested,t.progress,t.result,d.document
+	err := tx.QueryRowContext(ctx, `SELECT x.serial,x.connection_id,t.kind,t.state,t.cancel_requested,t.progress,t.result,d.document
 		FROM tasks t JOIN `+boardSingleTarget+` JOIN flash_details d ON d.task_id=t.id
-		WHERE t.id=? AND t.kind=? AND t.actor='web'`, id, uartIdentifyKind).
-		Scan(&original, &row.Connection, &row.State, &row.Cancelled, &row.Progress, &result, &document)
+		WHERE t.id=? AND t.kind IN (?,?) AND t.actor='web'`, id, uartIdentifyKind, sshOpenTask).
+		Scan(&original, &row.Connection, &row.Kind, &row.State, &row.Cancelled, &row.Progress, &result, &document)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, &QueueFailure{404, "task not found"}
 	}
@@ -66,7 +71,7 @@ func readUARTIdentify(ctx context.Context, tx *sql.Tx, id string) (uartIdentifyR
 		return row, err
 	}
 	if !taskReceiptID.MatchString(row.Connection) || json.Unmarshal([]byte(document), &row.Binding) != nil ||
-		!row.Binding.valid(original, uartIdentifyKind) {
+		!row.Binding.valid(original, row.Kind) || row.Binding.Identify == nil {
 		return row, staleUARTIdentify
 	}
 	row.Result, err = readJournalResult(result)
@@ -105,6 +110,25 @@ func completeUARTFrame(progress terminalOpenProgress) bool {
 	return false
 }
 
+func pendingUARTProbePhase(phase string) bool {
+	switch phase {
+	case "acquiring-console", "checking-shell", "sending-probe", "waiting-probe-response",
+		"reading-probe-result", "applying-probe-result":
+		return true
+	default:
+		return false
+	}
+}
+
+func pendingUARTProbeUnconfirmed(progress terminalOpenProgress) bool {
+	switch progress.Phase {
+	case "checking-shell", "sending-probe", "waiting-probe-response":
+		return true
+	default:
+		return false
+	}
+}
+
 func saveUARTIdentifyBinding(ctx context.Context, tx *sql.Tx, id string, binding boardTaskBinding) error {
 	document, err := json.Marshal(binding)
 	if err != nil {
@@ -133,10 +157,13 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 	}
 	binding := row.Binding
 	progress, valid := readUARTIdentifyProgress(json.RawMessage(row.Progress))
+	if row.Kind == sshOpenTask {
+		progress, valid = readTerminalOpenProgress(json.RawMessage(row.Progress), row.Kind, "")
+	}
 	if row.State != "running" || row.Cancelled || !binding.Issued || binding.IdentifiedSerial != "" ||
 		journalOutcome(row.Result) != "issued" || row.Connection != *req.ConnectionID ||
 		binding.Identify.Path != req.Path || binding.Identify.Device != req.Device ||
-		!valid || progress.Phase != "applying-probe-result" {
+		!valid || progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
 		return nil, staleUARTIdentify
 	}
 	if err := validateUnboundUART(ctx, tx, row.Connection, id); err != nil {
@@ -191,8 +218,10 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 	}
 	result["serial"] = json.RawMessage(strconv.Quote(req.Serial))
 	result["device_key"] = json.RawMessage(strconv.Quote(record.Label))
-	result["ok"], result["cleanup_confirmed"] = json.RawMessage("true"), json.RawMessage("true")
-	result["_task_outcome"] = json.RawMessage(`"observed"`)
+	if row.Kind == uartIdentifyKind {
+		result["ok"], result["cleanup_confirmed"] = json.RawMessage("true"), json.RawMessage("true")
+		result["_task_outcome"] = json.RawMessage(`"observed"`)
+	}
 	if err := updateUARTIdentifyResult(ctx, tx, id, row.State, "", result, now); err != nil {
 		return nil, err
 	}
@@ -209,6 +238,9 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 		row, err := readUARTIdentify(ctx, tx, req.TaskID)
 		if err != nil {
 			return false, err
+		}
+		if row.Kind != uartIdentifyKind {
+			return false, invalidUARTIdentify
 		}
 		if row.State != "running" && (row.State != "queued" || req.Event != "fail") {
 			return false, nil

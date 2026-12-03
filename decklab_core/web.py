@@ -721,14 +721,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
 
     def _post_payload(self, route, payload):
-        if route == '/api/task-start' and payload.get('kind') == 'identify':
+        kind = payload.get('kind')
+        if route == '/api/task-start' and (kind == 'identify' or
+                                         kind == 'ssh-connect' and payload.get('serial') in ('', None)):
             registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
             if registry_owner is not None and registry_owner.supports_board:
                 actor = payload.get('actor') or 'web'
                 if (actor != 'web' or self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                         or self.headers.get('X-DeckLab-Owner', '1') != '1'):
                     return self._json(403, {'error': '待识别串口需要主访问身份'})
-                replayed = TaskActions(self.manager).identify_replay(payload, actor)
+                replayed = TaskActions(self.manager).pending_attachment_replay(payload, actor)
                 if replayed is not None:
                     return self._json(replayed.status, replayed.payload)
         if route == '/api/switch-mode' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'

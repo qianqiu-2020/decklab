@@ -115,3 +115,47 @@ func TestTerminalOpenRestartKeepsIssuedAttemptForAuditedRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingSSHRequiresDurableIdentityAndKeepsUnknownUARTReserved(t *testing.T) {
+	conn, admission := boardJournalFixture(t)
+	ctx := t.Context()
+	admission.Kind, admission.Serial, admission.USBPort, admission.Proof = sshOpenTask, "", "", nil
+	admission.ConnectionID = strings.Repeat("a", 24)
+	admission.Identify = &uartIdentifyAttachment{Path: "/fixture/by-path/u0", Device: "/fixture/tty0"}
+	id := claimBoardJournalTask(t, conn, admission)
+	change := boardTransition{TerminalOpen: true, desktopTransition: desktopTransition{TaskID: id, Event: "update"}}
+	advance := func(event string, progress, result json.RawMessage) {
+		t.Helper()
+		change.Event, change.Progress, change.Result = event, progress, result
+		if changed, err := changeBoard(ctx, conn, change); err != nil || !changed {
+			t.Fatalf("could not record SSH event %s: %t %v", event, changed, err)
+		}
+	}
+	advance("update", json.RawMessage(`{"phase":"checking-session-target","done":0,"total":1,
+		"stages":[{"phase":"checking-session-target","at_ms":1}]}`), nil)
+	advance("issue", nil, nil)
+	change.Event = "update"
+	change.Progress = json.RawMessage(`{"phase":"authenticating-ssh-explicit","done":0,"total":1,
+		"stages":[{"phase":"authenticating-ssh-explicit","at_ms":2,"endpoint":"192.0.2.10"}]}`)
+	_, err := changeBoard(ctx, conn, change)
+	checkDesktopFailure(t, err, 409)
+	advance("update", json.RawMessage(`{"phase":"waiting-probe-response","done":0,"total":1,
+		"stages":[{"phase":"sending-probe","at_ms":2},{"phase":"waiting-probe-response","at_ms":3}]}`), nil)
+	advance("update", nil, json.RawMessage(`{"cleanup_confirmed":true,"code":"ssh-target-not-identified"}`))
+	change.Cancelled, change.Entered = true, true
+	advance("fail", nil, nil)
+	var updated float64
+	var state, outcome string
+	var holds int
+	err = conn.QueryRowContext(ctx, `SELECT updated,state,json_extract(result,'$._task_outcome'),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='recovery')
+		FROM tasks WHERE id=?`, id, id).Scan(&updated, &state, &outcome, &holds)
+	if err != nil || state != "cancelled" || outcome != "unknown" || holds != 2 {
+		t.Fatalf("unconfirmed UART attempt lost its reservation: %s %s %d %v", state, outcome, holds, err)
+	}
+	recovery := manualRecoveryRequest{TaskID: id, Actor: "web", ExpectedUpdated: &updated,
+		Stopped: true, Reason: "confirmed original serial work stopped"}
+	if changed, err := recoverSupportedOperation(ctx, conn, recovery, false, true); err != nil || !changed {
+		t.Fatalf("audited release refused after UART cleanup: %t %v", changed, err)
+	}
+}

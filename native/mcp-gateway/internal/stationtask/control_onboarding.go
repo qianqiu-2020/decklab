@@ -103,8 +103,8 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID st
 			SELECT 1 FROM tasks t JOIN flash_details d ON d.task_id=t.id
 			WHERE t.id=h.task_id AND t.state='running' AND
 			((t.kind=? AND json_type(d.document,'$.slot_control')='object') OR
-			 (t.kind=? AND json_type(d.document,'$.identify_attachment')='object'))
-		)))`, "control-uart:"+connection, taskID, controlDownloadKind, uartIdentifyKind).Scan(&held)
+			 (t.kind IN (?,?) AND json_type(d.document,'$.identify_attachment')='object'))
+		)))`, "control-uart:"+connection, taskID, controlDownloadKind, uartIdentifyKind, sshOpenTask).Scan(&held)
 	if err != nil {
 		return err
 	}

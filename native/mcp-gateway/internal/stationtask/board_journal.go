@@ -123,7 +123,7 @@ func validBoardCommandPort(kind, port, serial string) bool {
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
 	if binding.Identify != nil || kind == uartIdentifyKind {
-		return kind == uartIdentifyKind && serial == "" && binding.Identify != nil && binding.Identify.valid() &&
+		return pendingUARTTaskKind(kind) && serial == "" && binding.Identify != nil && binding.Identify.valid() &&
 			requestIDPattern.MatchString(binding.Attempt) && binding.LeaseID == "" && binding.LeaseRevision == 0 &&
 			binding.Remote == nil && binding.CaseRun == nil && binding.InputArtifact == "" && binding.SlotControl == nil &&
 			binding.SlotEvidence == nil && binding.USBPort == "" && !binding.Offline && !binding.ResolveDownload &&
@@ -232,7 +232,7 @@ func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection str
 func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktopAdmissionResult, error) {
 	admission := req.desktopAdmission
 	if req.Identify != nil || req.Kind == uartIdentifyKind {
-		if req.Kind != uartIdentifyKind || req.Actor != "web" || req.Serial != "" || req.Proof != nil ||
+		if !pendingUARTTaskKind(req.Kind) || req.Actor != "web" || req.Serial != "" || req.Proof != nil ||
 			req.Offline || req.ResolveDownload || req.Remote != nil || req.SlotControl != nil || req.CaseRun != nil ||
 			req.Identify == nil || !req.Identify.valid() || !taskReceiptID.MatchString(req.ConnectionID) {
 			return desktopAdmissionResult{}, invalidUARTIdentify

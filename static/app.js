@@ -72,7 +72,10 @@
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
-    open: select, followArchive: function (view, board) { identity.followArchive(view, board); },
+    open: select, followArchive: function (view, board) {
+      identity.followArchive(view, board);
+      ssh.followArchive(view, board, terminalView.current);
+    },
     renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner: updateInputOwner, showUsage: function (key) {
@@ -397,6 +400,7 @@
   }
   var ssh = window.DeckLabTerminalSessions.createSsh({
     board: deviceDirectory.find, currentConnection: connectionCurrent,
+    currentView: function () { return terminalView.current; },
     selectTerminalSerial: function () {
       if (desktop) desktop.showTerminal();
       selectSetupSerial();

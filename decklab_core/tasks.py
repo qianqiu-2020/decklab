@@ -1164,7 +1164,7 @@ class TaskManager:
                 native_fields = {'case_run': case_run} if shell_case else {}
                 if slot_control is not None:
                     native_fields['slot_control'] = slot_control
-                if identify:
+                if identify_attachment is not None:
                     native_fields['identify_attachment'] = identify_attachment
                 task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
                     request_id, input_digest, len(self._active), self.max_active, self._closing,

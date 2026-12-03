@@ -166,7 +166,9 @@ class DeviceActions:
                              if maintenance is not None else nullcontext())
                     with scope:
                         if opener:
-                            return opener(self.manager, device, payload, actor, on_stage=on_stage, recovery_boot=recovery_boot)
+                            options = {'identify_task': identify_task} if identify_task is not None else {}
+                            return opener(self.manager, device, payload, actor, on_stage=on_stage,
+                                          recovery_boot=recovery_boot, **options)
                         if web_serial_input:
                             transactions.check_task_attachment()
                         return self._dispatch(action, payload, device, actor, on_stage)

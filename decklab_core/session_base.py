@@ -17,6 +17,11 @@ class SSHAuthenticationError(RuntimeError):
         super().__init__('请填写该系统的 SSH 用户和密码' if needs_credentials else 'SSH 认证失败，请填写 SSH 用户和密码后重试')
 
 
+class SSHTargetUnidentified(RuntimeError):
+    def __init__(self):
+        super().__init__('SSH 连接需要核实串口身份和 IP，请在设备菜单中识别或核对板卡')
+
+
 def ssh_address(info):
     for row in info.get('ips') or []:
         interface, _, cidr = row.partition(' ')
@@ -36,7 +41,7 @@ def valid_ssh_password(value):
             and not any(char in value for char in '\r\n\x00'))
 
 
-def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None):
+def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None, identify_task=None):
     from .results import response
     from .tasks import RegistryUnavailable
     user = payload.get('ssh_user')
@@ -46,11 +51,15 @@ def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recover
     if password is not None and not valid_ssh_password(password):
         return response(400, {'ok': False, 'error': 'ssh_password must be a single-line string of at most 4096 characters'})
     options = {'on_stage': on_stage} if on_stage is not None else {}
+    if identify_task is not None:
+        options['identify_task'] = identify_task
     try:
         session, err = device.ssh_connect(actor=actor, title=str(payload.get('title') or '')[:2048],
                                           ssh_user=user, ssh_password=password, **options)
     except SSHAuthenticationError as error:
         return response(502, {'ok': False, 'code': error.code, 'ssh_user': error.user, 'error': str(error)})
+    except SSHTargetUnidentified as error:
+        return response(409, {'ok': False, 'code': 'ssh-target-not-identified', 'error': str(error)})
     except RegistryUnavailable:
         return response(503, {'ok': False, 'code': 'registry-unavailable', 'error': '终端会话登记未确认'})
     if not session:

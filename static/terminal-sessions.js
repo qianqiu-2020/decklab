@@ -75,6 +75,7 @@
         const copyStatus = $('ssh-root-copy-status');
         const script = $('ssh-root-adb-script');
         const preview = $('ssh-root-adb-preview');
+        const connecting = new Map();
         let prompt = null;
         function settings(view) {
             const board = options.board(view.key);
@@ -111,7 +112,7 @@
             prompt = { view, connectionId: view.connectionId };
             $('ssh-credentials-target').textContent = board.label || board.dev || view.key;
             user.value = username || config.user;
-            savedStatus.textContent = !board.serial ? '设备尚未识别，SSH 凭据仅用于本次连接'
+            savedStatus.textContent = !board.serial ? '连接时先核实设备身份，确认后按板号保存账号。'
                 : config.saved ? '服务端已保存此设备的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。'
                     : '此设备尚未保存 SSH 账号；首次连接成功后自动保存。';
             renderFields(message);
@@ -121,7 +122,7 @@
             user.focus();
         }
         async function connect(view, credentials) {
-            if (!view || view.connecting || !options.currentConnection(view, view.connectionId))
+            if (!view || connecting.has(view.connectionId) || !options.currentConnection(view, view.connectionId))
                 return;
             const config = settings(view);
             if (!credentials && config.manual) {
@@ -132,6 +133,8 @@
             }
             const connectionId = view.connectionId;
             const submittedUser = credentials?.ssh_user;
+            const attempt = { view };
+            connecting.set(connectionId, attempt);
             view.connecting = true;
             options.refreshTabs();
             $('d-status').textContent = ' 正在建立 SSH 会话…';
@@ -139,6 +142,7 @@
                 const request = options.run(view, credentials);
                 credentials = undefined;
                 const result = await request;
+                view = attempt.view;
                 if (!options.currentConnection(view, connectionId))
                     return;
                 if (!result.ok || !result.sid)
@@ -161,12 +165,21 @@
                 options.poll();
             }
             catch (cause) {
+                view = attempt.view;
                 if (!options.currentConnection(view, connectionId))
                     return;
                 const error = cause;
+                const result = error.result;
+                if (!view.serial && result?.serial && result?.device_key) {
+                    options.adopt(view, result.device_key, result.serial);
+                    const current = options.currentView();
+                    if (!current || !options.currentConnection(current, connectionId) || current.serial !== result.serial)
+                        return;
+                    view.connecting = false;
+                    view = attempt.view = current;
+                }
                 options.showFailure(view, error.submissionUnknown ? ' 连接可能仍在后台执行，请先查看任务记录'
                     : ' 失败：' + errorMessage(cause), error.taskId);
-                const result = error.result;
                 if (!error.submissionUnknown && (result?.code === 'ssh-authentication-failed' || result?.code === 'ssh-credentials-required')) {
                     view.connecting = false;
                     view.sshUserHint = result.ssh_user || view.sshUserHint;
@@ -175,9 +188,20 @@
                 }
             }
             finally {
-                view.connecting = false;
-                if (options.currentConnection(view, connectionId))
+                connecting.delete(connectionId);
+                attempt.view.connecting = false;
+                if (options.currentConnection(attempt.view, connectionId))
                     options.refreshTabs();
+            }
+        }
+        function followArchive(previous, board, selected) {
+            const attempt = connecting.get(board.connection_id);
+            if (attempt && previous === attempt.view && !previous.serial && board.alive && board.serial &&
+                selected?.key === board.key && options.currentConnection(selected, board.connection_id)) {
+                previous.connecting = false;
+                attempt.view = selected;
+                selected.connecting = true;
+                options.refreshTabs();
             }
         }
         $('ssh-credentials-close').addEventListener('click', close);
@@ -242,7 +266,7 @@
                 copyStatus.textContent = options.copyText(command.textContent || '', true) ? '已复制，请在串口中分步执行' : '复制失败，请手动选择命令';
             });
         }
-        return { settings, open, close, connect, check() { if (prompt && !isOpen(prompt))
+        return { settings, open, close, connect, followArchive, check() { if (prompt && !isOpen(prompt))
                 close(); } };
     }
     function create(options) {

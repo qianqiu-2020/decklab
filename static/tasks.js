@@ -161,10 +161,25 @@
         function start(payload, onUpdate, ctx) {
             // Never retry a start whose response was lost: execution may already exist.
             // Keep credentials out of the watcher that can survive for a long task.
+            const { kind, request_id: requestId, connection_id: connectionId } = payload;
             var watchContext = ctx || { key: payload.key, serial: payload.serial };
-            return request('/api/task-start', payload).catch(function (error) {
+            return request('/api/task-start', payload).catch(async function (error) {
                 // A missing start response cannot tell us whether execution began.
                 const failure = taskError(error);
+                if (kind === 'ssh-connect' && requestId && (!failure.result || (failure.status || 0) >= 500)) {
+                    const query = new URLSearchParams({ request_id: requestId });
+                    if (connectionId)
+                        query.set('connection_id', connectionId);
+                    try {
+                        const original = await request('/api/task?' + query);
+                        if (original.task?.request_id === requestId && original.task.kind === kind)
+                            return original;
+                    }
+                    catch {
+                        // Leave an unconfirmed submission in the task history.
+                    }
+                    failure.submissionUnknown = true;
+                }
                 if (!failure.result)
                     failure.submissionUnknown = true;
                 throw failure;
@@ -198,11 +213,14 @@
                 payload.association = extra.association;
             if (kind === 'adb-connect' && extra?.recover_from)
                 payload.recover_from = extra.recover_from;
-            if (kind === 'ssh-connect' && extra) {
-                ['ssh_user', 'ssh_password'].forEach(function (name) {
-                    if (Object.prototype.hasOwnProperty.call(extra, name))
-                        payload[name] = extra[name];
-                });
+            if (kind === 'ssh-connect') {
+                payload.request_id = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+                if (extra) {
+                    ['ssh_user', 'ssh_password'].forEach(function (name) {
+                        if (Object.prototype.hasOwnProperty.call(extra, name))
+                            payload[name] = extra[name];
+                    });
+                }
             }
             return client.start(payload, function () {
                 if (!refreshed) {

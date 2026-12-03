@@ -40,7 +40,7 @@ class TaskActions:
         return {key: value for key, value in payload.items()
                 if key not in ('request_id', 'actor', 'client_id', 'key', 'to_key')}
 
-    def identify_replay(self, payload, actor):
+    def pending_attachment_replay(self, payload, actor):
         """A pending attachment may have received its stable label already."""
         request_id = payload.get('request_id')
         if request_id is None:
@@ -50,7 +50,7 @@ class TaskActions:
             validate_request(request_id, '0' * 64)
             store = self.tasks.store
             digest = store.request_digest(self._request_input(payload))
-            original = store.find_request(actor, request_id, digest, kind='identify')
+            original = store.find_request(actor, request_id, digest, kind=payload['kind'])
             if original is not None:
                 return response(202, {'ok': True, 'task': store.get(original)})
         except TaskError as error:
@@ -153,20 +153,22 @@ class TaskActions:
                 raise TaskError('invalid task client')
             connection, stop = device.connection_id, device.stop
             source_serial = device.serial or ''
+            pending_ssh = native_terminal and kind == 'ssh-connect' and not source_serial
             hardware = kind.startswith('hardware-')
             if (payload.get('connection_id') != connection or
                     (not hardware and (not device.present or stop.is_set()))):
                 raise TaskError('device connection changed', 409)
             if hardware and not source_serial:
                 raise TaskError('hardware operations require an identified board serial', 409)
-            if native_terminal and (not source_serial or payload.get('serial') != source_serial
-                                    or device.board is None or device.board.connection is not device):
+            if native_terminal and not pending_ssh and (
+                    not source_serial or payload.get('serial') != source_serial
+                    or device.board is None or device.board.connection is not device):
                 raise TaskError('终端会话需要已识别且在线的原板卡', 409)
             identify_attachment = None
-            if native_identify:
+            if native_identify or pending_ssh:
                 if actor != 'web':
                     raise TaskError('待识别串口需要主访问身份', 403)
-                if (source_serial or payload.get('serial', '') != '' or not device.dev or not device.by_path
+                if (source_serial or payload.get('serial') not in ('', None) or not device.dev or not device.by_path
                         or device.fd is None or self.manager.devices.get(device.by_path) is not device):
                     raise TaskError('请选择在线且待识别的原串口连接', 409)
                 if 'association' in payload or payload.get('init_boot_marker') is True:
@@ -261,7 +263,7 @@ class TaskActions:
                 else:
                     context.progress(0, 1, kind)
                     action_options = {}
-                if native_identify:
+                if identify_attachment is not None:
                     if (device.serial or self.manager.devices.get(identify_attachment['path']) is not device
                             or device.by_path != identify_attachment['path'] or device.dev != identify_attachment['device']
                             or device.fd is None):
@@ -294,6 +296,8 @@ class TaskActions:
                         if kind == 'ssh-connect' and code in ('ssh-authentication-failed', 'ssh-credentials-required'):
                             user = result.payload.get('ssh_user')
                             fields.update(code=code, ssh_user=user if isinstance(user, str) and len(user) <= 128 else '')
+                        if pending_ssh and code == 'ssh-target-not-identified':
+                            fields['code'] = code
                         if fields:
                             context.store.update(context.id, result=fields)
                     context.check()

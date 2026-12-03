@@ -37,7 +37,7 @@ from .file_transfer import SerialFileTransfer
 from .profiles import ProfileBook, validate_probe_settings
 from .models import Board, SessionRegistry
 from .transactions import SerialTransactions, TransactionError
-from .session_base import SSHAuthenticationError, valid_ssh_user, valid_ssh_password
+from .session_base import SSHAuthenticationError, SSHTargetUnidentified, valid_ssh_user, valid_ssh_password
 from .native_terminal_journal import terminal_journal
 from .tasks import RegistryUnavailable
 from . import ssh_native
@@ -816,7 +816,7 @@ class Device:
             result.update(user='', needs_credentials=True)
         return result
 
-    def ssh_connect(self, actor='web', title='', ssh_user=None, ssh_password=None, *, on_stage=None):
+    def ssh_connect(self, actor='web', title='', ssh_user=None, ssh_password=None, *, on_stage=None, identify_task=None):
         """Connect an independent SSH session without changing board credentials.
 
         没有 IP 就先识别一次 —— 这正是"识别设备"存在的意义:串口负责拿到
@@ -844,9 +844,16 @@ class Device:
                 # Opening a temporary shell still works if the store is unavailable.
                 pass
         stage('selecting-ssh-address')
-        if verify_identity or not info.get('ips') or (self.manager and not self.serial):
+        if identify_task is not None or verify_identity or not info.get('ips') or (self.manager and not self.serial):
             stage('reading-ssh-address-from-console')
-            r = self.run_probe()
+            if identify_task is None:
+                r = self.run_probe()
+            else:
+                r = self.run_probe(on_stage=on_stage, identify_task=identify_task)
+                if (not r.get('ok') or not self.serial or self.board is None or self.board.connection is not self
+                        or self.stop is not origin or origin.is_set() or self.connection_id != connection_id
+                        or not store.connection_identified_as(connection_id, self.serial)):
+                    raise SSHTargetUnidentified()
             if not r.get('ok'):
                 if verify_identity:
                     return None, '保存 SSH 账号前未能核实本次连接的板号：%s' % r.get('error')
@@ -858,6 +865,8 @@ class Device:
         from .session_base import ssh_address
         ip = ssh_address(info)
         if not ip:
+            if identify_task is not None:
+                raise SSHTargetUnidentified()
             return None, '没找到可用 IP(只看到 docker0 之类的内部地址)'
         stage('found-ssh-address', ip)
         self.reap_sessions()

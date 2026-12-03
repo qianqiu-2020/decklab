@@ -1277,7 +1277,9 @@ test('late SSH connect response cannot switch the newly selected device', async 
   assert.equal(h.terminals.at(-1), current);
   assert.equal(h.get('d-key').textContent, 'B');
   assert.equal(h.get('d-status').textContent, '');
-  assert.deepEqual(connect.body, { key: 'A', kind: 'ssh-connect', actor: 'web', client_id: h.clientId });
+  const {request_id: requestId, ...body} = connect.body;
+  assert.match(requestId, /^[a-f0-9]{32}$/);
+  assert.deepEqual(body, { key: 'A', kind: 'ssh-connect', actor: 'web', client_id: h.clientId });
 });
 
 test('SSH identification adopts the canonical label before reading or sending', async () => {
@@ -1424,7 +1426,9 @@ test('SSH authentication failures offer explicit credentials without replaying d
   assert.equal(h.get('ssh-credentials-password').value, '');
   submitSshCredentials(h);
   const retry = h.take('/api/task-start');
-  assert.deepEqual(retry.body, {key: 'A', serial: 'SN-A', connection_id: 'connection-A', kind: 'ssh-connect',
+  const {request_id: requestId, ...body} = retry.body;
+  assert.match(requestId, /^[a-f0-9]{32}$/);
+  assert.deepEqual(body, {key: 'A', serial: 'SN-A', connection_id: 'connection-A', kind: 'ssh-connect',
     actor: 'web', client_id: h.clientId, ssh_user: 'ubuntu', ssh_password: 'private-ssh-password'});
   assert.equal(h.get('ssh-credentials-dialog').open, false);
   assert.equal(h.get('ssh-credentials-password').value, '');
@@ -1452,7 +1456,9 @@ test('server SSH settings prefill only the account and default connections send 
   h.get('ssh-credentials-cancel').click();
   h.get('d-tabs').children.at(-1).children[0].click();
   const request = h.take('/api/task-start');
-  assert.deepEqual(request.body, {key: 'A', serial: 'SN-A', connection_id: 'connection-A',
+  const {request_id: requestId, ...body} = request.body;
+  assert.match(requestId, /^[a-f0-9]{32}$/);
+  assert.deepEqual(body, {key: 'A', serial: 'SN-A', connection_id: 'connection-A',
     kind: 'ssh-connect', actor: 'web', client_id: h.clientId});
   request.resolve({ok: true, task: {id: 'remembered-ssh', state: 'completed', result: {
     ok: true, sid: 'ssh-saved', ip: '192.0.2.1', ssh_credentials_saved: true}}});
@@ -1525,11 +1531,11 @@ test('a concurrent server credential update remains visible when an older connec
   assert.equal(h.get('ssh-credentials-password').value, '');
 });
 
-test('unidentified SSH settings explain temporary credentials and old successful callbacks cannot save another board', async () => {
+test('unidentified SSH settings explain identity checks and old callbacks cannot save another board', async () => {
   const pending = sshBoards(); pending[0].serial = '';
   const h = await sshCredentialFixture(pending);
   h.get('d-tabs').children.at(-1).children[1].click();
-  assert.equal(h.get('ssh-credentials-saved-status').textContent, '设备尚未识别，SSH 凭据仅用于本次连接');
+  assert.equal(h.get('ssh-credentials-saved-status').textContent, '连接时先核实设备身份，确认后按板号保存账号。');
   submitSshCredentials(h, 'old-user', 'must-not-follow-board');
   const request = h.take('/api/task-start');
   h.select('B');
@@ -1540,6 +1546,48 @@ test('unidentified SSH settings explain temporary credentials and old successful
   assert.equal(h.get('ssh-credentials-user').value, 'root');
   assert.equal(h.get('ssh-credentials-password').value, '');
   assert.equal(h.get('d-tabs').children.at(-1).children[1].textContent, 'SSH 设置');
+});
+
+test('an unconfirmed pending SSH submission follows its original request through identity promotion', async () => {
+  const pending = sshBoards(); pending[0].serial = '';
+  const h = await sshCredentialFixture(pending);
+  h.get('d-tabs').children.at(-1).children[0].click();
+  const start = h.take('/api/task-start');
+  start.reject(new Error('lost reply'));
+  await drain();
+  const lookup = h.take('/api/task', entry => entry.url.includes('request_id='));
+  const query = new URL(lookup.url, 'https://fixture').searchParams;
+  assert.equal(query.get('request_id'), start.body.request_id);
+  assert.equal(query.get('connection_id'), 'connection-A');
+  const promoted = [{...pending[0], key: 'identified', label: 'identified', serial: 'SN-A'}, pending[1]];
+  h.intervals.find(item => item.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices: promoted});
+  await drain();
+  assert.equal(h.get('d-name').textContent, 'identified');
+  lookup.resolve({task: {id: 'original-ssh', kind: 'ssh-connect', request_id: start.body.request_id,
+    state: 'completed', result: {ok: true, sid: 'ssh-original', serial: 'SN-A', device_key: 'identified',
+      ip: '192.0.2.1'}}});
+  await drain();
+  assert.match(h.get('d-status').textContent, /已连接/);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
+  assert.ok(h.requests.some(req => req.url.startsWith('/api/session?') &&
+    req.url.includes('key=identified') && req.url.includes('sid=ssh-original')));
+});
+
+test('pending SSH authentication failure prompts again on the confirmed device', async () => {
+  const pending = sshBoards(); pending[0].serial = '';
+  const h = await sshCredentialFixture(pending);
+  h.get('d-tabs').children.at(-1).children[0].click();
+  h.take('/api/task-start').resolve({task: {id: 'bad-login-after-identify', kind: 'ssh-connect',
+    state: 'failed', error: 'SSH 认证失败', result: {code: 'ssh-authentication-failed',
+      ssh_user: 'fixture-user', serial: 'SN-A', device_key: 'identified'}}});
+  await drain();
+  assert.equal(h.get('d-name').textContent, 'identified');
+  assert.equal(h.get('ssh-credentials-dialog').open, true);
+  submitSshCredentials(h, 'fixture-user', 'replacement');
+  const retry = h.take('/api/task-start');
+  assert.deepEqual([retry.body.key, retry.body.serial, retry.body.connection_id],
+    ['identified', 'SN-A', 'connection-A']);
 });
 
 test('SSH settings reopen directly and never submit credentials after cancellation or a view change', async () => {
@@ -1605,6 +1653,8 @@ test('SSH network failures and lost submissions do not ask for passwords or repl
   h.get('d-tabs').children.at(-1).children[1].click();
   submitSshCredentials(h);
   h.take('/api/task-start').reject(new Error('lost response')); await drain();
+  h.take('/api/task', request => request.url.includes('request_id=')).resolve({error: 'task not found'}, 404);
+  await drain();
   assert.equal(h.requests.filter(request => request.url === '/api/task-start').length, 2);
   assert.equal(h.get('ssh-credentials-password').value, '');
   assert.equal(h.get('ssh-credentials-dialog').open, false);

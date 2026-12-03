@@ -49,7 +49,7 @@ func terminalOpenPhase(kind, phase string) bool {
 		"adbd-restart-acknowledged", "adbd-restart-unconfirmed", "waiting-adb-recovery":
 		return kind == adbOpenTask
 	default:
-		return false
+		return kind == sshOpenTask && pendingUARTProbePhase(phase)
 	}
 }
 
@@ -171,6 +171,7 @@ func applyTerminalOpenFailure(raw json.RawMessage, kind string, value map[string
 			value["ssh_user"], _ = json.Marshal(*failure.User)
 		case kind == adbOpenTask && failure.Code == "adb-recovery-not-issued" && failure.User == nil &&
 			failure.Cleanup != nil && *failure.Cleanup:
+		case kind == sshOpenTask && failure.Code == "ssh-target-not-identified" && failure.User == nil:
 		default:
 			return invalidTerminalOpenTask
 		}
@@ -194,6 +195,8 @@ func terminalOpenError(kind string, cancelled bool, value map[string]json.RawMes
 		return "SSH 认证失败，请填写 SSH 用户和密码后重试"
 	case `"ssh-credentials-required"`:
 		return "请填写该系统的 SSH 用户和密码"
+	case `"ssh-target-not-identified"`:
+		return "SSH 连接需要核实串口身份和 IP，请在设备菜单中识别或核对板卡"
 	case `"adb-recovery-not-issued"`:
 		return "板卡身份、启动编号、串口权限或 adbd 状态未通过核对，请重新诊断。"
 	}
@@ -213,7 +216,7 @@ func terminalOpenError(kind string, cancelled bool, value map[string]json.RawMes
 }
 
 func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
-	if !taskReceiptID.MatchString(req.TaskID) || req.Control || req.ShellCase || req.ArtifactID != "" || req.Outcome != "" ||
+	if !taskReceiptID.MatchString(req.TaskID) || req.Control || req.ShellCase || req.Identify || req.ArtifactID != "" || req.Outcome != "" ||
 		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered)) ||
 		(req.Event != "issue" && req.Proof != nil) || len(req.Error) > 2048 {
 		return false, invalidTerminalOpenTask
@@ -247,6 +250,14 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 		if json.Unmarshal([]byte(document), &binding) != nil || !binding.valid(serial, row.Kind) {
 			return false, staleTerminalOpenTask
 		}
+		if binding.Identify != nil && actor != "web" {
+			return false, staleTerminalOpenTask
+		}
+		resources := boardResources(serial, "")
+		if binding.Identify != nil {
+			serial = binding.IdentifiedSerial
+			resources = binding.uartIdentifyResources(connection)
+		}
 		value, err := readJournalResult(saved)
 		if err != nil {
 			return false, err
@@ -267,13 +278,22 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 				(req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision) {
 				return false, deniedBoardLease("stale-lease")
 			}
-			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
-				return false, err
+			if binding.Identify != nil {
+				if serial != "" {
+					return false, staleTerminalOpenTask
+				}
+				if err := validateUnboundUART(ctx, tx, connection, req.TaskID); err != nil {
+					return false, err
+				}
+			} else {
+				if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
+					return false, err
+				}
+				if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
+					return false, err
+				}
 			}
-			if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
-				return false, err
-			}
-			if err := requireFlashTaskHolds(ctx, tx, req.TaskID, "active", boardResources(serial, ""), staleTerminalOpenTask); err != nil {
+			if err := requireFlashTaskHolds(ctx, tx, req.TaskID, "active", resources, staleTerminalOpenTask); err != nil {
 				return false, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE flash_details
@@ -288,6 +308,11 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 				if !valid || !binding.Issued && updated.Phase != "checking-session-target" {
 					return false, invalidTerminalOpenTask
 				}
+				if binding.Identify != nil && serial == "" && !pendingUARTProbePhase(updated.Phase) &&
+					updated.Phase != "checking-session-target" && updated.Phase != "selecting-ssh-address" &&
+					updated.Phase != "reading-ssh-address-from-console" {
+					return false, staleTerminalOpenTask
+				}
 				_, err := tx.ExecContext(ctx, "UPDATE tasks SET progress=?,updated=? WHERE id=?", string(req.Progress), now, req.TaskID)
 				return err == nil, err
 			}
@@ -297,14 +322,17 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 			if err := applyTerminalOpenFailure(req.Result, row.Kind, value); err != nil {
 				return false, err
 			}
+			if binding.Identify != nil && serial == "" && pendingUARTProbeUnconfirmed(progress) {
+				value["cleanup_confirmed"] = json.RawMessage("false")
+			}
 		case "complete":
-			if !binding.Issued || outcome != "issued" || progress.Phase != "session-ready" {
+			if serial == "" || !binding.Issued || outcome != "issued" || progress.Phase != "session-ready" {
 				return false, staleTerminalOpenTask
 			}
 			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 				return false, err
 			}
-			if err := requireFlashTaskHolds(ctx, tx, req.TaskID, "active", boardResources(serial, ""), staleTerminalOpenTask); err != nil {
+			if err := requireFlashTaskHolds(ctx, tx, req.TaskID, "active", resources, staleTerminalOpenTask); err != nil {
 				return false, err
 			}
 			if err := checkOpenedSession(ctx, tx, req.Result, row.Kind, serial, actor, binding.Attempt, created, progress); err != nil {
