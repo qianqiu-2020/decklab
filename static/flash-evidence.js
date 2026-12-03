@@ -529,6 +529,29 @@
             },
         };
     }
+    function PartitionChoice({ row, format }) {
+        const size = (row.size === undefined ? '—' : format(row.size)) +
+            (row.offset === undefined ? '' : ' · ' + translate('偏移') + ' ' + row.offset);
+        return h('div', { class: 'fl-partition', 'data-storage-id': row.storageId, 'data-partition-id': row.partitionId }, h('label', null, h('input', { type: 'checkbox', 'aria-label': row.accessibleName, hidden: row.wholePackage,
+            checked: row.checked, disabled: row.checkboxDisabled,
+            onChange: (event) => row.select(event.currentTarget.checked) }), h('span', unlocalized, row.name, h('small', unlocalized, size))), h('div', { class: 'fl-content', 'data-label': row.currentLabel }, payloadFacts(row.current, format, '尚未读取', true, row.currentHashScope)), h('div', { class: 'fl-content', 'data-label': translate('将写入的文件'), 'data-empty': row.replacementEmpty ? 'true' : '' }, h('select', { 'aria-label': translate('替换文件') + ' · ' + row.partitionName, hidden: row.pickerHidden,
+            disabled: row.pickerDisabled, value: row.artifact,
+            onChange: (event) => row.selectArtifact(event.currentTarget.value) }, h('option', { value: '' }, '选择分区内容'), row.choices.map(({ id, label }) => h('option', { ...unlocalized, key: id, value: id }, label))), h('div', { class: 'fl-partition-payload' }, row.replacement ? payloadFacts(row.replacement, format) : null), h('strong', { ...unlocalized, class: 'fl-partition-source', hidden: !row.wholePackage }, row.sourceName), row.chooseFile ? h('button', { type: 'button', class: 'fl-choose-file', hidden: row.wholePackage,
+            onClick: row.chooseFile, disabled: row.chooseDisabled }, '从商店选择文件') : null));
+    }
+    function mountPartitions(byId, format) {
+        return {
+            paint(rows) {
+                render(rows.map(row => h(PartitionChoice, { key: row.key, row, format })), byId('fl-partitions'));
+            },
+            layout(storages, title) {
+                render(storages.map((storage, index) => {
+                    const view = mapModel(storage, [], [], title);
+                    return view ? h('div', { key: storage.id ?? index, class: mapClass(view.review) }, mapBody(view, format)) : null;
+                }), byId('fl-current-layout'));
+            },
+        };
+    }
     const riskMessages = {
         'NOR 使用预备刷机环境的标准分区映射；映射仅在内存中建立，请核对分区偏移与板卡固件布局。': ['Firmware', '按加载器的临时映射定位 NOR 分区，请核对偏移。'],
         '本次不写分区表；擦除风险限定在所选 NOR 分区内。': ['Firmware', '仅擦除所选 NOR 分区。'],
@@ -739,5 +762,5 @@
             clearPayload(parent) { render(null, parent); },
         };
     }
-    Object.assign(global, { DeckLabFlashEvidence: { mount, mountReview, mountReadout, mountSelectors } });
+    Object.assign(global, { DeckLabFlashEvidence: { mount, mountReview, mountReadout, mountSelectors, mountPartitions } });
 })(window);

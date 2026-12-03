@@ -6,6 +6,7 @@
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
     var readout = global.DeckLabFlashEvidence.mountReadout($, format);
     var selectors = global.DeckLabFlashEvidence.mountSelectors($, format);
+    var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format);
     var evidence = global.DeckLabFlashEvidence.mount({
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
       hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
@@ -26,6 +27,8 @@
     var imageUpload = null;
     var workspaceSession = {};
     var selectionRequestId = '', selectionPlan = null, payloadCandidates = [], inspection = null;
+    var partitionRows = [], partitionSelections = new Map(), partitionPreview = null;
+    var emptyPartitionSelection = {checked:false, artifact:''};
     var eventSequence = 0, pollTimer = null, submissionUnknown = false;
     var pendingDelete = null, sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
     var downloadTask = null, downloadTimer = null, downloadRequest = null, downloadRetry = false;
@@ -631,16 +634,15 @@
       if (workspaceSelection()) inspectSource();
       status('已选择固件包。请预览并确认 NOR 写入范围。');
     }
-    function partitionOptions(select, selected, storage, partition) {
-      select.textContent = '';
-      text('option', '选择分区内容', select).value = '';
+    function partitionOptions(storage, partition) {
+      var choices = [];
       var seen = Object.create(null), source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
       function add(item, mapped) {
         var key = item.id || item.artifact_id;
         if (!key || seen[key]) return;
         seen[key] = true;
         var label = mapped ? translate('匹配包内分区') + ' ' + partition + ' · ' + item.name : item.name + ' · ' + format(item.size);
-        var option = text('option', label, select); option.value = key; option.dataset.i18nIgnore = '';
+        choices.push({id:key, label:label});
       }
       artifacts.filter(function (item) { return !packageFile(item); }).forEach(function (item) { add(item, false); });
       if (packageFile(source) && (!sourceCatalogue || payloadCandidates.some(function (item) { return item.storage === storage && item.partition === partition; }))) add(source, !!sourceCatalogue);
@@ -653,13 +655,11 @@
           if (!packageFile(source) || source.id === known.id) add(known, true);
         } else add(known || candidate, !!(candidate.storage && candidate.partition));
       });
-      select.value = seen[selected] ? selected : '';
+      return choices;
     }
     function addSource(artifact, target) {
       var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
-      var replacingPartition = target || Array.from($('fl-partitions').children).some(function (row) {
-        return row.checkbox && row.checkbox.checked;
-      });
+      var replacingPartition = target || partitionRows.some(function (row) { return partitionSelection(row).checked; });
       artifacts = artifacts.filter(function (item) { return item.id !== artifact.id; }).concat([artifact]);
       selectPayloadMode(artifact);
       // A partition override does not replace the package supplying other rows
@@ -670,13 +670,12 @@
         if (workspaceSelection()) inspection=task.flash.inspection;
       }
       artifactOptions($('fl-artifact'), anchor); renderPartitions();
-      var rows = Array.from($('fl-partitions').children).filter(function (row) { return row.checkbox; });
-      var selected = target ? rows.filter(function (row) { return row.storageId === target.storage && row.partitionId === target.partition; })
-        : rows.filter(function (row) { return row.checkbox.checked; });
+      var selected = target ? partitionRows.filter(function (row) { return row.storageId === target.storage && row.partitionId === target.partition; })
+        : partitionRows.filter(function (row) { return partitionSelection(row).checked; });
       if (target && !selected.length) throw new Error('当前设备或任务状态已变化，请重新选择。');
       if (packageFile(artifact) || selected.length === 1) selected.forEach(function (row) {
-        if (Array.from(row.artifactSelect.children).some(function (option) { return option.value === artifact.id; })) {
-          row.artifactSelect.value = artifact.id; row.checkbox.checked = true;
+        if (hasPartitionArtifact(row, artifact.id)) {
+          partitionSelections.set(row.key, {checked:true, artifact:artifact.id});
         }
       });
       if (artifact.firmware) artifacts = artifacts.filter(function (item) { return item.id !== artifact.firmware.id; }).concat([artifact.firmware]);
@@ -839,8 +838,7 @@
       var canResolve = pageBoard && pageBoard.serial && !hasDownloadTarget();
       var fast = !!(board && board.target_id && capabilities && capabilities.stream_flash_supported && !board.observingTask);
       var storageReadable = canReadBoardStorage();
-      var rows = $('fl-partitions').children;
-      var checks = Array.from(rows).filter(function (row) { return row.checkbox; });
+      var checks = partitionRows;
       var k1NorUnavailable = capabilities?.chip === 'k1' && capabilities.nor_workspace_supported === false;
       var k1NorOnly = task?.flash?.k1_nor_only === true && !!active;
       if (k1NorOnly) {
@@ -1094,22 +1092,7 @@
           : preparable ? '选择待刷镜像后，点「预览刷机准备步骤」读取现场分区布局。'
           : '当前下载环境无法读取分区布局。');
       }
-      $('fl-all-partitions').checked = !!checks.length && checks.every(function (row) { return row.checkbox.checked; });
-      $('fl-all-partitions').indeterminate = checks.some(function (row) { return row.checkbox.checked; }) && !$('fl-all-partitions').checked;
-      $('fl-all-partitions').disabled = busy || uploading || submissionUnknown || !checks.length || !!active && !selecting || nor && !selecting;
-      var wholePackage = !!sourceCatalogue && $('fl-mode').value === 'full';
-      $('fl-partition-tools').hidden = wholePackage;
-      Array.from(rows).forEach(function (row) {
-        if (row.checkbox) row.checkbox.hidden = wholePackage;
-        if (row.sourceName) row.sourceName.hidden = !wholePackage;
-        if (row.chooseFile) row.chooseFile.hidden = wholePackage;
-        if (row.checkbox) row.checkbox.disabled = busy || uploading || submissionUnknown || !!active && !selecting || nor && !selecting
-          || !!sourceCatalogue && !payloadCandidates.some(function (item) { return item.storage === row.storageId && item.partition === row.partitionId; });
-        if (row.artifactSelect) row.artifactSelect.hidden = wholePackage || nor && !row.checkbox.checked;
-        if (row.replacementField) row.replacementField.dataset.empty = nor && !row.checkbox.checked && !row.chooseFile ? 'true' : '';
-        if (row.artifactSelect) row.artifactSelect.disabled = busy || uploading || submissionUnknown || !!active && !selecting || nor && (!selecting || !row.checkbox.checked);
-        if (row.chooseFile) row.chooseFile.disabled = busy || uploading || submissionUnknown || !!active && !selecting || nor && !selecting;
-      });
+      paintPartitionRows();
       renderStage(active, selecting);
       if (targetMissing || canReadPartitions || readingStorage) $('fl-plan').hidden = true;
     }
@@ -1268,20 +1251,8 @@
       return null;
     }
     function renderReplacementInfo(value) {
-      value = value || sourceCatalogue;
-      var metadata = value && value.payload_metadata || [];
-      Array.from($('fl-partitions').children).forEach(function (row) {
-        if (!row.payloadInfo || !row.artifactSelect) return;
-        var match = metadata.find(function (item) { return item.storage === row.storageId && item.partition === row.partitionId; });
-        var selected = artifacts.find(function (item) { return item.id === row.artifactSelect.value; });
-        var applicable = match && match.content && (row.checkbox.checked || sourceCatalogue && $('fl-mode').value === 'full')
-          && (!selected || packageFile(selected) || selected.sha256 === match.sha256);
-        if (applicable) review.showPayload(row.payloadInfo, match.content); else review.clearPayload(row.payloadInfo);
-        var content = row.currentContent;
-        var comparison = applicable && beforeComparison(match);
-        if (comparison && content) content = Object.assign({}, content, {payload_comparison:comparison});
-        if (row.currentInfo) review.showPayload(row.currentInfo, content, '尚未读取', true, row.currentHashScope);
-      });
+      partitionPreview = value || sourceCatalogue;
+      paintPartitionRows();
     }
     function writeStages(plan) {
       var selectedTables = (plan.catalogue || []).filter(table => table.selected);
@@ -1549,85 +1520,126 @@
       labelNode.textContent = translate(title) + ' · ' + percent + '%'
         + (model.active ? ' · ' + translate(model.sample_count ? '预计剩余' : '初步估算剩余') + ' ' + duration : '');
     }
+    function partitionSelection(row) { return partitionSelections.get(row.key) || emptyPartitionSelection; }
+    function hasPartitionArtifact(row, id) { return row.choices.some(function (choice) { return choice.id === id; }); }
+    function partitionSource() { return artifacts.find(function (item) { return item.id === $('fl-artifact').value; }); }
+    function partitionControls() {
+      var active = task && ['queued', 'running'].includes(task.state);
+      var selecting = active && awaitingSelection(task) && task.id !== confirmedTaskId && !(task.flash || {}).selection_request;
+      var nor = norContext() && !(sourceInspection && sourceInspection.storages.some(function (item) { return item.physical_device; }));
+      return {nor:nor, selecting:selecting, wholePackage:!!sourceCatalogue && $('fl-mode').value === 'full',
+        busy:busy || uploading || submissionUnknown || !!active && !selecting};
+    }
+    function partitionLocked(state) { return state.busy || state.nor && !state.selecting; }
+    function partitionCheckDisabled(row, state) {
+      return partitionLocked(state) || !!sourceCatalogue && !payloadCandidates.some(function (item) {
+        return item.storage === row.storageId && item.partition === row.partitionId;
+      });
+    }
+    function paintPartitionRows() {
+      var state = partitionControls(), all = $('fl-all-partitions');
+      all.checked = !!partitionRows.length && partitionRows.every(function (row) { return partitionSelection(row).checked; });
+      all.indeterminate = partitionRows.some(function (row) { return partitionSelection(row).checked; }) && !all.checked;
+      all.disabled = partitionLocked(state) || !partitionRows.length;
+      $('fl-partition-tools').hidden = state.wholePackage;
+      var metadata = partitionPreview?.payload_metadata || [];
+      partitionView.paint(partitionRows.map(function (row) {
+        var selection = partitionSelection(row);
+        var match = metadata.find(function (item) { return item.storage === row.storageId && item.partition === row.partitionId; });
+        var artifact = artifacts.find(function (item) { return item.id === selection.artifact; });
+        var applicable = match?.content && (selection.checked || state.wholePackage)
+          && (!artifact || packageFile(artifact) || artifact.sha256 === match.sha256);
+        var modification = applicable && beforeComparison(match);
+        var content = row.current;
+        if (modification && content) content = Object.assign({}, content, {payload_comparison:modification});
+        return Object.assign({}, row, {
+          current:content, replacement:applicable ? match.content : undefined,
+          checked:selection.checked, artifact:selection.artifact, wholePackage:state.wholePackage,
+          checkboxDisabled:partitionCheckDisabled(row, state), pickerHidden:state.wholePackage || state.nor && !selection.checked,
+          pickerDisabled:state.busy || state.nor && (!state.selecting || !selection.checked),
+          replacementEmpty:state.nor && !selection.checked && !row.chooseFile, chooseDisabled:partitionLocked(state),
+        });
+      }));
+    }
+    function changePartition(row, checked) {
+      var state = partitionControls();
+      if (!partitionRows.includes(row) || state.wholePackage || partitionCheckDisabled(row, state)) return;
+      var selection = partitionSelection(row), artifact = selection.artifact;
+      if (checked && !artifact) {
+        var source = partitionSource();
+        var anotherChecked = partitionRows.some(function (candidate) { return candidate !== row && partitionSelection(candidate).checked; });
+        if (source && (packageFile(source) || !anotherChecked) && hasPartitionArtifact(row, source.id)) artifact = source.id;
+      }
+      partitionSelections.set(row.key, {checked:checked, artifact:artifact});
+      invalidatePlan(); renderReplacementInfo(null);
+    }
+    function changePartitionArtifact(row, id) {
+      var state = partitionControls(), selection = partitionSelection(row);
+      if (!partitionRows.includes(row) || state.wholePackage || state.busy || state.nor && (!state.selecting || !selection.checked)
+          || id && !hasPartitionArtifact(row, id)) return;
+      partitionSelections.set(row.key, {checked:selection.checked, artifact:id});
+      invalidatePlan(); renderReplacementInfo(null);
+    }
+    function openPartitionFile(row) {
+      var state = partitionControls();
+      if (!partitionRows.includes(row) || state.wholePackage || partitionLocked(state)) return;
+      var context = board, seq = sequence, taskId = task && task.id, generation = board?.target_generation || board?.generation;
+      var target = {storage:row.storageId, partition:row.partitionId};
+      options.openImageStore(function (artifact) {
+        var controls = partitionControls();
+        if (!same(context, seq) || (task && task.id) !== taskId || generation !== (board?.target_generation || board?.generation)
+            || !partitionRows.some(function (entry) { return entry.key === row.key; }) || controls.wholePackage
+            || partitionLocked(controls)) throw new Error('当前设备或任务状态已变化，请重新选择。');
+        if (packageFile(artifact)) throw new Error('请选择直接写入该分区的文件；整包请在镜像来源中导入。');
+        addSource(artifact, target); status('已选择分区文件；请预览写入范围。');
+      }, {fileOnly:true, partition:row.partitionName, serial:board && board.serial || ''});
+    }
+    function clearPartitions() {
+      partitionRows = [];
+      partitionSelections.clear();
+      partitionPreview = null;
+      partitionView.layout([], '分区选择范围');
+      paintPartitionRows();
+    }
     function renderPartitions() {
-      var box = $('fl-partitions'), previous = {};
-      Array.from(box.children).forEach(function (row) { if (row.checkbox && row.artifactSelect)
-        previous[row.storageId + '/' + row.partitionId] = {checked: row.checkbox.checked, artifact: row.artifactSelect.value}; });
-      box.textContent = '';
-      var diskView = ((inspection || capabilities || {}).storages || []).some(function (item) { return item.physical_device; });
-      var after = task && task.flash && task.flash.nor_after;
-      var existing = after || task && task.flash && task.flash.nor_before;
-      $('fl-current-heading').textContent = after && !diskView ? '写后回读内容' : '板上现有内容';
-      var layout = $('fl-current-layout'); layout.textContent = '';
-      ((inspection || capabilities || {}).storages || []).forEach(function (storage) {
-        review.appendStorageMap(layout, storage, [], [], sourceInspection && $('fl-mode').value === 'full' ? '整包拟写入布局' : '分区选择范围');
-        (storage.partitions || []).forEach(function (partition) {
-          var row = document.createElement('div'); row.className = 'fl-partition';
-          var label = document.createElement('label');
-          var checkbox = document.createElement('input'); checkbox.type = 'checkbox';
-          label.appendChild(checkbox);
-          var storageName = storage.capacity_source === 'spacemit-ram-v1' ? 'NOR' : storage.label || storage.name || storage.id;
-          var prefix = norContext() && ((inspection || capabilities || {}).storages || []).length === 1 ? '' : storageName + ' / ';
-          var name = text('span', prefix + (partition.name || partition.id), label);
-          checkbox.setAttribute('aria-label', storageName + ' / ' + (partition.name || partition.id));
-          name.dataset.i18nIgnore = '';
-          text('small', format(partition.size) + (partition.offset === undefined ? '' : ' · ' + translate('偏移') + ' ' + partition.offset), name).dataset.i18nIgnore = '';
-          row.appendChild(label);
-          var current = document.createElement('div'); current.className = 'fl-content'; current.dataset.label = translate(after && !storage.physical_device ? '写后回读内容' : '板上现有内容');
-          var snapshot = existing;
-          if (storage.physical_device) {
-            var inventory = task && task.flash && task.flash.storage_inventory;
-            snapshot = inventory && (inventory.storages || []).find(function (disk) { return disk.id === storage.physical_device; });
-          }
-          var old = snapshot && (snapshot.partitions || []).find(function (part) { return part.name === (partition.name || partition.id); });
-          review.showPayload(current, old && old.content, '尚未读取', true, existing && !storage.physical_device ? 'partition' : undefined); row.appendChild(current);
-          row.currentInfo = current; row.currentContent = old && old.content;
-          row.currentHashScope = existing && !storage.physical_device ? 'partition' : undefined;
-          var replacement = document.createElement('div'); replacement.className = 'fl-content'; replacement.dataset.label = translate('将写入的文件');
-          var select = document.createElement('select');
-          select.setAttribute('aria-label', translate('替换文件') + ' · ' + (partition.name || partition.id));
-          var saved = previous[storage.id + '/' + (partition.id || partition.name)];
-          var chosen = saved ? saved.artifact : '';
-          partitionOptions(select, chosen, storage.id, partition.id || partition.name); replacement.appendChild(select);
-          checkbox.checked = !!(saved && saved.checked);
-          var payloadInfo = document.createElement('div'); replacement.appendChild(payloadInfo); row.payloadInfo = payloadInfo;
-          row.appendChild(replacement); row.checkbox = checkbox; row.artifactSelect = select; row.replacementField = replacement;
-          row.storageId = storage.id; row.partitionId = partition.id || partition.name;
+      var storages = (inspection || capabilities || {}).storages || [];
+      var diskView = storages.some(function (item) { return item.physical_device; });
+      var after = task?.flash?.nor_after, existing = after || task?.flash?.nor_before;
+      var currentLabel = after && !diskView ? '写后回读内容' : '板上现有内容';
+      $('fl-current-heading').textContent = currentLabel;
+      partitionView.layout(storages, sourceInspection && $('fl-mode').value === 'full' ? '整包拟写入布局' : '分区选择范围');
+      var next = new Map();
+      partitionPreview = null;
+      partitionRows = storages.flatMap(function (storage) {
+        var storageName = storage.capacity_source === 'spacemit-ram-v1' ? 'NOR' : storage.label || storage.name || storage.id;
+        var prefix = norContext() && storages.length === 1 ? '' : storageName + ' / ';
+        var snapshot = storage.physical_device ? task?.flash?.storage_inventory?.storages?.find(function (disk) {
+          return disk.id === storage.physical_device;
+        }) : existing;
+        return (storage.partitions || []).map(function (partition) {
+          var name = partition.name || partition.id, partitionId = partition.id || partition.name;
+          var old = snapshot?.partitions?.find(function (part) { return part.name === name; });
           var member = null;
-          (sourceCatalogue && sourceCatalogue.catalogue || []).filter(function (table) { return table.selected; }).some(function (table) {
-            member = (table.partitions || []).find(function (part) { return part.name === row.partitionId && part.payload; }); return !!member;
+          (sourceCatalogue?.catalogue || []).filter(function (table) { return table.selected; }).some(function (table) {
+            member = (table.partitions || []).find(function (part) { return part.name === partitionId && part.payload; });
+            return !!member;
           });
-          row.sourceName = text('strong', member ? member.payload : '本次不写入', replacement);
-          row.sourceName.dataset.i18nIgnore='';
-
-          if (options.openImageStore) {
-            var chooseFile = text('button', '从商店选择文件', replacement); chooseFile.type = 'button'; chooseFile.className = 'fl-choose-file'; row.chooseFile = chooseFile;
-            chooseFile.addEventListener('click', function () {
-              if (chooseFile.disabled) return;
-              var context = board, seq = sequence, taskId = task && task.id, target = {storage:row.storageId,partition:row.partitionId};
-              options.openImageStore(function (artifact) {
-                var current = Array.from($('fl-partitions').children).find(function (item) {
-                  return item.storageId === target.storage && item.partitionId === target.partition;
-                });
-                if (!same(context, seq) || (task && task.id) !== taskId || !current || current.chooseFile.disabled) throw new Error('当前设备或任务状态已变化，请重新选择。');
-                if (packageFile(artifact)) throw new Error('请选择直接写入该分区的文件；整包请在镜像来源中导入。');
-                addSource(artifact, target); status('已选择分区文件；请预览写入范围。');
-              }, {fileOnly:true,partition:partition.name || partition.id,serial:board && board.serial || ''});
-            });
-          }
-          checkbox.addEventListener('change', function () {
-            if (checkbox.checked && !select.value) {
-              var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
-              var checked = Array.from(box.children).filter(function (item) { return item.checkbox && item.checkbox.checked; });
-              if (source && (packageFile(source) || checked.length === 1)
-                  && Array.from(select.children).some(function (option) { return option.value === source.id; })) select.value = source.id;
-            }
-            invalidatePlan(); renderReplacementInfo(null);
-          });
-          select.addEventListener('change', function () { invalidatePlan(); renderReplacementInfo(null); });
-          box.appendChild(row);
+          var row = {key:JSON.stringify([storage.id, partitionId]), storageId:storage.id, partitionId:partitionId,
+            partitionName:name, name:prefix + name, accessibleName:storageName + ' / ' + name, size:partition.size, offset:partition.offset,
+            current:old?.content, currentHashScope:existing && !storage.physical_device ? 'partition' : undefined,
+            currentLabel:translate(after && !storage.physical_device ? '写后回读内容' : '板上现有内容'),
+            sourceName:member ? member.payload : '本次不写入', choices:partitionOptions(storage.id, partitionId),
+            select:function (checked) { changePartition(row, checked); },
+            selectArtifact:function (id) { changePartitionArtifact(row, id); },
+            chooseFile:options.openImageStore ? function () { openPartitionFile(row); } : undefined};
+          var saved = partitionSelection(row);
+          if (saved !== emptyPartitionSelection) next.set(row.key, {checked:saved.checked,
+            artifact:hasPartitionArtifact(row, saved.artifact) ? saved.artifact : ''});
+          return row;
         });
       });
+      partitionSelections = next;
+      paintPartitionRows();
     }
     function renderStorages() {
       var select = $('fl-target-storage'), previous = select.value;
@@ -1711,12 +1723,8 @@
       } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
     function selections() {
-      return Array.from($('fl-partitions').children).filter(function (row) {
-        return row.checkbox && row.checkbox.checked;
-      }).map(function (row) {
-        var selected = { storage: row.storageId, partition: row.partitionId,
-          artifact_id: row.artifactSelect.value };
-        return selected;
+      return partitionRows.filter(function (row) { return partitionSelection(row).checked; }).map(function (row) {
+        return {storage:row.storageId, partition:row.partitionId, artifact_id:partitionSelection(row).artifact};
       });
     }
     function capabilityReason() {
@@ -1891,7 +1899,7 @@
       busy = true; capabilities = null; task = null; inspection = null; payloadCandidates = [];
       bootPriorityRequest = null;
       renderedBackup = ''; $('flash-dialog').dataset.taskState = ''; renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
-      invalidatePlan(); $('fl-partitions').textContent = '';
+      invalidatePlan(); clearPartitions();
       evidence.clearTask();
       $('fl-task-status').textContent = '';
       resetEventLog();
@@ -2147,7 +2155,7 @@
       $('flash-dialog').dataset.taskState = '';
       $('fl-target-storage').value = '';
       $('fl-device').value = ''; $('fl-package-contents').textContent = '';
-      $('fl-partitions').textContent = '';
+      clearPartitions();
       renderStorages();
       $('fl-task-status').textContent = ''; evidence.clearTask();
       resetEventLog(); renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
@@ -3075,7 +3083,7 @@
       readout.showLive([]);
       readout.showSystem();
       $('fl-system').hidden = true; $('fl-system').dataset.signature = '';
-      $('fl-partitions').textContent = '';
+      clearPartitions();
       $('fl-board').textContent = selected.target_id ? targetName(selected)
         : selected.key ? (selected.label || selected.key) + ' · SN ' + (selected.serial || '未知') : translate('尚未选择刷机设备');
       setProgress('', 0, 0, false); renderBackups();
@@ -3322,7 +3330,7 @@
         task = null; capabilities = null; inspection = null; payloadCandidates = [];
         sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
         $('fl-package-contents').textContent = ''; renderStorages();
-        invalidatePlan(); $('fl-partitions').textContent = '';
+        invalidatePlan(); clearPartitions();
         evidence.clearTask();
         $('fl-board').textContent = translate('尚未选择刷机设备');
         status('选择下载模式设备');
@@ -3330,15 +3338,14 @@
     });
     $('fl-mode').addEventListener('change', changeMode);
     $('fl-all-partitions').addEventListener('change', function () {
-      if ($('fl-all-partitions').disabled) return;
-      var checked = $('fl-all-partitions').checked;
-      Array.from($('fl-partitions').children).forEach(function (row) {
-        if (!row.checkbox || row.checkbox.disabled) return;
-        row.checkbox.checked = checked;
-        if (checked && !row.artifactSelect.value) {
-          var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
-          if (packageFile(source)) row.artifactSelect.value = source.id;
-        }
+      var state = partitionControls();
+      if ($('fl-all-partitions').disabled || state.wholePackage || partitionLocked(state)) return;
+      var checked = $('fl-all-partitions').checked, source = partitionSource();
+      partitionRows.forEach(function (row) {
+        if (partitionCheckDisabled(row, state)) return;
+        var artifact = partitionSelection(row).artifact;
+        if (checked && !artifact && packageFile(source) && hasPartitionArtifact(row, source.id)) artifact = source.id;
+        partitionSelections.set(row.key, {checked:checked, artifact:artifact});
       });
       invalidatePlan(); renderReplacementInfo(null);
     });
