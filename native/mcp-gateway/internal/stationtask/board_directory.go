@@ -47,6 +47,7 @@ type boardDirectoryReply struct {
 	Record   *boardDirectoryRecord   `json:"record,omitempty"`
 	Label    *string                 `json:"label,omitempty"`
 	Aliases  *[]boardArchiveAlias    `json:"aliases,omitempty"`
+	Probe    json.RawMessage         `json:"probe,omitempty"`
 }
 
 const directoryColumns = "b.serial,b.label,b.info,b.first_seen,b.last_seen,b.last_path,b.last_dev"
@@ -176,6 +177,16 @@ func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirect
 			err = nil
 		}
 		return boardDirectoryReply{Label: &label}, err
+	case request.Action == "probe-settings" && request.Serial == nil && request.Port != nil && validProbePort(*request.Port):
+		var document string
+		err := conn.QueryRowContext(ctx, "SELECT document FROM probe_settings WHERE port=?", *request.Port).Scan(&document)
+		if errors.Is(err, sql.ErrNoRows) {
+			return boardDirectoryReply{}, nil
+		}
+		if err != nil || !json.Valid([]byte(document)) {
+			return boardDirectoryReply{}, &QueueFailure{503, "设备探测设置读取失败"}
+		}
+		return boardDirectoryReply{Probe: json.RawMessage(document)}, nil
 	default:
 		return boardDirectoryReply{}, &QueueFailure{400, "invalid board catalogue request"}
 	}

@@ -141,8 +141,10 @@ class DeviceActions:
             if actor != 'web':
                 return response(403, {'ok': False, 'error': '只有网页操作者可以配置探测命令'})
             if payload.get('read') is True:
-                return response(200, dict(d.probe_settings(include_default=True),
-                                         connection_id=d.connection_id))
+                try:
+                    return response(200, dict(d.probe_settings(include_default=True), connection_id=d.connection_id))
+                except ValueError as error:
+                    return response(getattr(error, 'status', 400), {'ok': False, 'error': str(error)})
             connection = payload.get('connection_id')
             if not isinstance(connection, str) or connection != d.connection_id:
                 return response(409, {'ok': False, 'error': '连接已变化，请刷新后重试'})
@@ -150,17 +152,23 @@ class DeviceActions:
                 from .profiles import validate_probe_settings
                 settings = validate_probe_settings({'mode': payload.get('mode'),
                                                      'command': payload.get('command', '')})
-                with transactions_for(d).begin('probe-settings', 5, require_open=False,
-                                               expected_connection=connection):
-                    if not d.present or not d.by_path:
-                        return response(409, {'ok': False, 'error': '请先选择当前串口连接'})
-                    self.manager.store.set_probe_settings(d.by_path, settings)
-                    # Saving preferences must not inject a command into a console.
-                    d.auto_identify_started = True
-                    if d.serial:
-                        self.manager.store.event(d.serial, actor, 'probe-settings', settings['mode'])
+                from .device_preferences import _native_owner, save_native_probe
+                if _native_owner(self.manager) is not None:
+                    save_native_probe(self.manager, d, settings, connection, payload.get('client_id', ''))
+                else:
+                    with transactions_for(d).begin('probe-settings', 5, require_open=False,
+                                                   expected_connection=connection):
+                        if not d.present or not d.by_path:
+                            return response(409, {'ok': False, 'error': '请先选择当前串口连接'})
+                        self.manager.store.set_probe_settings(d.by_path, settings)
+                        # Saving preferences must not inject a command into a console.
+                        d.auto_identify_started = True
+                        if d.serial:
+                            self.manager.store.event(d.serial, actor, 'probe-settings', settings['mode'])
                 return response(200, dict(d.probe_settings(include_default=True), ok=True,
                                          connection_id=d.connection_id))
+            except RegistryOutcomeUnknown:
+                return response(503, {'ok': False, 'error': '探测设置保存结果未确认，请重新读取后核对'})
             except (ValueError, TransactionError) as error:
                 return response(getattr(error, 'status', 400), {'ok': False, 'error': str(error)})
 

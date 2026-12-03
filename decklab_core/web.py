@@ -308,6 +308,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(503, {'error': '读取用例库失败'})
 
         if route == '/api/device-preferences':
+            if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+                return self._json(403, {'error': '设备偏好仅限主访问身份'})
             try:
                 from .device_preferences import snapshot
                 return self._json(200, snapshot(self.manager))
@@ -678,7 +680,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                  '/api/operation-cancel')
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
-                    '/api/log-alias', '/api/label', '/api/board-test-cases'):
+                    '/api/log-alias', '/api/label', '/api/board-test-cases',
+                    '/api/device-preferences', '/api/probe-settings'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -756,6 +759,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
             except sqlite3.Error:
                 return self._json(503, {'error': '保存用例失败'})
+        if route in ('/api/device-preferences', '/api/probe-settings') and (
+                self.headers.get('X-DeckLab-Actor', 'web') != 'web' or payload.get('actor', 'web') != 'web'):
+            return self._json(403, {'error': '设备偏好仅限主访问身份'})
         if route == '/api/device-preferences':
             try:
                 from .device_preferences import apply
@@ -765,6 +771,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 result = apply(self.manager, payload.get('configuration'), payload.get('revision'),
                                preview=payload['action'] == 'preview', client_id=payload.get('client_id', ''))
                 return self._json(200, result)
+            except RegistryOutcomeUnknown:
+                return self._json(503, {'error': '设备偏好保存结果未确认，请重新读取后核对'})
             except (ValueError, TransactionError) as error:
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
             except (sqlite3.Error, OSError):

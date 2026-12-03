@@ -296,7 +296,8 @@ class NativeRegistryOwner:
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
                  'control-download': MAX_FLASH_PROBE,
                  'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
-                 'flash-preview': MAX_IMAGE_TASK}.get(request['operation'], MAX_REQUEST)
+                 'flash-preview': MAX_IMAGE_TASK, 'device-preferences': MAX_IMAGE_TASK
+                 }.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -339,6 +340,11 @@ class NativeRegistryOwner:
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
+                if (operation == 'device-preferences' or
+                        operation == 'board-directory' and params['action'] == 'probe-settings'):
+                    detail = reply.get('detail')
+                    if status in (400, 409, 413, 423, 503) and isinstance(detail, str) and detail:
+                        raise TaskError(detail, status)
                 if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if operation == 'terminal-journal' and reply.get('detail') in {
@@ -555,6 +561,23 @@ class NativeRegistryOwner:
             raise _unavailable()
 
         return self._call('board-case-library', dict(params, action=action), mutates=mutation, consume=consume)
+
+    def device_preferences(self, action, **fields):
+        self._require_board_runtime()
+        reply = self._call('device-preferences', dict(fields, action=action),
+                           mutates=action == 'apply').get('device_preferences')
+        if action == 'apply':
+            if reply != {'saved': True}:
+                raise RegistryOutcomeUnknown(None, 'device-preferences')
+        elif action == 'check':
+            if reply != {'checked': True}:
+                raise _unavailable()
+        else:
+            snapshot = reply.get('snapshot') if isinstance(reply, dict) else None
+            if (not isinstance(snapshot, dict) or not isinstance(snapshot.get('configuration'), dict)
+                    or not isinstance(snapshot.get('conflicts'), list) or not isinstance(snapshot.get('guard'), str)):
+                raise _unavailable()
+        return reply
 
     def station_activity(self):
         self._require_board_runtime()

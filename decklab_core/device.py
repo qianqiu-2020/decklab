@@ -194,8 +194,8 @@ class Device:
         if not isinstance(book, ProfileBook):
             book = ProfileBook.from_env()
         profile = book.resolve(self.serial, self.by_path)
-        store = getattr(self.manager, 'store', None)
-        get_settings = getattr(store, 'get_probe_settings', None)
+        catalogue = getattr(self.manager, 'board_registry', None) or getattr(self.manager, 'store', None)
+        get_settings = getattr(catalogue, 'get_probe_settings', None)
         settings = get_settings(self.by_path) if callable(get_settings) else None
         if isinstance(settings, dict) and settings:
             settings = validate_probe_settings(settings)

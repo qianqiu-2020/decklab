@@ -68,6 +68,15 @@ class NativeBoardCatalogue:
     def attach_connection(self, serial, connection_id):
         self._record('attach-connection', serial=serial, connection_id=connection_id)
 
+    def get_probe_settings(self, port):
+        if not port:
+            return None
+        result = self.owner.board_directory('probe-settings', port=port)
+        settings = result.get('probe')
+        if settings is not None and not isinstance(settings, dict):
+            raise RegistryUnavailable()
+        return settings
+
     def rename(self, serial, label, connection_id=None):
         label = validate_label(label)
         reply = self._write('rename', serial=serial, label=label, connection_id=connection_id)
