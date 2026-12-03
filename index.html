@@ -782,34 +782,7 @@ PasswordAuthentication yes</code></pre>
   <label id="fl-builtin-layout-field" class="ft-field" hidden>内置分区表 <select id="fl-builtin-layout-choice"></select></label>
   <div class="ft-actions"><button id="fl-reenter-cancel" type="button" autofocus>稍后</button><button id="fl-reenter-submit" class="pri" type="button">立即进入下载模式</button></div>
 </dialog>
-<dialog id="image-workspace-dialog" class="ft-dialog" aria-labelledby="iw-title">
-  <header><div><h2 id="iw-title">镜像工作目录</h2><p id="iw-image-name" class="log-note" data-i18n-ignore></p></div><button id="iw-close" type="button">关闭</button></header>
-  <details id="iw-location" class="iw-location">
-    <summary>控制机路径</summary>
-    <label class="ft-field"><input id="iw-directory" aria-label="控制机路径" type="text" spellcheck="false" placeholder="镜像包或解压目录的绝对路径"></label>
-    <div class="fl-source-actions"><button id="iw-browse" type="button">浏览控制机</button><button id="iw-copy" type="button">复制路径</button><button id="iw-import" type="button">导入路径</button></div>
-    <p id="iw-import-hint" class="log-note" hidden>内存启动请选择原始镜像包。</p>
-    <div id="iw-directories" class="iw-directories" hidden></div>
-  </details>
-  <div id="iw-status-row" class="iw-status-row"><p id="iw-status" role="status"></p><button id="iw-cancel" type="button" hidden>取消准备</button></div>
-  <div id="iw-workspace" class="iw-workspace" hidden>
-    <section class="iw-file-panel" aria-label="镜像文件">
-      <div class="iw-file-head"><strong>镜像文件</strong><button id="iw-refresh" type="button" title="刷新文件列表" aria-label="刷新文件列表"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-refresh"/></svg></button></div>
-      <div id="iw-files" class="iw-files"></div>
-    </section>
-    <section class="iw-preview" aria-label="文件预览">
-      <div id="iw-placeholder" class="iw-placeholder">选择左侧文件查看内容</div>
-      <section id="iw-editor" hidden>
-        <div class="iw-editor-head"><strong id="iw-name" data-i18n-ignore></strong><span id="iw-meta" class="log-note" data-i18n-ignore></span></div>
-        <p id="iw-binary" class="iw-placeholder" hidden>二进制文件。可上传文件替换。</p>
-        <div id="iw-code" class="iw-code" hidden></div>
-        <textarea id="iw-text" rows="14" spellcheck="false" aria-label="文件内容" hidden></textarea>
-        <div class="fl-source-actions iw-edit-actions"><button id="iw-replace" type="button">上传并替换文件</button><button id="iw-save" class="pri" type="button">保存为新镜像版本</button><input id="iw-upload" type="file" hidden></div>
-      </section>
-    </section>
-  </div>
-  <div class="iw-footer"><button id="iw-fork" type="button">创建可编辑副本</button></div>
-</dialog>
+<dialog id="image-workspace-dialog" class="ft-dialog" aria-labelledby="iw-title"></dialog>
 <dialog id="archive-alias-dialog" class="identity-association-dialog" aria-labelledby="archive-alias-title">
   <header class="agent-share-head"><strong id="archive-alias-title">日志别名</strong>
     <form method="dialog"><button type="submit">关闭</button></form></header>

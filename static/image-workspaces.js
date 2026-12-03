@@ -7,7 +7,6 @@
     const { h, render, Fragment } = global.preact;
     const phases = { 'copying-image-directory': '创建可编辑副本', 'importing-image': '正在导入镜像包' };
     const endpoint = '/api/image-workspace';
-    const mutableButtons = ['iw-import', 'iw-refresh', 'iw-replace', 'iw-fork', 'iw-browse', 'iw-close'];
     const textFormats = ['json', 'yaml', 'yml', 'txt', 'cfg', 'conf', 'md'];
     function message(error) {
         return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
@@ -23,16 +22,14 @@
         const $ = options.byId;
         const client = global.DeckLabTasks.createClient(options.fetch);
         const dialog = $('image-workspace-dialog');
-        const location = $('iw-location');
-        const directoryInput = $('iw-directory');
-        const fileInput = $('iw-upload');
-        const textInput = $('iw-text');
-        const editorHost = $('iw-code');
-        const saveButton = $('iw-save');
+        // The same asset also runs with markup from an installed Web component.
+        dialog.textContent = '';
         let artifact = null;
         let choose = null;
         let files = [], directory = null;
-        let member = '', revision = '', generation = 0, readRevision = 0;
+        let member = '', revision = '', generation = 0, readRevision = 0, browseRevision = 0;
+        let filePreview = null;
+        let feedback = '', cancellingTask = '';
         let busy = false, reading = false, archiveOnly = false;
         let activeTask = null;
         let pendingEdit = null, pendingImport = null;
@@ -89,17 +86,45 @@
                 disabled: busy, onClick: () => importPath(result.directory) }, '选择当前目录')), h('div', { class: 'iw-directory-list' }, directories.map(item => h(HostDirectoryRow, { key: 'directory:' + item.path, item, folder: true, canChooseDirectory })), archives.map(item => h(HostDirectoryRow, { key: 'archive:' + item.path, item, folder: false, canChooseDirectory: false })), other.map(item => h('div', { key: 'file:' + item.name, class: 'iw-directory-row iw-directory-file' }, h('span', { title: item.name, 'data-i18n-ignore': '' }, item.name), h('small', null, options.formatBytes(item.size)))), !directories.length && !archives.length && !other.length && h('p', { class: 'iw-placeholder' }, '此目录为空。')));
         }
         function status(value) {
-            render(h(Fragment, null, value), $('iw-status'));
+            feedback = value;
+            controls();
+        }
+        function WorkspaceDialog() {
+            const ready = filePreview?.mode === 'ace' || filePreview?.mode === 'text';
+            const savingAllowed = ready && !busy && !reading;
+            const cancelling = !!activeTask && activeTask.id === cancellingTask;
+            return h(Fragment, null, h('header', null, h('div', null, h('h2', { id: 'iw-title' }, artifact ? '镜像工作目录' : '从控制机导入镜像'), h('p', { id: 'iw-image-name', class: 'log-note', 'data-i18n-ignore': '' }, artifact?.name || '')), h('button', { id: 'iw-close', type: 'button', disabled: busy, onClick: () => {
+                    if (!busy)
+                        dialog.close();
+                } }, '关闭')), h('details', { id: 'iw-location', class: 'iw-location' }, h('summary', null, '控制机路径'), h('label', { class: 'ft-field' }, h('input', { id: 'iw-directory', type: 'text', spellcheck: false,
+                'aria-label': '控制机路径', placeholder: archiveOnly ? '镜像包的绝对路径' : '镜像包或解压目录的绝对路径',
+                disabled: busy, onKeyDown: (event) => {
+                    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || busy)
+                        return;
+                    event.preventDefault();
+                    const path = directoryInput.value.trim();
+                    if (!artifact && /\.(tar\.gz|tgz|tar|zip)$/i.test(path))
+                        void importPath(path);
+                    else
+                        void browse();
+                } })), h('div', { class: 'fl-source-actions' }, h('button', { id: 'iw-browse', type: 'button', disabled: busy, onClick: browse }, '浏览控制机'), h('button', { id: 'iw-copy', type: 'button', onClick: () => options.copyText(directoryInput.value) }, '复制路径'), h('button', { id: 'iw-import', type: 'button', hidden: !!artifact, disabled: busy,
+                onClick: () => importPath(directoryInput.value.trim()) }, '导入路径')), h('p', { id: 'iw-import-hint', class: 'log-note', hidden: !!artifact || !archiveOnly }, '内存启动请选择原始镜像包。'), h('div', { id: 'iw-directories', class: 'iw-directories', hidden: !directory }, directory && h(DirectoryBrowser, { result: directory }))), h('div', { id: 'iw-status-row', class: 'iw-status-row' }, h('p', { id: 'iw-status', role: 'status' }, feedback), h('button', { id: 'iw-cancel', type: 'button', hidden: !activeTask, disabled: cancelling, onClick: cancelTask }, cancelling ? '正在取消…' : '取消准备')), h('div', { id: 'iw-workspace', class: 'iw-workspace', hidden: !artifact }, h('section', { class: 'iw-file-panel', 'aria-label': '镜像文件' }, h('div', { class: 'iw-file-head' }, h('strong', null, '镜像文件'), h('button', { id: 'iw-refresh', type: 'button', disabled: busy, title: '刷新文件列表', 'aria-label': '刷新文件列表', onClick: load }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-refresh' })))), h('div', { id: 'iw-files', class: 'iw-files' }, h(WorkspaceFiles, null))), h('section', { class: 'iw-preview', 'aria-label': '文件预览' }, h('div', { id: 'iw-placeholder', class: 'iw-placeholder', hidden: !!filePreview }, '选择左侧文件查看内容'), h('section', { id: 'iw-editor', hidden: !filePreview }, h('div', { class: 'iw-editor-head' }, h('strong', { id: 'iw-name', 'data-i18n-ignore': '' }, filePreview?.file.name || ''), h('span', { id: 'iw-meta', class: 'log-note', 'data-i18n-ignore': '' }, filePreview ? options.formatBytes(filePreview.file.size) : '')), h('p', { id: 'iw-binary', class: 'iw-placeholder', hidden: filePreview?.mode !== 'binary' }, '二进制文件。可上传文件替换。'), h('div', { id: 'iw-code', class: 'iw-code', hidden: filePreview?.mode !== 'ace' }), h('textarea', { id: 'iw-text', rows: 14, spellcheck: false, 'aria-label': '文件内容',
+                hidden: filePreview?.mode !== 'text', readOnly: busy || reading }), h('div', { class: 'fl-source-actions iw-edit-actions' }, h('button', { id: 'iw-replace', type: 'button', disabled: busy, onClick: () => {
+                    if (!busy)
+                        fileInput.click();
+                } }, '上传并替换文件'), h('button', { id: 'iw-save', class: 'pri', type: 'button',
+                hidden: !ready && filePreview?.mode !== 'loading', disabled: !savingAllowed, onClick: () => save('save') }, '保存为新镜像版本'), h('input', { id: 'iw-upload', type: 'file', hidden: true, onChange: replace }))))), h('div', { class: 'iw-footer' }, h('button', { id: 'iw-fork', type: 'button', disabled: busy, hidden: !artifact, onClick: fork }, '创建可编辑副本')));
         }
         function controls() {
-            mutableButtons.forEach(id => { $(id).disabled = busy; });
-            saveButton.disabled = busy || reading || !member;
-            directoryInput.disabled = busy;
-            render(h(WorkspaceFiles, null), $('iw-files'));
-            $('iw-directories').hidden = !directory;
-            render(directory ? h(DirectoryBrowser, { result: directory }) : null, $('iw-directories'));
+            render(h(WorkspaceDialog, null), dialog);
             codeEditor?.setReadOnly(busy || reading);
         }
+        controls();
+        const location = $('iw-location');
+        const directoryInput = $('iw-directory');
+        const fileInput = $('iw-upload');
+        const textInput = $('iw-text');
+        const editorHost = $('iw-code');
         function editor() {
             if (!editorLoad) {
                 function script(name) {
@@ -125,8 +150,7 @@
             return editorLoad;
         }
         function resetPreview() {
-            $('iw-editor').hidden = true;
-            $('iw-placeholder').hidden = false;
+            filePreview = null;
             ++readRevision;
             member = '';
             reading = false;
@@ -135,19 +159,21 @@
             return { action, id: artifact?.id, path: member, revision };
         }
         async function browse() {
-            const seq = ++generation, value = directoryInput.value.trim();
+            if (busy || !dialog.open)
+                return;
+            const seq = generation, visit = ++browseRevision, value = directoryInput.value.trim();
+            const current = () => seq === generation && visit === browseRevision && dialog.open && directoryInput.value.trim() === value;
             status('正在读取目录…');
             try {
                 const result = await client.request(endpoint, { action: 'directories', directory: value });
-                if (seq !== generation || !dialog.open || directoryInput.value.trim() !== value)
+                if (!current())
                     return;
                 directoryInput.value = result.directory;
                 directory = result;
-                controls();
                 status('');
             }
             catch (error) {
-                if (seq === generation && directoryInput.value.trim() === value)
+                if (current())
                     status(message(error));
             }
         }
@@ -163,7 +189,6 @@
                     return;
                 revision = result.revision;
                 directoryInput.value = result.directory;
-                $('iw-image-name').textContent = artifact.name || '';
                 resetPreview();
                 files = result.files || [];
                 status(result.editable ? '修改后请重新读取此目录，生成新的镜像预览。' : '覆盖文件会创建可编辑副本，保留原镜像缓存。');
@@ -181,17 +206,11 @@
         }
         async function selectFile(file) {
             const seq = generation, selected = ++readRevision;
-            const current = () => seq === generation && selected === readRevision;
+            const current = () => seq === generation && selected === readRevision && dialog.open;
             member = file.name;
-            $('iw-editor').hidden = false;
-            $('iw-placeholder').hidden = true;
-            $('iw-name').textContent = file.name;
-            $('iw-meta').textContent = options.formatBytes(file.size);
             textInput.value = '';
             const ext = (file.name.split('.').pop() || '').toLowerCase(), textual = textFormats.includes(ext);
-            editorHost.hidden = textInput.hidden = true;
-            $('iw-binary').hidden = textual;
-            saveButton.hidden = !textual;
+            filePreview = { file, mode: textual ? 'loading' : 'binary' };
             reading = textual;
             controls();
             if (!textual)
@@ -205,21 +224,20 @@
                 if (!current())
                     return;
                 if (native) {
-                    editorHost.hidden = false;
                     native.setTheme('ace/theme/' + (global.matchMedia?.('(prefers-color-scheme: dark)').matches
                         ? 'tomorrow_night' : 'github'));
                     native.session.setMode('ace/mode/' + (ext === 'json' ? 'json' : ['yaml', 'yml'].includes(ext) ? 'yaml' : 'text'));
                     native.setValue(result.text, -1);
                     native.clearSelection();
-                    native.resize();
                 }
-                else
-                    textInput.hidden = false;
+                filePreview = { file, mode: native ? 'ace' : 'text' };
+                controls();
+                native?.resize();
             }
             catch (error) {
                 if (current()) {
+                    filePreview = { file, mode: 'failed' };
                     status(message(error));
-                    saveButton.hidden = true;
                 }
             }
             finally {
@@ -231,9 +249,8 @@
         }
         async function use(result, keepOpen = false, waiting = '正在准备镜像目录…') {
             if (result.task) {
-                status(waiting);
                 activeTask = result.task;
-                $('iw-cancel').hidden = false;
+                status(waiting);
                 try {
                     result = await client.watch(result.task, { key: '' }, task => {
                         activeTask = task;
@@ -244,7 +261,8 @@
                 }
                 finally {
                     activeTask = null;
-                    $('iw-cancel').hidden = true;
+                    cancellingTask = '';
+                    controls();
                 }
             }
             if (!result.artifact)
@@ -258,7 +276,7 @@
                 dialog.close();
         }
         async function save(action, replacement) {
-            if (busy || !member || action === 'save' && reading)
+            if (busy || !member || action === 'save' && (reading || !filePreview || !['ace', 'text'].includes(filePreview.mode)))
                 return;
             const seq = generation;
             busy = true;
@@ -368,37 +386,26 @@
                 controls();
             }
         }
-        $('iw-cancel').addEventListener('click', () => {
-            if (activeTask)
-                client.request('/api/task-cancel', { id: activeTask.id }).catch(error => status(message(error)));
-        });
-        $('iw-close').addEventListener('click', () => { if (!busy) {
-            ++generation;
-            dialog.close();
-        } });
-        $('iw-browse').addEventListener('click', browse);
-        directoryInput.addEventListener('keydown', event => {
-            if (event.key !== 'Enter' || event.isComposing || busy)
+        async function cancelTask() {
+            const task = activeTask, seq = generation;
+            if (!task || cancellingTask === task.id)
                 return;
-            event.preventDefault();
-            const path = directoryInput.value.trim();
-            if (!artifact && /\.(tar\.gz|tgz|tar|zip)$/i.test(path))
-                importPath(path);
-            else
-                browse();
-        });
-        $('iw-copy').addEventListener('click', () => { options.copyText(directoryInput.value); });
-        $('iw-refresh').addEventListener('click', load);
-        $('iw-import').addEventListener('click', () => importPath(directoryInput.value.trim()));
-        $('iw-fork').addEventListener('click', fork);
+            cancellingTask = task.id;
+            controls();
+            try {
+                await client.request('/api/task-cancel', { id: task.id });
+            }
+            catch (error) {
+                if (seq === generation && activeTask?.id === task.id) {
+                    cancellingTask = '';
+                    status(message(error));
+                }
+            }
+        }
         dialog.addEventListener('cancel', event => { if (busy)
-            event.preventDefault();
-        else
+            event.preventDefault(); });
+        dialog.addEventListener('close', () => { if (!dialog.open)
             ++generation; });
-        saveButton.addEventListener('click', () => save('save'));
-        $('iw-replace').addEventListener('click', () => { if (!busy)
-            fileInput.click(); });
-        fileInput.addEventListener('change', replace);
         function open(selected, onChoose, settings) {
             if (busy)
                 return;
@@ -409,16 +416,9 @@
             files = [];
             directory = null;
             resetPreview();
-            $('iw-title').textContent = artifact ? '镜像工作目录' : '从控制机导入镜像';
-            directoryInput.placeholder = archiveOnly ? '镜像包的绝对路径' : '镜像包或解压目录的绝对路径';
-            $('iw-workspace').hidden = $('iw-fork').hidden = !artifact;
-            $('iw-import').hidden = !!artifact;
-            $('iw-import-hint').hidden = !!artifact || !archiveOnly;
             location.open = !artifact;
-            $('iw-image-name').textContent = artifact?.name || '';
             directoryInput.value = '';
             status('');
-            controls();
             dialog.showModal();
             if (artifact)
                 load();

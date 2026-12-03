@@ -3,6 +3,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http');
 const {launchBrowser,stopBrowser}=require('./browser_launch');
 const root=path.resolve(__dirname,'..'),out=path.resolve(process.argv[2]||'build/image-workspace-browser');fs.mkdirSync(out,{recursive:true});
+const workspaceOnly=process.argv.includes('--workspace-only');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'decklab-directory-ui-')),html=fs.readFileSync(path.join(root,'index.html'),'utf8');
 const dialogs=html.slice(html.indexOf('<dialog id="image-store-dialog"'),html.indexOf('<dialog id="probe-settings-dialog"'));
 const target={target_id:'fixture-board',target_generation:'fixture-bootrom',serial:'SIMULATED',label:'模拟板卡'};
@@ -12,6 +13,9 @@ const directory={id:'directory-fixture',name:'Debian-custom.directory',size:2000
 const controllerArchive={id:'archive-fixture',name:'Debian-local.tar.gz',size:3000,sha256:'e'.repeat(64),state:'ready'};
 const requests=[],downloads=[],edits=[],previews=[],errors=[],shortcutTasks=[];let staged=Buffer.alloc(0), scopedTargetOffline=false, shortcutTest=false;
 let delayNextWorkspaceRead=false, releaseWorkspaceRead;
+let cancelCount=0, cancelPhase='running', releaseCancel;
+const importTask=()=>({id:'cancel-fixture-import',kind:'image-import',state:cancelPhase,
+  error:cancelPhase==='cancelled'?'模拟镜像导入已取消':'',progress:{phase:'importing-image',done:512,total:1024}});
 const prepared=artifact=>({id:'prepare-'+artifact.id,kind:'image-prepare',state:'completed',result:{artifact,preparation:{payload_metadata:[{partition:'rootfs',content:{size:12000000000,filesystem:{type:'ext4'},version:'Debian GNU/Linux 13（模拟）',version_state:'identified'}}]}}});
 const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url);const url=new URL(req.url,'http://localhost');res.setHeader('Cache-Control','no-store');const json=value=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));};
  if(req.method==='POST'){let body='';req.on('data',c=>body+=c);req.on('end',()=>{try{const p=JSON.parse(body||'{}');
@@ -45,6 +49,7 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
   if(p.action==='replace'){edits.push(p);assert.equal(p.replacement_id,'replacement-file');assert.equal(staged.toString(),'replacement payload');return json({task:{id:'replace-directory',state:'completed',result:{artifact:directory,preparation_task:prepared(directory)}}});}
   if(p.action==='import'){
    assert.match(p.request_id,/^image-import-/);
+   if(p.path==='/data/simulated/cancel-test.tar.gz')return json({task:importTask()});
    if(p.path==='/data/simulated/'+controllerArchive.name)return json({task:{id:'import-archive',state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
    assert.equal(p.path,'/data/simulated/manual-directory');return json({artifact:directory,preparation_task:prepared(directory)});
   }
@@ -52,6 +57,14 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
    assert.equal(p.path,'/data/simulated/'+controllerArchive.name);
    return json({task:{id:'import-ram-archive',state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
   }
+ }
+ if(url.pathname==='/api/task-cancel'){
+  assert.deepEqual(p,{id:'cancel-fixture-import'});cancelCount++;
+  releaseCancel=accepted=>{
+    if(accepted){cancelPhase='cancelled';return json({ok:true,task:importTask()});}
+    res.statusCode=409;json({error:'模拟取消请求未接收'});
+  };
+  return;
  }
  if(url.pathname==='/api/artifact-append'){assert.equal(p.offset,staged.length);staged=Buffer.concat([staged,Buffer.from(p.data_b64,'base64')]);return json({artifact:{id:p.id,received:staged.length}});}
  if(url.pathname==='/api/artifact-seal')return json({artifact:{id:p.id,state:'ready'}});
@@ -69,11 +82,25 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
       {storage:'scsi:0',component:'OS',partition:'rootfs',offset:269484032,capacity:48000000000,size:12000000000}]}});}
  throw new Error('unexpected mutation '+url.pathname);
  }catch(e){errors.push(e.stack);res.statusCode=500;json({error:e.message});}});return;}
- if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css"><body><p>SIMULATED · 模拟目录、镜像与板卡，无硬件操作</p>'+dialogs+'<script src="/vendor/preact/preact.umd.js"></script>'+['tasks','image-store','image-workspaces','flash-evidence','flashing'].map(n=>'<script src="/static/'+n+'.js"></script>').join('')+'<script>var $=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";var store=DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt}),workspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});window.ui=DeckLabFlashing.create({byId:$,fetch:fetch,formatBytes:fmt,openImageStore:(choose,picker)=>store.open(choose,picker),openImageWorkspace:(artifact,choose,settings)=>workspace.open(artifact,choose,settings)});ui.open();</script></body></html>');}
+ if(url.pathname==='/'){
+  res.setHeader('Content-Type','text/html');
+  const scripts=workspaceOnly?['tasks','image-workspaces']:['tasks','image-store','image-workspaces','flash-evidence','flashing'];
+  return res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+   <link rel="stylesheet" href="/static/app.css"><body><p>SIMULATED · 模拟目录、镜像与板卡，无硬件操作</p>${dialogs}
+   <script src="/vendor/preact/preact.umd.js"></script>${scripts.map(name=>'<script src="/static/'+name+'.js"></script>').join('')}
+   <script>
+    var $=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";
+    var workspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});
+    ${workspaceOnly?'':`var store=DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt});
+    window.ui=DeckLabFlashing.create({byId:$,fetch:fetch,formatBytes:fmt,openImageStore:(choose,picker)=>store.open(choose,picker),
+      openImageWorkspace:(artifact,choose,settings)=>workspace.open(artifact,choose,settings)});ui.open();`}
+   </script></body></html>`);
+ }
  if(url.pathname==='/api/flash-discover')return json({targets:scopedTargetOffline?[]:[target]});
  if(url.pathname==='/api/flash-capabilities')return json({supported:false});
  if(url.pathname==='/api/hardware')return json({actions:['enter-download'],wiring:{revision:'simulated-wiring'}});
  if(url.pathname==='/api/tasks')return json({tasks:[]});
+ if(url.pathname==='/api/task'&&url.searchParams.get('id')==='cancel-fixture-import')return json({task:importTask()});
  if(url.pathname==='/api/flash-events')return json({events:[],next_after:0});
  if(url.pathname==='/api/image-catalog')return json({entries:[osImage,firmware],sources:[{id:'public'}]});
  if(url.pathname==='/vendor/preact/preact.umd.js'||/^\/(?:static|vendor\/ace)\/[a-z_-]+\.(js|css)$/.test(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
@@ -94,9 +121,56 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  };
  const rpc=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});ws.send(JSON.stringify({id:n,method,params}));});
  const evaluate=async expression=>{const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
- const wait=async expression=>{for(let n=0;n<100;n++){if(await evaluate(expression))return;await delay(100);}throw new Error('UI wait failed '+expression+' '+JSON.stringify({errors,requests,ui:await evaluate('({storeOpen:document.querySelector("#image-store-dialog").open,storeStatus:document.querySelector("#is-status").textContent,source:document.querySelector("#is-source").value,flashStatus:document.querySelector("#fl-status").textContent})')}));};
+ const wait=async expression=>{for(let n=0;n<100;n++){if(await evaluate(expression))return;await delay(100);}throw new Error('UI wait failed '+expression+' '+JSON.stringify({errors,requests,ui:await evaluate('({storeOpen:$("image-store-dialog")?.open,storeStatus:$("is-status")?.textContent,source:$("is-source")?.value,flashStatus:$("fl-status")?.textContent,workspaceStatus:$("iw-status")?.textContent})')}));};
  const shot=async name=>{const r=await rpc('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(r.data,'base64'));};
  await rpc('Runtime.enable');await rpc('Page.enable');await rpc('Network.enable');await rpc('Emulation.setDeviceMetricsOverride',{width:1500,height:1100,deviceScaleFactor:1,mobile:false});
+ if(workspaceOnly){
+  await wait('!!window.workspace');
+  await evaluate(`workspace.open(${JSON.stringify(osImage)})`);
+  await wait('$("iw-files").textContent.includes("partition_universal.json")');
+  delayNextWorkspaceRead=true;
+  await evaluate('document.querySelector(\'#iw-files button[title="partition_universal.json"]\').click()');
+  for(let n=0;n<50&&!releaseWorkspaceRead;n++)await delay(20);
+  assert.ok(releaseWorkspaceRead,'file contents request is pending');
+  await evaluate('$("iw-location").open=true; $("iw-directory").value="/data/simulated"; $("iw-browse").click()');
+  await wait('$("iw-directories").textContent.includes("Debian-local.tar.gz") || $("iw-directories").querySelector(".iw-directory-folder")');
+  releaseWorkspaceRead();releaseWorkspaceRead=null;
+  await wait('!$("iw-code").hidden && window.ace && ace.edit("iw-code").getValue().includes("88M")');
+  assert.equal(await evaluate('$("iw-save").disabled'),false);
+  await evaluate('window.originalEditor=ace.edit("iw-code"); originalEditor.setValue("kept draft",-1); $("iw-directory").focus(); $("iw-browse").click()');
+  await wait('$("iw-status").textContent===""');
+  assert.ok(await evaluate('ace.edit("iw-code")===originalEditor && originalEditor.getValue()==="kept draft" && document.activeElement.id==="iw-directory"'));
+  await evaluate('$("iw-copy").click()');
+  assert.equal(await evaluate('window.copiedPath'),'/data/simulated');
+  await evaluate('$("iw-close").click(); workspace.open(null, item => {window.chosenImage=item})');
+  await wait('$("iw-title").textContent==="从控制机导入镜像"');
+  await evaluate(`$("iw-directory").value="/data/simulated/cancel-test.tar.gz"; $("iw-directory").focus();
+    $("iw-directory").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true,cancelable:true}))`);
+  assert.equal(await evaluate('$("iw-cancel").hidden'),true);
+  const enter={key:'Enter',code:'Enter',windowsVirtualKeyCode:13,nativeVirtualKeyCode:13};
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',text:'\r',unmodifiedText:'\r',...enter});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',...enter});
+  await wait('$("iw-cancel").checkVisibility() && $("iw-close").disabled');
+  await evaluate('$("iw-cancel").click(); $("iw-cancel").click()');
+  for(let n=0;n<100&&!releaseCancel;n++)await delay(20);
+  assert.equal(cancelCount,1,'a pending cancellation produces one request');
+  assert.equal(await evaluate('$("iw-cancel").disabled'),true);
+  releaseCancel(false);releaseCancel=null;
+  await wait('!$("iw-cancel").disabled && $("iw-status").textContent.includes("模拟取消请求未接收")');
+  await evaluate('$("iw-cancel").click()');
+  for(let n=0;n<100&&!releaseCancel;n++)await delay(20);
+  assert.equal(cancelCount,2,'a rejected cancellation is retried only on request');
+  releaseCancel(true);releaseCancel=null;
+  await wait('$("iw-cancel").hidden && !$("iw-close").disabled && $("iw-status").textContent.includes("模拟镜像导入已取消")');
+  assert.equal(await evaluate('$("iw-directory").value'),'/data/simulated/cancel-test.tar.gz');
+  assert.equal(await evaluate('window.chosenImage === undefined'),true);
+  assert.deepEqual(errors,[]);
+  fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser:(await rpc('Browser.getVersion')).product,
+    simulated:true,hardware_access:false,browse_during_file_read:true,draft_and_focus_preserved:true,
+    keyboard_import:true,duplicate_cancel_blocked:true,retry_after_rejection:true,cancelled_task_no_image:true},null,2));
+  console.log('Image workspace editor lifecycle and import cancellation passed');
+  return;
+ }
  await wait('window.ui&&document.querySelector("#fl-store")&&!document.querySelector("#fl-store").disabled');await evaluate('document.querySelector("#fl-store").click()');
  await wait('document.querySelector("#is-list").textContent.includes("同时选择")');
  await evaluate('[...document.querySelectorAll("#is-list button")].find(b=>b.textContent==="下载并使用").click()');
