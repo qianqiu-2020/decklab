@@ -1,6 +1,7 @@
 """Supervise Windows Web and hardware hosts with an authenticated loopback link."""
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
+import hashlib
 import http.client
 import json
 import os
@@ -201,7 +202,7 @@ class _StationChild:
         return self.process.poll()
 
 
-def _start(launcher, role, environment, overrides, runtime, *arguments):
+def _start(launcher, role, environment, overrides, runtime, *arguments, web_update=None):
     # The loopback token enters the process through its inherited pipe, not via
     # the Windows process command line or through a file beside the installation.
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
@@ -211,7 +212,10 @@ def _start(launcher, role, environment, overrides, runtime, *arguments):
     child = _StationChild(process, child_root / 'ready.json', child_root / 'stop.json')
     try:
         with process.stdin:
-            process.stdin.write(json.dumps({'environment': overrides, 'private_state': str(child_root)}).encode('utf-8') + b'\n')
+            document = {'environment': overrides, 'private_state': str(child_root)}
+            if web_update is not None:
+                document['web_update'] = web_update
+            process.stdin.write(json.dumps(document).encode('utf-8') + b'\n')
     except BaseException:
         _stop(child)
         raise
@@ -268,8 +272,9 @@ def _ready(process, probe):
     raise RuntimeError('station process did not become ready')
 
 
-def _run_station(options, launcher, settings, runtime, base):
+def _run_station(options, launcher, settings, runtime, base, *, components=None):
     from .backend_link import BackendLink
+    from .web_assets import compatibility
     from .web_tls import local_certificate
     from ssl import DER_cert_to_PEM_cert
 
@@ -277,6 +282,13 @@ def _run_station(options, launcher, settings, runtime, base):
     if options.demo:
         environment.update(DECKLAB_DEMO='1', DECKLAB_HTTPS_PORT='0', DECKLAB_MCP_ENABLED='0')
     current = _asset_root(settings.effective()['environment']['STATIC'])
+    live_assets = None
+    identity = compatibility(components.installation, 'windows') if components else None
+    if components:
+        try:
+            live_assets = components.selected(None)
+        except (OSError, ValueError) as error:
+            print(f'DeckLab Web component unavailable: {error}', file=sys.stderr, flush=True)
     web_port = options.port or _available_port()
     backend_port = _available_port()
     while backend_port == web_port:
@@ -292,7 +304,7 @@ def _run_station(options, launcher, settings, runtime, base):
     backend = web = None
     receipt = base / RECEIPT
     record = {'run_id': run_id, 'state': 'starting', 'supervisor_pid': os.getpid(),
-              'bind': options.bind, 'web_port': web_port, 'backend_port': backend_port}
+              'bind': options.bind, 'web_port': web_port, 'backend_port': backend_port, 'web_compatibility': identity}
 
     def write_status(*, required=False, **changes):
         record.update(changes)
@@ -303,18 +315,52 @@ def _run_station(options, launcher, settings, runtime, base):
                 raise
             print('could not write Windows station process receipt', file=sys.stderr, flush=True)
 
-    def start_web(root):
+    def component_status(asset):
+        return {'version': asset.version, 'sha256': asset.digest} if asset else None
+
+    def start_web(root, asset=None):
         saved = settings.read().get('environment', {})
         bind = saved.get('BIND', options.bind)
         port = int(saved.get('PORT', web_port))
+        update = {'digest': asset.digest if asset else None, 'installation': str(components.installation),
+                  'cache': str(components.root.parent)} if components else None
         child = _start(launcher, 'web', environment, {'DECKLAB_BACKEND_URL': backend_url,
             'DECKLAB_BACKEND_TOKEN': backend_token, 'DECKLAB_BACKEND_CA': str(trust_root),
-            'DECKLAB_STATIC': str(root)}, runtime, '--bind', bind, '--port', str(port), '--no-browser')
+            'DECKLAB_STATIC': str(root)}, runtime, '--bind', bind, '--port', str(port), '--no-browser',
+            web_update=update)
         local = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(bind, bind)
         try:
             active_token = saved.get('AUTH_TOKEN', token)
-            _ready(child, lambda: _request(http.client.HTTPConnection(local, port, timeout=1),
-                                          '/healthz', active_token).get('pid') == child.pid)
+            expected = None
+            if components:
+                page = (asset.root if asset else root) / 'index.html'
+                with page.open('rb') as incoming:
+                    expected = incoming.read(2 * 1024 * 1024 + 1)
+                if not expected or len(expected) > 2 * 1024 * 1024:
+                    raise ValueError('invalid component index.html')
+                expected = hashlib.sha256(expected).digest()
+
+            def probe():
+                pid = child.pid  # The new child must bind before we send credentials.
+                health = _request(http.client.HTTPConnection(local, port, timeout=1), '/healthz', active_token)
+                if health.get('pid') != pid:
+                    return False
+                if components is None:
+                    return True
+                if (health.get('web_assets', False) != component_status(asset)
+                        or health.get('web_runtime') != (asset.runtime_sha256 if asset else None)
+                        or not health.get('web_runtime_supported')):
+                    return False
+                connection = http.client.HTTPConnection(local, port, timeout=1)
+                try:
+                    headers = {'Authorization': 'Bearer ' + active_token} if active_token else {}
+                    connection.request('GET', '/index.html', headers=headers)
+                    response = connection.getresponse()
+                    return response.status == 200 and hashlib.sha256(response.read(2 * 1024 * 1024 + 1)).digest() == expected
+                finally:
+                    connection.close()
+
+            _ready(child, probe)
             write_status(bind=bind, web_port=port)
             return child
         except BaseException:
@@ -340,8 +386,15 @@ def _run_station(options, launcher, settings, runtime, base):
         write_status(required=True)
         backend = start_backend()
         write_status(backend_pid=backend.pid)
-        web = start_web(current)
-        write_status(state='running', web_pid=web.pid, web_root=str(current))
+        try:
+            web = start_web(current, live_assets)
+        except (OSError, RuntimeError, ValueError):
+            if live_assets is None:
+                raise
+            live_assets = None
+            web = start_web(current)
+        write_status(state='running', web_pid=web.pid, web_root=str(current),
+                     web_component=component_status(live_assets))
         if not options.demo:
             (base / LEGACY).unlink(missing_ok=True)
         if not options.no_browser:
@@ -365,27 +418,33 @@ def _run_station(options, launcher, settings, runtime, base):
                     and len(reload_id) == 32 and reload_id != last_reload):
                 last_reload = reload_id
                 try:
-                    candidate = _asset_root(request.get('web_root', ''))
+                    if components:
+                        if request.get('selection') is not True or compatibility(components.installation, 'windows') != identity:
+                            raise ValueError('unverified Web components cannot be loaded by this station')
+                        candidate, updated = current, components.selected(None)
+                    else:
+                        candidate, updated = _asset_root(request.get('web_root', '')), None
                     _stop(web)
-                    web = start_web(candidate)
+                    web = None
+                    web = start_web(candidate, updated)
                 except (OSError, RuntimeError, ValueError):
                     if web is None or web.poll() is not None:
                         try:
-                            web = start_web(current)
-                        except (OSError, RuntimeError):
+                            web = start_web(current, live_assets)
+                        except (OSError, RuntimeError, ValueError):
                             web = None
                     write_status(state='running' if web else 'web-exited', web_pid=web.pid if web else None,
                                  web_root=str(current), reload_id=last_reload, reload_result='failed')
                 else:
-                    current = candidate
+                    current, live_assets = candidate, updated
                     write_status(state='running', web_pid=web.pid, web_root=str(current),
-                                 reload_id=last_reload, reload_result='applied')
+                                 web_component=component_status(live_assets), reload_id=last_reload, reload_result='applied')
             elif web is not None and web.poll() is not None:
                 should_restart = web.returncode == RESTART
                 web = None
                 if should_restart:
                     try:
-                        web = start_web(current)
+                        web = start_web(current, live_assets)
                     except (OSError, RuntimeError, ValueError):
                         pass
                 write_status(state='running' if web else 'web-exited', web_pid=web.pid if web else None)
@@ -421,8 +480,15 @@ def main(argv=None):
     if options.demo and (base.resolve() != options.demo.resolve() or (base / 'registry.sqlite3').exists()):
         parser.error('demo station requires a fresh data directory')
     _configure_stop_signal()
+    components = None
+    if os.name == 'nt' and getattr(sys, 'frozen', False) and not options.demo:
+        from .windows_web_update import windows_assets
+        try:
+            components = windows_assets()
+        except (OSError, ValueError) as error:
+            print(f'DeckLab Web component unavailable: {error}', file=sys.stderr, flush=True)
     with tempfile.TemporaryDirectory(prefix='decklab-station-') as directory, CollectorLock(base / '.station'):
-        _run_station(options, _launcher(), settings, Path(directory), base)
+        _run_station(options, _launcher(), settings, Path(directory), base, components=components)
 
 
 def reload_main(argv=None):
@@ -436,12 +502,13 @@ def reload_main(argv=None):
         _reload(base, root)
 
 
-def _reload(base, root):
+def _reload(base, root=None):
     station = _read_record(base / RECEIPT)
     if station.get('state') not in ('running', 'web-exited') or not station.get('backend_pid'):
         raise RuntimeError('no running split station')
     reload_id = secrets.token_hex(16)
-    _write_record(base / RELOAD, {'id': reload_id, 'run_id': station['run_id'], 'web_root': str(root)})
+    request = {'selection': True} if root is None else {'web_root': str(root)}
+    _write_record(base / RELOAD, {'id': reload_id, 'run_id': station['run_id'], **request})
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         current = _read_record(base / RECEIPT)
@@ -450,7 +517,7 @@ def _reload(base, root):
         if current.get('reload_id') == reload_id:
             if current.get('reload_result') != 'applied':
                 raise RuntimeError('staged Web did not start; inspect the station process receipt')
-            return
+            return current
         time.sleep(.1)
     raise RuntimeError('Web reload has not been confirmed; inspect the station process receipt')
 
@@ -466,7 +533,7 @@ def child_main(argv=None):
     if len(raw) > 16384:
         raise RuntimeError('station launch settings exceed limit')
     document = json.loads(raw)
-    if (not isinstance(document, dict) or set(document) != {'private_state', 'environment'}
+    if (not isinstance(document, dict) or set(document) - {'web_update'} != {'private_state', 'environment'}
             or not isinstance(document['private_state'], str)):
         raise RuntimeError('invalid station launch envelope')
     overrides = document['environment']
@@ -475,6 +542,11 @@ def child_main(argv=None):
                            'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CERT', 'DECKLAB_BACKEND_KEY'}}
     if role not in allowed or not isinstance(overrides, dict) or set(overrides) != allowed[role]:
         raise RuntimeError('invalid station launch settings')
+    change = document.get('web_update')
+    if change is not None and (role != 'web' or not isinstance(change, dict)
+            or set(change) != {'digest', 'installation', 'cache'}
+            or not all(isinstance(change[key], str) for key in ('installation', 'cache'))):
+        raise RuntimeError('invalid Web component selection')
     if role == 'backend':
         os.environ.update(overrides)
     _configure_stop_signal()
@@ -503,8 +575,21 @@ def child_main(argv=None):
         from .backend_link import BackendLink
         station = _LocalStationWeb(BackendLink(overrides['DECKLAB_BACKEND_URL'],
             overrides['DECKLAB_BACKEND_TOKEN'], overrides['DECKLAB_BACKEND_CA']))
+        asset = None
+        if change is not None:
+            from .windows_web_update import use_web_modules, windows_assets
+            if getattr(sys, 'frozen', False):
+                # Resolve the trusted per-user path again inside the Web child.
+                components = windows_assets()
+                if Path(change['installation']) != components.installation or Path(change['cache']) != components.root.parent:
+                    raise RuntimeError('Web component directory does not match this Windows installation')
+            else:
+                components = windows_assets(change['installation'], cache=change['cache'])
+            asset = components._asset(change['digest'], None)
+            use_web_modules(asset)
         from .control_server import main as run
-        return run(restart=lambda: RESTART, ready=ready, local_station=station)
+        return run(restart=lambda: RESTART, ready=ready, local_station=station, boot_assets=asset,
+                   web_runtime_supported=change is not None)
     else:
         configured = config.SETTINGS.effective()['environment']
         if any(configured[key.removeprefix('DECKLAB_')] != value for key, value in overrides.items()):

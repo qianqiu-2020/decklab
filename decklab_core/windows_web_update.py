@@ -1,0 +1,140 @@
+"""Install a verified Web component for the current Windows split station."""
+import argparse
+import hashlib
+import importlib.abc
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+from zipfile import BadZipFile
+
+from .collector_lock import CollectorLock
+from .updates import UpdateError, check_update, installation_root
+from .web_assets import WEB_MODULES, WebAssets, _trusted, compatibility
+from .web_assets_update import _activate_online, compatible_release
+
+
+class _WebSource(importlib.machinery.SourceFileLoader):
+    def get_code(self, fullname):
+        return self.source_to_code(self.get_data(self.path), self.path)
+
+
+class _WebModules(importlib.abc.MetaPathFinder):
+    def __init__(self, root):
+        self.root = root
+        self.modules = {name.removesuffix('.py').replace('/', '.'): name for name in WEB_MODULES}
+
+    def find_spec(self, fullname, path=None, target=None):
+        source = self.modules.get(fullname)
+        if source is not None:
+            filename = str(self.root / source)
+            return importlib.util.spec_from_file_location(fullname, filename, loader=_WebSource(fullname, filename))
+
+
+def use_web_modules(asset):
+    if asset is not None and asset.runtime_sha256:
+        # Put the reviewed source before the frozen loader, only in the Web
+        # process. Do not consult or create bytecode in an update slot.
+        if any(name in sys.modules for name in _WebModules(asset.root).modules):
+            raise UpdateError('Web 组件加载前已导入网页代码')
+        sys.meta_path.insert(0, _WebModules(asset.root))
+
+
+def windows_assets(installation=None, *, cache=None):
+    installation = Path(installation or installation_root()).resolve()
+    if cache is None:
+        if os.name != 'nt' or not getattr(sys, 'frozen', False):
+            raise UpdateError('独立 Web 更新需要已安装的 Windows 工位')
+        from ctypes import windll
+        if windll.shell32.IsUserAnAdmin():
+            raise UpdateError('请以启动工位的普通 Windows 用户更新网页')
+        local = os.environ.get('LOCALAPPDATA')
+        if not local or not Path(local).is_absolute():
+            raise UpdateError('无法定位当前 Windows 用户的本地应用数据目录')
+        local = Path(local)
+        _trusted(local, 0, stat.S_IFDIR, 'windows')
+        cache = local / 'DeckLab'
+        if os.path.lexists(cache):
+            _trusted(cache, 0, stat.S_IFDIR, 'windows')
+    fingerprint = hashlib.sha256(os.path.normcase(str(installation)).encode('utf-8')).hexdigest()
+    return WebAssets(installation, Path(cache) / ('web-' + fingerprint), getattr(os, 'getuid', lambda: 0)(),
+                     platform='windows')
+
+
+def required_assets():
+    from .control_server import ControlHandler
+    return {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
+
+
+def change(args, assets, base):
+    from .windows_station import RECEIPT, _read_record, _reload
+
+    if args.status:
+        return assets.selection()
+    assets.root.parent.mkdir(mode=0o700, exist_ok=True)
+    assets._trusted(assets.root.parent, stat.S_IFDIR)
+    required = required_assets()
+    identity = compatibility(assets.installation, 'windows')
+    with CollectorLock(base / '.station-reload'):
+        station = _read_record(base / RECEIPT)
+        if station.get('state') not in ('running', 'web-exited') or station.get('web_compatibility') != identity:
+            raise UpdateError('当前进程未启用独立 Web 更新，请使用普通用户启动已安装的分离工位')
+
+        def activate(target):
+            if compatibility(assets.installation, 'windows') != identity:
+                raise UpdateError('操作期间工位安装已变化')
+            try:
+                observed = _reload(base)
+            except RuntimeError as error:
+                raise UpdateError(str(error)) from error
+            expected = {'version': target.version, 'sha256': target.digest} if target else None
+            if (observed.get('backend_pid') != station.get('backend_pid')
+                    or observed.get('web_component') != expected or not observed.get('web_pid')):
+                raise UpdateError('网页未加载预期版本，或采集器进程已变化')
+
+        if args.rollback:
+            state = assets.selection()
+            if state['active'] is None and state['previous'] is None:
+                raise UpdateError('没有可回滚的 Web 组件')
+            selected = assets.change(state['previous'], activate, required)
+        elif args.archive:
+            staged = assets.stage(args.archive, args.sha256, required)
+            selected = assets.change(staged.digest, activate, required)
+        else:
+            release = check_update(target='windows')
+            if args.version != release['latest']:
+                raise UpdateError('Web 组件版本已变化，请重新检查更新')
+            active = station.get('web_component') or {}
+            binding = compatible_release(release, assets.installation, active_version=active.get('version'),
+                                         runtime_supported=True, platform='windows')
+            if binding is None:
+                raise UpdateError('没有与当前工位匹配的新版 Web 组件')
+            assets.initialize()
+            selected = _activate_online(assets, activate, required, release['web_package'], args.version,
+                                        binding=binding)
+        return {'active': selected.digest, 'web_version': selected.version} if selected else {'active': None}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--version', help='install the latest compatible Web release from this station channel')
+    mode.add_argument('--archive', type=Path, help='install an offline Web component')
+    mode.add_argument('--rollback', action='store_true', help='restore the previous Web component')
+    mode.add_argument('--status', action='store_true', help='show the current selection')
+    parser.add_argument('--sha256', help='published SHA-256 of --archive')
+    args = parser.parse_args(argv)
+    if bool(args.archive) != (args.sha256 is not None):
+        parser.error('--archive and --sha256 must be supplied together')
+    from .windows_station import _settings
+
+    try:
+        assets = windows_assets()
+        base = Path(_settings(os.environ['DECKLAB_BASE']).effective()['environment']['BASE'])
+        print(json.dumps(change(args, assets, base)))
+    except (BadZipFile, OSError, RuntimeError, ValueError) as error:
+        parser.exit(1, 'decklab update-web: ' + str(error) + '\n')
+    return 0

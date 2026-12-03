@@ -40,6 +40,10 @@ if len(sys.argv) > 1 and sys.argv[1] == 'update':
     from decklab_core.updates import main as update_main
     raise SystemExit(update_main(sys.argv[2:]))
 
+if len(sys.argv) > 1 and sys.argv[1] == 'update-web':
+    from decklab_core.windows_web_update import main as update_web
+    raise SystemExit(update_web(sys.argv[2:]))
+
 # The Windows station supervisor and its children dispatch before opening COM.
 if len(sys.argv) > 1 and sys.argv[1] in ('station', 'station-child', 'station-reload-web'):
     from decklab_core import windows_station

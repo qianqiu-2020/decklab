@@ -192,6 +192,8 @@ def component_name(kind, version):
         'linux-desktop': f'decklab-desktop_{version}_amd64.deb',
         'windows-station': f'decklab-{version}-station-windows-x64-setup.exe',
         'windows-desktop': f'decklab-{version}-desktop-windows-amd64.zip',
+        'windows-web-assets': f'decklab-{version}-web-windows-amd64.zip',
+        'windows-web-assets-metadata': f'decklab-{version}-web-windows-amd64.json',
     }[kind]
 
 
@@ -302,10 +304,10 @@ def release_notes(value):
 
 
 def _web_release_files(data, version, base, target):
-    if target != 'linux':
+    if target not in ('linux', 'windows'):
         return {}
-    package = release_package(data, version, base, target, 'linux-web-assets')
-    metadata = release_package(data, version, base, target, 'linux-web-assets-metadata')
+    package = release_package(data, version, base, target, target + '-web-assets')
+    metadata = release_package(data, version, base, target, target + '-web-assets-metadata')
     return {'web_package': package, 'web_metadata': metadata} if package and metadata else {}
 
 

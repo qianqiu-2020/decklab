@@ -30,6 +30,8 @@ python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0
 
 随版本交付独立 Web 组件时，为 Linux 工作流指定兼容基线版本及已核对的安装包 SHA-256。草稿保留组件 ZIP 和绑定元数据，校验器会核对 ZIP 内的文件与本次源码、目标工位版本及采集器和 Agent 的构建指纹。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)完成安装和回滚验收。
 
+Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows --installation <旧版安装目录> --version <组件版本>`。安装目录来自已审核的原渠道分离工位包。附带 `--include-runtime` 时，ZIP 也包含 Web 服务代码。ZIP 和同名 JSON 对应 `windows-web-assets` 和 `windows-web-assets-metadata`。发布后回读两份文件的摘要，按 [Windows 独立更新流程](install-windows.md#独立更新网页)验收切换及回滚。
+
 用草稿里的候选包跑完[九项实板回归](release-acceptance.md#每版实板回归)，归档已审阅记录并运行 `tools/check_flash_release.py`。两类检查均通过后，发布负责人才能在 GitHub 将草稿发布并设为 Latest。检查版本化下载及两个固定下载别名，确认它们指向同一发布的包。检查旧版包时使用该标签内的校验工具。
 
 ## 本地打包与计时

@@ -196,12 +196,12 @@ def online_package(version):
     return package
 
 
-def compatible_release(update, installation, *, active_version, runtime_supported):
+def compatible_release(update, installation, *, active_version, runtime_supported, platform='linux'):
     """Read a small, digest-pinned offer for this installed Web and station build."""
     package, metadata = update.get('web_package'), update.get('web_metadata')
     if not package or not metadata or package['size'] > MAX_BYTES or metadata['size'] > MAX_DESCRIPTOR:
         return None
-    base = compatibility(installation)
+    base = compatibility(installation, platform)
     version = update['latest']
     if version_key(version) <= version_key(active_version or base['station_version']):
         return None
@@ -212,11 +212,11 @@ def compatible_release(update, installation, *, active_version, runtime_supporte
     if (not isinstance(binding, dict) or type(binding.get('schema')) is not int
             or type(binding.get('runtime')) is not bool or binding['runtime'] and not runtime_supported):
         return None
-    expected = release_binding(version, base, package, runtime=binding['runtime'])
+    expected = release_binding(version, base, package, runtime=binding['runtime'], platform=platform)
     return expected if binding == expected else None
 
 
-def _activate_online(assets, service, required, package, version, *, before_activate=None, binding=None):
+def _activate_online(assets, restart, required, package, version, *, before_activate=None, binding=None):
     try:
         with TemporaryDirectory(prefix='.download-', dir=assets.root) as temporary:
             path = Path(temporary) / package['name']
@@ -228,7 +228,7 @@ def _activate_online(assets, service, required, package, version, *, before_acti
         raise UpdateError('发布的 Web 组件类型与兼容信息不一致')
     if before_activate:
         before_activate()
-    return assets.change(staged.digest, service.restart, required)
+    return assets.change(staged.digest, restart, required)
 
 
 def install_web_version(version, before_activate):
@@ -246,7 +246,7 @@ def install_web_version(version, before_activate):
                                      runtime_supported=service.runtime_supported)
         if binding is None:
             raise UpdateError('没有与当前工位匹配的新版 Web 组件，请重新检查更新')
-        return _activate_online(assets, service, required, release['web_package'], version,
+        return _activate_online(assets, service.restart, required, release['web_package'], version,
                                 before_activate=before_activate, binding=binding)
 
 
@@ -283,7 +283,7 @@ def main(argv=None):
                 selected = assets.change(staged.digest, service.restart, required)
             else:
                 package = online_package(args.version)
-                selected = _activate_online(assets, service, required, package, args.version)
+                selected = _activate_online(assets, service.restart, required, package, args.version)
         print(json.dumps({'active': selected.digest, 'web_version': selected.version} if selected else {'active': None}))
     except (OSError, ValueError, BadZipFile, subprocess.SubprocessError, http.client.HTTPException) as error:
         parser.exit(1, 'decklab-web-update: ' + str(error) + '\n')

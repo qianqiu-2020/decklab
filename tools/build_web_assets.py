@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an Ubuntu Web component for a specific installed station build."""
+"""Build a Web component for a specific installed station build."""
 import argparse
 import hashlib
 import os
@@ -26,8 +26,9 @@ def write_entry(bundle, name, data):
     bundle.writestr(entry, data, compress_type=ZIP_DEFLATED)
 
 
-def build(source, installation, version, output, required, *, include_runtime=False, metadata_output=None):
-    base = compatibility(installation)
+def build(source, installation, version, output, required, *, include_runtime=False, metadata_output=None,
+          platform='linux'):
+    base = compatibility(installation, platform)
     names = set(required) | (WEB_MODULES if include_runtime else set())
     if (version_key(version) < version_key(base['station_version']) or 'index.html' not in required
             or len(names) + 1 > MAX_FILES or not all(asset_name(name) for name in required)):
@@ -51,7 +52,7 @@ def build(source, installation, version, output, required, *, include_runtime=Fa
                     raise ValueError('Browser assets exceed the component size limit')
                 files[name] = hashlib.sha256(data).hexdigest()
                 write_entry(bundle, name, data)
-            manifest = _bytes({'schema': 1, 'component': 'linux-web-assets', 'version': version,
+            manifest = _bytes({'schema': 1, 'component': platform + '-web-assets', 'version': version,
                                **base, 'files': files})
             if len(manifest) > MAX_MANIFEST or total + len(manifest) > MAX_BYTES:
                 raise ValueError('Web component exceeds the size limit')
@@ -67,24 +68,27 @@ def build(source, installation, version, output, required, *, include_runtime=Fa
         os.replace(archive, output)
     fingerprint = digest.hexdigest()
     if metadata_output is not None:
-        binding = release_binding(version, base, {'sha256': fingerprint, 'size': size}, runtime=include_runtime)
-        _atomic(metadata_output, _bytes(binding), mode=0o644)
+        binding = release_binding(version, base, {'sha256': fingerprint, 'size': size}, runtime=include_runtime,
+                                  platform=platform)
+        _atomic(metadata_output, _bytes(binding), mode=0o600 if os.name == 'nt' else 0o644)
     return fingerprint
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', default=ROOT, type=Path, help='source tree holding index.html, static and vendor')
-    parser.add_argument('--installation', required=True, type=Path, help='station package extracted to usr/lib/decklab')
+    parser.add_argument('--installation', required=True, type=Path,
+                        help='extracted station package installation, usr/lib/decklab or the Windows install root')
+    parser.add_argument('--platform', choices=('linux', 'windows'), default='linux')
     parser.add_argument('--version', required=True, help='component release version')
     parser.add_argument('--output', type=Path, help='output archive, defaults to a versioned file in dist')
     parser.add_argument('--include-runtime', action='store_true', help='include the independently loaded Web service code')
     args = parser.parse_args(argv)
     try:
-        output = args.output or ROOT / 'dist' / component_name('linux-web-assets', args.version)
+        output = args.output or ROOT / 'dist' / component_name(args.platform + '-web-assets', args.version)
         required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
         digest = build(args.source, args.installation, args.version, output, required, include_runtime=args.include_runtime,
-                       metadata_output=output.with_suffix('.json'))
+                       metadata_output=output.with_suffix('.json'), platform=args.platform)
     except (OSError, ValueError) as error:
         parser.exit(1, str(error) + '\n')
     print(digest, output)

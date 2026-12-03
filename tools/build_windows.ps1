@@ -318,6 +318,8 @@ if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
 
     & (Join-Path $bundle 'decklab.exe') --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Packaged host launcher failed.' }
+    & (Join-Path $bundle 'decklab.exe') update-web --help | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged Web update launcher failed.' }
     if (-not $LocalFast -or $ValidateRuntime) {
         & (Join-Path $bundle 'decklab.exe') ctl --help | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Packaged CLI launcher failed.' }

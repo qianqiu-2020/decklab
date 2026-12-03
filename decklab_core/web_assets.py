@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 from tempfile import TemporaryDirectory, TemporaryFile
 from zipfile import ZipFile
 
@@ -26,6 +27,7 @@ WEB_ENTRY = 'decklab_core/control_server.py'
 WEB_MODULES = frozenset({WEB_ENTRY, 'decklab_core/static_assets.py', 'decklab_core/web_tls.py',
                          'decklab_core/desktop_proxy.py', 'decklab_core/fleet_web.py', 'decklab_core/mcp_host.py'})
 COMPATIBILITY_FIELDS = ('station_version', 'edition', 'collector_build_id', 'agent_build_id')
+WINDOWS_RESERVED = re.compile(r'(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -42,12 +44,23 @@ def asset_name(value):
                                     and all(PART.fullmatch(part) and part not in ('.', '..') for part in parts))
 
 
-def compatibility(installation):
+def compatibility(installation, platform='linux'):
     root = Path(installation)
-    version = installation_version(root)
-    edition = (root / 'release-edition.txt').read_text(encoding='ascii').strip()
-    collector = (root / '.collector-build-id').read_text(encoding='ascii').strip()
-    agent = (root / '.agent-build-id').read_text(encoding='ascii').strip()
+    if platform == 'windows':
+        version = (root / 'package-version.txt').read_text(encoding='ascii').strip()
+        version_key(version)
+        edition = (root / '_internal' / 'release-edition.txt').read_text(encoding='ascii').strip()
+        # Both Windows roles start from this same frozen interpreter.
+        digest = hashlib.sha256()
+        with (root / 'decklab.exe').open('rb') as image:
+            while block := image.read(1024 * 1024):
+                digest.update(block)
+        collector = agent = digest.hexdigest()
+    else:
+        version = installation_version(root)
+        edition = (root / 'release-edition.txt').read_text(encoding='ascii').strip()
+        collector = (root / '.collector-build-id').read_text(encoding='ascii').strip()
+        agent = (root / '.agent-build-id').read_text(encoding='ascii').strip()
     if (not version or edition not in ('internal', 'community') or not SHA256.fullmatch(collector)
             or not SHA256.fullmatch(agent)):
         raise UpdateError('无法确认已安装工位的 Web 组件兼容信息')
@@ -55,15 +68,21 @@ def compatibility(installation):
             'agent_build_id': agent}
 
 
-def release_binding(version, base, package, *, runtime):
-    return {'schema': 1, 'component': 'linux-web-assets', 'version': version,
+def release_binding(version, base, package, *, runtime, platform='linux'):
+    return {'schema': 1, 'component': platform + '-web-assets', 'version': version,
             **{name: base[name] for name in COMPATIBILITY_FIELDS},
             'sha256': package['sha256'], 'size': package['size'], 'runtime': runtime}
 
 
-def _trusted(path, owner, kind):
+def _trusted(path, owner, kind, platform='linux'):
     info = path.lstat()
-    if info.st_uid != owner or stat.S_IFMT(info.st_mode) != kind or info.st_mode & 0o022:
+    if platform == 'windows' and os.name == 'nt':
+        # Windows stat modes do not represent a DACL. The slot is in the
+        # user's local app data and must never cross a reparse point.
+        unsafe = getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    else:
+        unsafe = info.st_uid != owner or info.st_mode & 0o022
+    if unsafe or stat.S_IFMT(info.st_mode) != kind:
         raise UpdateError('Web 组件目录或记录权限不安全')
 
 
@@ -97,8 +116,8 @@ def archive_manifest(bundle, required):
     return manifest
 
 
-def validate_manifest(manifest, required, base):
-    fields = {'schema': 1, 'component': 'linux-web-assets', **base}
+def validate_manifest(manifest, required, base, platform='linux'):
+    fields = {'schema': 1, 'component': platform + '-web-assets', **base}
     if (not isinstance(manifest, dict) or set(manifest) != set(fields) | {'version', 'files'}
             or type(manifest.get('schema')) is not int
             or any(manifest[key] != expected for key, expected in fields.items())
@@ -111,6 +130,10 @@ def validate_manifest(manifest, required, base):
         raise UpdateError('Web 组件文件清单不符')
     runtime = WEB_MODULES.intersection(files)
     browser = files.keys() - runtime
+    if platform == 'windows' and (len({name.casefold() for name in files}) != len(files)
+            or any(part.endswith('.') or WINDOWS_RESERVED.fullmatch(part.split('.')[0])
+                   for name in files for part in name.split('/'))):
+        raise UpdateError('Web 组件归档文件列表无效')
     if (runtime and runtime != WEB_MODULES or 'index.html' not in browser
             or required is not None and (not set(required).issubset(browser) or (not runtime and browser != set(required)))
             or any(not asset_name(name) for name in browser)
@@ -120,10 +143,25 @@ def validate_manifest(manifest, required, base):
 
 
 class WebAssets:
-    def __init__(self, installation, root=ROOT, owner=0):
+    def __init__(self, installation, root=ROOT, owner=0, *, platform='linux'):
         self.installation, self.root, self.owner = Path(installation), Path(root), owner
+        self.platform = platform
         self.slots = self.root / 'slots'
         self.state = self.root / 'selection.json'
+
+    def _trusted(self, path, kind):
+        _trusted(path, self.owner, kind, self.platform)
+
+    def _write(self, path, value):
+        mode = 0o600 if self.platform == 'windows' else 0o644
+        for attempt in range(5):
+            try:
+                _atomic(path, _bytes(value), mode=mode)
+                return
+            except PermissionError:
+                if self.platform != 'windows' or attempt == 4:
+                    raise
+                time.sleep(.05)
 
     def initialize(self):
         for directory in (self.root, self.slots):
@@ -133,12 +171,12 @@ class WebAssets:
                 pass
             else:
                 directory.chmod(0o755)
-            _trusted(directory, self.owner, stat.S_IFDIR)
+            self._trusted(directory, stat.S_IFDIR)
 
     def selection(self):
         try:
-            _trusted(self.root, self.owner, stat.S_IFDIR)
-            _trusted(self.state, self.owner, stat.S_IFREG)
+            self._trusted(self.root, stat.S_IFDIR)
+            self._trusted(self.state, stat.S_IFREG)
             record = _read_json(self.state, 1024)
         except FileNotFoundError:
             return {'active': None, 'previous': None}
@@ -154,13 +192,14 @@ class WebAssets:
             raise UpdateError('Web 组件摘要无效')
         directory = self.slots / digest
         for parent in (self.root, self.slots, directory):
-            _trusted(parent, self.owner, stat.S_IFDIR)
+            self._trusted(parent, stat.S_IFDIR)
         manifest_path = directory / MANIFEST
-        _trusted(manifest_path, self.owner, stat.S_IFREG)
+        self._trusted(manifest_path, stat.S_IFREG)
         manifest = _read_json(manifest_path, MAX_MANIFEST)
         if not isinstance(manifest, dict) or manifest.pop('archive_sha256', None) != digest:
             raise UpdateError('Web 组件的已安装记录不匹配')
-        return validate_manifest(manifest, required, compatibility(self.installation)), directory
+        return validate_manifest(manifest, required, compatibility(self.installation, self.platform),
+                                 self.platform), directory
 
     def selected(self, required):
         return self._asset(self.selection()['active'], required)
@@ -173,27 +212,33 @@ class WebAssets:
         runtime_hash = manifest['files'].get(WEB_ENTRY)
         if runtime_hash:
             modules = directory / 'decklab_core'
-            _trusted(modules, self.owner, stat.S_IFDIR)
+            self._trusted(modules, stat.S_IFDIR)
             if {path.name for path in modules.iterdir()} != {Path(name).name for name in WEB_MODULES}:
                 raise UpdateError('Web 服务代码目录与清单不符')
-            for name in WEB_MODULES:
-                path = directory / name
-                _trusted(path, self.owner, stat.S_IFREG)
-                hasher = hashlib.sha256()
-                with path.open('rb') as source:
-                    if os.fstat(source.fileno()).st_size > MAX_BYTES:
-                        raise UpdateError('Web 服务代码超过大小限制')
-                    while block := source.read(1024 * 1024):
-                        hasher.update(block)
-                if hasher.hexdigest() != manifest['files'][name]:
-                    raise UpdateError('Web 服务代码与清单摘要不一致')
+        checked = manifest['files'] if self.platform == 'windows' else WEB_MODULES if runtime_hash else ()
+        for name in checked:
+            path = directory / name
+            parent = path.parent
+            while parent != directory:
+                self._trusted(parent, stat.S_IFDIR)
+                parent = parent.parent
+            self._trusted(path, stat.S_IFREG)
+            hasher = hashlib.sha256()
+            with path.open('rb') as source:
+                if os.fstat(source.fileno()).st_size > MAX_BYTES:
+                    raise UpdateError('Web 组件文件超过大小限制')
+                while block := source.read(1024 * 1024):
+                    hasher.update(block)
+            if hasher.hexdigest() != manifest['files'][name]:
+                message = 'Web 服务代码与清单摘要不一致' if name in WEB_MODULES else 'Web 组件文件与清单摘要不一致'
+                raise UpdateError(message)
         return AssetSet(directory, manifest['version'], digest, runtime_hash)
 
     def stage(self, archive, digest, required, expected_version=None):
         if not _valid_digest(digest):
             raise UpdateError('Web 组件需要发布清单中的 SHA-256')
         self.initialize()
-        fd = os.open(archive, os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(archive, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0))
         with os.fdopen(fd, 'rb') as source, TemporaryFile(dir=self.root) as verified:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
@@ -211,7 +256,8 @@ class WebAssets:
             verified.seek(0)
             with ZipFile(verified) as bundle, TemporaryDirectory(prefix='.stage-', dir=self.slots) as stage_name:
                 stage = Path(stage_name)
-                manifest = validate_manifest(archive_manifest(bundle, required), required, compatibility(self.installation))
+                manifest = validate_manifest(archive_manifest(bundle, required), required,
+                                             compatibility(self.installation, self.platform), self.platform)
                 if expected_version is not None and manifest['version'] != expected_version:
                     raise UpdateError('Web 组件版本与发布记录不符')
                 for name, expected in manifest['files'].items():
@@ -227,7 +273,7 @@ class WebAssets:
                     target.chmod(0o644)
                 destination = self.slots / digest
                 if not os.path.lexists(destination):
-                    _atomic(stage / MANIFEST, _bytes(dict(manifest, archive_sha256=digest)), mode=0o644)
+                    self._write(stage / MANIFEST, dict(manifest, archive_sha256=digest))
                     for directory, _, _ in os.walk(stage):
                         Path(directory).chmod(0o755)
                     stage.rename(destination)
@@ -243,11 +289,11 @@ class WebAssets:
             previous = self._asset(before['active'], required)
         except (OSError, ValueError):
             previous = None  # A full station upgrade may have invalidated the selected slot.
-        _atomic(self.state, _bytes({'active': digest, 'previous': previous.digest if previous else None}), mode=0o644)
+        self._write(self.state, {'active': digest, 'previous': previous.digest if previous else None})
         try:
             restart(target)
         except (OSError, ValueError) as error:
-            _atomic(self.state, _bytes(before), mode=0o644)
+            self._write(self.state, before)
             try:
                 restart(previous)
             except (OSError, ValueError) as restore_error:
