@@ -68,6 +68,15 @@ python3 tools/check_station_https.py https://station.example.test \
 
 ## 在已有集群分阶段开通和回退
 
+拿到工位域名后，可先查询已有 Kubernetes Ingress 的归属。只需指定集群上下文、IngressClass 和域名的主机部分。该查询可在安装工位、申请入口证书或开通上游端口之前运行。
+
+```sh
+python3 tools/check_station_ingress_host.py --kube-context "$CONTEXT" \
+  --ingress-class nginx --public-host station.example.test
+```
+
+`declared-host` 表示所选控制器已有精确域名规则；结果列出命名空间、路径和后端服务。`review-overlap` 列出通配规则、控制器别名、兜底后端或控制器归属未明的规则。两种情况的退出码都是 2。如果归属为调度中心，需先安排首页、API 和 MCP 的路由归属。查询要求有权限列出所有命名空间的 Ingress，失败时退出码为 1。`no-matching-ingress-rule` 对应退出码 0，仅说明本次快照中未找到匹配，正式开通还需核对组织 DNS、控制器附加配置、证书和下游连通性。在实际启用前重新核对。
+
 可以先审阅一个无 selector 的 ClusterIP Service。这个阶段只需工位网卡 IP、计划使用的 HTTPS 端口、命名空间和唯一 Service 名称。生成的对象只包含 IP 地址族和目标端口。已有工位用户可以继续使用原入口。
 
 ```sh
