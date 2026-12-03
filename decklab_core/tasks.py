@@ -1118,7 +1118,7 @@ class TaskManager:
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False):
         native = self.registry_owner is not None
-        if native and (not self.registry_owner.supports_board or kind != 'adb-command'
+        if native and (not self.registry_owner.supports_board or kind not in ('adb-command', 'serial-command')
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):

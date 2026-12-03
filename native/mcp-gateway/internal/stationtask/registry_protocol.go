@@ -229,7 +229,7 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		switch {
 		case kind == desktopTaskKind && desktopEnabled:
 		case transferTaskKind(kind) && desktopEnabled && boardEnabled:
-		case kind == adbBoardTask && boardEnabled:
+		case boardCommandKind(kind) && boardEnabled:
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
 				return false, err
 			}
@@ -259,11 +259,11 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 }
 
 func verifyBoardQueueTask(ctx context.Context, conn *sql.Conn, taskID string) error {
-	var document, serial string
-	err := conn.QueryRowContext(ctx, `SELECT d.document,x.serial FROM tasks t JOIN flash_details d ON d.task_id=t.id
-		JOIN `+boardSingleTarget+` WHERE t.id=? AND t.kind=?`, taskID, adbBoardTask).Scan(&document, &serial)
+	var document, serial, kind string
+	err := conn.QueryRowContext(ctx, `SELECT d.document,x.serial,t.kind FROM tasks t JOIN flash_details d ON d.task_id=t.id
+		JOIN `+boardSingleTarget+` WHERE t.id=?`, taskID).Scan(&document, &serial, &kind)
 	var binding boardTaskBinding
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && (json.Unmarshal([]byte(document), &binding) != nil || !binding.valid(serial))) {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && (json.Unmarshal([]byte(document), &binding) != nil || !binding.valid(serial, kind))) {
 		return &QueueFailure{404, "task not found"}
 	}
 	return err

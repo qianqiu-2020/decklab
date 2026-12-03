@@ -16,6 +16,10 @@ def start(manager, device, payload, actor):
     if set(payload) - {'kind', 'key', 'serial', 'connection_id', 'actor', 'client_id',
                        'request_id', 'command', 'timeout', 'titanx', 'stdin_artifact'}:
         raise TaskError('invalid serial command parameters')
+    native = getattr(manager.tasks, 'registry_owner', None)
+    native_board = native is not None and native.supports_board
+    if native_board and 'stdin_artifact' in payload:
+        raise TaskError('native serial commands do not yet support staged input', 503)
     if device is None or not device.serial or payload.get('serial') != device.serial:
         raise TaskError('串口命令需要已识别的板卡', 409)
     command, timeout = payload.get('command'), payload.get('timeout', 60)
@@ -51,9 +55,9 @@ def start(manager, device, payload, actor):
     transactions = transactions_for(device)
 
     def check_target():
-        if (device.connection_id != connection or device.stop is not stop or stop.is_set()
+        if (not device.present or device.connection_id != connection or device.stop is not stop or stop.is_set()
                 or device.serial != serial or device.board.connection is not device
-                or manager.store.has_conflict(serial)):
+                or (manager.board_registry if native_board else manager.store).has_conflict(serial)):
             raise TaskError('板卡串口连接或身份已变化', 409)
 
     def run(context):
@@ -92,6 +96,7 @@ def start(manager, device, payload, actor):
         def stage(phase):
             nonlocal issued
             if phase == 'sending-probe':
+                check_target()
                 receipt.update(state='running', started_at=time.time(), serial_window=serial_window(device))
                 context.issued(result=dict(result, cleanup_confirmed=False))
                 result['cleanup_confirmed'] = False
@@ -101,7 +106,8 @@ def start(manager, device, payload, actor):
         # The existing console lock spans login, write and response. Keep
         # uncertain operations protected before yielding the terminal lock.
         try:
-            with transactions.actor_scope(actor, client), transactions.task_scope(context.cancelled, connection, stop):
+            with transactions.actor_scope(actor, client), transactions.task_scope(
+                    context.cancelled, connection, stop, task_id=context.id if native_board else ''):
                 with transactions.begin('serial-command', timeout, expected_connection=connection):
                     device.probing = True
                     try:
@@ -123,8 +129,11 @@ def start(manager, device, payload, actor):
                         device.probing = False
                         if issued and result.get('cleanup_confirmed') is not True:
                             receipt.update(state='unconfirmed', finished_at=time.time())
-                            context.store.update(context.id, result=result)
-                            context.retain_cleanup_failure(serial)
+                            if native_board:
+                                context.store.retain_board_failure(context.id, result)
+                            else:
+                                context.store.update(context.id, result=result)
+                                context.retain_cleanup_failure(serial)
         except TransactionError:
             if result.get('cleanup_confirmed') is not True:
                 raise
@@ -140,6 +149,10 @@ def start(manager, device, payload, actor):
                     pass
         return result
 
+    if native_board:
+        return manager.tasks.start_board('serial-command', actor, client, serial, run,
+                                         request_id=request_id, input_digest=digest,
+                                         connection_id=connection, tracks_outcome=True)
     return manager.tasks.start('serial-command', actor, client,
         [{'serial': serial, 'connection_id': connection}], run, request_id=request_id,
         input_digest=digest, tracks_outcome=True)

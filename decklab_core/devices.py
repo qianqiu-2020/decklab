@@ -2,6 +2,7 @@
 import errno
 from contextlib import ExitStack, contextmanager
 import json
+import logging
 import os
 import secrets
 import select
@@ -26,7 +27,7 @@ from .profiles import ProfileBook
 from .models import Board
 from .session_base import relocate_session_logs
 from .maintenance import LogMaintenance, MaintenancePolicy
-from .tasks import TaskManager, TaskError
+from .tasks import RegistryUnavailable, TaskManager, TaskError
 from .transfer_artifacts import TransferArtifacts
 from .hardware import HardwareBook
 from .serial_relay import is_reserved
@@ -832,7 +833,10 @@ class Manager:
                 d.close_log()
                 d.terminal.screen.close()
                 if self.board_registry and d.serial:
-                    d.record['last_seen'] = self.board_registry.touch(d.serial)
+                    try:
+                        d.record['last_seen'] = self.board_registry.touch(d.serial)
+                    except RegistryUnavailable:
+                        logging.getLogger(__name__).warning('Could not persist last-seen after serial capture closed')
 
     @staticmethod
     def _capture_wait(device, seconds):

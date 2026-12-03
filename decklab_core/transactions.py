@@ -134,6 +134,13 @@ class SerialTransactions:
                 maintenance.check(self.device.serial, registry_wait_outside_maintenance=True)
             else:
                 maintenance.check(self.device.serial)
+        else:
+            manager = getattr(self.device, 'manager', None)
+            native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+            if getattr(native, 'supports_board', False) is True:
+                from .board_ownership import ownership_for
+                task = getattr(self._local, 'task', None)
+                ownership_for(manager).check_serial_access(self.device.serial, task[3] if task is not None else '')
 
     def claim(self, actor, takeover=False, expected_owner=None):
         from .board_maintenance import maintenance_for
@@ -240,9 +247,9 @@ class SerialTransactions:
             self._local.web_serial_input = previous_serial_input
 
     @contextmanager
-    def task_scope(self, cancelled, connection_id, stop):
+    def task_scope(self, cancelled, connection_id, stop, *, task_id=''):
         previous = getattr(self._local, 'task', None)
-        self._local.task = (cancelled, connection_id, stop)
+        self._local.task = (cancelled, connection_id, stop, task_id)
         try:
             yield
         finally:

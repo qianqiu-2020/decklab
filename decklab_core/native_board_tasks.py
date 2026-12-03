@@ -46,6 +46,10 @@ class NativeBoardOwnership(BoardInputOwnership):
                     _LEASE_CODES.get(str(error), 'input-owned'))
             raise self._error(str(error), code, error.status) from error
 
+    def check_serial_access(self, serial, task_id=''):
+        if serial:
+            self._lease('serial-access', serial, 'service', '', task_id=task_id)
+
     def current(self, serial):
         if not serial:
             return None
@@ -143,13 +147,24 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
                      request_id, input_digest, active, limit, closing):
         if self.ownership is None:
             raise RegistryUnavailable()
-        if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
-            raise TaskError('native ADB task requires one verified USB connection')
+        port = ''
+        if kind == 'adb-command':
+            if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
+                raise TaskError('native ADB task requires one verified USB connection')
+            port = resources[0].removeprefix('board-test-usb:')
+        elif kind != 'serial-command' or resources:
+            raise TaskError('native serial task requires the board resource')
         check_local_attachment(self.ownership.manager, serial, actor, client_id)
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
                                        connection_id=connection_id, request_id=request_id, input_digest=input_digest,
                                        active=active, limit=limit, closing=closing,
-                                       usb_port=resources[0].removeprefix('board-test-usb:'), proof=self.ownership.proof())
+                                       usb_port=port, proof=self.ownership.proof())
+
+    def update(self, task_id, *, result=None, outcome=None, progress=None):
+        return self._state(task_id, 'update', result=result, outcome=outcome, progress=progress)
+
+    def retain_board_failure(self, task_id, result):
+        return self._state(task_id, 'retain', result=result)
 
     def _state(self, task_id, event, **document):
         if event == 'issue':

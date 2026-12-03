@@ -14,6 +14,7 @@ import (
 type boardLeaseProof = stationlease.Proof
 
 type boardLeaseRequest struct {
+	TaskID             string                   `json:"task_id"`
 	Action             string                   `json:"action"`
 	Serial             string                   `json:"serial"`
 	ConnectionID       string                   `json:"connection_id"`
@@ -108,9 +109,16 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 			!utf8.ValidString(req.Reason) || strings.TrimSpace(req.Reason) == "" {
 			return &QueueFailure{400, "recovery requires the lease generation, stop confirmation and reason"}
 		}
+	case "serial-access":
+		if req.Actor != "service" || req.Proof != nil || (req.TaskID != "" && !taskReceiptID.MatchString(req.TaskID)) {
+			return &QueueFailure{400, "invalid serial maintenance check"}
+		}
 	case "release", "check", "status":
 	default:
 		return &QueueFailure{400, "invalid execution lease action"}
+	}
+	if req.TaskID != "" && req.Action != "serial-access" {
+		return &QueueFailure{400, "invalid serial maintenance check"}
 	}
 	if req.Action == "check" && req.Required && req.Proof == nil {
 		return &QueueFailure{423, "current execution lease is required"}
@@ -214,14 +222,20 @@ func requireBoardLease(ctx context.Context, tx *sql.Tx, serial, actor, clientID 
 }
 
 func checkBoardHolds(ctx context.Context, tx *sql.Tx, serial string) error {
+	return checkBoardHoldsExcept(ctx, tx, serial, "")
+}
+
+func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID string) error {
 	var held bool
 	// An unbound download target with a hold cannot prove it belongs to a
 	// different board. Keep that uncertainty fenced until it is reconciled.
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM flash_resource_holds h WHERE h.resource=? OR EXISTS (
+		SELECT 1 FROM flash_resource_holds h WHERE (h.resource=? OR EXISTS (
 			SELECT 1 FROM task_flash_targets t JOIN flash_targets f ON f.id=t.target_id
 			WHERE t.task_id=h.task_id AND (f.serial=? OR f.serial IS NULL OR f.serial='')
-		))`, "board:"+serial, serial).Scan(&held)
+		)) AND NOT (h.task_id=? AND h.state='active' AND h.resource=? AND EXISTS (
+			SELECT 1 FROM tasks t WHERE t.id=h.task_id AND t.kind='serial-command' AND t.state='running'
+		)))`, "board:"+serial, serial, serialTaskID, "board:"+serial).Scan(&held)
 	if err != nil {
 		return err
 	}
@@ -436,6 +450,9 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	}
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
+		if req.Action == "serial-access" {
+			return boardLeaseReply{}, checkBoardHoldsExcept(ctx, tx, req.Serial, req.TaskID)
+		}
 		now := desktopJournalTime()
 		row, expired, err := readBoardLease(ctx, tx, req.Serial, now)
 		if err != nil {

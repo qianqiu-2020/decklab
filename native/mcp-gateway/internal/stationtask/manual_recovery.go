@@ -65,9 +65,13 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		}
 		var binding boardTaskBinding
 		switch {
-		case snapshot.Kind == adbBoardTask && allowBoard:
-			if !metadata.Valid || !serial.Valid || serial.String == "" ||
-				json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String) {
+		case boardCommandKind(snapshot.Kind) && allowBoard:
+			// Legacy serial commands have no native dispatch document, but
+			// their single exact board hold still supports explicit recovery.
+			if !serial.Valid || serial.String == "" ||
+				(snapshot.Kind == adbBoardTask && !metadata.Valid) ||
+				(metadata.Valid && (json.Unmarshal([]byte(metadata.String), &binding) != nil ||
+					!binding.valid(serial.String, snapshot.Kind))) {
 				return false, missing
 			}
 		case snapshot.Kind == desktopTaskKind && allowDesktop:
@@ -105,11 +109,14 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		case "unready":
 			return false, unready
 		case "release":
-			// Native ADB admission retained this exact board/USB pair.
 			expected := boardResources(serial.String, binding.USBPort)
-			if len(plan.Resources) != len(expected) || !slices.Contains(plan.Resources, expected[0]) ||
-				!slices.Contains(plan.Resources, expected[1]) {
+			if len(plan.Resources) != len(expected) {
 				return false, unready
+			}
+			for _, resource := range expected {
+				if !slices.Contains(plan.Resources, resource) {
+					return false, unready
+				}
 			}
 		default:
 			return false, &QueueFailure{503, "task recovery registry unavailable"}
