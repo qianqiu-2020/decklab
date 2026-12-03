@@ -133,6 +133,7 @@ class NativeRegistryOwnerTests(unittest.TestCase):
         from decklab_core.collector_runtime import station_lock, station_registry
         from decklab_core.native_board_catalogue import NativeBoardCatalogue
         from decklab_core.native_registry_owner import production_registry_identity
+        from decklab_core.tasks import TaskStore
 
         serial = 'FIXTURE-STATION'
         path = self.base / 'registry.sqlite3'
@@ -140,6 +141,7 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             old.bind({'serial': serial}, '', '', 'before')
             old.open_session('ssh' + 'c' * 24, serial, 'web', 'Old connection', '192.0.2.22')
         original = production_registry_identity(path)
+        self.assertFalse((self.base / '.task-request-hmac.key').exists())
         with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), \
                 patch('decklab_core.native_binary.bundled_gateway', return_value=self.native):
             with station_lock(self.base) as guard, station_registry(guard) as (store, owner):
@@ -152,12 +154,15 @@ class NativeRegistryOwnerTests(unittest.TestCase):
                     with CollectorLock(self.base):
                         self.fail('a second collector acquired the registry')
                 owner.claim_task_runtime()
+                from decklab_core.native_desktop_tasks import NativeDesktopTaskStore
+                digest = NativeDesktopTaskStore(owner).request_digest({'command': 'id'})
                 self.assertEqual(NativeBoardCatalogue(owner).rename(serial, 'after')['label'], 'after')
         self.assertTrue(owner._closed)
         self.assertEqual(production_registry_identity(path), original)
         with closing(Store(path)) as old:
             self.assertEqual(old.get(serial)['label'], 'after')
             self.assertEqual(old.sessions(serial)[0]['status'], 'interrupted')
+            self.assertEqual(TaskStore(old).request_digest({'command': 'id'}), digest)
 
     @unittest.skipUnless(sys.platform == 'linux', 'guarded symlink case uses Linux')
     def test_production_rejects_a_registry_symlink_before_initialization(self):

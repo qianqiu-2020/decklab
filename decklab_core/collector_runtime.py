@@ -36,6 +36,7 @@ def station_registry(lock):
 
     from .native_binary import bundled_gateway
     from .native_registry_owner import NativeRegistryOwner, production_registry_identity
+    from .tasks import TaskStore
 
     binary = bundled_gateway()
     if binary is None:
@@ -53,6 +54,7 @@ def station_registry(lock):
         initialized = production_registry_identity(path)
         if before is not None and before != initialized:
             raise RuntimeError('DeckLab registry file changed during initialization')
+        TaskStore(bootstrap).request_key()
     with NativeRegistryOwner(binary, lock, schema, original_identity=initialized, runtime='production') as owner:
         yield None, owner
 

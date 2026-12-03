@@ -361,12 +361,16 @@ class TaskStore:
         runtime backup. Losing it with existing discrete requests fails closed.
         """
         raw = _encode_request_document(document)
+        return hmac.new(self.request_key(), raw, hashlib.sha256).hexdigest()
+
+    def request_key(self):
+        """Initialize the key once, only when no original requests need it."""
         with self.store.lock:
             key = getattr(self.store, '_task_request_hmac_key', None)
             if key is None:
                 key = self._request_key()
                 self.store._task_request_hmac_key = key
-        return hmac.new(key, raw, hashlib.sha256).hexdigest()
+        return key
 
     def _request_key(self):
         if self.store.path == ':memory:':
