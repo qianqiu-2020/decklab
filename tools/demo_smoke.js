@@ -149,6 +149,11 @@ async function until(check, description) {
     assert.deepEqual(errors, []);
     return;
   }
+  if (process.argv.includes('--flash-progress-only')) {
+    await require('./browser_flash_progress')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (process.argv.includes('--flash-review-only')) {
     await require('./browser_flash_review')({evaluate, rpc, until});
     assert.deepEqual(errors, []);

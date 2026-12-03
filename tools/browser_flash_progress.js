@@ -1,0 +1,205 @@
+'use strict';
+
+// Retained read-only task snapshots feed the real flash dialog and its normal polling path.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const MiB = 1024 * 1024;
+const serial = 'DEMO-002';
+const os = {component:'OS', storage:'active'};
+const nor = {component:'Firmware', storage:'NOR'};
+const plan = {ec:{state:'selected'}, writes:[
+  {...nor, partition:'bootinfo', size:512}, {...nor, partition:'uboot', size:3 * MiB},
+  {...os, partition:'ESP', size:8 * MiB}, {...os, partition:'rootfs', size:64 * MiB},
+]};
+const total = 512 + (3 + 8 + 64) * MiB;
+
+function installFixture(serial) {
+  const original = window.fetch;
+  const fixture = window.flashProgressFixture = {current:null, writes:[], inventories:0, polls:{}, eventReads:0};
+  window.fetch = (input, options) => {
+    const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
+    const method = options?.method || input?.method || 'GET';
+    const reply = data => Promise.resolve(Response.json(data));
+    if (method !== 'GET' && /^\/api\/(flash|task|image-prepare|nor|ram-boot)/.test(url.pathname)) {
+      fixture.writes.push(method + ' ' + url.pathname);
+      return Promise.resolve(Response.json({error:'simulated read-only progress test'}, {status:403}));
+    }
+    if (url.pathname === '/api/flash-capabilities' && url.searchParams.get('key') === 'demo-k3')
+      return reply({supported:true, chip:'k3', binding_revision:4, modes:['full','partitions'], artifacts:[], storages:[]});
+    if (url.pathname === '/api/tasks' && url.searchParams.get('target_serial') === serial) {
+      fixture.inventories++;
+      return reply({tasks:fixture.current ? [fixture.current] : []});
+    }
+    if (url.pathname === '/api/task' && url.searchParams.get('id') === fixture.current?.id) {
+      const id = fixture.current.id;
+      fixture.polls[id] = (fixture.polls[id] || 0) + 1;
+      return reply({task:fixture.current});
+    }
+    if (url.pathname === '/api/flash-events') {
+      fixture.eventReads++;
+      return reply({events:[], next_after:0});
+    }
+    return original.call(window, input, options);
+  };
+  fixture.restore = () => {window.fetch = original; delete window.flashProgressFixture;};
+}
+
+function view() {
+  const el = id => document.getElementById(id);
+  const text = id => el(id)?.textContent || '';
+  const meter = id => {
+    const node = el(id);
+    if (!node) return null;
+    return {value:node.value, max:node.max, determinate:node.hasAttribute('value'),
+      accessible:node.getAttribute('aria-valuetext') || ''};
+  };
+  return {title:text('fl-execution-title'), overall:text('fl-progress-text'), target:text('fl-write-target'),
+    count:text('fl-write-count'), partition:meter('fl-partition-progress'),
+    firmware:[...el('fl-firmware-steps').children].map(node => ({name:node.textContent, state:node.dataset.state})),
+    stream:!el('fl-stream-progress').hidden, read:meter('fl-stream-read-bar'), write:meter('fl-stream-write-bar'),
+    readCount:text('fl-stream-read-count'), writeCount:text('fl-stream-write-count'), rate:text('fl-stream-write-rate'),
+    writeTitle:text('fl-stream-write-title'), phase:text('fl-preview-phase'), estimate:text('fl-overall-text'),
+    stages:[...el('fl-preview-stages').children].map(node => ({name:node.textContent, state:node.dataset.state}))};
+}
+
+module.exports = async function flashProgress({rpc, evaluate, until}) {
+  const options = process.argv;
+  const argument = options[options.indexOf('--flash-progress-only') + 1];
+  const output = options.includes('--flash-progress-only') && argument && !argument.startsWith('-') ? path.resolve(argument) : null;
+  if (output) fs.mkdirSync(output, {recursive:true});
+  const receipt = {simulated:true, scenarios:{}, screenshots:[]};
+  async function capture(name, condition) {
+    let current;
+    await until(async () => {
+      current = await evaluate('(' + view.toString() + ')()');
+      return condition(current);
+    }, 'flash progress: ' + name);
+    const panel = name.startsWith('stream') ? 'fl-stream-progress'
+      : name.startsWith('preview') ? 'fl-preview-overall' : 'fl-write-partition';
+    const visible = await evaluate(`(() => {
+      const node = document.getElementById(${JSON.stringify(panel)});
+      node.scrollIntoView({block:'center'});
+      const rect = node.getBoundingClientRect();
+      return node.checkVisibility() && rect.bottom > 0 && rect.top < innerHeight;
+    })()`);
+    assert.ok(visible, name + ' is visible in the actual dialog');
+    receipt.scenarios[name] = current;
+    if (output) {
+      const file = name + '.png';
+      const image = await rpc('Page.captureScreenshot', {format:'png'});
+      fs.writeFileSync(path.join(output, file), Buffer.from(image.data, 'base64'));
+      receipt.screenshots.push(file);
+    }
+    return current;
+  }
+  async function reported(task) {
+    await evaluate('flashProgressFixture.current = ' + JSON.stringify(task));
+  }
+  const close = () => evaluate(`new Promise(resolve => {
+    const dialog = document.getElementById('flash-dialog');
+    if (!dialog.open) return resolve();
+    dialog.addEventListener('close', () => resolve(), {once:true});
+    document.getElementById('fl-close').click();
+  })`);
+  async function finishTask() {
+    await evaluate("flashProgressFixture.current.state = 'completed'; flashProgressFixture.current.flash.write_result = 'completed'");
+    await until(() => evaluate("document.getElementById('flash-dialog').dataset.taskState === 'completed'"),
+      'finished task visible before moving to another job');
+    await close();
+  }
+  async function open() {
+    await evaluate("document.querySelector('[popovertarget=\"flash-menu\"]').click(); document.getElementById('b-flash').click()");
+    await until(() => evaluate('document.getElementById("flash-dialog").open'), 'open selected board flash workspace');
+  }
+  async function reopen() {
+    await close();
+    const prior = await evaluate('flashProgressFixture.polls[flashProgressFixture.current.id] || 0');
+    await open();
+    await until(() => evaluate('(flashProgressFixture.polls[flashProgressFixture.current.id] || 0) > ' + prior),
+      'reopened task accepts a fresh status from the original job');
+  }
+  const normal = progress => ({id:'fixture-write', kind:'flash', state:'running', flash:{write_result:'running', plan},
+    progress:{phase:'writing', total, ...progress}});
+  const stream = (read, write) => ({id:'fixture-stream', kind:'flash', state:'running', flash:{operation:'stream'},
+    progress:{phase:write.phase, stream:{read:{phase:'streaming-image', done:read, total:64 * MiB}, write}}});
+
+  await evaluate('(' + installFixture.toString() + ')(' + JSON.stringify(serial) + ')');
+  try {
+    await evaluate('document.querySelector(\'[data-key="demo-k3"]\').click()');
+    const now = await evaluate('Date.now()');
+    await reported(normal({storage:'EC', partition:'EC', done:0, step_started_ms:now - 5000}));
+    await open();
+    const ec = await capture('ordinary-ec', s => s.target === 'EC' && s.firmware[0]?.state === 'running');
+    assert.match(ec.count, /已用.*预计 20 秒/);
+    assert.equal(ec.partition.max, 1);
+
+    await reported(normal({...nor, partition:'uboot', done:512, partition_done:0, partition_total:3 * MiB,
+      step_started_ms:now - 7000}));
+    const firmware = await capture('ordinary-nor', s => s.target === 'NOR · uboot');
+    assert.deepEqual(firmware.firmware.map(item => item.state), ['completed','completed','running']);
+    assert.match(firmware.count, /擦除并写入/);
+
+    const rootfs = normal({...os, partition:'rootfs', done:512 + 27 * MiB, partition_done:16 * MiB,
+      partition_total:64 * MiB, bytes_per_second:4 * MiB, step_started_ms:now - 4000});
+    await reported(rootfs);
+    const disk = await capture('ordinary-rootfs', s => /rootfs/.test(s.target) && s.partition?.value === 16 * MiB);
+    assert.equal(disk.partition.max, 64 * MiB);
+    assert.match(disk.count, /25%.*\/s/);
+
+    await reopen();
+    const resumed = await capture('ordinary-resumed', s => /rootfs/.test(s.target) && s.partition?.value === disk.partition.value);
+    assert.deepEqual(resumed.partition, disk.partition);
+
+    await finishTask();
+    const write = {phase:'writing', partition:'rootfs', done:16 * MiB, total:64 * MiB, bytes_per_second:4 * MiB};
+    await reported(stream(48 * MiB, write));
+    await open();
+    const streaming = await capture('stream-parallel', s => s.stream && s.read?.value === 48 * MiB && s.write?.value === 16 * MiB);
+    assert.match(streaming.readCount, /75%/);
+    assert.match(streaming.writeCount, /25%/);
+    assert.match(streaming.rate, /\/s.*本分区预计剩余 12 秒/);
+    await reported(stream(64 * MiB, {phase:'writing-nor', partition:'uboot', done:0, total:3 * MiB, step_started_ms:now - 6000}));
+    const erase = await capture('stream-nor', s => s.stream && /NOR.*uboot/.test(s.writeTitle));
+    assert.equal(erase.write.value, 0);
+    assert.match(erase.readCount, /100%/);
+    assert.match(erase.rate, /擦除|预计/);
+    await reopen();
+    const replay = await capture('stream-resumed', s => s.stream && /NOR.*uboot/.test(s.writeTitle));
+    assert.equal(replay.write.value, 0);
+    assert.equal(replay.read.value, replay.read.max);
+
+    await finishTask();
+    const stages = [{phase:'checking-upload',state:'completed',estimated_seconds:2,elapsed_seconds:2},
+      {phase:'checking-image-sha256',state:'completed',estimated_seconds:2,elapsed_seconds:2},
+      {phase:'expanding-image',state:'running',estimated_seconds:12,elapsed_seconds:3},
+      {phase:'checking-payloads',state:'pending',estimated_seconds:10},
+      {phase:'checking-layout',state:'pending',estimated_seconds:5},
+      {phase:'reading-payload-metadata',state:'pending',estimated_seconds:3}];
+    await reported({id:'fixture-preview', kind:'flash-preview', state:'running',
+      progress:{phase:'expanding-image', done:8, total:32}, flash:{preview_progress:
+        {active:true, state:'running', sample_count:0, updated:now / 1000, stages}}});
+    await open();
+    await evaluate("document.getElementById('fl-stage-timing').open = true");
+    const preview = await capture('preview-stages', s => s.stages.length === stages.length && s.estimate.includes('估算'));
+    assert.match(preview.phase, /解压/);
+    assert.match(preview.stages[2].name, /解压/);
+    receipt.unexpectedWrites = await evaluate('flashProgressFixture.writes');
+    assert.deepEqual(receipt.unexpectedWrites, []);
+    receipt.taskReads = await evaluate('({inventories:flashProgressFixture.inventories,polls:flashProgressFixture.polls})');
+    assert.ok(receipt.taskReads.inventories >= 3);
+    receipt.browser = (await rpc('Browser.getVersion')).product;
+    if (output) fs.writeFileSync(path.join(output, 'receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
+    console.log('Simulated flash progress passed: ' + Object.keys(receipt.scenarios).join(', '));
+  } catch (error) {
+    console.error('Flash fixture status', await evaluate(`({open:document.getElementById('flash-dialog').open,
+      state:document.getElementById('flash-dialog').dataset.taskState, job:flashProgressFixture.current?.id,
+      inventories:flashProgressFixture.inventories, polls:flashProgressFixture.polls, status:document.getElementById('fl-status').textContent,
+      progress:(${view.toString()})()})`));
+    throw error;
+  } finally {
+    await close();
+    await evaluate('flashProgressFixture.restore()');
+  }
+};
