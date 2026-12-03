@@ -1,4 +1,5 @@
 import hashlib
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -21,6 +22,55 @@ def sample(package, number, size, seconds):
 
 
 class FirstInstallComparisonTest(unittest.TestCase):
+    def physical_sample(self, name, size, browser, mcp):
+        row = sample(name, 1, size, browser)
+        for field in ('archive', 'anchor', 'utf8_bytes', 'web_and_mcp_line_sha256',
+                      'start_to_web_archive_s', 'start_to_mcp_archive_s'):
+            del row[field]
+        marker = hashlib.sha256(name.encode()).hexdigest()
+        reader = {'uart_id': 'example-uart-link', 'pid': 21, 'process_start_id': name,
+                  'connection_id': name, 'read_handles': 1}
+        evidence = {'line_sha256': marker, 'start_off': 20, 'end_off': 40}
+        row.update(source_kind='physical-uart', edition='community', platform='linux-amd64', connection_id=name,
+                   live={'marker_sha256': marker, 'boot_id': 'example-boot', 'start_ns': 1_000_000_000,
+                         'issued_ns': 2_000_000_000, 'browser_visible_ns': int((1 + browser) * 1_000_000_000),
+                         'mcp_read_ns': int((1 + mcp) * 1_000_000_000), 'reader_before': reader,
+                         'reader_after': dict(reader), 'browser': dict(evidence, protocol='serial-sse', version='Chrome/123.0.0.0'),
+                         'mcp': dict(evidence, protocol='streamable-http')})
+        return row
+
+    def test_physical_gate_compares_actual_browser_mcp_and_all_downloads(self):
+        old = self.physical_sample('old', 100, 20, 25)
+        new = self.physical_sample('new', 70, 14, 16)
+        result = summarize([old, new], 'old', 'new', require_physical=True)
+        self.assertEqual(result['source_kind'], 'physical-uart')
+        self.assertEqual(result['verified_output_bytes_per_sample'], [20, 20])
+        self.assertEqual(result['metrics']['start_to_browser_live_s']['candidate'], 14)
+        self.assertTrue(result['meets_30_percent_in_this_scenario'])
+        new['live']['mcp_read_ns'] = 19_000_000_000
+        self.assertFalse(summarize([old, new], 'old', 'new', require_physical=True)['meets_30_percent_in_this_scenario'])
+
+    def test_physical_gate_rejects_replay_and_inconsistent_device_evidence(self):
+        old = self.physical_sample('old', 100, 20, 25)
+        new = self.physical_sample('new', 70, 14, 16)
+        for mutation in (
+            lambda row: row.update(source_kind='fixture-pty'),
+            lambda row: row.update(edition='internal'),
+            lambda row: row['live'].update(marker_sha256=old['live']['marker_sha256']),
+            lambda row: row['live'].update(issued_ns=0),
+            lambda row: row['live']['browser'].update(protocol='archive'),
+            lambda row: row['live']['mcp'].update(start_off=21),
+            lambda row: row['live']['reader_after'].update(connection_id='fixture-replug'),
+        ):
+            broken = deepcopy(new)
+            mutation(broken)
+            with self.assertRaises(ValueError):
+                summarize([old, broken], 'old', 'new', require_physical=True)
+        for path in ('reader_before', 'reader_after'):
+            new['live'][path]['read_handles'] = 2
+        with self.assertRaisesRegex(ValueError, 'one reader'):
+            summarize([old, new], 'old', 'new', require_physical=True)
+
     def test_reports_installation_and_post_install_wait_separately_for_each_platform(self):
         for installer in ('install_s', 'apt_s'):
             with self.subTest(installer=installer):

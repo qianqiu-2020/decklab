@@ -1,4 +1,4 @@
-"""Compare paired fresh installations that read the same log line through Web and MCP."""
+"""Compare paired fresh installations using archive or live UART evidence."""
 import argparse
 import hashlib
 import json
@@ -18,7 +18,9 @@ METRICS = (
 TARGETS = ('total_downloaded_bytes', 'start_to_web_archive_s', 'start_to_mcp_archive_s')
 BROWSER_TIME = 'start_to_browser_archive_s'
 BROWSER_FIELDS = {BROWSER_TIME, 'browser_version', 'browser_line_sha256'}
+LIVE_TARGETS = ('total_downloaded_bytes', 'start_to_browser_live_s', 'start_to_mcp_live_s')
 CHROMIUM_VERSION = re.compile(r'(?:Chrome|Chromium|HeadlessChrome|Edg)/[0-9]+(?:\.[0-9]+){3}')
+SHA256 = re.compile(r'[0-9a-f]{64}')
 SAME_INPUT = (
     'image_id', 'http_limit_bps', 'serial', 'connection_id', 'archive', 'anchor',
     'utf8_bytes', 'web_and_mcp_line_sha256',
@@ -56,19 +58,66 @@ def payload_bytes(row):
     return total
 
 
-def summarize(rows, baseline, candidate, *, require_browser=False):
+def verify_live(row, markers):
+    if row.get('source_kind') != 'physical-uart':
+        raise ValueError('physical UART measurements require a live hardware receipt for every sample')
+    receipt = row['live']
+    marker = receipt['marker_sha256']
+    if not SHA256.fullmatch(marker) or marker in markers:
+        raise ValueError('each installation needs a fresh and uniquely measured UART marker')
+    markers.add(marker)
+    start, issued, browser_time, mcp_time = (receipt[k] for k in
+                                            ('start_ns', 'issued_ns', 'browser_visible_ns', 'mcp_read_ns'))
+    if (any(type(value) is not int or value < 0 for value in (start, issued, browser_time, mcp_time))
+            or not start < issued <= min(browser_time, mcp_time) or not receipt.get('boot_id')):
+        raise ValueError('live marker and both readers must follow download start on one host clock')
+    reader = receipt['reader_before']
+    reader_fields = ('uart_id', 'connection_id', 'pid', 'process_start_id', 'read_handles')
+    if (any(reader[key] != receipt['reader_after'][key] for key in reader_fields)
+            or reader['connection_id'] != row['connection_id']
+            or not reader.get('uart_id') or not reader.get('process_start_id')
+            or type(reader.get('pid')) is not int or reader['pid'] <= 0
+            or type(reader.get('read_handles')) is not int or reader['read_handles'] != 1):
+        raise ValueError('UART evidence must retain one reader and the same connection')
+    offsets = []
+    for channel, protocol in (('browser', 'serial-sse'), ('mcp', 'streamable-http')):
+        result = receipt[channel]
+        begin, end = result['start_off'], result['end_off']
+        if (result['protocol'] != protocol or result['line_sha256'] != marker
+                or type(begin) is not int or type(end) is not int or not 0 <= begin < end):
+            raise ValueError('both readers must observe the fresh UART marker through their live protocols')
+        offsets.append((begin, end))
+    if offsets[0] != offsets[1]:
+        raise ValueError('browser and MCP read different UART byte ranges')
+    browser = receipt['browser']['version']
+    if not CHROMIUM_VERSION.fullmatch(browser):
+        raise ValueError('live browser evidence must identify Chromium')
+    row.update(start_to_browser_live_s=(browser_time - start) / 1_000_000_000,
+               start_to_mcp_live_s=(mcp_time - start) / 1_000_000_000,
+               browser_version=browser)
+    return reader['uart_id'], offsets[0][1] - offsets[0][0]
+
+
+def summarize(rows, baseline, candidate, *, require_browser=False, require_physical=False):
     if baseline == candidate:
         raise ValueError('choose two different installer names')
     selected = [dict(row) for row in rows if row['package'] in (baseline, candidate)]
     if not selected:
         raise ValueError('no matching samples')
     reference = selected[0]
-    with_browser = require_browser or any(BROWSER_FIELDS.intersection(row) for row in selected)
+    with_browser = not require_physical and (require_browser or any(BROWSER_FIELDS.intersection(row) for row in selected))
     metrics_to_compare = (*METRICS, BROWSER_TIME) if with_browser else METRICS
     targets = (*TARGETS, BROWSER_TIME) if with_browser else TARGETS
+    if require_physical:
+        metrics_to_compare = ('downloaded_bytes', 'owned_allocated_bytes', *LIVE_TARGETS)
+        targets = LIVE_TARGETS
+        same_input = ('platform', 'image_id', 'http_limit_bps', 'serial')
+    else:
+        same_input = SAME_INPUT
     endpoints = [key for key in metrics_to_compare if key.startswith('start_to_')]
     install_stage = next((key for key in ('apt_s', 'install_s')
                           if all(key in row and 'download_and_verify_s' in row for row in selected)), None)
+    markers, live_readers = set(), []
     for row in selected:
         # Receipts from a preprovisioned machine record the installer alone.
         if ('os_downloaded_bytes' in row) != ('os_downloaded_bytes' in reference):
@@ -80,17 +129,24 @@ def summarize(rows, baseline, candidate, *, require_browser=False):
         total = installer_bytes + os_bytes + payload_bytes(row)
         if row.setdefault('total_downloaded_bytes', total) != total:
             raise ValueError('total download differs from installer, payload and system package receipts')
-        if any(row[field] != reference[field] for field in SAME_INPUT):
+        if any(row[field] != reference[field] for field in same_input):
             raise ValueError('machine, bandwidth, board or observed log line changed')
         if any(row.get(field) != reference.get(field) for field in
                ('install_profile', 'edition', 'dependency_state')):
             raise ValueError('installer profile, edition or initial dependency state changed')
-        if (any(not row[key] for key in ('image_id', 'serial', 'connection_id', 'archive'))
-                or type(row['anchor']) is not int or row['anchor'] < 0
+        if (any(not row[key] for key in ('image_id', 'serial', 'connection_id'))
+                or not SHA256.fullmatch(row['package_sha256'])):
+            raise ValueError('missing installer or board identity')
+        if require_physical:
+            if row.get('edition') not in ('internal', 'community'):
+                raise ValueError('physical samples must identify their release channel')
+            live_readers.append(verify_live(row, markers))
+            if live_readers[-1][0] != live_readers[0][0] or row['browser_version'] != reference['browser_version']:
+                raise ValueError('all physical samples must identify the same UART and Chromium version')
+        elif (not row['archive'] or type(row['anchor']) is not int or row['anchor'] < 0
                 or type(row['utf8_bytes']) is not int or row['utf8_bytes'] <= 0
-                or not re.fullmatch('[0-9a-f]{64}', row['web_and_mcp_line_sha256'])
-                or not re.fullmatch('[0-9a-f]{64}', row['package_sha256'])):
-            raise ValueError('missing installer identity or verified nonempty output')
+                or not SHA256.fullmatch(row['web_and_mcp_line_sha256'])):
+            raise ValueError('missing verified nonempty archive output')
         if with_browser:
             if not BROWSER_FIELDS.issubset(row):
                 raise ValueError('each round of both installers needs a complete browser receipt')
@@ -134,12 +190,17 @@ def summarize(rows, baseline, candidate, *, require_browser=False):
     report = {
         'baseline': baseline, 'candidate': candidate,
         'baseline_sha256': groups[0][0]['package_sha256'], 'candidate_sha256': groups[1][0]['package_sha256'],
-        'paired_rounds': len(rounds[0]), 'verified_output_bytes': reference['utf8_bytes'],
+        'paired_rounds': len(rounds[0]),
+        'source_kind': 'physical-uart' if require_physical else 'archive',
         'metrics': metrics,
         'meets_30_percent_in_this_scenario': all(metrics[k]['candidate'] <= 0.70 * metrics[k]['baseline']
                                                   for k in targets),
     }
-    if with_browser:
+    if require_physical:
+        report['verified_output_bytes_per_sample'] = [length for _, length in live_readers]
+    else:
+        report['verified_output_bytes'] = reference['utf8_bytes']
+    if with_browser or require_physical:
         report['browser_version'] = reference['browser_version']
     if any(group[0].get('payload_downloads') for group in groups):
         report['payload_downloads'] = {label: group[0].get('payload_downloads', {})
@@ -154,12 +215,14 @@ def main():
     parser.add_argument('candidate', help='installer filename in the samples')
     parser.add_argument('--require-target', action='store_true', help='exit 1 if a measured target is missed')
     parser.add_argument('--chromium', action='store_true', help='require visible Chromium output in every round')
+    parser.add_argument('--physical-uart', action='store_true',
+                        help='require a fresh physical UART marker in every installation and reject archive replay')
     parser.add_argument('--artifacts', nargs=2, type=Path, metavar=('OLD', 'NEW'),
                         help='verify both local installers against the measured SHA-256 values')
     args = parser.parse_args()
     try:
         report = summarize(json.loads(args.samples.read_text(encoding='utf-8')), args.baseline, args.candidate,
-                           require_browser=args.chromium)
+                           require_browser=args.chromium, require_physical=args.physical_uart)
         if args.artifacts:
             for label, path in zip(('baseline', 'candidate'), args.artifacts):
                 verify_artifact(path, report[label + '_sha256'], report['metrics']['downloaded_bytes'][label])
