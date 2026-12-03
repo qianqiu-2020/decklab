@@ -1,4 +1,4 @@
-/* Device directory rows. The controller supplies ordering and handles input gestures. */
+/* Device directory rows. The controller supplies board data and selection. */
 (function (global: Window) {
   'use strict';
 

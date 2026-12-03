@@ -10,41 +10,22 @@
     var directoryOrder = [], manualOrder = false;
     var rowViews = new Map(), emptyMessage = '';
     var attachmentIds = new WeakMap(), primaryCounts = new Map(), keyCounts = new Map();
-    var draggedId = '', renderAfterDrag = false;
-    var dragPreview = null, dragAnimations = [];
-    var press = null, dragLabel = null, suppressClick = false;
     var wiringExpanded = new Set(), wiringChecks = new Map();
     var usageOverview = global.DeckLabDeviceOverview;
     var renderUsageHistory = usageOverview.mountUsageHistory($('d-usage-history'), fetch);
-    var grid = $('grid'), edgeTimer = null, dragPoint = null;
+    var grid = $('grid');
     var deviceCard = global.DeckLabDeviceCard;
     var renderDirectory = deviceCard.mountDirectory(grid);
-    function stopEdgeScroll() {
-      if (edgeTimer !== null) global.clearInterval(edgeTimer);
-      edgeTimer = null; dragPoint = null;
-    }
-    function edgeStep(position, start, end) {
-      var band = Math.min(48, (end - start) / 4);
-      var depth = position < start + band ? position - start - band : Math.max(0, position - end + band);
-      return band > 0 ? Math.round(24 * Math.max(-1, Math.min(1, depth / band))) : 0;
-    }
-    function scrollAtEdge() {
-      if (!draggedId || !dragPoint) return stopEdgeScroll();
-      var rect = grid.getBoundingClientRect(), left = grid.scrollLeft, top = grid.scrollTop;
-      var dx = grid.scrollWidth > grid.clientWidth ? edgeStep(dragPoint.clientX, rect.left, rect.left + grid.clientWidth) : 0;
-      var dy = grid.scrollHeight > grid.clientHeight ? edgeStep(dragPoint.clientY, rect.top, rect.top + grid.clientHeight) : 0;
-      grid.scrollBy(dx, dy);
-      if (dx || dy) previewGrid(dragPoint, false);
-      if (grid.scrollLeft === left && grid.scrollTop === top) stopEdgeScroll();
-    }
-    function nearGridEdge(event) {
-      var rect = grid.getBoundingClientRect(), x = event.clientX, y = event.clientY;
-      var nearVerticalEdge = grid.scrollHeight > grid.clientHeight && x >= rect.left && x <= rect.right
-        && y >= rect.top - 32 && y <= rect.bottom + 32;
-      var nearHorizontalEdge = grid.scrollWidth > grid.clientWidth && y >= rect.top && y <= rect.bottom
-        && x >= rect.left - 32 && x <= rect.right + 32;
-      return nearVerticalEdge || nearHorizontalEdge;
-    }
+    var reorder = global.DeckLabDeviceOrder.mount(grid, {
+      order: function () { return visibleOrder; },
+      card: cardAt,
+      paint: paintDirectory,
+      commit: applyVisibleOrder,
+      refresh: function (id) {
+        renderDevices(lastDevices);
+        if (id) focusOrder(id);
+      }
+    });
     try {
       var savedOrder = JSON.parse(global.localStorage && global.localStorage.getItem(orderStorageKey) || 'null');
       if (savedOrder && savedOrder.version === 1 && Array.isArray(savedOrder.ids)) {
@@ -160,12 +141,11 @@
     }
     function cardAt(id) { return rowViews.get(id)?.node; }
     function paintDirectory() {
-      var order = dragPreview || visibleOrder;
-      renderDirectory(order.map(function (id) { return rowViews.get(id).props; }),
-        emptyMessage, selKey, draggedId);
+      renderDirectory(reorder.order().map(function (id) { return rowViews.get(id).props; }),
+        emptyMessage, selKey, reorder.dragging());
     }
-    function focusOrder(id, preventScroll) {
-      cardAt(id)?.focus({preventScroll: Boolean(preventScroll)});
+    function focusOrder(id) {
+      cardAt(id)?.focus();
     }
     function applyVisibleOrder(next, id) {
       // Start a manual move from the order on screen, including filtered-out
@@ -176,174 +156,6 @@
       deviceOrder = deviceOrder.map(function (item) { return present.has(item) ? reordered[cursor++] : item; });
       manualOrder = true;
       saveOrder(); renderDevices(lastDevices); focusOrder(id);
-    }
-    function moveDevice(id, direction) {
-      var index = visibleOrder.indexOf(id), target = index + direction;
-      if (index < 0 || target < 0 || target >= visibleOrder.length) return;
-      var next = visibleOrder.slice(), swapped = next[target];
-      next[target] = id; next[index] = swapped;
-      applyVisibleOrder(next, id);
-    }
-    function finishDrag() {
-      var id = draggedId;
-      stopEdgeScroll(); grid.classList.remove('reordering');
-      draggedId = ''; dragPreview = null;
-      dragAnimations.forEach(function (animation) { animation.cancel(); }); dragAnimations = [];
-      if (renderAfterDrag || id) {
-        renderAfterDrag = false; renderDevices(lastDevices); focusOrder(id);
-      }
-    }
-    function previewDrag(card, event, animate) {
-      if (!draggedId || card.dataset.orderId === draggedId) return;
-      if (!cardAt(draggedId)) return;
-      var next = (dragPreview || visibleOrder).filter(function (id) { return id !== draggedId; });
-      var target = next.indexOf(card.dataset.orderId);
-      if (target < 0) return;
-      var rect = card.getBoundingClientRect();
-      // The sidebar is vertical; overview grids and mobile strips can have
-      // several cards on one row. Use the corresponding insertion midpoint.
-      var horizontal = visibleOrder.some(function (id) {
-        var other = cardAt(id).getBoundingClientRect();
-        return id !== card.dataset.orderId && Math.abs(other.top - rect.top) < 2 && Math.abs(other.left - rect.left) > 2;
-      });
-      var after = horizontal && typeof event.clientX === 'number' && event.clientY >= rect.top && event.clientY <= rect.bottom
-        ? event.clientX > rect.left + rect.width / 2 : event.clientY > rect.top + rect.height / 2;
-      if (after) target++;
-      next.splice(target, 0, draggedId);
-      if (JSON.stringify(next) === JSON.stringify(dragPreview || visibleOrder)) return;
-      var before = {};
-      if (animate !== false) visibleOrder.forEach(function (id) { before[id] = cardAt(id).getBoundingClientRect(); });
-      dragAnimations.forEach(function (animation) { animation.cancel(); }); dragAnimations = [];
-      dragPreview = next;
-      paintDirectory();
-      if (animate === false || global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      visibleOrder.forEach(function (id) {
-        var node = cardAt(id), end = node.getBoundingClientRect(), start = before[id];
-        if (id === draggedId || !node.animate || start.left === end.left && start.top === end.top) return;
-        dragAnimations.push(node.animate([
-          { transform: 'translate(' + (start.left - end.left) + 'px,' + (start.top - end.top) + 'px)' },
-          { transform: 'translate(0,0)' }
-        ], { duration: 140, easing: 'cubic-bezier(.2,.7,.2,1)' }));
-      });
-    }
-    function commitDrag() {
-      if (!draggedId) return;
-      var moving = draggedId, next = (dragPreview || visibleOrder).slice();
-      if (JSON.stringify(next) === JSON.stringify(visibleOrder)) { finishDrag(); return; }
-      stopEdgeScroll(); grid.classList.remove('reordering');
-      draggedId = ''; dragPreview = null; renderAfterDrag = false;
-      dragAnimations.forEach(function (animation) { animation.cancel(); }); dragAnimations = [];
-      applyVisibleOrder(next, moving);
-    }
-    function previewGrid(event, animate) {
-      if (insideRect(event, cardAt(draggedId).getBoundingClientRect())) return;
-      var closest = null, distance = Infinity;
-      visibleOrder.forEach(function (id) {
-        if (id === draggedId) return;
-        var card = cardAt(id), r = card.getBoundingClientRect();
-        var dx = Math.max(r.left - event.clientX, 0, event.clientX - r.right);
-        var dy = Math.max(r.top - event.clientY, 0, event.clientY - r.bottom);
-        if (dx * dx + dy * dy < distance) { closest = card; distance = dx * dx + dy * dy; }
-      });
-      if (closest) previewDrag(closest, event, animate);
-    }
-    function insideRect(point, rect) {
-      return point.clientX >= rect.left && point.clientX <= rect.right &&
-        point.clientY >= rect.top && point.clientY <= rect.bottom;
-    }
-    function placeDragLabel(point) {
-      dragLabel.style.left = Math.max(4, Math.min(point.clientX + 12, global.innerWidth - dragLabel.offsetWidth - 4)) + 'px';
-      dragLabel.style.top = Math.max(4, Math.min(point.clientY + 16, global.innerHeight - dragLabel.offsetHeight - 4)) + 'px';
-    }
-    function startPress(card, point, kind, pointerId) {
-      suppressClick = false;
-      if (press || visibleOrder.length < 2) return;
-      var hold = {kind: kind, pointerId: pointerId, x: point.clientX, y: point.clientY};
-      press = hold;
-      hold.timer = global.setTimeout(function () {
-        if (press !== hold) return;
-        draggedId = card.dataset.orderId;
-        suppressClick = true;
-        grid.classList.toggle('reordering', true);
-        paintDirectory();
-        dragLabel = document.createElement('div');
-        dragLabel.className = 'device-drag-preview';
-        dragLabel.dataset.i18nIgnore = '';
-        dragLabel.setAttribute('aria-hidden', 'true');
-        dragLabel.textContent = card.dataset.dragLabel;
-        document.body.appendChild(dragLabel);
-        placeDragLabel({clientX: hold.x, clientY: hold.y});
-      }, 350);
-    }
-    function endPress(point) {
-      if (!press) return;
-      global.clearTimeout(press.timer);
-      press = null;
-      if (draggedId) {
-        dragLabel.remove(); dragLabel = null;
-        if (point && (insideRect(point, grid.getBoundingClientRect()) || nearGridEdge(point))) commitDrag();
-        else finishDrag();
-      } else if (renderAfterDrag) {
-        // Keep the original element until the browser dispatches a tap's click.
-        global.setTimeout(function () {
-          if (!press && renderAfterDrag) {
-            renderAfterDrag = false;
-            renderDevices(lastDevices);
-          }
-        }, 0);
-      }
-    }
-    function movePress(point, event) {
-      if (!draggedId) {
-        if (Math.hypot(point.clientX - press.x, point.clientY - press.y) > 8) endPress();
-        return;
-      }
-      event.preventDefault();
-      placeDragLabel(point);
-      if (!insideRect(point, grid.getBoundingClientRect()) && !nearGridEdge(point)) return stopEdgeScroll();
-      previewGrid(point);
-      dragPoint = {clientX: point.clientX, clientY: point.clientY};
-      if (edgeTimer === null && nearGridEdge(point)) edgeTimer = global.setInterval(scrollAtEdge, 24);
-    }
-    document.addEventListener('pointermove', function (event) {
-      if (press?.kind === 'pointer' && press.pointerId === event.pointerId) movePress(event, event);
-    });
-    document.addEventListener('pointerup', function (event) {
-      if (press?.kind === 'pointer' && press.pointerId === event.pointerId) endPress(event);
-    });
-    document.addEventListener('pointercancel', function (event) {
-      if (press?.kind === 'pointer' && press.pointerId === event.pointerId) endPress();
-    });
-    function continuedTouch(event) {
-      return press?.kind === 'touch' && Array.from(event.changedTouches).find(function (touch) {
-        return touch.identifier === press.pointerId;
-      });
-    }
-    grid.addEventListener('touchmove', function (event) {
-      if (press?.kind === 'touch' && event.touches.length !== 1) return endPress();
-      var touch = continuedTouch(event);
-      if (touch) movePress(touch, event);
-    }, {passive: false});
-    grid.addEventListener('touchend', function (event) {
-      var touch = continuedTouch(event);
-      if (!touch) return;
-      if (draggedId) event.preventDefault();
-      endPress(touch);
-    }, {passive: false});
-    grid.addEventListener('touchcancel', function (event) {
-      if (continuedTouch(event)) endPress();
-    });
-    document.addEventListener('keydown', function (event) {
-      if (press && event.key === 'Escape') { endPress(); event.preventDefault(); }
-    });
-    global.addEventListener('blur', function () { endPress(); });
-    function orderKeys(event, id) {
-      if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-        event.preventDefault(); event.stopPropagation();
-        moveDevice(id, event.key === 'ArrowUp' ? -1 : 1);
-        return true;
-      }
-      return false;
     }
     function describeWiring(device) {
       var rows = device?.usb_wiring;
@@ -393,7 +205,7 @@
     }
     function bindCard(card, id) {
       card.addEventListener('click', function (e) {
-        if (suppressClick && e.detail !== 0) { suppressClick = false; e.preventDefault(); return; }
+        if (reorder.ignoreClick(e)) return;
         var selection = global.getSelection?.();
         if (e.detail && e.target?.closest?.('.device-output-line') && selection && !selection.isCollapsed &&
             card.contains(selection.anchorNode)) return;
@@ -401,23 +213,11 @@
         if (board) options.open(board.key);
       });
       card.addEventListener('keydown', function (e) {
-        if (press || (e.target && e.target !== card)) return;
-        if (orderKeys(e, id)) return;
+        if (reorder.pressed() || (e.target && e.target !== card)) return;
+        if (reorder.handleKey(e, id)) return;
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); }
       });
-      card.addEventListener('pointerdown', function (e) {
-        if (e.target?.closest?.('button, .device-output-line span')) return;
-        if (e.isPrimary && e.button === 0 && e.pointerType !== 'touch') startPress(card, e, 'pointer', e.pointerId);
-      });
-      card.addEventListener('touchstart', function (e) {
-        if (e.target?.closest?.('button, .device-output-line span')) return;
-        if (e.touches.length !== 1) return endPress();
-        var touch = e.changedTouches[0];
-        startPress(card, touch, 'touch', touch.identifier);
-      }, {passive: true});
-      card.addEventListener('contextmenu', function (e) {
-        if (press?.kind === 'touch' || draggedId) e.preventDefault();
-      });
+      reorder.bind(card);
     }
     function createRow(id) {
       var view = {};
@@ -469,8 +269,7 @@
     }
     function renderDevices(list) {
       updateOverview(list);
-      if (press) { renderAfterDrag = true; return; }
-      renderAfterDrag = false;
+      if (reorder.deferRefresh()) return;
       reconcileOrder(list);
       var query = searchText.trim().toLowerCase();
       var filter = statusFilter;
@@ -636,7 +435,7 @@
       if (lastDevices.length) renderDevices(lastDevices);
     });
     function jump(direction, position) {
-      if (draggedId || !visibleOrder.length) return false;
+      if (reorder.dragging() || !visibleOrder.length) return false;
       var current = visibleOrder.findIndex(function (id) { return cardAt(id).dataset.key === selKey; });
       var count = visibleOrder.length;
       var index = position != null ? position : current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;

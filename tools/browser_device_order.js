@@ -54,6 +54,12 @@ let chrome,ws;
     await rpc('Input.dispatchMouseEvent', {type:'mouseMoved', x, y});
     await rpc('Input.dispatchMouseEvent', {type:'mousePressed', x, y, button:'left', buttons:1, clickCount:1});
     await waitFor('document.querySelector("#grid").classList.contains("reordering")');
+    assert.equal(await evaluate(`(() => {
+      const labels = document.querySelectorAll('.device-drag-preview');
+      const selected = document.querySelector('#grid>.order-dragging');
+      return labels.length === 1 && labels[0].textContent === selected.dataset.dragLabel &&
+        labels[0].getAttribute('aria-hidden') === 'true' && getComputedStyle(labels[0]).pointerEvents === 'none';
+    })()`), true, 'the floating label identifies exactly the held card and does not intercept input');
   }
   async function hover(x, y) {
     await rpc('Input.dispatchMouseEvent', {type:'mouseMoved', x, y, button:'left', buttons:1});
@@ -66,6 +72,8 @@ let chrome,ws;
     }
     await rpc('Input.dispatchMouseEvent', {type:'mouseReleased', x, y, button:'left', buttons:0, clickCount:1});
     await delay(200);
+    assert.equal(await evaluate('document.querySelectorAll(".device-drag-preview").length'), 0,
+      'release and cancellation both remove the Preact preview');
   }
   await rpc('Runtime.enable');await rpc('Page.enable');await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:1200,deviceScaleFactor:1,mobile:false});
   await waitFor('document.querySelectorAll("#grid>.dev").length===4');
@@ -125,6 +133,6 @@ let chrome,ws;
   await waitFor('g.scrollLeft+g.clientWidth>=g.scrollWidth-1 && g.lastElementChild.dataset.key==="J"');
   await release(strip.right,strip.y);assert.equal((await order()).at(-1),'J');
   assert.equal(await evaluate('window.unexpectedSelection===true'),false);assert.deepEqual(errors,[]);
-  fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({long_press_mouse_drag:true,live_neighbor_movement:true,drop_persisted:true,cancel_rolled_back:true,poll_preserved_dom:true,edge_scroll_first_and_last:true,edge_scroll_cancel:true,horizontal_edge_scroll:true,horizontal_grid:true,fixtures_only:true},null,2)+'\n');
+  fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({long_press_mouse_drag:true,floating_label_tracks_card_and_cleans_up:true,live_neighbor_movement:true,drop_persisted:true,cancel_rolled_back:true,poll_preserved_dom:true,edge_scroll_first_and_last:true,edge_scroll_cancel:true,horizontal_edge_scroll:true,horizontal_grid:true,fixtures_only:true},null,2)+'\n');
   console.log('Device long-press drag passed: live insertion, neighbor movement, drop, cancellation, polling, vertical and horizontal edge scrolling.');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{if(ws)ws.close();if(chrome)await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
