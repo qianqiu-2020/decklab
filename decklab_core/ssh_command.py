@@ -151,7 +151,9 @@ def serial_ssh_identity(device, actor, client, connection):
 
 
 def board_login(manager, device, serial, login=None):
-    saved = manager.store.get_ssh_credentials(serial)
+    owner = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+    saved = (owner.board_ssh_login(serial) if getattr(owner, 'supports_transfer', False)
+             else manager.store.get_ssh_credentials(serial))
     if saved:
         user, password = saved['ssh_user'], saved['ssh_password']
     elif login is not None:

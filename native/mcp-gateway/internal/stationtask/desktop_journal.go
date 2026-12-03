@@ -81,6 +81,10 @@ func recordDesktopActivity(ctx context.Context, db *sql.Conn, a desktopActivity)
 		len(a.Detail) > 2048 || (a.Action != "desktop-connection" && a.Action != "desktop-adb") {
 		return false, &QueueFailure{400, "invalid desktop activity"}
 	}
+	return recordTaskActivity(ctx, db, a)
+}
+
+func recordTaskActivity(ctx context.Context, db *sql.Conn, a desktopActivity) (bool, error) {
 	row, err := db.ExecContext(ctx, `INSERT INTO events (serial,ts,actor,action,detail)
 		SELECT serial,?,?,?,? FROM boards WHERE serial=?`, desktopJournalTime(), a.Actor, a.Action, a.Detail, a.Serial)
 	if err != nil {

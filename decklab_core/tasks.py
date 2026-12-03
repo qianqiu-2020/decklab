@@ -1026,12 +1026,15 @@ class TaskManager:
             raise TaskError('invalid worker limit')
         self.registry_owner = registry_owner
         if registry_owner is None:
-            self.store = self._desktop_store = TaskStore(store)
+            self.store = self._desktop_store = self.transfer_store = TaskStore(store)
         else:
             if store is not None:
                 raise ValueError('native task runtime cannot attach a Python registry')
             registry_owner.claim_task_runtime()
-            self._desktop_store = None
+            self._desktop_store = self.transfer_store = None
+            if getattr(registry_owner, 'supports_transfer', False):
+                from .native_transfer_tasks import NativeTransferTaskStore
+                self.transfer_store = NativeTransferTaskStore(registry_owner)
             if registry_owner.supports_desktop:
                 from .native_desktop_tasks import NativeDesktopTaskStore
                 self._desktop_store = NativeDesktopTaskStore(registry_owner)
@@ -1074,6 +1077,7 @@ class TaskManager:
             raise TaskError('task runner must be callable')
         with self._lock:
             self._check_actor(actor)
+            context_store = self._desktop_store
             if self.registry_owner is None:
                 action, task_id = self._admit(actor, request_id, input_digest)
                 if action == 'replay':
@@ -1081,19 +1085,25 @@ class TaskManager:
                 run = self._execution_runner(run, actor, client_id)
                 self.store.create(kind, actor, client_id, targets, request_id, input_digest, flash_target, task_id=task_id)
             else:
-                if (not self.registry_owner.supports_desktop or kind != 'desktop-input'
-                        or flash_target is not None or not tracks_outcome):
+                args = (actor, client_id, targets, request_id, input_digest,
+                        len(self._active), self.max_active, self._closing)
+                if flash_target is not None or not tracks_outcome:
                     raise TaskError('task kind is not supported by the native registry runtime', 503)
-                task_id, replayed = self._desktop_store.accept(actor, client_id, targets, request_id, input_digest,
-                                                              len(self._active), self.max_active, self._closing)
+                if kind in FILE_TRANSFER_TASK_KINDS and self.transfer_store is not None:
+                    context_store = self.transfer_store
+                    task_id, replayed = context_store.accept(kind, *args)
+                elif kind == 'desktop-input' and self._desktop_store is not None:
+                    task_id, replayed = context_store.accept(*args)
+                else:
+                    raise TaskError('task kind is not supported by the native registry runtime', 503)
                 if replayed:
                     return self.store.get(task_id)
                 try:
                     run = self._execution_runner(run, actor, client_id)
                 except Exception:
-                    self._record_failure(task_id, 'worker could not start', False, False, store=self._desktop_store)
+                    self._record_failure(task_id, 'worker could not start', False, False, store=context_store)
                     raise
-            context = TaskContext(task_id, self._desktop_store, lambda: self._check_actor(actor), tracks_outcome)
+            context = TaskContext(task_id, context_store, lambda: self._check_actor(actor), tracks_outcome)
             worker = threading.Thread(target=self._run, args=(context, run), daemon=True)
             self._active[task_id] = (context, worker)
             try:

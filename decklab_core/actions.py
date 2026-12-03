@@ -209,6 +209,7 @@ class DeviceActions:
                 return response(409, {'ok': False, 'error': str(error)})
 
         if action.startswith('file-transfer/'):
+            from .transfer_tasks import record_transfer_activity
             action = action.rsplit('/', 1)[-1]
             if action not in ('start', 'chunk', 'batch', 'finish', 'abort'):
                 return response(404, {'ok': False, 'error': 'unknown transfer action'})
@@ -220,7 +221,7 @@ class DeviceActions:
                         actor=actor, size=payload.get('size'),
                         overwrite=payload.get('overwrite') is True)
                     if d.serial:
-                        self.manager.store.event(d.serial, actor, 'file-transfer-start',
+                        record_transfer_activity(self.manager, d.serial, actor, 'file-transfer-start',
                                         '%s %s (%s bytes)' % (result['direction'], result['path'], result['size']))
                 elif action == 'chunk':
                     result = d.file_transfer.chunk(str(payload.get('id') or ''), connection_id,
@@ -231,13 +232,13 @@ class DeviceActions:
                 elif action == 'finish':
                     result = d.file_transfer.finish(str(payload.get('id') or ''), connection_id)
                     if d.serial:
-                        self.manager.store.event(d.serial, actor, 'file-transfer-finish',
+                        record_transfer_activity(self.manager, d.serial, actor, 'file-transfer-finish',
                                         '%s %s (%s bytes, sha256 %s)' % (
                                             result['direction'], result['path'], result['size'], result['sha256']))
                 else:
                     result = d.file_transfer.abort(str(payload.get('id') or ''), connection_id)
                     if d.serial:
-                        self.manager.store.event(d.serial, actor, 'file-transfer-abort', result['id'])
+                        record_transfer_activity(self.manager, d.serial, actor, 'file-transfer-abort', result['id'])
                 return response(200, dict(result, ok=True))
             except TransferError as error:
                 return response(error.status, {'ok': False, 'error': str(error)})

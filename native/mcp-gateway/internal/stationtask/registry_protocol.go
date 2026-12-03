@@ -55,6 +55,7 @@ type registryReply struct {
 	Activity   *stationActivity        `json:"activity,omitempty"`
 	Artifact   *artifactJournalReply   `json:"artifact_journal,omitempty"`
 	Usage      *boardUsageReply        `json:"board_usage,omitempty"`
+	Login      *boardSSHLogin          `json:"board_ssh_login,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -70,17 +71,22 @@ type desktopRegistryHandlers struct {
 }
 
 type boardRegistryHandlers struct {
-	accept    func(context.Context, boardAdmission) (desktopAdmissionResult, error)
-	change    func(context.Context, boardTransition) (bool, error)
-	lease     func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
-	match     func(context.Context, boardRequestMatch) (*string, error)
-	fence     func(context.Context, string) (bool, error)
-	stopped   func(context.Context, string) (bool, error)
-	directory func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
-	identity  func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
-	activity  func(context.Context) (stationActivity, error)
-	artifact  func(context.Context, artifactJournalRequest) (artifactJournalReply, error)
-	usage     func(context.Context, boardUsageRequest) (boardUsageReply, error)
+	accept         func(context.Context, boardAdmission) (desktopAdmissionResult, error)
+	change         func(context.Context, boardTransition) (bool, error)
+	lease          func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
+	match          func(context.Context, boardRequestMatch) (*string, error)
+	fence          func(context.Context, string) (bool, error)
+	stopped        func(context.Context, string) (bool, error)
+	directory      func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
+	identity       func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
+	activity       func(context.Context) (stationActivity, error)
+	artifact       func(context.Context, artifactJournalRequest) (artifactJournalReply, error)
+	acceptTransfer func(context.Context, transferAdmission) (desktopAdmissionResult, error)
+	changeTransfer func(context.Context, transferTransition) (bool, error)
+	matchTransfer  func(context.Context, boardRequestMatch) (*string, error)
+	recordTransfer func(context.Context, desktopActivity) (bool, error)
+	boardLogin     func(context.Context, string) (*boardSSHLogin, error)
+	usage          func(context.Context, boardUsageRequest) (boardUsageReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -180,6 +186,23 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 		}
 	}
+	if desktopEnabled && boardEnabled {
+		board.acceptTransfer = func(ctx context.Context, request transferAdmission) (desktopAdmissionResult, error) {
+			return acceptTransfer(ctx, conn, request)
+		}
+		board.changeTransfer = func(ctx context.Context, request transferTransition) (bool, error) {
+			return changeTransfer(ctx, conn, request)
+		}
+		board.matchTransfer = func(ctx context.Context, request boardRequestMatch) (*string, error) {
+			return matchTransferRequest(ctx, conn, request)
+		}
+		board.recordTransfer = func(ctx context.Context, activity desktopActivity) (bool, error) {
+			return recordTransferActivity(ctx, conn, activity)
+		}
+		board.boardLogin = func(ctx context.Context, serial string) (*boardSSHLogin, error) {
+			return readBoardSSHLogin(ctx, conn, serial)
+		}
+	}
 	return serveRegistryWithRuntime(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {
 		return ReadReceipt(ctx, conn, query)
 	}, func(ctx context.Context, request QueueRequest) (bool, error) {
@@ -193,6 +216,7 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		}
 		switch {
 		case kind == desktopTaskKind && desktopEnabled:
+		case transferTaskKind(kind) && desktopEnabled && boardEnabled:
 		case kind == adbBoardTask && boardEnabled:
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
 				return false, err
@@ -200,7 +224,7 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		default:
 			return false, &QueueFailure{404, "task not found"}
 		}
-		// Both execution handlers persist dispatch separately from claiming.
+		// These execution handlers persist dispatch separately from claiming.
 		if request.Operation == "claim" {
 			request.TracksOutcome = true
 		}
@@ -255,7 +279,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			return errRegistryFrame
 		}
 		header, err := parseRegistryHeader(line)
-		largeBoardFrame := header.Operation == "board-state" || header.Operation == "board-identity"
+		largeBoardFrame := header.Operation == "board-state" || header.Operation == "board-identity" || header.Operation == "transfer-state"
 		if err != nil || header.Sequence <= previous || (len(line) > MaxRegistryRequestBytes && !largeBoardFrame) {
 			return errRegistryFrame
 		}
@@ -524,6 +548,71 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		result, err := board.usage(ctx, req.boardUsageRequest)
 		if err == nil {
 			reply.Usage = &result
+		}
+		return mutationReply(ctx, reply, err)
+	case "accept-transfer":
+		var req struct {
+			registryHeader
+			transferAdmission
+		}
+		if board == nil || board.acceptTransfer == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		accepted, err := board.acceptTransfer(ctx, req.transferAdmission)
+		if err == nil {
+			reply.TaskID, reply.Replayed = accepted.TaskID, &accepted.Replayed
+		}
+		return mutationReply(ctx, reply, err)
+	case "transfer-state":
+		var req struct {
+			registryHeader
+			transferTransition
+		}
+		if board == nil || board.changeTransfer == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		changed, err := board.changeTransfer(ctx, req.transferTransition)
+		if err == nil {
+			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
+	case "match-transfer-request":
+		var req struct {
+			registryHeader
+			boardRequestMatch
+		}
+		if board == nil || board.matchTransfer == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		id, err := board.matchTransfer(ctx, req.boardRequestMatch)
+		if err == nil {
+			reply.BoardMatch = &boardRequestMatchReply{TaskID: id}
+		}
+		return mutationReply(ctx, reply, err)
+	case "transfer-activity":
+		var req struct {
+			registryHeader
+			desktopActivity
+		}
+		if board == nil || board.recordTransfer == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		changed, err := board.recordTransfer(ctx, req.desktopActivity)
+		if err == nil {
+			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
+	case "board-ssh-login":
+		var req struct {
+			registryHeader
+			Serial string `json:"serial"`
+		}
+		if board == nil || board.boardLogin == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		login, err := board.boardLogin(ctx, req.Serial)
+		if err == nil {
+			reply.Login = login
 		}
 		return mutationReply(ctx, reply, err)
 	case "board-directory":

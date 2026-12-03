@@ -25,7 +25,7 @@ EXIT_TIMEOUT = 3
 _ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404: 'task not found',
            409: 'task request conflict', 413: 'task query response too large'}
 _INPUT_ERRORS = {'invalid task query', 'invalid task actor', 'invalid flash request ID', 'invalid task pagination',
-                 'invalid task target serial', 'invalid flash target filter', 'invalid task connection',
+                 'invalid task target serial', 'invalid flash target filter', 'invalid task connection', 'invalid file transfer task', 'invalid file transfer task transition',
                  'select a task ID or request ID, not both', 'invalid fleet allocation'}
 _BOARD_DENIALS = frozenset((
     'execution lease is stale', 'execution lease requires recovery', 'board execution is owned by another client',
@@ -166,6 +166,10 @@ class NativeRegistryOwner:
     def supports_board(self):
         return self._runtime in ('board', 'station')
 
+    @property
+    def supports_transfer(self):
+        return self._runtime == 'station'
+
     def claim_task_runtime(self):
         with self._lock:
             if (self._runtime is None or self._runtime_taken or self._closed
@@ -246,7 +250,7 @@ class NativeRegistryOwner:
             frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
-        limit = MAX_BOARD_STATE if request['operation'] in ('board-state', 'board-identity') else MAX_REQUEST
+        limit = MAX_BOARD_STATE if request['operation'] in ('board-state', 'board-identity', 'transfer-state') else MAX_REQUEST
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -286,7 +290,7 @@ class NativeRegistryOwner:
                 if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
-                                                    'accept-desktop', 'desktop-state'):
+                                                    'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
                     detail = reply.get('detail')
                     raise TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
                                     else 'board execution lease or resource unavailable', 423)
@@ -306,31 +310,31 @@ class NativeRegistryOwner:
                     if not (known_input or known_conflict or known_identity or missing_alias_board):
                         detail = _ERRORS[status]
                     raise TaskError(detail, status)
-                if status == 429 and operation in ('accept-desktop', 'accept-board'):
+                if status == 429 and operation in ('accept-desktop', 'accept-board', 'accept-transfer'):
                     raise TaskError('too many active tasks', 429)
-                if status == 503 and operation in ('accept-desktop', 'accept-board') and reply.get('detail') in (
+                if status == 503 and operation in ('accept-desktop', 'accept-board', 'accept-transfer') and reply.get('detail') in (
                         'collector is stopping', 'task service is stopping'):
                     raise TaskError('collector is stopping', 503)
                 if status != 200:
                     if mutates:
                         self._abort()
                     raise _unavailable()
-                if operation in ('accept-desktop', 'accept-board'):
+                if operation in ('accept-desktop', 'accept-board', 'accept-transfer'):
                     task_id = reply.get('task_id')
                     if (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
                             or type(reply.get('replayed')) is not bool):
                         self._abort()
                 elif (operation in ('claim', 'cancel', 'desktop-state', 'board-state', 'fence-board-actor',
-                                    'recover-operation')
+                                    'recover-operation', 'transfer-state')
                       and type(reply.get('changed')) is not bool):
                     self._abort()
                 elif operation == 'actor-stopped' and type(reply.get('stopped')) is not bool:
                     self._abort()
                 elif operation == 'desktop-identity-conflict' and type(reply.get('identity_conflict')) is not bool:
                     self._abort()
-                elif operation == 'desktop-activity' and reply.get('changed') is not True:
+                elif operation in ('desktop-activity', 'transfer-activity') and reply.get('changed') is not True:
                     self._abort()
-                elif operation == 'match-board-request':
+                elif operation in ('match-board-request', 'match-transfer-request'):
                     task_id = reply.get('task_id')
                     if task_id is not None and (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)):
                         self._abort()
@@ -449,6 +453,37 @@ class NativeRegistryOwner:
                 raise RegistryOutcomeUnknown(None, 'artifact')
             raise _unavailable()
         return reply
+
+    def _require_transfer_runtime(self):
+        if not self.supports_transfer or not self._runtime_taken:
+            raise _unavailable()
+
+    def accept_transfer(self, **request):
+        self._require_transfer_runtime()
+        reply = self._call('accept-transfer', request, mutates=True)
+        return reply['task_id'], reply['replayed']
+
+    def match_transfer_request(self, actor, request_id, input_digest):
+        self._require_transfer_runtime()
+        return self._call('match-transfer-request', dict(actor=actor, request_id=request_id,
+                                                         input_digest=input_digest)).get('task_id')
+
+    def transfer_state(self, task_id, event, **document):
+        self._require_transfer_runtime()
+        return self._call('transfer-state', dict(document, task_id=task_id, event=event), mutates=True)['changed']
+
+    def record_transfer_activity(self, serial, actor, action, detail):
+        self._require_transfer_runtime()
+        self._call('transfer-activity', dict(serial=serial, actor=actor, action=action, detail=detail), mutates=True)
+
+    def board_ssh_login(self, serial):
+        self._require_transfer_runtime()
+        login = self._call('board-ssh-login', {'serial': serial}).get('board_ssh_login')
+        if login is not None and (not isinstance(login, dict) or set(login) != {'ssh_user', 'ssh_password', 'revision'}
+                                  or not all(isinstance(login[field], str) for field in ('ssh_user', 'ssh_password'))
+                                  or type(login['revision']) is not int):
+            raise _unavailable()
+        return login
 
     def accept_board(self, **request):
         self._require_board_runtime()

@@ -292,7 +292,7 @@ def transfer_shell(manager, device, actor, client_id, channel, check):
     if channel not in ('adb', 'ssh'):
         raise TaskError('文件通道必须是 ADB 或 SSH')
     serial, connection, stop = device.serial, device.connection_id, device.stop
-    if not serial or manager.store.has_conflict(serial):
+    if not serial or (getattr(manager, 'board_registry', None) or manager.store).has_conflict(serial):
         raise TaskError(f'{channel.upper()} 文件传输需要已识别且身份无冲突的板卡', 409)
     check()
     executable = platform_tools.adb_executable()

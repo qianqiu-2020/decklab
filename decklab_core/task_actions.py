@@ -4,7 +4,7 @@ from .actions import DeviceActions, validate_identify_request
 from .results import response
 from .api_contract import BASE_TASK_KINDS
 from .board_links import task_handler
-from .tasks import TaskCancelled, TaskError
+from .tasks import FILE_TRANSFER_TASK_KINDS, TaskCancelled, TaskError
 from .transactions import transactions_for, TransactionError
 from .transfer_tasks import TransferCopy, TransferFile
 from .file_transfer import TransferError
@@ -34,9 +34,11 @@ class TaskActions:
                 raise TaskError('JSON object required')
             kind = payload.get('kind')
             reader = self._receipt_reader()
+            transfer = kind in FILE_TRANSFER_TASK_KINDS
             if reader is not None:
                 writer = getattr(self.tasks, 'registry_owner', None)
-                if reader is not writer or not writer.supports_board or kind != 'adb-command':
+                board_task = kind == 'adb-command' and getattr(writer, 'supports_board', False)
+                if reader is not writer or not (board_task or transfer and getattr(writer, 'supports_transfer', False)):
                     raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:
                 raise TaskError('unsupported task kind')
@@ -85,8 +87,9 @@ class TaskActions:
                 # execution lease proofs, only enter a private HMAC in memory.
                 document = {key: value for key, value in payload.items()
                             if key not in ('request_id', 'actor', 'client_id', 'key', 'to_key')}
-                input_digest = self.tasks.store.request_digest(document)
-                previous = self.tasks.store.find_request(actor, request_id, input_digest)
+                store = self.tasks.transfer_store if transfer else self.tasks.store
+                input_digest = store.request_digest(document)
+                previous = store.find_request(actor, request_id, input_digest)
                 if previous is not None:
                     return response(202, {'ok': True, 'task': self.tasks.store.get(previous)})
             submission = dict(request_id=request_id, input_digest=input_digest, tracks_outcome=True)

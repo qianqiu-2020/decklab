@@ -119,12 +119,12 @@ class CommandTransferPort(TransferPort):
                 self.transfer = BinaryFileTransfer(run, self.check)
                 self.stack.callback(self.transfer.close)
                 result = self.transfer.start(**payload)
-                self.manager.store.event(self.serial, self.actor, 'file-transfer-start',
+                record_transfer_activity(self.manager, self.serial, self.actor, 'file-transfer-start',
                     '%s %s %s (%s bytes)' % (self.channel, result['direction'], result['path'], result['size']))
                 return result
 
             result = self.transfer.finish(expected_sha256=payload.get('expected_sha256'))
-            self.manager.store.event(self.serial, self.actor, 'file-transfer-finish',
+            record_transfer_activity(self.manager, self.serial, self.actor, 'file-transfer-finish',
                 '%s %s %s (%s bytes, sha256 %s)' % (
                     self.channel, result['direction'], result['path'], result['size'], result['sha256']))
             self.transfer = None
@@ -152,11 +152,19 @@ class CommandTransferPort(TransferPort):
                 pass
             else:
                 if transfer:
-                    self.manager.store.event(self.serial, self.actor, 'file-transfer-abort',
+                    record_transfer_activity(self.manager, self.serial, self.actor, 'file-transfer-abort',
                                              '%s %s' % (self.channel, transfer['id']))
 
     def close(self):
         self.stack.close()
+
+
+def record_transfer_activity(manager, serial, actor, action, detail):
+    owner = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+    if getattr(owner, 'supports_transfer', False):
+        owner.record_transfer_activity(serial, actor, action, detail)
+    else:
+        manager.store.event(serial, actor, action, detail)
 
 
 def transfer_adapter(channel, serial):

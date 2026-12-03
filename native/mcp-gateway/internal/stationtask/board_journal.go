@@ -171,7 +171,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		var desktopPending bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
 			SELECT 1 FROM tasks t JOIN task_targets x ON x.task_id=t.id
-			WHERE t.kind=? AND t.state IN ('queued','running') AND x.serial=?)`,
+			WHERE t.kind IN (?,'file-upload','file-download','file-copy') AND t.state IN ('queued','running') AND x.serial=?)`,
 			desktopTaskKind, req.Serial).Scan(&desktopPending); err != nil {
 			return reply, err
 		}
@@ -544,7 +544,8 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 			var binding boardTaskBinding
-			if row.Kind != desktopTaskKind || !desktopEnabled {
+			stationTask := desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
+			if !stationTask {
 				if row.Kind != adbBoardTask || !metadata.Valid || !serial.Valid || serial.String == "" ||
 					json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String) {
 					return 0, &QueueFailure{409, "other unfinished tasks require the original registry owner"}
