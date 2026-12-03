@@ -440,6 +440,55 @@ class BoardOwnershipTests(unittest.TestCase):
         self.assert_serial_admission_during_registry_write('session-send', reconnect=True)
         self.assertNotIn('session-send', [row['action'] for row in self.store.events(self.device.serial)])
 
+    def test_unleased_web_reuses_admission_until_the_verified_fd_write(self):
+        maintenance = self.owner.maintenance
+        serial = self.device.serial
+        registry_check = maintenance.check
+
+        def tty_write(path, text, identity, cancel):
+            self.assertEqual(check.call_count, 1)
+            self.assertTrue(maintenance.admitted_web_serial(serial, 'terminal-fixture'))
+            with self.assertRaises(TransactionError) as busy:
+                self.owner.claim(serial, 'fleet/fixture')
+            self.assertEqual(busy.exception.code, 'busy')
+            self.assertFalse(cancel.is_set())
+            self.assertEqual(check.call_count, 2)
+            return True, ''
+
+        with (mock.patch.object(maintenance, 'check', wraps=registry_check) as check,
+              mock.patch('decklab_core.device.write_serial', side_effect=tty_write) as write):
+            status, result = self.send_via_handler(None)
+        self.assertEqual(status, 200, result)
+        self.assertTrue(result['ok'])
+        self.assertEqual(check.call_count, 2)
+        write.assert_called_once()
+        self.assertFalse(maintenance.admitted_web_serial(serial, 'terminal-fixture'))
+        self.assertTrue(any(row['action'] == 'session-send' for row in self.store.events(serial)))
+
+    def test_unleased_web_final_write_rechecks_durable_authority(self):
+        maintenance = self.owner.maintenance
+        original = maintenance.check
+        issued = []
+
+        def check_registry(serial, **options):
+            if check.call_count > 1:
+                raise TransactionError('input-owned', 'fixture revoked', 423)
+            return original(serial, **options)
+
+        def tty_write(path, text, identity, cancel):
+            if cancel.is_set():
+                return False, 'terminal stopped before writing'
+            issued.append(text)
+            return True, ''
+
+        with (mock.patch.object(maintenance, 'check', side_effect=check_registry) as check,
+              mock.patch('decklab_core.device.write_serial', side_effect=tty_write)):
+            status, result = self.send_via_handler(None)
+        self.assertEqual(status, 503, result)
+        self.assertEqual(check.call_count, 2)
+        self.assertFalse(issued)
+        self.assertFalse(any(row['action'] == 'session-send' for row in self.store.events(self.device.serial)))
+
     def test_only_explicit_web_serial_input_uses_registry_contention_admission(self):
         maintenance = self.owner.maintenance
         for action, actor, sid in (('probe', 'web', 'serial'), ('send', 'agent-fixture', 'serial'),

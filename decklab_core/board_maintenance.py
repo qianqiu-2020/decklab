@@ -472,6 +472,12 @@ class BoardMaintenance:
                 cleanup_confirmed=False, phase='preparation-recovery'))
             self.keep_recovery(task_id)
 
+    def admitted_web_serial(self, serial, client_id):
+        if getattr(self._local, 'web_serial_admission', None) != (serial, client_id):
+            return False
+        from .board_ownership import ownership_for
+        return ownership_for(self.manager).unleased_web_client() == client_id
+
     @contextmanager
     def operation(self, serial, allow_parallel=False, *, independent=False, exclusive=False, web_serial_input=False):
         """Fence all board I/O against maintenance and device reconfiguration.
@@ -490,6 +496,14 @@ class BoardMaintenance:
         if key in owned or (resource, False, True) in owned:
             yield
             return
+        # A lease-free Web input already admitted under both locks owns this
+        # ordinary board gate. New leases and maintenance holds require idle.
+        # Device identity, local UART takeover and the final write still check.
+        previous_admission = getattr(self._local, 'web_serial_admission', None)
+        client = None
+        if web_serial_input and not (allow_parallel or independent or exclusive):
+            from .board_ownership import ownership_for
+            client = ownership_for(self.manager).unleased_web_client()
         admission_lock = self.registry_check_locks(True) if web_serial_input else self._lock
         with admission_lock:
             if exclusive:
@@ -508,9 +522,13 @@ class BoardMaintenance:
             if exclusive:
                 self._exclusive[resource] = '正在更改开发板连接或电源状态，请稍后重试'
             owned.add(key)
+            if client is not None:
+                self._local.web_serial_admission = (serial, client)
         try:
             yield
         finally:
+            if client is not None:
+                self._local.web_serial_admission = previous_admission
             with self._lock:
                 owned.remove(key)
                 if exclusive:

@@ -26,14 +26,15 @@ class ConsoleLease:
         self.cancelled = threading.Event()
         self.external_cancel = None
 
-    def check(self):
+    def check(self, *, recheck_registry=False):
         if self.cancelled.is_set() or self.external_cancel is not None and self.external_cancel.is_set():
             raise TransactionError('cancelled', '控制台操作已取消')
         if self.device.connection_id != self.connection_id or self.device.stop is not self.stop:
             raise TransactionError('stale', '设备连接已变化，取消旧操作')
         transactions = self.device.transactions
         if self.kind == 'input' and self.actor == 'web':
-            transactions.check_owner(self.actor, self.client_id, registry_wait_outside_maintenance=True)
+            transactions.check_owner(self.actor, self.client_id, registry_wait_outside_maintenance=True,
+                                     recheck_registry=recheck_registry)
         else:
             transactions.check_owner(self.actor, self.client_id)
         if self.require_open and (self.stop.is_set() or self.device.fd is None):
@@ -43,7 +44,9 @@ class ConsoleLease:
 
     def is_set(self):
         try:
-            self.check()
+            # POSIX transport calls this after verifying its write-only fd and
+            # again on a short write or retry. Always consult durable authority.
+            self.check(recheck_registry=True)
             return False
         except TransactionError:
             return True
@@ -106,10 +109,11 @@ class SerialTransactions:
             except GrantRevoked as error:
                 raise TransactionError(error.code, str(error), error.status) from None
 
-    def check_owner(self, actor, client_id=None, *, include_uart=True, registry_wait_outside_maintenance=False):
+    def check_owner(self, actor, client_id=None, *, include_uart=True, registry_wait_outside_maintenance=False,
+                    recheck_registry=False):
         self._check_actor(actor)
         if registry_wait_outside_maintenance:
-            self.check_maintenance(registry_wait_outside_maintenance=True)
+            self.check_maintenance(registry_wait_outside_maintenance=True, recheck_registry=recheck_registry)
         else:
             self.check_maintenance()
         client_id = self.client_id if client_id is None else client_id
@@ -126,11 +130,15 @@ class SerialTransactions:
             if owner and not self._same(owner, actor, client_id):
                 raise TransactionError('input-owned', '串口输入由 %s 占用；仍可查看输出' % owner['actor'], 423)
 
-    def check_maintenance(self, *, registry_wait_outside_maintenance=False):
+    def check_maintenance(self, *, registry_wait_outside_maintenance=False, recheck_registry=False):
         from .board_maintenance import maintenance_for
         maintenance = maintenance_for(getattr(self.device, 'manager', None))
         if maintenance is not None:
             if registry_wait_outside_maintenance:
+                if (not recheck_registry and self.source_actor == 'web'
+                        and getattr(self._local, 'web_serial_input', False)
+                        and maintenance.admitted_web_serial(self.device.serial, self.client_id)):
+                    return
                 maintenance.check(self.device.serial, registry_wait_outside_maintenance=True)
             else:
                 maintenance.check(self.device.serial)

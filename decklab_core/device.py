@@ -572,7 +572,9 @@ class Device:
         with self.write_lock:
             lease = self.transactions.current
             if lease:
-                lease.check()
+                # COM writes directly through the original handle. POSIX
+                # checks durable authorization again after opening its fd.
+                lease.check(recheck_registry=sys.platform == 'win32')
             if self.stop.is_set() or not self.present or self.fd is None:
                 return False, '设备未打开或已重新枚举'
             if sys.platform == 'win32':

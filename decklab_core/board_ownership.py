@@ -123,6 +123,11 @@ class BoardInputOwnership:
         context = getattr(self.local, 'context', None)
         return context is not None and context[:2] == (actor, client_id)
 
+    def unleased_web_client(self):
+        context = getattr(self.local, 'context', None)
+        if context is not None and context[0] == 'web' and context[2] is None:
+            return context[1]
+
     def wrap_runner(self, run, actor, client_id):
         captured = getattr(self.local, 'context', None)
         proof = captured[2] if captured else None
