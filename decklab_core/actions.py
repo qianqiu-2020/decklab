@@ -94,7 +94,9 @@ class DeviceActions:
                 try:
                     from .board_maintenance import maintenance_for
                     maintenance = maintenance_for(self.manager)
-                    with maintenance.operation(device.serial) if maintenance is not None else nullcontext():
+                    scope = (maintenance.operation(device.serial, exclusive=action == 'switch-mode')
+                             if maintenance is not None else nullcontext())
+                    with scope:
                         if opener:
                             return opener(self.manager, device, payload, actor, on_stage=on_stage, recovery_boot=recovery_boot)
                         return self._dispatch(action, payload, device, actor, on_stage)
@@ -245,7 +247,7 @@ class DeviceActions:
             if mode != 'rebind':
                 return response(400, {'error': 'mode must be rebind'})
             try:
-                with transactions_for(d).begin('usb-recovery', 35, require_open=False):
+                with transactions_for(d).begin('usb-recovery', 35, require_open=False, exclusive_board=True):
                     with d.write_lock:
                         if not d.present or not self.manager._matches(d):
                             return response(409, {'ok': False, 'error': '设备已重新枚举,请刷新后重试'})
