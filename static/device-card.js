@@ -172,13 +172,24 @@
             usage: before?.usageSignature === usageSignature ? before.usage : usageSummary(d, usage, sampledAt, stale, opts),
         };
     }
-    function DeviceRow({ row, selected, dragging }) {
-        const { h } = global.preact;
-        return h('div', {
-            ref: row.ref, className: 'dev' + (row.reachable ? '' : ' offline') + (selected ? ' sel' : '') + (dragging ? ' order-dragging' : ''),
-            tabIndex: 0, role: 'button', title: row.title, 'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
-            'aria-disabled': String(row.ambiguous), 'data-key': row.deviceKey, 'data-order-id': row.id, 'data-drag-label': row.dragLabel,
-        }, h(DeviceCard, { ...row.content, telemetry: row.telemetry }));
+    class DeviceRow extends global.preact.Component {
+        shouldComponentUpdate(next) {
+            const { row, selected, dragging } = this.props;
+            const nextRow = next.row;
+            // The controller reuses display data until a card's contents change.
+            return selected !== next.selected || dragging !== next.dragging || row.id !== nextRow.id ||
+                row.deviceKey !== nextRow.deviceKey || row.title !== nextRow.title || row.reachable !== nextRow.reachable ||
+                row.ambiguous !== nextRow.ambiguous || row.dragLabel !== nextRow.dragLabel || row.ref !== nextRow.ref ||
+                row.content !== nextRow.content || row.telemetry !== nextRow.telemetry;
+        }
+        render({ row, selected, dragging }) {
+            const { h } = global.preact;
+            return h('div', {
+                ref: row.ref, className: 'dev' + (row.reachable ? '' : ' offline') + (selected ? ' sel' : '') + (dragging ? ' order-dragging' : ''),
+                tabIndex: 0, role: 'button', title: row.title, 'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
+                'aria-disabled': String(row.ambiguous), 'data-key': row.deviceKey, 'data-order-id': row.id, 'data-drag-label': row.dragLabel,
+            }, h(DeviceCard, { ...row.content, telemetry: row.telemetry }));
+        }
     }
     function renderDirectory(host, rows, emptyText, selected, dragging) {
         const { h, render } = global.preact;
