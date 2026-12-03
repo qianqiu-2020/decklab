@@ -5,6 +5,7 @@ from pathlib import Path
 import queue
 import secrets
 import subprocess
+import sys
 import threading
 import time
 
@@ -14,6 +15,7 @@ from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError, TASK_
 
 APPLICATION_ID = 0x444C5247
 VERSION = 1
+GUARDED_VERSION = 2
 MAX_REQUEST = 8192
 MAX_BOARD_STATE = 72 << 10
 MAX_REPLY = (20 << 20) + 1
@@ -59,6 +61,7 @@ class NativeRegistryOwner:
         self._schema = schema
         self._runtime = runtime
         self._runtime_taken = False
+        self._guarded = getattr(collector_lock, 'native_attachment', False)
         self._file_identity = None
         self._original_identity = original_identity
         self._proc = self._thread = None
@@ -73,40 +76,58 @@ class NativeRegistryOwner:
         if file is None or file.closed or self._station.path.parent.resolve() != self._base:
             return False
         try:
+            if self._guarded:
+                return self._guard_adapter().guard_matches(file, self._station.path)
             return os.path.samestat(os.fstat(file.fileno()), self._station.path.stat())
         except (OSError, ValueError):
             return False
+
+    @staticmethod
+    def _guard_adapter():
+        if sys.platform == 'linux':
+            from . import native_registry_linux
+            return native_registry_linux
+        if os.name == 'nt':
+            from . import native_registry_windows
+            return native_registry_windows
+        raise OSError('native registry parent guard is unavailable on this platform')
 
     def __enter__(self):
         if self._closed or self._proc is not None or not self._station_held():
             raise _unavailable()
         epoch = secrets.token_hex(16)
+        handles = {}
+        version = GUARDED_VERSION if self._guarded else VERSION
         try:
             self._file_identity = self._path.stat()
             if self._original_identity is not None and not os.path.samestat(
                     self._file_identity, self._original_identity):
                 raise _unavailable()
-            self._proc = subprocess.Popen([str(self._binary), 'station-registry-service', str(self._base)],
-                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                          stderr=subprocess.DEVNULL, close_fds=True)
+            if self._guarded:
+                self._proc, handles = self._guard_adapter().start_worker(self._binary, self._base, self._station.file)
+            else:
+                self._proc = subprocess.Popen([str(self._binary), 'station-registry-service', str(self._base)],
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                              stderr=subprocess.DEVNULL, close_fds=True)
         except OSError:
             self._closed = True
             raise _unavailable() from None
         self._thread = threading.Thread(target=self._exchange, name='native-registry-owner', daemon=True)
         try:
             self._thread.start()
-            request = {'version': VERSION, 'operation': 'attach', 'epoch': epoch,
-                       'application_id': APPLICATION_ID, 'schema': self._schema}
+            request = {'version': version, 'operation': 'attach', 'epoch': epoch,
+                       'application_id': APPLICATION_ID, 'schema': self._schema, **handles}
             if self._runtime is not None:
                 request['runtime'] = self._runtime
             reply = self._dispatch(request, time.monotonic() + TIMEOUT)
-            if (type(reply.get('version')) is not int or reply['version'] != VERSION
+            if (type(reply.get('version')) is not int or reply['version'] != version
                     or reply.get('epoch') != epoch or reply.get('status') != 'ready'
                     or type(reply.get('application_id')) is not int or reply['application_id'] != APPLICATION_ID
                     or type(reply.get('schema')) is not int or reply['schema'] != self._schema
                     or not all(isinstance(reply.get(field), str) and reply[field]
                                for field in ('sqlite', 'sqlite_source_id'))
                     or reply.get('runtime') != self._runtime
+                    or (self._guarded and reply.get('guarded') is not True)
                     or (self._runtime is not None and (type(reply.get('recovered')) is not int
                                                      or reply['recovered'] < 0))
                     or not self._station_held() or not self._same_registry()):
