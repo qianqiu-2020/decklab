@@ -87,15 +87,15 @@
     markdownit?: (options: {html: boolean; linkify: boolean; breaks: boolean}) => Markdown;
   }
   type ButtonId = 'b-device-agent' | 'device-agent-new' | 'device-agent-close' | 'device-agent-send'
-    | 'device-agent-history-toggle' | 'device-agent-more-chats' | 'device-agent-save' | 'device-agent-check'
+    | 'device-agent-history-toggle' | 'device-agent-save' | 'device-agent-check'
     | 'device-agent-runtime-retry'
     | 'device-agent-replay-previous' | 'device-agent-replay-next' | 'device-agent-replay-play';
-  type InputId = 'device-agent-serial' | 'device-agent-commands' | 'device-agent-cases' | 'device-agent-search'
+  type InputId = 'device-agent-serial' | 'device-agent-commands' | 'device-agent-cases'
     | 'device-agent-url' | 'device-agent-key' | 'device-agent-replay-seek';
   interface AgentElement {
     (id: ButtonId): HTMLButtonElement;
     (id: InputId): HTMLInputElement;
-    (id: 'device-agent-desktop' | 'device-agent-source'): HTMLSelectElement;
+    (id: 'device-agent-desktop'): HTMLSelectElement;
     (id: 'device-agent-config' | 'device-agent-replay-events' | 'device-agent-permissions'): HTMLDetailsElement;
     (id: 'device-agent-form' | 'device-agent-config-form'): HTMLFormElement;
     (id: 'device-agent-replay'): HTMLDialogElement;
@@ -107,7 +107,7 @@
   const global = browser as Window & AgentGlobals;
   const {fetch} = global.DeckLabUI;
   const $ = global.DeckLabUI.byId as AgentElement;
-  const {h, render, Fragment} = global.preact;
+  const {h, render, Fragment, Component, createRef} = global.preact;
   const pane = $('device-agent'), toggle = $('b-device-agent'), form = $('device-agent-form');
   const restricted = $('device-agent-restricted'), newChat = $('device-agent-new');
   const heading = $('device-agent-title'), targetLabel = $('device-agent-target'), close = $('device-agent-close');
@@ -115,8 +115,6 @@
   const commands = $('device-agent-commands'), visualCases = $('device-agent-cases');
   const log = $('device-agent-log'), status = $('device-agent-status'), send = $('device-agent-send');
   const history = $('device-agent-history'), historyToggle = $('device-agent-history-toggle');
-  const search = $('device-agent-search'), list = $('device-agent-chat-list'), more = $('device-agent-more-chats');
-  const sourceFilter = $('device-agent-source');
   const settings = $('device-agent-config'), url = $('device-agent-url'), key = $('device-agent-key');
   const runtime = $('device-agent-runtime'), save = $('device-agent-save'), check = $('device-agent-check');
   const retryRuntime = $('device-agent-runtime-retry');
@@ -174,22 +172,12 @@
   let active = '', conversation: ChatHistory | null = null, olderTurns: ChatTurn[] = [], previous = '', lastDisplay = '';
   let chatNotice: ChatNotice | null = null, chatWarnings: string[] = [];
   let permissionTarget: string | null = null;
-  let pollTimer: number | undefined, listRequest = 0, next = '', searchTimer: number | undefined;
+  let pollTimer: number | undefined;
   let playback: Playback | null = null;
   let chatReadSeq = 0;
 
-  function node<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
-    const element = document.createElement(tag);
-    if (text !== undefined) element.textContent = text;
-    if (className) element.className = className;
-    return element;
-  }
-
-  function userText<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string) {
-    const element = node(tag, text, className);
-    element.setAttribute('data-i18n-ignore', '');
-    return element;
-  }
+  // Installed Web shells may still contain the original directory controls.
+  history.textContent = '';
 
   function identity() {
     return Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -212,8 +200,8 @@
 
   function errorMessage(error: unknown) { return error instanceof Error ? error.message : String(error); }
 
-  async function api<T>(path: string, data?: object): Promise<T> {
-    const options = data === undefined ? {} : {
+  async function api<T>(path: string, data?: object, signal?: AbortSignal): Promise<T> {
+    const options = data === undefined ? {signal} : {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
     };
     const response = await fetch(path, options);
@@ -664,33 +652,99 @@
     }
   }
 
-  async function loadList(cursor = '') {
-    const generation = ++listRequest;
-    const state = $('device-agent-list-status');
-    const query = {before: cursor, q: search.value.trim(), source: sourceFilter.value};
-    if (!cursor) { next = ''; list.replaceChildren(); }
-    more.hidden = !next; more.disabled = true;
-    state.textContent = '正在读取会话…';
-    try {
-      const result = await api<ChatList>('/api/device-agent/chats?' + new URLSearchParams(query));
-      if (generation !== listRequest) return;
-      next = result.next;
-      for (const chat of result.chats) {
-        const button = node('button', undefined, 'device-agent-chat');
-        button.type = 'button';
-        button.setAttribute('aria-current', String(chat.id === active));
-        button.append(userText('strong', chat.title), node('time', timestamp(chat.updated)));
-        const line = [sources[chat.source], chat.target || '设备概览', states[chat.state]].filter(Boolean).join(' · ');
-        button.append(userText('small', line));
-        button.onclick = () => selectChat(chat.id);
-        list.append(button);
+  interface DirectoryProps {visible: boolean; selected: string; onSelect(id: string): void}
+  interface DirectoryState {
+    search: string; source: AgentSource | ''; chats: AgentChat[]; next: string; error: string; loading: boolean;
+  }
+
+  class ChatDirectory extends Component<DirectoryProps, DirectoryState> {
+    state: DirectoryState = {search:'', source:'', chats:[], next:'', error:'', loading:false};
+    private searchInput = createRef<HTMLInputElement>();
+    private timer?: number;
+    private request: AbortController | null = null;
+
+    componentDidMount() { if (this.props.visible) this.reopen(); }
+
+    componentDidUpdate(previous: DirectoryProps, state: DirectoryState) {
+      if (!this.props.visible) {
+        if (previous.visible) this.cancel();
+        return;
       }
-      state.textContent = list.childElementCount ? '' : query.q || query.source ? '没有匹配的会话' : '还没有会话';
-    } catch (error) {
-      if (generation === listRequest) state.textContent = errorMessage(error);
-    } finally {
-      if (generation === listRequest) { more.hidden = !next; more.disabled = false; }
+      if (!previous.visible) this.reopen();
+      else if (state.source !== this.state.source) this.readPage();
+      else if (state.search.trim() !== this.state.search.trim()) this.readPage('', true);
     }
+
+    componentWillUnmount() { this.cancel(); }
+
+    private reopen() {
+      this.readPage();
+      this.searchInput.current?.focus();
+    }
+
+    private cancel() {
+      clearTimeout(this.timer);
+      this.request?.abort();
+      this.request = null;
+    }
+
+    private readPage(cursor = '', debounce = false) {
+      this.cancel();
+      const request = this.request = new AbortController();
+      const query = {before:cursor, q:this.state.search.trim(), source:this.state.source};
+      this.setState({loading:true, error:'', ...(cursor ? {} : {chats:[], next:''})});
+      const read = async () => {
+        try {
+          const result = await api<ChatList>('/api/device-agent/chats?' + new URLSearchParams(query), undefined, request.signal);
+          if (request.signal.aborted) return;
+          this.setState(({chats}) => ({
+            chats:[...new Map([...chats, ...result.chats].map(chat => [chat.id, chat])).values()],
+            next:result.next,
+          }));
+        } catch (error) {
+          if (request.signal.aborted) return;
+          if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) showRestricted();
+          else this.setState({error:errorMessage(error)});
+        } finally {
+          if (!request.signal.aborted) {
+            this.request = null;
+            this.setState({loading:false});
+          }
+        }
+      };
+      if (debounce) this.timer = setTimeout(read, 180);
+      else void read();
+    }
+
+    render({selected, onSelect}: DirectoryProps, {search, source, chats, next, loading, error}: DirectoryState) {
+      const status = loading ? '正在读取会话…' : chats.length ? '' :
+        search.trim() || source ? '没有匹配的会话' : '还没有会话';
+      return h(Fragment, null,
+        h('label', {className:'sr-only', htmlFor:'device-agent-search'}, '搜索会话'),
+        h('input', {id:'device-agent-search', type:'search', placeholder:'搜索会话或设备', maxLength:100,
+          ref:this.searchInput, value:search, onInput:(event) => this.setState({search:event.currentTarget.value})}),
+        h('label', {className:'sr-only', htmlFor:'device-agent-source'}, '会话类型'),
+        h('select', {id:'device-agent-source', value:source, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
+          this.setState({source:event.currentTarget.value as AgentSource | ''})},
+        h('option', {value:''}, '全部会话'), h('option', {value:'web'}, sources.web),
+        h('option', {value:'visual'}, sources.visual), h('option', {value:'diagnostics'}, sources.diagnostics)),
+        h('div', {id:'device-agent-chat-list', 'aria-busy':loading}, chats.map(chat =>
+          h('button', {key:chat.id, className:'device-agent-chat', type:'button', 'aria-current':String(chat.id === selected),
+            onClick:() => onSelect(chat.id)},
+          h('strong', {'data-i18n-ignore':''}, chat.title), h('time', null, timestamp(chat.updated)),
+          h('small', null, sources[chat.source], ' · ',
+            chat.target ? h('span', {'data-i18n-ignore':''}, chat.target) : '设备概览',
+            states[chat.state] ? ' · ' + states[chat.state] : '')))),
+        h('p', {id:'device-agent-list-status', className:'log-note', role:'status'},
+          error ? h('span', {'data-i18n-ignore':''}, error) : status),
+        h('button', {id:'device-agent-more-chats', type:'button', hidden:!next, disabled:loading, onClick:() => {
+          if (!this.request && next) this.readPage(next);
+        }}, '更多会话'));
+    }
+  }
+
+  function paintDirectory(visible: boolean) {
+    render(h(ChatDirectory, {visible, selected:active, onSelect:selectChat}), history);
   }
 
   function showHistory(show: boolean) {
@@ -698,8 +752,8 @@
     log.hidden = show;
     historyToggle.setAttribute('aria-expanded', String(show));
     refreshComposer();
-    if (show) { loadList(); search.focus(); }
-    else if (!message.disabled) message.focus();
+    paintDirectory(show);
+    if (!show && !message.disabled) message.focus();
     refreshLater();
   }
 
@@ -729,6 +783,7 @@
       close.focus();
     } else {
       clearTimeout(pollTimer);
+      if (restricted.hidden) paintDirectory(false);
       toggle.focus();
     }
   }
@@ -737,12 +792,6 @@
   close.onclick = () => open(false);
   newChat.onclick = () => selectChat('');
   historyToggle.onclick = () => showHistory(history.hidden);
-  more.onclick = () => loadList(next);
-  search.oninput = () => {
-    clearTimeout(searchTimer); ++listRequest;
-    searchTimer = setTimeout(() => loadList(), 180);
-  };
-  sourceFilter.onchange = () => { clearTimeout(searchTimer); loadList(); };
   Object.assign(global, {DeckLabDeviceAgent: {
     selectionChanged: updateTarget,
     openArchive(id: string) { open(true); if (restricted.hidden) selectChat(id); },
@@ -840,14 +889,12 @@
   function showRestricted(reason?: string) {
     clearTimeout(preparing);
     clearTimeout(pollTimer);
-    clearTimeout(searchTimer);
-    ++listRequest;
     available = configured = boardCommandSupport = terminalObserveSupport = false;
     active = ''; conversation = null; olderTurns = []; previous = ''; lastDisplay = '';
-    url.value = key.value = message.value = sourceFilter.value = '';
+    url.value = key.value = message.value = '';
     heading.textContent = executors.web;
     chatNotice = null; chatWarnings = [];
-    list.replaceChildren(); render(null, log);
+    render(null, history); render(null, log);
     historyToggle.setAttribute('aria-expanded', 'false');
     settings.hidden = historyToggle.hidden = newChat.hidden = targetLabel.hidden = true;
     history.hidden = log.hidden = form.hidden = true;

@@ -316,8 +316,6 @@ function harness(options = {}) {
   if (options.transfer) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'file-transfer.js'), 'utf8'), sandbox);
   if (options.agent) {
     get('device-agent').hidden = get('device-agent-history').hidden = get('device-agent-restricted').hidden = true;
-    const chats = get('device-agent-chat-list');
-    chats.replaceChildren = () => { chats.textContent = ''; };
     if (options.agent !== 'plaintext') {
       vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'markdown-it', 'markdown-it.min.js'), 'utf8'), sandbox);
     }

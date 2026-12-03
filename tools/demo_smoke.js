@@ -109,6 +109,13 @@ async function until(check, description) {
   }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  if (process.argv.includes('--device-agent-directory-only')) {
+    const result = await require('./browser_agent_directory')({evaluate, rpc, until});
+    const {product} = await rpc('Browser.getVersion');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:product, ...result}));
+    return;
+  }
   if (process.argv.includes('--board-case-editor-only')) {
     await evaluate(`document.querySelector('#grid [data-key="demo-k3"]').click(); document.querySelector('#b-board-tests').click()`);
     await until(() => evaluate('!document.querySelector("#board-tests-new-case").disabled'), 'local case catalogue');
