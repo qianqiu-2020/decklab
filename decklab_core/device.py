@@ -38,6 +38,7 @@ from .profiles import ProfileBook, validate_probe_settings
 from .models import Board, SessionRegistry
 from .transactions import SerialTransactions, TransactionError
 from .session_base import SSHAuthenticationError, valid_ssh_user, valid_ssh_password
+from . import ssh_native
 
 
 class Device:
@@ -853,6 +854,7 @@ class Device:
             sid = 'ssh' + secrets.token_hex(12)
             registry.pending += 1
         session = None
+        authenticated_transport = None
         attempted_passwords = []
         credential_serial = self.serial
         stored = None
@@ -901,12 +903,18 @@ class Device:
                                   if candidate not in candidates)
             stage('authenticating-ssh-explicit' if explicit else 'authenticating-ssh-saved' if stored
                   else 'authenticating-ssh-default', ip)
+            native_gateway = ssh_native.gateway()
             for candidate in candidates:
                 self.transactions.check_context()
                 if self.stop is not origin or origin.is_set() or self.connection_id != connection_id:
                     return None, '设备已重新枚举,请重新识别 IP'
                 attempted_passwords.append(candidate)
-                authenticated, denied, detail = check_password_login(ip, user, candidate)
+                if native_gateway is None:
+                    authenticated, denied, detail = check_password_login(ip, user, candidate)
+                else:
+                    authenticated_transport = ssh_native.NativeSshTerminal.authenticate(native_gateway, ip, user, candidate)
+                    authenticated = authenticated_transport is not None
+                    denied, detail = not authenticated, ''
                 # A connection/cancellation change must win over a late login
                 # result, including the last rejected candidate in the list.
                 self.transactions.check_context()
@@ -922,8 +930,17 @@ class Device:
                 # setup is separate. Never write credentials to the console.
                 raise SSHAuthenticationError(user)
             stage('opening-ssh-terminal', ip)
+            self.transactions.check_context()
+            if (self.stop is not origin or origin.is_set() or self.connection_id != connection_id
+                    or self._sessions is not registry or self.serial != credential_serial):
+                return None, '设备已重新枚举,请重新识别 IP'
             session_args = {'user': user, 'password': password}
-            session = SshSession(sid, ip, self.label, self.stable_dir(), **session_args)
+            if authenticated_transport is None:
+                session = SshSession(sid, ip, self.label, self.stable_dir(), **session_args)
+            else:
+                session = ssh_native.NativeSshSession(sid, ip, self.label, self.stable_dir(),
+                                                      transport=authenticated_transport, **session_args)
+                authenticated_transport = None
             session.auto_configured = False
             session.ssh_credentials_saved = bool(stored and not explicit)
             session.ssh_credentials_note = ''
@@ -997,8 +1014,12 @@ class Device:
                 session.close()
             return None, safe_error(e)
         finally:
-            with registry.lock:
-                registry.pending -= 1
+            try:
+                if authenticated_transport is not None:
+                    authenticated_transport.close()
+            finally:
+                with registry.lock:
+                    registry.pending -= 1
 
     def get_session(self, sid):
         with self.sessions_lock:

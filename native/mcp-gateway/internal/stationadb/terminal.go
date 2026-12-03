@@ -38,6 +38,7 @@ const (
 	uartHealth     byte = 10
 	comWritten     byte = 11
 	comUnsupported byte = 12
+	sshAuthDenied  byte = 16
 	frameLimit          = 1 << 20
 	setupTimeout        = 5 * time.Second
 )
@@ -53,6 +54,7 @@ type request struct {
 	Cols           int                         `json:"cols"`
 	UART           *stationuart.CaptureRequest `json:"uart"`
 	COMSession     string                      `json:"com_session"`
+	SSH            *sshRequest                 `json:"ssh"`
 }
 
 type frame struct {
@@ -105,6 +107,12 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 		return req, nil
 	}
 	if req.Operation == "run-command" && validTransportID(req.TransportID) {
+		return req, nil
+	}
+	if req.Operation == "open-ssh" {
+		if req.SSH == nil || !req.SSH.valid() {
+			return req, errors.New("本机 SSH 参数无效")
+		}
 		return req, nil
 	}
 	if req.Operation != "open-terminal" || !validTransportID(req.TransportID) ||
@@ -219,6 +227,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "write-com" {
 		return com.write(input, client, req.COMSession)
 	}
+	if req.Operation == "open-ssh" {
+		return serveSSH(input, client, *req.SSH)
+	}
 	if req.Operation == "list-usb" {
 		transports, err := listUSB(dial)
 		if err != nil {
@@ -296,7 +307,8 @@ func Run(reader io.Reader, writer io.Writer) error {
 	key := hex.EncodeToString(secret[:])
 	if err := json.NewEncoder(writer).Encode(map[string]any{
 		"version": 1, "port": listener.Addr().(*net.TCPAddr).Port, "key": key,
-		"com_capture": stationuart.COMAvailable,
+		"com_capture":  stationuart.COMAvailable,
+		"ssh_terminal": true,
 	}); err != nil {
 		return err
 	}
