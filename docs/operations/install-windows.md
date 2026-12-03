@@ -10,7 +10,7 @@ DeckLab 的 Windows x64 工位安装器包含主程序、网页、MCP、ADB、Fa
 
 已安装 TitanX 的内部工位用同渠道的完整安装器升级。完整安装器提供新版本的 Edge，沿用原有工位配置、板卡分配和任务记录。
 
-Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用工位包自带的 `sh` 和 `case-cli.exe`。需要 Linux 工具的用例可单独选用 Docker Desktop 的 Linux 容器，继续通过本机 DeckLab 操作板卡。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
+Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用 TitanX 组件提供的 `sh` 和 `case-cli.exe`。需要 Linux 工具的用例可单独选用 Docker Desktop 的 Linux 容器，继续通过本机 DeckLab 操作板卡。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
 
 ## 局域网访问
 
