@@ -1062,7 +1062,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(getattr(error, 'status', 400), {'error': message})
 
     def _collector_connection(self, timeout=30):
-        return collector_connection(self.collector_socket, self.collector_link, timeout)
+        local_station = getattr(getattr(self, 'server', None), 'local_station_link', None)
+        return collector_connection(self.collector_socket, local_station or self.collector_link, timeout)
 
     def _close_revoked_sessions(self, grant):
         if grant['backend_confirmed_generation'] >= grant['revocation_generation']:
@@ -1554,10 +1555,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/healthz':
             server = getattr(self, 'server', None)
             address = getattr(server, 'server_address', None)
+            remote_transport = self.collector_link or getattr(server, 'local_station_link', None)
             return self._json(200, {'ok': True, 'role': 'control', 'pid': os.getpid(),
                                     'version': __version__,
-                                    'collector_socket': self.collector_socket if self.collector_link is None else None,
-                                    'backend_transport': 'https' if self.collector_link else 'local',
+                                    'collector_socket': self.collector_socket if not remote_transport else None,
+                                    'backend_transport': 'https' if remote_transport else 'local',
                                     'listeners': {'http_port': address[1] if isinstance(address, tuple) else None,
                                                   'https': getattr(server, 'https_status', None)}})
         if route.startswith('/api/'):
@@ -1790,7 +1792,7 @@ def serve_agent_execution(path):
             address.unlink(missing_ok=True)
 
 
-def main():
+def main(*, restart=None, ready=None, local_station=None):
     if SETTINGS.path.exists():
         SETTINGS.validate(SETTINGS.effective())
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1813,14 +1815,16 @@ def main():
     ControlHandler.collector_socket = SOCKET
     ControlHandler.agent_socket = args.agent_socket
     backend_url = os.environ.get('DECKLAB_BACKEND_URL', '')
-    if args.require_backend and not backend_url:
+    if args.require_backend and not backend_url and local_station is None:
         parser.error('Web node requires DECKLAB_BACKEND_URL')
     ControlHandler.collector_link = BackendLink(backend_url, os.environ.get('DECKLAB_BACKEND_TOKEN', ''),
-        os.environ.get('DECKLAB_BACKEND_CA', '')) if backend_url else None
+        os.environ.get('DECKLAB_BACKEND_CA', '')) if backend_url and local_station is None else None
     ControlHandler.static_root = STATIC
     ControlHandler.auth_token = AUTH_TOKEN
     ControlHandler.settings = SETTINGS
     ControlHandler.default_language = read_ui_language(BASE)
+    if local_station is not None:
+        ControlHandler.trust_loopback = os.environ.get('DECKLAB_TRUST_LOOPBACK') == '1'
     ControlHandler.grant_store = AgentGrantStore(os.path.join(BASE, 'agent-grants.sqlite3'))
     tokens_path = os.environ.get('DECKLAB_AGENT_TOKENS_FILE', '')
     try:
@@ -1831,11 +1835,17 @@ def main():
         if args.serve_agent:
             return serve_agent_execution(args.serve_agent)
         with WebTCPServer((args.bind, args.port), ControlHandler) as server:
-            reconciler = RevocationReconciler(ControlHandler.grant_store,
-                lambda timeout: collector_connection(ControlHandler.collector_socket,
-                    ControlHandler.collector_link, timeout)).start()
+            if local_station is not None:
+                server.local_station_link = local_station.link
+            def connection(timeout):
+                return collector_connection(ControlHandler.collector_socket,
+                    local_station.link if local_station is not None else ControlHandler.collector_link, timeout)
+            reconciler = RevocationReconciler(ControlHandler.grant_store, connection).start()
             server.revocation_reconciler = reconciler
-            if ControlHandler.collector_link is None:
+            if local_station is not None:
+                configure_control(server, SETTINGS, SOCKET, lambda _: connection(5))
+                local_station.configure_updates(server)
+            elif ControlHandler.collector_link is None:
                 configure_control(server, SETTINGS, SOCKET,
                                   lambda target: UnixHTTPConnection(target, timeout=5))
                 from . import linux_update
@@ -1852,8 +1862,9 @@ def main():
                     lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
                 print('decklab control on http://%s:%d/' % (url_host(args.bind), server.server_address[1]), flush=True)
                 try:
-                    with fleet_registration(server, BASE, lambda timeout: collector_connection(
-                            ControlHandler.collector_socket, ControlHandler.collector_link, timeout)), https_listener(server, BASE):
+                    with fleet_registration(server, BASE, connection), https_listener(server, BASE):
+                        if ready is not None:
+                            ready(server)
                         server.serve_forever()
                 except KeyboardInterrupt:
                     pass
@@ -1862,6 +1873,8 @@ def main():
             reconciler.close()
         ControlHandler.grant_store.close()
     if server.restart_requested:
+        if restart is not None:
+            return restart()
         reexecute(LAUNCH_ENVIRONMENT, role='web' if ControlHandler.collector_link else None)
 
 

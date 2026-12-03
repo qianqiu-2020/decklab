@@ -25,6 +25,12 @@
   #define StationDockerInstaller
 #endif
 
+#ifndef RetirementTransactionSource
+  #define RetirementTransactionSource "windows-upgrade-transaction.ps1"
+#endif
+#ifndef RetirementScopeSource
+  #define RetirementScopeSource "windows-retirement-scope.json"
+#endif
 #define RetirementManifest GetSHA256OfFile(BundleDir + "\bundle-manifest.json")
 
 [Setup]
@@ -66,9 +72,9 @@ Name: "usbdriver"; Description: "Install USB flashing driver / 安装 USB 刷机
 #endif
 
 [Files]
-Source: "windows-upgrade-transaction.ps1"; Flags: dontcopy
+Source: "{#RetirementTransactionSource}"; Flags: dontcopy
 Source: "windows-transaction-file.cs"; Flags: dontcopy
-Source: "windows-retirement-scope.json"; Flags: dontcopy
+Source: "{#RetirementScopeSource}"; Flags: dontcopy
 Source: "windows-install-edition.ps1"; Flags: dontcopy
 Source: "windows-upgrade-mode.ps1"; Flags: dontcopy
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")

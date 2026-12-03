@@ -12,9 +12,9 @@ if (@($hostsFound | Where-Object SessionId -ne $session).Count -gt 0) { exit 4 }
 $launches = @()
 foreach ($proc in $hostsFound) {
     $argsText = $proc.CommandLine -replace '^\s*(?:"[^"]+"|\S+)\s*', ''
-    if ($argsText -notmatch '^--bind\s+(127\.0\.0\.1|0\.0\.0\.0)(?:\s+--port\s+(\d{1,5}))?\s*$') { continue }
-    $bind = $Matches[1]
-    $port = if ($Matches[2]) { [int]$Matches[2] } else { 8898 }
+    if ($argsText -notmatch '^(?:station\s+|--legacy-single-process\s+)?--bind\s+(?<bind>127\.0\.0\.1|0\.0\.0\.0)(?:\s+--port\s+(?<port>\d{1,5}))?\s*$') { continue }
+    $bind = $Matches['bind']
+    $port = if ($Matches['port']) { [int]$Matches['port'] } else { 8898 }
     if ($port -lt 1 -or $port -gt 65535) { continue }
     $mode = 1
     if ($bind -eq '0.0.0.0') {

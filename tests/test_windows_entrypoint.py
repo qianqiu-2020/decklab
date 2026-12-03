@@ -7,11 +7,18 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
+from urllib.parse import urlencode
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from decklab_core import admin
 
@@ -156,6 +163,178 @@ public class Fixture {
 
 
 class WindowsSplitRoleTests(unittest.TestCase):
+    def station_command(self):
+        return [sys.executable, '-m', 'decklab_core.windows_station']
+
+    def station_arguments(self, base):
+        return ['station', '--demo', str(base), '--port', '0', '--no-browser']
+
+    def test_windows_installer_holds_collector_lease_until_its_connection_closes(self):
+        from ssl import DER_cert_to_PEM_cert
+        from decklab_core.backend_link import BackendLink, server_context
+        from decklab_core.backend_server import BackendServer
+        from decklab_core.web_settings import SettingsError
+        from decklab_core.web_tls import local_certificate
+        from decklab_core.windows_station import _update_lease
+
+        with tempfile.TemporaryDirectory() as directory:
+            identity = Path(directory)
+            cert, der = local_certificate(identity, {'127.0.0.1'})
+            ca = identity / 'ca.pem'
+            ca.write_text(DER_cert_to_PEM_cert(der), encoding='ascii')
+            token = 'station-loopback-fixture-secret' * 2
+            with BackendServer(('127.0.0.1', 0), server_context(cert, cert), token) as server:
+                tasks = SimpleNamespace(_lock=threading.RLock(), _active={}, _closing=False)
+                server.manager = SimpleNamespace(tasks=tasks, all_devices=lambda: [], stopping=threading.Event())
+                server.configuration_gate = threading.RLock()
+                server.configuration_posts = 0
+                server.windows_station_local = True
+                daemon = threading.Thread(target=server.serve_forever, daemon=True)
+                daemon.start()
+                link = BackendLink('https://127.0.0.1:%s' % server.server_address[1], token, str(ca))
+                try:
+                    with _update_lease(link):
+                        self.assertTrue(tasks._closing)
+                        self.assertTrue(server.update_installing)
+                        with self.assertRaises(SettingsError) as rejected, _update_lease(link):
+                            self.fail('second installer received the same collector lease')
+                        self.assertEqual(rejected.exception.status, 423)
+                    deadline = time.monotonic() + 3
+                    while tasks._closing and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertFalse(tasks._closing)
+                    self.assertFalse(server.update_installing)
+                finally:
+                    server.shutdown()
+                    daemon.join(timeout=4)
+
+    def test_default_split_profile_keeps_existing_installations_on_their_selected_process_model(self):
+        from decklab_core import windows_station
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base = root / 'data'
+            base.mkdir()
+            manifest = root / 'installation.json'
+
+            def profile(**extra):
+                manifest.write_text(json.dumps(dict({'profile': 'station', 'process_model': 'split'}, **extra)))
+
+            profile()
+            self.assertTrue(windows_station.default_start(root, base))
+            (base / 'registry.sqlite3').touch()
+            self.assertFalse(windows_station.default_start(root, base))
+            (base / windows_station.RECEIPT).touch()
+            self.assertTrue(windows_station.default_start(root, base))
+            profile(titanx_worker=True)
+            self.assertFalse(windows_station.default_start(root, base))
+            profile(profile='complete')
+            self.assertFalse(windows_station.default_start(root, base))
+            profile()
+            windows_station.select_legacy(base)
+            self.assertFalse(windows_station.default_start(root, base))
+
+    def test_station_dispatch_does_not_construct_the_com_host(self):
+        from decklab_core import windows_station
+
+        for role, method in [('station', 'main'), ('station-child', 'child_main'),
+                             ('station-reload-web', 'reload_main')]:
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as directory, \
+                    mock.patch.object(sys, 'platform', 'win32'), \
+                    mock.patch.object(sys, 'argv', ['decklab.exe', role, 'fixture']), \
+                    mock.patch.dict(os.environ, {'DECKLAB_STATIC': directory, 'DECKLAB_BASE': directory}), \
+                    mock.patch.object(windows_station, method, return_value=0) as called, \
+                    self.assertRaises(SystemExit) as finished:
+                runpy.run_path(str(ROOT / 'decklab_windows.py'), run_name='__main__')
+            self.assertEqual(finished.exception.code, 0)
+            called.assert_called_once_with(['fixture'])
+
+    def test_staged_web_process_keeps_collector_connection_and_terminal_bytes(self):
+        from decklab_core.windows_station import RECEIPT
+
+        with tempfile.TemporaryDirectory(prefix='decklab-windows-station-test-') as directory:
+            base = Path(directory) / 'station'
+            original = Path(directory) / 'original'
+            staged = Path(directory) / 'staged'
+            base.mkdir()
+            for assets in (original, staged):
+                (assets / 'static').mkdir(parents=True)
+                (assets / 'index.html').write_text(assets.name, encoding='utf-8')
+                (assets / 'static' / 'app.js').write_text('// Station Web test fixture\n', encoding='utf-8')
+            (base / 'web-settings.json').write_text(json.dumps({
+                'version': 1, 'environment': {'STATIC': str(original)}, 'documents': {}}), encoding='utf-8')
+            env = {key: value for key, value in os.environ.items() if not key.startswith('DECKLAB_')}
+            env.update(DECKLAB_BASE=str(base), DECKLAB_STATIC=str(ROOT), DECKLAB_AUTH_TOKEN='station-test-owner')
+            command = self.station_command()
+            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+            logfile = Path(directory) / 'station.log'
+
+            def receipt():
+                return json.loads((base / RECEIPT).read_text(encoding='utf-8'))
+
+            with logfile.open('wb') as output, subprocess.Popen(
+                    [*command, *self.station_arguments(base)], cwd=ROOT, env=env,
+                    stdout=output, stderr=output, creationflags=creationflags) as process:
+                try:
+                    deadline = time.monotonic() + 28
+                    while process.poll() is None and time.monotonic() < deadline:
+                        if (base / RECEIPT).is_file() and receipt()['state'] == 'running':
+                            break
+                        time.sleep(.1)
+                    else:
+                        self.fail(logfile.read_text(encoding='utf-8', errors='replace'))
+                    before = receipt()
+                    origin = 'http://127.0.0.1:%s' % before['web_port']
+
+                    def request(path, payload=None):
+                        req = Request(origin + path, data=json.dumps(payload).encode() if payload is not None else None,
+                                      headers={'Authorization': 'Bearer station-test-owner',
+                                               'Content-Type': 'application/json'})
+                        with urlopen(req, timeout=5) as response:
+                            raw = response.read()
+                            return json.loads(raw) if response.headers.get_content_type() == 'application/json' else raw
+
+                    self.assertEqual(request('/index.html'), b'original')
+                    self.assertEqual(request('/healthz')['backend_transport'], 'https')
+                    self.assertIn('needed', request('/api/components/desktop?status=1'))
+                    with self.assertRaises(HTTPError) as rejected:
+                        request('/api/local-update-lease')
+                    self.assertEqual(rejected.exception.code, 404)
+                    rejected.exception.close()
+                    board = next(row for row in request('/api/devices')['devices'] if row['serial'] == 'DEMO-001')
+                    scope = {field: board[field] for field in ('key', 'serial', 'connection_id')}
+                    task = request('/api/task-start', dict(scope, kind='identify'))['task']
+                    request('/api/session-send', dict(scope, sid='serial', data='echo station-before'))
+
+                    reload = subprocess.run([*command, 'station-reload-web', str(staged)], cwd=ROOT, env=env,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=52, check=False)
+                    self.assertEqual(reload.returncode, 0, reload.stdout.decode(errors='replace'))
+                    after = receipt()
+                    self.assertEqual(after['reload_result'], 'applied')
+                    self.assertEqual(after['backend_pid'], before['backend_pid'])
+                    self.assertNotEqual(after['web_pid'], before['web_pid'])
+                    self.assertEqual(request('/index.html'), b'staged')
+                    current = next(row for row in request('/api/devices')['devices'] if row['serial'] == board['serial'])
+                    self.assertEqual(current['connection_id'], board['connection_id'])
+                    archived = request('/api/task?' + urlencode({'id': task['id'], 'key': board['key']}))['task']
+                    self.assertEqual(archived['id'], task['id'])
+                    self.assertEqual(archived['targets'], task['targets'])
+                    request('/api/session-send', dict(scope, sid='serial', data='-after\r'))
+                    terminal = request('/api/session?' + urlencode({'key': board['key'], 'sid': 'serial', 'off': 0}))
+                    self.assertIn('\r\nstation-before-after\r\n', terminal['data'])
+                finally:
+                    if process.poll() is None:
+                        try:
+                            process.send_signal(signal.CTRL_BREAK_EVENT if os.name == 'nt' else signal.SIGINT)
+                            process.wait(timeout=25)
+                        except (OSError, subprocess.TimeoutExpired):
+                            if os.name == 'nt':
+                                subprocess.run(['taskkill.exe', '/t', '/f', '/pid', str(process.pid)],
+                                               capture_output=True, timeout=10, check=False)
+                            else:
+                                process.kill()
+                            process.wait(timeout=10)
+
     def test_web_and_backend_dispatch_preserve_role_arguments_without_starting_com_host(self):
         from decklab_core import control_server, backend_server
         original_import = builtins.__import__

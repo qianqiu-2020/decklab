@@ -36,8 +36,12 @@ class BackendHandler(web.Handler):
     def do_GET(self):
         if not self._authorized():
             return
-        if urlsplit(self.path).path == '/api/backend-settings':
+        route = urlsplit(self.path).path
+        if route == '/api/backend-settings':
             return self._settings_request()
+        if route == '/api/local-update-lease' and getattr(self.server, 'windows_station_local', False):
+            from .windows_station import grant_update_lease
+            return grant_update_lease(self)
         return super().do_GET()
 
     def do_POST(self):
@@ -119,7 +123,7 @@ def manager_type():
     return Manager
 
 
-def main():
+def main(*, restart=None, ready=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bind', default=os.environ.get('DECKLAB_BACKEND_BIND', '127.0.0.1'))
     parser.add_argument('--port', type=int, default=int(os.environ.get('DECKLAB_BACKEND_PORT', '8899')))
@@ -165,6 +169,8 @@ def main():
                 lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
             print('decklab hardware backend on https://%s:%d' % server.server_address, flush=True)
             try:
+                if ready is not None:
+                    ready(server)
                 server.serve_forever()
             except KeyboardInterrupt:
                 pass
@@ -177,6 +183,8 @@ def main():
                 scanner.join(timeout=6)
                 grants.close()
     if server.restart_requested:
+        if restart is not None:
+            return restart()
         reexecute(LAUNCH_ENVIRONMENT, role='backend')
 
 

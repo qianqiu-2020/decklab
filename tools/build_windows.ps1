@@ -311,6 +311,7 @@ if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
         $installationPath = Join-Path $bundle 'installation.json'
         $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
         $installation.profile = 'station'
+        $installation | Add-Member -NotePropertyName process_model -NotePropertyValue 'split'
         $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
     }
     Set-Content -LiteralPath (Join-Path $bundle 'package-version.txt') -Value $version -Encoding ASCII

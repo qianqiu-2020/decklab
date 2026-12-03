@@ -41,13 +41,23 @@ $startInfo.EnvironmentVariables['DECKLAB_TRUST_LOOPBACK'] = '1'
 $process = [System.Diagnostics.Process]::Start($startInfo)
 try {
     $ready = $false
+    $owner = $process.Id
+    $stationReceipt = Join-Path $data 'station-processes.json'
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
         try {
             if ($process.HasExited) { break }
-            $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -OwningProcess $process.Id -ErrorAction SilentlyContinue
+            $owner = $process.Id
+            if (Test-Path -LiteralPath $stationReceipt -PathType Leaf) {
+                $station = Get-Content -Raw -LiteralPath $stationReceipt -Encoding UTF8 | ConvertFrom-Json
+                if ($station.supervisor_pid -eq $process.Id -and $station.state -eq 'running' -and
+                        $station.web_port -eq $Port -and $station.web_pid -gt 0) {
+                    $owner = [int]$station.web_pid
+                }
+            }
+            $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -OwningProcess $owner -ErrorAction SilentlyContinue
             if (!$listener) { Start-Sleep -Milliseconds 250; continue }
             $health = Invoke-RestMethod "http://127.0.0.1:$Port/healthz" -Headers @{Authorization="Bearer $token"} -TimeoutSec 2
-            if ($health.pid -eq $process.Id) { $ready = $true; break }
+            if ($health.pid -eq $owner) { $ready = $true; break }
             if ($process.HasExited) { break }
             Start-Sleep -Milliseconds 250
         } catch { if ($process.HasExited) { break }; Start-Sleep -Milliseconds 250 }
@@ -58,7 +68,7 @@ try {
         if ($access.share_enabled -eq $true -and ($listener.LocalAddress | Where-Object { $_ -in @('0.0.0.0','::') }) -and
             (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
             try {
-                $ports = @(Get-NetTCPConnection -State Listen -OwningProcess $process.Id |
+                $ports = @(Get-NetTCPConnection -State Listen -OwningProcess $owner |
                     Where-Object { $_.LocalAddress -in @('0.0.0.0','::') } | Select-Object -ExpandProperty LocalPort)
                 if (!$ports) { throw 'No LAN listeners found during the firewall check.' }
                 $checks = @(& (Join-Path $root 'Get-decklab-LANFirewall.ps1') -Port $ports -Program $exe)

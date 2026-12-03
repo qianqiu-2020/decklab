@@ -40,6 +40,14 @@ if len(sys.argv) > 1 and sys.argv[1] == 'update':
     from decklab_core.updates import main as update_main
     raise SystemExit(update_main(sys.argv[2:]))
 
+# The Windows station supervisor and its children dispatch before opening COM.
+if len(sys.argv) > 1 and sys.argv[1] in ('station', 'station-child', 'station-reload-web'):
+    from decklab_core import windows_station
+    role = sys.argv[1]
+    method = {'station': windows_station.main, 'station-child': windows_station.child_main,
+              'station-reload-web': windows_station.reload_main}[role]
+    raise SystemExit(method(sys.argv[2:]))
+
 # A desktop worker shares the host interpreter without starting a COM collector.
 if len(sys.argv) > 1 and sys.argv[1] == 'desktop-worker':
     if getattr(sys, 'frozen', False):
@@ -77,6 +85,15 @@ if SETTINGS.effective()['environment'].get('BACKEND_URL'):
     # when an operator uses the ordinary desktop shortcut.
     from decklab_core.control_server import main as remote_main
     raise SystemExit(remote_main())
+if len(sys.argv) > 1 and sys.argv[1] == '--legacy-single-process':
+    from decklab_core.windows_station import select_legacy
+    sys.argv.pop(1)
+    if not any(value in ('-h', '--help') for value in sys.argv[1:]):
+        select_legacy(BASE)
+elif getattr(sys, 'frozen', False) and (len(sys.argv) == 1 or sys.argv[1] != 'ctl'):
+    from decklab_core import windows_station
+    if windows_station.default_start(ROOT, BASE):
+        raise SystemExit(windows_station.main(sys.argv[1:]))
 from decklab_core.settings_restart import SettingsActivation, configure_collector, idle_collector, preflight_listener, preflight_storage, reexecute
 from decklab_core.control_server import (ControlHandler, configured_agent_tokens,
                                          RevocationReconciler, collector_connection)

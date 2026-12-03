@@ -1,0 +1,519 @@
+"""Supervise Windows Web and hardware hosts with an authenticated loopback link."""
+import argparse
+from contextlib import ExitStack, contextmanager, nullcontext
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from .collector_lock import CollectorLock
+from .web_settings import SettingsError, WebSettings, _atomic
+
+
+RECEIPT = 'station-processes.json'
+RELOAD = 'station-web-reload.json'
+RESTART = 75
+LEGACY = '.windows-legacy-launch'
+
+
+def default_start(installation, base):
+    try:
+        metadata = _read_record(Path(installation) / 'installation.json', maximum=1024 * 1024)
+    except (OSError, ValueError):
+        return False
+    base = Path(base)
+    return (metadata.get('profile') == 'station' and metadata.get('process_model') == 'split'
+            and not metadata.get('titanx_worker') and not (base / LEGACY).exists()
+            and ((base / RECEIPT).is_file() or not (base / 'registry.sqlite3').exists()))
+
+
+def select_legacy(base):
+    _atomic(Path(base) / LEGACY, b'1\n')
+
+
+def grant_update_lease(handler):
+    from .settings_restart import idle_collector
+
+    if handler.client_address[0] != '127.0.0.1':
+        return handler._json(403, {'error': 'local system updater required'})
+    server = handler.server
+    tasks = server.manager.tasks
+    try:
+        with idle_collector(server, task_message='后台任务仍在运行，请结束后再升级'):
+            server.update_installing = True
+            tasks._closing = True
+    except SettingsError as error:
+        return handler._json(error.status, {'error': str(error)})
+    try:
+        handler._json(200, {'ok': True})
+        handler.connection.settimeout(25 * 60)
+        handler.connection.recv(1)
+    except OSError:
+        pass
+    finally:
+        with server.configuration_gate, tasks._lock:
+            server.update_installing = False
+            if not server.manager.stopping.is_set():
+                tasks._closing = False
+
+
+@contextmanager
+def _update_lease(link):
+    with socket.create_connection((link.host, link.port), timeout=5) as stream:
+        with link.context.wrap_socket(stream, server_hostname=link.host) as connection:
+            headers = 'GET /api/local-update-lease HTTP/1.0\r\nAuthorization: Bearer %s\r\n\r\n' % link.token
+            connection.sendall(headers.encode('ascii'))
+            with http.client.HTTPResponse(connection) as reply:
+                reply.begin()
+                body = reply.read(4096)
+                if reply.status != 200:
+                    try:
+                        message = json.loads(body).get('error')
+                    except (ValueError, AttributeError):
+                        message = None
+                    raise SettingsError(message or '采集器拒绝升级，请检查在途任务', reply.status)
+            yield
+
+
+class _LocalStationWeb:
+    def __init__(self, link):
+        self.link = link
+
+    def configure_updates(self, server):
+        from . import updates
+        from .config import BASE, read_ui_language
+
+        if not getattr(sys, 'frozen', False) or not updates.interactive_windows_desktop():
+            return
+        install_root = Path(sys.executable).resolve().parent
+        update_lock = threading.Lock()
+
+        def open_installer(version, *, desktop=False):
+            if not update_lock.acquire(blocking=False):
+                raise SettingsError('已有更新正在下载或安装', 409)
+            lease = ExitStack()
+            try:
+                server.update_install_failure = None
+                package = (updates.desktop_package(version, 'windows') if desktop else
+                           updates.package_for_version(updates.check_update(target='windows'), version))
+                if desktop and package['name'].endswith('.zip'):
+                    updates.install_windows_desktop(package, version)
+                    update_lock.release()
+                    return 'installed'
+
+                def hold_collector():
+                    lease.enter_context(_update_lease(self.link))
+                    return nullcontext()
+
+                setup = updates.install_windows(package, install_dir=install_root, language=read_ui_language(BASE),
+                                                launch_context=hold_collector)
+            except BaseException:
+                lease.close()
+                update_lock.release()
+                raise
+
+            def wait_for_setup():
+                try:
+                    code = setup.wait()
+                    if code:
+                        server.update_install_failure = {'version': version, 'exit_code': code}
+                finally:
+                    lease.close()
+                    update_lock.release()
+
+            threading.Thread(target=wait_for_setup, daemon=True).start()
+
+        server.open_update_installer = open_installer
+
+
+def _write_record(path, record):
+    data = json.dumps(record, ensure_ascii=False).encode('utf-8')
+    for attempt in range(5):
+        try:
+            _atomic(path, data)
+            return
+        except PermissionError:
+            if os.name != 'nt' or attempt == 4:
+                raise
+            time.sleep(.05)
+
+
+def _read_record(path, *, maximum=8192):
+    with path.open('rb') as source:
+        raw = source.read(maximum + 1)
+    if len(raw) > maximum:
+        raise ValueError('invalid station record')
+    record = json.loads(raw)
+    if not isinstance(record, dict):
+        raise ValueError('invalid station record')
+    return record
+
+
+def _asset_root(value):
+    if not isinstance(value, (str, os.PathLike)) or not value:
+        raise ValueError('Web asset directory is required')
+    root = Path(value).expanduser().resolve(strict=True)
+    if not (root / 'index.html').is_file() or not (root / 'static' / 'app.js').is_file():
+        raise ValueError('select an extracted Web asset directory with index.html and static/app.js')
+    return root
+
+
+def _available_port():
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        return listener.getsockname()[1]
+
+
+def _launcher():
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, 'station-child']
+    return [sys.executable, '-m', 'decklab_core.windows_station', 'station-child']
+
+
+class _StationChild:
+    def __init__(self, process, ready_file, stop_file):
+        self.process = process
+        self.ready_file = ready_file
+        self.stop_file = stop_file
+
+    @property
+    def pid(self):
+        # A venv interpreter on Windows can be a redirector. Report the PID
+        # written by the process that actually owns the bound service.
+        pid = _read_record(self.ready_file)['pid']
+        if type(pid) is not int or pid <= 0:
+            raise ValueError('invalid station service process identifier')
+        return pid
+
+    @property
+    def returncode(self):
+        return self.process.returncode
+
+    def poll(self):
+        return self.process.poll()
+
+
+def _start(launcher, role, environment, overrides, runtime, *arguments):
+    # The loopback token enters the process through its inherited pipe, not via
+    # the Windows process command line or through a file beside the installation.
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
+    child_root = Path(tempfile.mkdtemp(prefix=role + '-', dir=runtime))
+    process = subprocess.Popen([*launcher, role, *arguments], stdin=subprocess.PIPE, env=environment,
+                               creationflags=flags)
+    child = _StationChild(process, child_root / 'ready.json', child_root / 'stop.json')
+    try:
+        with process.stdin:
+            process.stdin.write(json.dumps({'environment': overrides, 'private_state': str(child_root)}).encode('utf-8') + b'\n')
+    except BaseException:
+        _stop(child)
+        raise
+    return child
+
+
+def _stop(child):
+    if child is None or child.poll() is not None:
+        return
+    process = child.process
+    try:
+        _write_record(child.stop_file, {'stop': True})
+        process.wait(6)
+        return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    # Each child has its own handle. Closing Web never closes the hardware process tree.
+    if os.name == 'nt':
+        try:
+            process.send_signal(signal.CTRL_BREAK_EVENT)
+        except OSError:
+            process.terminate()
+    else:
+        process.terminate()
+    try:
+        process.wait(8)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(5)
+
+
+def _request(connection, path, token=''):
+    try:
+        connection.request('GET', path, headers={'Authorization': 'Bearer ' + token} if token else {})
+        response = connection.getresponse()
+        if response.status != 200:
+            return {}
+        return json.loads(response.read(65536))
+    finally:
+        connection.close()
+
+
+def _ready(process, probe):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError('station process exited during startup: %s' % process.returncode)
+        try:
+            if probe():
+                return
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        time.sleep(.1)
+    raise RuntimeError('station process did not become ready')
+
+
+def _run_station(options, launcher, settings, runtime, base):
+    from .backend_link import BackendLink
+    from .web_tls import local_certificate
+    from ssl import DER_cert_to_PEM_cert
+
+    environment = dict(os.environ, DECKLAB_BASE=str(settings.path.parent))
+    if options.demo:
+        environment.update(DECKLAB_DEMO='1', DECKLAB_HTTPS_PORT='0', DECKLAB_MCP_ENABLED='0')
+    current = _asset_root(settings.effective()['environment']['STATIC'])
+    web_port = options.port or _available_port()
+    backend_port = _available_port()
+    while backend_port == web_port:
+        backend_port = _available_port()
+    backend_url = 'https://127.0.0.1:%d' % backend_port
+    backend_token = secrets.token_urlsafe(48)
+    certificate, ca = local_certificate(runtime, {'127.0.0.1'})
+    trust_root = runtime / 'ca.pem'
+    trust_root.write_text(DER_cert_to_PEM_cert(ca), encoding='ascii')
+    link = BackendLink(backend_url, backend_token, str(trust_root))
+    token = settings.effective()['environment']['AUTH_TOKEN']
+    run_id = secrets.token_hex(16)
+    backend = web = None
+    receipt = base / RECEIPT
+    record = {'run_id': run_id, 'state': 'starting', 'supervisor_pid': os.getpid(),
+              'bind': options.bind, 'web_port': web_port, 'backend_port': backend_port}
+
+    def write_status(*, required=False, **changes):
+        record.update(changes)
+        try:
+            _write_record(receipt, record)
+        except OSError:
+            if required:
+                raise
+            print('could not write Windows station process receipt', file=sys.stderr, flush=True)
+
+    def start_web(root):
+        saved = settings.read().get('environment', {})
+        bind = saved.get('BIND', options.bind)
+        port = int(saved.get('PORT', web_port))
+        child = _start(launcher, 'web', environment, {'DECKLAB_BACKEND_URL': backend_url,
+            'DECKLAB_BACKEND_TOKEN': backend_token, 'DECKLAB_BACKEND_CA': str(trust_root),
+            'DECKLAB_STATIC': str(root)}, runtime, '--bind', bind, '--port', str(port), '--no-browser')
+        local = {'0.0.0.0': '127.0.0.1', '::': '::1'}.get(bind, bind)
+        try:
+            active_token = saved.get('AUTH_TOKEN', token)
+            _ready(child, lambda: _request(http.client.HTTPConnection(local, port, timeout=1),
+                                          '/healthz', active_token).get('pid') == child.pid)
+            write_status(bind=bind, web_port=port)
+            return child
+        except BaseException:
+            _stop(child)
+            raise
+
+    launch_backend = {'DECKLAB_BACKEND_URL': '', 'DECKLAB_BACKEND_BIND': '127.0.0.1',
+                      'DECKLAB_BACKEND_PORT': str(backend_port), 'DECKLAB_BACKEND_TOKEN': backend_token,
+                      'DECKLAB_BACKEND_CERT': str(certificate), 'DECKLAB_BACKEND_KEY': str(certificate)}
+    boot_arguments = ('--demo',) if options.demo else ()
+
+    def start_backend():
+        child = _start(launcher, 'backend', environment, launch_backend, runtime, *boot_arguments)
+        try:
+            _ready(child, lambda: child.pid and bool(_request(link.connection(1), '/api/settings-health')))
+            return child
+        except BaseException:
+            _stop(child)
+            raise
+
+    last_reload = None
+    try:
+        write_status(required=True)
+        backend = start_backend()
+        write_status(backend_pid=backend.pid)
+        web = start_web(current)
+        write_status(state='running', web_pid=web.pid, web_root=str(current))
+        if not options.demo:
+            (base / LEGACY).unlink(missing_ok=True)
+        if not options.no_browser:
+            import webbrowser
+            webbrowser.open('http://127.0.0.1:%d/' % record['web_port'])
+        while True:
+            status = backend.poll()
+            if status == RESTART:
+                write_status(state='backend-restarting')
+                backend = start_backend()
+                write_status(state='running' if web else 'web-exited', backend_pid=backend.pid)
+            elif status is not None:
+                raise RuntimeError('Windows hardware process exited: %s' % status)
+
+            try:
+                request = _read_record(base / RELOAD)
+            except (OSError, ValueError):
+                request = {}
+            reload_id = request.get('id')
+            if (request.get('run_id') == run_id and isinstance(reload_id, str)
+                    and len(reload_id) == 32 and reload_id != last_reload):
+                last_reload = reload_id
+                try:
+                    candidate = _asset_root(request.get('web_root', ''))
+                    _stop(web)
+                    web = start_web(candidate)
+                except (OSError, RuntimeError, ValueError):
+                    if web is None or web.poll() is not None:
+                        try:
+                            web = start_web(current)
+                        except (OSError, RuntimeError):
+                            web = None
+                    write_status(state='running' if web else 'web-exited', web_pid=web.pid if web else None,
+                                 web_root=str(current), reload_id=last_reload, reload_result='failed')
+                else:
+                    current = candidate
+                    write_status(state='running', web_pid=web.pid, web_root=str(current),
+                                 reload_id=last_reload, reload_result='applied')
+            elif web is not None and web.poll() is not None:
+                should_restart = web.returncode == RESTART
+                web = None
+                if should_restart:
+                    try:
+                        web = start_web(current)
+                    except (OSError, RuntimeError, ValueError):
+                        pass
+                write_status(state='running' if web else 'web-exited', web_pid=web.pid if web else None)
+            time.sleep(.1)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        _stop(web)
+        _stop(backend)
+        write_status(state='stopped', web_pid=None, backend_pid=None)
+
+
+def _settings(base):
+    return WebSettings(Path(base) / 'web-settings.json', dict(os.environ, DECKLAB_BASE=str(base)))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bind', default=os.environ.get('DECKLAB_BIND', '127.0.0.1'))
+    parser.add_argument('--port', type=int, default=int(os.environ.get('DECKLAB_PORT', '8898')))
+    parser.add_argument('--no-browser', action='store_true')
+    parser.add_argument('--demo', type=Path, metavar='FRESH_DATA_DIR',
+                        help='use only simulated boards and a fresh data directory')
+    options = parser.parse_args(argv)
+    settings = _settings(options.demo.resolve() if options.demo else os.environ['DECKLAB_BASE'])
+    configured = settings.effective()['environment']
+    if configured['BACKEND_URL']:
+        parser.error('station owns local hardware. To use a remote backend choose the web role.')
+    base = Path(configured['BASE'])
+    saved = settings.read().get('environment', {})
+    options.bind = saved.get('BIND', options.bind)
+    options.port = int(saved.get('PORT', options.port))
+    if options.demo and (base.resolve() != options.demo.resolve() or (base / 'registry.sqlite3').exists()):
+        parser.error('demo station requires a fresh data directory')
+    _configure_stop_signal()
+    with tempfile.TemporaryDirectory(prefix='decklab-station-') as directory, CollectorLock(base / '.station'):
+        _run_station(options, _launcher(), settings, Path(directory), base)
+
+
+def reload_main(argv=None):
+    parser = argparse.ArgumentParser(description='Reload only the running station Web process from staged assets')
+    parser.add_argument('web_root')
+    options = parser.parse_args(argv)
+    root = _asset_root(options.web_root)
+    settings = _settings(os.environ['DECKLAB_BASE'])
+    base = Path(settings.effective()['environment']['BASE'])
+    with CollectorLock(base / '.station-reload'):
+        _reload(base, root)
+
+
+def _reload(base, root):
+    station = _read_record(base / RECEIPT)
+    if station.get('state') not in ('running', 'web-exited') or not station.get('backend_pid'):
+        raise RuntimeError('no running split station')
+    reload_id = secrets.token_hex(16)
+    _write_record(base / RELOAD, {'id': reload_id, 'run_id': station['run_id'], 'web_root': str(root)})
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        current = _read_record(base / RECEIPT)
+        if current.get('run_id') != station['run_id'] or current.get('state') == 'stopped':
+            raise RuntimeError('station stopped during Web reload')
+        if current.get('reload_id') == reload_id:
+            if current.get('reload_result') != 'applied':
+                raise RuntimeError('staged Web did not start; inspect the station process receipt')
+            return
+        time.sleep(.1)
+    raise RuntimeError('Web reload has not been confirmed; inspect the station process receipt')
+
+
+def _configure_stop_signal():
+    if os.name == 'nt':
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
+
+
+def child_main(argv=None):
+    role, *arguments = list(argv if argv is not None else sys.argv[1:])
+    raw = sys.stdin.buffer.readline(16385)
+    if len(raw) > 16384:
+        raise RuntimeError('station launch settings exceed limit')
+    document = json.loads(raw)
+    if (not isinstance(document, dict) or set(document) != {'private_state', 'environment'}
+            or not isinstance(document['private_state'], str)):
+        raise RuntimeError('invalid station launch envelope')
+    overrides = document['environment']
+    allowed = {'web': {'DECKLAB_BACKEND_URL', 'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CA', 'DECKLAB_STATIC'},
+               'backend': {'DECKLAB_BACKEND_URL', 'DECKLAB_BACKEND_BIND', 'DECKLAB_BACKEND_PORT',
+                           'DECKLAB_BACKEND_TOKEN', 'DECKLAB_BACKEND_CERT', 'DECKLAB_BACKEND_KEY'}}
+    if role not in allowed or not isinstance(overrides, dict) or set(overrides) != allowed[role]:
+        raise RuntimeError('invalid station launch settings')
+    if role == 'backend':
+        os.environ.update(overrides)
+    _configure_stop_signal()
+    from . import config
+    sys.argv[1:] = arguments
+
+    def ready(server):
+        state = Path(document['private_state'])
+        if role == 'backend':
+            server.windows_station_local = True
+
+        def shutdown_when_requested():
+            stop_file = state / 'stop.json'
+            while not stop_file.is_file():
+                time.sleep(.1)
+            server.shutdown()
+
+        threading.Thread(target=shutdown_when_requested, daemon=True, name='station-shutdown').start()
+        _write_record(state / 'ready.json', {'pid': os.getpid()})
+
+    if role == 'web':
+        # Provisioned static assets and the authenticated link are chosen by
+        # this station generation, independently of saved Web settings.
+        os.environ['DECKLAB_STATIC'] = overrides['DECKLAB_STATIC']
+        config.STATIC = overrides['DECKLAB_STATIC']
+        from .backend_link import BackendLink
+        station = _LocalStationWeb(BackendLink(overrides['DECKLAB_BACKEND_URL'],
+            overrides['DECKLAB_BACKEND_TOKEN'], overrides['DECKLAB_BACKEND_CA']))
+        from .control_server import main as run
+        return run(restart=lambda: RESTART, ready=ready, local_station=station)
+    else:
+        configured = config.SETTINGS.effective()['environment']
+        if any(configured[key.removeprefix('DECKLAB_')] != value for key, value in overrides.items()):
+            raise RuntimeError('saved backend settings conflict with the station loopback connection')
+        from .backend_server import main as run
+    return run(restart=lambda: RESTART, ready=ready)
+
+
+if __name__ == '__main__':
+    role, *arguments = sys.argv[1:]
+    raise SystemExit({'station': main, 'station-child': child_main,
+                      'station-reload-web': reload_main}[role](arguments))
