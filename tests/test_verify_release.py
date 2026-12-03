@@ -166,6 +166,25 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
             inspect_release(self.root, '1.19.0', require_components=True)
 
+    def test_modbus_release_checksums_require_both_standalone_packages(self):
+        self.fixture()
+        names = ('decklab-modbus-driver-1.19.0-linux-amd64.tar.gz',
+                 'decklab-modbus-driver-1.19.0-windows-amd64.zip')
+        with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
+            inspect_release(self.root, '1.19.0', require_modbus_driver=True)
+        for name in names:
+            (self.root / name).write_bytes(name.encode())
+        self.write_checksums('SHA256SUMS.txt', [*self.artifacts, *names])
+        with (patch('tools.verify_release.inspect_linux_packages'),
+              patch('tools.verify_release.verify_modbus') as verify):
+            inspect_release(self.root, '1.19.0', require_modbus_driver=True)
+        self.assertEqual([item.args for item in verify.call_args_list],
+                         [(self.root / names[0], 'linux-amd64'), (self.root / names[1], 'windows-amd64')])
+        (self.root / names[1]).unlink()
+        self.write_checksums('SHA256SUMS.txt', [*self.artifacts, names[0]])
+        with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
+            inspect_release(self.root, '1.19.0')
+
     def test_markdown_hashes_required_on_new_windows_receipts(self):
         path = self.root / 'report.json'
         old = {'schema': 1, 'version': '1.19.110', 'sha256': 'a' * 64, 'edition': 'community',

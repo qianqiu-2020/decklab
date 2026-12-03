@@ -24,6 +24,8 @@ git push github v1.19.0
 
 公开版标签流水线从主分支成功的运行中下载同一提交、同一版本的 Linux 和 Windows 完整包、轻量工位包、各自的桌面组件和独立资源中心，核对安装回执和校验清单后创建 Release 草稿。若该提交的工件已过期，在 GitHub Actions 重新运行对应主分支工作流。草稿生成后，下载附件并使用本标签的校验工具核对版本和内容。
 
+Linux 构建工作流也生成 amd64 的 Linux 和 Windows 独立 Modbus 驱动包。从审查通过的同一公共提交运行 `python3 tools/build_modbus_driver.py --output dist` 可重建这两个附件。两个渠道使用同一对已验收的压缩包，把它们与各自的发布摘要一并交付。公开草稿校验检查两个附件的摘要、可执行文件架构、示例清单和许可证文件。
+
 ```sh
 python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0
 ```

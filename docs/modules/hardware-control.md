@@ -57,7 +57,9 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 ### 单独构建和安装 Go Modbus 驱动
 
-在源码的 `native/mcp-gateway/` 目录运行 `go build -trimpath -ldflags="-s -w" -o decklab-modbus-driver ./cmd/modbus-driver`。Windows 的输出文件名使用 `decklab-modbus-driver.exe`。也可从同一源码用 `GOOS` 和 `GOARCH` 交叉构建。把可执行文件复制到清单中的位置即可启用，工位无需安装 Go 或 Python，也无需重装 DeckLab。通过 `--controller` 指定与板卡绑定一致的控制器名，`--unit` 和 `--baud` 默认分别为 1 和 9600，串口使用 8N1。收到正常 Modbus 回显后，任务记录驱动回执 ID。控制器接受指令后，可查板端启动日志验证实际复位。
+从对应版本附件下载 Linux 的 `decklab-modbus-driver-<版本>-linux-amd64.tar.gz` 或 Windows 的 `decklab-modbus-driver-<版本>-windows-amd64.zip`，按该版本的 `SHA256SUMS.txt` 核对摘要。源码构建使用 `python3 tools/build_modbus_driver.py --output dist`，在本机安装项目指定的 Go 工具链即可生成两个平台的包。
+
+把解压后的可执行文件复制到清单中的位置即可启用，工位无需安装 Go 或 Python，也无需重装 DeckLab。通过 `--controller` 指定与板卡绑定一致的控制器名，`--unit` 和 `--baud` 默认分别为 1 和 9600，串口使用 8N1。收到正常 Modbus 回显后，任务记录驱动回执 ID。控制器接受指令后，可查板端启动日志验证实际复位。
 
 ### JSON-RPC 第 1 版
 
