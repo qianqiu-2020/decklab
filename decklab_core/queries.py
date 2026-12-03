@@ -15,6 +15,7 @@ from .log_archive import read_complete_preview, read_epoch, read_line_context, r
 from .serial_log import SERIAL_ARCHIVE
 from .boot_compare import MAX_BOOT_BYTES, compare_boots
 from .terminal_backend import terminal_payload
+from .native_terminal_journal import terminal_journal
 from .tasks import RegistryUnavailable
 
 
@@ -140,8 +141,9 @@ class ArchiveQueries:
 
     def _query(self, action, params, d, allow_connection_history=True, actor='web'):
         if action == 'activity':
+            journal = terminal_journal(self.manager)
             if params.get('capture') == '1':
-                saved = (self.manager.store.serial_capture_events(d.serial)
+                saved = (journal.serial_capture_events(d.serial)
                          if d.serial and allow_connection_history else [])
                 with d.capture_lock:
                     current = list(d.capture_events)
@@ -160,15 +162,18 @@ class ArchiveQueries:
             kind = params.get('session_kind') or None
             if kind not in (None, 'adb', 'ssh'):
                 return response(400, {'error': 'invalid session kind'})
-            history = self.manager.store.sessions(d.serial, session_offset, limit, kind) if d.serial else []
-            events = self.manager.store.visible_events(d.serial, event_offset, limit) if d.serial else []
-            return response(200, {
-                'sessions': history, 'session_offset': session_offset,
-                'session_total': self.manager.store.session_count(d.serial, kind) if d.serial else 0,
-                'events': events, 'event_offset': event_offset,
-                'event_total': self.manager.store.visible_event_count(d.serial) if d.serial else 0,
-                # Keep old clients useful while they migrate to independent pagers.
-                'next_offset': session_offset + len(history)})
+            if not d.serial:
+                page = dict(sessions=[], session_total=0, events=[], event_total=0)
+            elif self.manager.store is None:
+                page = journal.history(d.serial, session_offset, event_offset, limit, kind)
+            else:
+                page = dict(sessions=journal.sessions(d.serial, session_offset, limit, kind),
+                            session_total=journal.session_count(d.serial, kind),
+                            events=journal.visible_events(d.serial, event_offset, limit),
+                            event_total=journal.visible_event_count(d.serial))
+            # Keep old clients useful while they migrate to independent pagers.
+            return response(200, dict(page, session_offset=session_offset, event_offset=event_offset,
+                                      next_offset=session_offset + len(page['sessions'])))
         command_view = params.get('view', '') if action == 'commands' else ''
         if action == 'commands' and not command_view:
             commands = self.manager.store.commands(d.serial, 20) if d.serial else []

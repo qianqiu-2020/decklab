@@ -60,6 +60,7 @@ type registryReply struct {
 	Activity         *stationActivity        `json:"activity,omitempty"`
 	Artifact         *artifactJournalReply   `json:"artifact_journal,omitempty"`
 	Usage            *boardUsageReply        `json:"board_usage,omitempty"`
+	Terminal         *terminalJournalReply   `json:"terminal,omitempty"`
 	Login            *boardSSHLogin          `json:"board_ssh_login,omitempty"`
 	FlashObservation *flashObservationReply  `json:"flash_observation,omitempty"`
 	FlashProbe       *flashProbeReply        `json:"flash_probe,omitempty"`
@@ -100,6 +101,7 @@ type boardRegistryHandlers struct {
 	recordTransfer  func(context.Context, desktopActivity) (bool, error)
 	boardLogin      func(context.Context, string) (*boardSSHLogin, error)
 	usage           func(context.Context, boardUsageRequest) (boardUsageReply, error)
+	terminal        func(context.Context, terminalJournalRequest) (terminalJournalReply, error)
 	observeFlash    func(context.Context, flashObservationRequest) (flashObservationReply, error)
 	probeFlash      func(context.Context, flashProbeRequest) (flashProbeReply, error)
 	titanxEvidence  func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
@@ -210,6 +212,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			usage: func(ctx context.Context, request boardUsageRequest) (boardUsageReply, error) {
 				return boardUsage(ctx, conn, request)
+			},
+			terminal: func(ctx context.Context, request terminalJournalRequest) (terminalJournalReply, error) {
+				return terminalJournal(ctx, conn, request)
 			},
 			observeFlash: func(ctx context.Context, request flashObservationRequest) (flashObservationReply, error) {
 				return observeFlashRegistry(ctx, conn, request)
@@ -353,7 +358,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxImageTaskRequestBytes
 			case "flash-preview":
 				requestLimit = maxFlashPreviewRequestBytes
-			case "board-identity", "transfer-state", "flash-prepare":
+			case "board-identity", "transfer-state", "flash-prepare", "terminal-journal":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
@@ -750,6 +755,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		result, err := board.usage(ctx, req.boardUsageRequest)
 		if err == nil {
 			reply.Usage = &result
+		}
+		return mutationReply(ctx, reply, err)
+	case "terminal-journal":
+		var req struct {
+			registryHeader
+			terminalJournalRequest
+		}
+		if board == nil || board.terminal == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.terminal(ctx, req.terminalJournalRequest)
+		if err == nil {
+			reply.Terminal = &result
 		}
 		return mutationReply(ctx, reply, err)
 	case "accept-transfer":

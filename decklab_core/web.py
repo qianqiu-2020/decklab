@@ -25,7 +25,7 @@ from .maintenance import disk_status, diagnostic_summary, usb_serial_warnings
 from .task_actions import TaskActions
 from .board_links import task_handler
 from .artifact_actions import ArtifactActions, body_limit
-from .tasks import RegistryOutcomeUnknown, TaskError
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 from .flash_tasks import FlashActions
 from .request_json import load_object
 from .terminal_backend import screen_for, terminal_payload
@@ -669,7 +669,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             flash_review = (bool(payload.get('target_id')) and (route in ('/api/flash-plan', '/api/flash-stream')
                             or route == '/api/flash-selection' and payload.get('action') == 'skip-verification'))
             host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')
-            if not (board_lease or desktop or staging or flash_probe or host_image or flash_review) and route not in (
+            terminal = route in ('/api/ssh-connect', '/api/adb-connect', '/api/session-result',
+                                 '/api/session-close', '/api/session-takeover', '/api/session-release',
+                                 '/api/session-resize', '/api/input-claim', '/api/input-release',
+                                 '/api/operation-cancel')
+            if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
@@ -701,6 +705,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._post_payload(route, request)
         except (TransactionError, GrantRevoked) as error:
             return self._json(error.status, {'ok': False, 'error': str(error), 'code': error.code})
+        except RegistryUnavailable as error:
+            return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
 
     def _post_payload(self, route, payload):
         if route == '/api/label' and self.headers.get('X-DeckLab-Actor', 'web') != 'web':

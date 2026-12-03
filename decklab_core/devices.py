@@ -74,9 +74,12 @@ class Manager:
         self.tasks = (TaskManager(store, registry_owner=registry_owner)
                       if store is not None or registry_owner is not None else None)
         self.board_registry = store
+        self.terminal_registry = None
         if registry_owner is not None:
             from .native_board_catalogue import NativeBoardCatalogue
+            from .native_terminal_journal import NativeTerminalJournal
             self.board_registry = NativeBoardCatalogue(registry_owner)
+            self.terminal_registry = NativeTerminalJournal(registry_owner)
         self.artifacts = None
         if store is not None and (artifact_dir is not None or store.path != ':memory:'):
             directory = artifact_dir if artifact_dir is not None else os.path.join(

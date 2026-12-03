@@ -16,6 +16,7 @@ from . import __version__
 from .hardware import ACTIONS, host_adapter
 from .terminal_backend import SharedTerminal, control_session, screen_for
 from .session_base import SessionBase
+from .native_terminal_journal import terminal_journal
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable
 
 
@@ -177,8 +178,8 @@ class DeviceActions:
                 else:
                     owner = transactions.release(str(payload.get('id') or ''), actor)
                 if d.serial:
-                    self.manager.store.event(d.serial, actor, action, owner['id'] if action == 'input-claim'
-                                             else str(payload.get('id') or ''))
+                    terminal_journal(self.manager).event(
+                        d.serial, actor, action, owner['id'] if action == 'input-claim' else str(payload.get('id') or ''))
                 return response(200, {'ok': True, 'input_owner': owner})
             except TransactionError as error:
                 return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
@@ -186,7 +187,7 @@ class DeviceActions:
             try:
                 transactions_for(d).cancel(str(payload.get('id') or ''), actor)
                 if d.serial:
-                    self.manager.store.event(d.serial, actor, 'operation-cancel', str(payload.get('id') or ''))
+                    terminal_journal(self.manager).event(d.serial, actor, 'operation-cancel', str(payload.get('id') or ''))
                 return response(200, {'ok': True})
             except TransactionError as error:
                 return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
@@ -194,8 +195,8 @@ class DeviceActions:
             try:
                 if not d.serial:
                     raise IdentityError('设备尚未识别')
-                self.manager.store.session_result(d.serial, str(payload.get('sid') or ''),
-                                         payload.get('completed'), payload.get('exit_code'), actor=actor)
+                terminal_journal(self.manager).session_result(
+                    d.serial, str(payload.get('sid') or ''), payload.get('completed'), payload.get('exit_code'), actor=actor)
                 return response(200, {'ok': True})
             except IdentityError as error:
                 return response(400, {'ok': False, 'error': str(error)})
@@ -355,7 +356,7 @@ class DeviceActions:
             else:
                 s.takeovers.add(actor)
                 control_session(s, actor, transactions_for(d).client_id, takeover=True)
-            self.manager.store.event(d.serial, actor, action, sid)
+            terminal_journal(self.manager).event(d.serial, actor, action, sid)
             terminal = screen_for(s)
             result = {'ok': True, 'sid': sid}
             if isinstance(terminal, SharedTerminal):
@@ -411,6 +412,9 @@ class DeviceActions:
                 return self._session_control_conflict(s)
             if not d.close_session(sid):
                 return response(404, {'error': 'no such session'})
+            if getattr(s, 'archive_close_confirmed', None) is False:
+                return response(503, {'ok': False, 'code': 'registry-unavailable',
+                                      'error': '终端已关闭，历史记录未收到确认。请按原会话查询。'})
             return response(200, {'ok': True})
 
         if action == 'identify':

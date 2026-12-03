@@ -38,6 +38,7 @@ def valid_ssh_password(value):
 
 def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None):
     from .results import response
+    from .tasks import RegistryUnavailable
     user = payload.get('ssh_user')
     password = payload.get('ssh_password')
     if user is not None and not valid_ssh_user(user):
@@ -50,6 +51,8 @@ def open_ssh_terminal(manager, device, payload, actor, *, on_stage=None, recover
                                           ssh_user=user, ssh_password=password, **options)
     except SSHAuthenticationError as error:
         return response(502, {'ok': False, 'code': error.code, 'ssh_user': error.user, 'error': str(error)})
+    except RegistryUnavailable:
+        return response(503, {'ok': False, 'code': 'registry-unavailable', 'error': '终端会话登记未确认'})
     if not session:
         return response(502, {'ok': False, 'error': err})
     note = getattr(session, 'ssh_credentials_note', '')
@@ -71,6 +74,7 @@ class SessionBase:
         self.user = user or os.environ.get('DECKLAB_SSH_USER', 'root')
         self.password = password if password is not None else os.environ.get('DECKLAB_SSH_PASSWORD', 'bianbu')
         self.actor, self.title, self.persistent, self.store = 'web', '', False, None
+        self.archive_close_confirmed = None
         self.agent_grants = None
         self.buf, self.base = bytearray(), 0
         self.cv = threading.Condition()
@@ -246,9 +250,17 @@ class SessionBase:
             finally:
                 self._close_log()
                 self.terminal.close()
-                self._disposed.set()
-                if self.store:
-                    self.store.close_session(self.sid)
+                try:
+                    if self.store:
+                        from .tasks import RegistryUnavailable
+                        try:
+                            self.store.close_session(self.sid)
+                        except RegistryUnavailable:
+                            self.archive_close_confirmed = False
+                        else:
+                            self.archive_close_confirmed = True
+                finally:
+                    self._disposed.set()
 
     def close(self):
         with self._lifecycle_lock:

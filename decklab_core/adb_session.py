@@ -17,6 +17,9 @@ from .config import SSH_LIMIT
 from .native_binary import bundled_gateway
 from .results import response
 from .session_base import SessionBase
+from .native_terminal_journal import terminal_journal
+from .storage import IdentityError
+from .tasks import RegistryUnavailable
 from .terminal_backend import control_session
 
 
@@ -218,6 +221,8 @@ class AdbSession(SessionBase):
 def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=None):
     serial, connection, stop = device.serial, device.connection_id, device.stop
     registry = device._sessions
+    journal = terminal_journal(manager)
+    boards = getattr(manager, 'board_registry', None) or manager.store
 
     def check():
         device.transactions.check_context()
@@ -225,7 +230,7 @@ def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=Non
                 or device.serial != serial or device.connection_id != connection or device.stop is not stop
                 or stop.is_set() or not device.present or device._sessions is not registry
                 or device.board is None or device.board.connection is not device
-                or manager.store.has_conflict(serial)):
+                or boards is None or journal is None or boards.has_conflict(serial)):
             raise ConnectionError('请重新确认当前板卡的串口与 USB 连接')
 
     check()
@@ -272,10 +277,10 @@ def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=Non
                 raise ConnectionError('板卡 USB 接线配置已变化')
             if grants:
                 grants.check_actor(actor)
-            session.store = manager.store
-            manager.store.open_session(session.sid, serial, actor, session.title, port)
+            journal.open_session(session.sid, serial, actor, session.title, port)
+            session.store = journal
             if session.closed:
-                manager.store.close_session(session.sid)
+                journal.close_session(session.sid)
                 raise ConnectionError('ADB 终端已断开')
             registry.sessions[session.sid] = session
         return session
@@ -296,8 +301,10 @@ def open_terminal(manager, device, payload, actor, *, on_stage=None, recovery_bo
         options['recovery_boot'] = recovery_boot
     try:
         session = connect(manager, device, payload, actor, **options)
-    except ConnectionError as error:
+    except (ConnectionError, IdentityError) as error:
         return response(409, {'ok': False, 'error': str(error)})
+    except RegistryUnavailable:
+        return response(503, {'ok': False, 'code': 'registry-unavailable', 'error': '终端会话登记未确认'})
     except (OSError, subprocess.TimeoutExpired):
         return response(409, {'ok': False, 'error': '控制机暂时无法读取 USB 调试连接'})
     return response(200, {'ok': True, 'sid': session.sid, 'ip': session.ip,

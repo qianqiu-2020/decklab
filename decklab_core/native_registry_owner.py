@@ -339,6 +339,12 @@ class NativeRegistryOwner:
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
+                if operation == 'terminal-journal' and reply.get('detail') in {
+                    400: ('invalid terminal journal request',),
+                    404: ('terminal session not found',),
+                    409: ('terminal session identity changed',),
+                }.get(status, ()):
+                    raise TaskError(reply['detail'], status)
                 if (operation in ('image-download', 'image-prepare', 'flash-preview', 'control-download')
                         or operation == 'flash-prepare' and params['action'].startswith('ram-')):
                     detail = reply.get('detail')
@@ -585,6 +591,10 @@ class NativeRegistryOwner:
                                   or type(login['revision']) is not int):
             raise _unavailable()
         return login
+
+    def terminal_journal(self, action, *, mutates=False, **fields):
+        self._require_board_runtime()
+        return self._call('terminal-journal', dict(fields, action=action), mutates=mutates).get('terminal')
 
     def flash_observation(self, action, **params):
         self._require_board_runtime()

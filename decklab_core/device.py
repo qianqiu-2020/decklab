@@ -38,6 +38,8 @@ from .profiles import ProfileBook, validate_probe_settings
 from .models import Board, SessionRegistry
 from .transactions import SerialTransactions, TransactionError
 from .session_base import SSHAuthenticationError, valid_ssh_user, valid_ssh_password
+from .native_terminal_journal import terminal_journal
+from .tasks import RegistryUnavailable
 from . import ssh_native
 
 
@@ -784,7 +786,7 @@ class Device:
         """Public SSH configuration metadata; the password stays in the store."""
         family = self.login_os_family()
         profile = self.login_profile(family, profile)
-        store = getattr(self.manager, 'store', None)
+        store = terminal_journal(self.manager)
         metadata = getattr(store, 'get_ssh_credentials_metadata', None)
         if self.serial and callable(metadata):
             try:
@@ -815,16 +817,17 @@ class Device:
         origin = self.stop
         connection_id = self.connection_id
         info = self.probe_info
-        store = getattr(self.manager, 'store', None)
+        store = terminal_journal(self.manager)
         explicit = ssh_user is not None or ssh_password is not None
         # A resumed attachment may already show the archived serial and IP while
         # its new connection ID still has no evidence in the identity store.
         original_serial = self.serial
         verify_identity = False
-        if actor == 'web' and explicit and original_serial and isinstance(store, Store):
+        if actor == 'web' and explicit and original_serial and callable(
+                getattr(store, 'connection_identified_as', None)):
             try:
                 verify_identity = not store.connection_identified_as(connection_id, original_serial)
-            except sqlite3.Error:
+            except (sqlite3.Error, RegistryUnavailable):
                 # Opening a temporary shell still works if the store is unavailable.
                 pass
         stage('selecting-ssh-address')
@@ -966,8 +969,10 @@ class Device:
             control_session(session, actor, self.transactions.client_id)
             session.persistent = persistent
             if self.manager and self.serial:
-                session.store = self.manager.store
-                session.store.open_session(sid, self.serial, actor, title, ip)
+                if store is None:
+                    raise RegistryUnavailable()
+                store.open_session(sid, self.serial, actor, title, ip)
+                session.store = store
             if not session.ensure():
                 session.close()
                 return None, '建立 SSH 会话失败'
@@ -1019,10 +1024,14 @@ class Device:
                     with self.sessions_lock:
                         self.ssh_sessions[sid] = session
             return session, ''
-        except TransactionError:
+        except (TransactionError, RegistryUnavailable):
             if session:
                 session.close()
             raise
+        except IdentityError as error:
+            if session:
+                session.close()
+            return None, str(error)
         except SSHAuthenticationError:
             raise
         except (OSError, RuntimeError) as e:
