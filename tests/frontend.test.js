@@ -150,6 +150,16 @@ function harness(options = {}) {
       const field = findId(elements.get('record-panel-' + panel), id);
       if (field) return field;
     }
+    const archiveHosts = {
+      'archive-earlier':'d-archive','archive-pages':'d-archive','archive-later':'d-archive',
+      'archive-position-seek':'archive-position','archive-position-value':'archive-position',
+      'archive-live-follow':'archive-preview-tools','archive-copy-line':'archive-preview-tools',
+      'archive-copy-fallback':'archive-preview-link',
+    };
+    if (archiveHosts[id]) {
+      const control = findId(elements.get(archiveHosts[id]), id);
+      if (control) return control;
+    }
     if (id.startsWith('boot-search-') && id !== 'boot-search-results') {
       const field = findId(elements.get('boot-search-results'), id);
       if (field) return field;

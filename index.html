@@ -146,8 +146,7 @@
         <button id="b-tasks" type="button" aria-controls="d-records" aria-expanded="false" title="查看后台任务进度与结果"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-list-check"/></svg>任务</button>
       </div>
       <div class="terminal-extra-tools" aria-label="终端工具">
-        <button id="archive-live-follow" type="button" hidden>暂停跟随</button>
-        <button id="archive-copy-line" type="button" hidden disabled title="收件人通过已有的 DeckLab 网页权限访问">复制此行链接</button>
+        <span id="archive-preview-tools" style="display:contents"></span>
         <button id="b-file-transfer" type="button" title="上传、下载或在开发板之间复制文件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-transfer"/></svg>文件传输</button>
         <button type="button" id="terminal-tools-trigger" class="menu-trigger" popovertarget="terminal-view-menu" aria-controls="terminal-view-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-adjustments-horizontal"/></svg>终端工具</button>
         <div id="terminal-view-menu" class="action-menu" popover aria-label="终端工具">
@@ -177,18 +176,10 @@
       <div id="d-clipboard-status" class="terminal-size-status terminal-clipboard-status" role="status"></div>
       <div class="terminal-scroll"><div class="termhost" id="d-term"></div></div>
       <div id="archive-content" class="archive-content" hidden>
-        <div id="d-archive" class="archive-preview" tabindex="0" aria-label="归档日志预览" hidden>
-          <button id="archive-earlier" type="button" hidden>更早日志</button>
-          <div id="archive-pages"></div>
-          <button id="archive-later" type="button" hidden>后续日志</button>
-        </div>
-        <div id="archive-position" class="archive-position" hidden>
-          <input id="archive-position-seek" type="range" min="0" max="10000" step="1" value="0"
-            aria-label="整份日志位置" aria-orientation="vertical" aria-controls="d-archive" title="拖动跳转到整份日志中的任意位置">
-          <output id="archive-position-value" for="archive-position-seek">0%</output>
-        </div>
+        <div id="d-archive" class="archive-preview" tabindex="0" aria-label="归档日志预览" hidden></div>
+        <div id="archive-position" class="archive-position" hidden></div>
       </div>
-      <input id="archive-copy-fallback" readonly hidden aria-label="日志定位链接" data-i18n-ignore>
+      <span id="archive-preview-link" style="display:contents"></span>
       <div class="sendrow">
         <label class="chk"><input type="checkbox" id="d-kbd" checked> 键盘直通</label>
         <span id="terminal-composer" style="display:contents"></span>

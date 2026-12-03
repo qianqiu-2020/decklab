@@ -127,6 +127,14 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
+  if (process.argv.includes('--archive-preview-only')) {
+    const {devices} = await (await fetch(address + 'api/devices')).json();
+    const {key, serial} = devices.find(device => device.key === 'demo-k3');
+    const result = await require('./browser_archive_preview')({evaluate, rpc, until, boardKey:key, serial});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   if (process.argv.includes('--boot-search-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial} = devices.find(device => device.key === 'demo-k3');

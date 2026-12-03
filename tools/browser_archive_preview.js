@@ -1,0 +1,126 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+
+module.exports = async function archivePreview({evaluate, until, boardKey, serial}) {
+  const currentFile = 'serial-20260921.log', historicalFile = 'serial-20260920.log';
+  const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  const rowText = text => until(() => evaluate('document.querySelector("#archive-pages").textContent.includes('
+    + JSON.stringify(text) + ')'), 'archive displays ' + text);
+  const chooseFile = async file => {
+    const selector = '#d-logs button[data-entry=' + JSON.stringify('file:' + file) + ']';
+    await until(() => evaluate('!!document.querySelector(' + JSON.stringify(selector) + ')'), 'file in date catalog');
+    await click(selector);
+  };
+  const seek = (step, event = 'input') => evaluate('(() => { const thumb = document.querySelector("#archive-position-seek");'
+    + 'thumb.value = ' + JSON.stringify(String(step)) + '; thumb.dispatchEvent(new Event(' + JSON.stringify(event)
+    + ', {bubbles:true})); })()');
+  const runInPage = (fn, ...args) => evaluate('(' + fn + ')(' + args.map(arg => JSON.stringify(arg)).join(',') + ')');
+
+  await runInPage((currentFile, historicalFile) => {
+    const original = window.fetch;
+    const fixture = window.archivePreviewFixture = {original, requests:[], seeks:{}, later:null};
+    window.DeckLabPageShareOrigin = () => location.origin;
+    if (navigator.clipboard) Object.defineProperty(navigator.clipboard, 'writeText', {
+      configurable:true, value:() => Promise.reject(new DOMException('Fixture clipboard is unavailable','NotAllowedError')),
+    });
+    const complete = {file:currentFile, current:true, complete:true, range:{start:0,end:14000,size:14000},
+      lines:Array.from({length:140}, (_, index) => ({off:100 * index,text:'already archived ' + index}))};
+    const paged = (off, text, count = 1) => ({file:historicalFile, current:false,
+      range:{start:off,end:off+100*count,size:100000},
+      lines:Array.from({length:count}, (_, index) => ({off:off+index*100,text:text+' '+index}))});
+    window.fetch = (resource, init) => {
+      const url = new URL(resource, location.href);
+      const query = Object.fromEntries(url.searchParams);
+      if (url.pathname === '/api/logs') {
+        return Promise.resolve(Response.json({current_serial_log:currentFile, boots:[], files:[
+          {name:currentFile, date:'2026-09-21', size:14000}, {name:historicalFile, date:'2026-09-20', size:100000}]}));
+      }
+      if (url.pathname !== '/api/log' || query.view !== 'preview') return original(resource, init);
+      fixture.requests.push(query);
+      if (query.file === currentFile) {
+        if (query.tail) return Promise.resolve(Response.json(complete));
+        const next = query.after === '14000'
+          ? {file:currentFile,current:true,range:{start:14000,end:14200,size:14200},
+            lines:[{off:14000, text:'live message'}]}
+          : {file:currentFile,current:true,lines:[]};
+        return Promise.resolve(Response.json(next));
+      }
+      if (query.seek) return new Promise(resolve => {
+        fixture.seeks[query.seek] = () => resolve(Response.json(paged(Number(query.seek),'seek ' + query.seek,100)));
+      });
+      if (query.off) return new Promise(resolve => {
+        fixture.later = {finish:() => resolve(Response.json(paged(8000,'stale later'))), signal:init.signal};
+      });
+      return Promise.resolve(Response.json({...paged(0,'original page',80),next:{file:historicalFile,off:8000}}));
+    };
+  }, currentFile, historicalFile);
+
+  try {
+    await click('#grid > .dev[data-key=' + JSON.stringify(boardKey) + ']');
+    await click('#b-records');
+    await chooseFile(currentFile);
+    await rowText('already archived 139');
+    assert.deepEqual(await runInPage(() => {
+      const request = archivePreviewFixture.requests[0];
+      return [request.tail, request.complete];
+    }), ['1','auto']);
+    await runInPage(() => {
+      archivePreviewFixture.first = document.querySelector('#archive-pages .archive-line');
+      archivePreviewFixture.thumb = document.querySelector('#archive-position-seek');
+    });
+    await rowText('live message');
+    assert.deepEqual(await runInPage(() => [
+      document.querySelectorAll('#archive-pages .archive-line').length,
+      archivePreviewFixture.first === document.querySelector('#archive-pages .archive-line'),
+      archivePreviewFixture.thumb === document.querySelector('#archive-position-seek'),
+      document.querySelector('#archive-position-seek').value]), [141,true,true,'10000']);
+    await click('#archive-pages .archive-line:last-child');
+    await until(() => runInPage(() => !document.querySelector('#archive-copy-fallback').hidden
+      && document.querySelector('#archive-live-follow').textContent === '继续跟随'), 'row selection pauses current log follow');
+    const link = await runInPage(() => Object.fromEntries(new URLSearchParams(
+      new URL(document.querySelector('#archive-copy-fallback').value).hash.slice(1))));
+    assert.deepEqual(link, {device:serial,log:currentFile,at:'14000'});
+    assert.equal(await evaluate("document.querySelector('#archive-pages .archive-line[aria-current=true]').textContent"), 'live message');
+
+    await seek(5000);
+    await until(() => evaluate("document.querySelector('#d-archive').scrollTop > 0"), 'seek resident rows during input');
+    await seek(5000,'change');
+    assert.equal(await runInPage(file => archivePreviewFixture.requests.some(request => request.file === file && request.seek), currentFile), false);
+    await click('#archive-live-follow');
+    await until(() => evaluate("archivePreviewFixture.requests.filter(request => request.tail).length === 2"), 'resume with latest tail');
+
+    await runInPage(() => {
+      const day = document.querySelector('#d-logs > details[data-date="2026-09-20"]');
+      if (!day.open) day.querySelector('summary').click();
+    });
+    await chooseFile(historicalFile);
+    await rowText('original page 79');
+    await click('#archive-later');
+    await until(() => evaluate('!!archivePreviewFixture.later'), 'old later page still pending');
+    await evaluate("archivePreviewFixture.thumb = document.querySelector('#archive-position-seek');");
+    await seek(2000);
+    await until(() => evaluate("!!archivePreviewFixture.seeks[20000]"), 'drag requests the first window without release');
+    await seek(6500);
+    await evaluate('archivePreviewFixture.seeks[20000]()');
+    await rowText('seek 20000 99');
+    assert.equal(await evaluate("document.querySelector('#archive-position-seek').value"), '6500', 'first window keeps the latest pointer draft');
+    await until(() => evaluate("!!archivePreviewFixture.seeks[65000]"), 'latest drag position is queued');
+    await evaluate('archivePreviewFixture.seeks[65000]()');
+    await rowText('seek 65000 99');
+    await seek(6500,'change');
+    assert.deepEqual(await runInPage(() => [
+      archivePreviewFixture.requests.filter(request=>request.seek).map(request=>[request.file,request.seek,request.off]),
+      document.querySelector('#archive-position-seek') === archivePreviewFixture.thumb,
+      archivePreviewFixture.later.signal.aborted,
+      document.querySelector('#d-in').disabled]),
+      [[[historicalFile,'20000',null],[historicalFile,'65000',null]],true,true,true]);
+    await evaluate('archivePreviewFixture.later.finish()');
+    assert.equal(await evaluate("document.querySelector('#archive-pages').textContent.includes('stale later')"), false);
+
+    return {streamAppendsWithoutReplacingRows:true, followPauseResume:true, shareOriginalByteOffset:true,
+      residentSeekWithoutRequest:true, pagedSeekWhileDragging:true, stalePageDiscarded:true, readOnly:true};
+  } finally {
+    await evaluate('window.fetch = archivePreviewFixture.original');
+  }
+};

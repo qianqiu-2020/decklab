@@ -44,10 +44,10 @@
   interface LinkedArchive {name: string; label: string; url: string; anchor: LogAnchor}
   interface ArchiveCursor {file?: string; off?: number; before?: number; after?: number; seek?: number; tail?: number}
   interface ArchiveRange {start: number; end: number; size: number}
-  interface ArchiveRow extends LogAnchor {row: HTMLElement}
-  interface ArchiveLine extends ArchiveRow {archiveOff: number}
+  interface ArchiveLine extends LogAnchor {archiveOff: number; text: string; element?: HTMLDivElement | null}
   interface ArchiveBlock {
-    element: HTMLElement;
+    id: number;
+    element?: HTMLDivElement | null;
     lines: ArchiveLine[];
     previous?: ArchiveCursor;
     next?: ArchiveCursor;
@@ -77,7 +77,9 @@
     anchor?: LogAnchor | null;
     searchQuery: string;
     blocks: ArchiveBlock[];
-    selected: ArchiveRow | null;
+    selected: {line: ArchiveLine} | null;
+    shareUrl: string;
+    position: number;
     fallback: (reply: PreviewReply) => void;
     canFollow: boolean;
     following: boolean;
@@ -137,7 +139,7 @@
   interface AliasTarget {ctx: ArchiveContext; kind: AliasKind; name: string}
   type InputId = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-alias-name' | 'archive-filter'
     | 'terminal-search' | 'boot-search-since' | 'boot-search-until' | 'boot-search-page';
-  type ButtonId = 'archive-copy-line' | 'archive-alias-save';
+  type ButtonId = 'archive-alias-save';
   interface Options {
     byId(id: InputId): HTMLInputElement;
     byId(id: ButtonId): HTMLButtonElement;
@@ -153,7 +155,7 @@
     openArchive(ctx: ArchiveContext, name: string, label: string, url: string, anchor?: LogAnchor | null, query?: string): void;
   }
 
-  const {h, render, Fragment} = global.preact;
+  const {h, render, Fragment, Component} = global.preact;
   function errorMessage(error: unknown) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -180,16 +182,63 @@
     }));
   }
 
+  interface ArchiveLineProps {
+    line: ArchiveLine;
+    query: string;
+    selected: boolean;
+    choose: (line: ArchiveLine) => void;
+  }
+
+  class ArchiveLineView extends Component<ArchiveLineProps> {
+    private attach = (element: HTMLDivElement | null) => {
+      this.props.line.element = element;
+      if (element) global.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+    };
+
+    shouldComponentUpdate(next: ArchiveLineProps) {
+      return next.selected !== this.props.selected;
+    }
+
+    render({selected}: ArchiveLineProps) {
+      return h('div', {className:'archive-line', 'data-i18n-ignore':'',
+        'aria-current':selected ? 'true' : undefined, ref:this.attach, onClick:() => this.props.choose(this.props.line)});
+    }
+  }
+
+  interface ArchivePageProps {
+    block: ArchiveBlock;
+    lines: ArchiveLine[];
+    query: string;
+    selected?: ArchiveLine;
+    choose: ArchiveLineProps['choose'];
+  }
+
+  class ArchivePageView extends Component<ArchivePageProps> {
+    private attach = (element: HTMLDivElement | null) => { this.props.block.element = element; };
+
+    shouldComponentUpdate(next: ArchivePageProps) {
+      return next.lines !== this.props.lines || next.selected !== this.props.selected;
+    }
+
+    render({lines, query, selected, choose}: ArchivePageProps) {
+      return h('div', {ref:this.attach}, lines.map((line, index) =>
+        h(ArchiveLineView, {key:index, line, query, selected:line === selected, choose})));
+    }
+  }
+
   function create(options: Options) {
     var $ = options.byId, fmt = options.formatBytes;
     var fetch = options.fetch, isCurrent = options.isCurrent;
     var bootPageSize = 20;
     var bootSearch: BootSearchState | null = null;
     var archiveState: ArchiveState = {key: '', serial: '', connection: ''};
-    var preview = $('d-archive'), pages = $('archive-pages'), lineView: PreviewState | null = null;
-    var position = $('archive-position-seek'), positionValue = $('archive-position-value');
-    var followButton = $('archive-live-follow');
-    var positionSteps = Number(position.max) || 10000;
+    const preview = $('d-archive'), previewContent = $('archive-content'), positionHost = $('archive-position');
+    // Keep the viewport node used by the terminal font and scroll adapters.
+    preview.textContent = positionHost.textContent = '';
+    const previewToolbar = previewSlot('archive-preview-tools', 'archive-live-follow', 'archive-copy-line');
+    const previewLink = previewSlot('archive-preview-link', 'archive-copy-fallback');
+    const positionSteps = 10000;
+    let lineView: PreviewState | null = null, pageId = 0;
     var aliasDialog = $('archive-alias-dialog'), aliasTarget: AliasTarget | null = null;
     const bootPanel = $('boot-search-results');
     // Installed pages may still contain the old inline form and pager.
@@ -222,14 +271,75 @@
         anchor: {file:file, off:Number(offset)}
       };
     }
-    function chooseLine(view: PreviewState, file: string, off: number, row: HTMLElement) {
-      if (view.following) followArchive(view, false);
-      view.selected?.row.removeAttribute('aria-current');
-      view.selected = {file:file, off:off, row:row};
-      row.setAttribute('aria-current', 'true');
-      $('archive-copy-line').disabled = false;
-      $('archive-copy-fallback').hidden = true;
+    function previewSlot(id: string, ...legacyIds: string[]) {
+      const existing = $(id);
+      if (existing) return existing;
+      const legacy = legacyIds.map($);
+      const host = document.createElement('span');
+      host.id = id;
+      host.style.display = 'contents';
+      legacy[0].before(host);
+      legacy.forEach(control => control.remove());
+      return host;
     }
+
+    function paintPreviewTools() {
+      const view = lineView;
+      render(h(Fragment, null,
+        h('button', {id:'archive-live-follow', type:'button', hidden:!view?.canFollow,
+          onClick:() => { if (view?.canFollow) followArchive(view, !view.following); }},
+        view?.canFollow && !view.following ? '继续跟随' : '暂停跟随'),
+        h('button', {id:'archive-copy-line', type:'button', hidden:!view, disabled:!view?.selected,
+          title:'收件人通过已有的 DeckLab 网页权限访问', onClick:copyLine}, '复制此行链接')),
+      previewToolbar);
+      render(h('input', {id:'archive-copy-fallback', readOnly:true, hidden:!view?.shareUrl,
+        'aria-label':'日志定位链接', 'data-i18n-ignore':'', value:view?.shareUrl || ''}), previewLink);
+    }
+
+    function paintPreviewPosition() {
+      const view = lineView;
+      const step = view?.seekStep ?? view?.position ?? 0, size = view?.size || 0;
+      const ratio = step / positionSteps;
+      const percent = (ratio * 100).toLocaleString(undefined, {maximumFractionDigits:1}) + '%';
+      positionHost.hidden = !size;
+      render(h(Fragment, null,
+        h('input', {id:'archive-position-seek', type:'range', min:0, max:positionSteps, step:1, value:String(step),
+          'aria-label':'整份日志位置', 'aria-orientation':'vertical', 'aria-controls':'d-archive',
+          'aria-valuetext':percent + ' · ' + fmt(Math.round(ratio * size)) + ' / ' + fmt(size),
+          title:'拖动跳转到整份日志中的任意位置',
+          onInput:event => previewSeek(Number(event.currentTarget.value), false),
+          onChange:event => previewSeek(Number(event.currentTarget.value), true)}),
+        h('output', {id:'archive-position-value', for:'archive-position-seek'}, percent)), positionHost);
+    }
+
+    function paintPreviewPages() {
+      const view = lineView;
+      const blocks = view?.blocks || [], current = view?.selected?.line;
+      const choose = (line: ArchiveLine) => {
+        const selection = global.getSelection?.();
+        if (!view || view !== lineView || (selection && !selection.isCollapsed && preview.contains(selection.anchorNode))) return;
+        chooseLine(view, line);
+        void copyLine();
+      };
+      previewContent.hidden = preview.hidden = !view;
+      render(h(Fragment, null,
+        h('button', {id:'archive-earlier', type:'button', hidden:!blocks[0]?.previous,
+          onClick:() => readPage('earlier')}, '更早日志'),
+        h('div', {id:'archive-pages'}, blocks.map(block =>
+          h(ArchivePageView, {key:block.id, block, lines:block.lines, query:view?.searchQuery || '', choose,
+            selected:current && block.lines.includes(current) ? current : undefined}))),
+        h('button', {id:'archive-later', type:'button', hidden:!blocks[blocks.length - 1]?.next,
+          onClick:() => readPage('later')}, '后续日志')), preview);
+    }
+
+    function chooseLine(view: PreviewState, line: ArchiveLine) {
+      view.selected = {line};
+      view.shareUrl = '';
+      if (view.following) followArchive(view, false);
+      else paintPreviewTools();
+      paintPreviewPages();
+    }
+
     function openCommand(ctx: ArchiveContext, entry: LogAnchor & {kind: 'serial' | 'ssh' | 'adb'; at?: string}) {
       if (!isCurrent(ctx) || !entry.file || !Number.isSafeInteger(entry.off)) return;
       var params = new URLSearchParams({key:ctx.key, serial:ctx.serial || '', file:entry.file});
@@ -244,10 +354,9 @@
         clearTimeout(lineView.seekTimer);
       }
       lineView = null;
-      pages.textContent = '';
-      preview.hidden = $('archive-copy-line').hidden = $('archive-copy-fallback').hidden = true;
-      $('archive-content').hidden = $('archive-position').hidden = true;
-      followButton.hidden = true;
+      paintPreviewPages();
+      paintPreviewTools();
+      paintPreviewPosition();
       $('d-term').hidden = false;
     }
     function openPreview(ctx: ArchiveContext, url: string, anchor: LogAnchor | null | undefined,
@@ -257,22 +366,19 @@
       target.searchParams.delete('full');
       var follow = target.searchParams.get('tail') === '1' && !anchor;
       target.searchParams.delete('tail');
-      lineView = {ctx:ctx, url:target, anchor:anchor, searchQuery:searchQuery, blocks:[], selected:null, loading:false, size:0, fallback:fallback,
-                  canFollow:follow, following:false};
+      lineView = {ctx, url:target, anchor, searchQuery, blocks:[], selected:null, shareUrl:'', position:0, loading:false,
+        size:0, fallback, canFollow:follow, following:false};
       $('d-term').hidden = true;
-      preview.hidden = $('archive-copy-line').hidden = false;
-      $('archive-content').hidden = false;
-      $('archive-copy-line').disabled = true;
-      $('archive-earlier').hidden = $('archive-later').hidden = true;
+      paintPreviewPages();
+      paintPreviewTools();
       preview.scrollTop = 0;
-      followButton.hidden = !follow;
       if (follow) followArchive(lineView, true);
       else readPage('initial');
     }
     function followArchive(view: PreviewState, follow: boolean) {
       if (follow === view.following) return;
       view.following = follow;
-      followButton.textContent = follow ? '暂停跟随' : '继续跟随';
+      paintPreviewTools();
       clearTimeout(view.timer);
       if (follow) readPage('tail');
       else if (view.loading) {
@@ -280,12 +386,6 @@
         view.controller = null;
         view.loading = false;
       }
-    }
-    function describePosition(view: PreviewState, step: number) {
-      var percent = (step / positionSteps * 100).toLocaleString(undefined, {maximumFractionDigits: 1}) + '%';
-      positionValue.textContent = percent;
-      position.setAttribute('aria-valuetext', percent + ' · ' + fmt(Math.round(step / positionSteps * view.size))
-        + ' / ' + fmt(view.size));
     }
     function updatePosition(view: PreviewState) {
       if (!view.size || view.seekStep != null || !view.blocks.length) return;
@@ -296,20 +396,19 @@
         offset = view.size;
       } else if (preview.getBoundingClientRect) {
         var top = preview.getBoundingClientRect().top;
-        var page = view.blocks.find(function (block) { return block.element.getBoundingClientRect().bottom > top; });
+        var page = view.blocks.find(function (block) { return (block.element?.getBoundingClientRect().bottom ?? -Infinity) > top; });
         if (page?.range && page.lines.length) {
           var low = 0, high = page.lines.length - 1;
           while (low < high) {
             var mid = Math.floor((low + high) / 2);
-            if (page.lines[mid].row.getBoundingClientRect().bottom <= top) low = mid + 1;
+            if ((page.lines[mid].element?.getBoundingClientRect().bottom ?? -Infinity) <= top) low = mid + 1;
             else high = mid;
           }
           offset = page.lines[low].archiveOff;
         }
       }
-      var step = Math.round(positionSteps * Math.min(offset, view.size) / view.size);
-      position.value = String(step);
-      describePosition(view, step);
+      view.position = Math.round(positionSteps * Math.min(offset, view.size) / view.size);
+      paintPreviewPosition();
     }
     function seekLoaded(view: PreviewState, step: number) {
       var lines = view.blocks[0].lines;
@@ -322,7 +421,7 @@
       }
       view.atEnd = step === positionSteps;
       if (view.atEnd || step === 0) preview.scrollTop = view.atEnd ? preview.scrollHeight : 0;
-      else if (lines[low]) revealRow(lines[low].row, 'start');
+      else if (lines[low]?.element) revealRow(lines[low].element!, 'start');
     }
     function queueArchiveSeek(view: PreviewState, finish = false) {
       if (lineView !== view || view.seekStep == null) return;
@@ -380,7 +479,7 @@
         }
         if (data.current === false) {
           view.canFollow = view.following = false;
-          followButton.hidden = true;
+          paintPreviewTools();
         }
         if (appending && !data.lines.length) {
           if (!view.followError && data.current !== false) return;
@@ -390,76 +489,53 @@
           return;
         }
         view.followError = false;
-        var block = document.createElement('div');
-        var firstOff = data.lines[0]?.off || 0;
-        var rendered = data.lines.map(function (item) {
-          var row = document.createElement('div');
+        const firstOff = data.lines[0]?.off || 0;
+        const rendered: ArchiveLine[] = data.lines.map(item => {
           const file = item.file || data.file;
           if (!file) throw new Error('日志行缺少源文件');
-          row.className = 'archive-line';
-          global.DeckLabShellHighlight.render(row, item.text || ' ', view.searchQuery);
-          row.dataset.i18nIgnore = '';
-          row.addEventListener('click', function () {
-            var selection = global.getSelection?.();
-            if (lineView !== view || (selection && !selection.isCollapsed && preview.contains(selection.anchorNode))) return;
-            chooseLine(view, file, item.off, row);
-            copyLine();
-          });
-          block.appendChild(row);
-          return {row:row, file:file, off:item.off,
-                  archiveOff:item.archive_off ?? (data.range?.start || 0) + item.off - firstOff};
+          return {file, off:item.off, text:item.text || ' ',
+            archiveOff:item.archive_off ?? (data.range?.start || 0) + item.off - firstOff};
         });
-        var page: ArchiveBlock = {element:block, lines:rendered,
-                    previous:data.previous, next:data.next, range:data.range};
+        const page: ArchiveBlock = {id:++pageId, lines:rendered, previous:data.previous, next:data.next, range:data.range};
+        const pages = $('archive-pages'), priorHeight = pages.scrollHeight;
         if (appending && view.complete && last && !data.next && data.range && data.range.size <= 512 * 1024
             && last.lines.length + rendered.length <= 4096) {
-          rendered.forEach(function (line) { last.element.appendChild(line.row); });
-          last.lines.push.apply(last.lines, rendered);
+          last.lines = [...last.lines, ...rendered];
           last.range = {start:0, end:data.range.end, size:data.range.size};
         } else if (openingTail || seeking) {
           view.complete = data.complete === true;
-          pages.textContent = '';
-          pages.appendChild(block);
           view.blocks = [page];
           view.selected = null;
-          $('archive-copy-line').disabled = true;
-          $('archive-copy-fallback').hidden = true;
+          view.shareUrl = '';
           view.atEnd = openingTail || step === positionSteps;
-          preview.scrollTop = view.atEnd ? preview.scrollHeight : 0;
+          paintPreviewTools();
         } else if (direction === 'earlier') {
-          var addedBefore = pages.scrollHeight;
-          pages.prepend(block); view.blocks.unshift(page);
-          preview.scrollTop += pages.scrollHeight - addedBefore;
+          view.blocks.unshift(page);
         } else {
           view.complete = data.complete === true;
-          pages.appendChild(block); view.blocks.push(page);
+          view.blocks.push(page);
         }
-        if (appending) {
-          view.atEnd = true;
-          preview.scrollTop = preview.scrollHeight;
+        const discarded = view.blocks.length > 5
+          ? (direction === 'earlier' ? view.blocks.pop() : view.blocks.shift()) : undefined;
+        const discardedHeight = discarded?.element?.offsetHeight || 0;
+        const anchor = view.anchor;
+        const focused = direction === 'initial' && anchor
+          ? rendered.find(item => item.off === anchor.off && item.file === anchor.file) : undefined;
+        if (focused) chooseLine(view, focused);
+        else paintPreviewPages();
+        if (openingTail || seeking || appending) {
+          if (appending) view.atEnd = true;
+          preview.scrollTop = view.atEnd ? preview.scrollHeight : 0;
+        } else if (direction === 'earlier') {
+          preview.scrollTop += pages.scrollHeight - priorHeight + discardedHeight;
+        } else if (discardedHeight) {
+          preview.scrollTop -= discardedHeight;
         }
-        if (view.blocks.length > 5) {
-          var discarded = direction === 'earlier' ? view.blocks.pop() : view.blocks.shift();
-          if (discarded) {
-            var height = discarded.element.offsetHeight;
-            discarded.element.remove();
-            if (direction !== 'earlier') preview.scrollTop -= height;
-          }
-        }
-        $('archive-earlier').hidden = !view.blocks[0].previous;
-        $('archive-later').hidden = !view.blocks[view.blocks.length - 1].next;
         if (data.range && Number.isSafeInteger(data.range.size) && data.range.size > 0) {
           view.size = data.range.size;
-          $('archive-position').hidden = false;
+          paintPreviewPosition();
         }
-        const anchor = view.anchor;
-        var focused = direction === 'initial' && anchor && rendered.find(function (item) {
-          return item.off === anchor.off && item.file === anchor.file;
-        });
-        if (focused) {
-          chooseLine(view, focused.file, focused.off, focused.row);
-          revealRow(focused.row, 'center');
-        }
+        if (focused?.element) revealRow(focused.element, 'center');
         $('d-status').textContent = view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接'
           : data.lines.length ? '只读归档 · 点击日志行可复制定位链接' : '此文件暂无日志行';
         succeeded = true;
@@ -487,7 +563,7 @@
     async function copyLine() {
       const view = lineView;
       if (!view || !view.selected || !isCurrent(view.ctx)) return;
-      var selected = view.selected;
+      const selection = view.selected, selected = selection.line;
       var origin = typeof global.DeckLabPageShareOrigin === 'function' ? global.DeckLabPageShareOrigin() : '';
       if (!origin) { $('d-status').textContent = '未发现局域网地址，无法生成同事可访问的链接'; return; }
       var url = new URL('/', origin), params = new URLSearchParams({log:selected.file, at:String(selected.off)});
@@ -495,10 +571,11 @@
       if (connection) params.set('connection', connection);
       if (boot) params.set('boot', boot);
       url.hash = 'device=' + encodeURIComponent(view.ctx.serial || view.ctx.key) + '&' + params;
-      var field = $('archive-copy-fallback');
-      field.value = url.href; field.hidden = false;
+      view.shareUrl = url.href;
+      paintPreviewTools();
+      const field = $('archive-copy-fallback');
       const showResult = (copied: boolean) => {
-        if (lineView === view && view.selected === selected) {
+        if (lineView === view && view.selected === selection) {
           $('d-status').textContent = copied ? '已复制此行链接' : '链接已选中，请按 Ctrl+C 或长按复制。';
         }
       };
@@ -506,7 +583,7 @@
         try { await global.navigator.clipboard.writeText(url.href); showResult(true); return; }
         catch (_) { /* The visible link provides a fallback when clipboard permission is denied. */ }
       }
-      if (lineView !== view || view.selected !== selected) return;
+      if (lineView !== view || view.selected !== selection) return;
       field.focus({preventScroll:true});
       field.select();
       var copied = false;
@@ -518,15 +595,13 @@
       if (!view || !isCurrent(view.ctx)) return null;
       query = query.trim().toLowerCase();
       if (!query) return true;
-      var matches = view.blocks.flatMap(function (block) { return block.lines; }).filter(function (line) {
-        return (line.row.textContent || '').toLowerCase().includes(query);
-      });
+      const matches = view.blocks.flatMap(block => block.lines).filter(line => line.text.toLowerCase().includes(query));
       if (matches.length) {
-        var current = matches.findIndex(function (item) { return item.row === view.selected?.row; });
+        var current = matches.findIndex(function (item) { return item === view.selected?.line; });
         var index = current < 0 ? (direction < 0 ? matches.length - 1 : 0) : (current + direction + matches.length) % matches.length;
         var match = matches[index];
-        chooseLine(view, match.file, match.off, match.row);
-        match.row.scrollIntoView({block:'center'});
+        chooseLine(view, match);
+        match.element?.scrollIntoView({block:'center'});
       }
       $('terminal-search-status').textContent = '已加载日志 · ' + matches.length + ' 个匹配';
       return matches.length > 0;
@@ -539,7 +614,7 @@
         readPage('tail');
         return true;
       }
-      var row = view.selected;
+      const row = view.selected?.line;
       openPreview(view.ctx, view.url.href, row ? {file:row.file, off:row.off} : view.anchor, view.fallback, view.searchQuery);
       return true;
     }
@@ -990,34 +1065,25 @@
       var ctx = options.getView();
       if (isCurrent(ctx) && ctx.archiveFiles) renderArchive(ctx);
     });
-    $('archive-earlier').addEventListener('click', function () { readPage('earlier'); });
-    $('archive-later').addEventListener('click', function () { readPage('later'); });
-    $('archive-copy-line').addEventListener('click', copyLine);
-    followButton.addEventListener('click', function () {
-      if (lineView?.canFollow) followArchive(lineView, !lineView.following);
-    });
-    position.addEventListener('input', function () {
-      if (!lineView?.size) return;
-      if (lineView.following) followArchive(lineView, false);
-      lineView.seekStep = Number(position.value);
-      lineView.seekFinished = false;
-      describePosition(lineView, lineView.seekStep);
-      if (lineView.complete) seekLoaded(lineView, lineView.seekStep);
-      else queueArchiveSeek(lineView);
-    });
-    position.addEventListener('change', function () {
-      if (!lineView?.size) return;
-      var step = Number(position.value);
-      if (lineView.complete) {
-        seekLoaded(lineView, step);
-        lineView.seekStep = null;
-        updatePosition(lineView);
-      } else {
-        lineView.seekStep = step;
-        lineView.seekFinished = true;
-        queueArchiveSeek(lineView, true);
-      }
-    });
+    function previewSeek(step: number, finished: boolean) {
+      const view = lineView;
+      if (!view?.size) return;
+      if (!finished && view.following) followArchive(view, false);
+      view.seekStep = step;
+      view.seekFinished = finished;
+      if (view.complete) {
+        seekLoaded(view, step);
+        if (finished) {
+          view.seekStep = null;
+          updatePosition(view);
+          return;
+        }
+      } else queueArchiveSeek(view, finished);
+      paintPreviewPosition();
+    }
+    paintPreviewPages();
+    paintPreviewTools();
+    paintPreviewPosition();
     preview.addEventListener('scroll', function () {
       if (!lineView) return;
       updatePosition(lineView);
