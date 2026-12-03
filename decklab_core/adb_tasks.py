@@ -146,6 +146,8 @@ class BoardCommand:
                 receipt['state'] = 'running'
                 if isinstance(channel, NativeAdbCommand):
                     receipt['transport_engine'] = 'native-adb-shell-v2'
+                elif self.transport == 'ADB':
+                    receipt['transport_engine'] = 'adb-shell-cli'
                 result['cleanup_confirmed'] = False
                 save()
                 context.issued()
@@ -262,8 +264,9 @@ class AdbCommand(BoardCommand):
 
     @contextmanager
     def channel(self, endpoint, context):
-        if os.environ.get('DECKLAB_NATIVE_ADB_COMMAND') == '1':
-            channel = self.prepare_native_channel(endpoint)
+        mode = os.environ.get('DECKLAB_NATIVE_ADB_COMMAND')
+        if mode in (None, '1'):
+            channel = self.prepare_native_channel(endpoint, required=mode == '1')
             if channel is not None:
                 with closing(channel):
                     yield channel
@@ -271,11 +274,13 @@ class AdbCommand(BoardCommand):
         yield [self.executable, '-t', endpoint, 'shell', '-T']
 
     @staticmethod
-    def prepare_native_channel(endpoint):
+    def prepare_native_channel(endpoint, *, required):
         try:
             binary = bundled_gateway()
-            if binary is None:
-                raise ConnectionError('控制机缺少 ADB 原生命令组件')
+            if binary is None or not NativeAdbCommand.supported_by(binary):
+                if required:
+                    raise ConnectionError('控制机缺少 ADB 原生命令组件')
+                return None
             return NativeAdbCommand.prepare(binary, endpoint)
         except (OSError, RuntimeError) as error:
             raise TaskError('控制机无法准备 ADB 原生命令通道，命令未执行', 409) from error

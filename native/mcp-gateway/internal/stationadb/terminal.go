@@ -309,6 +309,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"version": 1, "port": listener.Addr().(*net.TCPAddr).Port, "key": key,
 		"com_capture":  stationuart.COMAvailable,
 		"ssh_terminal": true,
+		"adb_command":  true,
 	}); err != nil {
 		return err
 	}

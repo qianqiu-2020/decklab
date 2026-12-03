@@ -39,12 +39,14 @@ class StationAdbWorker:
         self._binary = None
         self._com_supported = False
         self._ssh_supported = False
+        self._command_supported = False
 
     def _stop(self):
         process, self._process, self._bootstrap = self._process, None, None
         self._binary = None
         self._com_supported = False
         self._ssh_supported = False
+        self._command_supported = False
         if process is None:
             return
         process.stdin.close()
@@ -84,6 +86,7 @@ class StationAdbWorker:
                 self._bootstrap = port, key
                 self._com_supported = info.get('com_capture') is True
                 self._ssh_supported = info.get('ssh_terminal') is True
+                self._command_supported = info.get('adb_command') is True
                 self._binary = binary
                 return self._bootstrap
             except (ValueError, TypeError, KeyError, OSError) as error:
@@ -99,6 +102,10 @@ class StationAdbWorker:
     def supports_ssh(self, binary):
         self.bootstrap(binary)
         return self._ssh_supported
+
+    def supports_adb_command(self, binary):
+        self.bootstrap(binary)
+        return self._command_supported
 
 
 _worker = StationAdbWorker()
@@ -186,6 +193,10 @@ class NativeAdbTerminal:
 
 class NativeAdbCommand:
     """An authenticated, selected ADB transport awaiting one guarded shell."""
+
+    @classmethod
+    def supported_by(cls, binary):
+        return _worker.supports_adb_command(binary)
 
     @classmethod
     def prepare(cls, binary, endpoint):

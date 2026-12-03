@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from decklab_core.adb_native import NativeAdbTerminal
+from decklab_core.adb_native import NativeAdbCommand, NativeAdbTerminal
 from decklab_core.adb_protocol import read_exact
 from decklab_core.api_contract import ADB_STDIN_MAX_BYTES
 from decklab_core.board_maintenance import maintenance_for
@@ -102,7 +102,7 @@ else:
         return self.wait_task(self.start_task(**payload))
 
     @contextmanager
-    def native_worker(self, prepare=None):
+    def native_worker(self, prepare=None, *, use_default=False):
         local, peer = socket.socketpair()
         with local, peer:
             for connection in (local, peer):
@@ -112,9 +112,14 @@ else:
                 if prepare is not None:
                     prepare()
                 return NativeAdbTerminal(local), 6, b''
-            with (patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),
+            with (patch.dict(os.environ),
                   patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+                  patch.object(NativeAdbCommand, 'supported_by', return_value=True),
                   patch.object(NativeAdbTerminal, '_request', side_effect=request) as connect):
+                if use_default:
+                    os.environ.pop('DECKLAB_NATIVE_ADB_COMMAND', None)
+                else:
+                    os.environ['DECKLAB_NATIVE_ADB_COMMAND'] = '1'
                 yield peer
                 connect.assert_called_once_with('fixture-worker', 'run-command', transport_id='9')
                 self.assertFalse((self.root / 'commands').exists(), 'ADB command unexpectedly used the CLI')
@@ -138,6 +143,7 @@ else:
         local, peer = socket.socketpair()
         with (local, peer, patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),
               patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch.object(NativeAdbCommand, 'supported_by', return_value=True),
               patch.object(NativeAdbTerminal, '_request',
                            return_value=(NativeAdbTerminal(local), 15, b'')) as connect):
             task = self.finish()
@@ -147,12 +153,44 @@ else:
         self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
         receipt = task['result']['adb_receipt']
         self.assertEqual((task['outcome'], receipt['exit_code'], receipt['stderr']), ('observed', 7, 'stderr'))
+        self.assertEqual(receipt['transport_engine'], 'adb-shell-cli')
 
     def test_failed_capability_check_does_not_fall_back(self):
         with (patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),
               patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch.object(NativeAdbCommand, 'supported_by', return_value=True),
               patch.object(NativeAdbTerminal, '_request', side_effect=ConnectionError('fixture interrupted'))):
             task = self.finish()
+        self.assertEqual(task['outcome'], 'not-issued')
+        self.assertFalse((self.root / 'commands').exists())
+
+    def test_default_uses_cli_if_installed_worker_lacks_command_support(self):
+        with (patch.dict(os.environ),
+              patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch.object(NativeAdbCommand, 'supported_by', return_value=False) as supports,
+              patch.object(NativeAdbCommand, 'prepare') as prepare):
+            os.environ.pop('DECKLAB_NATIVE_ADB_COMMAND', None)
+            task = self.finish()
+        supports.assert_called_once_with('fixture-worker')
+        prepare.assert_not_called()
+        self.assertEqual(task['result']['adb_receipt']['transport_engine'], 'adb-shell-cli')
+        self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
+
+    def test_explicit_cli_mode_never_opens_native_worker(self):
+        with (patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='0'),
+              patch('decklab_core.adb_tasks.bundled_gateway') as gateway):
+            task = self.finish()
+        gateway.assert_not_called()
+        self.assertEqual(task['result']['adb_receipt']['transport_engine'], 'adb-shell-cli')
+        self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
+
+    def test_required_native_mode_rejects_legacy_worker_before_issuance(self):
+        with (patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),
+              patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch.object(NativeAdbCommand, 'supported_by', return_value=False),
+              patch.object(NativeAdbCommand, 'prepare') as prepare):
+            task = self.finish()
+        prepare.assert_not_called()
         self.assertEqual(task['outcome'], 'not-issued')
         self.assertFalse((self.root / 'commands').exists())
 
@@ -166,7 +204,7 @@ else:
         spool.seal(item['id'], 'web', serial)
         destination = self.root / 'received.bin'
         command = 'cat > ' + shlex.quote(str(destination)) + "; printf 'done'; printf 'warning' >&2"
-        with self.native_worker() as peer:
+        with self.native_worker(use_default=True) as peer:
             task_id = self.start_task(stdin_artifact=item['id'], command=command)
             wrapper = self.accept_native_command(peer)
             self.assertEqual(self.manager.tasks.store.get(task_id)['outcome'], 'issued')
