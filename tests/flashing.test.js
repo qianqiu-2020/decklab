@@ -56,7 +56,7 @@ class Element {
   focus() { this.focused = true; }
 }
 prepareElements(Element);
-for (const event of ['change', 'mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
+for (const event of ['change', 'input', 'mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
 
 function dataKey(name) {
   return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
@@ -2322,6 +2322,20 @@ test('URL store firmware selection stays in fast mode and selects NOR', async ()
   assert.equal(h.requests.some(entry => entry.payload),false);
 });
 
+test('a store-identified firmware URL keeps manual choices until the operator replaces the image', async () => {
+  const h = harness(); await openWithoutUSB(h, 'fast');
+  const url = h.get('fl-fast-url'), system = h.get('fl-fast-system'), nor = h.get('fl-fast-nor');
+  h.get('fl-fast-store').click();
+  h.chooseImage({url:'https://images.example/download/archive.tar.gz',norFirmware:true});
+  assert.deepEqual([system.checked,nor.checked],[false,true]);
+  system.checked = true; system.emit('change'); url.emit('change');
+  assert.deepEqual([system.checked,nor.checked],[true,true]);
+  url.value = 'https://images.example/download/os.zip'; url.emit('input');
+  assert.deepEqual([system.checked,nor.checked],[true,false]);
+  assert.equal(h.get('fl-fast-url'),url);
+  assert.equal(h.requests.some(request=>request.payload),false);
+});
+
 test('pasted Debian firmware URL defaults to NOR and leaves manually selected media editable', async () => {
   const h = harness();
   await openWithoutUSB(h, 'fast');
@@ -2471,6 +2485,20 @@ test('device fast flash enters download and submits exactly one stream with one 
   h.get('fl-recover').click();
   assert.match(h.take('/api/task?request_id=').url,new RegExp(stream.payload.request_id));
   assert.equal(h.requests.some(r => r.payload),false);
+});
+
+test('an image changed during USB target preparation requires a fresh submission for that image', async () => {
+  const h = harness(); await openWithoutUSB(h, 'fast');
+  const url = h.get('fl-fast-url'), start = h.get('fl-fast-start');
+  url.value = 'https://images.example/first.tar.gz'; url.emit('input');
+  const preparing = confirmDownload(h, 'fl-fast-start');
+  url.value = 'https://images.example/replacement.tar.gz'; url.emit('input');
+  await preparing;
+  assert.equal(h.requests.some(r => r.url === '/api/flash-stream'),false);
+  assert.match(h.get('fl-status').textContent,/重新选择/);
+  assert.equal(start.disabled,false);
+  start.click();
+  assert.equal(h.take('/api/flash-stream').payload.url,url.value);
 });
 
 test('a USB helper with fewer capabilities retains the requested checksum and never substitutes a write', async () => {

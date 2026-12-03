@@ -23,6 +23,7 @@ const hardwarePosts = [];
 const boardControlFixture = process.argv.includes('--board-control-only')
   ? require('./browser_board_control').fixture() : null;
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
+const fastSource = process.argv.includes('--fast-source-only') ? require('./browser_fast_source').fixture() : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
 const flashUsbTargets = [2, 3].map(port => ({target_id:'fixture-usb-' + port,
@@ -66,7 +67,7 @@ const server = http.createServer((req, res) => {
     const deferred = probeSettingsReplies[req.method].shift();
     if (deferred) deferred(reply); else reply();
   }
-  if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json)) return;
+  if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
   if (req.method === 'POST') {
     posts.push(u.pathname);
     if (u.pathname === '/api/desktop/discover') return json({candidates:[]});
@@ -312,6 +313,11 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (fastSource) {
+    await require('./browser_fast_source').run({evaluate, rpc, out, mock:fastSource, posts});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (catalogue) {
     await require('./browser_flash_catalogue').run({evaluate, rpc, out, catalogue, posts});
     assert.deepEqual(errors, []);
