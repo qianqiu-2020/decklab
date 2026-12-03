@@ -92,7 +92,9 @@ class CommandChannelTests(unittest.TestCase):
 
     def test_saved_login_reaches_verified_peer_and_keeps_streams_separate(self):
         self.operation.ssh_login = {'user':'other', 'password':'job-only'}
-        with self.channel(self.key) as argv:
+        with patch('decklab_core.ssh_exec_native.bundled_gateway', return_value='legacy-gateway'), \
+                patch('decklab_core.adb_native._worker.supports_ssh_command', return_value=False), \
+                self.channel(self.key) as argv:
             result = subprocess.run([*argv, 'fixture-command'], capture_output=True, timeout=5)
         self.assertEqual((result.returncode, result.stdout, result.stderr),
                          (7, b'fixture stdout\n', b'fixture stderr\n'))

@@ -30,9 +30,13 @@ func validGrid(rows, cols int) bool {
 }
 
 func (req sshRequest) valid() bool {
+	return req.validLogin() && validGrid(req.Rows, req.Cols)
+}
+
+func (req sshRequest) validLogin() bool {
 	address, err := netip.ParseAddr(req.Address)
 	return err == nil && !address.IsUnspecified() && req.Port > 0 && req.Port <= 65535 &&
-		validGrid(req.Rows, req.Cols) && req.User != "" && utf8.RuneCountInString(req.User) <= 128 &&
+		req.User != "" && utf8.RuneCountInString(req.User) <= 128 &&
 		!strings.HasPrefix(req.User, "-") && !strings.Contains(req.User, "@") &&
 		strings.IndexFunc(req.User, func(c rune) bool { return unicode.IsSpace(c) || !unicode.IsPrint(c) }) < 0 &&
 		utf8.RuneCountInString(req.Password) <= 4096 && !strings.ContainsAny(req.Password, "\x00\r\n")
@@ -114,12 +118,20 @@ type sshOutput struct {
 	local   net.Conn
 	remote  net.Conn
 	lock    *sync.Mutex
+	bulk    bool
 }
 
 func (output sshOutput) Write(data []byte) (int, error) {
 	output.lock.Lock()
 	defer output.lock.Unlock()
-	if err := writeUARTFrame(output.local, frame{channel: output.channel, data: data}); err != nil {
+	part := frame{channel: output.channel, data: data}
+	var err error
+	if output.bulk {
+		err = part.write(output.local)
+	} else {
+		err = writeUARTFrame(output.local, part)
+	}
+	if err != nil {
 		_ = output.remote.Close()
 		return 0, err
 	}
@@ -145,8 +157,8 @@ func openSSHPTY(input io.Reader, local, remote net.Conn, client *ssh.Client, req
 	err = func() error {
 		outputLock.Lock()
 		defer outputLock.Unlock()
-		session.Stdout = sshOutput{stdoutChannel, local, remote, &outputLock}
-		session.Stderr = sshOutput{stderrChannel, local, remote, &outputLock}
+		session.Stdout = sshOutput{stdoutChannel, local, remote, &outputLock, false}
+		session.Stderr = sshOutput{stderrChannel, local, remote, &outputLock, false}
 		if err := session.Shell(); err != nil {
 			return errors.New("板卡未启动 SSH 交互 shell")
 		}

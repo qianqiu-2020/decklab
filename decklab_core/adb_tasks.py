@@ -19,6 +19,7 @@ from .flash_store import validate_request
 from .native_binary import bundled_gateway
 from .session_base import valid_ssh_user, valid_ssh_password
 from .ssh_command import LoginDenied, WindowsSSHCommand, command_channel, serial_ssh_identity
+from .ssh_exec_native import NativeSshCommandChannel
 from .tasks import TaskCancelled, TaskError
 from .transactions import TransactionError
 
@@ -148,6 +149,8 @@ class BoardCommand:
                     receipt['transport_engine'] = 'native-adb-shell-v2'
                 elif self.transport == 'ADB':
                     receipt['transport_engine'] = 'adb-shell-cli'
+                elif isinstance(channel, NativeSshCommandChannel):
+                    receipt['transport_engine'] = 'native-ssh-exec'
                 result['cleanup_confirmed'] = False
                 save()
                 context.issued()
@@ -220,7 +223,7 @@ class BoardCommand:
         match = capture()
         receipt.update(finished_at=time.time())
         receipt[self.transport.lower() + '_exit_code'] = process.returncode
-        input_failed = isinstance(process, NativeAdbCommand) and process.input_failed
+        input_failed = getattr(process, 'input_failed', False) is True
         if match and (match[1] == b'rejected' or not input_failed):
             result['cleanup_confirmed'] = True
             if match[1] == b'rejected':
@@ -318,6 +321,8 @@ class SshCommand(BoardCommand):
 
     @staticmethod
     def spawn(channel, command, input_stream):
+        if isinstance(channel, NativeSshCommandChannel):
+            return channel.spawn(command, input_stream)
         if os.name == 'nt':
             return WindowsSSHCommand(channel, command, input_stream)
         return subprocess.Popen([*channel, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=input_stream)

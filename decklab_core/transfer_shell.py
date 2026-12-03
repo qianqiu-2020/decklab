@@ -15,6 +15,7 @@ from .adb_tasks import AdbCommand, SshCommand, remote_command
 from .board_cases import find_transport
 from .file_transfer import TransferError
 from .ssh_command import serial_ssh_identity
+from .ssh_exec_native import NativeSshCommandChannel
 from .tasks import TaskError
 
 
@@ -56,7 +57,8 @@ def _run_script(operation, channel, command, timeout, check):
     script = command.encode('utf-8') + b'\n'
     # The remote command line only contains the identity guard and shell entry.
     # Keep path names and encoded file contents on the private stdin stream.
-    windows_ssh = isinstance(operation, SshCommand) and os.name == 'nt'
+    windows_ssh = (isinstance(operation, SshCommand) and os.name == 'nt'
+                   and not isinstance(channel, NativeSshCommandChannel))
     writer = None
     try:
         process = operation.spawn(channel, wrapper, BytesIO(script) if windows_ssh else subprocess.PIPE)

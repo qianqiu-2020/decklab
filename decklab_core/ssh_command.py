@@ -1,6 +1,6 @@
 """Open a noninteractive SSH channel to the board verified on the station's USB link."""
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from ipaddress import ip_address
 import os
 from pathlib import Path
@@ -17,11 +17,18 @@ import time
 
 from .board_cases import BOOT_ID, READ_IDENTITY, adb_command
 from .session_base import ssh_address, valid_ssh_user, valid_ssh_password
+from .ssh_exec_native import NativeSshCommandChannel
 from .tasks import TaskError
 
 
 class LoginDenied(TaskError):
     pass
+
+
+def _rejected_login(saved):
+    if saved:
+        return TaskError('板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存', 409)
+    return LoginDenied('板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略', 409)
 
 
 SSH_PORT = 22
@@ -118,9 +125,7 @@ def windows_channel(address, keys, user, password, saved):
                 client.close()
                 connection.close()
         except paramiko.AuthenticationException:
-            if saved:
-                raise TaskError('板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存', 409) from None
-            raise LoginDenied('板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略', 409) from None
+            raise _rejected_login(saved) from None
         except (OSError, paramiko.SSHException):
             raise TaskError('无法建立经主机公钥验证的 SSH 连接', 409) from None
 
@@ -173,12 +178,12 @@ def command_channel(operation, endpoint, context):
         except (OSError, subprocess.TimeoutExpired) as error:
             raise TaskError('无法通过已绑定的 USB 连接核对 SSH 主机公钥', 409) from error
         key_text = response.stdout if response.returncode == 0 else ''
-    with verified_channel(address, key_text, credentials, context.check) as channel:
+    with verified_channel(address, key_text, credentials, context.check, use_native=True) as channel:
         yield channel
 
 
 @contextmanager
-def verified_channel(address, key_text, credentials, check):
+def verified_channel(address, key_text, credentials, check, *, use_native=False):
     try:
         address = str(ip_address(address))
     except ValueError:
@@ -189,6 +194,22 @@ def verified_channel(address, key_text, credentials, check):
             and re.fullmatch(r'[A-Za-z0-9+/=]+', parts[1])]
     if not keys:
         raise TaskError('未读到与本板身份匹配的 SSH 主机公钥', 409)
+    if use_native:
+        try:
+            binary = NativeSshCommandChannel.gateway()
+        except (OSError, RuntimeError):
+            raise TaskError('控制机无法准备原生 SSH 命令组件', 409) from None
+        if binary is not None:
+            try:
+                channel = NativeSshCommandChannel.prepare(binary, address, SSH_PORT, user, password, keys, check)
+            except OSError:
+                raise TaskError('无法建立经主机公钥验证的 SSH 连接', 409) from None
+            if channel is None:
+                raise _rejected_login(saved)
+            with closing(channel):
+                check()
+                yield channel
+            return
     if sys.platform == 'win32':
         check()
         with windows_channel(address, keys, user, password, saved) as client:
@@ -217,9 +238,7 @@ def verified_channel(address, key_text, credentials, check):
                     if status is not None:
                         diagnostic = master.stderr.read(8192).lower()
                         if status == 5 or b'permission denied' in diagnostic:
-                            if saved:
-                                raise TaskError('板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存', 409)
-                            raise LoginDenied('板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略', 409)
+                            raise _rejected_login(saved)
                         raise TaskError('无法建立经主机公钥验证的 SSH 连接', 409)
                     if time.monotonic() >= deadline:
                         raise TaskError('本板 SSH 连接或认证失败，请核对 SSH 设置与服务状态', 409)

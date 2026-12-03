@@ -55,6 +55,8 @@ type request struct {
 	UART           *stationuart.CaptureRequest `json:"uart"`
 	COMSession     string                      `json:"com_session"`
 	SSH            *sshRequest                 `json:"ssh"`
+	SSHHostKeys    [][]string                  `json:"ssh_host_keys"`
+	SSHConnection  string                      `json:"ssh_connection"`
 }
 
 type frame struct {
@@ -113,6 +115,12 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 		if req.SSH == nil || !req.SSH.valid() {
 			return req, errors.New("本机 SSH 参数无效")
 		}
+		return req, nil
+	}
+	if req.Operation == "prepare-ssh-command" && req.SSH != nil && req.SSH.validLogin() && len(req.SSHHostKeys) > 0 {
+		return req, nil
+	}
+	if req.Operation == "start-ssh-command" && len(req.SSHConnection) == 64 {
 		return req, nil
 	}
 	if req.Operation != "open-terminal" || !validTransportID(req.TransportID) ||
@@ -205,7 +213,7 @@ func forwardInput(reader io.Reader, conn net.Conn) {
 	}
 }
 
-func serve(client net.Conn, key string, authenticated func(), dial func() (net.Conn, error), com *comService) error {
+func serve(client net.Conn, key string, authenticated func(), dial func() (net.Conn, error), com *comService, sshCommand *sshCommandService) error {
 	if err := client.SetDeadline(time.Now().Add(2 * setupTimeout)); err != nil {
 		return err
 	}
@@ -229,6 +237,12 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	}
 	if req.Operation == "open-ssh" {
 		return serveSSH(input, client, *req.SSH)
+	}
+	if req.Operation == "prepare-ssh-command" {
+		return sshCommand.prepare(input, client, *req.SSH, req.SSHHostKeys)
+	}
+	if req.Operation == "start-ssh-command" {
+		return sshCommand.start(input, client, req.SSHConnection)
 	}
 	if req.Operation == "list-usb" {
 		transports, err := listUSB(dial)
@@ -310,6 +324,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"com_capture":  stationuart.COMAvailable,
 		"ssh_terminal": true,
 		"adb_command":  true,
+		"ssh_command":  true,
 	}); err != nil {
 		return err
 	}
@@ -321,6 +336,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 	// established shell counts against the collector's per-board limits instead.
 	pending := make(chan struct{}, 64)
 	com := &comService{open: stationuart.OpenCOM, ports: make(map[string]stationuart.COMPort)}
+	sshCommand := &sshCommandService{connections: make(map[string]*sshCommandConnection)}
 	for {
 		client, err := listener.Accept()
 		if errors.Is(err, net.ErrClosed) {
@@ -337,7 +353,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 				defer client.Close()
 				if err := serve(client, key, release, func() (net.Conn, error) {
 					return net.DialTimeout("tcp4", "127.0.0.1:5037", setupTimeout)
-				}, com); err != nil {
+				}, com, sshCommand); err != nil {
 					_ = client.SetWriteDeadline(time.Now().Add(time.Second))
 					_ = (frame{errorChannel, []byte(err.Error())}).write(client)
 				}

@@ -68,7 +68,7 @@ func comClient(t *testing.T, service *comService, req request) (*net.TCPConn, <-
 			defer local.Close()
 			err = serve(local, testKey, func() {}, func() (net.Conn, error) {
 				return nil, errors.New("COM must not reach the ADB server")
-			}, service)
+			}, service, nil)
 		}
 		done <- err
 	}()
