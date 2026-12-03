@@ -60,6 +60,7 @@ type request struct {
 	SSHConnection  string                      `json:"ssh_connection"`
 	ADBFileToken   string                      `json:"adb_file_token"`
 	Redfish        *redfish.Target             `json:"redfish"`
+	Relay          *relayRequest               `json:"relay"`
 }
 
 type frame struct {
@@ -115,6 +116,9 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 		return req, nil
 	}
 	if req.Operation == "stop-adb-transfer" && len(req.ADBFileToken) == 64 {
+		return req, nil
+	}
+	if req.Operation == "serial-relay" && req.Relay != nil && req.Relay.valid() {
 		return req, nil
 	}
 	if req.Operation == "redfish-control" && req.Redfish != nil && req.Redfish.Valid() {
@@ -246,6 +250,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "write-com" {
 		return com.write(input, client, req.COMSession)
 	}
+	if req.Operation == "serial-relay" {
+		return serveRelay(input, client, *req.Relay)
+	}
 	if req.Operation == "redfish-control" {
 		return serveRedfish(input, client, *req.Redfish)
 	}
@@ -348,6 +355,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"ssh_command":      true,
 		"terminal_control": true,
 		"redfish_control":  true,
+		"serial_relay":     stationuart.RelayAvailable,
 	}); err != nil {
 		return err
 	}

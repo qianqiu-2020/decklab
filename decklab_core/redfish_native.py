@@ -1,7 +1,6 @@
 """Authenticated loopback client for the compiled Redfish provider."""
 from contextlib import contextmanager
 import json
-import select
 import time
 
 from . import adb_native
@@ -25,23 +24,15 @@ class RedfishSession:
         self.check = check
         self.deadline = deadline
 
-    def _read(self, size):
-        sock = self.transport._sock
-        result = bytearray()
-        while len(result) < size:
-            self.check()
-            remaining = self.deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError()
-            if select.select([sock], [], [], min(.1, remaining))[0]:
-                chunk = sock.recv(size - len(result))
-                if not chunk:
-                    raise ConnectionError()
-                result.extend(chunk)
-        return bytes(result)
+    def _check_time(self):
+        self.check()
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        return remaining
 
     def _receive(self):
-        channel, data = self.transport._read_frame(raise_remote_error=False, read=self._read)
+        channel, data = self.transport._checked_frame(self._check_time)
         self.check()
         if channel == _CONFLICT and data in _CONFLICTS:
             raise TaskError(data.decode('ascii'), 409)

@@ -43,6 +43,7 @@ class StationAdbWorker:
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._redfish_supported = False
+        self._relay_supported = False
         self._terminal_control_supported = False
 
     def _stop(self):
@@ -54,6 +55,7 @@ class StationAdbWorker:
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._redfish_supported = False
+        self._relay_supported = False
         self._terminal_control_supported = False
         if process is None:
             return
@@ -98,6 +100,7 @@ class StationAdbWorker:
                 self._adb_transfer_supported = info.get('adb_transfer') is True
                 self._ssh_command_supported = info.get('ssh_command') is True
                 self._redfish_supported = info.get('redfish_control') is True
+                self._relay_supported = info.get('serial_relay') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
                 return self._bootstrap
@@ -131,6 +134,10 @@ class StationAdbWorker:
         self.bootstrap(binary)
         return self._terminal_control_supported
 
+
+    def supports_relay(self, binary):
+        self.bootstrap(binary)
+        return self._relay_supported
 
     def supports_redfish(self, binary):
         self.bootstrap(binary)
@@ -205,6 +212,20 @@ class NativeAdbTerminal:
         if channel == _ERROR and raise_remote_error:
             raise ConnectionError(data.decode(errors='replace'))
         return channel, data
+
+    def _checked_frame(self, check_time):
+        def read(size):
+            result = bytearray()
+            while len(result) < size:
+                remaining = check_time()
+                if select.select([self._sock], [], [], min(.1, remaining))[0]:
+                    chunk = self._sock.recv(size - len(result))
+                    if not chunk:
+                        raise ConnectionError()
+                    result.extend(chunk)
+            return bytes(result)
+
+        return self._read_frame(raise_remote_error=False, read=read)
 
     def receive(self):
         if not select.select([self._sock], [], [], 0.25)[0]:

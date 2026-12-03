@@ -19,25 +19,7 @@ func serveRedfish(input *bufio.Reader, local net.Conn, target redfish.Target) er
 	if err := local.SetReadDeadline(time.Time{}); err != nil {
 		return err
 	}
-	ready := make(chan struct{})
-	issued := make(chan struct{}, 1)
-	go func() {
-		defer cancel()
-		if target.Action != "" {
-			part, err := readFrame(input)
-			if err != nil || part.channel != commandStart || len(part.data) != 0 {
-				return
-			}
-			select {
-			case <-ready:
-				issued <- struct{}{}
-			default:
-				return
-			}
-		}
-		// EOF interrupts preflight or a pending request. Extra input is invalid.
-		_, _ = input.ReadByte()
-	}()
+	gate := newActionGate(input, cancel, target.Action != "")
 	session, inspection, err := redfish.Prepare(ctx, target)
 	if err != nil {
 		switch err {
@@ -51,16 +33,11 @@ func serveRedfish(input *bufio.Reader, local net.Conn, target redfish.Target) er
 	if err != nil {
 		return errors.New("Redfish inspection could not be encoded")
 	}
-	close(ready)
+	close(gate.ready)
 	if err := writeUARTFrame(local, frame{channel: readyChannel, data: data}); err != nil || target.Action == "" {
 		return err
 	}
-	select {
-	case <-issued:
-	case <-ctx.Done():
-		return nil
-	}
-	if ctx.Err() != nil {
+	if !gate.wait(ctx) {
 		return nil
 	}
 	// Only the supervisor can authorize the irreversible request after its

@@ -23,6 +23,14 @@ type comHandle struct {
 }
 
 func OpenCOM(port string) (COMPort, error) {
+	handle, err := openCOM(port)
+	if err != nil {
+		return nil, err
+	}
+	return handle, nil
+}
+
+func openCOM(port string) (*comHandle, error) {
 	if !comName.MatchString(port) {
 		return nil, ErrCOMUnsupported
 	}

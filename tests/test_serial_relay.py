@@ -48,7 +48,8 @@ class RelayConfigTests(unittest.TestCase):
         frame = coil_frame(1, 1, True)
         com.read.side_effect = [frame[:3], frame[3:]]
         events = []
-        with patch.dict(sys.modules, serial=serial), patch('decklab_core.serial_relay.os.name', 'nt'):
+        with (patch.dict(sys.modules, serial=serial), patch('decklab_core.serial_relay.os.name', 'nt'),
+              patch('decklab_core.serial_relay_native.bundled_gateway', return_value=None)):
             result = book.command('A', 'power-on', 'web').bind(device).run(lambda: None, outcome=events.append)
         serial.Serial.assert_called_once()
         self.assertEqual(serial.Serial.call_args.args, ('COM12',))
@@ -61,10 +62,10 @@ class RelayConfigTests(unittest.TestCase):
 @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux pseudo-terminal fixture')
 class SimulatedRelayTests(unittest.TestCase):
     def setUp(self):
-        self.master, slave = os.openpty()
+        self.master, self.slave = os.openpty()
         self.addCleanup(os.close, self.master)
-        self.addCleanup(os.close, slave)
-        self.port = os.ttyname(slave)
+        self.addCleanup(os.close, self.slave)
+        self.port = os.ttyname(self.slave)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.alias = Path(tmp.name) / 'control-port'

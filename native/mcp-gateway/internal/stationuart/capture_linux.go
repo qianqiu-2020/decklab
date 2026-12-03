@@ -26,6 +26,10 @@ type Capture struct {
 }
 
 func OpenCapture(req CaptureRequest) (*Capture, error) {
+	return openUART(req, false)
+}
+
+func openUART(req CaptureRequest, flushInput bool) (*Capture, error) {
 	baud, supported := uartBaud[req.Baud]
 	if !supported {
 		return nil, errors.New("此系统不支持所选串口波特率")
@@ -46,12 +50,8 @@ func OpenCapture(req CaptureRequest) (*Capture, error) {
 			_ = unix.Close(fd)
 		}
 	}()
-	var info unix.Stat_t
-	if err := unix.Fstat(fd, &info); err != nil {
+	if err := checkUARTIdentity(fd, req.Identity); err != nil {
 		return nil, err
-	}
-	if info.Mode&unix.S_IFMT != unix.S_IFCHR || req.Identity != [3]uint64{uint64(info.Dev), info.Ino, uint64(info.Rdev)} {
-		return nil, errors.New("串口已重新枚举")
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
@@ -85,9 +85,25 @@ func OpenCapture(req CaptureRequest) (*Capture, error) {
 	if err := unix.IoctlSetTermios(fd, unix.TCSETS, settings); err != nil {
 		return nil, err
 	}
-	// Leave bytes already queued by the driver available for the boot archive.
+	// Only a dedicated relay clears input. Terminal capture keeps boot bytes.
+	if flushInput {
+		if err := unix.IoctlSetInt(fd, unix.TCFLSH, unix.TCIFLUSH); err != nil {
+			return nil, err
+		}
+	}
 	opened = true
 	return &Capture{fd: fd, nextHealth: time.Now().Add(30 * time.Second)}, nil
+}
+
+func checkUARTIdentity(fd int, identity [3]uint64) error {
+	var info unix.Stat_t
+	if err := unix.Fstat(fd, &info); err != nil {
+		return err
+	}
+	if info.Mode&unix.S_IFMT != unix.S_IFCHR || identity != [3]uint64{uint64(info.Dev), info.Ino, uint64(info.Rdev)} {
+		return errors.New("串口已重新枚举")
+	}
+	return nil
 }
 
 // Read returns either a byte count or a completed passive liveness check.

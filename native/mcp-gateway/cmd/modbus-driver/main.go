@@ -5,7 +5,6 @@ package main
 import (
 	"bufio"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,8 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"decklab/mcp-gateway/internal/modbusrtu"
 )
 
 const (
@@ -120,25 +121,11 @@ func serve(input io.Reader, output io.Writer, config options, exchange func(stri
 }
 
 func coilFrame(unit, slot int) [8]byte {
-	frame := [8]byte{byte(unit), 5, 0, 0, 0xff, 0, 0, 0}
-	binary.BigEndian.PutUint16(frame[2:4], uint16(slot-1))
-	crc := uint16(0xffff)
-	for _, value := range frame[:6] {
-		crc ^= uint16(value)
-		for range 8 {
-			if crc&1 == 1 {
-				crc = crc>>1 ^ 0xa001
-			} else {
-				crc >>= 1
-			}
-		}
-	}
-	binary.LittleEndian.PutUint16(frame[6:], crc)
-	return frame
+	return modbusrtu.WriteCoil(unit, slot, true)
 }
 
 func relayGap(baud int) time.Duration {
-	return max(1750*time.Microsecond, 42*time.Second/time.Duration(baud))
+	return modbusrtu.RelayGap(baud)
 }
 
 func checkEcho(frame, echo [8]byte) error {

@@ -11,6 +11,7 @@ import time
 from weakref import WeakValueDictionary
 
 from .profiles import SerialSettings
+from .serial_relay_native import relay_session
 from .tasks import TaskCancelled, TaskError
 from .transactions import TransactionError
 
@@ -144,6 +145,14 @@ class BoundRelay:
         while not lock.acquire(timeout=min(.1, check_time())):
             pass
         issued = False
+
+        def issue():
+            nonlocal issued
+            check_time()
+            if outcome:
+                outcome('issued')
+            issued = True
+
         try:
             # Resolve all aliases again after hotplug or a wait for another slot.
             validate_routes(manager.hardware.relay_routes)
@@ -153,22 +162,24 @@ class BoundRelay:
                 if any(d.dev and _port_key(d.dev) == key and (d.present or d.fd is not None)
                        for d in manager.devices.values()):
                     raise TaskError('serial relay port is in use by terminal capture', 423)
-            frame = coil_frame(action.unit, action.slot, action.energized)
-            with _port_io(action.port, action.settings, check_time(), key) as (write, read):
-                # Leave the RTU inter-frame gap when claiming an idle shared bus.
-                time.sleep(max(.00175, 3.5 * 12 / action.settings.baud))
-                check_time()
-                if outcome:
-                    outcome('issued')
-                issued = True
-                if write(frame) != len(frame):
-                    raise OSError('incomplete relay request')
-                reply = bytearray()
-                while len(reply) < len(frame):
-                    check_time()
-                    reply.extend(read(len(frame) - len(reply)))
-                    if not frame.startswith(reply):
-                        raise OSError('unexpected relay reply')
+            with relay_session(action, key, check_time, cleanup_failed) as native:
+                if native is not None:
+                    issue()
+                    native.exchange()
+                else:
+                    frame = coil_frame(action.unit, action.slot, action.energized)
+                    with _port_io(action.port, action.settings, check_time(), key) as (write, read):
+                        # Leave the RTU inter-frame gap when claiming an idle shared bus.
+                        time.sleep(max(.00175, 3.5 * 12 / action.settings.baud))
+                        issue()
+                        if write(frame) != len(frame):
+                            raise OSError('incomplete relay request')
+                        reply = bytearray()
+                        while len(reply) < len(frame):
+                            check_time()
+                            reply.extend(read(len(frame) - len(reply)))
+                            if not frame.startswith(reply):
+                                raise OSError('unexpected relay reply')
             if outcome:
                 outcome('acknowledged')
             return {'provider': action.provider, 'unit': action.unit, 'slot': action.slot,
