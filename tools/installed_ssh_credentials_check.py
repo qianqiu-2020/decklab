@@ -112,6 +112,7 @@ def installed(database, code_root, seed):
             patches.enter_context(mock.patch.object(device_module, 'write_serial',
                 side_effect=AssertionError('serial writes are forbidden in credential acceptance')))
             patches.enter_context(mock.patch.object(device_module, 'SshSession', FakeSession))
+            patches.enter_context(mock.patch.object(device_module.ssh_native, 'gateway', return_value=None))
             patches.enter_context(mock.patch('subprocess.Popen',
                 side_effect=AssertionError('subprocesses are forbidden in credential acceptance')))
             patches.enter_context(mock.patch('socket.create_connection',
