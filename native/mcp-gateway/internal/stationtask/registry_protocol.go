@@ -411,9 +411,9 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxSerialResultBytes + MaxRegistryRequestBytes
 			case "image-prepare", "image-download", "device-preferences":
 				requestLimit = maxImageTaskRequestBytes
-			case "flash-preview":
+			case "flash-preview", "flash-prepare":
 				requestLimit = maxFlashPreviewRequestBytes
-			case "board-identity", "transfer-state", "flash-prepare", "flash-eeprom", "board-case-library", "team-run":
+			case "board-identity", "transfer-state", "flash-eeprom", "board-case-library", "team-run":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes

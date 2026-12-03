@@ -294,7 +294,7 @@ class NativeRegistryOwner:
                  'board-case-library': MAX_BOARD_STATE, 'team-run': MAX_BOARD_STATE,
                  'terminal-journal': 192 << 10, 'terminal-audit': 192 << 10,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
-                 'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
+                 'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': (3 << 20),
                  'check-control-wiring': MAX_FLASH_PROBE,
                  'control-download': MAX_FLASH_PROBE,
                  'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
@@ -352,6 +352,10 @@ class NativeRegistryOwner:
                     if status in (400, 409, 413, 423, 503) and isinstance(detail, str) and detail:
                         raise TaskError(detail, status)
                 if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
+                    raise TaskError(reply['detail'], status)
+                if operation == 'flash-prepare' and status == 409 and reply.get('detail') in (
+                        'flash partition selection is no longer available', 'flash selection already submitted with different input',
+                        'flash target layout changed; refresh selection'):
                     raise TaskError(reply['detail'], status)
                 if operation == 'terminal-journal' and reply.get('detail') in {
                     400: ('invalid terminal journal request',),
@@ -747,6 +751,7 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         return self._call('flash-prepare', dict(params, action=action),
                           mutates=action not in ('match', 'events', 'execute-match', 'execute-plan', 'execute-claims',
+                                                 'execute-selection-check', 'execute-selection-load',
                                                  'ram-match', 'ram-check', 'stream-match', 'stream-check',
                                                  'priority-match'))['flash_prepare']
 
@@ -847,7 +852,8 @@ class NativeRegistryOwner:
         valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
         if action in ('match', 'execute-match', 'ram-match', 'stream-match', 'priority-match'):
             return prepared.keys() == {'task_id'} and (task_id is None or valid_id)
-        if action in ('accept', 'execute-accept', 'ram-accept', 'stream-accept', 'priority-accept'):
+        if action in ('accept', 'execute-accept', 'execute-accept-workspace', 'ram-accept', 'stream-accept',
+                      'priority-accept'):
             return prepared.keys() == {'task_id', 'replayed'} and valid_id and type(prepared['replayed']) is bool
         if action == 'execute-plan':
             plan = prepared.get('plan')
@@ -870,6 +876,13 @@ class NativeRegistryOwner:
                     and isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))
                     and prepared['expected'] in ('-', 'SSD', 'UFS', 'MMC', 'USB')
                     and prepared['value'] in ('SSD', 'UFS', 'MMC', 'USB'))
+        if action == 'execute-begin-selection':
+            return type(prepared.get('deadline')) in (int, float) and prepared['deadline'] > 0
+        if action == 'execute-selection-load':
+            plan = prepared.get('plan')
+            return (isinstance(plan, dict) and isinstance(plan.get('plan_id'), str)
+                    and TASK_ID.fullmatch(plan['plan_id']) is not None
+                    and isinstance(plan.get('digest'), str) and re.fullmatch(r'[0-9a-f]{64}', plan['digest']) is not None)
         if action in ('handoff', 'ram-handoff'):
             generation = prepared.get('generation')
             return isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))

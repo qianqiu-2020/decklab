@@ -143,6 +143,24 @@ def _snapshot_inspection(record):
     return None
 
 
+def _new_workspace_record(binding, actor, *, read_system=False, inventory_only=False, include_versions=False,
+                          identity_only=False, expected_serial=''):
+    return {
+        'operation': 'nor-workspace', 'actor': actor, 'serial': binding.serial,
+        'read_system': read_system, 'inventory_only': inventory_only, 'include_versions': include_versions,
+        'identity_only': identity_only, 'expected_serial': expected_serial,
+        'target_id': binding.target_id, 'target_generation': binding.target_generation,
+        'binding_revision': binding.binding_revision, 'binding_digest': _binding_digest(binding),
+        'intent': {'artifact_id': None, 'mode': 'partitions', 'verify': 'required',
+                   'selections': [], 'target_storage': ''},
+        'executor_plan': {'version': 1, 'mode': 'partitions', 'image_type': 'nor-workspace',
+                          'ready': False, 'write_layout': False, 'writes': [], 'verify': 'required'},
+        'requires_prepare': False, 'pending_checks': ['read-nor', 'partition-selection'],
+        'payload_candidates': [], 'executor_candidates': [], 'inspection': None,
+        'workspace': None, 'source_workspaces': [], 'created': time.time(),
+    }
+
+
 def _selection_layout_matches(record, selected, digest):
     plan = selected['executor_plan']
     if record.get('operation') == 'nor-workspace':
@@ -297,13 +315,26 @@ class FlashActions:
             waiter['operation'].check()
             if waiter.get('closed') or waiter.get('selected') is not None or time.time() >= waiter['deadline']:
                 raise TaskError('flash selection is no longer available', 409)
-            holds = maintenance_for(self.manager).target_holds(payload['target_id'])
-            if not holds or any(row['task_id'] != task['id'] or row['state'] != 'active' for row in holds):
-                raise TaskError('payload import does not belong to the active flash task', 409)
+            self._check_payload_holds(waiter['operation'], payload['target_id'], task['id'])
             serial = waiter['record']['serial']
             if payload.get('serial') is not None and payload['serial'] != serial:
                 raise TaskError('flash payload board identity changed', 409)
             return serial
+
+    def _check_payload_holds(self, operation, target_id, task_id):
+        if operation.native is not None:
+            native = operation.native
+            native._call('check', task_id, generation=native.generation, proof=native.proof)
+            return
+        holds = maintenance_for(self.manager).target_holds(target_id)
+        if not holds or any(row['task_id'] != task_id or row['state'] != 'active' for row in holds):
+            raise TaskError('payload import does not belong to the active flash task', 409)
+        resource = 'flash-usb:local:' + '.'.join(map(str, operation.binding.device['port_path']))
+        with self.manager.store.lock:
+            usb_hold = self.manager.store.db.execute(
+                'SELECT task_id,state FROM flash_resource_holds WHERE resource=?', (resource,)).fetchone()
+        if usb_hold is None or usb_hold['task_id'] != task_id or usb_hold['state'] != 'active':
+            raise TaskError('flash task no longer owns its physical USB attachment', 409)
 
     def artifact_create(self, payload, actor='web'):
         try:
@@ -325,15 +356,7 @@ class FlashActions:
                     operation.check()
                     if waiter.get('closed') or waiter.get('selected') is not None:
                         raise TaskError('flash selection is no longer available', 409)
-                    holds = maintenance_for(self.manager).target_holds(payload['target_id'])
-                    if not holds or any(value['task_id'] != task['id'] or value['state'] != 'active' for value in holds):
-                        raise TaskError('payload upload does not belong to the active flash task', 409)
-                    resource = 'flash-usb:local:' + '.'.join(map(str, operation.binding.device['port_path']))
-                    with self.manager.store.lock:
-                        usb_hold = self.manager.store.db.execute(
-                            'SELECT task_id,state FROM flash_resource_holds WHERE resource=?', (resource,)).fetchone()
-                    if usb_hold is None or usb_hold['task_id'] != task['id'] or usb_hold['state'] != 'active':
-                        raise TaskError('flash task no longer owns its physical USB attachment', 409)
+                    self._check_payload_holds(operation, payload['target_id'], task['id'])
                     artifact = self.manager.artifacts.create('upload', payload.get('name'), payload.get('size'),
                                                              actor, waiter['record']['serial'])
                 return response(200, {'ok': True, 'artifact': artifact})
@@ -560,7 +583,7 @@ class FlashActions:
 
     def _make_plan(self, binding, executor, intent, actor, serial, check=lambda: None, task_id=None,
                    inspection_scope=None, prepared=None, previous_device=None, baseline_record=None, on_event=None,
-                   put_plan=None, artifact_task_id=None):
+                   put_plan=None, artifact_task_id=None, read_details=None):
         if intent.get('reset_after') and not getattr(executor, 'supports_reset_after', False):
             raise TaskError('刷机执行器不支持刷后自动复位')
         if prepared is not None and hasattr(executor, 'check_plan'):
@@ -613,7 +636,7 @@ class FlashActions:
                     raise
         try:
             return self._store_plan(binding, intent, actor, serial, result, task_id, prepared or baseline_record, check,
-                                    put_plan=put_plan)
+                                    put_plan=put_plan, read_details=read_details)
         except BaseException:
             if (prepared is None and isinstance(result, dict) and result.get('workspace')
                     and hasattr(executor, 'cleanup_plan')):
@@ -623,7 +646,8 @@ class FlashActions:
                     pass
             raise
 
-    def _store_plan(self, binding, intent, actor, serial, result, task_id, prepared=None, check=lambda: None, *, put_plan=None):
+    def _store_plan(self, binding, intent, actor, serial, result, task_id, prepared=None, check=lambda: None, *,
+                    put_plan=None, read_details=None):
         if not isinstance(result, dict):
             raise TaskError('invalid flash executor plan', 502)
         if type(result.get('requires_prepare', False)) is not bool:
@@ -654,7 +678,7 @@ class FlashActions:
         if not isinstance(metadata, list):
             raise TaskError('invalid flash payload metadata', 502)
         profile = result.get('execution_profile') or (prepared or {}).get('execution_profile') or {}
-        backup = self.store.details(task_id).get('nor_before') if task_id else None
+        backup = (read_details or self.store.details)(task_id).get('nor_before') if task_id else None
         storages = (result.get('inspection') or (prepared or {}).get('inspection') or {}).get('storages') or []
         if backup and not profile.get('system_storage') and not any(value.get('physical_device') for value in storages):
             from .nor_backups import compare_payloads
@@ -868,10 +892,13 @@ class FlashActions:
                 identity['expected_serial'] = expected_serial
             input_digest = _digest(dict(identity, operation='nor-workspace'))
             if getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None:
-                if not inventory_only or identity_only or not payload.get('target_id'):
-                    raise TaskError('only read-only USB storage inventory is available with this registry owner', 503)
-                from .native_flash_prepare import prepare_inventory
-                return prepare_inventory(self, payload, actor, input_digest)
+                if identity_only or not payload.get('target_id'):
+                    raise TaskError('USB storage must use the selected target with this registry owner', 409)
+                if inventory_only:
+                    from .native_flash_prepare import prepare_inventory
+                    return prepare_inventory(self, payload, actor, input_digest)
+                from .native_flash_workspace import start
+                return start(self, payload, actor, input_digest)
             with self.manager._flash_plans_lock:
                 previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
                 if previous:
@@ -900,20 +927,9 @@ class FlashActions:
                 client = payload.get('client_id', '')
                 if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                     raise TaskError('invalid flash client')
-                record = self.store.put_plan({
-                    'operation': 'nor-workspace', 'actor': actor, 'serial': device.serial,
-                    'read_system': read_system, 'inventory_only': inventory_only, 'include_versions': include_versions,
-                    'identity_only': identity_only,
-                    'expected_serial': expected_serial,
-                    'target_id': binding.target_id, 'target_generation': binding.target_generation,
-                    'binding_revision': binding.binding_revision, 'binding_digest': _binding_digest(binding),
-                    'intent': {'artifact_id': None, 'mode': 'partitions', 'verify': 'required',
-                               'selections': [], 'target_storage': ''},
-                    'executor_plan': {'version': 1, 'mode': 'partitions', 'image_type': 'nor-workspace',
-                        'ready': False, 'write_layout': False, 'writes': [], 'verify': 'required'},
-                    'requires_prepare': False, 'pending_checks': ['read-nor', 'partition-selection'],
-                    'payload_candidates': [], 'executor_candidates': [], 'inspection': None,
-                    'workspace': None, 'source_workspaces': [], 'created': time.time()})
+                record = self.store.put_plan(_new_workspace_record(binding, actor, read_system=read_system,
+                    inventory_only=inventory_only, include_versions=include_versions, identity_only=identity_only,
+                    expected_serial=expected_serial))
                 operation = FlashOperation(self, binding, executor, record, actor)
                 resources = _resources(binding)
                 if expected_serial:
@@ -1675,7 +1691,8 @@ class FlashActions:
             return self.boot_priority(payload, actor)
         try:
             if getattr(self.manager.tasks, 'registry_owner', None) is not None:
-                raise TaskError('prepared partition selection is unavailable with this registry owner', 503)
+                from .native_flash_selection import select
+                return select(self, payload, actor)
             if not isinstance(payload, dict) or set(payload) - {
                     'id', 'key', 'serial', 'actor', 'client_id', 'layout_digest', 'selections',
                     'preview', 'plan_id', 'request_id', 'target_id', 'target_generation',
@@ -1951,8 +1968,13 @@ class FlashOperation:
                                                                prepared_read['workspace'], check)
                 record.update(prepared_read)
                 record['requires_prepare'] = bool(self.binding.profile_data.get('bootrom_identity'))
-                record = store.put_plan(record)
-                store.update_details(context.id, {'workspace': record['workspace'], 'plan_id': record['plan_id']})
+                if self.native:
+                    store.update_details(context.id, {'workspace': record['workspace']})
+                    if record['requires_prepare']:
+                        raise TaskError('NOR workspace requires a ready loader', 409)
+                else:
+                    record = store.put_plan(record)
+                    store.update_details(context.id, {'workspace': record['workspace'], 'plan_id': record['plan_id']})
             for artifact_id in sorted(_source_ids(record['intent'])):
                 self.manager.artifacts.claim(artifact_id, context.id, self.actor, None if self.actor == 'web' else record['serial'])
                 claimed.append(artifact_id)
@@ -2042,8 +2064,9 @@ class FlashOperation:
                 record['executor_plan']['layout_digest'] = (record['inspection'] or {}).get('layout_digest')
                 record['requires_prepare'] = False
                 record['pending_checks'] = ['partition-selection']
-                record = store.put_plan(record)
-                store.update_details(context.id, {'plan_id': record['plan_id'], 'inspection': _public(record['inspection'])})
+                if not self.native:
+                    record = store.put_plan(record)
+                    store.update_details(context.id, {'plan_id': record['plan_id'], 'inspection': _public(record['inspection'])})
             inspected_nor = _snapshot_inspection(record)
             if (record['intent']['mode'] == 'partitions' and inspected_nor
                     and getattr(self.executor, 'supports_nor_snapshot', False)):
@@ -2215,7 +2238,10 @@ class FlashOperation:
             raise TaskError('NOR backup does not cover the checked live storage', 502)
         backup = publish_backup(self.manager.artifacts, raw, workspace, task_id, self.attempt_id,
                                 record['serial'], check=check, actor=self.actor)
-        (self.native or self.actions.store).update_details(task_id, {'nor_before': backup})
+        if self.native and record.get('operation') == 'nor-workspace':
+            self.native.record_snapshot(task_id, backup, _public(inspection))
+        else:
+            (self.native or self.actions.store).update_details(task_id, {'nor_before': backup})
         return dict(id=backup['artifact']['id'], path=raw['path'], size=raw['size'], sha256=raw['sha256'])
 
     def _wait_selection(self, context, record, event, check, claimed):
@@ -2223,13 +2249,17 @@ class FlashOperation:
                   'operation': self, 'selected': None, 'deadline': time.time() + 600, 'claimed': claimed}
         with self.manager._flash_waiters_lock:
             self.manager._flash_waiters[context.id] = waiter
-        self.actions.store.update_details(context.id, {
-            'inspection': _public(record.get('inspection') or {}),
+        info = {
             'payload_candidates': _public(record.get('payload_candidates') or []),
-            'selection_deadline': waiter['deadline'],
             'confirmation_mode': record['intent']['mode'],
-            'prepared_plan': self.actions._preview(record) if record['intent']['mode'] == 'full' else None})
-        context.progress(0, 0, 'awaiting-selection')
+            'prepared_plan': self.actions._preview(record) if record['intent']['mode'] == 'full' else None}
+        if self.native:
+            from .native_flash_selection import begin
+            waiter['deadline'] = begin(self.native, context.id, record, info)
+        else:
+            self.actions.store.update_details(context.id, dict(info,
+                inspection=_public(record.get('inspection') or {}), selection_deadline=waiter['deadline']))
+            context.progress(0, 0, 'awaiting-selection')
         context.on_cancel(waiter['event'].set)
         while True:
             check()

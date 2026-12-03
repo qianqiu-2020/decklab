@@ -19,20 +19,24 @@ var flashExecuteSourceChanged = &QueueFailure{409, "ordinary flash source artifa
 var flashExecuteTooLarge = &QueueFailure{413, "ordinary flash receipt is too large"}
 
 type flashExecuteBinding struct {
-	Marker         string  `json:"native_execute"`
-	Attempt        string  `json:"attempt_id"`
-	Serial         string  `json:"request_serial"`
-	TargetID       string  `json:"target_id"`
-	Generation     string  `json:"target_generation"`
-	Endpoint       string  `json:"usb_endpoint"`
-	USBFingerprint string  `json:"usb_fingerprint"`
-	PlanID         string  `json:"plan_id"`
-	PlanDigest     string  `json:"plan_digest"`
-	Revision       int     `json:"binding_revision"`
-	AdmittedAt     float64 `json:"reserved_at"`
-	Issued         bool    `json:"dispatch_issued"`
-	Cleanup        bool    `json:"cleanup_confirmed"`
-	Recovery       bool    `json:"recovery_required"`
+	Marker             string  `json:"native_execute"`
+	Attempt            string  `json:"attempt_id"`
+	Serial             string  `json:"request_serial"`
+	TargetID           string  `json:"target_id"`
+	Generation         string  `json:"target_generation"`
+	Endpoint           string  `json:"usb_endpoint"`
+	USBFingerprint     string  `json:"usb_fingerprint"`
+	PlanID             string  `json:"plan_id"`
+	PlanDigest         string  `json:"plan_digest"`
+	Revision           int     `json:"binding_revision"`
+	AdmittedAt         float64 `json:"reserved_at"`
+	Issued             bool    `json:"dispatch_issued"`
+	Cleanup            bool    `json:"cleanup_confirmed"`
+	Recovery           bool    `json:"recovery_required"`
+	SelectionWorkspace bool    `json:"selection_workspace,omitempty"`
+	SelectionLayout    string  `json:"selection_layout,omitempty"`
+	SelectionBinding   string  `json:"selection_binding,omitempty"`
+	SelectionDeadline  float64 `json:"selection_deadline,omitempty"`
 }
 
 type flashExecutePlan struct {
@@ -54,20 +58,24 @@ type flashExecutePlan struct {
 		Verify     string `json:"verify"`
 		Mode       string `json:"mode"`
 		Selections []struct {
-			Artifact string `json:"artifact_id"`
+			Artifact  string `json:"artifact_id"`
+			Storage   string `json:"storage"`
+			Partition string `json:"partition"`
 		} `json:"selections"`
 	} `json:"intent"`
 	ExecutorPlan struct {
-		Ready  *bool             `json:"ready"`
-		Review bool              `json:"confirm_after_prepare"`
-		Writes []json.RawMessage `json:"writes"`
+		Ready       *bool             `json:"ready"`
+		Review      bool              `json:"confirm_after_prepare"`
+		WriteLayout *bool             `json:"write_layout"`
+		Writes      []json.RawMessage `json:"writes"`
 	} `json:"executor_plan"`
 }
 
 func (d flashExecuteBinding) valid(id string) bool {
 	return d.Marker == flashExecuteMarker && d.Attempt == id && validRegistrySerial(d.Serial) &&
 		taskReceiptID.MatchString(d.TargetID) && taskReceiptID.MatchString(d.Generation) &&
-		taskReceiptID.MatchString(d.PlanID) && desktopDigest.MatchString(d.PlanDigest) &&
+		(taskReceiptID.MatchString(d.PlanID) && desktopDigest.MatchString(d.PlanDigest) ||
+			d.SelectionWorkspace && !d.Issued && d.PlanID == "" && d.PlanDigest == "") &&
 		desktopDigest.MatchString(d.USBFingerprint) && d.Revision >= 1 && d.AdmittedAt > 0 &&
 		validFlashPrepareEndpoint(d.Endpoint)
 }
@@ -162,7 +170,9 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (fl
 		json.Unmarshal([]byte(raw), &plan) != nil || plan.Operation != "" || plan.Actor != actor || plan.Serial != serial ||
 		plan.TargetID != target || plan.Generation != d.Generation || plan.Revision < 1 || d.Revision != 0 && plan.Revision != d.Revision ||
 		!desktopDigest.MatchString(plan.BindingDigest) || plan.RequiresPrepare == nil || *plan.RequiresPrepare ||
-		plan.SelectionTask != "" || plan.ExecutorPlan.Review || plan.ExecutorPlan.Ready != nil && !*plan.ExecutorPlan.Ready ||
+		(!d.SelectionWorkspace && plan.SelectionTask != "" || d.SelectionWorkspace &&
+			(plan.SelectionTask != d.Attempt || plan.BindingDigest != d.SelectionBinding)) ||
+		plan.ExecutorPlan.Review || plan.ExecutorPlan.Ready != nil && !*plan.ExecutorPlan.Ready ||
 		len(plan.ExecutorPlan.Writes) == 0 || !artifactID.MatchString(plan.Intent.Artifact) ||
 		plan.Intent.Firmware != "" && !artifactID.MatchString(plan.Intent.Firmware) {
 		return plan, nil, flashExecuteStale
@@ -450,9 +460,18 @@ func updateFlashExecuteDetails(ctx context.Context, tx *sql.Tx, req flashPrepare
 	details map[string]json.RawMessage) error {
 	const resultKeys = "ok write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope system_os"
 	patch := make(map[string]json.RawMessage)
-	if !mergeFlashExecuteFields(req.Details, patch, resultKeys+
-		" write_inspection payload_candidates nor_before nor_after nor_after_unavailable can_skip_verification recovery_required") {
+	allowed := resultKeys + " write_inspection payload_candidates nor_before nor_after nor_after_unavailable can_skip_verification recovery_required"
+	if d.SelectionWorkspace && !d.Issued {
+		allowed += " workspace storage_inventory preview_progress"
+	}
+	if !mergeFlashExecuteFields(req.Details, patch, allowed) {
 		return flashExecuteInvalid
+	}
+	if path, present := patch["workspace"]; present {
+		var workspace string
+		if json.Unmarshal(path, &workspace) != nil || !validFlashPreviewWorkspace(workspace) {
+			return flashExecuteInvalid
+		}
 	}
 	delete(patch, "recovery_required")
 	if !d.Issued {
@@ -693,7 +712,8 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 	}
 	if req.Action != "execute-match" && req.Action != "execute-plan" && !taskReceiptID.MatchString(req.TaskID) ||
 		len(req.Error) > 2048 || len(req.Selector) > 2048 || len(req.Event) > 8192 ||
-		len(req.Details) > 65536 || len(req.Result) > 16384 || len(req.Progress) > 4096 || len(req.Claims) > 512 {
+		len(req.Details) > 65536 || len(req.Result) > 16384 || len(req.Progress) > 4096 || len(req.Claims) > 512 ||
+		len(req.PlanDocument) > maxFlashPreviewPlanBytes || len(req.LayoutDigest) > 128 {
 		return flashPrepareReply{}, flashExecuteInvalid
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashPrepareReply, error) {
@@ -704,6 +724,8 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			return flashPrepareReply{TaskID: id}, err
 		case "execute-accept":
 			return acceptFlashExecute(ctx, tx, req, now)
+		case "execute-accept-workspace":
+			return acceptExecuteWorkspace(ctx, tx, req, now)
 		case "execute-plan":
 			return readReadyFlashPlan(ctx, tx, req, now)
 		}
@@ -719,6 +741,13 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			return flashPrepareReply{Claims: &claims}, err
 		case "execute-recover":
 			return reply, recoverFlashExecute(ctx, tx, req, d, details, state, now)
+		case "execute-select":
+			if saved := details["selection_request"]; len(saved) > 0 {
+				if sameFlashSelection(req, d, saved) {
+					return reply, nil
+				}
+				return flashPrepareReply{}, flashSelectionAlreadySubmitted
+			}
 		}
 		if state != "running" {
 			return flashPrepareReply{}, flashExecuteStale
@@ -743,6 +772,12 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			err = recordFlashExecuteProgress(ctx, tx, d.Attempt, req.Progress, now)
 		case "execute-details":
 			err = updateFlashExecuteDetails(ctx, tx, req, d, details)
+		case "execute-workspace-snapshot":
+			err = recordFlashWorkspaceSnapshot(ctx, tx, req, d, details)
+		case "execute-begin-selection":
+			reply.Deadline, err = beginFlashSelection(ctx, tx, req, d, details, client, now)
+		case "execute-selection-check", "execute-selection-plan", "execute-selection-load", "execute-select":
+			reply.Plan, err = applyFlashSelection(ctx, tx, req, d, details, client, now)
 		case "execute-skip":
 			err = skipFlashExecuteVerification(ctx, tx, req, d, details, now)
 		case "execute-finish":

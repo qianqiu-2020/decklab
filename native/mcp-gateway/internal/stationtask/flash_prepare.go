@@ -45,6 +45,9 @@ type flashPrepareRequest struct {
 	ArtifactID      string           `json:"artifact_id"`
 	PlanID          string           `json:"plan_id"`
 	PlanDigest      string           `json:"plan_digest"`
+	PlanDocument    string           `json:"plan_document"`
+	LayoutDigest    string           `json:"layout_digest"`
+	RetainBackup    bool             `json:"retain_backup"`
 	BindingRevision int              `json:"binding_revision"`
 	Progress        json.RawMessage  `json:"progress"`
 	Details         json.RawMessage  `json:"details"`
@@ -93,6 +96,7 @@ type flashPrepareReply struct {
 	Events     *flashEventsPage `json:"events,omitempty"`
 	Plan       json.RawMessage  `json:"plan,omitempty"`
 	Claims     *[]string        `json:"claims,omitempty"`
+	Deadline   float64          `json:"deadline,omitempty"`
 
 	ExpectedDigest string `json:"expected_digest,omitempty"`
 	Expected       string `json:"expected,omitempty"`

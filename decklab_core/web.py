@@ -668,12 +668,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
             desktop = registry_owner.supports_desktop and route in ('/api/desktop/open', '/api/desktop/input', '/api/desktop/close')
             staging = (route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
-                       or route == '/api/artifact-create' and (not payload.get('target_id') or not payload.get('task_id')))
+                       or route == '/api/artifact-create')
             flash_probe = (route == '/api/flash-target' and ('action' not in payload
                            or payload.get('action') in ('eeprom-read', 'eeprom-save'))
                            or route == '/api/flash-recovery' and (payload.get('target_id') or payload.get('attempt_id')))
-            flash_review = (bool(payload.get('target_id')) and (route in ('/api/flash-plan', '/api/flash-stream')
-                            or route == '/api/flash-selection' and payload.get('action') in ('skip-verification', 'boot-priority')))
+            flash_review = (bool(payload.get('target_id')) and route in
+                            ('/api/flash-plan', '/api/flash-stream', '/api/flash-selection'))
             host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')
             terminal = route in ('/api/ssh-connect', '/api/adb-connect', '/api/session-result',
                                  '/api/session-close', '/api/session-takeover', '/api/session-release',
