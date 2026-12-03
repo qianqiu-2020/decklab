@@ -13,10 +13,6 @@ import (
 var errObject = errors.New("invalid controller JSON object")
 
 func objectJSON(raw []byte) (map[string]any, error) {
-	raw, err := jsonUTF8(raw)
-	if err != nil {
-		return nil, err
-	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	value, err := jsonValue(decoder, 0)
@@ -32,7 +28,7 @@ func objectJSON(raw []byte) (map[string]any, error) {
 
 // Older controller clients used Python's JSON bytes decoder, which detects
 // UTF-16 and UTF-32 as well as UTF-8 before parsing the same JSON grammar.
-func jsonUTF8(raw []byte) ([]byte, error) {
+func legacyJSONUTF8(raw []byte) ([]byte, error) {
 	if len(raw) >= 4 {
 		switch {
 		case bytes.Equal(raw[:4], []byte{0, 0, 0xfe, 0xff}):
@@ -57,6 +53,10 @@ func jsonUTF8(raw []byte) ([]byte, error) {
 			return utf16JSON(raw, binary.LittleEndian)
 		}
 	}
+	return jsonUTF8Only(raw)
+}
+
+func jsonUTF8Only(raw []byte) ([]byte, error) {
 	if !utf8.Valid(raw) {
 		return nil, errObject
 	}

@@ -101,6 +101,16 @@ func (client *Client) Request(ctx context.Context, method, path string, body []b
 }
 
 func (client *Client) Object(ctx context.Context, method, path string, body []byte, authorization string) (map[string]any, error) {
+	return client.object(ctx, method, path, body, authorization, jsonUTF8Only)
+}
+
+// LegacyObject accepts the UTF-16 and UTF-32 responses of older SpacemiT controllers.
+func (client *Client) LegacyObject(ctx context.Context, method, path string, body []byte, authorization string) (map[string]any, error) {
+	return client.object(ctx, method, path, body, authorization, legacyJSONUTF8)
+}
+
+func (client *Client) object(ctx context.Context, method, path string, body []byte, authorization string,
+	decode func([]byte) ([]byte, error)) (map[string]any, error) {
 	response, err := client.Request(ctx, method, path, body, authorization)
 	if err != nil {
 		return nil, err
@@ -115,6 +125,10 @@ func (client *Client) Object(ctx context.Context, method, path string, body []by
 	}
 	if len(raw) > maxResponse {
 		return nil, errors.New("invalid controller response size")
+	}
+	raw, err = decode(raw)
+	if err != nil {
+		return nil, err
 	}
 	return objectJSON(raw)
 }

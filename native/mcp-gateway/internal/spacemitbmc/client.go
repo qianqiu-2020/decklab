@@ -75,7 +75,7 @@ func bearer(value any) (string, error) {
 }
 
 func request(ctx context.Context, client *controllerhttp.Client, method, path string, body []byte, auth string) (any, error) {
-	result, err := client.Object(ctx, method, path, body, auth)
+	result, err := client.LegacyObject(ctx, method, path, body, auth)
 	if err != nil {
 		return nil, err
 	}
