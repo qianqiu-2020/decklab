@@ -92,8 +92,11 @@ If board terminal audits have been enabled, back up and restore the registry and
 the entire `terminal-input-audits/` directory together. Stop the hardware backend
 before copying the set. Include any `-wal` and `-shm` files with their original
 databases. A registry schema snapshot alone does not restore board audit contents.
-If the collector reports a missing board audit, recover the file with its key and
-data intact before relying on new confirmations or command history for that board.
+With board audit writes enabled, serial input reports that it was not sent
+when its audit file cannot be opened. Recover the file with its key and data
+intact before sending new input or reading command history for that board.
+A commit failure after writing still reports that the input may have reached
+the device.
 Restoring an older snapshot loses metadata and SSH credential changes made after
 that snapshot. A pre-schema-7 registry has no saved SSH credentials; configure
 them again after a later upgrade if needed.

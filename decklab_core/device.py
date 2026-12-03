@@ -408,9 +408,14 @@ class Device:
         with session.cv:
             return bytes(session.buf[-2048:]).decode('utf-8', 'replace')
 
-    def record_input(self, sid, actor, text):
+    def prepare_input_audit(self):
+        if self.serial and self.manager:
+            return self.manager.store.prepare_session_input(self.serial)
+        return None
+
+    def record_input(self, sid, actor, text, *, audit=None):
         """Audit submitted input and collect reusable command lines without passwords."""
-        if not self.serial or not self.manager or not text:
+        if not text or (audit is None and (not self.serial or not self.manager)):
             return
         commands = []
         key = (sid, actor)
@@ -439,7 +444,10 @@ class Device:
             elif char == '\t' or ord(char) >= 32:
                 if len(line) < 2048:
                     line += char
-        self.manager.store.record_session_input(self.serial, sid, actor, commands)
+        if audit is None:
+            self.manager.store.record_session_input(self.serial, sid, actor, commands)
+        else:
+            audit(sid, actor, commands)
         self.input_lines[key] = line
 
     def open_log(self):

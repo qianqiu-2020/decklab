@@ -82,6 +82,9 @@ class TerminalAudit:
                     os.close(handle)
         return key
 
+    def discard_unbound(self, key):
+        self._path(key).unlink(missing_ok=True)
+
     def _writer(self, key):
         with self._lock:
             if key not in self._writers:
@@ -96,12 +99,19 @@ class TerminalAudit:
                 self._writers[key] = db, threading.Lock()
             return self._writers[key]
 
-    def record(self, key, sid, actor, commands):
+    def prepare(self, key):
         db, lock = self._writer(key)
-        with lock, db:
-            db.execute('INSERT INTO input_audit(ts,actor,sid) VALUES (?,?,?)', (time.time(), actor[:80], sid))
-            for command in commands:
-                record_command(db, key, command)
+
+        def record(sid, actor, commands):
+            with lock, db:
+                db.execute('INSERT INTO input_audit(ts,actor,sid) VALUES (?,?,?)', (time.time(), actor[:80], sid))
+                for command in commands:
+                    record_command(db, key, command)
+
+        return record
+
+    def record(self, key, sid, actor, commands):
+        self.prepare(key)(sid, actor, commands)
 
     def commands(self, serial, key, limit):
         with closing(sqlite3.connect(self._read_uri(self.registry), uri=True)) as db:

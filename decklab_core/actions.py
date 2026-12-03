@@ -298,12 +298,18 @@ class DeviceActions:
             text = str(payload.get('data') or '')
             if not text:
                 return response(400, {'error': 'data required'})
+            audit = None
             if sid == 'serial':
                 web_serial_input = actor == 'web' and payload.get('sid') == 'serial'
                 try:
                     transactions_for(d).check_owner(actor, registry_wait_outside_maintenance=web_serial_input)
                 except TransactionError as error:
                     return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
+                try:
+                    audit = d.prepare_input_audit()
+                except (OSError, sqlite3.Error):
+                    return response(503, {'ok': False, 'code': 'input-audit-unavailable',
+                                          'error': '无法打开终端输入审计，命令尚未发送。'})
                 ok, err = d.send(text)
             else:
                 s = d.get_session(sid)
@@ -318,7 +324,10 @@ class DeviceActions:
                 err = ''
             if ok:
                 try:
-                    d.record_input(sid, actor, text)
+                    if audit is None:
+                        d.record_input(sid, actor, text)
+                    else:
+                        d.record_input(sid, actor, text, audit=audit)
                 except (OSError, sqlite3.Error):
                     return response(503, {'ok': False, 'code': 'input-audit-unconfirmed',
                                           'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})

@@ -576,12 +576,37 @@ class Store:
             row = self.db.execute('SELECT audit_key FROM terminal_audit_routes WHERE serial=?', (serial,)).fetchone()
             if row is not None or not create:
                 return row[0] if row else None
-            if not self.db.execute('SELECT 1 FROM boards WHERE serial=?', (serial,)).fetchone():
+            board = self.db.execute('SELECT rowid,first_seen FROM boards WHERE serial=?', (serial,)).fetchone()
+            if board is None:
                 raise sqlite3.IntegrityError('terminal audit requires a registered board')
-            key = self._terminal_audit.provision()
-            with self.db:
+
+        # SQLite initialization and directory sync only touch an unregistered
+        # file. Existing boards keep using the registry while it is prepared.
+        key = self._terminal_audit.provision()
+        unused = False
+        try:
+            with self.lock, self.db:
+                current = self.db.execute('SELECT rowid,first_seen FROM boards WHERE serial=?', (serial,)).fetchone()
+                if current != board:
+                    unused = True
+                    raise sqlite3.OperationalError('terminal audit board identity changed')
+                existing = self._terminal_audit_key(serial)
+                if existing is not None:
+                    unused = True
+                    return existing
                 self.db.execute('INSERT INTO terminal_audit_routes VALUES (?,?)', (serial, key))
             return key
+        finally:
+            if unused:
+                self._terminal_audit.discard_unbound(key)
+
+    def prepare_session_input(self, serial):
+        """Resolve and open the board's audit before issuing terminal input."""
+        if self._write_terminal_audit:
+            key = self._terminal_audit_key(serial, create=True)
+            if key is not None:
+                return self._terminal_audit.prepare(key)
+        return None
 
     def record_session_input(self, serial, sid, actor, commands):
         """Commit the input audit and its filtered command history together."""

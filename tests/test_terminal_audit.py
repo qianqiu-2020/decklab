@@ -9,6 +9,8 @@ import threading
 import unittest
 from unittest import mock
 
+from decklab_core.actions import DeviceActions
+from decklab_core.devices import Manager
 from decklab_core.storage import Store
 
 
@@ -136,3 +138,148 @@ class TerminalAuditTests(unittest.TestCase):
         (self.audits / (b + '.sqlite3')).replace(a_path)
         with closing(self.open_store()) as store, self.assertRaisesRegex(sqlite3.OperationalError, 'identity'):
             store.record_session_input('BOARD-A', 'serial', 'web', ['uname'])
+
+    def test_initializing_an_audit_does_not_hold_the_registry(self):
+        with closing(self.open_store()) as store, ThreadPoolExecutor(max_workers=2) as workers:
+            store.record_session_input('BOARD-B', 'serial', 'web', ['ls'])
+            entered, release = threading.Event(), threading.Event()
+            provision = store._terminal_audit.provision
+
+            def delay_first_audit():
+                entered.set()
+                if not release.wait(3):
+                    raise RuntimeError('test did not release audit preparation')
+                return provision()
+
+            with mock.patch.object(store._terminal_audit, 'provision', side_effect=delay_first_audit):
+                first = workers.submit(store.record_session_input, 'BOARD-A', 'serial', 'web', ['uname'])
+                try:
+                    self.assertTrue(entered.wait(2))
+                    second = workers.submit(store.record_session_input, 'BOARD-B', 'serial', 'web', ['ls'])
+                    second.result(2)
+                    self.assertFalse(first.done())
+                finally:
+                    release.set()
+                first.result(2)
+            self.assertEqual(store.commands('BOARD-B')[0]['use_count'], 2)
+            self.assertEqual(store.commands('BOARD-A')[0]['use_count'], 5)
+
+    def test_initializing_an_audit_never_binds_a_reused_serial(self):
+        with closing(self.open_store()) as store, ThreadPoolExecutor(max_workers=2) as workers:
+            entered, release = threading.Event(), threading.Event()
+            provision = store._terminal_audit.provision
+
+            def delay_first_audit():
+                entered.set()
+                if not release.wait(3):
+                    raise RuntimeError('test did not release audit preparation')
+                return provision()
+
+            with mock.patch.object(store._terminal_audit, 'provision', side_effect=delay_first_audit):
+                original = workers.submit(store.prepare_session_input, 'BOARD-A')
+                try:
+                    self.assertTrue(entered.wait(2))
+                    store.correct_serial('BOARD-A', 'VERIFIED-BOARD')
+                    store.bind({'serial': 'BOARD-A', 'serial_source': 'verified-manual'}, '', '')
+                finally:
+                    release.set()
+                with self.assertRaisesRegex(sqlite3.OperationalError, 'identity changed'):
+                    original.result(2)
+            self.assertIsNone(store._terminal_audit_key('BOARD-A'))
+            self.assertIsNone(store._terminal_audit_key('VERIFIED-BOARD'))
+            self.assertEqual(list(self.audits.glob('*.sqlite3')), [])
+            self.assertEqual(store.commands('VERIFIED-BOARD')[0]['use_count'], 4)
+            self.assertEqual(store.commands('BOARD-A'), [])
+
+    def test_concurrent_first_audits_reuse_one_committed_route(self):
+        with closing(self.open_store()) as store, ThreadPoolExecutor(max_workers=2) as workers:
+            barrier = threading.Barrier(2, timeout=3)
+            provision = store._terminal_audit.provision
+
+            def prepare_together():
+                barrier.wait()
+                return provision()
+
+            with mock.patch.object(store._terminal_audit, 'provision', side_effect=prepare_together):
+                a = workers.submit(store.record_session_input, 'BOARD-B', 'serial', 'web', ['ls'])
+                b = workers.submit(store.record_session_input, 'BOARD-B', 'serial', 'web', ['ls'])
+                a.result(3)
+                b.result(3)
+            self.assertEqual(len(list(self.audits.glob('*.sqlite3'))), 1)
+            self.assertEqual(store.commands('BOARD-B')[0]['use_count'], 2)
+            self.assertEqual(len(store.events('BOARD-B')), 2)
+
+    def action_fixture(self, store):
+        logs = mock.patch('decklab_core.device.LOG_ROOT', str(self.path.parent))
+        logs.start()
+        self.addCleanup(logs.stop)
+        manager = Manager(store)
+        self.addCleanup(manager.close)
+        device = manager.resolve(store.get('BOARD-A')['label'])
+        device.fd, device.present = 98765, True
+        payload = {'sid': 'serial', 'data': 'uname\r', 'client_id': 'fixture'}
+        return DeviceActions(manager), device, payload
+
+    def test_missing_shard_is_reported_before_serial_bytes_are_issued(self):
+        store = self.open_store()
+        self.addCleanup(store.close)
+        key = store._terminal_audit_key('BOARD-A', create=True)
+        path = self.audits / (key + '.sqlite3')
+        path.unlink()
+        actions, device, payload = self.action_fixture(store)
+        with mock.patch.object(device, '_write', return_value=(True, '')) as write:
+            result = actions.execute('session-send', payload, device)
+        self.assertEqual((result.status, result.payload['code']), (503, 'input-audit-unavailable'))
+        write.assert_not_called()
+        self.assertFalse(path.exists())
+
+    def test_error_committing_prepared_audit_preserves_unknown_input_result(self):
+        store = self.open_store()
+        self.addCleanup(store.close)
+        key = store._terminal_audit_key('BOARD-A', create=True)
+        db, _ = store._terminal_audit._writer(key)
+        db.execute('CREATE TRIGGER fail_command BEFORE INSERT ON commands '
+                   "BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        actions, device, payload = self.action_fixture(store)
+        with mock.patch.object(device, '_write', return_value=(True, '')) as write:
+            result = actions.execute('session-send', payload, device)
+        self.assertEqual((result.status, result.payload['code']), (503, 'input-audit-unconfirmed'))
+        write.assert_called_once_with('uname\r')
+        self.assertEqual(store.commands('BOARD-A')[0]['use_count'], 4)
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM input_audit').fetchone(), (0,))
+
+    def test_prepared_serial_audit_waits_for_commit_without_blocking_another_board(self):
+        store = self.open_store()
+        self.addCleanup(store.close)
+        actions, device, payload = self.action_fixture(store)
+        other = actions.manager.resolve(store.get('BOARD-B')['label'])
+        other.fd, other.present = 98766, True
+        audit_id = store._terminal_audit_key('BOARD-A', create=True)
+        db, _ = store._terminal_audit._writer(audit_id)
+        entered, release = threading.Event(), threading.Event()
+
+        def hold(statement):
+            if statement == 'COMMIT':
+                entered.set()
+                release.wait(3)
+
+        db.set_trace_callback(hold)
+        with (ThreadPoolExecutor(max_workers=2) as workers,
+              mock.patch.object(device, '_write', return_value=(True, '')) as write,
+              mock.patch.object(other, '_write', return_value=(True, '')) as other_write):
+            pending = workers.submit(actions.execute, 'session-send', payload, device)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertFalse(pending.done())
+                later = actions.execute('session-send', payload, device)
+                self.assertEqual(later.status, 409)
+                second = workers.submit(actions.execute, 'session-send', payload, other)
+                self.assertEqual(second.result(2).status, 200)
+                self.assertEqual(store.commands('BOARD-B')[0]['use_count'], 1)
+                self.assertFalse(pending.done())
+            finally:
+                release.set()
+            self.assertEqual(pending.result(2).status, 200)
+        write.assert_called_once()
+        other_write.assert_called_once()
+        self.assertEqual(store.commands('BOARD-A')[0]['use_count'], 5)
