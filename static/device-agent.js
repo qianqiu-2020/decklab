@@ -7,11 +7,10 @@
     const $ = global.DeckLabUI.byId;
     const { h, render, Fragment, Component, createRef } = global.preact;
     const pane = $('device-agent'), toggle = $('b-device-agent'), form = $('device-agent-form');
+    const composer = createRef();
     const restricted = $('device-agent-restricted'), newChat = $('device-agent-new');
     const heading = $('device-agent-title'), targetLabel = $('device-agent-target'), close = $('device-agent-close');
-    const message = $('device-agent-message'), serial = $('device-agent-serial'), desktop = $('device-agent-desktop');
-    const commands = $('device-agent-commands'), visualCases = $('device-agent-cases');
-    const log = $('device-agent-log'), status = $('device-agent-status'), send = $('device-agent-send');
+    const log = $('device-agent-log');
     const history = $('device-agent-history'), historyToggle = $('device-agent-history-toggle');
     const settings = $('device-agent-config'), url = $('device-agent-url'), key = $('device-agent-key');
     const runtime = $('device-agent-runtime'), save = $('device-agent-save'), check = $('device-agent-check');
@@ -73,12 +72,12 @@
     let terminalObserveSupport = false;
     let active = '', conversation = null, olderTurns = [], previous = '', lastDisplay = '';
     let chatNotice = null, chatWarnings = [];
-    let permissionTarget = null;
+    let composerVersion = 0;
     let pollTimer;
     let playback = null;
     let chatReadSeq = 0;
-    // Installed Web shells may still contain the original directory controls.
-    history.textContent = '';
+    // Installed Web shells may still contain the original controls in these roots.
+    history.textContent = form.textContent = '';
     function identity() {
         return Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
     }
@@ -126,45 +125,88 @@
     function approval(board) {
         return board && board.connection_id ? JSON.stringify([board.key, board.connection_id, board.serial || '']) : null;
     }
-    function matchesBoard() {
-        return !conversation || conversation.chat.board === binding(selected());
-    }
     function running() {
         return pending.has(active) || conversation?.visual_run_state === 'running' ||
             Boolean(conversation && conversation.turns.some(turn => turn.state === 'running'));
     }
-    function refreshComposer() {
+    function composerContext() {
         const board = selected(), chat = conversation && conversation.chat;
         const readonly = Boolean(chat && chat.source !== 'web');
-        const wrongBoard = !readonly && !matchesBoard();
+        const wrongBoard = Boolean(chat && !readonly && chat.board !== binding(board));
+        const hidden = !restricted.hidden || !history.hidden || readonly;
         const loading = Boolean(active && !conversation && !pending.has(active));
-        form.hidden = !restricted.hidden || !history.hidden || readonly;
-        send.disabled = loading || running() || !available || readonly || wrongBoard || !message.value.trim();
-        message.disabled = readonly || wrongBoard;
-        const note = wrongBoard ? '切到原设备继续，或新建会话' :
-            running() ? '设备助手正在处理' : '';
-        if (status.textContent !== note)
-            status.textContent = note;
+        const working = running();
+        const target = available ? approval(board) : null;
+        const desktop = Boolean(target && board?.serial);
+        return {
+            board, chat, readonly, hidden,
+            access: { version: composerVersion, target, desktop, commands: desktop && boardCommandSupport },
+            disabled: readonly || wrongBoard, unavailable: hidden || loading || working || !available || wrongBoard,
+            note: wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
+        };
+    }
+    function refreshComposer() {
+        const { board, chat, readonly, hidden, access, unavailable, disabled, note } = composerContext();
+        form.hidden = hidden;
+        if (!restricted.hidden)
+            render(null, form);
+        else
+            render(h(Composer, { ref: composer, access, unavailable, disabled, note }), form);
         heading.textContent = history.hidden ? executors[chat?.source || 'web'] || executors.web : '会话';
         const target = chat ? chat.target : board && (board.label || board.hostname || board.key);
         const name = target || '设备概览';
         targetLabel.textContent = readonly ? name + ' · 只读' : name;
     }
-    function resetPermissions() {
-        const board = selected();
-        permissionTarget = available ? approval(board) : null;
-        serial.disabled = !permissionTarget;
-        desktop.disabled = visualCases.disabled = serial.disabled || !board?.serial;
-        commands.disabled = desktop.disabled || !boardCommandSupport;
-        serial.checked = !serial.disabled;
-        commands.checked = !commands.disabled;
-        visualCases.checked = !visualCases.disabled && boardCommandSupport;
-        desktop.value = desktop.disabled ? 'none' : 'interact';
-        $('device-agent-command-upgrade').hidden = !permissionTarget || desktop.disabled || boardCommandSupport;
+    function defaultPermissions({ target, desktop, commands }) {
+        return { serial: Boolean(target), commands, desktop: desktop ? 'interact' : 'none', cases: commands };
     }
-    function updateTarget() {
-        resetPermissions();
-        refreshComposer();
+    class Composer extends Component {
+        constructor() {
+            super(...arguments);
+            this.state = {
+                text: '', access: this.props.access, permissions: defaultPermissions(this.props.access),
+            };
+            this.field = createRef();
+            this.details = createRef();
+        }
+        static getDerivedStateFromProps({ access }, state) {
+            const previous = state.access;
+            return access.version !== previous.version || access.target !== previous.target ||
+                access.desktop !== previous.desktop || access.commands !== previous.commands
+                ? { access, permissions: defaultPermissions(access) } : null;
+        }
+        clear() { this.setState({ text: '' }); }
+        focus() { if (!this.props.disabled)
+            this.field.current?.focus(); }
+        submit() {
+            const message = this.state.text.trim();
+            if (!message || this.props.unavailable || !submitTurn(message, this.state.access, this.state.permissions))
+                return;
+            this.clear();
+            if (this.details.current)
+                this.details.current.open = false;
+        }
+        setPermission(change) {
+            this.setState(({ permissions }) => ({ permissions: { ...permissions, ...change } }));
+        }
+        render({ access, unavailable, disabled, note }, { text, permissions }) {
+            const cannotSend = unavailable || !text.trim();
+            return h(Fragment, null, h('label', { className: 'sr-only', htmlFor: 'device-agent-message' }, '给设备助手发消息'), h('textarea', { id: 'device-agent-message', maxLength: 2000, rows: 2, required: true, ref: this.field,
+                placeholder: '询问设备状态或描述要排查的问题', value: text, disabled,
+                onInput: (event) => this.setState({ text: event.currentTarget.value }),
+                onKeyDown: (event) => {
+                    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !cannotSend) {
+                        event.preventDefault();
+                        form.requestSubmit();
+                    }
+                } }), h('details', { id: 'device-agent-permissions', className: 'device-agent-permissions', ref: this.details }, h('summary', null, '本轮权限'), h('label', { className: 'device-agent-share', title: '命令输出会发送给模型' }, h('input', { id: 'device-agent-commands', type: 'checkbox', checked: permissions.commands, disabled: !access.commands,
+                onChange: (event) => this.setPermission({ commands: event.currentTarget.checked }) }), '允许本轮在当前板卡运行命令'), h('p', { id: 'device-agent-command-upgrade', className: 'log-note', hidden: !access.desktop || access.commands }, '执行服务升级后可用板端命令'), h('label', { className: 'device-agent-share' }, h('input', { id: 'device-agent-serial', type: 'checkbox', checked: permissions.serial, disabled: !access.target,
+                onChange: (event) => this.setPermission({ serial: event.currentTarget.checked }) }), '允许本轮将所选设备的串口片段发给模型'), h('label', { className: 'device-agent-desktop', htmlFor: 'device-agent-desktop' }, '图形操作', h('select', { id: 'device-agent-desktop', value: permissions.desktop, disabled: !access.desktop,
+                onChange: (event) => {
+                    this.setPermission({ desktop: event.currentTarget.value });
+                } }, h('option', { value: 'none' }, '不使用桌面'), h('option', { value: 'observe' }, '允许向模型共享截图'), h('option', { value: 'interact' }, '允许截图、点击和按键'))), h('label', { className: 'device-agent-share' }, h('input', { id: 'device-agent-cases', type: 'checkbox', checked: permissions.cases, disabled: !access.desktop,
+                onChange: (event) => this.setPermission({ cases: event.currentTarget.checked }) }), '允许启动用例库中的图形用例')), h('div', { className: 'device-agent-controls' }, h('span', { id: 'device-agent-status', role: 'status' }, note), h('button', { id: 'device-agent-send', className: 'pri', type: 'submit', disabled: cannotSend }, '发送')));
+        }
     }
     function stepOutcome(event, turn) {
         if (event.phase === 'tool-start')
@@ -663,8 +705,8 @@
         historyToggle.setAttribute('aria-expanded', String(show));
         refreshComposer();
         paintDirectory(show);
-        if (!show && !message.disabled)
-            message.focus();
+        if (!show)
+            composer.current?.focus();
         refreshLater();
     }
     function selectChat(id) {
@@ -672,10 +714,10 @@
         conversation = null;
         olderTurns = [];
         previous = '';
-        message.value = '';
+        composer.current?.clear();
         lastDisplay = '';
         remember(id);
-        resetPermissions();
+        ++composerVersion;
         showHistory(false);
         if (id) {
             showChatNotice('正在读取聊天记录…');
@@ -698,7 +740,7 @@
             else if (!active || !history.hidden)
                 showHistory(true);
             else {
-                updateTarget();
+                refreshComposer();
                 loadChat(active);
             }
             if (!available && !configured)
@@ -721,7 +763,7 @@
     newChat.onclick = () => selectChat('');
     historyToggle.onclick = () => showHistory(history.hidden);
     Object.assign(global, { DeckLabDeviceAgent: {
-            selectionChanged: updateTarget,
+            selectionChanged: refreshComposer,
             openArchive(id) { open(true); if (restricted.hidden)
                 selectChat(id); },
             async openCaseReplay(run_id, case_id, current) {
@@ -748,39 +790,35 @@
                 open(false);
         }
     });
-    message.oninput = refreshComposer;
-    message.onkeydown = event => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !send.disabled) {
-            event.preventDefault();
-            form.requestSubmit();
-        }
-    };
-    form.onsubmit = async (event) => {
+    form.onsubmit = event => {
         event.preventDefault();
-        const text = message.value.trim();
-        if (send.disabled || !text)
-            return;
-        const board = selected(), current = approval(board);
-        const permissionsCurrent = Boolean(permissionTarget) && permissionTarget === current;
-        const share = permissionsCurrent && serial.checked;
-        const allowCommands = permissionsCurrent && commands.checked;
-        const mode = permissionsCurrent ? desktop.value : 'none';
-        const allowCases = permissionsCurrent && visualCases.checked;
+        composer.current?.submit();
+    };
+    function submitTurn(text, access, permissions) {
+        const { board, unavailable, access: current } = composerContext();
+        if (pane.hidden || unavailable)
+            return false;
+        const granted = Boolean(current.target) && current.target === access.target && current.version === access.version;
+        const allowCases = granted && current.desktop && permissions.cases;
+        const mode = granted && current.desktop ? permissions.desktop : 'none';
         const id = active || identity(), request = identity();
         active = id;
         remember(id);
-        message.value = '';
-        resetPermissions();
-        $('device-agent-permissions').open = false;
+        ++composerVersion;
         pending.set(id, { id: request, message: text, state: 'running', started: Date.now(), events: [] });
         renderChat(true);
         refreshLater();
+        void sendTurn({ chat_id: id, request_id: request, message: text, key: board?.key || '',
+            connection_id: board?.connection_id || '', share_serial: granted && permissions.serial,
+            desktop: allowCases && !boardCommandSupport ? 'none' : mode, allow_visual_cases: allowCases,
+            allow_board_commands: granted && current.commands && permissions.commands,
+            share_terminal: terminalObserveSupport && granted && current.desktop, stream_answer: true });
+        return true;
+    }
+    async function sendTurn(payload) {
+        const id = payload.chat_id;
         try {
-            const data = await api('/api/device-agent', { chat_id: id, request_id: request, message: text,
-                key: board ? board.key : '', connection_id: board ? board.connection_id || '' : '',
-                share_serial: share, desktop: allowCases && !boardCommandSupport ? 'none' : mode, allow_visual_cases: allowCases,
-                allow_board_commands: allowCommands, share_terminal: terminalObserveSupport && permissionsCurrent && !!board?.serial,
-                stream_answer: true });
+            const data = await api('/api/device-agent', payload);
             pending.delete(id);
             if (active === id) {
                 await loadChat(id);
@@ -805,7 +843,7 @@
             refreshComposer();
             refreshLater();
         }
-    };
+    }
     function showRuntime(data, fill) {
         const wasRestricted = !restricted.hidden;
         restricted.hidden = true;
@@ -832,7 +870,7 @@
         if (data.runtime === 'preparing')
             preparing = setTimeout(() => loadSettings(false), 1500);
         toggle.hidden = false;
-        updateTarget();
+        refreshComposer();
         if (wasRestricted && !pane.hidden)
             open(true);
     }
@@ -845,12 +883,13 @@
         olderTurns = [];
         previous = '';
         lastDisplay = '';
-        url.value = key.value = message.value = '';
+        url.value = key.value = '';
         heading.textContent = executors.web;
         chatNotice = null;
         chatWarnings = [];
         render(null, history);
         render(null, log);
+        render(null, form);
         historyToggle.setAttribute('aria-expanded', 'false');
         settings.hidden = historyToggle.hidden = newChat.hidden = targetLabel.hidden = true;
         history.hidden = log.hidden = form.hidden = true;

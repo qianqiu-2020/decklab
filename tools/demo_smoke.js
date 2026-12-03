@@ -116,6 +116,13 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:product, ...result}));
     return;
   }
+  if (process.argv.includes('--device-agent-composer-only')) {
+    const result = await require('./browser_agent_composer')({evaluate, rpc, until});
+    const {product} = await rpc('Browser.getVersion');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:product, ...result}));
+    return;
+  }
   if (process.argv.includes('--board-case-editor-only')) {
     await evaluate(`document.querySelector('#grid [data-key="demo-k3"]').click(); document.querySelector('#b-board-tests').click()`);
     await until(() => evaluate('!document.querySelector("#board-tests-new-case").disabled'), 'local case catalogue');
@@ -1143,7 +1150,9 @@ async function until(check, description) {
   await evaluate(`DeckLabShareSelection=()=>({key:'demo-k3',serial:'DEMO-SN',connection_id:'fixture'});
     document.querySelector('#device-agent-new').click();
     const composer=document.querySelector('#device-agent-message');composer.value='有哪些设备在线？';
-    composer.dispatchEvent(new Event('input'));document.querySelector('#device-agent-send').click();`);
+    composer.dispatchEvent(new Event('input'));`);
+  await until(() => evaluate('!document.querySelector("#device-agent-send").disabled'), 'assistant message ready to send');
+  await evaluate('document.querySelector("#device-agent-send").click()');
   assert.equal(await evaluate('document.querySelector("#device-agent-form").hidden'), false);
   assert.deepEqual(await evaluate(`(() => {
     const req = window.lastAssistantRequest;

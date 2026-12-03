@@ -352,25 +352,7 @@ PasswordAuthentication yes</code></pre>
   </section>
   <section id="device-agent-history" class="device-agent-history" aria-label="所有会话" hidden></section>
   <section id="device-agent-log" class="device-agent-log" aria-label="聊天记录"></section>
-  <form id="device-agent-form">
-    <label class="sr-only" for="device-agent-message">给设备助手发消息</label>
-    <textarea id="device-agent-message" maxlength="2000" rows="2" placeholder="询问设备状态或描述要排查的问题" required></textarea>
-    <details id="device-agent-permissions" class="device-agent-permissions">
-      <summary>本轮权限</summary>
-      <label class="device-agent-share" title="命令输出会发送给模型"><input id="device-agent-commands" type="checkbox">允许本轮在当前板卡运行命令</label>
-      <p id="device-agent-command-upgrade" class="log-note" hidden>执行服务升级后可用板端命令</p>
-      <label class="device-agent-share"><input id="device-agent-serial" type="checkbox">允许本轮将所选设备的串口片段发给模型</label>
-      <label class="device-agent-desktop" for="device-agent-desktop">图形操作
-        <select id="device-agent-desktop">
-          <option value="none">不使用桌面</option>
-          <option value="observe">允许向模型共享截图</option>
-          <option value="interact">允许截图、点击和按键</option>
-        </select>
-      </label>
-      <label class="device-agent-share"><input id="device-agent-cases" type="checkbox">允许启动用例库中的图形用例</label>
-    </details>
-    <div class="device-agent-controls"><span id="device-agent-status" role="status"></span><button id="device-agent-send" class="pri" type="submit">发送</button></div>
-  </form>
+  <form id="device-agent-form" hidden></form>
 </aside>
   </div>
 </div>
