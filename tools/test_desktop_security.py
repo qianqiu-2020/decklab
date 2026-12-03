@@ -5,12 +5,17 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import socket
 import struct
 import subprocess
 import sys
 import threading
 import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from decklab_core.desktop_errors import DESKTOP_WORKER_REQUEST_TIMEOUT
 
 
 def read_packet(connection):
@@ -99,68 +104,139 @@ def probe(executable, pinned, negotiation):
 
 def vnc_frame(executable):
     """Exercise the optional RFB client and PNG encoding with a tiny raw framebuffer."""
-    with socket.socket() as listener, tempfile.TemporaryDirectory(prefix='decklab-vnc-frame-') as folder:
+    with (socket.socket() as listener, tempfile.TemporaryDirectory(prefix='decklab-vnc-frame-') as folder,
+          tempfile.TemporaryFile() as stderr):
         listener.bind(('127.0.0.1', 0))
         listener.listen(1)
-        listener.settimeout(12)
         config = {'provider': 'vnc', 'secret_url': 'vnc+plain://127.0.0.1:%d' % listener.getsockname()[1]}
         environment = {k: v for k, v in os.environ.items() if not k.startswith('DECKLAB_')
                        and k not in ('PYTHONHOME', 'PYTHONPATH')}
         environment['DECKLAB_BASE'] = folder
         command = [str(executable), 'desktop-worker' if sys.platform == 'win32' else '--desktop-worker']
-        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              env=environment) as worker:
+        started = time.monotonic()
+        deadline = started + DESKTOP_WORKER_REQUEST_TIMEOUT
+        phase = 'TCP connection'
+        replies = queue.Queue()
+        last_output = b''
+        pixel_size = 4
+
+        def remaining():
+            delay = deadline - time.monotonic()
+            if delay <= 0:
+                raise TimeoutError('desktop worker request deadline expired')
+            return delay
+
+        def receive(size):
+            result = bytearray()
+            while len(result) < size:
+                peer.settimeout(remaining())
+                block = peer.recv(size - len(result))
+                if not block:
+                    raise ConnectionError('RFB peer closed during the test')
+                result.extend(block)
+            return bytes(result)
+
+        def send(data):
+            peer.settimeout(remaining())
+            peer.sendall(data)
+
+        def send_frame():
+            nonlocal pixel_size
+            while True:
+                message = receive(1)
+                if message == b'\x00':  # SetPixelFormat
+                    pixel_size = receive(19)[3] // 8
+                elif message == b'\x02':  # SetEncodings
+                    receive(4 * int.from_bytes(receive(3)[1:], 'big'))
+                elif message == b'\x03':  # FramebufferUpdateRequest
+                    receive(9)
+                    rectangle = struct.pack('!HHHHi', 0, 0, 8, 4, 0)
+                    send(b'\x00\x00\x00\x01' + rectangle + bytes([63]) * (8 * 4 * pixel_size))
+                    return
+                else:
+                    raise ValueError('unexpected RFB request: ' + repr(message))
+
+        def read_replies():
+            nonlocal last_output
             try:
-                worker.stdin.write((json.dumps({'id': 1, 'config': config}) + '\n' +
-                                    json.dumps({'id': 2, 'action': 'screenshot'}) + '\n').encode())
-                worker.stdin.flush()
-                try:
-                    peer, _ = listener.accept()
-                except TimeoutError as error:
-                    status = worker.poll()
-                    if status is None:
-                        worker.kill()
-                    output, errors = worker.communicate(timeout=3)
-                    diagnostic = (output[-2000:] + b'\n' + errors[-2000:]).decode(errors='replace').strip()
-                    state = 'still running' if status is None else f'exited with code {status}'
-                    raise AssertionError(f'VNC worker did not reach the loopback test peer ({state}).\n{diagnostic}') from error
-                with peer, peer.makefile('rb') as received:
-                    peer.settimeout(10)
-                    peer.sendall(b'RFB 003.008\n')
-                    assert received.read(12) == b'RFB 003.008\n'
-                    peer.sendall(b'\x01\x01')
-                    assert received.read(1) == b'\x01'
-                    peer.sendall(bytes(4))
-                    assert received.read(1) in (b'\0', b'\x01')
+                for line in worker.stdout:
+                    last_output = line[-2000:]
+                    reply = json.loads(line)
+                    if reply.get('type') == 'reply':
+                        replies.put(reply)
+            except (OSError, ValueError, AttributeError) as error:
+                replies.put(error)
+            finally:
+                replies.put(None)
+
+        def request(value):
+            worker.stdin.write(json.dumps(value).encode() + b'\n')
+            worker.stdin.flush()
+
+        def read_reply(identifier):
+            try:
+                reply = replies.get(timeout=remaining())
+            except queue.Empty as error:
+                raise TimeoutError('desktop worker reply timed out') from error
+            remaining()
+            if isinstance(reply, Exception):
+                raise reply
+            if not reply or reply.get('id') != identifier or reply.get('ok') is not True:
+                raise ValueError(f'invalid desktop worker reply to request {identifier}: {reply!r}')
+            return reply
+
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                              env=environment) as worker:
+            reader = threading.Thread(target=read_replies, daemon=True)
+            reader.start()
+            try:
+                request({'id': 1, 'config': config})
+                listener.settimeout(remaining())
+                peer, _ = listener.accept()
+                tcp_ms = round((time.monotonic() - started) * 1000)
+                phase = 'RFB configuration and worker reply'
+                with peer:
+                    send(b'RFB 003.008\n')
+                    assert receive(12) == b'RFB 003.008\n'
+                    send(b'\x01\x01')
+                    assert receive(1) == b'\x01'
+                    send(bytes(4))
+                    assert receive(1) in (b'\0', b'\x01')
                     name = b'fixture'
                     format_32 = struct.pack('!BBBBHHHBBBxxx', 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
-                    peer.sendall(struct.pack('!HH', 8, 4) + format_32 + struct.pack('!I', len(name)) + name)
-                    updates = 0
-                    pixel_size = 4
-                    while updates < 2:
-                        message = received.read(1)
-                        if message == b'\x00':  # SetPixelFormat
-                            pixel_size = received.read(19)[3] // 8
-                        elif message == b'\x02':  # SetEncodings
-                            count = int.from_bytes(received.read(3)[1:], 'big')
-                            assert len(received.read(4 * count)) == 4 * count
-                        elif message == b'\x03':  # FramebufferUpdateRequest
-                            received.read(9)
-                            rectangle = struct.pack('!HHHHi', 0, 0, 8, 4, 0)
-                            peer.sendall(b'\x00\x00\x00\x01' + rectangle + bytes([63]) * (8 * 4 * pixel_size))
-                            updates += 1
-                        else:
-                            raise ValueError('unexpected RFB request: ' + repr(message))
-                    output, errors = worker.communicate(timeout=12)
-                replies = {msg['id']: msg for line in output.splitlines() if (msg := json.loads(line))['type'] == 'reply'}
-                assert replies[1]['ok'] and replies[2]['ok'], errors.decode(errors='replace')[-2000:]
-                png = base64.b64decode(replies[2]['png_base64'], validate=True)
-                assert png[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack('!II', png[16:24]) == (8, 4)
-                return {'protocol': 'vnc', 'width': 8, 'height': 4, 'png_bytes': len(png)}
+                    send(struct.pack('!HH', 8, 4) + format_32 + struct.pack('!I', len(name)) + name)
+                    send_frame()
+                    read_reply(1)
+                    configured = time.monotonic()
+
+                    phase = 'screenshot and PNG'
+                    deadline = configured + DESKTOP_WORKER_REQUEST_TIMEOUT
+                    request({'id': 2, 'action': 'screenshot'})
+                    send_frame()
+                    png = base64.b64decode(read_reply(2)['png_base64'], validate=True)
+                    assert png[:8] == b'\x89PNG\r\n\x1a\n' and struct.unpack('!II', png[16:24]) == (8, 4)
+                    screenshot_ms = round((time.monotonic() - configured) * 1000)
+                    worker.stdin.close()
+                    assert worker.wait(timeout=12) == 0
+                return {'protocol': 'vnc', 'width': 8, 'height': 4, 'png_bytes': len(png),
+                        'request_timeout_seconds': DESKTOP_WORKER_REQUEST_TIMEOUT, 'tcp_connect_ms': tcp_ms,
+                        'config_reply_ms': round((configured - started) * 1000), 'screenshot_ms': screenshot_ms}
+            except Exception as error:
+                status = worker.poll()
+                if status is None:
+                    worker.kill()
+                worker.wait(timeout=3)
+                reader.join(timeout=1)
+                stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - 2000))
+                diagnostic = (last_output + b'\n' + stderr.read()).decode(errors='replace').strip()
+                state = 'still running' if status is None else f'exited with code {status}'
+                elapsed = time.monotonic() - started
+                raise AssertionError(f'VNC {phase} failed after {elapsed:.3f}s ({state}): {error}.\n{diagnostic}') from error
             finally:
                 if worker.poll() is None:
                     worker.kill()
-                    worker.communicate()
+                    worker.wait(timeout=3)
+                reader.join(timeout=1)
 
 
 def main():

@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from .desktop_errors import DesktopConnectionError, connection_error, redact
+from .desktop_errors import DESKTOP_WORKER_REQUEST_TIMEOUT, DesktopConnectionError, connection_error, redact
 
 
 MAX_MESSAGE_BYTES = 12 * 1024 ** 2
@@ -1072,7 +1072,7 @@ class DesktopWorker:
         except (OSError, ValueError):
             self.close()
 
-    def request(self, value, timeout=28):
+    def request(self, value, timeout=DESKTOP_WORKER_REQUEST_TIMEOUT):
         response = queue.Queue(maxsize=1)
         try:
             with self.lock:

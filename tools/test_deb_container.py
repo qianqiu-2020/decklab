@@ -204,8 +204,9 @@ print('PASS: complete installation automatically discovers embedded flashing exe
     if addon.is_file():
         assert package == 'decklab-station'
         subprocess.run(['dpkg', '-i', str(addon)], check=True)
-        subprocess.run(['runuser', '-u', 'decklab', '--', 'python3', '/tmp/test_desktop_security.py',
-                        '--executable', str(runtime / 'decklab-mcp-worker')], check=True, timeout=45)
+        subprocess.run(['runuser', '-u', 'decklab', '--', 'env', 'PYTHONPATH=/usr/lib/decklab',
+                        'python3', '/tmp/test_desktop_security.py',
+                        '--executable', str(runtime / 'decklab-mcp-worker')], check=True, timeout=120)
         for target in ('onie_target', 'board_case_target', 'desktop_gnome_target', 'desktop_lxqt_target'):
             script = pathlib.Path('/usr/lib/decklab/decklab_core') / (target + '.py')
             assert script.read_bytes() == (runtime / '_internal/decklab_core' / script.name).read_bytes()

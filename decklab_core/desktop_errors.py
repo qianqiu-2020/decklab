@@ -1,4 +1,4 @@
-"""Credential-redacted connection diagnostics shared by desktop IPC and HTTP."""
+"""Desktop worker timeout and credential-redacted connection diagnostics."""
 import errno
 import json
 import re
@@ -6,6 +6,9 @@ import socket
 import ssl
 import traceback
 from urllib.parse import quote, unquote, urlsplit
+
+
+DESKTOP_WORKER_REQUEST_TIMEOUT = 28
 
 
 class DesktopConnectionError(RuntimeError):
