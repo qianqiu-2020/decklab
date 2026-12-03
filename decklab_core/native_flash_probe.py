@@ -141,6 +141,15 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 readback_supported=False, reset_after_supported=False, preparable=False,
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
                 storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False)
+    if row['serial'] and data.get('supported') is True and profile.get('ram_loader_protocol') == 'spacemit-ram-v1':
+        from .native_ram_boot import ready_ram_boot
+        from .ramboot_tasks import availability
+        candidate = discovery.binding(target_id, generation)
+        if ready_ram_boot(candidate, data) and not discovery.manager.board_registry.has_conflict(row['serial']):
+            reason = availability(candidate.profile_data, actor, candidate.argv)
+            result['ram_boot_supported'] = reason == ''
+            if reason:
+                result['ram_boot_reason'] = reason
     if (actor == 'web' and bool(row['serial']) and data.get('supported') is True and profile
             and not discovery.manager.board_registry.has_conflict(row['serial'])):
         from .image_workspaces import public_directory_info

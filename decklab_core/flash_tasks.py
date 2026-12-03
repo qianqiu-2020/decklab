@@ -1312,6 +1312,7 @@ class FlashActions:
                 prepared = (task.get('flash') or {}).get('native_prepare') == 'native-storage-inventory-v1'
                 executing = (task.get('flash') or {}).get('native_execute') == 'native-ready-flash-v1'
                 preview = (task.get('flash') or {}).get('native_preview') == 'native-ready-flash-preview-v1'
+                ram_boot = (task.get('flash') or {}).get('native_ram_boot') == 'native-ready-ram-boot-v1'
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
                                    attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
@@ -1319,8 +1320,10 @@ class FlashActions:
                     if executing or preview:
                         from .native_flash_execution import recover
                         result = recover(self.manager, task['id'], options, preview=preview)
-                    elif prepared:
-                        result = registry_owner.flash_prepare('recover', **options)
+                    elif prepared or ram_boot:
+                        if ram_boot and payload.get('target_generation'):
+                            options['generation'] = payload['target_generation']
+                        result = registry_owner.flash_prepare('ram-recover' if ram_boot else 'recover', **options)
                     else:
                         registry_owner.flash_probe('recover', **options)
                         result = {}

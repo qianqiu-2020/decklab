@@ -39,6 +39,7 @@ type flashPrepareRequest struct {
 	WorkerActive    bool             `json:"worker_active"`
 	Stopped         bool             `json:"stopped"`
 	Reason          string           `json:"reason"`
+	ArtifactID      string           `json:"artifact_id"`
 	PlanID          string           `json:"plan_id"`
 	PlanDigest      string           `json:"plan_digest"`
 	BindingRevision int              `json:"binding_revision"`
@@ -564,6 +565,9 @@ func recoverFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 }
 
 func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
+	if strings.HasPrefix(req.Action, "ram-") {
+		return ramBootJournal(ctx, db, req)
+	}
 	if strings.HasPrefix(req.Action, "execute-") {
 		return flashExecuteJournal(ctx, db, req)
 	}

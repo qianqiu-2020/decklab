@@ -271,15 +271,16 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
 				return false, err
 			}
-		case (kind == flashProbeKind || kind == flashPrepareKind || kind == flashPreviewKind) && boardEnabled && request.Operation == "cancel":
+		case (kind == flashProbeKind || kind == flashPrepareKind || kind == flashPreviewKind || kind == ramBootKind) && boardEnabled && request.Operation == "cancel":
 			var document string
 			err := conn.QueryRowContext(ctx, "SELECT document FROM flash_details WHERE task_id=?", request.TaskID).
 				Scan(&document)
 			var probe flashProbeDetails
 			probeValid := kind == flashProbeKind && json.Unmarshal([]byte(document), &probe) == nil && probe.valid(request.TaskID)
 			prepareValid := kind == flashPrepareKind && validFlashPrepareQueueRow(request.TaskID, document)
+			ramBootValid := kind == ramBootKind && validRamBootQueueRow(request.TaskID, document)
 			previewValid := kind == flashPreviewKind && validFlashPreviewQueueRow(request.TaskID, document)
-			if errors.Is(err, sql.ErrNoRows) || err == nil && !probeValid && !prepareValid && !previewValid {
+			if errors.Is(err, sql.ErrNoRows) || err == nil && !probeValid && !prepareValid && !previewValid && !ramBootValid {
 				return false, &QueueFailure{404, "task not found"}
 			}
 			if err != nil {

@@ -36,7 +36,7 @@ MAX_OUTPUT = 64 * 1024 * 1024
 MAX_REQUEST = 8 * 1024 * 1024
 _COMMAND = re.compile(
     r'(?:getvar:[A-Za-z0-9_.:-]+|download:[0-9a-fA-F]+|flash:[A-Za-z0-9_.:-]+|'
-    r'continue|upload|reboot(?:-bootloader)?|(?:UCmd:|ACmd:|oem )[A-Za-z0-9_ .=,:;?&|+*\x24{}()!<>/-]+)\Z')
+    r'continue|upload|boot|reboot(?:-bootloader)?|(?:UCmd:|ACmd:|oem )[A-Za-z0-9_ .=,:;?&|+*\x24{}()!<>/-]+)\Z')
 _COMMAND_PRIVATE = re.compile(r'://|(?:password|token|authorization|cookie|secret)\b', re.I)
 _COMMAND_STATUSES = {'issuing', 'send-error', 'read-error', 'invalid-reply', 'DATA', 'OKAY', 'FAIL'}
 

@@ -90,6 +90,10 @@ def start(actions, payload, actor):
                                                        'binding_revision', 'artifact_id')}
         input_digest = _digest(dict(identity, operation='ram-boot'))
         request_id = payload.get('request_id')
+        owner = getattr(manager.tasks, 'registry_owner', None)
+        if owner is not None and owner.supports_board is True:
+            from .native_ram_boot import start as native_start
+            return native_start(actions, payload, actor, input_digest)
         with manager._flash_plans_lock:
             previous = actions.store.find_request(actor, request_id, input_digest)
             if previous:
