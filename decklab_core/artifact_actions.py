@@ -59,7 +59,7 @@ class ArtifactActions:
                 elif action == 'delete':
                     sha256 = artifact.get('sha256')
                     self.artifacts.remove(artifact_id, actor, serial)
-                    if sha256:
+                    if sha256 and self.manager.store is not None:
                         with self.manager.store.lock:
                             referenced = self.manager.store.db.execute(
                                 "SELECT 1 FROM transfer_artifacts WHERE sha256=? AND state IN ('ready','claimed') LIMIT 1", (sha256,)).fetchone()

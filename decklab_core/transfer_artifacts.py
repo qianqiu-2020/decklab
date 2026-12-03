@@ -18,7 +18,7 @@ import time
 import weakref
 
 from .archive_io import open_archive
-from .tasks import TaskError
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
 
 @dataclass(frozen=True)
@@ -90,8 +90,11 @@ class ArtifactReader:
 class TransferArtifacts:
     live_states = ('receiving', 'sealing', 'ready', 'claimed', 'writing', 'available')
 
-    def __init__(self, store, directory, policy=None):
+    def __init__(self, store, directory, policy=None, *, registry_owner=None):
+        if (store is None) == (registry_owner is None):
+            raise ValueError('one artifact registry owner is required')
         self.store, self.root = store, Path(directory).resolve()
+        self.registry_owner = registry_owner
         self.policy = policy or ArtifactPolicy.from_env()
         self._guard, self._locks = threading.Lock(), weakref.WeakValueDictionary()
         self._readers = {}
@@ -117,12 +120,23 @@ class TransferArtifacts:
             raise TaskError('artifact directory is not a regular directory', 503)
 
     def get(self, artifact_id, actor='web', serial=None):
+        if self.registry_owner is not None:
+            with self._lock(artifact_id):
+                return self._native_row('read', artifact_id, actor=actor, serial=serial)
         with self._lock(artifact_id), self.store.lock:
             row = self.store.db.execute('SELECT * FROM transfer_artifacts WHERE id=?', (artifact_id,)).fetchone()
             shared_upload = row is not None and actor == 'web' and row['serial'] == '' and row['direction'] == 'upload'
             if row is None or (actor != 'web' and row['actor'] != actor) or (serial is not None and row['serial'] != serial and not shared_upload):
                 raise TaskError('artifact not found', 404)
             return dict(row)
+
+    def _native_row(self, action, artifact_id, **params):
+        row = self.registry_owner.transfer_artifact(action, id=artifact_id, **params).get('artifact')
+        if not isinstance(row, dict) or row.get('id') != artifact_id:
+            if action in ('reserve', 'change'):
+                raise RegistryOutcomeUnknown(None, 'artifact')
+            raise RegistryUnavailable()
+        return row
 
     def create(self, direction, name, size, actor='web', serial='', task_id=None):
         if direction not in ('upload', 'download') or type(size) is not int or not 0 <= size <= self.policy.max_file:
@@ -138,6 +152,20 @@ class TransferArtifacts:
         self._directory()
         artifact_id, now = secrets.token_hex(12), time.time()
         path = self._path(artifact_id, '.part')
+        if self.registry_owner is not None:
+            with self._lock(artifact_id):
+                row = self._native_row('reserve', artifact_id, actor=actor, serial=serial, reserve={
+                    'direction': direction, 'name': name, 'size': size, 'task_id': task_id,
+                    'max_files': self.policy.max_files, 'max_file': self.policy.max_file,
+                    'max_total': self.policy.max_total, 'min_free': self.policy.reserve_free,
+                    'free': shutil.disk_usage(self.root).free})
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o660)
+                    os.close(fd)
+                except OSError:
+                    self._update(artifact_id, expected=row, state='failed', updated=time.time())
+                    raise
+                return row
         created_file = False
         try:
             with self.store.lock, self.store.db:
@@ -193,10 +221,29 @@ class TransferArtifacts:
                 output.write(data)
                 output.flush()
                 os.fsync(output.fileno())
-            self._update(artifact_id, received=offset + len(data), updated=time.time())
+                if self.registry_owner is not None:
+                    try:
+                        return self._update(artifact_id, expected=row, received=offset + len(data), updated=time.time())
+                    except RegistryUnavailable:
+                        # The commit might have succeeded. Leave the synced extent
+                        # for the next owner's comparison against durable metadata.
+                        raise
+                    except TaskError:
+                        output.truncate(row['received'])
+                        output.flush()
+                        os.fsync(output.fileno())
+                        raise
+            self._update(artifact_id, expected=row, received=offset + len(data), updated=time.time())
             return self.get(artifact_id, actor, serial)
 
-    def _update(self, artifact_id, **fields):
+    def _update(self, artifact_id, *, expected=None, **fields):
+        if self.registry_owner is not None:
+            with self._lock(artifact_id):
+                row = self.get(artifact_id) if expected is None else expected
+                version = {key: row[key] for key in ('serial', 'size', 'received', 'state', 'task_id', 'updated')}
+                if 'task_id' in fields and fields['task_id'] is None:
+                    fields['task_id'] = ''
+                return self._native_row('change', artifact_id, expected=version, change=fields)
         with self.store.lock, self.store.db:
             self.store.db.execute('UPDATE transfer_artifacts SET ' + ','.join(key + '=?' for key in fields)
                                   + ' WHERE id=?', (*fields.values(), artifact_id))
@@ -216,7 +263,7 @@ class TransferArtifacts:
                 raise TaskError('artifact is incomplete or already claimed', 409)
             if os.path.lexists(self._path(artifact_id, '.bin')):
                 raise TaskError('sealed artifact path already exists', 409)
-            self._update(artifact_id, state='sealing', updated=time.time())
+            sealing = self._update(artifact_id, expected=row, state='sealing', updated=time.time()) or row
             try:
                 digest = hashlib.sha256()
                 with open_archive(self._path(artifact_id, '.part')) as source:
@@ -233,11 +280,15 @@ class TransferArtifacts:
                     raise TaskError('artifact checksum mismatch', 502)
                 os.link(self._path(artifact_id, '.part'), self._path(artifact_id, '.bin'))
                 self._path(artifact_id, '.part').unlink()
-                self._update(artifact_id, state='ready' if row['direction'] == 'upload' else 'available',
-                             sha256=digest.hexdigest(), updated=time.time())
-                return self.get(artifact_id, actor, serial)
+                published = self._update(artifact_id, expected=sealing,
+                                         state='ready' if row['direction'] == 'upload' else 'available',
+                                         sha256=digest.hexdigest(), updated=time.time())
+                return published if published is not None else self.get(artifact_id, actor, serial)
+            except RegistryUnavailable:
+                # A committed seal may already reference the .bin file.
+                raise
             except Exception:
-                self._update(artifact_id, state='failed', updated=time.time())
+                self._update(artifact_id, expected=sealing, state='failed', updated=time.time())
                 self._unlink(artifact_id)
                 raise
 
@@ -246,8 +297,8 @@ class TransferArtifacts:
             row = self.get(artifact_id, actor, serial)
             if row['direction'] != 'upload' or row['state'] != 'ready' or not task_id:
                 raise TaskError('upload artifact is not ready', 409)
-            self._update(artifact_id, state='claimed', task_id=task_id, updated=time.time())
-            return self.get(artifact_id, actor, serial)
+            claimed = self._update(artifact_id, expected=row, state='claimed', task_id=task_id, updated=time.time())
+            return claimed if claimed is not None else self.get(artifact_id, actor, serial)
 
     def finish_import(self, artifact_id, task_id, expected_sha256=None, check=None):
         """Publish a bounded URL stream whose exact length was not known up front.
@@ -260,10 +311,10 @@ class TransferArtifacts:
             if (row['direction'] != 'upload' or row['state'] != 'writing'
                     or row['task_id'] != task_id or row['received'] <= 0):
                 raise TaskError('image download is incomplete or changed', 409)
-            self._update(artifact_id, size=row['received'])
-            self.seal(artifact_id, task_id=task_id, expected_sha256=expected_sha256, check=check)
-            self._update(artifact_id, task_id=None, updated=time.time())
-            return self.get(artifact_id)
+            self._update(artifact_id, expected=row, size=row['received'])
+            row = self.seal(artifact_id, task_id=task_id, expected_sha256=expected_sha256, check=check)
+            released = self._update(artifact_id, expected=row, task_id=None, updated=time.time())
+            return released if released is not None else self.get(artifact_id)
 
     def open(self, artifact_id, actor='web', serial=None, task_id=None):
         with self._lock(artifact_id):
@@ -277,7 +328,7 @@ class TransferArtifacts:
                 source.close()
                 raise TaskError('artifact file size changed', 409)
             try:
-                self._update(artifact_id, updated=time.time())
+                self._update(artifact_id, expected=row, updated=time.time())
             except Exception:
                 source.close()
                 raise
@@ -299,7 +350,7 @@ class TransferArtifacts:
                 reading = self._readers.get(artifact_id, 0)
             if reading or self._maintenance_protected(row['task_id']) or row['state'] in ('claimed', 'writing', 'sealing'):
                 raise TaskError('artifact is owned by an active task', 409)
-            self._update(artifact_id, state='deleted', updated=time.time())
+            self._update(artifact_id, expected=row, state='deleted', updated=time.time())
             self._unlink(artifact_id)
 
     def finish_claim(self, artifact_id, task_id, consumed=False):
@@ -309,7 +360,7 @@ class TransferArtifacts:
                 reading = self._readers.get(artifact_id, 0)
             if reading or row['state'] != 'claimed' or row['task_id'] != task_id:
                 raise TaskError('artifact task changed or reader is still active', 409)
-            self._update(artifact_id, state='consumed' if consumed else 'ready',
+            self._update(artifact_id, expected=row, state='consumed' if consumed else 'ready',
                          task_id=task_id if consumed else None, updated=time.time())
             if consumed:
                 self._unlink(artifact_id)
@@ -324,6 +375,8 @@ class TransferArtifacts:
 
     def finish_recovery_claims(self, artifact_ids, task_id, now):
         """Return held uploads to ready within the caller's SQLite transaction."""
+        if self.registry_owner is not None:
+            raise TaskError('native recovery must update claims in the task transaction', 503)
         with self._guard:
             if any(self._readers.get(artifact_id, 0) for artifact_id in artifact_ids):
                 raise TaskError('artifact task changed or reader is still active', 409)
@@ -342,7 +395,7 @@ class TransferArtifacts:
                 reading = self._readers.get(artifact_id, 0)
             if reading or self._maintenance_protected(row['task_id']) or row['task_id'] != task_id:
                 raise TaskError('artifact task changed or reader is still active', 409)
-            self._update(artifact_id, state='failed', updated=time.time())
+            self._update(artifact_id, expected=row, state='failed', updated=time.time())
             self._unlink(artifact_id)
 
     def _unlink(self, artifact_id):
@@ -353,25 +406,23 @@ class TransferArtifacts:
         """Unknown external executions keep every source file and its quota."""
         if not task_id:
             return False
+        if self.registry_owner is not None:
+            return self._native_task(task_id)['protected']
         with self.store.lock:
             return self.store.db.execute('SELECT 1 FROM flash_resource_holds WHERE task_id=? LIMIT 1',
                                          (task_id,)).fetchone() is not None
 
     def recover(self):
         """Run after task restart recovery; never replay board commands."""
-        with self.store.lock:
-            rows = [dict(row) for row in self.store.db.execute('SELECT * FROM transfer_artifacts')]
-        for row in rows:
+        for row, _ in self._scan('recover'):
             with self._lock(row['id']):
                 if self._maintenance_protected(row['task_id']):
                     continue
                 state = row['state']
                 if state == 'claimed':
-                    with self.store.lock:
-                        task = self.store.db.execute('SELECT state FROM tasks WHERE id=?', (row['task_id'],)).fetchone()
-                    self.finish_claim(row['id'], row['task_id'], consumed=bool(task and task[0] == 'completed'))
+                    self.finish_claim(row['id'], row['task_id'], consumed=self._task_state(row['task_id']) == 'completed')
                 elif state in ('writing', 'sealing'):
-                    self._update(row['id'], state='failed', updated=time.time())
+                    self._update(row['id'], expected=row, state='failed', updated=time.time())
                     self._unlink(row['id'])
                 elif state in ('deleted', 'consumed', 'failed', 'expired'):
                     self._unlink(row['id'])
@@ -385,29 +436,13 @@ class TransferArtifacts:
                     except OSError:
                         valid = False
                     if not valid:
-                        self._update(row['id'], state='failed', updated=time.time())
+                        self._update(row['id'], expected=current, state='failed', updated=time.time())
                         self._unlink(row['id'])
         self.expire()
 
     def expire(self, now=None):
         now = time.time() if now is None else now
-        with self.store.lock:
-            rows = [dict(row) for row in self.store.db.execute(
-                "SELECT * FROM transfer_artifacts WHERE state IN ('receiving','ready','available')")]
-            # An explicit inventory read can publish a working snapshot. Reclaim only
-            # that task's exact pre-write artifact after a clean terminal outcome.
-            temporary = {row[0] for row in self.store.db.execute("""
-                SELECT a.id FROM transfer_artifacts a JOIN flash_details f ON f.task_id=a.task_id
-                JOIN tasks t ON t.id=f.task_id
-                WHERE a.direction='download' AND a.state='available'
-                  AND json_extract(f.document,'$.temporary_snapshot')=1
-                  AND a.id=json_extract(f.document,'$.nor_before.artifact.id')
-                  AND coalesce(json_extract(f.document,'$.retain_backup'),0)=0
-                  AND coalesce(json_extract(f.document,'$.selection_request.retain_backup'),0)=0
-                  AND coalesce(json_extract(f.document,'$.recovery_required'),0)=0
-                  AND (t.state='completed' OR (t.state IN ('failed','cancelled')
-                       AND json_extract(f.document,'$.write_result')='not-started'))""")}
-        for row in rows:
+        for row, temporary in self._scan('expire'):
             with self._lock(row['id']):
                 with self._guard:
                     if self._readers.get(row['id'], 0):
@@ -416,7 +451,62 @@ class TransferArtifacts:
                 if self._maintenance_protected(current['task_id']):
                     continue
                 ttl = self.policy.idle_seconds if current['state'] == 'receiving' else self.policy.ready_seconds
-                if current['state'] not in ('receiving', 'ready', 'available') or (row['id'] not in temporary and current['updated'] + ttl > now):
+                if current['state'] not in ('receiving', 'ready', 'available') or (not temporary and current['updated'] + ttl > now):
                     continue
-                self._update(row['id'], state='expired', updated=now)
+                self._update(row['id'], expected=current, state='expired', updated=now)
                 self._unlink(row['id'])
+
+    def _native_task(self, task_id):
+        task = self.registry_owner.transfer_artifact('task', id=task_id).get('task')
+        if not isinstance(task, dict) or type(task.get('protected')) is not bool or not isinstance(task.get('state'), str):
+            raise RegistryUnavailable()
+        return task
+
+    def _task_state(self, task_id):
+        if self.registry_owner is not None:
+            return self._native_task(task_id)['state'] if task_id else None
+        with self.store.lock:
+            row = self.store.db.execute('SELECT state FROM tasks WHERE id=?', (task_id,)).fetchone()
+        return row[0] if row else None
+
+    def _scan(self, mode):
+        if self.registry_owner is not None:
+            after = ''
+            while True:
+                rows = self.registry_owner.transfer_artifact('scan', scan=mode, after=after).get('rows')
+                if not isinstance(rows, list):
+                    raise RegistryUnavailable()
+                if not rows:
+                    return
+                for item in rows:
+                    row = item['artifact']
+                    if row['id'] <= after:
+                        raise RegistryUnavailable()
+                    after = row['id']
+                    yield row, item['temporary']
+        with self.store.lock:
+            if mode == 'recover':
+                rows = [dict(row) for row in self.store.db.execute('SELECT * FROM transfer_artifacts')]
+                temporary = set()
+            else:
+                rows, temporary = self._expiry_rows()
+        for row in rows:
+            yield row, row['id'] in temporary
+
+    def _expiry_rows(self):
+        rows = [dict(row) for row in self.store.db.execute(
+            "SELECT * FROM transfer_artifacts WHERE state IN ('receiving','ready','available')")]
+        # An explicit inventory read can publish a working snapshot. Reclaim only
+        # that task's exact pre-write artifact after a clean terminal outcome.
+        temporary = {row[0] for row in self.store.db.execute("""
+            SELECT a.id FROM transfer_artifacts a JOIN flash_details f ON f.task_id=a.task_id
+            JOIN tasks t ON t.id=f.task_id
+            WHERE a.direction='download' AND a.state='available'
+              AND json_extract(f.document,'$.temporary_snapshot')=1
+              AND a.id=json_extract(f.document,'$.nor_before.artifact.id')
+              AND coalesce(json_extract(f.document,'$.retain_backup'),0)=0
+              AND coalesce(json_extract(f.document,'$.selection_request.retain_backup'),0)=0
+              AND coalesce(json_extract(f.document,'$.recovery_required'),0)=0
+              AND (t.state='completed' OR (t.state IN ('failed','cancelled')
+                   AND json_extract(f.document,'$.write_result')='not-started'))""")}
+        return rows, temporary

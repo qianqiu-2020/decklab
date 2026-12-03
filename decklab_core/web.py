@@ -659,7 +659,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if registry_owner is not None and registry_owner.supports_board:
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
             desktop = registry_owner.supports_desktop and route in ('/api/desktop/open', '/api/desktop/input', '/api/desktop/close')
-            if not board_lease and not desktop and route not in (
+            staging = (route in ('/api/artifact-create', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
+                       and not payload.get('target_id') and payload.get('prepare_image') is not True)
+            if not board_lease and not desktop and not staging and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
