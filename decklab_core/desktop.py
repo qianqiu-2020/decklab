@@ -433,6 +433,7 @@ class DesktopSessions:
 
     def input(self, device, payload, actor, client_id, *, reserved=False):
         session = self.get(device, payload.get('sid'), actor, client_id)
+        serial, connection_id = device.serial, device.connection_id
         action = payload.get('action')
         fields = INPUT_FIELDS.get(action)
         if fields is None or set(payload) - (fields | {'action', 'sid', 'frame_id', 'request_id', 'key', 'serial', 'actor', 'client_id'}):
@@ -464,16 +465,19 @@ class DesktopSessions:
         if action == 'text' and (not isinstance(payload.get('text'), str) or len(payload['text']) > 1024):
             raise TaskError('desktop text exceeds 1024 characters')
         # Do not persist typed text (which may be a password) or image bytes in task history.
-        identity = dict(serial=device.serial, sid=session['id'], **{k: payload.get(k) for k in fields | {'action', 'frame_id'}})
+        identity = dict(serial=serial, sid=session['id'], **{k: payload.get(k) for k in fields | {'action', 'frame_id'}})
         digest = (self.manager.tasks.store.request_digest(identity) if action == 'secret'
                   else hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest())
         from .flash_store import validate_request
         validate_request(payload.get('request_id'), digest)
+        receipt = {'session_id': session['id'], 'action': action}
         def run(context):
             with session['lock']:
                 context.check()
                 if session['closed']:
                     raise TaskError('desktop session closed', 409)
+                if device.connection_id != connection_id or device.serial != serial:
+                    raise TaskError('设备连接已变化，请重新截图', 409)
                 check_reservation(session['config'], for_input=True)
                 observed = session['frames'].get(payload.get('frame_id'))
                 if (session['needs_observation'] or not observed or observed[1:3] != (actor, client_id)
@@ -494,12 +498,14 @@ class DesktopSessions:
                     if session['ownership'] and session['ownership'][0] is not device:
                         self.release_input(session)
                     session['ownership'] = (device, transactions.claim(actor))
-                    with transactions.begin('desktop-input', 30, actor, require_open=False) as lease:
+                    with transactions.begin('desktop-input', 30, actor, expected_connection=connection_id,
+                                            require_open=False) as lease:
                         context.check()
                         lease.check()
                         session['needs_observation'] = True
                         try:
                             reservation_activity(session['config'], 'running')
+                            lease.check()
                             context.issued()
                             result = session['provider'].input(dict(action=action, **{k: payload[k] for k in fields}))
                             context.check()
@@ -515,13 +521,16 @@ class DesktopSessions:
                                 reservation_activity(session['config'], 'unknown')
                             except TaskError:
                                 pass
+                            context.store.update(context.id, result=receipt)
                             raise TaskError('图形输入结果未知，请先截图核对，不要重放输入', 502) from None
                         session['needs_observation'] = False
                         context.mark_outcome('acknowledged')
-                        return {'session_id': session['id'], 'action': action, 'input_result': 'sent',
+                        return {**receipt, 'input_result': 'sent',
                                 'application_result': 'observe-screen'}
+        # Task lookups apply the caller's board connection scope. Keep the
+        # desktop session identifier in the receipt, separate from that scope.
         task = self.manager.tasks.start('desktop-input', actor, client_id,
-            [{'serial': device.serial, 'connection_id': session['id']}], run,
+            [{'serial': serial, 'connection_id': connection_id}], run,
             request_id=payload.get('request_id'), input_digest=digest, tracks_outcome=True)
         return {'task': task}
 
