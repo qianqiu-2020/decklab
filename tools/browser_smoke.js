@@ -247,12 +247,14 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/api/devices') return json({ devices: fixtures });
   if (u.pathname === '/api/hardware') return json({supported:true,actions:['reset','enter-download'],providers:{reset:'bmc'}});
   if (u.pathname === '/api/session') {
+    const key = u.searchParams.get('key'), sid = u.searchParams.get('sid');
+    const board = fixtures.find(item => item.key === key);
     const chunk = u.searchParams.get('off') === '0' ? serialPayload ||
       'root@bianbu:~# \x1b[6n\x1b[?6n\x1b[c\x1b]11;?\x07'.repeat(15)
       + Array.from({length:80},(_,i)=>'\r\nserial line '+i).join('')
       + '\x1b[2J\x1b[50;1Hlast firmware row' : serialLiveChunks.shift() || '';
     const bytes = Buffer.from(typeof chunk === 'string' ? chunk : chunk.data);
-    return json({ key: u.searchParams.get('key'), sid: u.searchParams.get('sid'), alive: true,
+    return json({ key, sid, alive: true, ...(sid === 'serial' && board?.dev ? {dev:board.dev} : {}),
       off: u.searchParams.get('off') === '0' ? 4096 : Number(u.searchParams.get('off')) + bytes.length, data_b64: bytes.toString('base64'),
       ...(typeof chunk === 'object' ? {terminal_initial_geometry: chunk.geometry, terminal_geometry: chunk.geometry} : {}) });
   }
