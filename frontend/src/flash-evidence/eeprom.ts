@@ -6,15 +6,18 @@
   const saving = '正在保存 EEPROM…', verified = '已回读校验，下次启动生效。';
   const uncertain = '保存结果未确认，请重新读取设备存储。', reread = '请重新检测 USB 后读取板载身份。';
   type Field = 'mac' | 'serial';
+  type IdentityAction = 'eeprom-read' | 'eeprom-save';
   interface USB {port_path?: number[]}
   interface Board {target_id?: string; target_generation?: string; usb?: USB; present?: boolean; serial?: string}
   interface Reading {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
   interface ReadTask {id: string}
+  interface PendingIdentity {request: string; target: string; generation: string; port?: string;
+    action: IdentityAction; field: Field; value: string}
   interface Priority {state: string; verify_result?: string}
   interface Task {id: string; state: string; flash?: {resolved_serial?: string; boot_priority_change?: Priority;
     recovery_required?: boolean; storage_inventory?: {priority_source?: string; boot_priority_editable?: boolean}}}
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
-    identitySupported: boolean; identityWriteSupported: boolean; selecting: boolean}
+    identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; selecting: boolean}
   interface Options {
     byId(id: string): HTMLElement;
     context(): Context;
@@ -34,7 +37,7 @@
     };
   }
   interface IdentityProps {
-    location: string; disabled: boolean; writeSupported: boolean; pendingRead: boolean; current?: Reading;
+    location: string; disabled: boolean; writeSupported: boolean; pending?: IdentityAction; current?: Reading;
     field: Field; value: string; hint: string; note: string;
     input(): void; change(): void; read(): void; save(): void;
   }
@@ -42,7 +45,8 @@
     return h(Fragment,null,
       h('summary',null,p.writeSupported ? '修改板载序列号或 MAC' : '板载序列号与 MAC'),
       h('p',{id:'fl-identity-location',class:'fl-hint'},p.location),
-      h('button',{type:'button',id:'fl-identity-read',disabled:p.disabled,onClick:p.read},p.pendingRead ? '查询原读取任务' : '读取板载身份'),
+      h('button',{type:'button',id:'fl-identity-read',disabled:p.disabled,onClick:p.read},p.pending === 'eeprom-save' ? '查询原修改任务'
+        : p.pending === 'eeprom-read' ? '查询原读取任务' : '读取板载身份'),
       h('div',{id:'fl-identity-editor',hidden:!p.current},
         h('p',{id:'fl-identity-current',class:'log-note','data-i18n-ignore':''},p.current ? 'SN '+(p.current.serial||'—')+' · MAC '+(p.current.mac||'—') : ''),
         h('div',{class:'fl-discovery',hidden:!p.writeSupported},
@@ -69,12 +73,13 @@
     const valueOf = (id: string) => ($(id) as HTMLInputElement).value;
     let attachment: Board | null = null, generation: string | undefined;
     let receipt: {id: string; result: Reading} | undefined, note = '', draft = '', field: Field = 'serial';
-    let pendingRead: string | undefined;
+    let pending: PendingIdentity | undefined;
     let bootValue = '', bootRequest: {job: string; value: string; expected: string; request_id: string} | undefined;
     function showIdentity() {
       const {board,flow,identitySupported,identityWriteSupported,busy,task} = options.context();
       if (attachment !== board || generation !== board?.target_generation) {
-        attachment = board; generation = board?.target_generation; receipt = undefined; pendingRead = undefined; draft = note = '';
+        attachment = board; generation = board?.target_generation; receipt = undefined; draft = note = '';
+        if (pending && (pending.target !== board?.target_id || pending.port !== board?.usb?.port_path?.join('.'))) pending = undefined;
       }
       const active = task?.state === 'running' || task?.state === 'queued';
       const location = board?.target_id && options.port(board);
@@ -86,32 +91,31 @@
       render(h(IdentityEditor,{location:location ? location+' · '+tr(active ? '请先结束当前刷机准备或等待任务完成。'
         : identityWriteSupported ? '修改仅作用于此 USB 口上的板卡。' : '读取此 USB 口上的板载身份。')
         : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'),
-        disabled, writeSupported:identityWriteSupported, pendingRead:!!pendingRead, current, field, value:draft, hint, note,
+        disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
         input:() => { draft = valueOf('fl-identity-value'); showIdentity(); },
         change:() => { field = valueOf('fl-identity-field') === 'mac' ? 'mac' : 'serial'; draft=''; showIdentity(); },
-        read:() => editIdentity(false), save:() => editIdentity(true)}), identity);
+        read:() => editIdentity(pending?.action === 'eeprom-save'), save:() => editIdentity(true)}), identity);
     }
     async function editIdentity(writing: boolean) {
-      const {board,sequence,identityWriteSupported} = options.context(), previous = receipt;
+      const {board,sequence,identityTaskResume} = options.context(), previous = receipt, original = pending;
       if (!board?.target_id || !board.target_generation || !($('flash-dialog') as HTMLDialogElement).open
-          || ($(writing ? 'fl-identity-save' : 'fl-identity-read') as HTMLButtonElement).disabled) return;
+          || ($(writing && !original ? 'fl-identity-save' : 'fl-identity-read') as HTMLButtonElement).disabled) return;
       const target = board.target_id, before = board.target_generation, action = writing ? 'eeprom-save' : 'eeprom-read';
-      const nativeRead = !writing && !identityWriteSupported;
-      const original = nativeRead ? pendingRead : undefined;
-      const payload = {actor:'web',target_id:target,target_generation:before,action,request_id:original || options.requestId()};
-      const port = board.usb?.port_path?.join('.'), changedField = field, value = draft.trim();
-      if (writing) {
+      const payload = {actor:'web',target_id:target,target_generation:before,action,request_id:original?.request || options.requestId()};
+      const port = board.usb?.port_path?.join('.'), changedField = original?.field ?? field, value = original?.value ?? draft.trim();
+      if (writing && !original) {
         if (!previous || previous.result.target_generation !== before) return;
         const label = tr(changedField === 'serial' ? '板卡序列号' : '以太网基础 MAC');
         if (!browser.confirm(options.port(board)+'\n'+label+'  '+(previous.result[changedField]||'—')+' → '+value)) return;
         Object.assign(payload,{field:changedField,value,read_id:previous.id});
       }
-      if (nativeRead) pendingRead = payload.request_id;
-      receipt = undefined; note = tr(writing ? saving : original ? '正在查询原读取任务…' : '正在读取板载身份…'); options.busy(true);
+      if (identityTaskResume && !original) pending = {request:payload.request_id,target,port,action,field:changedField,value,generation:before};
+      receipt = undefined; note = tr(original ? writing ? '正在查询原修改任务…' : '正在查询原读取任务…'
+        : writing ? saving : '正在读取板载身份…'); options.busy(true);
       const current = () => options.current(board,sequence) && board.target_generation === before;
       try {
         const {task} = original ? await options.client.request(
-          `/api/task?request_id=${encodeURIComponent(original)}&target_id=${encodeURIComponent(target)}`
+          `/api/task?request_id=${encodeURIComponent(original.request)}&target_id=${encodeURIComponent(target)}`
         ) : await options.client.request('/api/flash-target',payload);
         if (!current()) return;
         const result = await options.client.watch(task,{key:''},null,current);
@@ -121,7 +125,11 @@
             || !result.usb.port_path.length || port && result.usb.port_path.join('.') !== port
             || writing && (result.verify_result !== 'verified' || result[changedField] !== (changedField === 'mac' ? value.toLowerCase() : value)))
           throw new Error(tr(writing ? uncertain : '任务响应与请求不匹配'));
-        pendingRead = undefined;
+        pending = undefined;
+        if (original && original.generation !== before && result.target_generation !== before) {
+          note = tr(writing ? '原修改已校验。请重新读取当前 USB 连接。' : reread);
+          return;
+        }
         board.target_generation = generation = result.target_generation; board.usb = result.usb; draft = '';
         if (writing || before !== generation) { board.serial = ''; options.invalidate(); }
         if (writing) note = tr('已回读校验。请重启板卡并重新识别。');
@@ -129,9 +137,12 @@
       } catch (error) {
         if (current()) {
           const failure = error as {status?: number; task?: Task};
-          if (failure.task || failure.status && failure.status < 500) pendingRead = undefined;
-          if (nativeRead && failure.task?.flash?.recovery_required) options.observe(failure.task, board, sequence);
-          note = (error instanceof Error ? error.message : String(error))+' · '+tr(pendingRead ? '请查询原读取任务。' : reread);
+          if (failure.task || failure.status && failure.status < 500) pending = undefined;
+          const recovery = (identityTaskResume || original) && failure.task?.flash?.recovery_required;
+          if (recovery) options.observe(failure.task!, board, sequence);
+          const next = recovery ? '请先查看原任务并确认恢复。'
+            : pending ? writing ? '请查询原修改任务。' : '请查询原读取任务。' : reread;
+          note = (error instanceof Error ? error.message : String(error))+' · '+tr(next);
         }
       } finally { if (options.current(board,sequence)) options.busy(false); }
     }

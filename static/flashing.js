@@ -60,6 +60,7 @@
       context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy,
         identitySupported:(capabilities || board)?.eeprom_identity_supported === true,
         identityWriteSupported:(capabilities || board)?.eeprom_identity_write_supported !== false,
+        identityTaskResume:typeof (capabilities?.eeprom_identity_write_supported ?? board?.eeprom_identity_write_supported) === 'boolean',
         selecting:!!task && awaitingSelection(task)}; },
       busy:function (value) { busy = value; updateControls(); },
       invalidate:function () { capabilities = null; invalidatePlan(); }

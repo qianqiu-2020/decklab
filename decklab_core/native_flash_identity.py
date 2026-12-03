@@ -1,4 +1,4 @@
-"""Read board EEPROM on the selected USB port under the Go task owner."""
+"""Read and update board EEPROM under the Go USB task owner."""
 from dataclasses import replace
 import hashlib
 import json
@@ -8,6 +8,7 @@ import time
 from types import SimpleNamespace
 
 from .flash_discovery import _diagnostic, _encoded, _profile, _selector
+from .flash_identity import validate_change
 from .flash_runner import BoardControl, FlashBinding, SerialEndpoint, executor_capabilities, public_plan
 from .flash_store import encode_document, validate_request
 from .native_flash_prepare import _cleanup_workspace
@@ -15,10 +16,11 @@ from .results import response
 from .tasks import TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 
 
-class EEPROMRead:
-    def __init__(self, discovery, binding, actor):
+class EEPROMTask:
+    def __init__(self, discovery, binding, actor, operation, field, value):
         self.discovery, self.binding, self.actor = discovery, binding, actor
         self.owner, self.executor = discovery.registry_owner, discovery.executor
+        self.operation, self.field, self.value = operation, field, value
         self.task_id = secrets.token_hex(12)
         self.generation = binding.target_generation
         self.workspace = None
@@ -26,6 +28,30 @@ class EEPROMRead:
 
     def call(self, action, **params):
         return self.owner.flash_eeprom(action, task_id=self.task_id, actor=self.actor, **params)
+
+    def with_available_serial(self, action, **params):
+        if self.field != 'serial':
+            return self.call(action, **params)
+        manager = self.discovery.manager
+        with manager.lock:
+            board = manager.boards.get(self.value)
+            if board and board.connection and board.connection.present:
+                raise TaskError('此序列号已用于其他在线板卡，请核对新编号', 409)
+            return self.call(action, live_serial_available=True, **params)
+
+    def save(self, check, event):
+        # The EEPROM helper compares the exact prior digest before it can write.
+        # The Go owner first replaces the generation, atomically invalidating older approvals.
+        confirmation = self.with_available_serial('issue', generation=self.generation, eeprom_operation=self.operation)
+        changed = confirmation['generation']
+        if changed == self.generation or confirmation['field'] != self.field or confirmation['value'] != self.value:
+            raise RegistryOutcomeUnknown(self.task_id, 'flash-eeprom-save')
+        self.generation = changed
+        selected = replace(self.binding, target_generation=changed)
+        event({'event': 'phase', 'phase': 'saving-eeprom'})
+        check(force=True)
+        return self.executor.board_eeprom(selected, self.field, self.value, confirmation['expected_digest'], check,
+                                          on_event=event)
 
     def run(self, context):
         def check(*, force=False, transition=False):
@@ -48,26 +74,8 @@ class EEPROMRead:
         try:
             context.check()
             self.owner.flash_probe_checkpoint()
-            # Bind this task to the original port and its USB generation before
-            # any running adapter can communicate with the target.
-            self.call('issue', generation=self.generation)
-            check(force=True)
-            binding = self.binding
-            probe = self.executor.discover(self.discovery.argv, probe=True, device=binding.device, check=check)
-            candidates = probe.get('devices') if isinstance(probe, dict) else None
-            if (not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict)
-                    or _selector(candidates[0].get('device')) != binding.device):
-                raise TaskError('USB 连接已变化，请重新读取', 409)
-            candidate = candidates[0]
-            if candidate.get('mode') == 'bootrom':
-                profile = _profile(candidate.get('profile'))
-                binding = replace(binding, profile=profile['id'], profile_data=profile)
-                binding = self.prepare_reader(binding, candidate, check, event, workspace_ready)
-            elif candidate.get('mode') != 'loader':
-                raise TaskError('当前 USB 设备没有可读取 EEPROM 的下载加载器', 409)
-            event({'event': 'phase', 'phase': 'reading-eeprom'})
-            check(force=True)
-            read = self.executor.board_eeprom(binding, None, None, None, check, on_event=event)
+            writing = self.operation == 'eeprom-save'
+            read = self.save(check, event) if writing else self.read(check, event, workspace_ready)
             check(force=True)
             if (not isinstance(read, dict) or read.get('ok', True) is not True
                     or not isinstance(read.get('serial'), str) or not isinstance(read.get('mac'), str)
@@ -75,11 +83,15 @@ class EEPROMRead:
                 raise TaskError('EEPROM 回读未确认，请重新读取', 502)
             result = {key: read[key] for key in ('serial', 'mac', 'digest')}
             result['ok'] = True
+            if writing:
+                if read.get('verify_result') != 'verified':
+                    raise TaskError('EEPROM 写入结果未确认', 502)
+                result['verify_result'] = 'verified'
         except RegistryUnavailable:
             raise
         except (TaskCancelled, TaskError, OSError, TypeError, ValueError, KeyError) as error:
             cleanup = getattr(error, 'cleanup_confirmed', True) is True
-            detail = _diagnostic(str(error)) or 'USB EEPROM read failed'
+            detail = _diagnostic(str(error)) or 'USB EEPROM operation failed'
             if not cleanup and self.workspace is None:
                 try:
                     self.workspace = str(self.executor._owned_workspace(getattr(error, 'workspace', None)))
@@ -98,8 +110,29 @@ class EEPROMRead:
         except TaskError as rejected:
             if rejected.status not in (400, 409, 413):
                 raise
-            self.call('finish', generation=self.generation, cleanup=True, error='EEPROM read receipt was rejected')
+            self.call('finish', generation=self.generation, cleanup=True, error='EEPROM verification receipt was rejected')
         _cleanup_workspace(self.executor, self.workspace)
+
+    def read(self, check, event, workspace_ready):
+        # Pin the selected physical connection before the first active USB probe.
+        self.call('issue', generation=self.generation)
+        check(force=True)
+        binding = self.binding
+        probe = self.executor.discover(self.discovery.argv, probe=True, device=binding.device, check=check)
+        candidates = probe.get('devices') if isinstance(probe, dict) else None
+        if (not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict)
+                or _selector(candidates[0].get('device')) != binding.device):
+            raise TaskError('USB 连接已变化，请重新读取', 409)
+        candidate = candidates[0]
+        if candidate.get('mode') == 'bootrom':
+            profile = _profile(candidate.get('profile'))
+            binding = replace(binding, profile=profile['id'], profile_data=profile)
+            binding = self.prepare_reader(binding, candidate, check, event, workspace_ready)
+        elif candidate.get('mode') != 'loader':
+            raise TaskError('当前 USB 设备没有可读取 EEPROM 的下载加载器', 409)
+        event({'event': 'phase', 'phase': 'reading-eeprom'})
+        check(force=True)
+        return self.executor.board_eeprom(binding, None, None, None, check, on_event=event)
 
     def prepare_reader(self, binding, candidate, check, event, workspace_ready):
         profile = binding.profile_data
@@ -145,11 +178,14 @@ class EEPROMRead:
 
 def start(actions, discovery, payload, actor):
     if actor != 'web':
-        raise TaskError('读取板载身份需要主访问身份', 403)
-    if payload['action'] != 'eeprom-read':
-        raise TaskError('当前工位仅支持读取板载身份', 409)
-    if set(payload) - {'action', 'target_id', 'target_generation', 'client_id', 'actor', 'request_id'}:
-        raise TaskError('invalid EEPROM read request')
+        raise TaskError('读取或修改板载身份需要主访问身份', 403)
+    operation = payload['action']
+    writing = operation == 'eeprom-save'
+    fields = {'action', 'target_id', 'target_generation', 'client_id', 'actor', 'request_id'}
+    if writing:
+        fields.update(('read_id', 'field', 'value'))
+    if set(payload) - fields:
+        raise TaskError('invalid EEPROM request')
     target, generation, client = payload.get('target_id'), payload.get('target_generation'), payload.get('client_id', '')
     if any(not isinstance(value, str) or not TASK_ID.fullmatch(value) for value in (target, generation)):
         raise TaskError('请重新选择物理 USB 端口', 409)
@@ -163,11 +199,19 @@ def start(actions, discovery, payload, actor):
     runtime = actions.manager.tasks
 
     def replay():
-        return owner.flash_eeprom('match', actor=actor, request_id=request_id, input_digest=digest)['task_id']
+        return owner.flash_eeprom('match', actor=actor, request_id=request_id, input_digest=digest,
+                                  eeprom_operation=operation)['task_id']
 
     old = replay()
     if old:
         return response(202, {'ok': True, 'task': runtime.store.get(old)})
+    field, value = payload.get('field'), payload.get('value')
+    if writing:
+        validate_change(field, value)
+        if not isinstance(payload.get('read_id'), str) or not TASK_ID.fullmatch(payload['read_id']):
+            raise TaskError('请先读取此 USB 端口的当前 EEPROM 内容', 409)
+        if field == 'mac':
+            value = value.lower()
     row = discovery.get(target, generation)
     device = _selector(row['document']['device'])
     if not discovery.argv or 'eeprom_identity' not in (executor_capabilities(discovery.argv) or ()):
@@ -178,14 +222,16 @@ def start(actions, discovery, payload, actor):
     # Board membership and ownership cannot be inferred from this USB reader.
     binding = FlashBinding('', 1, '', {}, BoardControl(), SerialEndpoint('none'), 'auto-' + target, discovery.argv,
                            device, target_id=target, target_generation=generation)
-    job = EEPROMRead(discovery, binding, actor)
+    job = EEPROMTask(discovery, binding, actor, operation, field, value)
 
     def accept():
-        return job.call('accept', client_id=client, target_id=target, generation=generation, selector=_encoded(device),
-                        request_id=request_id, input_digest=digest)
+        mutation = {'read_id': payload['read_id'], 'field': field, 'value': value} if writing else {}
+        return job.with_available_serial('accept', client_id=client, target_id=target, generation=generation,
+                                         selector=_encoded(device), request_id=request_id, input_digest=digest,
+                                         eeprom_operation=operation, **mutation)
 
     def worker_not_started():
-        job.call('finish', generation=generation, cleanup=True, error='USB EEPROM reader worker could not start')
+        job.call('finish', generation=generation, cleanup=True, error='USB EEPROM worker could not start')
 
     try:
         task = runtime.start_native_flash_prepare(job.task_id, actor, accept, job.run, worker_not_started, replay)

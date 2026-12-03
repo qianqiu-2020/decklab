@@ -13,9 +13,15 @@ import (
 )
 
 const flashEEPROMMarker = "native-flash-eeprom-read-v1"
+const flashEEPROMRead = "eeprom-read"
+const flashEEPROMSave = "eeprom-save"
 
 var flashEEPROMInvalid = &QueueFailure{400, "invalid USB EEPROM read request"}
 var flashEEPROMStale = &QueueFailure{409, "USB EEPROM read task or attachment changed"}
+var flashEEPROMSerial = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{5,31}$`)
+var flashEEPROMDummySerial = regexp.MustCompile(`^(?:0x[0f]+|0+|f+)$`)
+var flashEEPROMDuplicate = &QueueFailure{409, "this serial is already assigned to a live or conflicting board"}
+var flashEEPROMReadRequired = &QueueFailure{409, "read this USB port's current EEPROM before saving"}
 var flashEEPROMMAC = regexp.MustCompile(`^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
 
 type flashEEPROMBinding struct {
@@ -35,12 +41,41 @@ type flashEEPROMBinding struct {
 	Recovery         bool                `json:"recovery_required"`
 	Workspace        string              `json:"workspace,omitempty"`
 	Recovered        *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
+	*FlashEEPROMChange
+}
+
+type FlashEEPROMChange struct {
+	ReadID         string `json:"read_id"`
+	Field          string `json:"field"`
+	Before         string `json:"before"`
+	After          string `json:"after"`
+	ExpectedDigest string `json:"expected_digest"`
+	Unchanged      string `json:"unchanged_field_value"`
+}
+
+func (d flashEEPROMBinding) saving() bool {
+	return d.Operation == flashEEPROMSave
 }
 
 func (d flashEEPROMBinding) valid(id string) bool {
-	return d.Marker == flashEEPROMMarker && d.Operation == "eeprom-read" && d.Attempt == id &&
-		taskReceiptID.MatchString(d.Target) && taskReceiptID.MatchString(d.Generation) &&
-		validFlashPrepareEndpoint(d.Endpoint) && desktopDigest.MatchString(d.Fingerprint) && d.AcceptedAt > 0 &&
+	if d.Marker != flashEEPROMMarker || d.Attempt != id || !taskReceiptID.MatchString(d.Target) ||
+		!taskReceiptID.MatchString(d.Generation) || !validFlashPrepareEndpoint(d.Endpoint) ||
+		!desktopDigest.MatchString(d.Fingerprint) || d.AcceptedAt <= 0 {
+		return false
+	}
+	if d.saving() {
+		change := d.FlashEEPROMChange
+		if change == nil || !taskReceiptID.MatchString(change.ReadID) || change.Before == change.After ||
+			!desktopDigest.MatchString(change.ExpectedDigest) || d.Chip != "" || d.Workspace != "" ||
+			!validFlashEEPROMChange(change.Field, change.After) {
+			return false
+		}
+		if d.Issued {
+			return taskReceiptID.MatchString(d.FinalGeneration) && d.FinalGeneration != d.Generation && d.FinalFingerprint == d.Fingerprint
+		}
+		return d.FinalGeneration == "" && d.FinalFingerprint == ""
+	}
+	return d.Operation == flashEEPROMRead && d.FlashEEPROMChange == nil &&
 		(d.Chip == "" || d.Issued && (d.Chip == "k1" || d.Chip == "k3")) &&
 		(d.FinalGeneration == "" && d.FinalFingerprint == "" ||
 			d.Chip != "" && taskReceiptID.MatchString(d.FinalGeneration) && d.FinalGeneration != d.Generation &&
@@ -125,7 +160,7 @@ func findFlashEEPROMRequest(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 	if err != nil {
 		return nil, err
 	}
-	if digest != req.InputDigest || kind != flashProbeKind || operation != "eeprom-read" {
+	if digest != req.InputDigest || kind != flashProbeKind || operation != req.EEPROMOperation {
 		return nil, boardRequestConflict()
 	}
 	return &id, nil
@@ -155,8 +190,14 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 			return flashPrepareReply{}, flashProbeHeld
 		}
 	}
-	d := flashEEPROMBinding{Marker: flashEEPROMMarker, Operation: "eeprom-read", Target: req.TargetID,
+	d := flashEEPROMBinding{Marker: flashEEPROMMarker, Operation: req.EEPROMOperation, Target: req.TargetID,
 		Generation: req.Generation, Endpoint: endpoint, Fingerprint: digest, Attempt: req.TaskID, AcceptedAt: now, Cleanup: true}
+	if d.saving() {
+		d.FlashEEPROMChange, err = selectFlashEEPROMChange(ctx, tx, d, req)
+		if err != nil {
+			return flashPrepareReply{}, err
+		}
+	}
 	details, err := json.Marshal(d)
 	if err != nil {
 		return flashPrepareReply{}, err
@@ -165,9 +206,9 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 		query string
 		args  []any
 	}{
-		{`INSERT INTO tasks VALUES(?,'flash-inspect',?,?,'running','{"phase":"eeprom-read-pending"}',
+		{`INSERT INTO tasks VALUES(?,'flash-inspect',?,?,'running',json_object('phase',?),
 			'{"_task_outcome":"not-issued","cleanup_confirmed":true,"write_result":"not-started"}','',?,?,0)`,
-			[]any{req.TaskID, req.Actor, req.ClientID, now, now}},
+			[]any{req.TaskID, req.Actor, req.ClientID, d.Operation + "-pending", now, now}},
 		{"INSERT INTO task_flash_targets VALUES(?,?,?)", []any{req.TaskID, req.TargetID, req.Generation}},
 		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, req.RequestID, req.InputDigest, req.TaskID}},
 		{"INSERT INTO flash_details VALUES(?,?,0)", []any{req.TaskID, string(details)}},
@@ -183,6 +224,188 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	}
 	replayed := false
 	return flashPrepareReply{TaskID: &req.TaskID, Replayed: &replayed}, nil
+}
+
+func validFlashEEPROMChange(field, value string) bool {
+	switch field {
+	case "serial":
+		lower := strings.ToLower(value)
+		return flashEEPROMSerial.MatchString(value) && lower != "unknown" && lower != "0123456789abcdef" &&
+			!flashEEPROMDummySerial.MatchString(lower)
+	case "mac":
+		if !flashEEPROMMAC.MatchString(value) {
+			return false
+		}
+		mac, err := net.ParseMAC(value)
+		return err == nil && len(mac) == 6 && mac[0]&1 == 0 && mac.String() != "00:00:00:00:00:00"
+	default:
+		return false
+	}
+}
+
+func selectFlashEEPROMChange(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, req flashPrepareRequest) (*FlashEEPROMChange, error) {
+	if !taskReceiptID.MatchString(req.ReadID) || !validFlashEEPROMChange(req.Field, req.Value) {
+		return nil, flashEEPROMInvalid
+	}
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT t.result FROM tasks t JOIN flash_details d ON t.id=d.task_id
+		WHERE t.id=? AND t.kind='flash-inspect' AND t.actor='web' AND t.state='completed'
+		  AND json_extract(d.document,'$.operation')='eeprom-read'
+		  AND EXISTS(SELECT 1 FROM task_flash_targets f WHERE f.task_id=t.id AND f.target_id=?)`,
+		req.ReadID, d.Target).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, flashEEPROMReadRequired
+	}
+	if err != nil {
+		return nil, err
+	}
+	var binding struct {
+		Outcome    string          `json:"_task_outcome"`
+		Operation  string          `json:"operation"`
+		Target     string          `json:"target_id"`
+		Generation string          `json:"target_generation"`
+		USB        json.RawMessage `json:"usb"`
+	}
+	data, ok := checkedFlashEEPROMContents(json.RawMessage(raw))
+	if !ok || json.Unmarshal([]byte(raw), &binding) != nil || binding.Outcome != "observed" ||
+		binding.Operation != flashEEPROMRead || binding.Target != d.Target || binding.Generation != d.Generation {
+		return nil, flashEEPROMReadRequired
+	}
+	_, digest, err := flashEEPROMSelector(string(binding.USB))
+	if err != nil || digest != d.Fingerprint {
+		return nil, flashEEPROMReadRequired
+	}
+	change := &FlashEEPROMChange{ReadID: req.ReadID, Field: req.Field, Before: *data.Serial, After: req.Value,
+		ExpectedDigest: data.Digest, Unchanged: *data.MAC}
+	if req.Field == "mac" {
+		change.Before, change.After, change.Unchanged = *data.MAC, strings.ToLower(req.Value), *data.Serial
+	}
+	if change.Before == change.After {
+		return nil, &QueueFailure{409, "EEPROM value already matches the requested change"}
+	}
+	if err := permitFlashEEPROMChange(ctx, tx, d, *change, req.LiveSerialAvailable); err != nil {
+		return nil, err
+	}
+	return change, nil
+}
+
+func permitFlashEEPROMChange(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, change FlashEEPROMChange,
+	liveSerialAvailable *bool) error {
+	if change.Field != "serial" {
+		return nil
+	}
+	if liveSerialAvailable == nil || !*liveSerialAvailable {
+		return flashEEPROMDuplicate
+	}
+	var duplicate bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)
+		OR EXISTS(SELECT 1 FROM sessions WHERE serial=? AND ended IS NULL)
+		OR EXISTS(SELECT 1 FROM flash_targets f WHERE f.id<>? AND f.present=1 AND f.serial=?
+			AND coalesce(json_extract(f.document,'$.superseded_by'),'')='')
+		OR EXISTS(SELECT 1 FROM tasks t JOIN flash_details detail ON detail.task_id=t.id
+			WHERE t.id<>? AND t.kind='flash-inspect' AND json_extract(detail.document,'$.operation')='eeprom-save'
+			  AND json_extract(detail.document,'$.field')='serial' AND json_extract(detail.document,'$.after')=?
+			  AND (t.state='running' OR json_extract(detail.document,'$.recovery_required')=1))
+		OR EXISTS(SELECT 1 FROM tasks t JOIN flash_targets f
+			ON f.id=json_extract(t.result,'$.target_id') AND f.generation=json_extract(t.result,'$.target_generation')
+			WHERE t.kind='flash-inspect' AND t.state='completed' AND f.id<>? AND f.present=1
+			  AND coalesce(json_extract(f.document,'$.superseded_by'),'')=''
+			  AND json_extract(t.result,'$.operation') IN ('eeprom-read','eeprom-save')
+			  AND json_extract(t.result,'$.serial')=?)`,
+		change.After, change.After, d.Target, change.After, d.Attempt, change.After, d.Target, change.After).Scan(&duplicate)
+	if err != nil {
+		return err
+	}
+	if duplicate {
+		return flashEEPROMDuplicate
+	}
+	return nil
+}
+
+func issueFlashEEPROMSave(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, req flashPrepareRequest,
+	device json.RawMessage, reply flashPrepareReply, now float64) (flashPrepareReply, error) {
+	if err := permitFlashEEPROMChange(ctx, tx, d, *d.FlashEEPROMChange, req.LiveSerialAvailable); err != nil {
+		return flashPrepareReply{}, err
+	}
+	attachment, _, err := flashEEPROMSelector(string(device))
+	if err != nil {
+		return flashPrepareReply{}, err
+	}
+	next, err := stationflash.Plan(stationflash.Snapshot{Observed: []stationflash.Observation{attachment},
+		Stored: []stationflash.StoredTarget{{Observation: stationflash.Observation{Endpoint: d.Endpoint},
+			ID: d.Target, Generation: d.Generation}}})
+	if err != nil {
+		return flashPrepareReply{}, err
+	}
+	d.FinalGeneration, d.FinalFingerprint = next[0].Generation, d.Fingerprint
+	d.Issued, d.Cleanup = true, false
+	document, err := json.Marshal(map[string]any{
+		"device": device, "endpoint": d.Endpoint, "fingerprint": attachment.Fingerprint,
+		"mode": "loader", "supported": false, "preparable": false, "reason": "EEPROM identity update invalidated prior inspection",
+	})
+	if err != nil {
+		return flashPrepareReply{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE flash_targets SET generation=?,serial=NULL,document=?,seen=? WHERE id=?",
+		d.FinalGeneration, string(document), now, d.Target); err != nil {
+		return flashPrepareReply{}, err
+	}
+	if err := saveFlashEEPROM(ctx, tx, d); err != nil {
+		return flashPrepareReply{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,progress='{"phase":"writing-eeprom"}',
+		result='{"_task_outcome":"issued","cleanup_confirmed":false,"write_result":"partial-or-unknown"}' WHERE id=?`,
+		now, d.Attempt); err != nil {
+		return flashPrepareReply{}, err
+	}
+	reply.Generation, reply.ExpectedDigest, reply.Field, reply.Value = d.FinalGeneration, d.ExpectedDigest, d.Field, d.After
+	return reply, nil
+}
+
+func finishFlashEEPROMSave(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, req flashPrepareRequest,
+	state string, now float64) error {
+	result := map[string]any{"_task_outcome": "not-issued", "cleanup_confirmed": true, "write_result": "not-started"}
+	phase := "eeprom-save-stopped"
+	if !d.Issued {
+		if state == "completed" || !req.Cleanup {
+			return flashEEPROMStale
+		}
+		return storeFlashEEPROMResult(ctx, tx, d, req, result, state, phase, true, now)
+	}
+	result["_task_outcome"], result["write_result"], result["cleanup_confirmed"] = "unknown", "partial-or-unknown", req.Cleanup
+	if req.Error == "" && req.Cleanup && (state == "completed" || state == "cancelled") {
+		device, err := checkFlashEEPROMTarget(ctx, tx, d)
+		var rejected *QueueFailure
+		if err != nil && !errors.As(err, &rejected) {
+			return err
+		}
+		contents, checked := checkedFlashEEPROMContents(req.Result)
+		if err == nil && checked && contents.OK != nil && *contents.OK && contents.Verify == "verified" &&
+			contents.Digest != d.ExpectedDigest {
+			actual, unchanged := *contents.Serial, *contents.MAC
+			if d.Field == "mac" {
+				actual, unchanged = *contents.MAC, *contents.Serial
+			}
+			if actual == d.After && unchanged == d.Unchanged {
+				result["operation"], result["target_id"], result["target_generation"], result["usb"] =
+					d.Operation, d.Target, d.FinalGeneration, device
+				result["ok"], result["serial"], result["mac"], result["digest"] =
+					true, *contents.Serial, *contents.MAC, contents.Digest
+				result["_task_outcome"], result["write_result"], result["verify_result"], result["cleanup_confirmed"] =
+					"verified", "completed", "verified", true
+				return storeFlashEEPROMResult(ctx, tx, d, req, result, "completed", "eeprom-save-completed", true, now)
+			}
+		}
+	}
+	if state == "completed" {
+		state = "failed"
+	}
+	if req.Error == "" {
+		req.Error = "EEPROM write could not be verified on the original USB attachment"
+	}
+	// A stopped helper can leave an unverified change. Keep its reservations
+	// until the operator acknowledges the original attempt.
+	return storeFlashEEPROMResult(ctx, tx, d, req, result, state, phase, false, now)
 }
 
 func readFlashEEPROM(ctx context.Context, tx *sql.Tx, id string) (flashEEPROMBinding, string, bool, error) {
@@ -296,6 +519,7 @@ type flashEEPROMContents struct {
 	Serial *string `json:"serial"`
 	MAC    *string `json:"mac"`
 	Digest string  `json:"digest"`
+	Verify string  `json:"verify_result"`
 }
 
 func checkedFlashEEPROMContents(raw json.RawMessage) (flashEEPROMContents, bool) {
@@ -317,6 +541,9 @@ func checkedFlashEEPROMContents(raw json.RawMessage) (flashEEPROMContents, bool)
 
 func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, req flashPrepareRequest,
 	state string, now float64) error {
+	if d.saving() {
+		return finishFlashEEPROMSave(ctx, tx, d, req, state, now)
+	}
 	if !d.Issued && !req.Cleanup {
 		return flashEEPROMInvalid
 	}
@@ -342,11 +569,16 @@ func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, re
 		result["ok"], result["serial"], result["mac"], result["digest"] = true, *data.Serial, *data.MAC, data.Digest
 		result["_task_outcome"], phase = "observed", "eeprom-read-completed"
 	}
-	d.Cleanup, d.Recovery = req.Cleanup, !req.Cleanup
-	if req.Cleanup {
+	return storeFlashEEPROMResult(ctx, tx, d, req, result, state, phase, req.Cleanup, now)
+}
+
+func storeFlashEEPROMResult(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, req flashPrepareRequest,
+	result map[string]any, state, phase string, release bool, now float64) error {
+	d.Cleanup, d.Recovery = req.Cleanup, !release
+	if release {
 		d.Workspace = ""
 	} else {
-		phase = "eeprom-read-recovery"
+		phase = d.Operation + "-recovery"
 		if req.Workspace != "" {
 			if !validFlashPreviewWorkspace(req.Workspace) {
 				return flashEEPROMInvalid
@@ -365,7 +597,7 @@ func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, re
 		state, now, req.Error, phase, string(encoded), d.Attempt); err != nil {
 		return err
 	}
-	return finishBoardHolds(ctx, tx, d.Attempt, now, req.Cleanup)
+	return finishBoardHolds(ctx, tx, d.Attempt, now, release)
 }
 
 func recoverFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, req flashPrepareRequest, state string, now float64) error {
@@ -377,7 +609,7 @@ func recoverFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, r
 	if d.Recovered != nil {
 		return requireFlashTaskHolds(ctx, tx, d.Attempt, "recovery", nil, flashProbeHeld)
 	}
-	if !d.Recovery || d.Cleanup {
+	if !d.Recovery {
 		return flashEEPROMStale
 	}
 	if err := requireFlashTaskHolds(ctx, tx, d.Attempt, "recovery", d.resources(), flashProbeHeld); err != nil {
@@ -420,7 +652,10 @@ func restartFlashEEPROM(ctx context.Context, tx *sql.Tx, id string, now float64)
 
 func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
 	if req.Actor != "web" {
-		return flashPrepareReply{}, &QueueFailure{403, "EEPROM read requires the primary web user"}
+		return flashPrepareReply{}, &QueueFailure{403, "EEPROM maintenance requires the primary web user"}
+	}
+	if req.EEPROMOperation != "" && req.EEPROMOperation != flashEEPROMRead && req.EEPROMOperation != flashEEPROMSave {
+		return flashPrepareReply{}, flashEEPROMInvalid
 	}
 	if len(req.Error) > 2048 || len(req.ClientID) > 80 || len(req.Observation) > 8192 ||
 		len(req.Result) > 8192 || len(req.Event) > 8192 || req.Serial != "" || req.Proof != nil {
@@ -429,6 +664,12 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashPrepareReply, error) {
 		now := desktopJournalTime()
 		if req.Action == "match" || req.Action == "accept" {
+			if req.EEPROMOperation == "" {
+				req.EEPROMOperation = flashEEPROMRead
+			}
+			if req.EEPROMOperation == flashEEPROMRead && (req.ReadID != "" || req.Field != "" || req.Value != "" || req.LiveSerialAvailable != nil) {
+				return flashPrepareReply{}, flashEEPROMInvalid
+			}
 			original, err := findFlashEEPROMRequest(ctx, tx, req)
 			replayed := original != nil
 			reply := flashPrepareReply{TaskID: original, Replayed: &replayed}
@@ -451,7 +692,9 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		changed := true
 		reply := flashPrepareReply{Changed: &changed}
 		generation, _ := d.attachment()
-		if req.TargetID != "" && req.TargetID != d.Target {
+		if (req.TargetID != "" && req.TargetID != d.Target) ||
+			(req.EEPROMOperation != "" && req.EEPROMOperation != d.Operation) ||
+			req.ReadID != "" || req.Field != "" || req.Value != "" || d.saving() && req.Workspace != "" {
 			return flashPrepareReply{}, flashEEPROMStale
 		}
 		if req.Action == "recover" {
@@ -477,7 +720,7 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		if cancelled {
 			return flashPrepareReply{}, &QueueFailure{409, "task cancelled"}
 		}
-		if req.Action == "handoff" && d.Issued {
+		if req.Action == "handoff" && d.Issued && !d.saving() {
 			reply.Generation, err = handoffFlashEEPROM(ctx, tx, d, req, now)
 			return reply, err
 		}
@@ -487,10 +730,13 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		if req.Action == "event" && d.Issued && safeFlashExecuteValue(req.Event) {
 			return reply, appendFlashPrepareEvent(ctx, tx, d.Attempt, req.Event, now)
 		}
-		if _, err := checkFlashEEPROMTarget(ctx, tx, d); err != nil {
+		device, err := checkFlashEEPROMTarget(ctx, tx, d)
+		if err != nil {
 			return flashPrepareReply{}, err
 		}
 		switch {
+		case req.Action == "issue" && !d.Issued && d.saving():
+			return issueFlashEEPROMSave(ctx, tx, d, req, device, reply, now)
 		case req.Action == "issue" && !d.Issued:
 			d.Issued, d.Cleanup = true, false
 			if err := saveFlashEEPROM(ctx, tx, d); err != nil {
@@ -499,7 +745,7 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 			_, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,progress='{"phase":"reading-eeprom"}',
 				result='{"_task_outcome":"issued","cleanup_confirmed":false,"write_result":"not-started"}' WHERE id=?`, now, d.Attempt)
 			return reply, err
-		case req.Action == "bootrom" && d.Issued:
+		case req.Action == "bootrom" && d.Issued && !d.saving():
 			return reply, recordFlashEEPROMBootROM(ctx, tx, d, req.Observation)
 		case req.Action == "workspace" && d.Issued && d.Chip != "" && d.FinalGeneration == "" &&
 			validFlashPreviewWorkspace(req.Workspace) && (d.Workspace == "" || d.Workspace == req.Workspace):

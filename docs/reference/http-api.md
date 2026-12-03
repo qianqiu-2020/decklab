@@ -1210,4 +1210,4 @@ Managed external devices query the **original console**, not DeckLab, at `GET /a
 
 主访问身份可以对 `POST /api/flash-target` 提交 `action=eeprom-read` 或 `eeprom-save`，通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。
 
-Go 工位在刷机执行器声明板载身份能力时提供 `eeprom-read`。任务按物理 USB 口识别设备，支持空白或重复序列号。Go 工位暂不提供 `eeprom-save`。
+Go 工位在刷机执行器声明板载身份能力时提供读取和修改。读取按物理 USB 口识别设备，支持空白或重复序列号。写入前会校验同一连接的读取回执并更新连接代号，执行器再核对读取摘要。相同的 `request_id` 和请求内容返回原任务。写入结果无法确认时，原任务保留端口占用，直到通过 `POST /api/flash-recovery` 确认恢复。

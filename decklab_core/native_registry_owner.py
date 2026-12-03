@@ -440,7 +440,7 @@ class NativeRegistryOwner:
                     self._abort()
                 elif operation == 'flash-preview' and not self._flash_preview_ack(reply, params['action']):
                     self._abort()
-                elif operation == 'flash-eeprom' and not self._flash_eeprom_ack(reply, params['action']):
+                elif operation == 'flash-eeprom' and not self._flash_eeprom_ack(reply, params):
                     self._abort()
                 elif operation == 'control-download' and not self._control_download_ack(reply, params['action']):
                     self._abort()
@@ -763,7 +763,8 @@ class NativeRegistryOwner:
         return result.get('changed') is True
 
     @staticmethod
-    def _flash_eeprom_ack(reply, action):
+    def _flash_eeprom_ack(reply, params):
+        action = params['action']
         result = reply.get('flash_eeprom')
         if not isinstance(result, dict) or 'task_id' not in result:
             return False
@@ -774,6 +775,12 @@ class NativeRegistryOwner:
                     and (valid_id or (action == 'match' and task_id is None and not result['replayed'])))
         if task_id is not None or result.get('changed') is not True:
             return False
+        if action == 'issue' and params.get('eeprom_operation') == 'eeprom-save':
+            generation, digest = result.get('generation'), result.get('expected_digest')
+            return (set(result) == {'task_id', 'changed', 'generation', 'expected_digest', 'field', 'value'}
+                    and isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))
+                    and isinstance(digest, str) and bool(re.fullmatch(r'[0-9a-f]{64}', digest))
+                    and result['field'] in ('serial', 'mac') and isinstance(result['value'], str))
         if action == 'handoff':
             generation = result.get('generation')
             return (set(result) == {'task_id', 'changed', 'generation'}

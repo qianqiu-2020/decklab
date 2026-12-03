@@ -1780,6 +1780,31 @@ test('read-only EEPROM keeps the original USB request after a lost acknowledgeme
   assert.equal(h.get('fl-identity-save').disabled,true);
 });
 
+test('an uncertain EEPROM save looks up the original receipt without submitting another write', async () => {
+  let confirmations=0;
+  const h=harness(null,{confirm:()=>{confirmations++;return true;}});
+  const target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:true});
+  h.get('fl-identity-read').click();
+  const result={operation:'eeprom-read',target_id:target.target_id,target_generation:target.target_generation,
+    usb:target.usb,serial:'DUPLICATE',mac:'02:01:02:03:04:05'};
+  h.take('/api/flash-target').resolve({task:{id:'read-before-write',state:'completed',result}});await drain();
+  h.get('fl-identity-value').value='BOARD-NEW';h.get('fl-identity-value').emit('input');
+  h.get('fl-identity-save').click();
+  const write=h.take('/api/flash-target');
+  assert.equal(write.payload.read_id,'read-before-write');
+  write.resolve({error:'registry outcome unknown'},503);await drain();
+  assert.equal(h.get('fl-identity-read').textContent,'查询原修改任务');
+  h.get('fl-identity-read').click();
+  const original=h.take('/api/task?request_id=');
+  assert.match(original.url,new RegExp('request_id='+write.payload.request_id+'&target_id='+target.target_id+'$'));
+  assert.equal(confirmations,1);
+  original.resolve({task:{id:'original-write',state:'completed',result:{...result,operation:'eeprom-save',
+    target_generation:'after-write',serial:'BOARD-NEW',verify_result:'verified'}}});await drain();
+  assert.match(h.get('fl-identity-status').textContent,/已回读校验/);
+  assert.equal(h.get('fl-identity-save').disabled,true);
+  assert.equal(h.requests.length,0);
+});
+
 test('a serial board without a fixed binding probes only its console-paired USB port', async () => {
   const h = harness();
   h.api.open(board);

@@ -12,6 +12,17 @@ from .identity import usable_serial
 from .tasks import TaskError
 
 
+def validate_change(field, value):
+    if field not in ('serial', 'mac') or not isinstance(value, str):
+        raise TaskError('请选择序列号或以太网 MAC')
+    if field == 'serial' and (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{5,31}', value)
+                              or not usable_serial(value)):
+        raise TaskError('序列号需要 6–32 位字母、数字、点、横线或下划线')
+    if field == 'mac' and (not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', value)
+                           or int(value[:2], 16) & 1 or value == '00:00:00:00:00:00'):
+        raise TaskError('请输入有效的单播 MAC，例如 02:00:00:00:00:01')
+
+
 def start(actions, discovery, payload, actor):
     if actor != 'web':
         raise TaskError('修改板载身份需要主访问身份', 403)
@@ -37,14 +48,7 @@ def start(actions, discovery, payload, actor):
         raise TaskError('读取操作不能携带写入字段')
     expected = {}
     if writing:
-        if field not in ('serial', 'mac') or not isinstance(value, str):
-            raise TaskError('请选择序列号或以太网 MAC')
-        if field == 'serial' and (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{5,31}', value)
-                                  or not usable_serial(value)):
-            raise TaskError('序列号需要 6–32 位字母、数字、点、横线或下划线')
-        if field == 'mac' and (not re.fullmatch(r'(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}', value)
-                               or int(value[:2], 16) & 1 or value == '00:00:00:00:00:00'):
-            raise TaskError('请输入有效的单播 MAC，例如 02:00:00:00:00:01')
+        validate_change(field, value)
         receipt = actions.manager.tasks.store.get(payload.get('read_id'))
         expected = (receipt or {}).get('result') or {}
         if (not receipt or receipt['state'] != 'completed' or receipt['actor'] != actor

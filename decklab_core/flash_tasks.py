@@ -230,9 +230,10 @@ class FlashActions:
                 targets = [dict(target, **features) for target in result['targets']]
                 for target in targets:
                     usb = target.get('usb') or {}
-                    target.update(eeprom_identity_supported=bool(actor == 'web' and target['present']
+                    eeprom = bool(actor == 'web' and target['present']
                         and usb.get('vendor_id') == 0x361c and usb.get('usb_address')
-                        and features['eeprom_identity_supported']), eeprom_identity_write_supported=False)
+                        and features['eeprom_identity_supported'])
+                    target.update(eeprom_identity_supported=eeprom, eeprom_identity_write_supported=eeprom)
                 return response(200, dict(result, targets=targets))
             return response(200, dict(result, targets=[dict(target, **features) for target in result['targets']]))
         except RegistryOutcomeUnknown:

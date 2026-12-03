@@ -49,6 +49,12 @@ type flashPrepareRequest struct {
 	Details         json.RawMessage  `json:"details"`
 	Result          json.RawMessage  `json:"result"`
 	Claims          []string         `json:"claims"`
+
+	EEPROMOperation     string `json:"eeprom_operation"`
+	ReadID              string `json:"read_id"`
+	Field               string `json:"field"`
+	Value               string `json:"value"`
+	LiveSerialAvailable *bool  `json:"live_serial_available"`
 }
 
 type flashPrepareDetails struct {
@@ -85,6 +91,10 @@ type flashPrepareReply struct {
 	Events     *flashEventsPage `json:"events,omitempty"`
 	Plan       json.RawMessage  `json:"plan,omitempty"`
 	Claims     *[]string        `json:"claims,omitempty"`
+
+	ExpectedDigest string `json:"expected_digest,omitempty"`
+	Field          string `json:"field,omitempty"`
+	Value          string `json:"value,omitempty"`
 }
 
 var flashPrepareInvalid = &QueueFailure{400, "invalid USB storage inventory request"}

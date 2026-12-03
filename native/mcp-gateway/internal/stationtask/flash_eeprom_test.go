@@ -167,3 +167,196 @@ func TestNativeEEPROMReadRestartKeepsOnlyIssuedUSBReservations(t *testing.T) {
 		})
 	}
 }
+
+func flashEEPROMSaveFixture(t *testing.T) (*sql.Conn, flashPrepareRequest) {
+	t.Helper()
+	db, read := flashEEPROMFixture(t)
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE sessions (serial TEXT,ended REAL)"); err != nil {
+		t.Fatal(err)
+	}
+	flashEEPROMCall(t, db, read, "accept")
+	flashEEPROMCall(t, db, read, "issue")
+	read.Cleanup, read.Result = true, eepromContentsFixture()
+	flashEEPROMCall(t, db, read, "finish")
+	save := read
+	save.TaskID, save.RequestID, save.InputDigest = strings.Repeat("d", 24), "eeprom-save-fixture", strings.Repeat("4", 64)
+	save.EEPROMOperation, save.ReadID, save.Field, save.Value = flashEEPROMSave, read.TaskID, "serial", "SERIAL-CHANGED"
+	save.Cleanup, save.Result = false, nil
+	available := true
+	save.LiveSerialAvailable = &available
+	return db, save
+}
+
+func flashEEPROMSaveWorker(req flashPrepareRequest) flashPrepareRequest {
+	return flashPrepareRequest{TaskID: req.TaskID, Actor: req.Actor, Generation: req.Generation,
+		EEPROMOperation: req.EEPROMOperation, LiveSerialAvailable: req.LiveSerialAvailable}
+}
+
+func flashEEPROMSaveResult(serial, mac, digest, verify string) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"ok":true,"serial":%q,"mac":%q,"digest":%q,"verify_result":%q}`,
+		serial, mac, digest, verify))
+}
+
+func TestNativeEEPROMSaveSealsACompatibleReadAndDispatchesOnlyOnce(t *testing.T) {
+	db, save := flashEEPROMSaveFixture(t)
+	ctx := t.Context()
+	// Legacy receipts use the same write protection after migration.
+	if _, err := db.ExecContext(ctx, "UPDATE flash_details SET document=json_remove(document,'$.native_eeprom') WHERE task_id=?",
+		save.ReadID); err != nil {
+		t.Fatal(err)
+	}
+	incorrect := save
+	incorrect.Action, incorrect.Selector = "accept", `{"port_path":[1,2,3],"usb_address":9,"vendor_id":13852}`
+	_, err := flashEEPROMJournal(ctx, db, incorrect)
+	checkDesktopFailure(t, err, 409)
+	incorrect = save
+	incorrect.Action, incorrect.ReadID = "accept", strings.Repeat("1", 24)
+	_, err = flashEEPROMJournal(ctx, db, incorrect)
+	checkDesktopFailure(t, err, 409)
+	incorrect = save
+	incorrect.Action, incorrect.Value = "accept", "unknown"
+	_, err = flashEEPROMJournal(ctx, db, incorrect)
+	checkDesktopFailure(t, err, 400)
+	flashEEPROMCall(t, db, save, "accept")
+	worker := flashEEPROMSaveWorker(save)
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER deny_eeprom_issue BEFORE UPDATE ON tasks
+		WHEN NEW.id='`+save.TaskID+`' AND json_extract(NEW.result,'$._task_outcome')='issued'
+		BEGIN SELECT RAISE(ABORT, 'fixture blocked issue'); END`); err != nil {
+		t.Fatal(err)
+	}
+	worker.Action = "issue"
+	if _, err := flashEEPROMJournal(ctx, db, worker); err == nil {
+		t.Fatal("operation acknowledged an issue that did not commit")
+	}
+	var generation string
+	if err := db.QueryRowContext(ctx, "SELECT generation FROM flash_targets WHERE id=?", save.TargetID).Scan(&generation); err != nil || generation != save.Generation {
+		t.Fatalf("failed issue changed selection: %s %v", generation, err)
+	}
+	if _, err := db.ExecContext(ctx, "DROP TRIGGER deny_eeprom_issue"); err != nil {
+		t.Fatal(err)
+	}
+	issued := flashEEPROMCall(t, db, worker, "issue")
+	if issued.Generation == "" || issued.Generation == save.Generation || issued.ExpectedDigest != strings.Repeat("a", 64) ||
+		issued.Field != save.Field || issued.Value != save.Value || issued.Changed == nil || !*issued.Changed {
+		t.Fatalf("issued incorrect EEPROM write: %+v", issued)
+	}
+	_, err = flashEEPROMJournal(ctx, db, worker)
+	checkDesktopFailure(t, err, 409)
+	worker.Generation = issued.Generation
+	flashEEPROMCall(t, db, worker, "check")
+	if _, err := db.ExecContext(ctx, "UPDATE tasks SET cancel_requested=1 WHERE id=?", save.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	worker.Cleanup, worker.Result = true, flashEEPROMSaveResult(save.Value, "02:11:22:33:44:55", strings.Repeat("b", 64), "verified")
+	flashEEPROMCall(t, db, worker, "finish")
+	var state, outcome, fieldSerial, original, actual string
+	var holds int
+	var unbound bool
+	err = db.QueryRowContext(ctx, `SELECT t.state,json_extract(t.result,'$._task_outcome'),json_extract(t.result,'$.serial'),
+		r.generation,f.generation,f.serial IS NULL,(SELECT count(*) FROM flash_resource_holds WHERE task_id=t.id)
+		FROM tasks t JOIN task_flash_targets r ON r.task_id=t.id JOIN flash_targets f ON f.id=r.target_id WHERE t.id=?`,
+		save.TaskID).Scan(&state, &outcome, &fieldSerial, &original, &actual, &unbound, &holds)
+	if err != nil || state != "completed" || outcome != "verified" || fieldSerial != save.Value || original != save.Generation ||
+		actual != issued.Generation || !unbound || holds != 0 {
+		t.Fatalf("incorrect write receipt: %s %s %s %s %s %t %d %v", state, outcome, fieldSerial, original, actual, unbound, holds, err)
+	}
+	stale := save
+	stale.TaskID, stale.RequestID, stale.Generation, stale.Action = strings.Repeat("1", 24), "stale-save-fixture", issued.Generation, "accept"
+	_, err = flashEEPROMJournal(ctx, db, stale)
+	checkDesktopFailure(t, err, 409)
+	replay := flashEEPROMCall(t, db, save, "accept")
+	if replay.TaskID == nil || *replay.TaskID != save.TaskID || replay.Replayed == nil || !*replay.Replayed {
+		t.Fatalf("lost original write receipt: %+v", replay)
+	}
+}
+
+func TestNativeEEPROMSaveHoldsUnknownOutcomeForManualRecovery(t *testing.T) {
+	for _, failure := range []string{"changed extra field", "no returned digest change", "lost reply", "restart"} {
+		t.Run(failure, func(t *testing.T) {
+			db, save := flashEEPROMSaveFixture(t)
+			ctx := t.Context()
+			flashEEPROMCall(t, db, save, "accept")
+			worker := flashEEPROMSaveWorker(save)
+			issued := flashEEPROMCall(t, db, worker, "issue")
+			worker.Generation, worker.Cleanup = issued.Generation, true
+			switch failure {
+			case "changed extra field":
+				worker.Result = flashEEPROMSaveResult(save.Value, "02:11:22:33:44:56", strings.Repeat("b", 64), "verified")
+			case "no returned digest change":
+				worker.Result = flashEEPROMSaveResult(save.Value, "02:11:22:33:44:55", strings.Repeat("a", 64), "verified")
+			case "lost reply":
+				worker.Error = "executor lost while programming"
+			}
+			if failure == "restart" {
+				if count, err := RecoverBoard(ctx, db); err != nil || count != 1 {
+					t.Fatalf("startup recovery: %d %v", count, err)
+				}
+			} else {
+				flashEEPROMCall(t, db, worker, "finish")
+			}
+			var outcome, write, liveGeneration string
+			var cleanup, recovery bool
+			var count int
+			err := db.QueryRowContext(ctx, `SELECT json_extract(t.result,'$._task_outcome'),json_extract(t.result,'$.write_result'),
+				json_extract(t.result,'$.cleanup_confirmed'),json_extract(d.document,'$.recovery_required'),f.generation,
+				(SELECT count(*) FROM flash_resource_holds WHERE task_id=t.id AND state='recovery')
+				FROM tasks t JOIN flash_details d ON d.task_id=t.id JOIN task_flash_targets r ON r.task_id=t.id
+				JOIN flash_targets f ON f.id=r.target_id WHERE t.id=?`,
+				worker.TaskID).Scan(&outcome, &write, &cleanup, &recovery, &liveGeneration, &count)
+			if err != nil || outcome != "unknown" || write != "partial-or-unknown" || count != 2 ||
+				cleanup != (failure != "restart") || !recovery || liveGeneration != issued.Generation {
+				t.Fatalf("unknown write: %s %s %t %t %s %d %v", outcome, write, cleanup, recovery, liveGeneration, count, err)
+			}
+			worker.Stopped, worker.Attempt, worker.Reason = true, save.TaskID, "confirmed original EEPROM helper stopped"
+			flashEEPROMCall(t, db, worker, "recover")
+			flashEEPROMCall(t, db, worker, "recover")
+		})
+	}
+}
+
+func TestNativeEEPROMSaveSerialReservationSpansUSBTargets(t *testing.T) {
+	db, save := flashEEPROMSaveFixture(t)
+	ctx := t.Context()
+	other := save
+	other.TargetID, other.Generation, other.TaskID = strings.Repeat("1", 24), strings.Repeat("3", 24), strings.Repeat("5", 24)
+	other.RequestID, other.InputDigest, other.EEPROMOperation = "read-other-eeprom", strings.Repeat("7", 64), flashEEPROMRead
+	other.Selector = `{"port_path":[9,2,3],"usb_address":7,"vendor_id":13852}`
+	other.ReadID, other.Field, other.Value, other.LiveSerialAvailable = "", "", "", nil
+	document := fmt.Sprintf(`{"device":%s,"endpoint":"9.2.3"}`, other.Selector)
+	if _, err := db.ExecContext(ctx, "INSERT INTO flash_targets VALUES(?,NULL,?,?,1,1)", other.TargetID, other.Generation,
+		document); err != nil {
+		t.Fatal(err)
+	}
+	flashEEPROMCall(t, db, other, "accept")
+	flashEEPROMCall(t, db, other, "issue")
+	other.Cleanup, other.Result = true, eepromContentsFixture()
+	flashEEPROMCall(t, db, other, "finish")
+	other.ReadID, other.Field, other.Value, other.LiveSerialAvailable = other.TaskID, save.Field, save.Value, save.LiveSerialAvailable
+	other.RequestID, other.InputDigest, other.TaskID = "parallel-eeprom-save", strings.Repeat("6", 64), strings.Repeat("8", 24)
+	other.Cleanup, other.Result, other.EEPROMOperation, other.Action = false, nil, flashEEPROMSave, "accept"
+	missingLiveProof := save
+	missingLiveProof.LiveSerialAvailable, missingLiveProof.Action = nil, "accept"
+	_, err := flashEEPROMJournal(ctx, db, missingLiveProof)
+	checkDesktopFailure(t, err, 409)
+	flashEEPROMCall(t, db, save, "accept")
+	_, err = flashEEPROMJournal(ctx, db, other)
+	checkDesktopFailure(t, err, 409)
+	worker := flashEEPROMSaveWorker(save)
+	blocked := worker
+	canWrite := false
+	blocked.LiveSerialAvailable, blocked.Action = &canWrite, "issue"
+	_, err = flashEEPROMJournal(ctx, db, blocked)
+	checkDesktopFailure(t, err, 409)
+	issued := flashEEPROMCall(t, db, worker, "issue")
+	worker.Generation = issued.Generation
+	_, err = flashEEPROMJournal(ctx, db, other)
+	checkDesktopFailure(t, err, 409)
+	worker.Cleanup, worker.Result = true, flashEEPROMSaveResult(save.Value, "02:11:22:33:44:55", strings.Repeat("b", 64), "verified")
+	flashEEPROMCall(t, db, worker, "finish")
+	_, err = flashEEPROMJournal(ctx, db, other)
+	checkDesktopFailure(t, err, 409)
+	if _, err := db.ExecContext(ctx, "UPDATE flash_targets SET present=0 WHERE id=?", save.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	flashEEPROMCall(t, db, other, "accept")
+}
