@@ -13,6 +13,23 @@
     persistent?: boolean;
     terminal_state?: TerminalState;
   }
+  type ActivityKind = 'ssh' | 'adb';
+  interface SessionActivity extends Omit<Session, 'kind'> {
+    title?: string;
+    status?: string;
+    started: number;
+    exit_code?: number | null;
+  }
+  interface DeviceEvent {action: string; detail?: string; ts: number; actor?: string}
+  interface ActivityActions {
+    isCurrent(): boolean;
+    openLive(entry: SessionActivity, kind: ActivityKind): void;
+    loadFiles(): Promise<string[]>;
+    openArchive(file: string, label: string): void;
+    fail(error: unknown): void;
+  }
+  interface ActivityProps {entry: SessionActivity; actions: ActivityActions}
+  interface ActivityState {pending: boolean; days?: string[]}
   interface View {
     key: string;
     serial?: string;
@@ -56,11 +73,95 @@
   }
 
   const global = browser as Window & {
-    DeckLabTerminalSessions: {create: typeof create};
+    DeckLabTerminalSessions: {create: typeof create; renderActivity: typeof renderActivity};
     DeckLabUI: {clientId: string};
   };
   const {h, render, Fragment} = global.preact;
   const {byId: $, fetch} = global.DeckLabUI;
+
+  const activityStates = new Map([['active','已连接'], ['closed','已关闭'], ['completed','已完成'],
+    ['interrupted','已中断'], ['unknown','结果未知']]);
+  const actionNames = new Map([
+    ['desktop-adb','远程桌面 · ADB'], ['desktop-connection','远程桌面 · 连接决策'],
+    ['identified','识别完成'], ['identify','识别请求'], ['identity-promoted','身份升级'],
+    ['identity-corrected','身份更正'], ['identity-confirmed','身份确认'], ['identity-conflict-resolved','解除身份冲突'],
+    ['boot-marker-initialized','初始化 /boot 标记'], ['rescue','串口自愈'], ['ssh-enable','启用 SSH'],
+    ['session-takeover','人工介入终端'], ['ssh-auto-config','自动配置 SSH'], ['switch-armed','准备更换设备'],
+    ['session-release','释放终端控制权'],
+  ]);
+
+  function ActivityMeta({timestamp, actor, result}: {timestamp: number; actor?: string; result?: string}) {
+    return h('div', {className:'activity-meta'},
+      h('span', {className:'actor'}, actor?.startsWith('device-agent/') ? '设备助手' : actor || 'service'),
+      h('span', null, ' · ' + new Date(timestamp * 1000).toLocaleString(document.documentElement.lang || undefined)
+        + (result ? ' · ' + result : '')));
+  }
+
+  class ActivityRow extends global.preact.Component<ActivityProps, ActivityState> {
+    state: ActivityState = {pending:false};
+    private firstDay = global.preact.createRef<HTMLButtonElement>();
+    private opening = false;
+
+    componentDidUpdate(_previous: ActivityProps, previous: ActivityState) {
+      if (this.state.days !== previous.days) this.firstDay.current?.focus();
+    }
+
+    private async open(kind: ActivityKind, prefix: string, label: string) {
+      const {entry, actions} = this.props;
+      if (entry.status === 'active') { actions.openLive(entry, kind); return; }
+      if (!actions.isCurrent() || this.opening) return;
+      this.opening = true;
+      this.setState({pending:true});
+      try {
+        const files = await actions.loadFiles();
+        if (!actions.isCurrent()) return;
+        const days = files.filter(file => file.startsWith(prefix) && /^\d{8}\.log$/.test(file.slice(prefix.length)))
+          .sort().reverse();
+        if (days.length === 1) actions.openArchive(days[0], label);
+        else this.setState({days});
+      } catch (error) {
+        if (!actions.isCurrent()) return;
+        this.opening = false;
+        this.setState({pending:false});
+        actions.fail(error);
+      }
+    }
+
+    render({entry, actions}: ActivityProps, {pending, days}: ActivityState) {
+      const kind = entry.sid.startsWith('adb') ? 'adb' : 'ssh';
+      const prefix = kind + '-' + entry.sid + '-';
+      const label = kind.toUpperCase() + ' 记录 · ' + (entry.actor || entry.sid);
+      const target = entry.title === 'USB ADB' ? entry.ip || entry.sid : entry.title || entry.ip || entry.sid;
+      const status = activityStates.get(entry.status || '') || entry.status || '';
+      const result = status + (Number.isInteger(entry.exit_code) ? ' · 退出码 ' + entry.exit_code : '');
+      return h('div', {className:'activity-row'},
+        h('div', {className:'activity-main'}, h('code', null, kind.toUpperCase() + ' · ' + target),
+          h(ActivityMeta, {timestamp:entry.started, actor:entry.actor, result}),
+          pending ? h('div', {className:'activity-files', role:'status'}, days
+            ? days.length ? days.map((file, index) => {
+              const date = file.slice(prefix.length, -4).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+              return h('button', {type:'button', key:file, ref:index === 0 ? this.firstDay : undefined,
+                onClick:() => { if (actions.isCurrent()) actions.openArchive(file, label + ' · ' + date); }}, date);
+            }) : '该会话没有可用日志' : null) : null),
+        h('button', {type:'button', disabled:pending, hidden:!!days?.length, onClick:() => this.open(kind, prefix, label)},
+          entry.status === 'active' ? '实时查看' : '查看记录'));
+    }
+  }
+
+  function renderActivity(page?: {sessions: SessionActivity[]; events: DeviceEvent[]; revision: string; actions: ActivityActions} | string) {
+    if (!page || typeof page === 'string') {
+      const message = page || null;
+      render(message, $('d-activity'));
+      render(message, $('d-events'));
+      return;
+    }
+    render(page.sessions.length ? page.sessions.map(entry =>
+      h(ActivityRow, {key:page.revision + ':' + entry.sid, entry, actions:page.actions})) : '尚无终端会话记录', $('d-activity'));
+    render(page.events.length ? page.events.map((entry, index) => h('div', {className:'activity-row', key:index},
+      h('div', {className:'activity-main'}, h('strong', null, actionNames.get(entry.action) || entry.action),
+        h(ActivityMeta, {timestamp:entry.ts, actor:entry.actor}),
+        entry.detail ? h('code', null, entry.detail) : null))) : '尚无关键操作记录', $('d-events'));
+  }
   const button = (id: string) => $(id) as HTMLButtonElement;
 
   function shared(kind: Session['kind']) { return kind === 'adb' || kind === 'ssh'; }
@@ -276,5 +377,5 @@
     return {renderTabs, renderControls, controllerName, takenOver: (sid: string) => takenOver.has(sid)};
   }
 
-  global.DeckLabTerminalSessions = {create};
+  global.DeckLabTerminalSessions = {create, renderActivity};
 })(window);

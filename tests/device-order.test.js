@@ -15,6 +15,7 @@ class Element {
   }
   set textContent(value) { this._text = String(value); this.children = []; }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
+  get parentElement() { return this.parentNode || null; }
   set innerHTML(value) { this.textContent = value; }
   appendChild(child) { return this.insertBefore(child,null); }
   insertBefore(child, before) {
@@ -60,6 +61,7 @@ prepareElements(Element);
 for (const event of ['click', 'mouseenter', 'mouseleave', 'focus', 'blur', 'change', 'input', 'pointermove', 'toggle']) Element.prototype['on' + event] = null;
 Element.prototype.title = '';
 Element.prototype.dateTime = '';
+Element.prototype.open = false;
 
 function dataKey(name) {
   return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
@@ -95,6 +97,11 @@ function harness(storage = new Map(), clock = Date) {
     return target.emit(name, {pointerType:'mouse', pointerId:1, isPrimary:true, button:0, clientX:x, clientY:y});
   }
   return { byId, controller, opened, usageHistory, storage, card, pointer, doc, grid, requests, bindUsbTopology: context.DeckLabDevices.bindUsbTopology,
+    renderWiring(key) {
+      const board = controller.find(key), host = byId('d-info');
+      context.DeckLabBoardLinks.renderDeviceInfo(host, board?.info, board?.links, controller.describeWiring(board));
+      return host.children[0]?.children[0];
+    },
     async poll(devices, warnings) { controller.poll(); requests.shift()({ devices, usb_serial_warnings:warnings }); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); },
     cards: () => byId('grid').children,
     order: () => byId('grid').children.filter(card => card.dataset.orderId).map(card => card.dataset.key),
@@ -362,7 +369,7 @@ test('download USB badges preserve serial-offline state and personal order acros
   await h.poll([board('A'), { ...download, usb_wiring:{flash:{state:'last_verified',path:'2-3.3'}} }]);
   assert.ok(!h.cards()[0].textContent.includes('USB 下载模式'));
   assert.doesNotMatch(h.cards()[0].textContent, /USB 接线|2-3\.3/);
-  assert.match(h.controller.renderWiring(h.controller.find('USB')).textContent, /刷机口 · 2-3\.3.*当前下载模式未核实/);
+  assert.match(h.renderWiring('USB').textContent, /刷机口 · 2-3\.3.*当前下载模式未核实/);
 });
 
 test('a powered-off Redfish system remains discoverable without claiming an active UART', async () => {
@@ -387,11 +394,11 @@ test('USB wiring labels distinguish a live path from registered and historical p
   }});
   await h.poll([pico, board('Other')]);
   assert.doesNotMatch(h.cards()[0].textContent, /USB 接线|3-4\.2/);
-  const wiring = h.controller.renderWiring(h.controller.find('Pico'));
+  const wiring = h.renderWiring('Pico');
   assert.match(wiring.textContent, /串口 · 3-4\.2.*ADB · 2-3\.3 · 仅登记.*刷机口 · 3-4\.4\.2.*当前下载模式未核实/);
   wiring.children[0].click();
   await h.poll([pico, board('Other')]);
-  assert.equal(h.controller.renderWiring(h.controller.find('Pico')).open, true);
+  assert.equal(h.renderWiring('Pico').open, true);
   assert.match(wiring.textContent, /USB 总线 3 › 主机端口 4 › 集线器端口 2全速 12 Mb\/s/);
   h.byId('device-search').value = '3-4.4.2';
   h.byId('device-search').emit('input');
@@ -403,7 +410,7 @@ test('a shared physical USB path stays in the same label when changing modes', a
   const device = (adb, flash, flashPath = '2-3.1') => board('CoM', {usb_wiring:{
     adb:{state:adb,path:'2-3.1'}, flash:{state:flash,path:flashPath,mode:'loader'}
   }});
-  const wiring = () => h.controller.renderWiring(h.controller.find('CoM'));
+  const wiring = () => h.renderWiring('CoM');
   const summary = () => wiring().children[0].textContent;
   await h.poll([device('verified', 'last_verified', '3-4.1')]);
   const inAdb = summary();

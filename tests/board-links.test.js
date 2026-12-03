@@ -4,11 +4,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {loadPreact} = require('./preact-dom');
 
 // Let the real language switcher visit the same text nodes that the list creates.
 class Element {
   constructor(tag) {
     this.tagName = tag;
+    this.localName = tag;
     this.nodeType = 1;
     this.childNodes = [];
     this.attrs = new Map();
@@ -21,9 +23,32 @@ class Element {
   }
   set innerHTML(value) { throw new Error('Link descriptions must be rendered as text'); }
   get children() { return this.childNodes.filter(node => node.nodeType === 1); }
-  appendChild(child) { child.parentElement = this; this.childNodes.push(child); }
+  get firstChild() { return this.childNodes[0] || null; }
+  get nextSibling() {
+    const siblings = this.parentNode?.childNodes;
+    return siblings?.[siblings.indexOf(this) + 1] || null;
+  }
+  get title() { return this.attrs.get('title'); }
+  set title(value) { this.attrs.set('title', value); }
+  appendChild(child) { this.insertBefore(child, null); }
+  insertBefore(child, before) {
+    if (child === before) return child;
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    if (child instanceof Element) child.parentElement = this;
+    const index = before ? this.childNodes.indexOf(before) : this.childNodes.length;
+    this.childNodes.splice(index, 0, child);
+    return child;
+  }
+  removeChild(child) {
+    this.childNodes.splice(this.childNodes.indexOf(child), 1);
+    child.parentNode = null;
+    if (child instanceof Element) child.parentElement = null;
+    return child;
+  }
   getAttribute(key) { return this.attrs.get(key) ?? null; }
   setAttribute(key, value) { this.attrs.set(key, value); }
+  removeAttribute(key) { this.attrs.delete(key); }
   closest() {
     if (this.attrs.has('data-i18n-ignore')) return this;
     return this.parentElement?.closest() ?? null;
@@ -32,15 +57,23 @@ class Element {
 
 const root = new Element('html');
 const env = {
-  document: {createElement: tag => new Element(tag), documentElement: root, querySelectorAll: () => []},
+  document: {createElementNS: (_, tag) => new Element(tag), documentElement: root, querySelectorAll: () => []},
   navigator: {language: 'zh-CN'},
   MutationObserver: class { observe() {} }, CustomEvent: class {}, dispatchEvent() {},
 };
 env.window = env;
+loadPreact(env);
+const createTextNode = env.document.createTextNode;
+env.document.createTextNode = value => Object.defineProperty(createTextNode(value), 'parentElement', {
+  get() { return this.parentNode; }
+});
 for (const name of ['board-links.js', 'i18n.js']) {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8'), env);
 }
-const {render} = env.DeckLabBoardLinks;
+function render(links) {
+  const host = new Element('div');
+  return env.DeckLabBoardLinks.renderDeviceInfo(host, {}, links) ? host.children[0] : null;
+}
 const links = Object.assign(Object.create({inherited_link: {state: 'connected'}}), {
   serial: {state: 'connected', capabilities: ['serial']}, adb: {state: 'observed'},
   fastboot: {state: 'configured'}, ssh: {state: 'last_seen'}, control: {state: 'offline'},

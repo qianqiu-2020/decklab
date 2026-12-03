@@ -51,6 +51,7 @@
     loadSessions: loadSessions, resize: function () { terminalView.resize(); }
   });
   var renderTabs = terminalSessions.renderTabs, terminalControllerName = terminalSessions.controllerName;
+  var renderActivity = window.DeckLabTerminalSessions.renderActivity;
   var deviceDirectory = window.DeckLabDevices.create({
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
@@ -394,8 +395,7 @@
     $('d-logs').textContent = '';
     sessionPage = 0; eventPage = 0;
     $('event-pager').hidden = $('activity-pager').hidden = true;
-    $('d-activity').textContent = '';
-    $('d-events').textContent = '';
+    renderActivity();
     terminalNavigation.renderFrequent('');
     loadActivity();
     taskUI.refresh();
@@ -792,17 +792,6 @@
     $(prefix + '-next').disabled = (page * ACTIVITY_PAGE_SIZE + count) >= total;
   }
 
-  function activityMeta(timestamp, actor, result) {
-    var line = document.createElement('div'); line.className = 'activity-meta';
-    var who = document.createElement('span'); who.className = 'actor';
-    who.textContent = actor?.startsWith('device-agent/') ? '设备助手' : actor || 'service';
-    var when = document.createElement('span');
-    when.textContent = ' · ' + new Date(timestamp * 1000).toLocaleString(document.documentElement.lang || undefined)
-      + (result ? ' · ' + result : '');
-    line.appendChild(who); line.appendChild(when);
-    return line;
-  }
-
   function loadActivity() {
     var ctx = terminalView.current;
     if (!isCurrent(ctx)) return;
@@ -818,84 +807,31 @@
       .then(function (r) { return r.json(); }).then(function (d) {
         if (!isCurrent(ctx) || seq !== ctx.activitySeq) return;
         if (!Array.isArray(d.sessions)) throw new Error(d.error || '返回数据不完整');
-        var box = $('d-activity');
-        box.textContent = '';
-        d.sessions.forEach(function (entry) {
-          var row = document.createElement('div'); row.className = 'activity-row';
-          var main = document.createElement('div'); main.className = 'activity-main';
-          var states = {active: '已连接', closed: '已关闭', completed: '已完成', interrupted: '已中断', unknown: '结果未知'};
-          var result = (states[entry.status] || entry.status || '') + (Number.isInteger(entry.exit_code) ? ' · 退出码 ' + entry.exit_code : '');
-          var kind = entry.sid.startsWith('adb') ? 'adb' : 'ssh';
-          var title = document.createElement('code');
-          title.textContent = kind.toUpperCase() + ' · ' + (entry.title === 'USB ADB' ? entry.ip || entry.sid : entry.title || entry.ip || entry.sid);
-          main.appendChild(title); main.appendChild(activityMeta(entry.started, entry.actor, result)); row.appendChild(main);
-          var button = document.createElement('button'); button.type = 'button';
-          button.textContent = entry.status === 'active' ? '实时查看' : '查看记录';
-          button.addEventListener('click', function () {
-            if (!isCurrent(ctx)) return;
-            if (entry.status === 'active') {
-              if (!sessions.some(function (s) { return s.sid === entry.sid; })) sessions.push(Object.assign({ kind: kind }, entry));
-              switchSession(entry.sid); return;
-            }
-            button.disabled = true;
-            var feedback = document.createElement('div');
-            feedback.className = 'activity-files'; feedback.setAttribute('role', 'status');
-            main.appendChild(feedback);
-            fetch('/api/logs?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || ''))
-              .then(function (r) { return r.json(); }).then(function (logs) {
-                if (!isCurrent(ctx) || seq !== ctx.activitySeq) return;
-                if (!Array.isArray(logs.files)) throw new Error(logs.error || '返回数据不完整');
-                var prefix = kind + '-' + entry.sid + '-';
-                var days = logs.files.map(function (file) { return file.name; }).filter(function (name) {
-                  return name.startsWith(prefix) && /^\d{8}\.log$/.test(name.slice(prefix.length));
-                }).sort().reverse();
-                var label = (kind === 'adb' ? 'ADB 记录 · ' : 'SSH 记录 · ') + (entry.actor || entry.sid);
-                if (days.length === 1) { openArchivedLog(ctx, days[0], label); return; }
-                if (!days.length) { feedback.textContent = '该会话没有可用日志'; return; }
-                days.forEach(function (file) {
-                  var day = file.slice(prefix.length, -4).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-                  var open = document.createElement('button'); open.type = 'button'; open.textContent = day;
-                  open.addEventListener('click', function () { openArchivedLog(ctx, file, label + ' · ' + day); });
-                  feedback.appendChild(open);
-                });
-                button.hidden = true; feedback.children[0].focus();
-              }).catch(function (error) {
-                if (!isCurrent(ctx) || seq !== ctx.activitySeq) return;
-                feedback.remove(); button.disabled = false;
-                $('d-status').textContent = '读取归档失败：' + error.message;
-              });
-          });
-          row.appendChild(button); box.appendChild(row);
-        });
-        if (!box.children.length) box.textContent = '尚无终端会话记录';
-        var sessionTotal = d.session_total === undefined ? d.sessions.length : d.session_total;
-        setPager('activity', sessionPage, sessionTotal, d.sessions.length);
-
-        var eventBox = $('d-events'); eventBox.textContent = '';
-        var actionNames = { 'desktop-adb': '远程桌面 · ADB', 'desktop-connection': '远程桌面 · 连接决策', identified: '识别完成', identify: '识别请求',
-          'identity-promoted': '身份升级', 'identity-corrected': '身份更正',
-          'identity-confirmed': '身份确认', 'identity-conflict-resolved': '解除身份冲突',
-          'boot-marker-initialized': '初始化 /boot 标记',
-          rescue: '串口自愈', 'ssh-enable': '启用 SSH', 'session-takeover': '人工介入终端',
-          'ssh-auto-config': '自动配置 SSH', 'switch-armed': '准备更换设备' };
-        actionNames['session-release'] = '释放终端控制权';
-        (d.events || []).forEach(function (entry) {
-          var row = document.createElement('div'); row.className = 'activity-row';
-          var main = document.createElement('div'); main.className = 'activity-main';
-          var action = document.createElement('strong'); action.textContent = actionNames[entry.action] || entry.action;
-          main.appendChild(action); main.appendChild(activityMeta(entry.ts, entry.actor));
-          if (entry.detail) {
-            var detail = document.createElement('code'); detail.textContent = entry.detail;
-            main.appendChild(detail);
+        var events = d.events || [];
+        function current() { return isCurrent(ctx) && seq === ctx.activitySeq; }
+        renderActivity({sessions:d.sessions, events:events, revision:ctx.gen + ':' + seq,
+          actions:{
+            isCurrent:current,
+            openLive:function (entry, kind) {
+              if (!isCurrent(ctx)) return;
+              if (!sessions.some(function (s) { return s.sid === entry.sid; })) sessions.push(Object.assign({kind:kind}, entry));
+              switchSession(entry.sid);
+            },
+            loadFiles:async function () {
+              var response = await fetch('/api/logs?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || ''));
+              var logs = await response.json();
+              if (!Array.isArray(logs.files)) throw new Error(logs.error || '返回数据不完整');
+              return logs.files.map(function (file) { return file.name; });
+            },
+            openArchive:function (file, label) { openArchivedLog(ctx, file, label); },
+            fail:function (error) { $('d-status').textContent = '读取归档失败：' + error.message; }
           }
-          row.appendChild(main); eventBox.appendChild(row);
         });
-        if (!eventBox.children.length) eventBox.textContent = '尚无关键操作记录';
-        var eventTotal = d.event_total === undefined ? (d.events || []).length : d.event_total;
-        setPager('event', eventPage, eventTotal, (d.events || []).length);
+        setPager('activity', sessionPage, d.session_total === undefined ? d.sessions.length : d.session_total, d.sessions.length);
+        setPager('event', eventPage, d.event_total === undefined ? events.length : d.event_total, events.length);
       }).catch(function (error) {
         if (!isCurrent(ctx) || seq !== ctx.activitySeq) return;
-        $('d-activity').textContent = $('d-events').textContent = '读取记录失败：' + error.message;
+        renderActivity('读取记录失败：' + error.message);
         $('activity-pager').hidden = $('event-pager').hidden = true;
       });
   }
@@ -1430,48 +1366,9 @@
     if (boardControl) boardControl.refresh(terminalView.current);
     if (desktop) desktop.refresh(terminalView.current);
     var box = $('d-info');
-    info = info || {};
     var selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
-    var wiring = deviceDirectory.renderWiring(selected);
-    var links = window.DeckLabBoardLinks.render(selected && selected.links);
-    if (!links && !wiring && !info.serial && !info.hostname && !(info.ips || []).length && !info.raw) {
-      box.hidden = true; $('b-info').disabled = true; return;
-    }
-    box.hidden = false; $('b-info').disabled = false;
-    box.textContent = '';
-    if (wiring) {
-      var connections = document.createElement('div');
-      connections.className = 'device-info-wiring';
-      connections.appendChild(wiring);
-      box.appendChild(connections);
-    }
-    if (links) box.appendChild(links);
-    var sources = { 'eeprom-onie': '板载 EEPROM（ONIE TLV 0x23）',
-      'uboot-injected': '板载 EEPROM（U-Boot 注入）',
-      'usb-link': 'USB 刷机线配对（编号由 USB 读取）',
-      'soc-sysfs': 'SoC / eFuse（内核只读接口）', 'device-tree': '开发板固件',
-      'boot-marker': '/boot 软件标记（随系统文件保留）',
-      'verified-correction': '管理员核实并更正', 'verified-manual': '管理员核实' };
-    [[info.identity_status === 'confirmed' ? '板卡序列号' : '候选身份编号', info.serial, true],
-     ['身份来源', sources[info.serial_source] || '', false],
-     ['身份状态', !info.serial ? '' : info.identity_status === 'confirmed' ? '已确认'
-       : '待确认（直接读取 EEPROM 或匹配厂商固件约定后自动确认）', false],
-     ['固件原始编号', info.reported_serial && info.reported_serial !== info.serial ? info.reported_serial : '', false],
-     ['主机名', info.hostname, false],
-     ['IP', (info.ips || []).join('   '), false], ['sshd', info.sshd, false],
-     ['识别时间', info.ts ? new Date(info.ts * 1000).toLocaleString('zh-CN') : '', false],
-     ['最近探测输出', info.raw || '', false]
-    ].forEach(function (r) {
-      if (!r[1]) return;
-      var d = document.createElement('div');
-      var k = document.createElement('span'); k.className = 'k'; k.textContent = r[0];
-      var v = document.createElement('span'); v.className = 'v' + (r[2] ? ' hi' : '');
-      if (r[0] === '最近探测输出') v.style.whiteSpace = 'pre-wrap';
-      if (['身份来源', '身份状态', '识别时间'].indexOf(r[0]) < 0) v.dataset.i18nIgnore = '';
-      v.textContent = r[1];
-      d.appendChild(k); d.appendChild(v);
-      box.appendChild(d);
-    });
+    var visible = window.DeckLabBoardLinks.renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory.describeWiring(selected));
+    box.hidden = $('b-info').disabled = !visible;
   }
   var identityAssociation = null;
   function closeIdentityAssociation() {

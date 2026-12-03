@@ -1,21 +1,6 @@
 // Device directory, filtering, polling and identity transitions.
 (function (global) {
   'use strict';
-  function addUsbRate(parent, translate, value, title, override) {
-    var rate = global.DeckLabBoardLinks.usbRate(translate, value, title, override);
-    var badge = document.createElement('small');
-    badge.className = 'usb-topology-link-speed';
-    badge.dataset.speedTier = rate.tier;
-    badge.dataset.i18nIgnore = '';
-    badge.textContent = rate.text;
-    if (rate.title) badge.title = rate.title;
-    parent.appendChild(badge);
-  }
-
-  function describeUsbPath(translate, path, windows) {
-    return global.DeckLabBoardLinks.describeUsbPath(translate, path, windows);
-  }
-
   function create(options) {
     var $ = options.byId, fetch = options.fetch, ago = options.age;
     var translate = global.DeckLabI18n ? global.DeckLabI18n.translate : function (value) { return value; };
@@ -360,96 +345,14 @@
       }
       return false;
     }
-    var wiringNames = { serial:'串口', adb:'ADB', flash:'刷机口' };
-    var wiringStates = { identified:'串口已识别', unidentified:'串口待识别',
-      verified:'已核实', registered:'仅登记', last_verified:'上次核实',
-      unverified:'待核实', ambiguous:'检测到多个刷机口' };
-
-    function knownWiringPath(row) {
-      return row && row.path && ['identified', 'verified', 'last_verified'].indexOf(row.state) >= 0;
-    }
-
-    function renderWiring(device) {
-      var wiring = device && device.usb_wiring || {};
-      var useAdbDataPort = wiring.adb?.state === 'verified' && wiring.adb.path &&
-        !['verified', 'ambiguous'].includes(wiring.flash?.state);
-      var kinds = Object.keys(wiringNames).filter(function (kind) {
-        return wiring[kind] && !(useAdbDataPort && kind === 'flash');
-      });
-      if (!kinds.length) return null;
+    function describeWiring(device) {
+      var rows = device?.usb_wiring;
+      if (!rows?.serial && !rows?.adb && !rows?.flash) return;
       var id = orderId(device);
-      var details = document.createElement('details'); details.className = 'dev-wiring';
-      details.open = wiringExpanded.has(id);
-      var summary = document.createElement('summary');
-      summary.addEventListener('click', function () {
-        if (details.open) wiringExpanded.delete(id);
-        else wiringExpanded.add(id);
-      });
-      var title = document.createElement('span'); title.className = 'dev-wiring-title';
-      title.textContent = 'USB 接线'; summary.appendChild(title);
-      var rows = document.createElement('dl');
-      var sharedDataPath = useAdbDataPort || (knownWiringPath(wiring.adb) && knownWiringPath(wiring.flash)
-        && wiring.adb.path === wiring.flash.path);
-      for (var kind of kinds) {
-        var row = wiring[kind], name = wiringNames[kind], state = wiringStates[row.state] || wiringStates.unverified;
-        var current = row.state === 'identified' || row.state === 'verified';
-        if (!(sharedDataPath && kind === 'flash')) {
-          var knownPath = knownWiringPath(row), location = row.path || row.device;
-          var tag = document.createElement('span'); tag.className = 'dev-wiring-tag' + (knownPath ? ' verified' : '');
-          var tagName = sharedDataPath && kind === 'adb' ? 'ADB / 刷机口' : name;
-          var pathState = row.state === 'unverified' ? '未记录位置' : state;
-          tag.textContent = [tagName, location, knownPath || current && location ? '' : pathState]
-            .filter(Boolean).join(' · ');
-          tag.title = tag.textContent;
-          summary.appendChild(tag);
-        }
-
-        var term = document.createElement('dt');
-        term.textContent = useAdbDataPort && kind === 'adb' ? 'ADB / 刷机口' : name;
-        rows.appendChild(term);
-        var description = document.createElement('dd'); rows.appendChild(description);
-        var status = document.createElement('strong');
-        if (row.state === 'last_verified') {
-          state = kind === 'adb' ? '已记录位置 · 当前 ADB 未核实' : '已记录位置 · 当前下载模式未核实';
-        }
-        status.textContent = [state, row.device, current && row.mode && row.mode !== 'unknown' && row.mode]
-          .filter(Boolean).join(' · ');
-        description.appendChild(status);
-        var pathText = describeUsbPath(translate, row.path, false);
-        if (pathText) {
-          var tree = document.createElement('span'); tree.className = 'dev-wiring-path';
-          tree.textContent = pathText;
-          description.appendChild(tree);
-          if (row.speed_mbps > 0) addUsbRate(description, translate, row.speed_mbps, '当前协商速率');
-        } else if (current) {
-          var unavailable = document.createElement('span');
-          unavailable.textContent = '上位机 USB 位置不可用'; description.appendChild(unavailable);
-        }
-        if (row.attachment) {
-          var attachment = document.createElement('code');
-          attachment.textContent = row.attachment; description.appendChild(attachment);
-        }
-      }
-      details.appendChild(summary); details.appendChild(rows);
-      if (!useAdbDataPort && wiring.flash && wiring.flash.state === 'unverified') {
-        var hint = document.createElement('p');
-        hint.textContent = '进入下载模式后，在刷机工作区检测并核实刷机口。';
-        details.appendChild(hint);
-      }
-      if (wiring.adb && device.serial && device.connection_id) {
-        var buttons = document.createElement('div'); buttons.className = 'dev-wiring-actions';
-        var check = wiringChecks.get(device.connection_id);
-        var verify = document.createElement('button'); verify.type = 'button';
-        verify.disabled = !!(check && check.pending);
-        verify.textContent = verify.disabled ? '正在核实 ADB…' : '核实 ADB';
-        verify.addEventListener('click', function () { checkAdbWiring(device); });
-        buttons.appendChild(verify); details.appendChild(buttons);
-        if (check && check.error) {
-          var error = document.createElement('p'); error.setAttribute('role', 'status');
-          error.textContent = check.error; details.appendChild(error);
-        }
-      }
-      return details;
+      return {id:id, rows:rows, expanded:wiringExpanded.has(id), translate:translate,
+        setExpanded:function (open) { if (open) wiringExpanded.add(id); else wiringExpanded.delete(id); },
+        check:wiringChecks.get(device.connection_id),
+        verify:rows.adb && device.serial && device.connection_id ? function () { checkAdbWiring(device); } : undefined};
     }
 
     function checkAdbWiring(device) {
@@ -738,7 +641,7 @@
       selectionChanged: function (key) { selKey = key; requestedDevice = ''; },
       rememberInfo: function (board) { lastInfoIdentity = infoFingerprint(board); },
       renderUsageHistory: renderUsageHistory,
-      renderWiring: renderWiring,
+      describeWiring: describeWiring,
       advanceOwnership: function () { ownershipRevision++; },
       find: function (key) { return lastDevices.find(function (board) { return board.key === key; }); }
     };
