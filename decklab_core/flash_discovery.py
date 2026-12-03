@@ -16,6 +16,7 @@ from .flash_snapshot import plan_flash_snapshot
 from .models import Board
 from .storage import IdentityError
 from .tasks import TaskError
+from .uart_native import UartDiscoveryError, native_linux_download_ports
 
 
 def executor_command():
@@ -34,12 +35,44 @@ def _encoded(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
 
 
-def download_ports(adb_port, sys_usb=Path('/sys/bus/usb/devices')):
-    """Use Linux's reciprocal USB 2/3 peer link when one socket has two addresses."""
-    def numeric(path):
-        return [int(part) for part in path.replace('-', '.').split('.')]
+def _valid_usb_port(port):
+    return isinstance(port, list) and 2 <= len(port) <= 16 and all(
+        type(hop) is int and 1 <= hop <= (65535 if index == 0 else 255)
+        for index, hop in enumerate(port))
 
-    ports = [numeric(adb_port)]
+
+def _numeric_usb_port(path):
+    if (not isinstance(path, str) or len(path) > 65
+            or not re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*', path)):
+        return None
+    port = [int(part) for part in path.replace('-', '.').split('.')]
+    return port if _valid_usb_port(port) else None
+
+
+def download_ports(adb_port, sys_usb=Path('/sys/bus/usb/devices')):
+    """Resolve known Fastboot paths from the platform's verified ADB binding."""
+    from .board_cases import WINDOWS_ADB_BINDING
+    if isinstance(adb_port, str) and WINDOWS_ADB_BINDING.fullmatch(adb_port):
+        # A Windows ADB board key carries no Fastboot USB address. The
+        # generation scan must require a new device and an exact UART echo.
+        return []
+    original = _numeric_usb_port(adb_port)
+    if original is None:
+        raise TaskError('已核实的 ADB 接线位置无效，请重新检测', 409)
+    try:
+        ports = native_linux_download_ports(sys_usb, adb_port)
+    except UartDiscoveryError as error:
+        raise TaskError(str(error), 503) from error
+    if ports is not None:
+        if (not 1 <= len(ports) <= 2 or not all(_valid_usb_port(port) for port in ports)
+                or ports[0] != original or len(ports) == 2 and ports[1] == original):
+            raise TaskError('本机设备发现组件返回了无效的下载口', 502)
+        return ports
+    return _legacy_download_ports(adb_port, original, sys_usb)
+
+
+def _legacy_download_ports(adb_port, original, sys_usb):
+    ports = [original]
     bus, _, path = adb_port.partition('-')
     upstream, separator, port = path.rpartition('.')
     hub = bus + '-' + (upstream if separator else '0')
@@ -55,7 +88,10 @@ def download_ports(adb_port, sys_usb=Path('/sys/bus/usb/devices')):
                 suffix = re.fullmatch(r'(?:usb' + match[1] + '|' + re.escape(parent) +
                                       r')-port([1-9][0-9]*)', peer.name) if match else None
                 if suffix and peer != entry:
-                    ports.append(numeric(match[1] + '-' + (match[2] + '.' if match[2] != '0' else '') + suffix[1]))
+                    path = match[1] + '-' + (match[2] + '.' if match[2] != '0' else '') + suffix[1]
+                    companion = _numeric_usb_port(path)
+                    if companion is not None and companion != original:
+                        ports.append(companion)
         except (OSError, RuntimeError):
             pass  # A missing or unstable kernel link leaves the original port as the only candidate.
     return ports
@@ -73,9 +109,7 @@ def _selector(value):
     if not isinstance(value, dict):
         raise TaskError('flashing discovery returned an invalid USB selector', 502)
     ports = value.get('port_path')
-    if (not isinstance(ports, list) or not 2 <= len(ports) <= 16
-            or any(type(port) is not int or not 1 <= port <= (65535 if index == 0 else 255)
-                   for index, port in enumerate(ports))):
+    if not _valid_usb_port(ports):
         raise TaskError('flashing discovery did not return a fixed physical USB path', 502)
     result = {'port_path': list(ports)}
     for key in ('vendor_id', 'product_id', 'usb_address'):
@@ -279,7 +313,8 @@ class FlashDiscovery:
             return None
         return {key: matches[0][key] for key in ('serial', 'target_id', 'target_generation')}
 
-    def wait_for_download(self, serial, ports, previous, context, *, actor, client_id):
+    def wait_for_download(self, serial, ports, previous, context, *, actor, client_id,
+                          expected_console_connection=None):
         """Prefer the verified socket and require a serial echo on a different path."""
         deadline = time.monotonic() + 15
         while True:
@@ -292,7 +327,7 @@ class FlashDiscovery:
             matches = [target for target in fresh if target['usb']['port_path'] in ports]
             if len(matches) > 1:
                 raise TaskError('同一 USB 插座出现多个下载目标，无法确认当前板卡', 409)
-            if not matches and time.monotonic() < deadline:
+            if not matches and (ports or len(fresh) != 1) and time.monotonic() < deadline:
                 context.cancelled.wait(.25)
                 continue
             alternate_path = not matches
@@ -302,7 +337,8 @@ class FlashDiscovery:
             context.check()
             verified = self.probe(target['target_id'], target['target_generation'], actor=actor,
                                   client_id=client_id, require_identity=serial,
-                                  require_console_link=alternate_path)
+                                  require_console_link=alternate_path,
+                                  expected_console_connection=expected_console_connection)
             if verified['mode'] == 'bootrom' and verified['supported']:
                 verified = self._identify_download(verified, serial, context, actor, client_id)
             link = verified['console_link'] or {}
@@ -310,6 +346,8 @@ class FlashDiscovery:
                     or link.get('state') in ('ambiguous', 'mismatch')):
                 raise TaskError(verified.get('reason') or 'USB flash target is not ready', 409)
             return {key: verified[key] for key in ('serial', 'target_id', 'target_generation')}
+        if not ports:
+            raise TaskError('控制器已确认请求，但未发现唯一的新下载设备', 409)
         raise TaskError('控制器已确认请求，但已核实的 USB 端口未出现新的下载设备', 409)
 
     def _identify_download(self, target, serial, context, actor, client_id):
@@ -457,7 +495,7 @@ class FlashDiscovery:
             target_id=row['id'], target_generation=row['generation'])
 
     def probe(self, target_id, generation, *, actor='web', client_id='', expected_serial=None,
-              require_identity=None, require_console_link=False):
+              require_identity=None, require_console_link=False, expected_console_connection=None):
         if not isinstance(generation, str) or not generation:
             raise TaskError('USB target generation is required')
         self.refresh()
@@ -476,7 +514,8 @@ class FlashDiscovery:
                 with maintenance.inspect_target_scope(target_id, generation, serial, resources, actor, client_id):
                     row, pending_bind = self._probe_locked(row, data, target_id, generation, resources,
                                                            maintenance, links, token, actor, client_id,
-                                                           require_identity, require_console_link)
+                                                           require_identity, require_console_link,
+                                                           expected_console_connection)
         finally:
             if token:
                 links.cancel(token)
@@ -486,7 +525,7 @@ class FlashDiscovery:
         return self.public(row)
 
     def _probe_locked(self, row, data, target_id, generation, resources, maintenance, links, token,
-                      actor, client_id, require_identity, require_console_link):
+                      actor, client_id, require_identity, require_console_link, expected_console_connection):
         pending_bind = None
         try:
             if token:
@@ -517,6 +556,9 @@ class FlashDiscovery:
         link, console = self._link_document(echoed, serial)
         if require_console_link and (not link or link['state'] != 'linked' or link['serial'] != require_identity):
             raise TaskError('下载设备换了 USB 路径，原板串口没有返回唯一匹配的识别回显', 409)
+        if expected_console_connection is not None and (
+                not link or link.get('connection_id') != expected_console_connection):
+            raise TaskError('下载设备的串口连接已变化，请重新检测', 409)
         if serial:
             duplicate = any(other['id'] != row['id'] and other['present'] and other['serial'] == serial
                             for other in self._rows())

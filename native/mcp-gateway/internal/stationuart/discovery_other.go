@@ -15,3 +15,7 @@ func linuxMatch(_, _ string, _ [3]uint64) (bool, error) {
 func linuxUSB(_ string) (linuxUSBInventory, error) {
 	return linuxUSBInventory{}, errors.New("USB sysfs discovery requires Linux")
 }
+
+func linuxDownloadPorts(_, _ string) ([][]int, error) {
+	return nil, errors.New("USB sysfs discovery requires Linux")
+}

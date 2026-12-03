@@ -54,6 +54,28 @@ class HardwareConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 HardwareBook(document)
 
+    def test_download_ports_rejects_invalid_native_replies(self):
+        from decklab_core.flash_discovery import download_ports
+
+        for reply in ([[3, 2]], [[4, 1], [3, 256]], [[4, 1], [4, 1]],
+                      [[4, 1], [3, True]], [[4, 1], [3, 2], [2, 1]]):
+            with self.subTest(reply=reply), \
+                    mock.patch('decklab_core.flash_discovery.native_linux_download_ports', return_value=reply), \
+                    self.assertRaises(TaskError) as error:
+                download_ports('4-1')
+            self.assertEqual(error.exception.status, 502)
+
+    def test_download_ports_never_turns_windows_usb_identity_into_libusb_address(self):
+        from decklab_core.flash_discovery import download_ports
+
+        with mock.patch('decklab_core.flash_discovery.native_linux_download_ports') as native:
+            self.assertEqual(download_ports('win-' + 'cafe' * 8), [])
+            for malformed in ('win-' + 'x' * 32, '1-256', '65536-1', '1-2.0', '1-2?'):
+                with self.subTest(malformed=malformed), self.assertRaises(TaskError) as error:
+                    download_ports(malformed)
+                self.assertEqual(error.exception.status, 409)
+            native.assert_not_called()
+
     def test_agent_policy_and_literal_argument_expansion(self):
         book = HardwareBook({'boards': {'SN': {'reset': {'argv': [sys.executable, '{serial}', '{device}', '{port}']}}}})
         with self.assertRaises(TaskError) as failure:
@@ -240,6 +262,59 @@ class HardwareTaskTests(unittest.TestCase):
             self.assertEqual(self.finish(self.actions.start(payload, self.device, actor))['id'], complete['id'])
             self.assertEqual(sent.call_count, 2)
         self.assertEqual([call['device']['port_path'] for call in executor.discoveries if call['probe']], [[1, 4], [1, 4]])
+        self.assertFalse(executor.executions)
+
+    def test_enter_download_with_windows_binding_uses_fresh_usb_and_matching_console(self):
+        from types import SimpleNamespace
+        from decklab_core.board_ownership import ownership_for
+        from test_flash_discovery_integration import FakeDiscoveryExecutor, usb_candidate
+
+        serial, actor = self.device.serial, 'fixture-agent'
+        command = {'argv': [sys.executable, '-c', 'pass'], 'allow_agent': True}
+        self.manager.hardware = HardwareBook({'boards': {serial: {'enter-download': command}}})
+        executor = self.manager.flash_executor = FakeDiscoveryExecutor()
+        self.manager.flash_discovery_argv = (sys.executable,)
+        executor.candidates = [usb_candidate(port=(1, 5), serial='BOARD-PRESENT-42', strong=True)]
+        links = self.manager.console_links = mock.Mock()
+        links.start.return_value = 'fixture-echo'
+        ownership = ownership_for(self.manager)
+        lease = ownership.claim(serial, actor, ttl=90)['execution_lease']
+        binding = {'serial': serial, 'connection_id': self.device.connection_id, 'usb_port': 'win-' + 'cafe' * 8}
+
+        def control(argv, timeout, check, cleanup_failed, outcome=None):
+            check()
+            outcome('issued')
+            candidate = usb_candidate(port=(3, 1), serial=serial, strong=True)
+            candidate['link_sent'] = True
+            executor.candidates.append(candidate)
+            outcome('acknowledged')
+            return {'exit_code': 0, 'duration_ms': 1}
+
+        clock = SimpleNamespace(monotonic=mock.Mock(side_effect=[0, 0]), time=time.time)
+        with ownership.scope(actor, proof=lease), \
+                mock.patch('decklab_core.board_cases.adb_binding', return_value=binding), \
+                mock.patch('decklab_core.hardware.run_command', side_effect=control) as sent, \
+                mock.patch('decklab_core.flash_discovery.time', clock):
+            payload = {'kind': 'hardware-enter-download', 'connection_id': self.device.connection_id,
+                       'request_id': 'fixture-win-download', 'resolve_flash_target': True}
+            links.finish.return_value = [SimpleNamespace(serial=serial, connection_id='other', by_path='uart')]
+            failed = self.finish(self.actions.start(payload, self.device, actor))
+            self.assertEqual(failed['state'], 'failed', failed)
+            self.assertIn('串口连接已变化', failed['error'])
+            self.assertNotIn('flash_target', failed['result'])
+            self.assertIsNone(self.manager.flash_discovery.current_for_board(serial))
+            self.assertFalse(executor.executions)
+            executor.candidates.pop()
+
+            links.finish.return_value[0].connection_id = self.device.connection_id
+            payload['request_id'] = 'fixture-win-download-new'
+            result = self.finish(self.actions.start(payload, self.device, actor))
+            self.assertEqual(result['state'], 'completed', result)
+            self.assertEqual(result['outcome'], 'observed')
+            self.assertEqual(result['result']['flash_target']['serial'], serial)
+            self.assertEqual(sent.call_count, 2)
+        self.assertEqual([entry['device']['port_path'] for entry in executor.discoveries if entry['probe']],
+                         [[3, 1], [3, 1]])
         self.assertFalse(executor.executions)
 
     def test_exclusive_command_uses_handoff_inside_task_lease(self):

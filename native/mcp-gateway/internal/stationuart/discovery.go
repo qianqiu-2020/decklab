@@ -41,6 +41,7 @@ type WindowsPort struct {
 
 type request struct {
 	USBProtocols     bool                    `json:"usb_protocols"`
+	USBPort          string                  `json:"usb_port"`
 	Mode             string                  `json:"mode"`
 	Directory        string                  `json:"directory"`
 	Preferred        []string                `json:"preferred"`
@@ -57,6 +58,7 @@ type response struct {
 	Version            int                  `json:"version"`
 	WindowsUSB         *windowsUSBInventory `json:"windows_usb,omitempty"`
 	LinuxUSB           *linuxUSBInventory   `json:"linux_usb,omitempty"`
+	DownloadPorts      *[][]int             `json:"download_ports,omitempty"`
 	WindowsEnumeration bool                 `json:"windows_enumeration,omitempty"`
 	Ports              []Port               `json:"ports"`
 	Matches            bool                 `json:"matches"`
@@ -147,6 +149,10 @@ func resolve(req request) (response, error) {
 		var observation linuxUSBInventory
 		observation, err = linuxUSB(req.Directory)
 		result.LinuxUSB = &observation
+	case "linux-download-ports":
+		var ports [][]int
+		ports, err = linuxDownloadPorts(req.Directory, req.USBPort)
+		result.DownloadPorts = &ports
 	case "linux-match":
 		result.Matches, err = linuxMatch(req.Directory, req.Key, req.Identity)
 	case "windows-usb":

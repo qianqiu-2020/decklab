@@ -173,6 +173,22 @@ def native_linux_usb(directory):
     return _native_usb('linux-usb', 'linux_usb', directory=os.path.abspath(directory))
 
 
+def native_linux_download_ports(directory, usb_port):
+    if not sys.platform.startswith('linux'):
+        return None
+    binary = station_gateway()
+    if binary is None:
+        return None
+    result = _worker.request(binary, {'mode': 'linux-download-ports',
+                                     'directory': os.path.abspath(directory), 'usb_port': usb_port})
+    if 'download_ports' not in result and result.get('error') == 'UART discovery unavailable':
+        return None  # Older gateways used by a compatible collector.
+    ports = result.get('download_ports')
+    if 'error' in result or not isinstance(ports, list):
+        raise UartDiscoveryError('本机设备发现组件未能核实下载口')
+    return ports
+
+
 def native_windows_usb(*, include_protocols):
     if sys.platform != 'win32':
         return None
