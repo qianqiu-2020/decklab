@@ -292,6 +292,7 @@ class NativeRegistryOwner:
             raise TaskError(_ERRORS[400], 400) from None
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'board-case-library': MAX_BOARD_STATE,
+                 'terminal-journal': MAX_BOARD_STATE, 'terminal-audit': 192 << 10,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
                  'control-download': MAX_FLASH_PROBE,
@@ -651,6 +652,16 @@ class NativeRegistryOwner:
     def terminal_journal(self, action, *, mutates=False, **fields):
         self._require_board_runtime()
         return self._call('terminal-journal', dict(fields, action=action), mutates=mutates).get('terminal')
+
+    def terminal_audit(self, action, **fields):
+        self._require_board_runtime()
+        reply = self._call('terminal-audit', dict(fields, action=action),
+                           mutates=action in ('prepare', 'record')).get('terminal_audit')
+        if not isinstance(reply, dict):
+            if action == 'record':
+                raise RegistryOutcomeUnknown(None, 'terminal-audit')
+            raise _unavailable()
+        return reply
 
     def flash_observation(self, action, **params):
         self._require_board_runtime()

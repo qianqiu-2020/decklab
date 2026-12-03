@@ -19,6 +19,7 @@ const MaxRegistryRequestBytes = 8192
 const MaxBoardRegistryRequestBytes = 73728
 const maxFlashObservationRequestBytes = 128 << 10
 const maxFlashProbeRequestBytes = 1 << 20
+const maxTerminalAuditRequestBytes = 192 << 10
 
 // An archive preparation result may include up to 8 MiB of executor data.
 const maxImageTaskRequestBytes = 9 << 20
@@ -54,24 +55,25 @@ type registryReply struct {
 	Stopped          *bool  `json:"stopped,omitempty"`
 	IdentityConflict *bool  `json:"identity_conflict,omitempty"`
 	*boardLeaseReply
-	BoardMatch       *boardRequestMatchReply `json:"-"`
-	Directory        *boardDirectoryReply    `json:"directory,omitempty"`
-	CaseLibrary      *boardCaseLibraryReply  `json:"board_case_library,omitempty"`
-	Preferences      *devicePreferencesReply `json:"device_preferences,omitempty"`
-	Identity         *boardIdentityReply     `json:"identity,omitempty"`
-	Activity         *stationActivity        `json:"activity,omitempty"`
-	Artifact         *artifactJournalReply   `json:"artifact_journal,omitempty"`
-	Usage            *boardUsageReply        `json:"board_usage,omitempty"`
-	Terminal         *terminalJournalReply   `json:"terminal,omitempty"`
-	Login            *boardSSHLogin          `json:"board_ssh_login,omitempty"`
-	FlashObservation *flashObservationReply  `json:"flash_observation,omitempty"`
-	FlashProbe       *flashProbeReply        `json:"flash_probe,omitempty"`
-	TitanxEvidence   *titanxEvidenceReply    `json:"titanx_evidence,omitempty"`
-	FlashPrepare     *flashPrepareReply      `json:"flash_prepare,omitempty"`
-	FlashPreview     *flashPreviewReply      `json:"flash_preview,omitempty"`
-	ControlDownload  *controlDownloadReply   `json:"control_download,omitempty"`
-	ImageDownload    *imageDownloadReply     `json:"image_download,omitempty"`
-	ImagePrepare     *imagePrepareReply      `json:"image_prepare,omitempty"`
+	BoardMatch       *boardRequestMatchReply  `json:"-"`
+	Directory        *boardDirectoryReply     `json:"directory,omitempty"`
+	CaseLibrary      *boardCaseLibraryReply   `json:"board_case_library,omitempty"`
+	Preferences      *devicePreferencesReply  `json:"device_preferences,omitempty"`
+	Identity         *boardIdentityReply      `json:"identity,omitempty"`
+	Activity         *stationActivity         `json:"activity,omitempty"`
+	Artifact         *artifactJournalReply    `json:"artifact_journal,omitempty"`
+	Usage            *boardUsageReply         `json:"board_usage,omitempty"`
+	Terminal         *terminalJournalReply    `json:"terminal,omitempty"`
+	TerminalAudit    *terminalInputAuditReply `json:"terminal_audit,omitempty"`
+	Login            *boardSSHLogin           `json:"board_ssh_login,omitempty"`
+	FlashObservation *flashObservationReply   `json:"flash_observation,omitempty"`
+	FlashProbe       *flashProbeReply         `json:"flash_probe,omitempty"`
+	TitanxEvidence   *titanxEvidenceReply     `json:"titanx_evidence,omitempty"`
+	FlashPrepare     *flashPrepareReply       `json:"flash_prepare,omitempty"`
+	FlashPreview     *flashPreviewReply       `json:"flash_preview,omitempty"`
+	ControlDownload  *controlDownloadReply    `json:"control_download,omitempty"`
+	ImageDownload    *imageDownloadReply      `json:"image_download,omitempty"`
+	ImagePrepare     *imagePrepareReply       `json:"image_prepare,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -106,6 +108,7 @@ type boardRegistryHandlers struct {
 	boardLogin      func(context.Context, string) (*boardSSHLogin, error)
 	usage           func(context.Context, boardUsageRequest) (boardUsageReply, error)
 	terminal        func(context.Context, terminalJournalRequest) (terminalJournalReply, error)
+	terminalAudit   func(context.Context, terminalInputAuditRequest) (terminalInputAuditReply, error)
 	observeFlash    func(context.Context, flashObservationRequest) (flashObservationReply, error)
 	probeFlash      func(context.Context, flashProbeRequest) (flashProbeReply, error)
 	titanxEvidence  func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
@@ -138,17 +141,23 @@ func ServeDesktopRegistry(ctx context.Context, input io.Reader, output io.Writer
 
 // ServeBoardRegistry allows the bounded board task and local lease transactions
 // only after the owner has pinned its registry and finished RecoverBoard.
-func ServeBoardRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
-	return serveTaskRegistry(ctx, input, output, conn, false, true)
+func ServeBoardRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn, config ...TerminalAuditConfig) error {
+	return serveTaskRegistry(ctx, input, output, conn, false, true, config...)
 }
 
 // ServeStationRegistry exposes both runtime task families on the same connection.
-func ServeStationRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
-	return serveTaskRegistry(ctx, input, output, conn, true, true)
+func ServeStationRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn, config ...TerminalAuditConfig) error {
+	return serveTaskRegistry(ctx, input, output, conn, true, true, config...)
+}
+
+// TerminalAuditConfig is supplied only by the owner of the local registry path.
+type TerminalAuditConfig struct {
+	Directory string
+	PerBoard  bool
 }
 
 func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn,
-	desktopEnabled, boardEnabled bool) error {
+	desktopEnabled, boardEnabled bool, config ...TerminalAuditConfig) error {
 	if conn == nil {
 		return errors.New("registry owner connection required")
 	}
@@ -247,6 +256,11 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			downloadControl: func(ctx context.Context, request controlDownloadRequest) (controlDownloadReply, error) {
 				return controlDownloadJournal(ctx, conn, request)
 			},
+		}
+		if len(config) == 1 {
+			audit := newTerminalInputAudit(conn, config[0].Directory, config[0].PerBoard)
+			defer audit.close()
+			board.terminalAudit = audit.handle
 		}
 	}
 	if desktopEnabled && boardEnabled {
@@ -372,6 +386,8 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
+			case "terminal-audit":
+				requestLimit = maxTerminalAuditRequestBytes
 			case "flash-probe", "control-download":
 				requestLimit = maxFlashProbeRequestBytes
 			}
@@ -778,6 +794,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		result, err := board.terminal(ctx, req.terminalJournalRequest)
 		if err == nil {
 			reply.Terminal = &result
+		}
+		return mutationReply(ctx, reply, err)
+	case "terminal-audit":
+		var req struct {
+			registryHeader
+			terminalInputAuditRequest
+		}
+		if board == nil || board.terminalAudit == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.terminalAudit(ctx, req.terminalInputAuditRequest)
+		if err == nil {
+			reply.TerminalAudit = &result
 		}
 		return mutationReply(ctx, reply, err)
 	case "accept-transfer":

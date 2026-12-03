@@ -105,6 +105,56 @@ func TestTerminalInputLegacyRecordsFilteredCommandsAndAudit(t *testing.T) {
 	}
 }
 
+func TestTerminalSessionHistoryKeepsOriginalActorAndCredentialRevision(t *testing.T) {
+	audit := terminalAuditFixture(t, 16, false)
+	conn := audit.main
+	terminalAuditExec(t, conn, "CREATE TABLE sessions(sid TEXT PRIMARY KEY,serial,actor,title,ip,started,ended,status,completed,exit_code)")
+	terminalAuditExec(t, conn, "CREATE TABLE ssh_credentials(serial TEXT PRIMARY KEY,ssh_user,ssh_password,revision)")
+	terminalAuditExec(t, conn, "CREATE TABLE identity_conflicts(serial TEXT PRIMARY KEY)")
+	terminalAuditExec(t, conn, "CREATE TABLE connection_identities(connection_id TEXT PRIMARY KEY,serial)")
+	terminalAuditExec(t, conn, "INSERT INTO boards VALUES('TERMINAL-BOARD',1)")
+	terminalAuditExec(t, conn, "INSERT INTO connection_identities VALUES('attachment-1','TERMINAL-BOARD')")
+	request := terminalJournalRequest{
+		Action: "open", Serial: "TERMINAL-BOARD", SID: "ssh111111111111111111111111",
+		Actor: "agent-fixture", Title: "Board terminal", Address: "192.0.2.15",
+	}
+	if _, err := terminalJournal(t.Context(), conn, request); err != nil {
+		t.Fatal(err)
+	}
+	completed, code := true, 3
+	request.Action, request.Completed, request.ExitCode, request.Actor = "result", &completed, &code, "web"
+	if _, err := terminalJournal(t.Context(), conn, request); err == nil {
+		t.Fatal("a different actor recorded the session result")
+	}
+	request.Actor = "agent-fixture"
+	if _, err := terminalJournal(t.Context(), conn, request); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := terminalJournal(t.Context(), conn, terminalJournalRequest{Action: "close", SID: request.SID}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := terminalJournal(t.Context(), conn, terminalJournalRequest{
+		Action: "history", Serial: request.Serial, Kind: "ssh", Limit: 8,
+	})
+	if err != nil || page.History == nil || page.History.SessionTotal != 1 {
+		t.Fatalf("could not read original session: %+v %v", page, err)
+	}
+	session := page.History.Sessions[0]
+	if session.Ended == nil || session.Status != "completed" || session.Actor != request.Actor ||
+		session.ExitCode == nil || *session.ExitCode != code {
+		t.Fatalf("unexpected archived session: %+v", session)
+	}
+	revision := int64(0)
+	login := terminalJournalRequest{Action: "save-login", Serial: request.Serial, ConnectionID: "attachment-1",
+		User: "fixture-user", Password: "synthetic-only", Revision: &revision}
+	for _, want := range []bool{true, false} {
+		reply, err := terminalJournal(t.Context(), conn, login)
+		if err != nil || reply.Changed == nil || *reply.Changed != want {
+			t.Fatalf("credential revision check want %t: %+v %v", want, reply, err)
+		}
+	}
+}
+
 func TestTerminalInputShardMergeRenamedBoardAndOpaqueTicket(t *testing.T) {
 	audit := terminalAuditFixture(t, 17, true)
 	legacy := newTerminalInputAudit(audit.main, filepath.Dir(audit.files.directory), false)

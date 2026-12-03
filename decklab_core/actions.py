@@ -17,7 +17,7 @@ from .hardware import ACTIONS, host_adapter
 from .terminal_backend import SharedTerminal, control_session, screen_for
 from .session_base import SessionBase
 from .native_terminal_journal import terminal_journal
-from .tasks import RegistryOutcomeUnknown, RegistryUnavailable
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
 
 def valid_client_id(client_id):
@@ -318,7 +318,7 @@ class DeviceActions:
                     return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
                 try:
                     audit = d.prepare_input_audit()
-                except (OSError, sqlite3.Error):
+                except (OSError, sqlite3.Error, TaskError):
                     return response(503, {'ok': False, 'code': 'input-audit-unavailable',
                                           'error': '无法打开终端输入审计，命令尚未发送。'})
                 ok, err = d.send(text)
@@ -330,6 +330,12 @@ class DeviceActions:
                     return self._session_control_conflict(s, 403)
                 if not control_session(s, actor, transactions_for(d).client_id):
                     return self._session_control_conflict(s)
+                if self.manager.store is None:
+                    try:
+                        audit = d.prepare_input_audit()
+                    except (OSError, sqlite3.Error, TaskError):
+                        return response(503, {'ok': False, 'code': 'input-audit-unavailable',
+                                              'error': '无法打开终端输入审计，命令尚未发送。'})
                 ok = (s.write(text, actor=actor, client_id=transactions_for(d).client_id)
                       if isinstance(s, SessionBase) else s.write(text))
                 err = ''
@@ -339,7 +345,7 @@ class DeviceActions:
                         d.record_input(sid, actor, text)
                     else:
                         d.record_input(sid, actor, text, audit=audit)
-                except (OSError, sqlite3.Error):
+                except (OSError, sqlite3.Error, TaskError):
                     return response(503, {'ok': False, 'code': 'input-audit-unconfirmed',
                                           'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})
             return response(200 if ok else 503, {'ok': ok, 'error': err})

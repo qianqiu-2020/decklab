@@ -299,6 +299,13 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	audit := stationtask.TerminalAuditConfig{Directory: base}
+	if attach.Runtime == boardRuntime || attach.Runtime == stationRuntime {
+		audit.PerBoard, err = writeTerminalAuditShards(ctx, conn, attach.Schema)
+		if err != nil {
+			return err
+		}
+	}
 	ready := struct {
 		Version       int    `json:"version"`
 		Epoch         string `json:"epoch"`
@@ -319,12 +326,36 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	case desktopRuntime:
 		return stationtask.ServeDesktopRegistry(serveCtx, serveInput, output, conn)
 	case boardRuntime:
-		return stationtask.ServeBoardRegistry(serveCtx, serveInput, output, conn)
+		return stationtask.ServeBoardRegistry(serveCtx, serveInput, output, conn, audit)
 	case stationRuntime:
-		return stationtask.ServeStationRegistry(serveCtx, serveInput, output, conn)
+		return stationtask.ServeStationRegistry(serveCtx, serveInput, output, conn, audit)
 	default:
 		return stationtask.ServeRegistry(serveCtx, serveInput, output, conn)
 	}
+}
+
+func writeTerminalAuditShards(ctx context.Context, conn *sql.Conn, schema int) (bool, error) {
+	if schema < 17 {
+		return false, nil
+	}
+	if override, ok := os.LookupEnv("DECKLAB_TERMINAL_AUDIT_PER_BOARD"); ok {
+		return override == "1", nil
+	}
+	var exists bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master
+		WHERE type='table' AND name='terminal_audit_bootstrap')`).Scan(&exists); err != nil || !exists {
+		return false, err
+	}
+	var count int
+	var policy string
+	if err := conn.QueryRowContext(ctx, "SELECT count(*),coalesce(max(policy),'') FROM terminal_audit_bootstrap").
+		Scan(&count, &policy); err != nil {
+		return false, err
+	}
+	if count != 1 || policy != "per-board" {
+		return false, errors.New("invalid terminal audit bootstrap choice")
+	}
+	return true, nil
 }
 
 func pinRegistry(ctx context.Context, conn *sql.Conn, expectedSchema int) (string, string, error) {

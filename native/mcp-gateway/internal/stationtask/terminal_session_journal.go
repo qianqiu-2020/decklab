@@ -246,7 +246,7 @@ func readTerminalCapture(ctx context.Context, conn *sql.Conn, serial string) ([]
 }
 
 func insertTerminalControlEvent(ctx context.Context, conn *sql.Conn, req terminalJournalRequest) error {
-	if req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 || utf8.RuneCountInString(req.Detail) > 80 {
+	if req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 || utf8.RuneCountInString(req.Detail) > 2048 {
 		return invalidTerminalJournal
 	}
 	switch req.Event {

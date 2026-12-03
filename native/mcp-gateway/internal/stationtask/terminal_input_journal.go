@@ -19,7 +19,9 @@ import (
 
 const terminalAuditSchema = 17
 const terminalCommandDefaultLimit = 20
-const maxTerminalCommands = 4096
+
+// A 64 KiB terminal request can contain over 4,096 short newline-delimited commands.
+const maxTerminalCommands = 32768
 const maxTerminalCommandBytes = 2048
 
 var terminalAuditInvalid = &QueueFailure{400, "invalid terminal input audit request"}

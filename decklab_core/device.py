@@ -414,7 +414,10 @@ class Device:
 
     def prepare_input_audit(self):
         if self.serial and self.manager:
-            return self.manager.store.prepare_session_input(self.serial)
+            journal = terminal_journal(self.manager)
+            if journal is None:
+                raise RegistryUnavailable()
+            return journal.prepare_session_input(self.serial)
         return None
 
     def record_input(self, sid, actor, text, *, audit=None):
@@ -448,11 +451,14 @@ class Device:
             elif char == '\t' or ord(char) >= 32:
                 if len(line) < 2048:
                     line += char
+        self.input_lines[key] = line
         if audit is None:
-            self.manager.store.record_session_input(self.serial, sid, actor, commands)
+            journal = terminal_journal(self.manager)
+            if journal is None:
+                raise RegistryUnavailable()
+            journal.record_session_input(self.serial, sid, actor, commands)
         else:
             audit(sid, actor, commands)
-        self.input_lines[key] = line
 
     def open_log(self):
         self.log.open()

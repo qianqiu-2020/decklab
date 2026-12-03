@@ -72,8 +72,34 @@ class NativeTerminalJournal:
         return events
 
     def event(self, serial, actor, action, detail=''):
-        if not self._changed('event', serial=serial, actor=actor, event=action, detail=detail):
+        if not self._changed('event', serial=serial, actor=actor, event=action, detail=detail[:2048]):
             raise RegistryOutcomeUnknown(None, 'terminal-event')
+
+    def prepare_session_input(self, serial):
+        result = self.owner.terminal_audit('prepare', serial=serial)
+        key = result.get('audit_key')
+        if set(result) != {'audit_key'} or not isinstance(key, str) or len(key) > 256:
+            raise RegistryUnavailable()
+
+        def record(sid, actor, commands):
+            self.record_session_input(serial, sid, actor, commands, audit_key=key)
+
+        return record
+
+    def record_session_input(self, serial, sid, actor, commands, *, audit_key=''):
+        result = self.owner.terminal_audit('record', serial=serial, sid=sid, actor=actor,
+                                           commands=commands, audit_key=audit_key)
+        if result != {'audit_key': ''}:
+            raise RegistryOutcomeUnknown(None, 'terminal-audit')
+
+    def commands(self, serial, limit=20):
+        result = self.owner.terminal_audit('commands', serial=serial, limit=limit)
+        rows = result.get('commands')
+        if (result.get('audit_key') != '' or not isinstance(rows, list) or len(rows) > limit
+                or any(not isinstance(row, dict) or not isinstance(row.get('command'), str)
+                       or type(row.get('use_count')) is not int for row in rows)):
+            raise RegistryUnavailable()
+        return rows
 
     def connection_identified_as(self, connection_id, serial):
         return self._changed('identified', mutates=False, serial=serial, connection_id=connection_id)

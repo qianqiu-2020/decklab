@@ -176,7 +176,7 @@ class ArchiveQueries:
                                       next_offset=session_offset + len(page['sessions'])))
         command_view = params.get('view', '') if action == 'commands' else ''
         if action == 'commands' and not command_view:
-            commands = self.manager.store.commands(d.serial, 20) if d.serial else []
+            commands = terminal_journal(self.manager).commands(d.serial, 20) if d.serial else []
             return response(200, {'commands': [row for row in commands if reusable_command(row['command'])]})
         if action == 'logs' and params.get('task_window'):
             return self._task_window(d, params['task_window'], allow_connection_history, actor)
@@ -211,7 +211,7 @@ class ArchiveQueries:
                 return response(400, {'error': 'invalid command history parameters'})
             entries = d.command_archive.read(root, files)
             if command_view == 'frequent':
-                recorded = self.manager.store.commands(d.serial, 20) if d.serial else []
+                recorded = terminal_journal(self.manager).commands(d.serial, 20) if d.serial else []
                 return response(200, {'commands': frequent_commands(entries, recorded)[:limit]})
             groups = group_consecutive_commands(entries)
             return response(200, {'commands': groups[offset:offset + limit], 'total': len(groups)})
