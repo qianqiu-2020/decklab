@@ -1469,6 +1469,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     target_path = urlunparse(parsed._replace(query=urlencode(query)))
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json'),
                        'Content-Length': str(length)} if length else {}
+            if route == '/api/task-start':
+                headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
             if agent_actor or route in ('/api/tasks', '/api/task', '/api/artifact', '/api/artifact-download', '/api/hardware', '/api/board-test-cases', '/api/team-test-cases',

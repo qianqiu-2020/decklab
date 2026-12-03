@@ -165,7 +165,7 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
 
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
                      request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
-                     resolve_flash_target=False, case_run=None, slot_control=None):
+                     resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
@@ -173,9 +173,9 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
                 raise TaskError('native board command requires one verified USB connection')
             port = resources[0].removeprefix('board-test-usb:')
-        elif kind not in ('serial-command', 'ssh-command', *BOARD_CONTROL_TASK_KINDS, *TERMINAL_OPEN_TASK_KINDS) or resources:
+        elif kind not in ('serial-command', 'ssh-command', 'identify', *BOARD_CONTROL_TASK_KINDS, *TERMINAL_OPEN_TASK_KINDS) or resources:
             raise TaskError('native serial task requires the board resource')
-        if slot_control is None:
+        if slot_control is None and identify_attachment is None:
             check_local_attachment(self.ownership.manager, serial, actor, client_id)
         attachment = {'offline': True} if offline else {}
         if resolve_flash_target:
@@ -186,6 +186,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             attachment['case_run'] = case_run
         if slot_control is not None:
             attachment['slot_control'] = slot_control
+        if identify_attachment is not None:
+            attachment['identify_attachment'] = identify_attachment
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
                                        connection_id=connection_id, request_id=request_id, input_digest=input_digest,
                                        active=active, limit=limit, closing=closing,
@@ -269,6 +271,22 @@ class NativeTerminalOpenTaskStore(NativeDesktopTaskStore):
             document['proof'] = self.ownership.proof()
         return self.owner.board_state(task_id, event, terminal_open=True,
                                       **{key: value for key, value in document.items() if value is not None})
+
+
+class NativeUARTIdentifyTaskStore(NativeDesktopTaskStore):
+    def update(self, task_id, *, progress):
+        return self.owner.board_state(task_id, 'update', identify=True, progress=progress)
+
+    def advance(self, task_id, event, *, result=None, error='', cancelled=False, entered=False):
+        # Identity, safe hints and audit were committed by the attachment
+        # binder. A raw parse or transport failure does not enter the journal.
+        if event == 'complete' and result.get('identified') is False:
+            return self.owner.board_state(task_id, event, identify=True, result={'identified': False})
+        return self._state(task_id, event, cancelled=cancelled, entered=entered)
+
+    def _state(self, task_id, event, **document):
+        document.pop('result', None)
+        return self.owner.board_state(task_id, event, identify=True, **document)
 
 
 class NativeShellCaseTaskStore(NativeDesktopTaskStore):

@@ -341,7 +341,7 @@ class Manager:
         return {'serial': serial, 'reason': reason, 'actor': actor,
                 'detected_at': offer['detected_at']}
 
-    def identify(self, device, info, association=None, actor='web'):
+    def identify(self, device, info, association=None, actor='web', *, identify_task=None):
         with self.lock:
             provisioned = eeprom_serial(info)
             resolution = self._confirm_association(device, info, association, actor) if association is not None else None
@@ -393,7 +393,10 @@ class Manager:
                                     '请管理员用 resolve-conflict 解除冲突')
             if device.serial and device.serial != serial:
                 raise IdentityError('当前连接的序列号改变，请重新连接后识别')
-            board = self._bind_identity_archive(device, selected, previous_board, promotion_record, resolution)
+            if identify_task is not None and (promotion_record is not None or resolution is not None):
+                raise IdentityError('当前探测涉及旧身份合并，请先核实历史档案')
+            board = self._bind_identity_archive(device, selected, previous_board, promotion_record, resolution,
+                                                identify_task=identify_task)
             if promotion_record:
                 self.boards.pop(promotion_record['serial'], None)
             self.boards[serial] = board
@@ -402,9 +405,11 @@ class Manager:
             device.identity_association = None
             device.identity_candidate_serial = ''
             info.update(selected)
-            self.board_registry.record_identification(serial, 'identified', device.by_path)
+            if identify_task is None:
+                self.board_registry.record_identification(serial, 'identified', device.by_path)
 
-    def _bind_identity_archive(self, device, selected, previous_board, promotion_record, resolution=None, *, slot_task=None):
+    def _bind_identity_archive(self, device, selected, previous_board, promotion_record, resolution=None, *,
+                               slot_task=None, identify_task=None):
         """Commit identity and relocate all live log writers under stable ownership."""
         serial = selected['serial']
         previous_record = self.board_registry.get(serial)
@@ -456,6 +461,9 @@ class Manager:
                     elif slot_task is not None:
                         record = self.board_registry.bind_slot_control(
                             selected, device.by_path, device.dev, device.connection_id, slot_task)
+                    elif identify_task is not None:
+                        record = self.board_registry.bind_uart_identify(
+                            selected, device.by_path, device.dev, device.connection_id, identify_task)
                     else:
                         bind_options = {'connection_id': device.connection_id}
                         if resolution is not None:

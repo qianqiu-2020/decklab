@@ -37,13 +37,14 @@ func (slot slotControlAdmission) matchesReceipt(receipt controlReceipt) bool {
 		receipt.Slot != nil && *receipt.Slot == slot.SlotNumber
 }
 
-func (slot slotControlAdmission) validateTarget(ctx context.Context, tx *sql.Tx, connection, taskID string) error {
+func validateUnboundUART(ctx context.Context, tx *sql.Tx, connection, taskID string) error {
 	changed := &QueueFailure{409, "pending UART or previous slot identity changed"}
 	if !taskReceiptID.MatchString(connection) {
 		return changed
 	}
 	var bound bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connection_identities WHERE connection_id=?)`, connection).
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connection_identities WHERE connection_id=?)
+		OR EXISTS(SELECT 1 FROM events WHERE action='serial-attachment-retired' AND detail=?)`, connection, connection).
 		Scan(&bound)
 	if err != nil {
 		return err
@@ -60,11 +61,18 @@ func (slot slotControlAdmission) validateTarget(ctx context.Context, tx *sql.Tx,
 	if busy {
 		return &QueueFailure{423, "pending UART already has an active task"}
 	}
+	return nil
+}
+
+func (slot slotControlAdmission) validateTarget(ctx context.Context, tx *sql.Tx, connection, taskID string) error {
+	if err := validateUnboundUART(ctx, tx, connection, taskID); err != nil {
+		return err
+	}
 	if slot.PriorSerial == "" {
 		return nil
 	}
 	var known, leased bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?
 		AND NOT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)),
 		EXISTS(SELECT 1 FROM board_input_owners WHERE serial=? AND state!='released')`,
 		slot.PriorSerial, slot.PriorSerial, slot.PriorSerial).Scan(&known, &leased)
@@ -72,7 +80,7 @@ func (slot slotControlAdmission) validateTarget(ctx context.Context, tx *sql.Tx,
 		return err
 	}
 	if !known {
-		return changed
+		return &QueueFailure{409, "pending UART or previous slot identity changed"}
 	}
 	if leased {
 		return &QueueFailure{423, "previous board still has an execution lease"}
@@ -93,9 +101,10 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID st
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds h
 		WHERE h.resource=? AND NOT (h.task_id=? AND h.state='active' AND EXISTS(
 			SELECT 1 FROM tasks t JOIN flash_details d ON d.task_id=t.id
-			WHERE t.id=h.task_id AND t.kind=? AND t.state='running'
-			AND json_type(d.document,'$.slot_control')='object'
-		)))`, "control-uart:"+connection, taskID, controlDownloadKind).Scan(&held)
+			WHERE t.id=h.task_id AND t.state='running' AND
+			((t.kind=? AND json_type(d.document,'$.slot_control')='object') OR
+			 (t.kind=? AND json_type(d.document,'$.identify_attachment')='object'))
+		)))`, "control-uart:"+connection, taskID, controlDownloadKind, uartIdentifyKind).Scan(&held)
 	if err != nil {
 		return err
 	}

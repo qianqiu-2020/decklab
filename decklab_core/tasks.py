@@ -1128,13 +1128,14 @@ class TaskManager:
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False, offline=False, remote=None,
-                    resolve_flash_target=False, case_run=None, slot_control=None):
+                    resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None):
         native = self.registry_owner is not None
         control = kind in BOARD_CONTROL_TASK_KINDS
         shell_case = kind == 'board-test' and case_run is not None
         terminal_open = kind in TERMINAL_OPEN_TASK_KINDS
+        identify = kind == 'identify' and identify_attachment is not None
         if native and (not self.registry_owner.supports_board
-                       or (kind not in BOARD_COMMAND_TASK_KINDS and not control and not shell_case and not terminal_open)
+                       or (kind not in BOARD_COMMAND_TASK_KINDS and not control and not shell_case and not terminal_open and not identify)
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):
@@ -1153,9 +1154,14 @@ class TaskManager:
                 elif terminal_open:
                     from .native_board_tasks import NativeTerminalOpenTaskStore
                     context_store = NativeTerminalOpenTaskStore(self.registry_owner, self.store)
+                elif identify:
+                    from .native_board_tasks import NativeUARTIdentifyTaskStore
+                    context_store = NativeUARTIdentifyTaskStore(self.registry_owner)
                 native_fields = {'case_run': case_run} if shell_case else {}
                 if slot_control is not None:
                     native_fields['slot_control'] = slot_control
+                if identify:
+                    native_fields['identify_attachment'] = identify_attachment
                 task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
                     request_id, input_digest, len(self._active), self.max_active, self._closing,
                     offline=offline, remote=remote, resolve_flash_target=resolve_flash_target, **native_fields)

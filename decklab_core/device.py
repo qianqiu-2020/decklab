@@ -705,7 +705,7 @@ class Device:
     def _run_cmd_locked(self, cmd, timeout, ensure_shell=True, *, on_stage=None):
         return self.console.run_locked(cmd, timeout, ensure_shell, on_stage=on_stage)
 
-    def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None):
+    def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None, identify_task=None):
         """Read identity metadata; create a /boot marker only on explicit request."""
         profile = self.profile
         if profile.probe == 'manual':
@@ -770,6 +770,8 @@ class Device:
                 try:
                     if association is not None:
                         self.manager.identify(self, info, association=association, actor=actor)
+                    elif identify_task is not None:
+                        self.manager.identify(self, info, identify_task=identify_task)
                     else:
                         self.manager.identify(self, info)
                 except (IdentityError, OSError) as error:

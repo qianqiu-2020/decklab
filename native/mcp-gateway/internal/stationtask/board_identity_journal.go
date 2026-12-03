@@ -25,6 +25,7 @@ type boardIdentityRequest struct {
 	SourceEvent        string                   `json:"source_event"`
 	ArchiveAlias       *boardArchiveAlias       `json:"archive_alias"`
 	SlotTaskID         string                   `json:"slot_task_id"`
+	IdentifyTaskID     string                   `json:"identify_task_id"`
 }
 
 type boardConflictResolution struct {
@@ -77,8 +78,11 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 	if req.SlotTaskID != "" && (req.Action != "bind-slot-control" || !taskReceiptID.MatchString(req.SlotTaskID)) {
 		return &QueueFailure{400, "invalid slot identification task"}
 	}
+	if req.IdentifyTaskID != "" && (req.Action != "bind-uart-identify" || !taskReceiptID.MatchString(req.IdentifyTaskID)) {
+		return invalidUARTIdentify
+	}
 	switch req.Action {
-	case "bind", "promote", "bind-slot-control":
+	case "bind", "promote", "bind-slot-control", "bind-uart-identify":
 		var identity struct {
 			Serial string `json:"serial"`
 		}
@@ -93,6 +97,10 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 		if req.Action == "bind-slot-control" && (req.SlotTaskID == "" || req.ConnectionID == nil ||
 			req.Path == "" || req.Device == "" || req.OldSerial != "" || req.ConflictResolution != nil || req.Label != nil) {
 			return &QueueFailure{400, "invalid slot identification task"}
+		}
+		if req.Action == "bind-uart-identify" && (req.IdentifyTaskID == "" || req.ConnectionID == nil ||
+			req.Path == "" || req.Device == "" || req.Label != nil || req.ConflictResolution != nil || req.OldSerial != "") {
+			return invalidUARTIdentify
 		}
 	case "touch", "mark-conflict":
 	case "attach-connection":
@@ -135,7 +143,7 @@ func validateBoardRename(req boardIdentityRequest) error {
 		return &QueueFailure{400, "pending- 和 unprovisioned- 前缀保留给待识别连接"}
 	}
 	if req.Device != "" || req.Info != nil || req.OldSerial != "" ||
-		req.ConflictResolution != nil || req.SourceEvent != "" || req.ArchiveAlias != nil || req.SlotTaskID != "" ||
+		req.ConflictResolution != nil || req.SourceEvent != "" || req.ArchiveAlias != nil || req.SlotTaskID != "" || req.IdentifyTaskID != "" ||
 		(req.ConnectionID != nil && (*req.ConnectionID == "" || utf8.RuneCountInString(*req.ConnectionID) > 80)) {
 		return &QueueFailure{400, "invalid board label request"}
 	}
@@ -439,6 +447,8 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			reply.Board, err = upsertBoardIdentity(ctx, tx, req, now)
 		case "bind-slot-control":
 			reply.Board, err = bindSlotControl(ctx, tx, req, now)
+		case "bind-uart-identify":
+			reply.Board, err = bindUARTIdentify(ctx, tx, req, now)
 		case "rename":
 			reply.Board, err = renameBoardRegistry(ctx, tx, req, now)
 		case "rename-attachment":
@@ -489,7 +499,8 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			changed := err == nil
 			reply.Changed = &changed
 		}
-		if err == nil && (req.Action == "bind" || req.Action == "promote" || req.Action == "bind-slot-control") {
+		if err == nil && (req.Action == "bind" || req.Action == "promote" ||
+			req.Action == "bind-slot-control" || req.Action == "bind-uart-identify") {
 			err = clearPendingBoardSwitch(ctx, tx, req, now)
 		}
 		return reply, err

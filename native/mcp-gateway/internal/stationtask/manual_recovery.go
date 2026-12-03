@@ -92,6 +92,7 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		operation.NeedsCleanup = bytes.Equal(bytes.TrimSpace(document["cleanup_confirmed"]), []byte("false"))
 		operation.Download = binding.ResolveDownload && binding.Download != nil
 		operation.SlotControl = binding.SlotControl != nil
+		operation.PendingIdentify = binding.Identify != nil && binding.IdentifiedSerial == ""
 		if operation.SlotControl && !taskReceiptID.MatchString(connection.String) {
 			return false, missing
 		}

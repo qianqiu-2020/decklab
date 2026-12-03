@@ -90,6 +90,9 @@ func (d controlDownloadBinding) valid() bool {
 }
 
 func (binding boardTaskBinding) controlResources(serial, connection string) []string {
+	if binding.Identify != nil {
+		return binding.uartIdentifyResources(connection)
+	}
 	if binding.SlotControl != nil {
 		resources := binding.SlotControl.resources(connection)
 		if binding.SlotEvidence != nil && binding.SlotEvidence.USB != nil {

@@ -73,12 +73,12 @@ class DeviceActions:
                               'code': 'forbidden' if status == 403 else 'session-controlled',
                               'terminal_state': terminal.metadata() if isinstance(terminal, SharedTerminal) else {}})
 
-    def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None,
+    def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None, identify_task=None,
                 registry_wait_outside_maintenance=False):
         from .board_ownership import ownership_for
         ownership = ownership_for(self.manager)
         if ownership is None or not isinstance(payload, dict):
-            return self._execute(action, payload, device, actor, on_stage, recovery_boot)
+            return self._execute(action, payload, device, actor, on_stage, recovery_boot, identify_task)
         client = payload.get('client_id', '') if actor == 'web' else ''
         data = payload.get('data')
         # Web UART input checks this owner during board admission, with the
@@ -94,11 +94,11 @@ class DeviceActions:
                         ownership.check(device.serial, actor, client, registry_wait_outside_maintenance=True)
                     else:
                         ownership.check(device.serial, actor, client)
-                return self._execute(action, payload, device, actor, on_stage, recovery_boot)
+                return self._execute(action, payload, device, actor, on_stage, recovery_boot, identify_task)
         except TransactionError as error:
             return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
 
-    def _execute(self, action, payload, device, actor='web', on_stage=None, recovery_boot=None):
+    def _execute(self, action, payload, device, actor='web', on_stage=None, recovery_boot=None, identify_task=None):
         if not isinstance(payload, dict):
             return response(400, {'error': 'JSON object required'})
         if not isinstance(actor, str) or not actor or len(actor) > 80:
@@ -132,9 +132,9 @@ class DeviceActions:
                     transactions_for(device).check_owner(actor)
                 except TransactionError as error:
                     return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
-            return self._dispatch(action, payload, device, actor, on_stage)
+            return self._dispatch(action, payload, device, actor, on_stage, identify_task=identify_task)
 
-    def _dispatch(self, action, payload, d, actor, on_stage=None):
+    def _dispatch(self, action, payload, d, actor, on_stage=None, *, identify_task=None):
         if action == 'probe-settings':
             # Persisting a command changes future identity probes. This is a
             # human configuration operation, never delegated by an AI grant.
@@ -448,6 +448,8 @@ class DeviceActions:
                 probe_options.update(association=payload['association'], actor=actor)
             elif init_marker:
                 probe_options['init_boot_marker'] = True
+            if identify_task is not None:
+                probe_options['identify_task'] = identify_task
             info = d.run_probe(**probe_options)
             if actor != 'web':
                 info = dict(info)
