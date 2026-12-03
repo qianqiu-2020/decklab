@@ -48,7 +48,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 设备信息中的链路清单也在 `frontend/src/board-links.ts`。开发时运行 `npm --prefix frontend ci --ignore-scripts` 安装锁定的编译依赖，再运行 `npm --prefix frontend run build` 更新 `static/` 中的同名 JavaScript。提交源码和生成文件，CI 用 `npm --prefix frontend run check` 核对它们。Linux 和 Windows 安装包使用同一份生成资源，工位运行无需 TypeScript 或 npm。
 
-实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。终端会话管理、刷机工作区、历史日志页面和设备助手仍使用原有前端。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
+实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的分页、跟随和分享由 `frontend/src/archives.ts` 管理，其中跨启动搜索结果使用 Preact 渲染。终端会话管理、刷机工作区和设备助手仍使用原有前端。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
 
 1.19.112 的工位将下列操作交给编译后的程序。安装包内的 HTTP MCP 网关、日志扫描和画面检查共用一个 Go 可执行文件，各子命令独立运行。
 

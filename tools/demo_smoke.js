@@ -388,6 +388,16 @@ async function until(check, description) {
   await evaluate('document.querySelector("#d-tabs button").click()');
   await until(() => evaluate('!document.querySelector("#d-in").disabled'), 'back to live serial');
   assert.equal(await evaluate('document.querySelector("#archive-position").hidden'), true);
+  await evaluate(`document.querySelector('#terminal-search').value = '6.18.0-demo';
+    document.querySelector('#terminal-search-boots').click();`);
+  await until(() => evaluate(`document.querySelector('#boot-search-matches mark')?.textContent === '6.18.0-demo'`),
+    'highlighted match in the boot search sidebar');
+  await evaluate(`document.querySelector('#boot-search-matches .boot-search-match').click()`);
+  await until(() => evaluate(`document.querySelector('#archive-pages [aria-current="true"] mark')?.textContent
+    === '6.18.0-demo' && document.querySelector('#d-in').disabled`), 'search opens the selected matching line in the read-only archive');
+  await evaluate(`document.querySelector('#boot-search-close').click(); document.querySelector('#d-tabs button').click();`);
+  await until(() => evaluate('!document.querySelector("#d-in").disabled'), 'return to live serial after search');
+  console.log('ok - boot search highlights the matching command output and opens the original archive line');
   const logs = await (await fetch(address + 'api/logs?key=demo-k1')).json();
   assert.equal(logs.boots.length, 2);
   assert.ok(logs.boots.some(boot => boot.cross_day));
