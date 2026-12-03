@@ -18,6 +18,10 @@ from .terminal_backend import SharedTerminal, control_session, screen_for
 from .session_base import SessionBase
 
 
+def valid_client_id(client_id):
+    return isinstance(client_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client_id) is not None
+
+
 def capabilities():
     """Protocol features, not a promise that a particular board supports a shell."""
     return response(200, execution_capabilities(__version__, ACTIONS, host_adapter()))
@@ -74,9 +78,16 @@ class DeviceActions:
         if ownership is None or not isinstance(payload, dict):
             return self._execute(action, payload, device, actor, on_stage, recovery_boot)
         client = payload.get('client_id', '') if actor == 'web' else ''
+        data = payload.get('data')
+        # Web UART input checks this owner during board admission, with the
+        # same request scope. Nested operations still check in _dispatch.
+        uart_admission_checks_owner = (
+            registry_wait_outside_maintenance and action == 'session-send' and actor == 'web'
+            and payload.get('sid') == 'serial' and valid_client_id(client)
+            and isinstance(data, str) and bool(data))
         try:
             with ownership.scope(actor, client, payload.get('execution_lease')):
-                if action not in ('operation-cancel', 'session-close', 'input-release'):
+                if not uart_admission_checks_owner and action not in ('operation-cancel', 'session-close', 'input-release'):
                     if registry_wait_outside_maintenance:
                         ownership.check(device.serial, actor, client, registry_wait_outside_maintenance=True)
                     else:
@@ -91,7 +102,7 @@ class DeviceActions:
         if not isinstance(actor, str) or not actor or len(actor) > 80:
             return response(400, {'error': 'actor must be a non-empty string of at most 80 characters'})
         client_id = payload.get('client_id', '') if actor == 'web' else ''
-        if not isinstance(client_id, str) or client_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client_id):
+        if not valid_client_id(client_id):
             return response(400, {'error': 'invalid client_id'})
         web_serial_input = actor == 'web' and (
             action == 'send' or action == 'session-send' and payload.get('sid') == 'serial')

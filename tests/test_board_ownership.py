@@ -324,6 +324,55 @@ class BoardOwnershipTests(unittest.TestCase):
         self.assertEqual(self.owner.current(self.device.serial)['state'], 'recovery')
         self.assertNotIn('session-send', [row['action'] for row in self.store.events(self.device.serial)])
 
+    def test_pinned_web_serial_admission_rechecks_a_competing_claim(self):
+        self.assert_web_serial_admission_rechecks_a_competing_claim(expected_connection=True)
+
+    def test_browser_serial_admission_rechecks_a_competing_claim(self):
+        self.assert_web_serial_admission_rechecks_a_competing_claim(expected_connection=False)
+
+    def assert_web_serial_admission_rechecks_a_competing_claim(self, *, expected_connection):
+        maintenance = self.owner.maintenance
+        original = maintenance.operation
+        entered, proceed = threading.Event(), threading.Event()
+
+        def wait_before_admission(serial, *args, **kwargs):
+            entered.set()
+            self.assertTrue(proceed.wait(3))
+            return original(serial, *args, **kwargs)
+
+        with (ThreadPoolExecutor(max_workers=1) as callers,
+              mock.patch.object(self.owner, 'check', wraps=self.owner.check) as owner_check,
+              mock.patch.object(maintenance, 'operation', wait_before_admission),
+              mock.patch('decklab_core.device.write_serial') as write):
+            pending = callers.submit(self.send_via_handler, None, expected_connection=expected_connection)
+            try:
+                self.assertTrue(entered.wait(2))
+                # The generation-pinned request checks its connection first.
+                self.assertEqual(owner_check.call_count, int(expected_connection))
+                self.claim(actor='another-controller')
+                write.assert_not_called()
+            finally:
+                proceed.set()
+            status, denied = pending.result(2)
+            self.assertEqual((status, denied['code']), (423, 'input-owned'))
+            write.assert_not_called()
+        self.assertFalse(maintenance._active)
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events(self.device.serial)])
+
+    def test_nested_browser_serial_send_checks_owner_before_dispatch(self):
+        serial, client = self.device.serial, 'terminal-fixture'
+        proof = self.owner.claim(serial, 'web', client)['execution_lease']
+        with (self.owner.scope('web', client, proof), self.owner.maintenance.operation(serial),
+              mock.patch.object(self.device.transactions, 'check_owner', wraps=self.device.transactions.check_owner) as check,
+              mock.patch('decklab_core.device.write_serial') as write):
+            self.expire()
+            status, denied = self.send_via_handler(None, proof, expected_connection=False)
+            check.assert_called_once()
+            self.assertEqual((status, denied['code']), (423, 'lease-recovery'))
+            write.assert_not_called()
+        self.assertEqual(self.owner.current(serial)['state'], 'recovery')
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events(serial)])
+
     def test_pinned_web_serial_action_entry_wait_leaves_another_board_free(self):
         self.assert_serial_owner_wait_leaves_another_board_free(DeviceActions, 'execute', True)
 
