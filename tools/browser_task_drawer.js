@@ -1,0 +1,101 @@
+'use strict';
+const assert = require('node:assert/strict');
+
+module.exports = async function taskDrawer({evaluate, until, boardKey, serial, otherKey, otherSerial}) {
+  const inPage = (fn, ...args) => evaluate('(' + fn + ')(' + args.map(arg => JSON.stringify(arg)).join(',') + ')');
+  const click = selector => inPage(selector => document.querySelector(selector).click(), selector);
+  const waitText = (selector, expected) => until(() => inPage((selector, expected) =>
+    document.querySelector(selector)?.textContent.includes(expected), selector, expected), expected);
+  const request = async (index, expected) => {
+    await until(() => inPage(index => !!drawerFixture.reads[index],index), 'task listing request ' + index);
+    assert.deepEqual(await inPage(index => {
+      const {query} = drawerFixture.reads[index];
+      return [query.key,query.target_serial,query.offset,query.limit];
+    }, index), expected);
+  };
+  const reply = (index, count, prefix) => inPage((index,count,prefix) => {
+    const entry = drawerFixture.reads[index];
+    const tasks = Array.from({length:count}, (_, offset) => ({
+      id:prefix+'-'+offset, kind:'file-download', state:'completed', actor:'web',
+      result:{artifact_id:prefix+'-artifact-'+offset,name:prefix+'.log',path:'/tmp/'+prefix+'.log',size:9,channel:'ssh'},
+    }));
+    entry.resolve(Response.json({tasks}));
+  }, index,count,prefix);
+  const fail = index => inPage(index => drawerFixture.reads[index].resolve(Response.json(
+    {error:'fixture task listing unavailable'}, {status:503})),index);
+
+  await inPage(() => {
+    const original = window.fetch;
+    const fixture = window.drawerFixture = {reads:[], original};
+    window.fetch = (resource, init) => {
+      const url = new URL(resource, location.href);
+      if (url.pathname !== '/api/tasks' || !url.searchParams.has('offset')) return original(resource, init);
+      return new Promise(resolve => fixture.reads.push({query:Object.fromEntries(url.searchParams), signal:init?.signal, resolve}));
+    };
+  });
+
+  try {
+    const board = key => '#grid > .dev[data-key=' + JSON.stringify(key) + ']';
+    await click(board(boardKey));
+    await click('#b-tasks');
+    await request(0,[boardKey,serial,'0','11']);
+    assert.equal(await inPage(() => document.querySelector('#d-tasks').getAttribute('aria-busy')), 'true');
+    await waitText('#task-status','正在读取任务');
+    await fail(0);
+    await waitText('#task-status','fixture task listing unavailable');
+    await click('#task-retry');
+    await request(1,[boardKey,serial,'0','11']);
+    await reply(1,11,'first-page');
+    await waitText('#task-page','第 1 页');
+    assert.equal(await inPage(() => document.querySelectorAll('#d-tasks .task-card').length),10);
+    await inPage(() => {
+      drawerFixture.originalCard = document.querySelector('#d-tasks .task-card');
+      const button = document.querySelector('#task-next');
+      button.click();
+      button.click();
+    });
+    await request(2,[boardKey,serial,'10','11']);
+    await waitText('#task-status','正在读取任务');
+    assert.deepEqual(await inPage(() => [
+      drawerFixture.reads.length,document.querySelector('#task-page').textContent,
+      document.querySelector('#task-next').disabled,document.querySelector('#task-prev').disabled,
+      drawerFixture.originalCard === document.querySelector('#d-tasks .task-card')]), [3,'第 1 页',true,true,true]);
+    await fail(2);
+    await waitText('#task-status','fixture task listing unavailable');
+    await waitText('#task-page','第 1 页');
+    await click('#task-retry');
+    await request(3,[boardKey,serial,'10','11']);
+    await reply(3,3,'second-page');
+    await waitText('#task-page','第 2 页');
+    assert.deepEqual(await inPage(() => {
+      const link = drawerFixture.oldLink = document.querySelector('#d-tasks a[download]');
+      const url = new URL(link.href);
+      return [document.querySelectorAll('#d-tasks .task-card').length,document.querySelector('#task-prev').disabled,
+        document.querySelector('#task-next').disabled,link.download,url.pathname,Object.fromEntries(url.searchParams)];
+    }), [3,false,true,'second-page.log','/api/artifact-download',{id:'second-page-artifact-0',key:boardKey,serial}]);
+
+    await click('#task-prev');
+    await request(4,[boardKey,serial,'0','11']);
+    await reply(4,11,'latest');
+    await waitText('#task-page','第 1 页');
+    await waitText('#d-tasks','/tmp/latest.log');
+
+    await request(5,[boardKey,serial,'0','11']);
+    assert.equal(await inPage(() => document.querySelector('#task-next').disabled),false,'background polling does not block paging');
+    await click(board(otherKey));
+    await request(6,[otherKey,otherSerial,'0','11']);
+    await reply(6,1,'different-board');
+    await waitText('#d-tasks','/tmp/different-board.log');
+    const stale = await inPage(() => [drawerFixture.reads[5].signal.aborted,
+      drawerFixture.oldLink.dispatchEvent(new MouseEvent('click',{cancelable:true}))]);
+    assert.deepEqual(stale,[true,false],'cancel the old board request and guard its download link');
+    await reply(5,1,'late-result');
+    assert.equal(await inPage(() => !document.querySelector('#d-tasks').textContent.includes('late-result')
+      && document.querySelector('#task-pager').hidden),true);
+
+    return {requestedPageRetry:true, pagingDoesNotSkip:true, keptVisibleRows:true, visiblePolling:true,
+      logDownloadScope:true, staleSelectionRejected:true};
+  } finally {
+    await evaluate('window.fetch = drawerFixture.original');
+  }
+};

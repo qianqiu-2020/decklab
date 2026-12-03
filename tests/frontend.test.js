@@ -160,6 +160,10 @@ function harness(options = {}) {
       const control = findId(elements.get(archiveHosts[id]), id);
       if (control) return control;
     }
+    if (['d-tasks', 'task-status', 'task-retry', 'task-pager', 'task-prev', 'task-next', 'task-page'].includes(id)) {
+      const field = findId(elements.get('record-panel-tasks'), id);
+      if (field) return field;
+    }
     if (id.startsWith('boot-search-') && id !== 'boot-search-results') {
       const field = findId(elements.get('boot-search-results'), id);
       if (field) return field;

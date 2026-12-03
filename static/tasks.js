@@ -192,9 +192,10 @@
     function create(options) {
         const { h, render: paint, Fragment } = global.preact;
         var $ = options.byId, client = createClient(options.fetch), request = client.request;
-        const button = (id) => $(id);
-        const list = $('d-tasks');
-        var selection = '', offset = 0, sequence = 0;
+        const host = $('record-panel-tasks');
+        // Adopt the original task panel in previously installed pages.
+        host.textContent = '';
+        const pageSize = 10;
         var names = { 'desktop-input': '桌面输入', identify: '识别设备', 'ssh-enable': '启用 SSH', 'ssh-connect': '建立 SSH',
             'board-test': '板卡用例', 'team-plan': 'TitanX 用例', 'adb-command': 'ADB 命令', 'adb-connect': '建立 ADB 终端',
             'image-download': '下载刷机镜像', 'image-prepare': '准备刷机镜像',
@@ -229,31 +230,44 @@
                 }
             });
         }
-        let page = null;
+        let drawer = null;
         const pendingCancels = new Set();
-        function renderCards() {
-            const current = page;
-            paint(current ? h(Fragment, null, current.tasks.length ? current.tasks.map(task => h(TaskCard, { key: task.id, task, ctx: current.ctx, selected: current.selected })) :
-                '尚无后台任务；任务结果在刷新或重新打开页面后仍可查看。') : null, list);
+        function paintDrawer() {
+            const current = drawer, page = current?.page;
+            const loading = !!current?.loading, selected = current?.selected || '', wanted = current?.wanted ?? 0;
+            const moving = loading && !!page && page.offset !== wanted;
+            const pageNumber = (offset) => offset / pageSize + 1;
+            const message = current?.error ? '读取任务失败：' + current.error
+                : current?.cancelError || (moving || current?.loading?.feedback ? '正在读取任务…'
+                    : page ? '任务保存在采集器中；刷新页面不会取消。' : '');
+            paint(h(Fragment, null, h('p', { id: 'task-status', className: 'log-note', role: 'status' }, message, current?.error && !loading && h('button', { id: 'task-retry', type: 'button', onClick: () => refresh() }, '刷新')), h('div', { id: 'd-tasks', className: 'activity', 'aria-busy': loading }, page && (page.tasks.length ? page.tasks.map(task => h(TaskCard, { key: selected + '/' + task.id, task, ctx: page.ctx, selected })) :
+                '尚无后台任务；任务结果在刷新或重新打开页面后仍可查看。')), h('div', { id: 'task-pager', className: 'pager', hidden: !page || (page.offset === 0 && !page.more) }, h('button', { id: 'task-prev', type: 'button', disabled: moving || !page?.offset,
+                onClick: () => { if (page?.offset)
+                    refresh(page.offset - pageSize); } }, '较新'), h('span', { id: 'task-page' }, page ? '第 ' + pageNumber(page.offset) + ' 页' : ''), h('button', { id: 'task-next', type: 'button', disabled: moving || !page?.more,
+                onClick: () => { if (page?.more)
+                    refresh(page.offset + pageSize); } }, '更早'))), host);
         }
         async function cancelTask(task, ctx, selected) {
-            if (!sameSelection(selected) || pendingCancels.has(task.id) || task.cancel_requested)
+            const current = drawer;
+            if (!current || current.selected !== selected || !sameSelection(selected)
+                || pendingCancels.has(task.id) || task.cancel_requested)
                 return;
             pendingCancels.add(task.id);
-            renderCards();
+            current.cancelError = '';
+            paintDrawer();
             try {
                 await request('/api/task-cancel', { id: task.id, key: ctx.key, actor: 'web' });
                 if (sameSelection(selected))
-                    await refresh();
+                    await refresh(undefined, true);
             }
             catch (error) {
-                if (sameSelection(selected))
-                    $('task-status').textContent = taskError(error).message;
+                if (drawer === current && sameSelection(selected))
+                    current.cancelError = taskError(error).message;
             }
             finally {
                 pendingCancels.delete(task.id);
                 if (sameSelection(selected))
-                    renderCards();
+                    paintDrawer();
             }
         }
         function TaskCard({ task, ctx, selected }) {
@@ -317,46 +331,49 @@
                         options.openDetails?.(ctx, task.id);
                 } }, review ? '查看传输记录' : '任务详情')));
         }
-        function render(tasks, ctx, selected, more) {
-            page = { tasks, ctx, selected };
-            renderCards();
-            $('task-pager').hidden = offset === 0 && !more;
-            button('task-prev').disabled = offset === 0;
-            button('task-next').disabled = !more;
-            $('task-page').textContent = '第 ' + (offset / 10 + 1) + ' 页';
-            $('task-status').textContent = '任务保存在采集器中；刷新页面不会取消。';
-        }
-        function refresh() {
+        async function refresh(target, immediately = false) {
             const ctx = options.getView(), selected = scope(ctx);
             if (!ctx)
                 return;
-            if (selection !== selected) {
-                $('task-pager').hidden = true;
-                selection = selected;
-                offset = 0;
-                page = null;
-                renderCards();
-                $('task-status').textContent = '正在读取任务…';
-                button('task-prev').disabled = true;
-                button('task-next').disabled = true;
-                $('task-page').textContent = '';
+            if (drawer?.selected !== selected) {
+                drawer?.loading?.controller.abort();
+                drawer = { selected, wanted: 0 };
+                target = 0;
             }
-            var seq = ++sequence;
-            return request('/api/tasks?key=' + encodeURIComponent(ctx.key) + '&limit=11&offset=' + offset
-                + (ctx.serial ? '&target_serial=' + encodeURIComponent(ctx.serial)
-                    : ctx.connectionId ? '&connection_id=' + encodeURIComponent(ctx.connectionId) : '')).then(function (data) {
-                if (seq !== sequence || !sameSelection(selected))
+            const current = drawer, offset = target ?? current.wanted;
+            if (current.loading && !immediately && offset === current.wanted)
+                return;
+            current.loading?.controller.abort();
+            const loading = { controller: new AbortController(), feedback: !current.page || immediately };
+            current.wanted = offset;
+            current.loading = loading;
+            current.error = current.cancelError = '';
+            paintDrawer();
+            const isCurrent = () => drawer === current && current.loading === loading && sameSelection(selected);
+            try {
+                const data = await request('/api/tasks?key=' + encodeURIComponent(ctx.key)
+                    + '&limit=' + (pageSize + 1) + '&offset=' + offset + (ctx.serial
+                    ? '&target_serial=' + encodeURIComponent(ctx.serial)
+                    : ctx.connectionId ? '&connection_id=' + encodeURIComponent(ctx.connectionId) : ''), undefined, { signal: loading.controller.signal });
+                if (!isCurrent())
                     return;
-                var tasks = data.tasks || [];
-                render(tasks.slice(0, 10), ctx, selected, tasks.length > 10);
-            }).catch(function (error) {
-                if (seq === sequence && sameSelection(selected))
-                    $('task-status').textContent = '读取任务失败：' + taskError(error).message;
-            });
+                const tasks = data.tasks || [];
+                current.page = { tasks: tasks.slice(0, pageSize), ctx, offset, more: tasks.length > pageSize };
+            }
+            catch (error) {
+                if (isCurrent())
+                    current.error = taskError(error).message;
+            }
+            finally {
+                if (drawer === current && current.loading === loading) {
+                    current.loading = undefined;
+                    if (sameSelection(selected))
+                        paintDrawer();
+                }
+            }
         }
-        $('task-prev').addEventListener('click', function () { offset = Math.max(0, offset - 10); refresh(); });
-        $('task-next').addEventListener('click', function () { offset += 10; refresh(); });
-        $('task-refresh').addEventListener('click', refresh);
+        paintDrawer();
+        $('task-refresh').addEventListener('click', () => refresh(undefined, true));
         setInterval(function () { if (options.visible())
             refresh(); }, 5000);
         return { run: run, refresh: refresh };
