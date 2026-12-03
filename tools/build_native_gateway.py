@@ -58,6 +58,36 @@ def source_digest(files):
     return hashlib.sha256(data).hexdigest()
 
 
+def collector_go_inputs(go, build_args, invocation, station_registry):
+    """Record the Go settings and modules that can change the collector commands."""
+    template = '{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{if .Replace}}replaced{{end}}{{end}}{{end}}'
+    modules = {}
+    for line in go('list', *build_args, '-deps', '-f', template, './internal/stationentry',
+                   capture=True).splitlines():
+        if not line:
+            continue
+        path, version, replacement = line.split('\t')
+        if replacement or not version:
+            raise ValueError('Unpinned native collector module: ' + path)
+        modules[path] = version
+    sumfile = SOURCE / (REGISTRY_MODULE_FILES[1] if station_registry else 'go.sum')
+    checksums = {}
+    for line in sumfile.read_text(encoding='utf-8').splitlines():
+        name, version, checksum = line.split()
+        if name in modules and version.removesuffix('/go.mod') == modules[name]:
+            checksums[name + ' ' + version] = checksum
+    if any(name + ' ' + version not in checksums for name, version in modules.items()):
+        raise ValueError('Native collector module is missing from ' + sumfile.name)
+    arguments = list(invocation)
+    if arguments and arguments[0] == '-tags':
+        # This tag selects only the Web Agent's image compression routine.
+        tags = [tag for tag in arguments[1].split(',') if tag != 'decklab_deflate']
+        arguments[:2] = ['-tags', ','.join(tags)] if tags else []
+    environment = json.loads(go('env', '-json', 'GOOS', 'GOARCH', 'GOVERSION', 'CGO_ENABLED',
+                                'GOAMD64', 'GOARM64', 'GORISCV64', 'GOEXPERIMENT', capture=True))
+    return {'arguments': arguments, 'environment': environment, 'modules': modules, 'checksums': checksums}
+
+
 def gateway_source_inputs(project=None, *, station_registry=False):
     """Fingerprint the station and MCP Go inputs, independent of checkout EOLs."""
     root = SOURCE if project is None else project / 'native/mcp-gateway'
@@ -182,7 +212,9 @@ def build(platform, output, notices=None, *, ubuntu=False, station_registry=Fals
             tags.append(REGISTRY_TAG)
             module_args.append('-modfile=' + REGISTRY_MODULE_FILES[0])
         build_args = (['-tags', ','.join(tags)] if tags else []) + module_args
-        go('build', *build_args, '-trimpath', '-buildvcs=false', '-ldflags=' + ldflags, '-o', str(exe), '.')
+        invocation = build_args + ['-trimpath', '-buildvcs=false', '-ldflags=' + ldflags]
+        go('build', *invocation, '-o', str(exe), '.')
+        collector = collector_go_inputs(go, build_args, invocation, station_registry)
         verify_binary(exe, platform)
         licenses = temporary / 'notices'
         goroot = Path(go('env', 'GOROOT', capture=True).strip())
@@ -215,7 +247,7 @@ def build(platform, output, notices=None, *, ubuntu=False, station_registry=Fals
                 files[dest.relative_to(licenses).as_posix()] = sha256(dest)
         manifest = {'native_libraries': native, 'platform': platform, 'sha256': sha256(exe), 'modules': modules,
                     'notices': files, 'source': provenance,
-                    'go_version': go('env', 'GOVERSION', capture=True).strip()}
+                    'go_version': collector['environment']['GOVERSION'], 'collector': collector}
         if station_registry:
             manifest['station_registry'] = True
         (licenses / 'inventory.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n',

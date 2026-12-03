@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import ANY, patch
 
-from tools.build_native_gateway import SOURCE, gateway_source_inputs, verify_gateway, sha256
+from tools.build_native_gateway import SOURCE, collector_go_inputs, gateway_source_inputs, verify_gateway, sha256
 
 
 def package_gateway_fixture(platform, output, notices, *, ubuntu=False):
@@ -18,11 +18,36 @@ def package_gateway_fixture(platform, output, notices, *, ubuntu=False):
         path.write_text('Test fixture\n')
         files[path.relative_to(notices).as_posix()] = sha256(path)
     (notices / 'inventory.json').write_text(json.dumps({'platform': platform, 'sha256': sha256(output),
-        'go_version': 'go1.25.0', 'modules': {'example.test/sdk': 'v1.0.0'}, 'notices': files}))
+        'go_version': 'go1.25.0', 'modules': {'example.test/sdk': 'v1.0.0'}, 'notices': files,
+        'collector': {'arguments': ['-mod=readonly'], 'environment': {'GOVERSION': 'go1.25.0'},
+                      'modules': {}, 'checksums': {}}}))
     return output
 
 
 class GatewayPackageTests(unittest.TestCase):
+    def test_collector_build_receipt_uses_selected_modules_and_ignores_web_checksums(self):
+        with tempfile.TemporaryDirectory() as work, patch('tools.build_native_gateway.SOURCE', Path(work)):
+            lock = Path(work) / 'registry-slice.sum'
+            lock.write_text('example.test/collector v1.0.0 h1:collector\n'
+                            'example.test/collector v1.0.0/go.mod h1:collector-mod\n'
+                            'example.test/web v1.0.0 h1:web\n')
+            def go(command, *arguments, capture):
+                self.assertTrue(capture)
+                if command == 'list':
+                    self.assertIn('-modfile=registry-slice.mod', arguments)
+                    self.assertEqual(arguments[-1], './internal/stationentry')
+                    return 'example.test/collector\tv1.0.0\t\n'
+                return '{"GOOS":"linux","GOARCH":"amd64","CGO_ENABLED":"0","GOVERSION":"go1.26.0"}'
+            args = ['-tags', 'decklab_deflate,decklab_registry_slice', '-mod=readonly', '-modfile=registry-slice.mod']
+            before = collector_go_inputs(go, args, args, True)
+            self.assertEqual(before['arguments'][1], 'decklab_registry_slice')
+            self.assertEqual(before['modules'], {'example.test/collector': 'v1.0.0'})
+            self.assertEqual(len(before['checksums']), 2)
+            lock.write_text(lock.read_text().replace('h1:web', 'h1:new-web'))
+            self.assertEqual(collector_go_inputs(go, args, args, True), before)
+            lock.write_text(lock.read_text().replace('h1:collector-mod', 'h1:new-collector-mod'))
+            self.assertNotEqual(collector_go_inputs(go, args, args, True), before)
+
     def test_station_registry_is_explicit_and_verifies_compiled_dependencies(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

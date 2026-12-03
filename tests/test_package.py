@@ -29,6 +29,10 @@ from test_native_gateway import package_gateway_fixture
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
 
+def gateway_inventory(extracted):
+    return json.loads((extracted / 'usr/share/doc/decklab/mcp-gateway/inventory.json').read_text())
+
+
 @unittest.skipUnless(shutil.which('dpkg-deb'), 'requires dpkg-deb')
 class PackageTests(unittest.TestCase):
     def setUp(self):
@@ -122,7 +126,7 @@ class PackageTests(unittest.TestCase):
                 self.assertEqual((info['titanx_delivery'], info['titanx_worker']), (mode, embedded))
                 self.assertEqual(info['terminal_audit_default'], 'per-board-fresh')
                 self.assertEqual((code / '.collector-build-id').read_text().strip(),
-                                 collector_build_id(fresh_board_audit=True))
+                                 collector_build_id(fresh_board_audit=True, gateway_inventory=gateway_inventory(extracted)))
                 self.assertEqual((extracted / 'usr/libexec/decklab/titanx/edge').is_file(), embedded)
                 self.assertEqual((extracted / 'lib/systemd/system/decklab-titanx.service').is_file(), embedded)
                 dependencies = subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True)
@@ -376,6 +380,10 @@ class PackageTests(unittest.TestCase):
             go_sum = gateway / 'go.sum'
             go_sum.write_text('pinned dependency')
             worker_sources.append(go_sum)
+            for name in ('main.go', 'registry-slice.mod', 'registry-slice.sum'):
+                source = gateway / name
+                source.write_text(name)
+                worker_sources.append(source)
             original = collector_build_id(root)
             worker_manifest = root / 'terminal-worker.json'
             worker_manifest.write_text('first terminal worker')
@@ -400,7 +408,7 @@ class PackageTests(unittest.TestCase):
             for name in WEB_AGENT_MODULES:
                 (root / 'decklab_core' / name).write_text('new Web Agent code')
             (station_adb / 'terminal_test.go').write_text('new Go tests')
-            (gateway / 'main.go').write_text('updated Web MCP server')
+            (gateway / 'web_gateway.go').write_text('updated Web MCP server')
             (gateway / 'internal/logscan').mkdir()
             (gateway / 'internal/logscan/scan.go').write_text('updated Web archive search')
             self.assertEqual(collector_build_id(root), original)
@@ -430,6 +438,23 @@ class PackageTests(unittest.TestCase):
             changed_collector = collector_build_id(root)
             unit.write_text('new collector unit')
             self.assertNotEqual(collector_build_id(root), changed_collector)
+
+    def test_packaged_collector_build_id_tracks_only_its_compiled_gateway_inputs(self):
+        inventory = {'sha256': 'whole Web and station gateway', 'modules': {'example.test/web': 'v1.0.0'},
+                     'collector': {'environment': {'GOVERSION': 'go1.26.0', 'GOARCH': 'amd64'},
+                                   'arguments': ['-mod=readonly'], 'modules': {}, 'checksums': {}}}
+        original = collector_build_id(gateway_inventory=inventory)
+        inventory.update(sha256='changed Web gateway', modules={'example.test/web': 'v2.0.0'})
+        self.assertEqual(collector_build_id(gateway_inventory=inventory), original)
+        collector = inventory['collector']
+        collector['arguments'] += ['-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod']
+        tagged = collector_build_id(gateway_inventory=inventory)
+        self.assertNotEqual(tagged, original)
+        collector['modules']['modernc.org/sqlite'] = 'v1.40.1'
+        collector['checksums']['modernc.org/sqlite v1.40.1'] = 'h1:fixture-checksum'
+        self.assertNotEqual(collector_build_id(gateway_inventory=inventory), tagged)
+        with self.assertRaisesRegex(ValueError, 'missing collector build inputs'):
+            collector_build_id(gateway_inventory={'sha256': 'no collector provenance'})
 
     def test_agent_upgrade_checks_idle_again_after_stopping_web(self):
         postinst = (ROOT / 'packaging/postinst').read_text()
@@ -549,7 +574,7 @@ service_action() {
             self.assertNotIn('http://', public_output.getvalue())
             installed_build_id = (extracted / 'usr/lib/decklab/.collector-build-id').read_text().strip()
             installed_agent_id = (extracted / 'usr/lib/decklab/.agent-build-id').read_text().strip()
-            self.assertEqual(installed_build_id, collector_build_id())
+            self.assertEqual(installed_build_id, collector_build_id(gateway_inventory=gateway_inventory(extracted)))
             self.assertEqual(installed_agent_id, agent_build_id(False))
             self.assertIn(installed_build_id, preinst)
             self.assertIn(installed_agent_id, preinst)

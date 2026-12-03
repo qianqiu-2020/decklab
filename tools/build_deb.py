@@ -22,7 +22,7 @@ from decklab_core.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, MACHINES, validate_runtime
-from tools.build_native_gateway import build as build_gateway
+from tools.build_native_gateway import REGISTRY_MODULE_FILES, build as build_gateway
 from tools.build_terminal_worker import stage_worker
 from tools.stage_platform_tools import stage as stage_platform_tools
 
@@ -52,7 +52,7 @@ def agent_build_id(docker_group, root=ROOT):
     return digest.hexdigest()
 
 
-def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_audit=False):
+def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_audit=False, gateway_inventory=None):
     """Hash code and service policy that require replacing the live collector."""
     # The collector owns desktop sessions and board execution. Agent dispatch,
     # review storage, and visual case orchestration run outside the collector.
@@ -75,7 +75,13 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_
     # Web-only changes to the native gateway's MCP and archive code can reload
     # the Web service without replacing the collector.
     gateway = root / 'native/mcp-gateway'
-    sources.extend(path for path in (gateway / 'go.mod', gateway / 'go.sum') if path.is_file())
+    entrypoint = gateway / 'main.go'
+    if entrypoint.is_file():
+        sources.append(entrypoint)
+    if gateway_inventory is None:
+        # Also support source-only diagnostics and older extracted packages.
+        sources.extend(gateway / name for name in ('go.mod', 'go.sum', *REGISTRY_MODULE_FILES)
+                       if (gateway / name).is_file())
     for component in NATIVE_COLLECTOR_PACKAGES:
         directory = gateway / 'internal' / component
         sources.extend(path for path in directory.rglob('*.go') if not path.name.endswith('_test.go'))
@@ -85,6 +91,12 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_
         digest.update(relative + b'\0' + path.read_bytes() + b'\0')
     if terminal_worker_manifest is not None:
         digest.update(b'terminal-worker\0' + terminal_worker_manifest.read_bytes() + b'\0')
+    if gateway_inventory is not None:
+        collector = gateway_inventory.get('collector')
+        if not isinstance(collector, dict) or set(collector) != {'arguments', 'environment', 'modules', 'checksums'}:
+            raise ValueError('Native gateway is missing collector build inputs')
+        digest.update(b'native-collector\0' + json.dumps(collector, sort_keys=True,
+                                                        separators=(',', ':')).encode('ascii') + b'\0')
     if fresh_board_audit:
         digest.update(b'terminal-audit-default\0per-board-fresh\0')
     return digest.hexdigest()
@@ -275,8 +287,9 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             installed_worker = update_dir / 'terminal-worker'
             stage_worker(terminal_worker, installed_worker, 'linux-' + architecture)
             worker_manifest = installed_worker / 'source.json'
-        build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway',
-                      stage / 'usr/share/doc/decklab/mcp-gateway', ubuntu=True)
+        gateway_notices = stage / 'usr/share/doc/decklab/mcp-gateway'
+        build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway', gateway_notices, ubuntu=True)
+        gateway_inventory = json.loads((gateway_notices / 'inventory.json').read_text(encoding='utf-8'))
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
         stage_legacy_components(update_dir, edition, legacy_components)
@@ -310,7 +323,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             (stage / 'usr/lib/decklab/ramboot-tools/lz4cat').symlink_to('lz4')
             for name in ('copyright', 'source.json'):
                 put(lz4 / name, 'usr/share/doc/decklab/ramboot-lz4/' + name)
-        build_id = collector_build_id(terminal_worker_manifest=worker_manifest, fresh_board_audit=complete)
+        build_id = collector_build_id(terminal_worker_manifest=worker_manifest, fresh_board_audit=complete,
+                                      gateway_inventory=gateway_inventory)
         runner_id = agent_build_id(device_agent_docker_group)
         for name in ('decklab.py', 'decklab_demo.py', 'decklabctl.py', 'decklab_mcp.py',
                      'index.html',
