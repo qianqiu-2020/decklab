@@ -4,12 +4,11 @@ import json
 import time
 
 from . import adb_native
-from .adb_native import NativeAdbTerminal, _COMMAND_START, _EXIT, _HEADER, _READY
+from .adb_native import NativeAdbTerminal, _COMMAND_START, _CONTROL_CONFLICT, _EXIT, _HEADER, _READY
 from .native_binary import bundled_gateway
 from .tasks import TaskError
 
 
-_CONFLICT = 17
 _CONFLICTS = {
     b'Redfish system identity changed',
     b'Redfish system or chassis mapping changed',
@@ -34,7 +33,7 @@ class RedfishSession:
     def _receive(self):
         channel, data = self.transport._checked_frame(self._check_time)
         self.check()
-        if channel == _CONFLICT and data in _CONFLICTS:
+        if channel == _CONTROL_CONFLICT and data in _CONFLICTS:
             raise TaskError(data.decode('ascii'), 409)
         return channel, data
 

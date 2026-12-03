@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/redfish"
+	"decklab/mcp-gateway/internal/spacemitbmc"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -60,6 +61,7 @@ type request struct {
 	SSHConnection  string                      `json:"ssh_connection"`
 	ADBFileToken   string                      `json:"adb_file_token"`
 	Redfish        *redfish.Target             `json:"redfish"`
+	BMC            *spacemitbmc.Target         `json:"bmc"`
 	Relay          *relayRequest               `json:"relay"`
 }
 
@@ -119,6 +121,9 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 		return req, nil
 	}
 	if req.Operation == "serial-relay" && req.Relay != nil && req.Relay.valid() {
+		return req, nil
+	}
+	if req.Operation == "bmc-control" && req.BMC != nil && req.BMC.Valid() {
 		return req, nil
 	}
 	if req.Operation == "redfish-control" && req.Redfish != nil && req.Redfish.Valid() {
@@ -253,6 +258,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "serial-relay" {
 		return serveRelay(input, client, *req.Relay)
 	}
+	if req.Operation == "bmc-control" {
+		return serveBMC(input, client, *req.BMC)
+	}
 	if req.Operation == "redfish-control" {
 		return serveRedfish(input, client, *req.Redfish)
 	}
@@ -355,6 +363,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"ssh_command":      true,
 		"terminal_control": true,
 		"redfish_control":  true,
+		"bmc_control":      true,
 		"serial_relay":     stationuart.RelayAvailable,
 	}); err != nil {
 		return err

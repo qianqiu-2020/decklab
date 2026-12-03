@@ -2,27 +2,16 @@
 package redfish
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
-	"os"
 	"slices"
 	"strings"
-	"time"
-	"unicode/utf8"
-)
 
-const (
-	maxResponse   = 1 << 20
-	socketTimeout = 5 * time.Second
+	"decklab/mcp-gateway/internal/controllerhttp"
 )
 
 type Target struct {
@@ -56,41 +45,14 @@ var (
 var resetTypes = map[string]string{"power-on": "On", "power-off": "ForceOff", "reset": "ForceRestart"}
 
 type Session struct {
-	target    Target
-	client    *http.Client
-	actionURL string
-}
-
-type idleConn struct{ net.Conn }
-
-func (conn idleConn) Read(data []byte) (int, error) {
-	if err := conn.SetReadDeadline(time.Now().Add(socketTimeout)); err != nil {
-		return 0, err
-	}
-	return conn.Conn.Read(data)
-}
-
-func (conn idleConn) Write(data []byte) (int, error) {
-	if err := conn.SetWriteDeadline(time.Now().Add(socketTimeout)); err != nil {
-		return 0, err
-	}
-	return conn.Conn.Write(data)
-}
-
-func dial(ctx context.Context, network, address string) (net.Conn, error) {
-	dialer := net.Dialer{Timeout: socketTimeout}
-	conn, err := dialer.DialContext(ctx, network, address)
-	if err != nil {
-		return nil, err
-	}
-	return idleConn{conn}, nil
+	target        Target
+	client        *controllerhttp.Client
+	authorization string
+	actionURL     string
 }
 
 func (target Target) Valid() bool {
-	origin, err := url.Parse(target.Origin)
-	if err != nil || origin.Scheme != "https" || origin.User != nil || origin.Hostname() == "" ||
-		origin.Path != "" || origin.RawPath != "" || origin.ForceQuery || origin.RawQuery != "" ||
-		strings.ContainsAny(target.Origin, "\\#") || len(target.Origin) > 2048 ||
+	if !controllerhttp.ValidOrigin(target.Origin, false) ||
 		!validID(target.SystemID) || len(target.Username) == 0 || len(target.Username) > 2048 ||
 		strings.Contains(target.Username, ":") || len(target.Password) == 0 || len(target.Password) > 2048 ||
 		target.Timeout < 1 || target.Timeout > 60 || len(target.Actions) == 0 || len(target.Actions) > len(resetTypes) {
@@ -157,26 +119,14 @@ func (target Target) systemPath(path string) string {
 }
 
 func Prepare(ctx context.Context, target Target) (*Session, Inspection, error) {
-	configuration := &tls.Config{MinVersion: tls.VersionTLS12}
-	if target.CAFile != "" {
-		certificates, err := os.ReadFile(target.CAFile)
-		if err != nil {
-			return nil, Inspection{}, err
-		}
-		configuration.RootCAs = x509.NewCertPool()
-		if !configuration.RootCAs.AppendCertsFromPEM(certificates) {
-			return nil, Inspection{}, errors.New("invalid Redfish CA file")
-		}
+	client, err := controllerhttp.New(target.Origin, target.CAFile)
+	if err != nil {
+		return nil, Inspection{}, err
 	}
-	session := &Session{target: target, client: &http.Client{
-		Transport: &http.Transport{
-			// Use a fresh, direct HTTPS connection for each operation. Disabled
-			// HTTP/2 also keeps its stream retries out of the power command path.
-			DialContext: dial, TLSClientConfig: configuration, DisableKeepAlives: true,
-			TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	session := &Session{
+		target: target, client: client,
+		authorization: "Basic " + base64.StdEncoding.EncodeToString([]byte(target.Username+":"+target.Password)),
+	}
 	inspection, err := session.inspect(ctx)
 	if err != nil {
 		return nil, Inspection{}, err
@@ -187,37 +137,8 @@ func Prepare(ctx context.Context, target Target) (*Session, Inspection, error) {
 	return session, inspection, nil
 }
 
-func (session *Session) request(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, session.target.Origin+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/json")
-	req.SetBasicAuth(session.target.Username, session.target.Password)
-	if method == http.MethodPost {
-		req.Header.Set("Content-Type", "application/json")
-		req.GetBody = nil // No replayable body even when a write is reported as empty.
-	}
-	return session.client.Do(req)
-}
-
 func (session *Session) get(ctx context.Context, path string) (map[string]any, error) {
-	response, err := session.request(ctx, http.MethodGet, path, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("invalid Redfish response status")
-	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxResponse || !utf8.Valid(raw) {
-		return nil, errors.New("invalid Redfish response size or encoding")
-	}
-	return objectJSON(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}))
+	return session.client.Object(ctx, http.MethodGet, path, nil, session.authorization)
 }
 
 // Power sends exactly the reset type discovered by Prepare for this session.
@@ -226,7 +147,7 @@ func (session *Session) Power(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	response, err := session.request(ctx, http.MethodPost, session.actionURL, body)
+	response, err := session.client.Request(ctx, http.MethodPost, session.actionURL, body, session.authorization)
 	if err != nil {
 		return 0, err
 	}

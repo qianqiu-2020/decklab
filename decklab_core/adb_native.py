@@ -29,6 +29,7 @@ _COM_UNSUPPORTED = 12
 _COMMAND_START = 13
 _COMMAND_STARTED = 14
 _COMMAND_UNSUPPORTED = 15
+_CONTROL_CONFLICT = 17
 _MAX_FRAME = 1024 * 1024
 
 
@@ -43,6 +44,7 @@ class StationAdbWorker:
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._redfish_supported = False
+        self._bmc_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
 
@@ -55,6 +57,7 @@ class StationAdbWorker:
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._redfish_supported = False
+        self._bmc_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
         if process is None:
@@ -100,6 +103,7 @@ class StationAdbWorker:
                 self._adb_transfer_supported = info.get('adb_transfer') is True
                 self._ssh_command_supported = info.get('ssh_command') is True
                 self._redfish_supported = info.get('redfish_control') is True
+                self._bmc_supported = info.get('bmc_control') is True
                 self._relay_supported = info.get('serial_relay') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
@@ -138,6 +142,10 @@ class StationAdbWorker:
     def supports_relay(self, binary):
         self.bootstrap(binary)
         return self._relay_supported
+
+    def supports_bmc(self, binary):
+        self.bootstrap(binary)
+        return self._bmc_supported
 
     def supports_redfish(self, binary):
         self.bootstrap(binary)

@@ -5,6 +5,8 @@ import (
 	"context"
 )
 
+const controllerConflict byte = 17
+
 type actionGate struct {
 	ready  chan struct{}
 	issued chan struct{}

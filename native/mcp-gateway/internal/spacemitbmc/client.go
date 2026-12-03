@@ -1,0 +1,130 @@
+// Package spacemitbmc verifies the configured board before preparing its control request.
+package spacemitbmc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/controllerhttp"
+)
+
+var (
+	ErrMappingChanged = errors.New("BMC board mapping changed")
+	boardName         = regexp.MustCompile("^[A-Za-z0-9_-]{1,100}$")
+	usbPort           = regexp.MustCompile(`^[1-9][0-9]*-[1-9][0-9]*(\.[1-9][0-9]*)*$`)
+	resetTypes        = map[string]string{"reset": "ForceRestart", "power-on": "PowerOn", "power-off": "PowerOff"}
+)
+
+type Target struct {
+	Origin      string `json:"origin"`
+	Board       string `json:"board"`
+	ModuleIndex int    `json:"module_index"`
+	USBPort     string `json:"usb_port"`
+	CAFile      string `json:"ca_file"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	Action      string `json:"action"`
+	TimeoutMS   int    `json:"timeout_ms"`
+}
+
+type Session struct {
+	client        *controllerhttp.Client
+	authorization string
+	path          string
+	body          []byte
+}
+
+func (target Target) Valid() bool {
+	return controllerhttp.ValidOrigin(target.Origin, true) && boardName.MatchString(target.Board) &&
+		target.ModuleIndex >= 0 && target.ModuleIndex <= 65535 && usbPort.MatchString(target.USBPort) &&
+		len(target.Username) > 0 && len(target.Username) <= 2048 && len(target.Password) > 0 &&
+		len(target.Password) <= 2048 && (target.Action == "enter-download" || resetTypes[target.Action] != "") &&
+		target.TimeoutMS >= 1 && target.TimeoutMS <= 3600000
+}
+
+func integerEqual(value any, expected int) bool {
+	number, ok := value.(json.Number)
+	if !ok {
+		return false
+	}
+	integer, err := number.Int64()
+	return err == nil && integer == int64(expected)
+}
+
+func bearer(value any) (string, error) {
+	token, ok := value.(string)
+	if !ok || token == "" || utf8.RuneCountInString(token) > 16384 || strings.ContainsAny(token, "\r\n") {
+		return "", errors.New("invalid BMC login receipt")
+	}
+	// The existing HTTP client writes header values as Latin-1. Keep opaque
+	// tokens in that wire encoding and reject strings it could not send.
+	var header strings.Builder
+	header.WriteString("Bearer ")
+	for _, c := range token {
+		if c > 255 {
+			return "", errors.New("invalid BMC token encoding")
+		}
+		header.WriteByte(byte(c))
+	}
+	return header.String(), nil
+}
+
+func request(ctx context.Context, client *controllerhttp.Client, method, path string, body []byte, auth string) (any, error) {
+	result, err := client.Object(ctx, method, path, body, auth)
+	if err != nil {
+		return nil, err
+	}
+	if !integerEqual(result["code"], 0) {
+		return nil, errors.New("invalid BMC response code")
+	}
+	return result["data"], nil
+}
+
+func Prepare(ctx context.Context, target Target) (*Session, error) {
+	client, err := controllerhttp.New(target.Origin, target.CAFile)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(map[string]string{"username": target.Username, "password": target.Password})
+	if err != nil {
+		return nil, err
+	}
+	login, err := request(ctx, client, http.MethodPost, "/api/v1/login", body, "")
+	if err != nil {
+		return nil, err
+	}
+	loginData, _ := login.(map[string]any)
+	authorization, err := bearer(loginData["access_token"])
+	if err != nil {
+		return nil, err
+	}
+	identity, err := request(ctx, client, http.MethodGet, "/api/v1/devices/name/"+target.Board, nil, authorization)
+	if err != nil {
+		return nil, err
+	}
+	board, _ := identity.(map[string]any)
+	if board["name"] != target.Board || !integerEqual(board["module_index"], target.ModuleIndex) ||
+		board["adb_port"] != "usb:"+target.USBPort {
+		return nil, ErrMappingChanged
+	}
+	prefix := "/api/v1/openbmc/devices/" + target.Board
+	if target.Action == "enter-download" {
+		return &Session{client, authorization, prefix + "/firmware-update", []byte("{}")}, nil
+	}
+	body, err = json.Marshal(map[string]string{"reset_type": resetTypes[target.Action]})
+	if err != nil {
+		return nil, err
+	}
+	return &Session{client, authorization, prefix + "/reset", body}, nil
+}
+
+// Execute makes one request to the fixed target after the caller records issuance.
+func (session *Session) Execute(ctx context.Context) error {
+	_, err := request(ctx, session.client, http.MethodPost, session.path, session.body, session.authorization)
+	return err
+}

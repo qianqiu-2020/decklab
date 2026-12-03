@@ -14,6 +14,7 @@ from typing import Protocol
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
+from .bmc_native import bmc_session
 from .profiles import _unique_object
 from .external_control import external_actions
 from .redfish import redfish_actions
@@ -93,77 +94,87 @@ class BmcAction:
         # This provider never opens a serial device or depends on its COM/tty.
         return self
 
+    def _legacy(self, credentials, check_time, issue):
+        tls = ssl.create_default_context(cafile=self.ca_file or None)
+        opener = build_opener(ProxyHandler({}), _NoRedirect(), HTTPSHandler(context=tls))
+
+        def request(path, value=None, token=None, mutation=False):
+            remaining = check_time()
+            headers = {'Accept': 'application/json'}
+            if token:
+                headers['Authorization'] = 'Bearer ' + token
+            body = None
+            if value is not None:
+                headers['Content-Type'] = 'application/json'
+                body = json.dumps(value).encode()
+            if mutation:
+                issue()
+            with opener.open(Request(self.origin + path, data=body, headers=headers),
+                             timeout=min(5, remaining)) as response:
+                if response.status != 200:
+                    raise ValueError()
+                raw = bytearray()
+                while len(raw) <= MAX_RESPONSE:
+                    check_time()
+                    chunk = response.read1(min(65536, MAX_RESPONSE + 1 - len(raw)))
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+            check_time()
+            if len(raw) > MAX_RESPONSE:
+                raise ValueError()
+            result = json.loads(raw, object_pairs_hook=_unique_object)
+            if not isinstance(result, dict) or type(result.get('code')) is not int or result['code'] != 0:
+                raise ValueError()
+            return result.get('data')
+
+        login = request('/api/v1/login', credentials)
+        token = login.get('access_token') if isinstance(login, dict) else None
+        if not isinstance(token, str) or not token or len(token) > 16384 or any(c in token for c in '\r\n'):
+            raise ValueError()
+        board = quote(self.board, safe='')
+        identity = request('/api/v1/devices/name/' + board, token=token)
+        if (not isinstance(identity, dict) or identity.get('name') != self.board
+                or type(identity.get('module_index')) is not int
+                or identity['module_index'] != self.module_index
+                or identity.get('adb_port') != 'usb:' + self.usb_port):
+            raise TaskError('BMC board mapping changed; no control request sent', 409)
+        prefix = '/api/v1/openbmc/devices/' + board
+        if self.action == 'enter-download':
+            request(prefix + '/firmware-update', {}, token, mutation=True)
+        else:
+            reset_type = {'reset': 'ForceRestart', 'power-on': 'PowerOn', 'power-off': 'PowerOff'}[self.action]
+            request(prefix + '/reset', {'reset_type': reset_type}, token, mutation=True)
+
     def run(self, check, cleanup_failed=None, outcome=None):
         started = time.monotonic()
         deadline = started + self.timeout
         sent = False
-        try:
+
+        def check_time():
             check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            return remaining
+
+        def issue():
+            nonlocal sent
+            check_time()
+            # A network exception after this point cannot prove the command was skipped.
+            if outcome is not None:
+                outcome('issued')
+            sent = True
+
+        try:
+            check_time()
             credentials = _credentials(self.credentials_file)
-            tls = ssl.create_default_context(cafile=self.ca_file or None)
-            opener = build_opener(ProxyHandler({}), _NoRedirect(), HTTPSHandler(context=tls))
-
-            def request(path, value=None, token=None):
-                nonlocal sent
-                check()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError()
-                headers = {'Accept': 'application/json'}
-                if token:
-                    headers['Authorization'] = 'Bearer ' + token
-                body = None
-                if value is not None:
-                    headers['Content-Type'] = 'application/json'
-                    body = json.dumps(value).encode()
-                if path.endswith(('/reset', '/firmware-update')):
-                    # Mark before sending: a network exception cannot prove the
-                    # server did not apply the operation.
-                    if outcome is not None:
-                        outcome('issued')
-                    sent = True
-                with opener.open(Request(self.origin + path, data=body, headers=headers),
-                                 timeout=min(5, remaining)) as response:
-                    if response.status != 200:
-                        raise ValueError()
-                    chunks, size = [], 0
-                    while True:
-                        check()
-                        if time.monotonic() >= deadline:
-                            raise TimeoutError()
-                        chunk = response.read1(min(65536, MAX_RESPONSE + 1 - size))
-                        if not chunk:
-                            break
-                        chunks.append(chunk)
-                        size += len(chunk)
-                        if size > MAX_RESPONSE:
-                            raise ValueError()
-                    raw = b''.join(chunks)
-                if time.monotonic() >= deadline:
-                    raise TimeoutError()
-                check()
-                result = json.loads(raw, object_pairs_hook=_unique_object)
-                if not isinstance(result, dict) or type(result.get('code')) is not int or result['code'] != 0:
-                    raise ValueError()
-                return result.get('data')
-
-            login = request('/api/v1/login', credentials)
-            token = login.get('access_token') if isinstance(login, dict) else None
-            if not isinstance(token, str) or not token or len(token) > 16384 or any(c in token for c in '\r\n'):
-                raise ValueError()
-            board = quote(self.board, safe='')
-            identity = request('/api/v1/devices/name/' + board, token=token)
-            if (not isinstance(identity, dict) or identity.get('name') != self.board
-                    or type(identity.get('module_index')) is not int
-                    or identity['module_index'] != self.module_index
-                    or identity.get('adb_port') != 'usb:' + self.usb_port):
-                raise TaskError('BMC board mapping changed; no control request sent', 409)
-            prefix = '/api/v1/openbmc/devices/' + board
-            if self.action == 'enter-download':
-                request(prefix + '/firmware-update', {}, token)
-            else:
-                reset_type = {'reset': 'ForceRestart', 'power-on': 'PowerOn', 'power-off': 'PowerOff'}[self.action]
-                request(prefix + '/reset', {'reset_type': reset_type}, token)
+            with bmc_session(self, credentials, check_time) as native:
+                if native is None:
+                    self._legacy(credentials, check_time, issue)
+                else:
+                    issue()
+                    native.execute()
             if outcome is not None:
                 outcome('acknowledged')
             return {'provider': self.provider, 'control_result': 'acknowledged',

@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import ssl
 import tempfile
 import threading
 import unittest
@@ -15,8 +16,10 @@ from decklab_core.tasks import TaskCancelled, TaskError
 
 
 @contextmanager
-def bmc_fixture():
-    state = {'requests': [], 'mapping': 47, 'redirect': False, 'broken': False, 'reject': False}
+def bmc_fixture(*, tls=False):
+    state = {'requests': [], 'mapping': 47, 'board': 'test-board-b', 'usb_port': 'usb:1-8.3',
+             'token': 'private-token', 'redirect': False, 'broken': False, 'reject': False,
+             'mutation_status': 200, 'mutation_body': None, 'mutation_redirect': '', 'on_mutation': None}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -36,25 +39,43 @@ def bmc_fixture():
                 self.end_headers()
                 return
             if self.path.endswith('/login'):
-                result = {'code': 0, 'data': {'access_token': 'private-token'}}
+                result = {'code': 0, 'data': {'access_token': state['token']}}
             elif self.path.startswith('/api/v1/devices/name/'):
-                result = {'code': 0, 'data': {'name': 'test-board-b', 'module_index': state['mapping'], 'adb_port': 'usb:1-8.3'}}
+                result = {'code': 0, 'data': {'name': state['board'], 'module_index': state['mapping'],
+                                              'adb_port': state['usb_port']}}
             else:
+                if state['on_mutation']:
+                    state['on_mutation']()
                 result = {'code': 1 if state['reject'] else 0, 'message': 'private-token private-password'}
                 if state['broken']:
                     self.close_connection = True
                     return
-            raw = json.dumps(result).encode()
-            self.send_response(200)
+                if state['mutation_redirect']:
+                    self.send_response(307)
+                    self.send_header('Location', state['mutation_redirect'])
+                    self.end_headers()
+                    return
+            mutation = self.path.startswith('/api/v1/openbmc/')
+            raw = state['mutation_body'] if mutation and state['mutation_body'] is not None else json.dumps(result).encode()
+            self.send_response(state['mutation_status'] if mutation else 200)
             self.send_header('Content-Length', str(len(raw)))
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    if tls:
+        certificates = Path(__file__).parent / 'fixtures/backend-tls'
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificates / 'certificate.pem', certificates / 'public-test-key.pem')
+        server.socket = context.wrap_socket(server.socket, server_side=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield 'http://127.0.0.1:' + str(server.server_port), state
+        scheme = 'https' if tls else 'http'
+        yield f'{scheme}://127.0.0.1:{server.server_port}', state
     finally:
         server.shutdown()
         server.server_close()

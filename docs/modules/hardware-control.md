@@ -68,6 +68,10 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 执行期间可发 `control.progress` 通知。`params` 包含该次请求的 `id`、递增整数 `done` 和固定整数 `total`，最多 16 条。驱动应校验控制器和槽位，再发硬件指令。回执仅使用供查找的 ID，凭据和原始硬件响应留在驱动端。控制请求超时、驱动退出或回执无效时，DeckLab 保存结果未知，复核原任务后再决定后续动作。Windows 使用原生作业对象，Linux 使用独立进程组处理超时和取消。
 
+## 通过 SpacemiT BMC 控制开发板
+
+工位沿用 `bmc` 配置中的控制器地址、设备名、模块编号和 USB 端口。Go 工位进程登录后核对设备映射。采集器记录已发出后，才允许发送一次控制请求，登录令牌留在工位进程内。回执丢失时从原任务查结果。旧工位进程使用原 BMC 客户端。[配置示例](../../examples/hardware-bmc.json)
+
 ## 通过 Redfish 管理机柜服务器
 
 管理员在工位的硬件配置中为每台服务器填写 BMC HTTPS 地址、Redfish ComputerSystem 的 `Id`、`UUID` 和该工位的凭据文件路径。纯管理网设备可用系统 UUID 作为 `boards` 中的键。凭据文件使用 `{"username":"…","password":"…"}` 格式，Linux 文件权限为 0600。使用组织 CA 时，可用 `ca_file` 指向 PEM 证书。完整字段见[双向核对服务器身份的配置示例](../../examples/hardware-redfish.json)。

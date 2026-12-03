@@ -11,8 +11,6 @@ import (
 	"decklab/mcp-gateway/internal/redfish"
 )
 
-const redfishConflict byte = 17
-
 func serveRedfish(input *bufio.Reader, local net.Conn, target redfish.Target) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(target.Timeout)*time.Second)
 	defer cancel()
@@ -24,7 +22,7 @@ func serveRedfish(input *bufio.Reader, local net.Conn, target redfish.Target) er
 	if err != nil {
 		switch err {
 		case redfish.ErrSystemIdentity, redfish.ErrSystemMapping, redfish.ErrChassisIdentity, redfish.ErrResetCapability:
-			return writeUARTFrame(local, frame{channel: redfishConflict, data: []byte(err.Error())})
+			return writeUARTFrame(local, frame{channel: controllerConflict, data: []byte(err.Error())})
 		default:
 			return errors.New("Redfish preflight failed")
 		}
