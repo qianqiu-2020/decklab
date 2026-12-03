@@ -103,7 +103,7 @@ func TestVerifiedADBShell(t *testing.T) {
 			boardDone := make(chan error, 1)
 			go func() {
 				defer local.Close()
-				stationDone <- serve(local, testKey, func() {}, func() (net.Conn, error) { return driver, nil })
+				stationDone <- serve(local, testKey, func() {}, func() (net.Conn, error) { return driver, nil }, nil)
 			}()
 			go func() { boardDone <- adbPeer(adb, reject) }()
 			if err := json.NewEncoder(client).Encode(request{Key: testKey, Operation: "open-terminal", TransportID: "7",
@@ -149,7 +149,7 @@ func TestLoopbackClientMustAuthenticateBeforeDialingADB(t *testing.T) {
 	client, local := pair(t)
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(local, testKey, func() {}, func() (net.Conn, error) { return nil, errors.New("must not reach adb") })
+		done <- serve(local, testKey, func() {}, func() (net.Conn, error) { return nil, errors.New("must not reach adb") }, nil)
 	}()
 	if err := json.NewEncoder(client).Encode(request{Key: "wrong", Operation: "list-usb"}); err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestStationDecisionsReuseConnectionWithoutDialingADB(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- serve(local, testKey, func() {}, func() (net.Conn, error) { return nil, errors.New("must not reach adb") })
+		done <- serve(local, testKey, func() {}, func() (net.Conn, error) { return nil, errors.New("must not reach adb") }, nil)
 	}()
 	req := request{Key: testKey, Operation: "station-policy"}
 	if err := json.NewEncoder(client).Encode(req); err != nil {

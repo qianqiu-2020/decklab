@@ -30,13 +30,15 @@ const (
 	exitChannel   byte = 3
 	resizeChannel byte = 5
 	// These channels are private to the station's authenticated loopback service.
-	readyChannel  byte = 6
-	errorChannel  byte = 7
-	usbChannel    byte = 8
-	policyChannel byte = 9
-	uartHealth    byte = 10
-	frameLimit         = 1 << 20
-	setupTimeout       = 5 * time.Second
+	readyChannel   byte = 6
+	errorChannel   byte = 7
+	usbChannel     byte = 8
+	policyChannel  byte = 9
+	uartHealth     byte = 10
+	comWritten     byte = 11
+	comUnsupported byte = 12
+	frameLimit          = 1 << 20
+	setupTimeout        = 5 * time.Second
 )
 
 type request struct {
@@ -49,6 +51,7 @@ type request struct {
 	Rows           int                         `json:"rows"`
 	Cols           int                         `json:"cols"`
 	UART           *stationuart.CaptureRequest `json:"uart"`
+	COMSession     string                      `json:"com_session"`
 }
 
 type frame struct {
@@ -96,8 +99,8 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 	if subtle.ConstantTimeCompare([]byte(req.Key), []byte(key)) != 1 {
 		return req, errors.New("ADB 终端组件鉴权失败")
 	}
-	if req.Operation == "list-usb" || req.Operation == "station-policy" ||
-		(req.Operation == "open-uart" && req.UART != nil) {
+	if req.Operation == "list-usb" || req.Operation == "station-policy" || req.Operation == "write-com" ||
+		((req.Operation == "open-uart" || req.Operation == "open-com") && req.UART != nil) {
 		return req, nil
 	}
 	if req.Operation != "open-terminal" || !validTransportID(req.TransportID) ||
@@ -190,7 +193,7 @@ func forwardInput(reader io.Reader, conn net.Conn) {
 	}
 }
 
-func serve(client net.Conn, key string, authenticated func(), dial func() (net.Conn, error)) error {
+func serve(client net.Conn, key string, authenticated func(), dial func() (net.Conn, error), com *comService) error {
 	if err := client.SetDeadline(time.Now().Add(2 * setupTimeout)); err != nil {
 		return err
 	}
@@ -205,6 +208,12 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	}
 	if req.Operation == "open-uart" {
 		return serveUART(input, client, *req.UART)
+	}
+	if req.Operation == "open-com" {
+		return com.capture(input, client, *req.UART)
+	}
+	if req.Operation == "write-com" {
+		return com.write(input, client, req.COMSession)
 	}
 	if req.Operation == "list-usb" {
 		transports, err := listUSB(dial)
@@ -271,6 +280,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 	key := hex.EncodeToString(secret[:])
 	if err := json.NewEncoder(writer).Encode(map[string]any{
 		"version": 1, "port": listener.Addr().(*net.TCPAddr).Port, "key": key,
+		"com_capture": stationuart.COMAvailable,
 	}); err != nil {
 		return err
 	}
@@ -281,6 +291,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 	// Limit incomplete requests from local processes. Once authenticated, an
 	// established shell counts against the collector's per-board limits instead.
 	pending := make(chan struct{}, 64)
+	com := &comService{open: stationuart.OpenCOM, ports: make(map[string]stationuart.COMPort)}
 	for {
 		client, err := listener.Accept()
 		if errors.Is(err, net.ErrClosed) {
@@ -297,7 +308,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 				defer client.Close()
 				if err := serve(client, key, release, func() (net.Conn, error) {
 					return net.DialTimeout("tcp4", "127.0.0.1:5037", setupTimeout)
-				}); err != nil {
+				}, com); err != nil {
 					_ = client.SetWriteDeadline(time.Now().Add(time.Second))
 					_ = (frame{errorChannel, []byte(err.Error())}).write(client)
 				}

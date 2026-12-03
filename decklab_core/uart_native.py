@@ -3,12 +3,13 @@ import atexit
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
 
 from .native_binary import bundled_gateway
-from .adb_native import NativeUartCapture
+from .adb_native import NativeComCapture, NativeUartCapture
 
 
 MAX_FRAME = 1024 * 1024
@@ -96,6 +97,16 @@ def station_gateway():
 def open_capture(path, identity, settings):
     binary = station_gateway() if sys.platform.startswith('linux') else None
     return None if binary is None else NativeUartCapture.open(binary, path=path, identity=identity, settings=settings)
+
+
+def open_com(port, settings, verify):
+    if sys.platform != 'win32' or not re.fullmatch(r'COM[1-9][0-9]{0,7}', port, flags=re.I):
+        return None
+    try:
+        binary = bundled_gateway()
+    except RuntimeError:
+        return None
+    return None if binary is None else NativeComCapture.open(binary, port=port, settings=settings, verify=verify)
 
 
 def _exchange(binary, document):

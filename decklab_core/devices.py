@@ -712,7 +712,7 @@ class Manager:
         return found
 
     @staticmethod
-    def _close_reader(d):
+    def _close_reader(d, close_handle=None):
         # 写入最多等待 5 秒;关闭不能和写侧交错,更不能占用输出 cv 等待串口。
         chunks = ()
         released = True
@@ -726,7 +726,7 @@ class Manager:
                     d.stop.set()
             elif fd is not None:
                 try:
-                    os.close(fd)
+                    (close_handle or os.close)(fd)
                 except OSError:
                     pass
             d.fd = None

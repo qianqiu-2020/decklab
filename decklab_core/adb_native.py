@@ -23,6 +23,8 @@ _ERROR = 7
 _USB_ENDPOINTS = 8
 _POLICY_DECISION = 9
 _UART_HEALTH = 10
+_COM_WRITTEN = 11
+_COM_UNSUPPORTED = 12
 _MAX_FRAME = 1024 * 1024
 
 
@@ -31,10 +33,12 @@ class StationAdbWorker:
         self._lock = threading.Lock()
         self._process = self._bootstrap = None
         self._binary = None
+        self._com_supported = False
 
     def _stop(self):
         process, self._process, self._bootstrap = self._process, None, None
         self._binary = None
+        self._com_supported = False
         if process is None:
             return
         process.stdin.close()
@@ -72,6 +76,7 @@ class StationAdbWorker:
                 if process.poll() is not None:
                     raise ValueError
                 self._bootstrap = port, key
+                self._com_supported = info.get('com_capture') is True
                 self._binary = binary
                 return self._bootstrap
             except (ValueError, TypeError, KeyError, OSError) as error:
@@ -79,6 +84,10 @@ class StationAdbWorker:
                 raise ConnectionError('本机 ADB 终端组件无法启动') from error
             finally:
                 timer.cancel()
+
+    def supports_com(self, binary):
+        self.bootstrap(binary)
+        return self._com_supported
 
 
 _worker = StationAdbWorker()
@@ -169,6 +178,8 @@ class NativeUartCapture:
         self._transport = transport
         self._released = False
         self._aligned = True
+        self._stop_requested = False
+        self._stop_lock = threading.Lock()
 
     @classmethod
     def open(cls, binary, *, path, identity, settings):
@@ -208,7 +219,7 @@ class NativeUartCapture:
         try:
             if self._aligned and not self._released:
                 sock = self._transport._sock
-                sock.shutdown(socket.SHUT_WR)
+                self.request_stop()
                 deadline = time.monotonic() + 3
                 while not self._released:
                     left = deadline - time.monotonic()
@@ -227,6 +238,76 @@ class NativeUartCapture:
         finally:
             self._transport.close()
         return self._released, chunks
+
+    def request_stop(self):
+        with self._stop_lock:
+            if not self._stop_requested:
+                self._stop_requested = True
+                self._transport._sock.shutdown(socket.SHUT_WR)
+
+
+class NativeComCapture(NativeUartCapture):
+    def __init__(self, transport, binary, session):
+        super().__init__(transport)
+        self._binary = binary
+        self._session = session
+
+    @classmethod
+    def open(cls, binary, *, port, settings, verify):
+        try:
+            if not _worker.supports_com(binary):
+                return None
+        except OSError:
+            # No COM request has been made by this collector yet.
+            return None
+        parameters = {'path': port, 'baud': settings.baud, 'data_bits': settings.data_bits,
+                      'parity': settings.parity, 'stop_bits': settings.stop_bits, 'flow_control': settings.flow_control}
+        transport, channel, data = NativeAdbTerminal._request(binary, 'open-com', timeout=5, uart=parameters)
+        try:
+            if channel == _COM_UNSUPPORTED and not data and verify():
+                transport.close()
+                return None
+            if channel != _READY or data:
+                raise ConnectionError('本机组件未确认 Windows COM 句柄')
+            if not verify():
+                raise ConnectionError('串口已重新枚举')
+            transport._sock.sendall(_HEADER.pack(_READY, 0))
+            channel, data = transport._read_frame()
+            if channel == _COM_UNSUPPORTED and not data and verify():
+                transport.close()
+                return None
+            if channel != _READY or not re.fullmatch(b'[0-9a-f]{64}', data):
+                raise ConnectionError('本机组件未确认 Windows COM 配置')
+        except BaseException:
+            transport.close()
+            raise
+        transport._sock.settimeout(2)
+        return cls(transport, binary, data.decode('ascii'))
+
+    def write(self, data):
+        if not data:
+            return 0
+        if len(data) > _MAX_FRAME:
+            raise OSError('Windows COM 写入数据过大')
+        transport, channel, reply = NativeAdbTerminal._request(self._binary, 'write-com', timeout=5,
+                                                              com_session=self._session)
+        try:
+            if channel != _READY or reply:
+                raise ConnectionError('本机组件未确认 Windows COM 写入请求')
+            transport._sock.settimeout(6)
+            try:
+                transport._sock.sendall(_HEADER.pack(_INPUT, len(data)) + data)
+                channel, reply = transport._read_frame()
+                if channel != _COM_WRITTEN or len(reply) != 4:
+                    raise ConnectionError('Windows COM 写入回执无效')
+                return struct.unpack('<I', reply)[0]
+            except OSError as error:
+                raise OSError('Windows COM 未确认写入结果，可能已发送部分内容') from error
+        finally:
+            transport.close()
+
+    def cancel_read(self):
+        self.request_stop()
 
 
 class StationPolicyClient:

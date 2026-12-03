@@ -1,4 +1,4 @@
-"""Windows COM collector; one pySerial handle owns both input and output."""
+"""Windows collector with a single COM handle for both input and output."""
 import hashlib
 import re
 import threading
@@ -70,9 +70,8 @@ class WindowsManager(Manager):
     def release_ports(self, budget=3.0):
         """Free every COM handle quickly, e.g. before the console window closes.
 
-        Readers are stopped and their pending overlapped read is cancelled so
-        each reader closes its own handle; any reader still busy after the
-        budget is closed here (pySerial cancels pending I/O before CloseHandle).
+        Cancel pending I/O so each reader can close before the budget expires.
+        Native capture owns the socket read side and drains its own final frames.
         """
         self.stopping.set()
         with self.lock:
@@ -93,7 +92,13 @@ class WindowsManager(Manager):
                 thread.join(max(0.0, deadline - time.monotonic()))
         released = 0
         for device in devices:
-            if device.fd is not None:
+            handle, thread = device.fd, device.thread
+            if (thread is not None and thread.is_alive()
+                    and (handle is None or isinstance(handle, uart_native.NativeComCapture))):
+                # The native stop signal already releases the COM handle in Go.
+                # Leave the socket and log to the thread that may be mid-frame.
+                continue
+            if handle is not None:
                 self._close_reader(device)
             released += 1
             try:
@@ -104,15 +109,7 @@ class WindowsManager(Manager):
 
     @staticmethod
     def _close_reader(device):
-        with device.write_lock:
-            handle, device.fd = device.fd, None
-            if handle is not None:
-                try:
-                    handle.close()
-                except (OSError, serial.SerialException):
-                    pass
-        with device.cv:
-            device.cv.notify_all()
+        Manager._close_reader(device, lambda handle: handle.close())
 
     def _capture(self, device):
         opened = False
@@ -128,8 +125,10 @@ class WindowsManager(Manager):
                         device.terminal.reset_input()
                         device.newline = device.profile.line_ending
                     settings = device.profile.serial
-                    device.fd = serial.Serial(device.dev, timeout=0.25, write_timeout=5,
-                                              **settings.pyserial_options())
+                    device.fd = uart_native.open_com(device.dev, settings, lambda: self._matches(device))
+                    if device.fd is None:
+                        device.fd = serial.Serial(device.dev, timeout=0.25, write_timeout=5,
+                                                  **settings.pyserial_options())
                     device.serial_settings = settings
                 device.fail_count = 0
                 opened = True
@@ -141,19 +140,27 @@ class WindowsManager(Manager):
                 device._say('打不开 %s: %s' % (device.dev, error))
                 return
             while not device.stop.is_set() and not device.capture_paused.is_set():
+                handle = device.fd
+                if handle is None:
+                    break
                 try:
-                    data = device.fd.read(min(max(device.fd.in_waiting, 1), 65536))
+                    native = isinstance(handle, uart_native.NativeComCapture)
+                    if native:
+                        data, _ = handle.receive()
+                    else:
+                        data = handle.read(min(max(handle.in_waiting, 1), 65536))
                     if data:
                         device.append(data)
                         device.flush_capture_events()
                         device.last_health_check = time.time()
                     elif time.time() - device.last_health_check >= 30:
-                        if not device.fd.is_open or not self._matches(device):
+                        if (not native and not handle.is_open) or not self._matches(device):
                             device._say('%s 串口已断开，等待重新枚举' % device.dev)
                             break
                         device.last_health_check = time.time()
                 except (OSError, serial.SerialException) as error:
-                    device._say('%s 读取中断: %s' % (device.dev, error))
+                    if not device.stop.is_set() and not device.capture_paused.is_set():
+                        device._say('%s 读取中断: %s' % (device.dev, error))
                     break
         finally:
             self._close_reader(device)

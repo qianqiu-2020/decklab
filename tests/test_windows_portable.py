@@ -1,4 +1,5 @@
 """Windows transport contracts exercised with fake COM/SSH devices on any host."""
+import socket
 import tempfile
 import threading
 import types
@@ -10,9 +11,10 @@ import json
 import serial
 
 from decklab_core import device as device_module
-from decklab_core import control_server, handoff, web
+from decklab_core import adb_native, control_server, handoff, web
 from decklab_core import windows_manager
 from decklab_core.httpd import BoundedThreadingTCPServer
+from decklab_core.profiles import SerialSettings
 from decklab_core.sessions_windows import SshSession, check_password_login
 from decklab_core.storage import Store
 from decklab_core.agent_grants import AgentGrantStore
@@ -124,6 +126,73 @@ class WindowsPortableTests(unittest.TestCase):
             self.assertIsNone(device.fd)
             handle.close.assert_called_once()
 
+    def test_windows_collector_uses_native_com_and_drains_before_releasing(self):
+        with tempfile.TemporaryDirectory() as root:
+            manager = windows_manager.WindowsManager()
+            device = device_module.Device('usb-1-4.2-UART', 'COM7', manager)
+            device.identity, device.present = (1, 2, 3), True
+            handle = mock.Mock(spec=adb_native.NativeComCapture)
+
+            def receive():
+                device.stop.set()
+                return b'native data\r\n', True
+
+            handle.receive.side_effect = receive
+            handle.close.return_value = (True, [b'queued at release\r\n'])
+            with mock.patch.object(device_module, 'LOG_ROOT', root), \
+                    mock.patch.object(manager, '_matches', return_value=True), \
+                    mock.patch.object(windows_manager.uart_native, 'open_com', return_value=handle) as open_com, \
+                    mock.patch.object(windows_manager.serial, 'Serial') as fallback:
+                manager._capture(device)
+            self.assertIn(b'native data\r\nqueued at release', device.buf)
+            self.assertIsNone(device.fd)
+            open_com.assert_called_once()
+            handle.close.assert_called_once()
+            fallback.assert_not_called()
+
+    def test_unconfirmed_native_com_open_does_not_retry_through_pyserial(self):
+        with tempfile.TemporaryDirectory() as root:
+            manager = windows_manager.WindowsManager()
+            device = device_module.Device('usb-1-4.2-UART', 'COM7', manager)
+            device.identity, device.present = (1, 2, 3), True
+            with mock.patch.object(device_module, 'LOG_ROOT', root), \
+                    mock.patch.object(manager, '_matches', return_value=True), \
+                    mock.patch.object(windows_manager.uart_native, 'open_com', side_effect=ConnectionError('reply lost')), \
+                    mock.patch.object(windows_manager.serial, 'Serial') as fallback:
+                manager._capture(device)
+            self.assertFalse(device.present)
+            fallback.assert_not_called()
+
+    def test_native_com_handshake_checks_identity_before_the_configuration_signal(self):
+        transport = mock.Mock()
+        with mock.patch.object(adb_native._worker, 'supports_com', return_value=True), \
+                mock.patch.object(adb_native.NativeAdbTerminal, '_request', return_value=(transport, 6, b'')):
+            with self.assertRaisesRegex(ConnectionError, '重新枚举'):
+                adb_native.NativeComCapture.open('worker', port='COM7', settings=SerialSettings(), verify=lambda: False)
+        transport._sock.sendall.assert_not_called()
+        transport.close.assert_called_once()
+
+        transport = mock.Mock()
+        transport._read_frame.return_value = (12, b'')  # worker closed its unsupported COM handle
+        with mock.patch.object(adb_native._worker, 'supports_com', return_value=True), \
+                mock.patch.object(adb_native.NativeAdbTerminal, '_request', return_value=(transport, 6, b'')):
+            self.assertIsNone(adb_native.NativeComCapture.open('worker', port='COM7', settings=SerialSettings(),
+                                                             verify=lambda: True))
+        transport._sock.sendall.assert_called_once()
+        transport.close.assert_called_once()
+
+    def test_native_writer_reports_lost_acknowledgement_without_repeating_bytes(self):
+        reader, writer = mock.Mock(), mock.Mock()
+        writer._read_frame.side_effect = ConnectionError('writer acknowledgement lost')
+        capture = adb_native.NativeComCapture(reader, 'worker', 'a' * 64)
+        with mock.patch.object(adb_native.NativeAdbTerminal, '_request', return_value=(writer, 6, b'')) as request:
+            with self.assertRaisesRegex(OSError, '可能已发送部分内容'):
+                capture.write(b'hello')
+        request.assert_called_once_with('worker', 'write-com', timeout=5, com_session='a' * 64)
+        writer._sock.sendall.assert_called_once_with(b'\x00\x05\x00\x00\x00hello')
+        writer.close.assert_called_once()
+        reader._sock.sendall.assert_not_called()
+
     def test_console_close_cancels_pending_read_and_releases_com_handle(self):
         """Closing the window must free the COM port like a normal close (CancelIoEx + CloseHandle)."""
         with tempfile.TemporaryDirectory() as root, \
@@ -165,6 +234,43 @@ class WindowsPortableTests(unittest.TestCase):
             manager.release_ports(0)
         handle.cancel_read.assert_called_once()
         handle.close.assert_called_once()
+
+    def test_native_com_releases_without_stealing_the_collectors_partial_frame(self):
+        with tempfile.TemporaryDirectory() as root:
+            manager = windows_manager.WindowsManager()
+            device = device_module.Device('usb-1-4.2-UART', 'COM7', manager)
+            device.identity, device.present = (1, 2, 3), True
+            manager.devices[device.by_path] = device
+            reading = threading.Event()
+            collector, worker = socket.socketpair()
+            with collector, worker:
+                collector.settimeout(2)
+                worker.settimeout(2)
+                transport = adb_native.NativeAdbTerminal(collector)
+                handle = adb_native.NativeComCapture(transport, 'worker', 'a' * 64)
+                original_read = transport._read_frame
+
+                def read_frame(**kwargs):
+                    reading.set()
+                    return original_read(**kwargs)
+
+                transport._read_frame = read_frame
+                header = adb_native._HEADER
+                worker.sendall(header.pack(1, 7) + b'fir')
+                with mock.patch.object(device_module, 'LOG_ROOT', root), \
+                        mock.patch.object(manager, '_matches', return_value=True), \
+                        mock.patch.object(windows_manager.uart_native, 'open_com', return_value=handle):
+                    device.thread = threading.Thread(target=manager._capture, args=(device,), daemon=True)
+                    device.thread.start()
+                    self.assertTrue(reading.wait(2))
+                    self.assertEqual(manager.release_ports(0), 0)
+                    self.assertIs(device.fd, handle)
+                    self.assertEqual(worker.recv(1), b'')
+                    worker.sendall(b'st\r\n' + header.pack(1, 8) + b'second\r\n' + header.pack(3, 0))
+                    device.thread.join(3)
+                self.assertFalse(device.thread.is_alive())
+                self.assertIsNone(device.fd)
+                self.assertIn(b'first\r\nsecond\r\n', device.buf)
         self.assertIsNone(device.fd)
 
     def test_console_events_release_ports_but_ctrl_c_keeps_python_shutdown(self):
