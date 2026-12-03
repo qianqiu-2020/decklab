@@ -145,7 +145,7 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
                 storage_inventory_supported=inventory, storage_inventory_only=inventory, ram_boot_supported=False,
                 eeprom_identity_supported=bool(eeprom), eeprom_identity_write_supported=bool(eeprom))
-    if (row['serial'] and data.get('supported') is True and profile.get('chip_family') == 'k3'
+    if (row['serial'] and data.get('supported') is True and profile.get('chip_family') in ('k1', 'k3')
             and (profile.get('ram_loader_protocol') == 'spacemit-ram-v1' or data.get('mode') == 'bootrom')
             and not discovery.manager.board_registry.has_conflict(row['serial'])):
         from .native_ram_boot import ram_boot_reason

@@ -12,6 +12,9 @@ const ramBootKind = "ram-boot"
 const ramBootMarker = "native-ready-ram-boot-v1"
 const ramBootModel = "SpacemiT K3 Pico-ITX"
 const k3ReadyRamProtocol = "spacemit-ram-v1"
+const k1RAMBootModel = "spacemit k1-x MUSE-Pi-Pro board"
+const k1RAMBootProtocol = "spacemit-k1-ramboot-v1"
+const k1RAMBootBytes = 16653082624
 
 var ramBootInvalid = &QueueFailure{400, "invalid USB RAM boot request"}
 var ramBootStale = &QueueFailure{409, "USB RAM boot task, artifact or attachment changed"}
@@ -29,6 +32,7 @@ type ramBootBinding struct {
 	Artifact         string              `json:"artifact_id"`
 	Digest           string              `json:"image_sha256"`
 	Revision         int                 `json:"binding_revision"`
+	Chip             string              `json:"ram_chip_family,omitempty"`
 	BootROM          bool                `json:"bootrom_ram_boot,omitempty"`
 	AdmittedAt       float64             `json:"reserved_at,omitempty"`
 	UARTLink         json.RawMessage     `json:"prepared_uart_link,omitempty"`
@@ -37,6 +41,7 @@ type ramBootBinding struct {
 	FinalEndpoint    string              `json:"final_usb_endpoint,omitempty"`
 	FinalFingerprint string              `json:"final_usb_fingerprint,omitempty"`
 	ObservedLoader   bool                `json:"prepared_loader_observed,omitempty"`
+	K1Loader         *k1RAMBootLoader    `json:"k1_ram_loader,omitempty"`
 	Workspace        string              `json:"workspace,omitempty"`
 	Prepared         json.RawMessage     `json:"ram_boot,omitempty"`
 	Probing          bool                `json:"dispatch_issued"`
@@ -48,6 +53,39 @@ type ramBootBinding struct {
 	Recovered        *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
 }
 
+type k1RAMBootLoader struct {
+	Protocol string `json:"protocol"`
+	Board    struct {
+		Serial   string `json:"serial"`
+		Model    string `json:"model"`
+		RAMBytes int64  `json:"ram_bytes"`
+	} `json:"board"`
+}
+
+func (l *k1RAMBootLoader) matches(serial string) bool {
+	return l != nil && l.Protocol == k1RAMBootProtocol && l.Board.Serial == serial &&
+		l.Board.Model == k1RAMBootModel && l.Board.RAMBytes == k1RAMBootBytes
+}
+
+func (b ramBootBinding) chipFamily() string {
+	if b.Chip == "" {
+		return "k3"
+	}
+	return b.Chip
+}
+
+func (b ramBootBinding) validLoader() bool {
+	switch b.chipFamily() {
+	case "k1":
+		return b.BootROM && (!b.ObservedLoader && b.K1Loader == nil || b.ObservedLoader && b.K1Loader.matches(b.Serial)) &&
+			(b.FinalGeneration == "" || b.FinalEndpoint == b.Endpoint && b.FinalFingerprint != b.Fingerprint)
+	case "k3":
+		return b.K1Loader == nil
+	default:
+		return false
+	}
+}
+
 func (b ramBootBinding) valid(id string) bool {
 	return b.Marker == ramBootMarker && b.Operation == ramBootKind && b.Attempt == id && b.Revision == 1 &&
 		validRegistrySerial(b.Serial) && taskReceiptID.MatchString(b.Target) && taskReceiptID.MatchString(b.Generation) &&
@@ -56,7 +94,7 @@ func (b ramBootBinding) valid(id string) bool {
 		validFlashPreviewWorkspace(b.Workspace) && (!b.Transferring || b.Probing && len(b.Prepared) != 0 &&
 		(!b.BootROM || b.ObservedLoader)) && (!b.Handoff || b.Transferring) &&
 		(!b.BootROM || b.AdmittedAt > 0) && (!b.LoaderIssued || b.BootROM && b.Probing && b.Workspace != "") &&
-		b.preparedBinding().valid(id)
+		b.validLoader() && b.preparedBinding().valid(id)
 }
 
 func validRamBootQueueRow(id, document string) bool {
@@ -69,7 +107,7 @@ func validRamBootQueueRow(id, document string) bool {
 func (b ramBootBinding) preparedBinding() flashPreviewBinding {
 	return flashPreviewBinding{Marker: flashPreviewMarker, Attempt: b.Attempt, Serial: b.Serial,
 		TargetID: b.Target, Generation: b.Generation, Endpoint: b.Endpoint, Fingerprint: b.Fingerprint,
-		Revision: b.Revision, BootROM: b.BootROM, Chip: "k3", AdmittedAt: b.AdmittedAt, Issued: b.LoaderIssued,
+		Revision: b.Revision, BootROM: b.BootROM, Chip: b.chipFamily(), AdmittedAt: b.AdmittedAt, Issued: b.LoaderIssued,
 		UARTLink: b.UARTLink, FinalGeneration: b.FinalGeneration, FinalEndpoint: b.FinalEndpoint,
 		FinalFingerprint: b.FinalFingerprint, ObservedLoader: b.ObservedLoader}
 }
@@ -88,8 +126,21 @@ func selectedRamBoot(ctx context.Context, tx *sql.Tx, req flashProbeRequest) (en
 	if err != nil {
 		return "", "", target, err
 	}
-	if json.Unmarshal(row.Document, &target) != nil || target.Profile.ID != "auto-spacemit-gpt-v1" || target.Profile.Chip != "k3" ||
-		!target.bootROM() && (!target.ready() || target.Profile.RAMProtocol != k3ReadyRamProtocol) {
+	if json.Unmarshal(row.Document, &target) != nil || target.Profile.ID != "auto-spacemit-gpt-v1" {
+		return "", "", target, ramBootStale
+	}
+	switch target.Profile.Chip {
+	case "k1":
+		_, fingerprint, err = flashEEPROMSelector(string(target.Device))
+		if !target.bootROM() || err != nil {
+			return "", "", target, ramBootStale
+		}
+		return endpoint, fingerprint, target, nil
+	case "k3":
+		if !target.bootROM() && (!target.ready() || target.Profile.RAMProtocol != k3ReadyRamProtocol) {
+			return "", "", target, ramBootStale
+		}
+	default:
 		return "", "", target, ramBootStale
 	}
 	fingerprint, err = flashExecuteFingerprint(string(target.Device))
@@ -98,7 +149,7 @@ func selectedRamBoot(ctx context.Context, tx *sql.Tx, req flashProbeRequest) (en
 
 func (b ramBootBinding) check(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, client string, now float64) error {
 	prepared := b.preparedBinding()
-	if b.FinalGeneration != "" && !b.ObservedLoader {
+	if b.chipFamily() == "k3" && b.FinalGeneration != "" && !b.ObservedLoader {
 		return checkFlashPreviewAttachment(ctx, tx, flashPreviewRequest{Actor: req.Actor, Generation: req.Generation, Proof: req.Proof}, prepared, client, now)
 	}
 	generation, expectedEndpoint, expectedFingerprint := prepared.selected()
@@ -106,11 +157,30 @@ func (b ramBootBinding) check(ctx context.Context, tx *sql.Tx, req flashPrepareR
 		return ramBootStale
 	}
 	probe := flashProbeRequest{Actor: req.Actor, ClientID: client, Serial: b.Serial, TargetID: b.Target, Generation: generation, Proof: req.Proof}
+	if b.chipFamily() == "k1" && b.FinalGeneration != "" {
+		row, endpoint, err := probeSelectedTarget(ctx, tx, probe)
+		if err != nil {
+			return err
+		}
+		var target flashPreviewTarget
+		if json.Unmarshal(row.Document, &target) != nil || target.Mode != "loader" || target.Supported || target.Preparable {
+			return ramBootStale
+		}
+		_, fingerprint, err := flashEEPROMSelector(string(target.Device))
+		if err != nil || endpoint != expectedEndpoint || fingerprint != expectedFingerprint {
+			return ramBootStale
+		}
+		if err := flashEndpointAvailable(ctx, tx, endpoint, b.Attempt); err != nil {
+			return err
+		}
+		return permitProbeBoard(ctx, tx, probe, now)
+	}
 	endpoint, fingerprint, target, err := selectedRamBoot(ctx, tx, probe)
 	if err != nil {
 		return err
 	}
-	if endpoint != expectedEndpoint || fingerprint != expectedFingerprint || target.bootROM() != (b.BootROM && b.FinalGeneration == "") {
+	if endpoint != expectedEndpoint || fingerprint != expectedFingerprint || target.Profile.Chip != b.chipFamily() ||
+		target.bootROM() != (b.BootROM && b.FinalGeneration == "") {
 		return ramBootStale
 	}
 	return permitProbeBoard(ctx, tx, probe, now)
@@ -180,6 +250,9 @@ func acceptRamBoot(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, now
 	}
 	b := ramBootBinding{Marker: ramBootMarker, Operation: ramBootKind, Attempt: req.TaskID, Serial: req.Serial, Target: req.TargetID,
 		Generation: req.Generation, Endpoint: endpoint, Fingerprint: fingerprint, Artifact: row.ID, Digest: row.SHA256, Revision: req.BindingRevision, WriteResult: "not-started"}
+	if target.Profile.Chip == "k1" {
+		b.Chip = "k1"
+	}
 	if target.bootROM() {
 		b.BootROM, b.AdmittedAt, b.UARTLink = true, now, target.UARTLink
 	}
@@ -247,20 +320,30 @@ func verifyRamBootArtifact(ctx context.Context, tx *sql.Tx, b ramBootBinding) er
 	return nil
 }
 
-func validRamBootPayload(raw json.RawMessage, imageDigest string) bool {
+func (b ramBootBinding) validPayload(raw json.RawMessage) bool {
 	var receipt struct {
 		ImageDigest  string   `json:"image_sha256"`
 		Board        string   `json:"board_model"`
 		Chip         string   `json:"chip"`
 		Architecture string   `json:"architecture"`
+		RAMBytes     int64    `json:"ram_bytes"`
+		Estimated    int64    `json:"estimated_min_ram_bytes"`
 		Disabled     []string `json:"disabled_device_tree_nodes"`
 		Files        map[string]struct {
 			Size   int64  `json:"size"`
 			Digest string `json:"sha256"`
 		} `json:"files"`
 	}
-	if len(raw) == 0 || !safeFlashExecuteValue(raw) || json.Unmarshal(raw, &receipt) != nil || receipt.ImageDigest != imageDigest ||
-		receipt.Board != ramBootModel || receipt.Chip != "k3" || receipt.Architecture != "riscv64" || len(receipt.Disabled) == 0 || len(receipt.Files) != 3 {
+	if len(raw) == 0 || !safeFlashExecuteValue(raw) || json.Unmarshal(raw, &receipt) != nil || receipt.ImageDigest != b.Digest ||
+		receipt.Chip != b.chipFamily() || receipt.Architecture != "riscv64" || len(receipt.Disabled) == 0 || len(receipt.Files) != 3 {
+		return false
+	}
+	if receipt.Chip == "k1" {
+		if !b.K1Loader.matches(b.Serial) || receipt.Board != b.K1Loader.Board.Model ||
+			receipt.RAMBytes != b.K1Loader.Board.RAMBytes || receipt.Estimated <= 0 || receipt.Estimated > receipt.RAMBytes {
+			return false
+		}
+	} else if receipt.Board != ramBootModel {
 		return false
 	}
 	for _, name := range []string{"Image", "board.dtb", "initrd.img"} {
@@ -270,6 +353,30 @@ func validRamBootPayload(raw json.RawMessage, imageDigest string) bool {
 		}
 	}
 	return true
+}
+
+func (b *ramBootBinding) recordK1Loader(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, client string, now float64) error {
+	if b.FinalGeneration == "" || b.ObservedLoader || req.TargetID != "" && req.TargetID != b.Target {
+		return ramBootStale
+	}
+	if err := b.check(ctx, tx, req, client, now); err != nil {
+		return err
+	}
+	var observation struct {
+		k1RAMBootLoader
+		Device json.RawMessage `json:"device"`
+	}
+	if !safeFlashExecuteValue(req.Observation) || json.Unmarshal(req.Observation, &observation) != nil ||
+		!observation.matches(b.Serial) {
+		return ramBootStale
+	}
+	device, fingerprint, err := flashEEPROMSelector(string(observation.Device))
+	if err != nil || device.Endpoint != b.FinalEndpoint || fingerprint != b.FinalFingerprint {
+		return ramBootStale
+	}
+	// This specialized loader is authorized for this RAM task only.
+	b.K1Loader, b.ObservedLoader = &observation.k1RAMBootLoader, true
+	return saveRamBoot(ctx, tx, *b)
 }
 
 func finishRamBoot(ctx context.Context, tx *sql.Tx, b ramBootBinding, req flashPrepareRequest, state string, now float64) error {
@@ -412,7 +519,7 @@ func ramBootJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) 
 				return reply, saveRamBoot(ctx, tx, b)
 			}
 			if req.Action == "ram-transfer" {
-				if !b.Probing || b.Transferring || b.Workspace == "" || b.BootROM && !b.ObservedLoader || !validRamBootPayload(req.Result, b.Digest) {
+				if !b.Probing || b.Transferring || b.Workspace == "" || b.BootROM && !b.ObservedLoader || !b.validPayload(req.Result) {
 					return flashPrepareReply{}, ramBootStale
 				}
 				b.Transferring, b.Prepared = true, req.Result
@@ -430,8 +537,16 @@ func ramBootJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) 
 				Generation: req.Generation, Proof: req.Proof, Selector: req.Selector, Observation: req.Observation}
 			var prepared flashPreviewBinding
 			if req.Action == "ram-handoff" {
+				if b.chipFamily() == "k1" {
+					selected, fingerprint, err := flashEEPROMSelector(req.Selector)
+					if err != nil || selected.Endpoint != b.Endpoint || fingerprint == b.Fingerprint {
+						return flashPrepareReply{}, ramBootStale
+					}
+				}
 				prepared, err = stagePreparedLoader(ctx, tx, handoff, b.preparedBinding(), client, now)
 				reply.Generation = prepared.FinalGeneration
+			} else if b.chipFamily() == "k1" {
+				return reply, b.recordK1Loader(ctx, tx, req, client, now)
 			} else {
 				prepared, err = publishPreparedLoader(ctx, tx, handoff, b.preparedBinding(), client, now, k3ReadyRamProtocol)
 			}

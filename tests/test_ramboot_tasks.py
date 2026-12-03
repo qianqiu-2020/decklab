@@ -11,6 +11,22 @@ from decklab_core.tasks import TaskError
 
 
 class RAMBootTaskTests(unittest.TestCase):
+    def test_native_k1_ram_boot_advertises_only_verified_bootrom_preparation(self):
+        from decklab_core.flash_loaders import K1_RAM_BOOT_PROTOCOL
+        from decklab_core.native_ram_boot import ram_boot_reason
+
+        profile = {'id': 'auto-spacemit-gpt-v1', 'chip_family': 'k1'}
+        binding = SimpleNamespace(serial='verified', argv=('fixture',), device={'usb_address': 5},
+                                  profile_data={**profile, 'bootrom_identity': {'version-IC': 'K1'}})
+        bootrom = {'mode': 'bootrom', 'preparable': True, 'supported': True}
+        with patch('decklab_core.ramboot_tasks.availability', return_value='') as availability:
+            self.assertEqual(ram_boot_reason(binding, bootrom, 'web'), '')
+            availability.assert_called_once_with(binding.profile_data, 'web', binding.argv)
+            availability.reset_mock()
+            binding.profile_data = {**profile, 'ram_loader_protocol': K1_RAM_BOOT_PROTOCOL}
+            self.assertIsNone(ram_boot_reason(binding, {'mode': 'loader', 'supported': True}, 'web'))
+            availability.assert_not_called()
+
     def test_ram_boot_passes_verified_serial_when_loader_moves_to_superspeed(self):
         manager = Mock()
         manager.store.has_conflict.return_value = False

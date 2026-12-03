@@ -1,4 +1,5 @@
-"""Start an uploaded OS in RAM on an identified K3 USB target."""
+"""Start an uploaded OS in RAM on an identified USB target."""
+from dataclasses import replace
 from pathlib import Path
 import re
 import secrets
@@ -8,17 +9,18 @@ import time
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded
-from .flash_loaders import k3_dedicated_ram_loader_installed
+from .flash_loaders import K1_RAM_BOOT_PROTOCOL, k3_dedicated_ram_loader_installed
 from .flash_runner import public_plan
 from .flash_store import AUDIT_EVENTS, encode_document, validate_request
-from .native_flash_prepare import _cleanup_workspace, adopt_prepared_loader
+from .native_flash_prepare import _cleanup_workspace, adopt_prepared_loader, stage_prepared_loader
 from .native_flash_preview import bootrom_preview_supported, ready_loader
-from .ramboot_prepare import K3_PICO_MODEL
+from .ramboot_prepare import K1_MUSE_PI_PRO_MODEL, K3_PICO_MODEL
 from .results import response
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 
 
 _K3_RAM_PROTOCOL = 'spacemit-ram-v1'
+_K1_RAM_BYTES = 16653082624
 
 
 def ready_ram_boot(binding, document):
@@ -33,10 +35,9 @@ def ram_boot_reason(binding, document, actor):
 
     if ready_ram_boot(binding, document):
         return availability(binding.profile_data, actor, binding.argv)
-    if (not bootrom_preview_supported(binding, document)
-            or binding.profile_data.get('chip_family') != 'k3'):
+    if not bootrom_preview_supported(binding, document):
         return None
-    if not k3_dedicated_ram_loader_installed():
+    if binding.profile_data.get('chip_family') == 'k3' and not k3_dedicated_ram_loader_installed():
         return '控制机需要安装配套的 K3 临时内存加载器'
     return availability(binding.profile_data, actor, binding.argv)
 
@@ -106,6 +107,8 @@ def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
     artifact_serial = None if actor == 'web' else binding.serial
     last_check = 0.0
     handoff_started = False
+    family = binding.profile_data.get('chip_family')
+    k1 = family == 'k1'
     workspace = None
 
     def checkpoint():
@@ -146,26 +149,48 @@ def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
         with manager.artifacts.open(artifact_id, actor, artifact_serial, task_id=context.id):
             check(force=True)
             call('issue', **generation)
+            pending_k1_proof = False
             if binding.profile_data.get('bootrom_identity'):
                 phase('preparing-loader')
                 staged = executor.ram_boot_workspace(binding, check)
                 workspace = str(executor._owned_workspace(staged['workspace']))
                 call('workspace', workspace=workspace)
                 execution = executor.execution_binding(binding, staged['execution_profile'], workspace, check)
-                if execution.profile_data.get('ram_loader_protocol') != _K3_RAM_PROTOCOL:
-                    raise TaskError('预备加载器没有提供已审核的 K3 RAM 启动能力', 409)
+                protocol = K1_RAM_BOOT_PROTOCOL if k1 else _K3_RAM_PROTOCOL
+                if execution.profile_data.get('ram_loader_protocol') != protocol:
+                    raise TaskError(f'预备加载器没有提供已审核的 {family.upper()} RAM 启动能力', 409)
                 check(force=True)
                 call('loader-issue', **generation)
                 prepared = executor.prepare(execution, event, checkpoint, task_id=context.id, attempt_id=context.id)
-                binding = adopt_prepared_loader(_discovery(manager), executor, execution, prepared, generation,
-                                                checkpoint, check, call, task_id=context.id, protocol=_K3_RAM_PROTOCOL)
+                discovery = _discovery(manager)
+                if k1:
+                    if (not isinstance(prepared, dict) or prepared.get('prepared') is not True
+                            or prepared.get('final_checked') is not True or prepared.get('write_result') != 'not-started'):
+                        raise TaskError('K1 临时加载器未确认准备完成', 409)
+                    final = stage_prepared_loader(discovery, executor, execution, prepared, generation,
+                                                  checkpoint, call, task_id=context.id, same_port=True)
+                    # K1's read-only RAM boot probe accepts the pinned BootROM
+                    # profile and confirms EEPROM and DRAM on the new selector.
+                    binding = replace(execution, device=final, target_generation=generation['generation'])
+                    check(force=True)
+                    pending_k1_proof = True
+                else:
+                    binding = adopt_prepared_loader(discovery, executor, execution, prepared, generation,
+                                                    checkpoint, check, call, task_id=context.id, protocol=protocol)
             phase('ramboot-identify')
             board = executor.ram_boot(binding, binding.serial, check=check)
-            if board.get('serial') != binding.serial or board.get('model') != K3_PICO_MODEL:
+            model = K1_MUSE_PI_PRO_MODEL if k1 else K3_PICO_MODEL
+            if board.get('serial') != binding.serial or board.get('model') != model:
                 raise TaskError('内存启动加载器报告的板型或序列号与已核实设备不符', 409)
             ram_bytes = board.get('ram_bytes')
-            if type(ram_bytes) is not int or not 4 << 30 <= ram_bytes <= 128 << 30:
+            if type(ram_bytes) is not int or not 4 << 30 <= ram_bytes <= 128 << 30 or k1 and ram_bytes != _K1_RAM_BYTES:
                 raise TaskError('无法确认板卡可用内存容量', 409)
+            if pending_k1_proof:
+                call('loader-observation', **generation, observation={
+                    'device': binding.device, 'protocol': K1_RAM_BOOT_PROTOCOL,
+                    'board': {'serial': binding.serial, 'model': model, 'ram_bytes': ram_bytes},
+                })
+                check(force=True)
             phase('ramboot-prepare')
             if workspace is None:
                 cache = executor._directory(executor.root / 'cache')
@@ -183,6 +208,9 @@ def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
                                         image_sha256=row['sha256'])
             if handoff.get('handoff') != 'acknowledged':
                 raise TaskError('没有收到内存启动的交接确认', 502)
+            if k1 and (handoff.get('serial'), handoff.get('model'), handoff.get('ram_bytes')) != (
+                    binding.serial, model, ram_bytes):
+                raise TaskError('K1 内存启动交接的板卡身份或内存容量不符', 409)
     except RegistryUnavailable:
         raise
     except Exception as error:

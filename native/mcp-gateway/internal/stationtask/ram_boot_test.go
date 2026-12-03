@@ -214,3 +214,145 @@ func TestRAMBootROMRestartKeepsBothEndpointsEvenBeforeOSTransfer(t *testing.T) {
 		t.Fatalf("workspace was not retained %+v", recovered)
 	}
 }
+
+func k1RAMBootROMFixture(t *testing.T) (*sql.Conn, flashPrepareRequest) {
+	t.Helper()
+	db, req := ramBootROMFixture(t)
+	req.Selector = `{"port_path":[1,2,3],"usb_address":7,"vendor_id":13852,"product_id":256}`
+	if _, err := db.ExecContext(t.Context(), `UPDATE flash_targets SET document=json_set(document,
+		'$.profile.chip_family','k1','$.device',json(?)) WHERE id=?`, req.Selector, req.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	return db, req
+}
+
+func k1RAMBootLoaderFixture(t *testing.T, db *sql.Conn, req flashPrepareRequest) flashPrepareRequest {
+	t.Helper()
+	for _, phase := range []string{"accept", "issue", "workspace", "loader-issue"} {
+		runRamBootRequest(t, db, req, phase)
+	}
+	req.Action = "ram-handoff"
+	_, err := flashPrepareJournal(t.Context(), db, req)
+	checkDesktopFailure(t, err, 409)
+	req.Selector = `{"port_path":[2,2,3],"usb_address":8,"vendor_id":13852,"product_id":256}`
+	_, err = flashPrepareJournal(t.Context(), db, req)
+	checkDesktopFailure(t, err, 409)
+	req.Selector = `{"port_path":[1,2,3],"usb_address":8,"vendor_id":13852,"product_id":256}`
+	if _, err := commitFlashSnapshot(t.Context(), db, []flashObservation{{Selector: req.Selector, Mode: "loader"}}); err != nil {
+		t.Fatal(err)
+	}
+	staged := runRamBootRequest(t, db, req, "handoff")
+	if !taskReceiptID.MatchString(staged.Generation) || staged.Generation == req.Generation {
+		t.Fatalf("invalid same-port USB generation %+v", staged)
+	}
+	req.Generation = staged.Generation
+	runRamBootRequest(t, db, req, "check")
+	return req
+}
+
+func k1RAMBootObservation(req flashPrepareRequest, serial, model, protocol string, memory int64) json.RawMessage {
+	return json.RawMessage(fmt.Sprintf(`{"device":%s,"protocol":%q,"board":{"serial":%q,"model":%q,"ram_bytes":%d}}`,
+		req.Selector, protocol, serial, model, memory))
+}
+
+func k1RAMBootPayload(memory, minimum int64) json.RawMessage {
+	image := strings.Repeat("5", 64)
+	return json.RawMessage(fmt.Sprintf(`{"image_sha256":%q,"board_model":%q,"chip":"k1","architecture":"riscv64",
+		"ram_bytes":%d,"estimated_min_ram_bytes":%d,"disabled_device_tree_nodes":["/soc/mmc"],
+		"files":{"Image":{"size":18,"sha256":%q},"board.dtb":{"size":18,"sha256":%q},"initrd.img":{"size":18,"sha256":%q}}}`,
+		image, k1RAMBootModel, memory, minimum, image, image, image))
+}
+
+func TestK1RAMBootGatesTransferOnExactSamePortLoaderAndScopedProof(t *testing.T) {
+	db, original := k1RAMBootROMFixture(t)
+	req := k1RAMBootLoaderFixture(t, db, original)
+	ctx := t.Context()
+	req.Action, req.Result = "ram-transfer", k1RAMBootPayload(k1RAMBootBytes, 5<<30)
+	_, err := flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+
+	req.Action = "ram-loader-observation"
+	for _, observation := range []json.RawMessage{
+		k1RAMBootObservation(original, req.Serial, k1RAMBootModel, k1RAMBootProtocol, k1RAMBootBytes),
+		k1RAMBootObservation(req, "another-board", k1RAMBootModel, k1RAMBootProtocol, k1RAMBootBytes),
+		k1RAMBootObservation(req, req.Serial, ramBootModel, k1RAMBootProtocol, k1RAMBootBytes),
+		k1RAMBootObservation(req, req.Serial, k1RAMBootModel, k3ReadyRamProtocol, k1RAMBootBytes),
+		k1RAMBootObservation(req, req.Serial, k1RAMBootModel, k1RAMBootProtocol, 8<<30),
+	} {
+		req.Observation = observation
+		_, err := flashPrepareJournal(ctx, db, req)
+		checkDesktopFailure(t, err, 409)
+	}
+	req.Observation = k1RAMBootObservation(req, req.Serial, k1RAMBootModel, k1RAMBootProtocol, k1RAMBootBytes)
+	runRamBootRequest(t, db, req, "loader-observation")
+	_, err = flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+	runRamBootRequest(t, db, req, "check")
+
+	req.Action = "ram-transfer"
+	for _, payload := range []json.RawMessage{
+		ramBootFixturePayload(`["/soc/mmc"]`),
+		k1RAMBootPayload(8<<30, 5<<30),
+		k1RAMBootPayload(k1RAMBootBytes, k1RAMBootBytes+1),
+	} {
+		req.Result = payload
+		_, err := flashPrepareJournal(ctx, db, req)
+		checkDesktopFailure(t, err, 409)
+	}
+	req.Result = k1RAMBootPayload(k1RAMBootBytes, 5<<30)
+	runRamBootRequest(t, db, req, "transfer")
+	_, err = flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+	req.Cleanup, req.Result = true, json.RawMessage(`{"handoff":"acknowledged"}`)
+	runRamBootRequest(t, db, req, "finish")
+
+	var originalGeneration, activeGeneration, state, write, protocol string
+	var supported bool
+	var holds int
+	if err := db.QueryRowContext(ctx, `SELECT x.generation,y.generation,t.state,json_extract(t.result,'$.write_result'),
+		json_extract(f.document,'$.k1_ram_loader.protocol'),json_extract(y.document,'$.supported'),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=t.id)
+		FROM tasks t JOIN flash_details f ON f.task_id=t.id JOIN task_flash_targets x ON x.task_id=t.id
+		JOIN flash_targets y ON y.id=x.target_id WHERE t.id=?`, req.TaskID).Scan(&originalGeneration, &activeGeneration,
+		&state, &write, &protocol, &supported, &holds); err != nil || originalGeneration != original.Generation ||
+		activeGeneration != req.Generation || state != "completed" || write != "not-started" || protocol != k1RAMBootProtocol ||
+		supported || holds != 0 {
+		t.Fatalf("incorrect K1 receipt %q %q %q %q %q %v %d: %v", originalGeneration, activeGeneration,
+			state, write, protocol, supported, holds, err)
+	}
+	req.Action, req.RequestID, req.TaskID = "ram-accept", "another-k1-admission", strings.Repeat("7", 24)
+	_, err = flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+}
+
+func TestK1RAMBootSelectorChangeStopsTransferAndRestartRetainsHold(t *testing.T) {
+	db, original := k1RAMBootROMFixture(t)
+	req := k1RAMBootLoaderFixture(t, db, original)
+	ctx := t.Context()
+	req.Observation = k1RAMBootObservation(req, req.Serial, k1RAMBootModel, k1RAMBootProtocol, k1RAMBootBytes)
+	runRamBootRequest(t, db, req, "loader-observation")
+	if _, err := db.ExecContext(ctx, `UPDATE flash_targets SET document=json_set(document,'$.device.usb_address',9)
+		WHERE id=?`, req.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	req.Action, req.Result = "ram-transfer", k1RAMBootPayload(k1RAMBootBytes, 5<<30)
+	_, err := flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+	if count, err := RecoverBoard(ctx, db); err != nil || count != 1 {
+		t.Fatalf("restart %d %v", count, err)
+	}
+	var state, artifactState, outcome string
+	var holds int
+	if err := db.QueryRowContext(ctx, `SELECT t.state,a.state,json_extract(t.result,'$._task_outcome'),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=t.id AND state='recovery')
+		FROM tasks t JOIN transfer_artifacts a ON a.task_id=t.id WHERE t.id=?`, req.TaskID).
+		Scan(&state, &artifactState, &outcome, &holds); err != nil || state != "interrupted" || artifactState != "claimed" ||
+		outcome != "unknown" || holds != 4 {
+		t.Fatalf("incorrect K1 recovery state %q %q %q %d: %v", state, artifactState, outcome, holds, err)
+	}
+	if match := runRamBootRequest(t, db, original, "match"); match.TaskID == nil || *match.TaskID != req.TaskID {
+		t.Fatalf("original K1 attempt not found: %+v", match)
+	}
+	req.Attempt, req.Stopped, req.Reason = req.TaskID, true, "confirmed interrupted K1 RAM helper stopped"
+	runRamBootRequest(t, db, req, "recover")
+}

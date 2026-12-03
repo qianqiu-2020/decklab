@@ -44,12 +44,11 @@ def _prepared_selector(executor, discovery, binding, prepared, check):
     return final
 
 
-def adopt_prepared_loader(discovery, executor, original, prepared, generation, checkpoint, check, call,
-                          *, task_id, protocol=None):
-    """Bind a prepared USB generation to the existing task, then verify the EEPROM."""
-    from .native_flash_probe import _evidence
-
+def stage_prepared_loader(discovery, executor, original, prepared, generation, checkpoint, call,
+                          *, task_id, same_port=False):
     final = _prepared_selector(executor, discovery, original, prepared, checkpoint)
+    if same_port and final['port_path'] != original.device['port_path']:
+        raise TaskError('prepared RAM loader moved from the original USB port', 409)
     checkpoint()
     accepted = call('handoff', **generation, selector=_encoded(final), serial=original.serial)
     final_generation = accepted.get('generation')
@@ -57,6 +56,16 @@ def adopt_prepared_loader(discovery, executor, original, prepared, generation, c
             or final_generation == original.target_generation):
         raise RegistryOutcomeUnknown(task_id, 'prepared-loader-handoff')
     generation['generation'] = final_generation
+    return final
+
+
+def adopt_prepared_loader(discovery, executor, original, prepared, generation, checkpoint, check, call,
+                          *, task_id, protocol=None):
+    """Bind a prepared USB generation to the existing task, then verify the EEPROM."""
+    from .native_flash_probe import _evidence
+
+    final = stage_prepared_loader(discovery, executor, original, prepared, generation, checkpoint, call, task_id=task_id)
+    final_generation = generation['generation']
     check(force=True)
 
     row = discovery.get(original.target_id, final_generation)

@@ -11,11 +11,13 @@ firmware path. For that path DeckLab combines the
 vendor U-Boot and OpenSBI into one FIT and stages that file after the original
 FSBL. The vendor U-Boot runs with its original version string.
 The board owner can follow or cancel the operation in the task panel.
-On a Go-owned station, a K3 already in BootROM must be bound to a verified
-board, for example by **进入下载模式并识别**. DeckLab requires the installed
-`spacemit-ram-v1` loader for this path. It reserves both USB endpoints when the
-loader re-enumerates and records the new generation on the original request.
-DeckLab checks the EEPROM again before sending the system to RAM.
+On a Go-owned station, bind the K1 or K3 USB download target to a verified
+board, for example by **进入下载模式并识别**. The K1 MUSE Pi Pro starts in
+BootROM and uses its pinned RAM boot loader on the same physical USB port.
+The loader proves the EEPROM identity and the supported DRAM layout before
+receiving the system image. K3 uses the installed `spacemit-ram-v1` loader
+and reserves both endpoints if the USB path changes. The original task
+records the verified USB generation used for transfer.
 
 DeckLab checks the EEPROM serial, the temporary loader's board model and its
 reported DRAM. It reserves the download endpoint for the operation and stages
