@@ -30,7 +30,7 @@ Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形�
 
 执行服务常驻，每轮 Hermes 对话用完即销毁容器。聊天消息、流式回复、步骤回执和聊天回放截图保存在 `DECKLAB_BASE/device-agent-chats.sqlite3`。图形用例的运行状态、结果和执行产物保存在 `DECKLAB_BASE/visual-runs/<run_id>/`。Web 按授权直接读取图形执行历史。
 
-外部 Agent 和同机 MCP 客户端都连接工位网页提供的 `/mcp`。Web 校验访问凭据，Go 网关处理 Streamable HTTP 协议，调用原有的板卡工具。工位的 MCP 服务可独立于桌面组件运行。Hermes 容器也使用 HTTP MCP，地址指向容器自己的回环接口，设备助手和图形执行器各自只能调用该轮获准的工具。
+外部 Agent 和同机 MCP 客户端都连接工位网页提供的 `/mcp`。Web 校验访问凭据，Go 网关处理 Streamable HTTP 协议，调用原有的板卡工具。工位的 MCP 服务可独立于桌面组件运行。网页和网关并行启动。已授权的日志请求可先读取归档，首次查询 MCP 可用状态或调用 MCP 时会等待同一次网关启动。Hermes 容器也使用 HTTP MCP，地址指向容器自己的回环接口，设备助手和图形执行器各自只能调用该轮获准的工具。
 
 ## 模块职责
 

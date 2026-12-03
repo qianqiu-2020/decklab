@@ -52,7 +52,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 设备信息中的链路清单也在 `frontend/src/board-links.ts`。开发时运行 `npm --prefix frontend ci --ignore-scripts` 安装锁定的编译依赖，再运行 `npm --prefix frontend run build` 更新 `static/` 中的同名 JavaScript。提交源码和生成文件，CI 用 `npm --prefix frontend run check` 核对它们。Linux 和 Windows 安装包使用同一份生成资源，工位运行无需 TypeScript 或 npm。
 
-实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的日期目录、历史连接和跨启动搜索由 `frontend/src/archives.ts` 渲染。打开分享链接时先读目标归档行，随后加载日志目录和终端会话列表。`frontend/src/boot-compare.ts` 渲染启动日志对比。`frontend/src/terminal-sessions.ts` 渲染会话标签，并通过原有 API 处理共享 ADB 和 SSH 的接管、释放、交还及关闭。
+实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的日期目录、历史连接和跨启动搜索由 `frontend/src/archives.ts` 渲染。打开分享链接时先读目标归档行，随后加载日志目录和终端会话列表。`frontend/src/boot-compare.ts` 渲染启动日志对比。`frontend/src/terminal-sessions.ts` 渲染会话标签，并通过原有 API 处理共享 ADB 和 SSH 的接管、释放、交还及关闭。该组件也处理 SSH 的账号提示、连接任务和失败重试。提交、取消或切换设备时清空密码输入。
 
 `frontend/src/device-agent.ts` 渲染设备助手的对话、历史消息和执行步骤，按消息 ID 更新流式回复。打开设备助手时加载安装包内的 Markdown 渲染器。对话与图形用例回放共用执行步骤列表。`frontend/src/titanx-setup.ts` 渲染 TitanX 的实验室、设备和工位槽位，沿用原有授权和可选组件安装接口。`frontend/src/file-transfer.ts` 处理文件传输与回执，来源端、目标端和时间线由 Preact 渲染。后台任务抽屉在 `frontend/src/tasks.ts` 渲染 Preact 任务卡片，复用同一任务客户端、设备过滤、分页、取消和回执。
 
