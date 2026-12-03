@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import socket
 import sys
 import tempfile
 import threading
@@ -79,6 +80,44 @@ def archive_and_gateway(directory):
 
 
 class WebStartupTests(unittest.TestCase):
+    def test_plain_http_mcp_denial_drains_in_flight_post(self):
+        draining = threading.Event()
+        payload = b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+
+        class Control(control.ControlHandler):
+            def _agent_grant(self):
+                return None
+
+            def _small_body_length(self, limit):
+                length = super()._small_body_length(limit)
+                draining.set()
+                return length
+
+            def log_message(self, *_):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Control) as server:
+            worker = threading.Thread(target=server.serve_forever, daemon=True)
+            worker.start()
+            try:
+                with socket.create_connection(server.server_address, timeout=3) as connection:
+                    connection.sendall(b'POST /mcp HTTP/1.1\r\nHost: localhost\r\n'
+                                       b'Authorization: Bearer revoked-fixture\r\n'
+                                       b'Content-Length: %d\r\n\r\n' % len(payload))
+                    self.assertTrue(draining.wait(2), 'request was closed with the body still in flight')
+                    connection.sendall(payload)
+                    response = http.client.HTTPResponse(connection)
+                    try:
+                        response.begin()
+                        self.assertEqual(response.status, 401)
+                        self.assertEqual(response.headers['WWW-Authenticate'], 'Bearer')
+                        self.assertEqual(json.loads(response.read())['code'], 'unauthorized')
+                    finally:
+                        response.close()
+            finally:
+                server.shutdown()
+                worker.join()
+
     def test_archive_and_authentication_while_gateway_is_starting(self):
         with tempfile.TemporaryDirectory() as temp, ExitStack() as scope:
             base = Path(temp)

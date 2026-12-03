@@ -292,7 +292,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     or self.command != 'GET' and self.headers.get('Sec-Fetch-Site') == 'cross-site'):
                 self.close_connection = True
                 if self.command == 'POST':
-                    self._discard_denied_tls_body(4096)
+                    self._discard_denied_body(4096)
                 self._json(403, {'error': 'Request does not match this HTTPS origin'})
                 return False
         return True
@@ -458,10 +458,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             raise ValueError('incomplete body')
         return load_object(body)
 
-    def _discard_denied_tls_body(self, limit):
-        # A small body can still be in flight after authorization fails. Closing
-        # TLS over unread bytes can reset the connection before the denial arrives.
-        if not isinstance(getattr(self, 'connection', None), ssl.SSLSocket):
+    def _discard_denied_body(self, limit):
+        # Closing on unread request bytes can reset TCP before the denial arrives.
+        # Drain only a bounded body and keep the original socket timeout.
+        if not isinstance(getattr(self, 'connection', None), socket.socket):
             return
         try:
             length = self._small_body_length(limit)
@@ -521,7 +521,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         origin = self._local_update_origin()
         installer_body_limit = 128
         if origin is None or self.headers.get('Origin') != origin:
-            self._discard_denied_tls_body(installer_body_limit)
+            self._discard_denied_body(installer_body_limit)
             return self._json(403, {'error': '请在控制机本机的 DeckLab 网页更新'})
         try:
             if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
@@ -1217,8 +1217,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                  and isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
                  and self._owner_authorized())
         if not owner and not self._agent_grant():
+            self.close_connection = True
             if self.command == 'POST':
-                self._discard_denied_tls_body(4096)
+                self._discard_denied_body(4096)
             self.send_response(401)
             self.send_header('WWW-Authenticate', 'Bearer')
             self.send_header('Content-Type', 'application/json')
