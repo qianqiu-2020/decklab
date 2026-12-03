@@ -53,9 +53,13 @@ def check(config):
     return check_at_endpoint(config, loopback_endpoint(config['url']))
 
 
-def check_at_endpoint(config, endpoint):
+def check_at_endpoint(config, endpoint, *, phases=None):
     """Read via the installed Web; the caller supplies a trusted fixture endpoint."""
     owner = config['owner']
+
+    def record_phase(name):
+        if phases is not None:
+            phases[name] = time.monotonic_ns()
 
     def request(path, token, payload=None, headers=None):
         conn = http.client.HTTPConnection(*endpoint, timeout=10)
@@ -111,6 +115,7 @@ def check_at_endpoint(config, endpoint):
                 raise CheckFailed('installed Web did not start in time') from None
             time.sleep(0.05)
     confirm_device(devices)
+    record_phase('web_device_verified')
     query = urlencode(dict(key=config['key'], serial=config['serial'], file=config['archive'],
                            view='lines', off=config['anchor']))
     archive, _ = request('/api/log?' + query, owner)
@@ -143,11 +148,14 @@ def check_at_endpoint(config, endpoint):
     try:
         if grant.get('scope') != 'device' or grant.get('serial') != config['serial']:
             raise CheckFailed('Web issued an unexpected grant scope')
+        record_phase('mcp_grant_verified')
         initialized = rpc(1, 'initialize', {'protocolVersion': PROTOCOL, 'capabilities': {},
                                             'clientInfo': {'name': 'decklab-benchmark', 'version': '1'}})
         headers['MCP-Protocol-Version'] = initialized['protocolVersion']
         rpc(None, 'notifications/initialized', {})
+        record_phase('mcp_initialized')
         confirm_device(call_tool(2, 'list_devices', {}))
+        record_phase('mcp_device_verified')
         archive = call_tool(3, 'read_archive_log', {'device': config['key'], 'file': config['archive'],
                                                     'offset': config['anchor']})
         mcp_ns = confirm_archive(archive)

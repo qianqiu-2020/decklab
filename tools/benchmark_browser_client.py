@@ -81,11 +81,13 @@ def prepared_browser(settings):
         process.stdout.close()
 
 
-def navigate_when_ready(browser, endpoint):
+def navigate_when_ready(browser, endpoint, *, phases=None):
     deadline = time.monotonic() + 40
     while time.monotonic() < deadline:
         try:
             with socket.create_connection(endpoint, timeout=0.5):
+                if phases is not None:
+                    phases['web_listener_seen'] = time.monotonic_ns()
                 break
         except OSError:
             time.sleep(0.05)

@@ -82,6 +82,8 @@ python tools/benchmark_windows_install.py @common `
 
 测量时虚机仅需访问只读桥和本机回环。网页、MCP 和可选 Chromium 在同一轮读取已核对的真实日志。安装包及配套载荷均在计时内下载和校验。结果分别记录各终点时间、安装目录中所有常规文件实际分配的磁盘字节以及安装器与载荷传输量。将结果移出虚机，恢复快照，轮换基线与候选顺序、各执行三次。每个结果是一个单元素 JSON 数组。可在控制机上按目录合并，用两版实际的安装器文件名比较。
 
+排查 Windows 冷装耗时时可加 `--phase-receipt`。结果中的 `phase_receipt.elapsed_ns` 使用同一个计时起点，记录下载验证、安装器退出、创建 Web 进程、验证设备及归档、MCP 授权与初始化，以及读取设备和日志的时间点。加 `--chromium` 后还记录既有探测首次连上监听端口、发出导航指令和收到可见行回执的时间。首次连上的时间受探测间隔影响。Chromium 和 MCP 并行，分别用各自的起止点计算时长。比较工具仍使用既有的总耗时字段。
+
 ```sh
 python3 -c 'import glob,json; print(json.dumps([r for f in sorted(glob.glob("runs/*.json")) for r in json.load(open(f))]))' > samples.json
 python3 tools/compare_first_install.py samples.json previous-setup.exe candidate-setup.exe --chromium

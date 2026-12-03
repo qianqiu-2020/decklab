@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -10,10 +11,22 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tools.benchmark_browser_client import browser_result, prepared_browser
+from tools.benchmark_browser_client import browser_result, navigate_when_ready, prepared_browser
 
 
 class BrowserReceiptTimingTest(unittest.TestCase):
+    def test_listener_is_observed_before_navigation(self):
+        phases = {}
+        with socket.socket() as listener, patch('tools.benchmark_browser_client.BrowserClient') as client:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            browser = client.return_value
+            browser.navigate.side_effect = time.monotonic_ns
+            navigation = navigate_when_ready(browser, listener.getsockname(), phases=phases)
+        self.assertEqual(set(phases), {'web_listener_seen'})
+        self.assertLessEqual(phases['web_listener_seen'], navigation)
+        browser.navigate.assert_called_once_with()
+
     def test_capture_does_not_wait_for_mcp_or_probe_exit(self):
         identity = dict(sha256='b' * 64, utf8_bytes=32)
         receipt = dict(identity, browser='Chrome/120.0.0.0', visible_ns='1')

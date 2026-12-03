@@ -10,6 +10,8 @@ import threading
 import unittest
 from urllib.parse import parse_qs, urlsplit
 
+from tools.benchmark_archive_reader import check_at_endpoint
+
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'tools' / 'benchmark_archive_reader.py'
 
@@ -151,6 +153,17 @@ class ArchiveReaderTest(unittest.TestCase):
         self.assertEqual(result.stdout, '')
         self.assertIn('archive content changed', result.stderr)
         self.assertEqual(self.calls[-1], '/api/agent-revoke')
+
+    def test_phase_receipt_uses_the_same_archive_requests(self):
+        phases = {}
+        times = check_at_endpoint(self.config, self.server.server_address, phases=phases)
+        self.assertEqual(set(times), {'web_ns', 'mcp_ns'})
+        self.assertEqual(self.calls, ['/api/devices', '/api/log', '/api/agent-share', 'initialize',
+                                      'notifications/initialized', 'tools/call', 'tools/call',
+                                      '/api/agent-revoke'])
+        stamps = [phases['web_device_verified'], times['web_ns'], phases['mcp_grant_verified'],
+                  phases['mcp_initialized'], phases['mcp_device_verified'], times['mcp_ns']]
+        self.assertEqual(stamps, sorted(stamps))
 
     def test_web_error_stops_before_grant(self):
         self.reject_web_log = True

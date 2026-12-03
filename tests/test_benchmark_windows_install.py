@@ -1,5 +1,5 @@
 from argparse import Namespace
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -73,13 +73,14 @@ class WindowsBenchmarkTest(unittest.TestCase):
             win.check_transfer_mode(log, 'companion.bin')
         win.check_transfer_mode(log, None)
 
-    def test_adjacent_payload_install_reads_one_scoped_archive_and_only_uninstalls_own_target(self):
+    def measure_adjacent_payload(self, *, phase_receipt=False, chromium=False):
         setup = self.root/'release-setup.exe'
         payload = self.root/'release-payload.7z'
         setup.write_bytes(b'fixture installer')
         payload.write_bytes(b'fixture payload')
         args = Namespace(version='1.2.3', edition='internal', round=1, mbps=100, snapshot_id='snapshot',
-                       chromium=False, bridge_url='https://station.example.test', ca=self.root/'ca.pem',
+                       chromium=chromium, phase_receipt=phase_receipt,
+                       bridge_url='https://station.example.test', ca=self.root/'ca.pem',
                        installer=setup, sha256=win.file_digest(setup), payload=payload,
                        payload_sha256=win.file_digest(payload))
         work = self.root/'fresh'
@@ -108,14 +109,32 @@ class WindowsBenchmarkTest(unittest.TestCase):
             self.assertEqual(env['DECKLAB_BACKEND_URL'], args.bridge_url)
             yield
 
-        def read_one(config, endpoint):
+        def read_one(config, endpoint, *, phases=None):
             self.assertEqual(config['sha256'], self.identity['sha256'])
             self.assertEqual(config['connection_id'], self.identity['connection_id'])
             self.assertEqual(endpoint[0], '127.0.0.1')
-            return dict(web_ns=time.monotonic_ns(), mcp_ns=time.monotonic_ns())
+            self.assertEqual(phases is not None, args.phase_receipt)
+            if phases is not None:
+                phases['web_device_verified'] = time.monotonic_ns()
+            web = time.monotonic_ns()
+            if phases is not None:
+                phases['mcp_initialized'] = time.monotonic_ns()
+            return dict(web_ns=web, mcp_ns=time.monotonic_ns())
+
+        def navigate(browser, endpoint, *, phases):
+            self.assertEqual(endpoint[0], '127.0.0.1')
+            phases['web_listener_seen'] = time.monotonic_ns()
+            return time.monotonic_ns()
+
+        def visible(browser, identity, start, navigation):
+            return dict(start_to_browser_archive_s=(navigation-start)/1e9, browser_visible_ns=navigation)
+
         with (win.installer_source({'/setup': setup, '/payload': payload}, 100_000_000) as base,
               patch.object(win.subprocess, 'run', side_effect=setup_or_uninstall),
               patch.object(win, 'installed_web', installed_web), patch.object(win, 'owned_size', return_value=4096),
+              patch.object(win, 'prepared_browser', return_value=nullcontext(Mock())),
+              patch.object(win, 'navigate_when_ready', side_effect=navigate),
+              patch.object(win, 'browser_result', side_effect=visible),
               patch.object(win, 'check_at_endpoint', side_effect=read_one),
               patch.object(win, 'installed_version', return_value=args.version)):
             r = win.measure(args, base, self.identity, 'fixture-only', work)
@@ -125,3 +144,28 @@ class WindowsBenchmarkTest(unittest.TestCase):
         self.assertEqual(r['total_downloaded_bytes'], setup.stat().st_size+payload.stat().st_size)
         self.assertGreaterEqual(r['start_to_mcp_archive_s'], r['start_to_web_archive_s'])
         self.assertNotIn('fixture-only', json.dumps(r))
+        return r
+
+    def test_adjacent_payload_install_reads_one_scoped_archive_and_only_uninstalls_own_target(self):
+        self.assertNotIn('phase_receipt', self.measure_adjacent_payload())
+
+    def test_opt_in_windows_phase_receipt_preserves_aggregate_measurements(self):
+        row = self.measure_adjacent_payload(phase_receipt=True, chromium=True)
+        receipt = row['phase_receipt']
+        self.assertEqual(receipt['schema'], 'decklab-first-install-phases-v1')
+        stamps = receipt['elapsed_ns']
+        ordered = [stamps[name] for name in ('download_verified', 'installer_finished', 'web_spawn_requested',
+                   'web_spawn_returned', 'web_listener_seen', 'chromium_navigation_sent', 'web_device_verified',
+                   'web_archive_verified', 'mcp_initialized', 'mcp_archive_verified')]
+        self.assertEqual(ordered, sorted(ordered))
+        self.assertAlmostEqual((stamps['installer_finished']-stamps['download_verified'])/1e9, row['install_s'])
+        for service, name in [('web', 'web_archive_verified'), ('mcp', 'mcp_archive_verified'),
+                              ('browser', 'chromium_visible')]:
+            self.assertAlmostEqual(stamps[name]/1e9, row[f'start_to_{service}_archive_s'])
+
+    def test_no_chromium_uses_the_existing_http_readiness_path(self):
+        row = self.measure_adjacent_payload(phase_receipt=True)
+        phases = row['phase_receipt']['elapsed_ns']
+        self.assertGreater(phases['web_device_verified'], phases['web_spawn_returned'])
+        self.assertNotIn('web_listener_seen', phases)
+        self.assertNotIn('chromium_visible', phases)

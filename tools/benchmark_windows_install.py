@@ -177,6 +177,8 @@ def installed_version(port, owner):
 def measure(args, base, identity, token, directory):
     app = directory / 'installed'
     owner = secrets.token_urlsafe(32)
+    phases = {} if getattr(args, 'phase_receipt', False) else None
+    timing_options = {} if phases is None else {'phases': phases}
     reservation = socket.socket()
     with reservation, ExitStack() as clients:
         reservation.bind(('127.0.0.1', 0))
@@ -207,16 +209,21 @@ def measure(args, base, identity, token, directory):
             if not uninstaller.is_file() or not (app / 'decklab.exe').is_file():
                 raise ValueError('installer did not populate the isolated target directory')
             reservation.close()
+            if phases is not None:
+                phases.update(download_verified=obtained, installer_finished=installed,
+                              web_spawn_requested=time.monotonic_ns())
             with installed_web(app, endpoint[1], web_env, directory / 'web.log'):
-                navigation = navigate_when_ready(browser, endpoint) if browser else None
-                read = check_at_endpoint(config, endpoint)
+                if phases is not None:
+                    phases['web_spawn_returned'] = time.monotonic_ns()
+                navigation = navigate_when_ready(browser, endpoint, **timing_options) if browser else None
+                read = check_at_endpoint(config, endpoint, **timing_options)
                 visible = browser_result(browser, identity, start, navigation) if browser else {}
                 if installed_version(endpoint[1], owner) != args.version:
                     raise ValueError('installed Web version differs from the intended installer')
             check_transfer_mode(log, args.payload)
             allocated = owned_size(app)
             check_distribution(app, args.version, args.edition)
-            return dict(package=args.installer.name, package_sha256=args.sha256, round=args.round, edition=args.edition,
+            row = dict(package=args.installer.name, package_sha256=args.sha256, round=args.round, edition=args.edition,
                         install_profile='full', dependency_state='vm-snapshot', image_id=args.snapshot_id,
                         http_limit_bps=args.mbps * 1_000_000, key=identity['key'], serial=identity['serial'],
                         connection_id=identity['connection_id'], archive=identity['archive'], anchor=identity['anchor'],
@@ -226,6 +233,13 @@ def measure(args, base, identity, token, directory):
                         download_and_verify_s=(obtained-start)/1e9, install_s=(installed-obtained)/1e9,
                         start_to_web_archive_s=(read['web_ns']-start)/1e9,
                         start_to_mcp_archive_s=(read['mcp_ns']-start)/1e9, owned_allocated_bytes=allocated, **visible)
+            if phases is not None:
+                phases.update(web_archive_verified=read['web_ns'], mcp_archive_verified=read['mcp_ns'])
+                if browser:
+                    phases.update(chromium_navigation_sent=navigation, chromium_visible=visible['browser_visible_ns'])
+                row['phase_receipt'] = dict(schema='decklab-first-install-phases-v1',
+                                            elapsed_ns={name: stamp-start for name, stamp in phases.items()})
+            return row
         finally:
             # Run only the uninstaller produced in this run's brand new, private directory.
             if uninstaller.is_file():
@@ -259,6 +273,8 @@ def main():
     cli.add_argument('--offset', type=int, required=True)
     cli.add_argument('--line-sha256', required=True)
     cli.add_argument('--chromium', action='store_true')
+    cli.add_argument('--phase-receipt', action='store_true',
+                     help='include installer, Web, MCP and optional Chromium milestones on the benchmark clock')
     cli.add_argument('--output', type=Path, required=True, help='new JSON file; one trial per restored guest')
     args = cli.parse_args()
     if (not args.snapshot_id.strip() or not args.vm_name.strip() or args.round < 1 or not 1 <= args.mbps <= 100000
