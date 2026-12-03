@@ -53,6 +53,7 @@ BUILTIN_COMMANDS = {
     'rtc-wake': 'rtcwake -m no -s 35 -d rtc0\nsystemctl suspend',
 }
 CUSTOM_CASE = re.compile(r'shell-[0-9a-f]{24}')
+RTC_WAKE_CASE = 'rtc-wake'
 MAX_SERIAL = 8 * 1024 * 1024
 BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 USB_PORT = re.compile(r'[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*')
@@ -101,6 +102,27 @@ def library(store, *, registry_owner=None):
             custom = [saved_case(row) for row in store.db.execute(
                 'SELECT * FROM board_test_cases ORDER BY name, id')]
     return {'cases': [dict(case, script=BUILTIN_COMMANDS[case['id']]) for case in BUILTIN_CASES] + custom}
+
+
+def rtc_wake_observation(row, serial, status, complete):
+    if not complete or not row.get('round_finished'):
+        return None
+    evidence = row.get('rtc_wake')
+    report = {'serial': serial, 'boot_id': row['boot_after'], 'status': status,
+              'armed': row['armed'], 'preflight': row.get('rtc_preflight', False)}
+    if report['preflight'] and not report['armed'] and evidence is None and status in ('failed', 'uncertain'):
+        return report
+    if not report['armed'] or report['preflight'] or status != 'passed' or not isinstance(evidence, dict):
+        return None
+    before, after = evidence.get('counter_before'), evidence.get('counter_after')
+    if (type(before) is int and type(after) is int and 0 <= before < after < 1 << 64
+            and evidence.get('counter_source') in ('RTC 专用中断', 'RTC 设备唤醒事件')
+            and type(evidence.get('deep_entries')) is int and evidence['deep_entries'] == 1
+            and type(evidence.get('deep_exits')) is int and evidence['deep_exits'] == 1
+            and evidence.get('service_result') == 'success' and type(evidence.get('service_exit_code')) is int
+            and evidence['service_exit_code'] == 0 and evidence.get('alarm_cleared') is True):
+        return dict(report, wake=evidence)
+    return None
 
 
 def shell_text(value):
@@ -593,6 +615,10 @@ class BoardCase:
                             or (self.case not in CASES and row['issued_on_board'])):
                         row['boot_after'] = result['boot_id']
                         row['round_finished'] = True
+                        if self.case == RTC_WAKE_CASE:
+                            row['rtc_preflight'] = result.get('rtc_preflight') is True
+                            if isinstance(result.get('rtc_wake'), dict):
+                                row['rtc_wake'] = result['rtc_wake']
                         if step_timeout is not None and result['status'] == 'passed' and expected:
                             marker = re.compile(re.escape(tag.encode()) + rb' OUTPUT\r*\n')
                             start = marker.search(evidence.data, 0, match.start())
@@ -629,6 +655,7 @@ class BoardCase:
     def run(self, context):
         from .native_board_tasks import NativeShellCaseTaskStore
         native = isinstance(context.store, NativeShellCaseTaskStore)
+        native_rtc = native and self.case == RTC_WAKE_CASE
         recent, completed = [], 0
         result = {'case': self.case, 'completed_rounds': 0, 'recent_rounds': recent}
         if self.case not in CASES:
@@ -709,6 +736,9 @@ class BoardCase:
                                    'round': number, 'exit_code': None,
                                    'serial_window': {'connection_id': evidence.connection, 'start_off': evidence.offset}}
                         result['adb_receipt'] = receipt
+                        if native_rtc:
+                            result.pop('rtc_observation', None)
+                            receipt['rtc_boot'] = before['boot_id']
                         if native:
                             context.issued(result)
                         else:
@@ -749,6 +779,13 @@ class BoardCase:
                         if in_flight:
                             current['status'], current['reason'] = self.observe(tag, before, baseline, evidence, current, **observation)
                             in_flight = not current.get('round_finished', False)
+                            if native_rtc:
+                                wake = rtc_wake_observation(current, self.serial, current['status'], not evidence.incomplete)
+                                in_flight = wake is None
+                                if wake is not None:
+                                    result['rtc_observation'] = wake
+                                elif current['status'] == 'passed':
+                                    current.update(status='uncertain', reason='RTC 唤醒证据不完整，需确认板端服务和闹钟状态')
                         if native and not in_flight:
                             context.store.observed_case_step(context.id, result)
                         if evidence.incomplete and current['status'] == 'passed':
@@ -900,8 +937,11 @@ def start(manager, device, payload, actor):
         raise TaskError('板卡用例接线已变化', 409)
     operation = BoardCase(manager, device, row, case, rounds, seconds, executable, custom=custom)
     case_fields = {}
-    if registry_owner is not None and custom_case:
-        case_fields['case_run'] = {'id': case, 'revision': revision, 'rounds': rounds, 'seconds': seconds}
+    if registry_owner is not None:
+        if custom_case:
+            case_fields['case_run'] = {'id': case, 'revision': revision, 'rounds': rounds, 'seconds': seconds}
+        elif case == RTC_WAKE_CASE:
+            case_fields['case_run'] = {'id': case, 'builtin': True, 'rounds': rounds, 'seconds': seconds}
     return manager.tasks.start_board('board-test', actor, payload.get('client_id', ''), device.serial, operation.run,
         request_id=request_id, input_digest=digest, details={'attempt_id': request_id}, resources=['board-test-usb:' + row['usb_port']],
         maintenance=operation.maintenance, connection_id=device.connection_id, tracks_outcome=True, **case_fields)

@@ -111,8 +111,8 @@ def main(case, uart, tag, serial, boot_id, encoded_script='', shell_timeout='60'
         emit(f'{tag} EXIT {code}')
         return code, stdout
 
-    def done(status, reason):
-        emit(tag + ' RESULT ' + json.dumps(dict(status=status, reason=reason, **identity())))
+    def done(status, reason, **evidence):
+        emit(tag + ' RESULT ' + json.dumps(dict(status=status, reason=reason, **identity(), **evidence)))
 
     emit(tag + ' 开始')
     code, _ = step(['cat', SERIAL if Path(SERIAL).exists() else '/proc/device-tree/serial-number', BOOT])
@@ -158,10 +158,10 @@ def main(case, uart, tag, serial, boot_id, encoded_script='', shell_timeout='60'
     cursor = re.search(r'^-- cursor: ([0-9a-zA-Z;=]+)$', journal, re.M)
     if (code or not cursor or '[deep]' not in modes or '[none]' not in pm_test
             or console.strip() != 'Y' or alarm_status or alarm.strip() not in ('', '0')):
-        done('uncertain', '深度挂起、RTC 或内核日志预检未通过')
+        done('uncertain', '深度挂起、RTC 或内核日志预检未通过', rtc_preflight=True)
         return
     if not evidence:
-        done('uncertain', '没有找到 RTC 专用中断或设备级唤醒计数')
+        done('uncertain', '没有找到 RTC 专用中断或设备级唤醒计数', rtc_preflight=True)
         return
     counter_name, rtc_count, before = evidence
 
@@ -186,10 +186,14 @@ def main(case, uart, tag, serial, boot_id, encoded_script='', shell_timeout='60'
         if 'Failed to suspend' in trace or re.search(r'^Result=(exit-code|signal|timeout)$', result, re.M):
             done('failed', '内核或挂起服务报告失败')
             return
-        if (not code and trace.count('PM: suspend entry (deep)') == 1 and trace.count('PM: suspend exit') == 1
+        deep_entries, deep_exits = trace.count('PM: suspend entry (deep)'), trace.count('PM: suspend exit')
+        if (not code and deep_entries == 1 and deep_exits == 1
                 and after is not None and after > before and 'Result=success' in result
                 and 'ExecMainStatus=0' in result and not alarm_status and alarm.strip() in ('', '0')):
-            done('passed', f'同一次启动恢复，{counter_name} {before} → {after}')
+            done('passed', f'同一次启动恢复，{counter_name} {before} → {after}', rtc_wake={
+                'counter_source': counter_name, 'counter_before': before, 'counter_after': after,
+                'deep_entries': deep_entries, 'deep_exits': deep_exits, 'service_result': 'success',
+                'service_exit_code': 0, 'alarm_cleared': True})
             return
         if time.monotonic() >= deadline:
             break

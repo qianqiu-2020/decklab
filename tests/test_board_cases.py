@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import Mock, mock_open, patch
 
-from decklab_core.board_cases import AdbDiscoveryScans, BoardCase, SerialEvidence, adb_binding, adb_listing, config, find_transport, library, resolve_connection, save_case, select_transport, verify_boot
+from decklab_core.board_cases import AdbDiscoveryScans, BoardCase, SerialEvidence, adb_binding, adb_listing, config, find_transport, library, resolve_connection, rtc_wake_observation, save_case, select_transport, verify_boot
 from decklab_core import board_case_target
 from decklab_core.board_case_target import run_command
 from decklab_core.board_maintenance import maintenance_for
@@ -129,7 +129,17 @@ class BoardCasesTests(unittest.TestCase):
         output = b''.join(call.args[0] for call in uart().write.call_args_list).decode()
         result = next(line.removeprefix('CASE RESULT ') for line in output.splitlines()
                       if line.startswith('CASE RESULT '))
-        self.assertEqual(json.loads(result)['status'], 'passed')
+        result = json.loads(result)
+        self.assertEqual(result['status'], 'passed')
+        self.assertEqual(result['rtc_wake'], {
+            'counter_source': 'RTC 专用中断', 'counter_before': 0, 'counter_after': 1,
+            'deep_entries': 1, 'deep_exits': 1, 'service_result': 'success',
+            'service_exit_code': 0, 'alarm_cleared': True})
+        row = dict(armed=True, round_finished=True, boot_after=BOOT1, rtc_wake=result['rtc_wake'])
+        self.assertEqual(rtc_wake_observation(row, SERIAL, 'passed', True)['wake'], result['rtc_wake'])
+        self.assertIsNone(rtc_wake_observation(row, SERIAL, 'passed', False))
+        self.assertIsNone(rtc_wake_observation(dict(row, rtc_wake=dict(result['rtc_wake'], alarm_cleared=False)),
+                                               SERIAL, 'passed', True))
 
     def test_subprocess_output_is_emitted_before_command_completion(self):
         with tempfile.TemporaryDirectory() as directory:
