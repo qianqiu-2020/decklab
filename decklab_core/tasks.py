@@ -1030,9 +1030,13 @@ class TaskManager:
         else:
             if store is not None:
                 raise ValueError('native task runtime cannot attach a Python registry')
-            from .native_desktop_tasks import NativeDesktopTaskStore
-            registry_owner.claim_desktop_runtime()
-            self.store = NativeDesktopTaskStore(registry_owner)
+            registry_owner.claim_task_runtime()
+            if registry_owner.runtime == 'board':
+                from .native_board_tasks import NativeBoardTaskStore
+                self.store = NativeBoardTaskStore(registry_owner)
+            else:
+                from .native_desktop_tasks import NativeDesktopTaskStore
+                self.store = NativeDesktopTaskStore(registry_owner)
         self.max_active = max_active
         self._lock, self._active = threading.RLock(), {}
         self._closing = False
@@ -1074,7 +1078,8 @@ class TaskManager:
                 run = self._execution_runner(run, actor, client_id)
                 self.store.create(kind, actor, client_id, targets, request_id, input_digest, flash_target, task_id=task_id)
             else:
-                if kind != 'desktop-input' or flash_target is not None or not tracks_outcome:
+                if (self.registry_owner.runtime != 'desktop' or kind != 'desktop-input'
+                        or flash_target is not None or not tracks_outcome):
                     raise TaskError('task kind is not supported by the native registry runtime', 503)
                 task_id, replayed = self.store.accept(actor, client_id, targets, request_id, input_digest,
                                                        len(self._active), self.max_active, self._closing)
@@ -1099,35 +1104,46 @@ class TaskManager:
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False):
-        if self.registry_owner is not None:
-            raise TaskError('board tasks are not supported by the native registry runtime', 503)
-        if not callable(run) or maintenance is None:
+        native = self.registry_owner is not None
+        if native and (self.registry_owner.runtime != 'board' or kind != 'adb-command'
+                       or target_id is not None or target_generation is not None or not tracks_outcome):
+            raise TaskError('board task kind is not supported by the native registry runtime', 503)
+        if not callable(run) or (not native and maintenance is None):
             raise TaskError('board task requires a runner and maintenance coordinator')
         with self._lock:
             self._check_actor(actor)
-            action, task_id = self._admit(actor, request_id, input_digest, require_request=True)
-            if action == 'replay':
-                return self.store.get(task_id)
-            run = self._execution_runner(run, actor, client_id)
-            if kind == 'team-plan':
-                admission = maintenance.team_plan_admission(serial, actor, client_id)
-            elif target_id is not None:
-                admission = maintenance.target_admission(target_id, target_generation, serial, resources, actor, client_id)
+            if native:
+                run = self._execution_runner(run, actor, client_id)
+                task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
+                    request_id, input_digest, len(self._active), self.max_active, self._closing)
+                if replayed:
+                    return self.store.get(task_id)
             else:
-                admission = maintenance.admission(serial, resources, actor, client_id)
-            with admission as selected:
-                self.store.create_board(kind, actor, client_id, serial, request_id, input_digest,
-                    details if details is not None else {}, selected, connection_id,
-                    target_id=target_id, target_generation=target_generation, task_id=task_id)
+                action, task_id = self._admit(actor, request_id, input_digest, require_request=True)
+                if action == 'replay':
+                    return self.store.get(task_id)
+                run = self._execution_runner(run, actor, client_id)
+                if kind == 'team-plan':
+                    admission = maintenance.team_plan_admission(serial, actor, client_id)
+                elif target_id is not None:
+                    admission = maintenance.target_admission(target_id, target_generation, serial, resources, actor, client_id)
+                else:
+                    admission = maintenance.admission(serial, resources, actor, client_id)
+                with admission as selected:
+                    self.store.create_board(kind, actor, client_id, serial, request_id, input_digest,
+                        details if details is not None else {}, selected, connection_id,
+                        target_id=target_id, target_generation=target_generation, task_id=task_id)
             context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
-            worker = threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True)
+            worker = (threading.Thread(target=self._run, args=(context, run), daemon=True) if native else
+                      threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True))
             self._active[task_id] = (context, worker)
             try:
                 worker.start()
             except Exception:
                 self._active.pop(task_id)
                 self._record_failure(task_id, 'worker could not start', False, False)
-                maintenance.release(task_id, confirmed=True, active_only=True)
+                if not native:
+                    maintenance.release(task_id, confirmed=True, active_only=True)
                 raise
         return self.store.get(task_id)
 

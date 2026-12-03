@@ -1,0 +1,309 @@
+package stationtask
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationlease"
+)
+
+type boardLeaseProof = stationlease.Proof
+
+type boardLeaseRequest struct {
+	Action       string           `json:"action"`
+	Serial       string           `json:"serial"`
+	ConnectionID string           `json:"connection_id"`
+	Actor        string           `json:"actor"`
+	ClientID     string           `json:"client_id"`
+	TTL          int              `json:"ttl"`
+	Proof        *boardLeaseProof `json:"proof"`
+	Required     bool             `json:"required"`
+	Stopped      bool             `json:"stopped"`
+	Reason       string           `json:"reason"`
+}
+
+type boardLeasePublic struct {
+	ID             string  `json:"id"`
+	Serial         string  `json:"serial"`
+	Actor          string  `json:"actor"`
+	ClientID       string  `json:"client_id"`
+	Generation     int64   `json:"generation"`
+	State          string  `json:"state"`
+	Expires        float64 `json:"expires"`
+	Scope          string  `json:"scope"`
+	ExecutionScope string  `json:"execution_scope"`
+}
+
+type boardLeaseReply struct {
+	InputOwner     *boardLeasePublic `json:"input_owner"`
+	ExecutionLease *boardLeaseProof  `json:"execution_lease,omitempty"`
+}
+
+type boardLeaseRow struct {
+	stationlease.Owner
+	expires float64
+}
+
+// boardLeaseExpiry denotes a denial after the transaction's only write
+// fenced an expired lease. Callers may commit that fence without granting input.
+type boardLeaseExpiry struct{ *QueueFailure }
+
+func (failure *boardLeaseExpiry) Unwrap() error { return failure.QueueFailure }
+
+var boardLeaseID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+func validBoardLeaseProof(proof *boardLeaseProof) bool {
+	if proof == nil || !boardLeaseID.MatchString(proof.ID) || proof.Generation < 1 {
+		return false
+	}
+	n := utf8.RuneCountInString(proof.Token)
+	return n >= 32 && n <= 128
+}
+
+func validateBoardLeaseRequest(req boardLeaseRequest) error {
+	if req.Serial == "" || len(req.Serial) > 100 || req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 ||
+		utf8.RuneCountInString(req.ClientID) > 80 || utf8.RuneCountInString(req.ConnectionID) > 80 {
+		return &QueueFailure{400, "invalid execution lease target"}
+	}
+	switch req.Action {
+	case "claim", "renew":
+		if req.TTL < 30 || req.TTL > 3600 {
+			return &QueueFailure{400, "ttl must be an integer from 30 to 3600"}
+		}
+	case "release", "check", "status":
+	default:
+		return &QueueFailure{400, "invalid execution lease action"}
+	}
+	if req.Action == "check" && req.Required && req.Proof == nil {
+		return &QueueFailure{423, "current execution lease is required"}
+	}
+	if ((req.Action == "renew" || req.Action == "release") && req.Proof == nil) ||
+		(req.Proof != nil && !validBoardLeaseProof(req.Proof)) {
+		return &QueueFailure{400, "invalid execution_lease"}
+	}
+	if req.Action == "claim" && (req.ConnectionID == "" || req.Proof != nil) {
+		return &QueueFailure{400, "invalid execution lease target"}
+	}
+	if len(req.Reason) > 2048 || (req.Proof != nil && strings.Contains(req.Reason, req.Proof.Token)) {
+		return &QueueFailure{400, "invalid execution lease reason"}
+	}
+	return nil
+}
+
+func readBoardLease(ctx context.Context, tx *sql.Tx, serial string, now float64) (*boardLeaseRow, bool, error) {
+	var row boardLeaseRow
+	err := tx.QueryRowContext(ctx, `SELECT id,actor,client_id,generation,token_hash,state,expires
+		FROM board_input_owners WHERE serial=?`, serial).Scan(&row.ID, &row.Actor, &row.Client, &row.Generation,
+		&row.TokenHash, &row.State, &row.expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	expired := row.State == "active" && row.expires <= now
+	if expired {
+		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET state='recovery',updated=?
+			WHERE serial=? AND state='active'`, now, serial); err != nil {
+			return nil, false, err
+		}
+		row.State = "recovery"
+	}
+	return &row, expired, nil
+}
+
+func publicBoardLease(serial string, owner *boardLeaseRow) *boardLeasePublic {
+	if owner == nil || owner.State == "released" {
+		return nil
+	}
+	return &boardLeasePublic{ID: owner.ID, Serial: serial, Actor: owner.Actor, ClientID: owner.Client,
+		Generation: owner.Generation, State: owner.State, Expires: owner.expires,
+		Scope: "board", ExecutionScope: "collector"}
+}
+
+func leasePolicy(req boardLeaseRequest, row *boardLeaseRow, now float64) (stationlease.Decision, error) {
+	var owner *stationlease.Owner
+	if row != nil {
+		owner = &row.Owner
+	}
+	return stationlease.DecideLocal(stationlease.LocalRequest{Action: req.Action, Owner: owner,
+		Actor: req.Actor, ClientID: req.ClientID, Proof: req.Proof, Now: now, TTL: req.TTL,
+		Stopped: req.Stopped && strings.TrimSpace(req.Reason) != ""})
+}
+
+func deniedBoardLease(code string) *QueueFailure {
+	switch code {
+	case "stale-lease":
+		return &QueueFailure{423, "execution lease is stale"}
+	case "lease-recovery":
+		return &QueueFailure{423, "execution lease requires recovery"}
+	default:
+		return &QueueFailure{423, "board execution is owned by another client"}
+	}
+}
+
+func requireBoardLease(ctx context.Context, tx *sql.Tx, serial, actor, clientID string,
+	proof *boardLeaseProof, now float64) error {
+	if !validBoardLeaseProof(proof) {
+		return &QueueFailure{423, "current execution lease is required"}
+	}
+	row, expired, err := readBoardLease(ctx, tx, serial, now)
+	if err != nil {
+		return err
+	}
+	decision, err := leasePolicy(boardLeaseRequest{Action: "check", Actor: actor,
+		ClientID: clientID, Proof: proof}, row, now)
+	if err != nil {
+		return err
+	}
+	if decision.Code == "allow" {
+		return nil
+	}
+	denied := deniedBoardLease(decision.Code)
+	if expired {
+		return &boardLeaseExpiry{denied}
+	}
+	return denied
+}
+
+func boardLeaseIdle(ctx context.Context, tx *sql.Tx, serial string) error {
+	var held, pending bool
+	// An unbound download target with a hold cannot prove it belongs to a
+	// different board. Keep that uncertainty fenced until it is reconciled.
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM flash_resource_holds h WHERE h.resource=? OR EXISTS (
+			SELECT 1 FROM task_flash_targets t JOIN flash_targets f ON f.id=t.target_id
+			WHERE t.task_id=h.task_id AND (f.serial=? OR f.serial IS NULL OR f.serial='')
+		))`, "board:"+serial, serial).Scan(&held)
+	if err != nil {
+		return err
+	}
+	if held {
+		return &QueueFailure{423, "board operation or recovery hold is active"}
+	}
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks t
+		WHERE t.state IN ('queued','running') AND t.kind!='team-plan' AND (
+			EXISTS (SELECT 1 FROM task_targets x LEFT JOIN connection_identities c
+				ON x.connection_id=c.connection_id WHERE x.task_id=t.id AND (x.serial=? OR c.serial=?)) OR
+			EXISTS (SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?) OR
+			EXISTS (SELECT 1 FROM task_flash_targets x JOIN flash_targets f ON f.id=x.target_id
+				WHERE x.task_id=t.id AND (f.serial=? OR f.serial IS NULL OR f.serial=''))
+		))`, serial, serial, serial, serial).Scan(&pending)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return &QueueFailure{423, "board task is still active"}
+	}
+	return nil
+}
+
+func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row *boardLeaseRow,
+	now float64) (boardLeaseReply, error) {
+	reply := boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row)}
+	if req.Action == "status" {
+		return reply, nil
+	}
+	decision, err := leasePolicy(req, row, now)
+	if err != nil {
+		return boardLeaseReply{}, err
+	}
+	switch decision.Code {
+	case "allow", "issued":
+	case "already-released":
+		return boardLeaseReply{}, nil
+	default:
+		return boardLeaseReply{}, deniedBoardLease(decision.Code)
+	}
+	switch req.Action {
+	case "claim":
+		if err := desktopValidateTarget(ctx, tx, req.ConnectionID, req.Serial); err != nil {
+			var failure *QueueFailure
+			if errors.As(err, &failure) && failure.Status == 409 {
+				return boardLeaseReply{}, &QueueFailure{409, "board connection identity changed"}
+			}
+			return boardLeaseReply{}, err
+		}
+		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+			return boardLeaseReply{}, err
+		}
+		proof := decision.Proof
+		if _, err := tx.ExecContext(ctx, `INSERT INTO board_input_owners
+			(serial,id,actor,client_id,generation,token_hash,state,expires,updated) VALUES (?,?,?,?,?,?,'active',?,?)
+			ON CONFLICT(serial) DO UPDATE SET id=excluded.id,actor=excluded.actor,client_id=excluded.client_id,
+				generation=excluded.generation,token_hash=excluded.token_hash,state=excluded.state,
+				expires=excluded.expires,updated=excluded.updated`, req.Serial, proof.ID, req.Actor, req.ClientID,
+			proof.Generation, decision.TokenHash, decision.Expires, now); err != nil {
+			return boardLeaseReply{}, err
+		}
+		row = &boardLeaseRow{Owner: stationlease.Owner{ID: proof.ID, Actor: req.Actor, Client: req.ClientID,
+			Generation: proof.Generation, State: "active"}, expires: decision.Expires}
+		if err := boardLeaseEvent(ctx, tx, req, now, "input-claim-board", proof.ID); err != nil {
+			return boardLeaseReply{}, err
+		}
+		reply = boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row), ExecutionLease: proof}
+	case "renew":
+		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET expires=?,updated=? WHERE serial=?`,
+			decision.Expires, now, req.Serial); err != nil {
+			return boardLeaseReply{}, err
+		}
+		row.expires = decision.Expires
+		reply = boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row), ExecutionLease: req.Proof}
+	case "release":
+		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+			return boardLeaseReply{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET state='released',updated=? WHERE serial=?`,
+			now, req.Serial); err != nil {
+			return boardLeaseReply{}, err
+		}
+		detail := row.ID
+		if req.Reason != "" {
+			detail += ": " + req.Reason
+		}
+		if err := boardLeaseEvent(ctx, tx, req, now, "input-release-board", detail); err != nil {
+			return boardLeaseReply{}, err
+		}
+		return boardLeaseReply{}, nil
+	}
+	return reply, nil
+}
+
+func boardLeaseEvent(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, now float64, action, detail string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO events (serial,ts,actor,action,detail) VALUES (?,?,?,?,?)`,
+		req.Serial, now, req.Actor, action, detail)
+	return err
+}
+
+func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) (boardLeaseReply, error) {
+	if err := validateBoardLeaseRequest(req); err != nil {
+		return boardLeaseReply{}, err
+	}
+	if req.Actor != "web" {
+		req.ClientID = ""
+	}
+	var denied error
+	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
+		now := desktopJournalTime()
+		row, expired, err := readBoardLease(ctx, tx, req.Serial, now)
+		if err != nil {
+			return boardLeaseReply{}, err
+		}
+		reply, err := applyBoardLease(ctx, tx, req, row, now)
+		var failure *QueueFailure
+		if expired && errors.As(err, &failure) {
+			// Policy and idle checks deny before any claim/release mutation.
+			denied = err
+			return boardLeaseReply{}, nil
+		}
+		return reply, err
+	})
+	if err != nil {
+		return boardLeaseReply{}, err
+	}
+	return reply, denied
+}

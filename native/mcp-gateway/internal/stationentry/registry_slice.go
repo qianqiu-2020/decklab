@@ -28,6 +28,7 @@ import (
 const registryMarker = "decklab-native-registry-single-writer-v1\n"
 const registryAppID = 0x444c5247
 const desktopRuntime = "desktop"
+const boardRuntime = "board"
 
 var registryEpochPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
@@ -58,7 +59,7 @@ func readRegistryAttach(input *bufio.Reader) (registryAttach, error) {
 			return attach, errors.New("invalid native registry attachment")
 		}
 	}
-	if len(fields) == 6 && fields["runtime"] != desktopRuntime {
+	if len(fields) == 6 && fields["runtime"] != desktopRuntime && fields["runtime"] != boardRuntime {
 		return attach, errors.New("invalid native registry attachment")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(line))
@@ -196,8 +197,15 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		return err
 	}
 	var recovered *int
-	if attach.Runtime == desktopRuntime {
-		count, err := stationtask.RecoverDesktop(ctx, conn)
+	var recoverTasks func(context.Context, *sql.Conn) (int, error)
+	switch attach.Runtime {
+	case desktopRuntime:
+		recoverTasks = stationtask.RecoverDesktop
+	case boardRuntime:
+		recoverTasks = stationtask.RecoverBoard
+	}
+	if recoverTasks != nil {
+		count, err := recoverTasks(ctx, conn)
 		if err != nil {
 			return err
 		}
@@ -224,10 +232,14 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	if err := json.NewEncoder(output).Encode(ready); err != nil {
 		return err
 	}
-	if attach.Runtime == desktopRuntime {
+	switch attach.Runtime {
+	case desktopRuntime:
 		return stationtask.ServeDesktopRegistry(context.Background(), reader, output, conn)
+	case boardRuntime:
+		return stationtask.ServeBoardRegistry(context.Background(), reader, output, conn)
+	default:
+		return stationtask.ServeRegistry(context.Background(), reader, output, conn)
 	}
-	return stationtask.ServeRegistry(context.Background(), reader, output, conn)
 }
 
 func pinRegistry(ctx context.Context, conn *sql.Conn, expectedSchema int) (string, string, error) {

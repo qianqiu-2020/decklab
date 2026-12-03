@@ -15,6 +15,7 @@ from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError, TASK_
 APPLICATION_ID = 0x444C5247
 VERSION = 1
 MAX_REQUEST = 8192
+MAX_BOARD_STATE = 72 << 10
 MAX_REPLY = (20 << 20) + 1
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
@@ -24,6 +25,12 @@ _ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404:
 _INPUT_ERRORS = {'invalid task query', 'invalid task actor', 'invalid flash request ID', 'invalid task pagination',
                  'invalid task target serial', 'invalid flash target filter', 'invalid task connection',
                  'select a task ID or request ID, not both'}
+_BOARD_DENIALS = frozenset((
+    'execution lease is stale', 'execution lease requires recovery', 'board execution is owned by another client',
+    'current execution lease is required', 'board operation or recovery hold is active', 'board task is still active',
+    'board execution lease no longer matches the accepted task', 'board task no longer owns both resources',
+    'board or USB endpoint is reserved by another task',
+))
 
 
 def _unavailable():
@@ -36,7 +43,7 @@ class NativeRegistryOwner:
     def __init__(self, binary, collector_lock, schema, *, original_identity=None, runtime=None):
         if type(schema) is not int or schema not in (16, 17):
             raise ValueError('unsupported native registry schema')
-        if runtime not in (None, 'desktop'):
+        if runtime not in (None, 'desktop', 'board'):
             raise ValueError('unsupported native registry runtime')
         self._station = collector_lock
         self._base = collector_lock.path.parent.resolve()
@@ -110,9 +117,13 @@ class NativeRegistryOwner:
     def registry_identity(self):
         return self._file_identity
 
-    def claim_desktop_runtime(self):
+    @property
+    def runtime(self):
+        return self._runtime
+
+    def claim_task_runtime(self):
         with self._lock:
-            if (self._runtime != 'desktop' or self._runtime_taken or self._closed
+            if (self._runtime is None or self._runtime_taken or self._closed
                     or self._proc is None or not self._station_held() or not self._same_registry()):
                 raise _unavailable()
             self._runtime_taken = True
@@ -186,7 +197,8 @@ class NativeRegistryOwner:
             frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
-        if len(frame) > MAX_REQUEST:
+        limit = MAX_BOARD_STATE if request['operation'] == 'board-state' else MAX_REQUEST
+        if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
             self._sequence = request['sequence']
@@ -203,7 +215,7 @@ class NativeRegistryOwner:
             self._abort()
         return reply
 
-    def _call(self, operation, params):
+    def _call(self, operation, params, *, mutates=False):
         deadline = time.monotonic() + TIMEOUT
         if not self._lock.acquire(timeout=TIMEOUT):
             raise _unavailable()
@@ -222,34 +234,45 @@ class NativeRegistryOwner:
                         or not self._same_registry()):
                     self._abort()
                 status = reply['status']
+                if status == 423 and operation in ('accept-board', 'board-state', 'board-lease'):
+                    detail = reply.get('detail')
+                    raise TaskError(detail if isinstance(detail, str) and detail in _BOARD_DENIALS
+                                    else 'board execution lease or resource unavailable', 423)
                 if status in _ERRORS:
                     detail = reply.get('detail')
                     known_input = status == 400 and isinstance(detail, str) and detail in _INPUT_ERRORS
                     known_conflict = status == 409 and detail in (
                         'task cancelled', 'task request ID was already used with different input',
-                        'flash request ID was already used with different input')
+                        'flash request ID was already used with different input', 'board connection identity changed',
+                        'task changed before dispatch')
                     if not (known_input or known_conflict):
                         detail = _ERRORS[status]
                     raise TaskError(detail, status)
-                if status == 429 and operation == 'accept-desktop':
+                if status == 429 and operation in ('accept-desktop', 'accept-board'):
                     raise TaskError('too many active tasks', 429)
-                if status == 503 and operation == 'accept-desktop' and reply.get('detail') in (
+                if status == 503 and operation in ('accept-desktop', 'accept-board') and reply.get('detail') in (
                         'collector is stopping', 'task service is stopping'):
                     raise TaskError('collector is stopping', 503)
                 if status != 200:
-                    if operation != 'query':
+                    if mutates:
                         self._abort()
                     raise _unavailable()
-                if operation == 'accept-desktop':
+                if operation in ('accept-desktop', 'accept-board'):
                     task_id = reply.get('task_id')
                     if (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
                             or type(reply.get('replayed')) is not bool):
                         self._abort()
-                elif operation != 'query' and type(reply.get('changed')) is not bool:
+                elif operation in ('claim', 'cancel', 'desktop-state', 'board-state') and type(reply.get('changed')) is not bool:
+                    self._abort()
+                elif operation == 'match-board-request':
+                    task_id = reply.get('task_id')
+                    if task_id is not None and (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)):
+                        self._abort()
+                elif operation == 'board-lease' and not self._lease_reply(reply, params['action']):
                     self._abort()
                 return reply
             except TaskError as error:
-                if isinstance(error, RegistryUnavailable) and operation != 'query':
+                if isinstance(error, RegistryUnavailable) and mutates:
                     raise RegistryOutcomeUnknown(params.get('task_id'), operation, params.get('request_id')) from None
                 raise
         finally:
@@ -278,16 +301,51 @@ class NativeRegistryOwner:
         if (operation not in ('claim', 'cancel') or not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
                 or not isinstance(actor, str) or type(tracks_outcome) is not bool):
             raise TaskError(_ERRORS[400], 400)
-        result = self._call(operation, {'task_id': task_id, 'actor': actor, 'tracks_outcome': tracks_outcome})
+        result = self._call(operation, {'task_id': task_id, 'actor': actor, 'tracks_outcome': tracks_outcome}, mutates=True)
         return result['changed']
 
     def accept_desktop(self, **request):
-        if not self._runtime_taken:
+        if self._runtime != 'desktop' or not self._runtime_taken:
             raise _unavailable()
-        reply = self._call('accept-desktop', request)
+        reply = self._call('accept-desktop', request, mutates=True)
         return reply['task_id'], reply['replayed']
 
     def desktop_state(self, task_id, event, **document):
-        if not self._runtime_taken:
+        if self._runtime != 'desktop' or not self._runtime_taken:
             raise _unavailable()
-        return self._call('desktop-state', dict(document, task_id=task_id, event=event))['changed']
+        return self._call('desktop-state', dict(document, task_id=task_id, event=event), mutates=True)['changed']
+
+    def _require_board_runtime(self):
+        if self._runtime != 'board' or not self._runtime_taken:
+            raise _unavailable()
+
+    def accept_board(self, **request):
+        self._require_board_runtime()
+        reply = self._call('accept-board', request, mutates=True)
+        return reply['task_id'], reply['replayed']
+
+    def match_board_request(self, actor, request_id, input_digest):
+        self._require_board_runtime()
+        return self._call('match-board-request', dict(actor=actor, request_id=request_id,
+                                                     input_digest=input_digest)).get('task_id')
+
+    def board_state(self, task_id, event, **document):
+        self._require_board_runtime()
+        return self._call('board-state', dict(document, task_id=task_id, event=event), mutates=True)['changed']
+
+    @staticmethod
+    def _lease_reply(reply, action):
+        owner = reply.get('input_owner')
+        if owner is not None:
+            if (not isinstance(owner, dict) or set(owner) != {'id', 'serial', 'actor', 'client_id', 'generation',
+                    'state', 'expires', 'scope', 'execution_scope'}):
+                return False
+        proof = reply.get('execution_lease')
+        if action in ('claim', 'renew'):
+            return isinstance(proof, dict) and set(proof) == {'id', 'generation', 'token'} and owner is not None
+        return proof is None
+
+    def board_lease(self, action, **document):
+        self._require_board_runtime()
+        result = self._call('board-lease', dict(document, action=action), mutates=action in ('claim', 'renew', 'release'))
+        return {key: result[key] for key in ('input_owner', 'execution_lease') if key in result}

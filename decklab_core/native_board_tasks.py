@@ -1,0 +1,118 @@
+"""Opt-in board-command access to the exclusive registry owner."""
+import threading
+
+from .agent_grants import GrantRevoked
+from .board_maintenance import check_local_attachment
+from .board_ownership import BoardInputOwnership
+from .native_desktop_tasks import NativeDesktopTaskStore
+from .tasks import RegistryUnavailable, TaskError
+from .transactions import TransactionError
+
+
+_LEASE_CODES = {'execution lease is stale': 'stale-lease', 'execution lease requires recovery': 'lease-recovery',
+                'current execution lease is required': 'lease-required',
+                'board operation or recovery hold is active': 'busy', 'board task is still active': 'busy'}
+
+
+class NativeBoardOwnership(BoardInputOwnership):
+    # Reuse the existing request/worker scope and proof validation. The native
+    # owner replaces the SQL methods rather than opening a second Store here.
+    def __init__(self, manager, owner):
+        self.manager, self.owner = manager, owner
+        self.local = threading.local()
+
+    def proof(self):
+        scope = getattr(self.local, 'context', None)
+        return scope[2] if scope else None
+
+    def _lease(self, action, serial, actor, client_id, **fields):
+        try:
+            return self.owner.board_lease(action, serial=serial, actor=actor,
+                                          client_id=client_id if actor == 'web' else '', **fields)
+        except TaskError as error:
+            code = ('lease-worker-unavailable' if error.status == 503 else
+                    _LEASE_CODES.get(str(error), 'input-owned'))
+            raise self._error(str(error), code, error.status) from error
+
+    def current(self, serial):
+        if not serial:
+            return None
+        return self._lease('status', serial, 'web', '').get('input_owner')
+
+    def check(self, serial, actor=None, client_id=None, *, required=False,
+              registry_wait_outside_maintenance=False):
+        if not serial:
+            return
+        scoped_actor, scoped_client, proof = getattr(self.local, 'context', None) or ('service', '', None)
+        actor = scoped_actor if actor is None else actor
+        if proof is None and required:
+            raise self._error('需要当前板卡的执行占用', 'lease-required')
+        grants = getattr(self.manager, 'agent_grants', None)
+        if grants is not None:
+            try:
+                grants.check_actor(actor)
+            except GrantRevoked as error:
+                raise TransactionError(error.code, str(error), error.status) from None
+        self._lease('check', serial, actor,
+                    scoped_client if client_id is None else client_id, proof=proof, required=required)
+
+    def claim(self, serial, actor, client_id='', ttl=300, *, fleet_claim=None, connection_id=''):
+        if fleet_claim is not None:
+            raise self._error('native board runtime does not accept fleet claims', 'lease-worker-unavailable', 503)
+        self._ttl(ttl)
+        board = self.manager.boards.get(serial)
+        device = board.connection if board is not None else None
+        if device is None or not device.present or device.stop.is_set():
+            raise self._error('执行占用需要当前在线板卡', 'not-found', 404)
+        with self.manager.tasks._lock:
+            try:
+                check_local_attachment(self.manager, serial, actor, client_id)
+            except TaskError as error:
+                raise self._error(str(error), 'busy', error.status) from error
+            lease = self._lease('claim', serial, actor, client_id, ttl=ttl, connection_id=device.connection_id)
+        return {'ok': True, **lease}
+
+    def renew(self, serial, actor, client_id, proof, ttl=300):
+        return {'ok': True, **self._lease('renew', serial, actor, client_id, proof=self._proof(proof), ttl=self._ttl(ttl))}
+
+    def release(self, serial, actor, client_id, proof, *, stopped=False, reason=''):
+        return {'ok': True, **self._lease('release', serial, actor, client_id, proof=self._proof(proof),
+                                         stopped=stopped, reason=reason)}
+
+    def recover(self, serial, actor, expected_generation, *, stopped=False, reason=''):
+        raise self._error('native board recovery requires the original owner', 'lease-worker-unavailable', 503)
+
+    def fence_actor(self, actor):
+        # The outer revocation flow has already blocked the grant. Do not
+        # certify cleanup of older leases through the Python-store API.
+        raise self._error('native board actor cleanup is unavailable', 'lease-worker-unavailable', 503)
+
+
+class NativeBoardTaskStore(NativeDesktopTaskStore):
+    def __init__(self, owner):
+        super().__init__(owner)
+        self.ownership = None
+
+    def find_request(self, actor, request_id, input_digest):
+        return self.owner.match_board_request(actor, request_id, input_digest)
+
+    def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
+                     request_id, input_digest, active, limit, closing):
+        if self.ownership is None:
+            raise RegistryUnavailable()
+        if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
+            raise TaskError('native ADB task requires one verified USB connection')
+        check_local_attachment(self.ownership.manager, serial, actor, client_id)
+        return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
+                                       connection_id=connection_id, request_id=request_id, input_digest=input_digest,
+                                       active=active, limit=limit, closing=closing,
+                                       usb_port=resources[0].removeprefix('board-test-usb:'), proof=self.ownership.proof())
+
+    def _state(self, task_id, event, **document):
+        if event == 'issue':
+            document['proof'] = self.ownership.proof() if self.ownership is not None else None
+        error = document.get('error')
+        if isinstance(error, str) and len(error.encode('utf-8', 'replace')) > 2048:
+            document['error'] = 'board command failed'
+        return self.owner.board_state(task_id, event, **{key: value for key, value in document.items()
+                                                        if value is not None})

@@ -30,11 +30,14 @@ class TaskActions:
 
     def start(self, payload, device, actor):
         try:
-            if self._receipt_reader() is not None:
-                raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(payload, dict):
                 raise TaskError('JSON object required')
             kind = payload.get('kind')
+            reader = self._receipt_reader()
+            if reader is not None:
+                writer = getattr(self.tasks, 'registry_owner', None)
+                if reader is not writer or writer.runtime != 'board' or kind != 'adb-command':
+                    raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:
                 raise TaskError('unsupported task kind')
             if not isinstance(actor, str) or not actor or len(actor) > 80:

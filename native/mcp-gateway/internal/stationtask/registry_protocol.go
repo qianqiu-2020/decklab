@@ -16,6 +16,7 @@ import (
 
 const RegistryProtocolVersion = 1
 const MaxRegistryRequestBytes = 8192
+const MaxBoardRegistryRequestBytes = 73728
 const registryRequestTimeout = 8 * time.Second
 
 var errRegistryFrame = errors.New("invalid registry request frame")
@@ -45,11 +46,24 @@ type registryReply struct {
 	Changed  *bool  `json:"changed,omitempty"`
 	TaskID   string `json:"task_id,omitempty"`
 	Replayed *bool  `json:"replayed,omitempty"`
+	*boardLeaseReply
+	BoardMatch *boardRequestMatchReply `json:"-"`
+}
+
+type boardRequestMatchReply struct {
+	TaskID *string `json:"task_id"`
 }
 
 type desktopRegistryHandlers struct {
 	accept func(context.Context, desktopAdmission) (desktopAdmissionResult, error)
 	change func(context.Context, desktopTransition) (bool, error)
+}
+
+type boardRegistryHandlers struct {
+	accept func(context.Context, boardAdmission) (desktopAdmissionResult, error)
+	change func(context.Context, boardTransition) (bool, error)
+	lease  func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
+	match  func(context.Context, boardRequestMatch) (*string, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -99,6 +113,48 @@ func ServeDesktopRegistry(ctx context.Context, input io.Reader, output io.Writer
 	})
 }
 
+// ServeBoardRegistry allows the bounded board task and local lease transactions
+// only after the owner has pinned its registry and finished RecoverBoard.
+func ServeBoardRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn) error {
+	if conn == nil {
+		return errors.New("registry owner connection required")
+	}
+	return serveRegistryWithRuntime(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {
+		return ReadReceipt(ctx, conn, query)
+	}, func(ctx context.Context, request QueueRequest) (bool, error) {
+		var document, serial string
+		err := conn.QueryRowContext(ctx, `SELECT d.document,x.serial FROM tasks t JOIN flash_details d ON d.task_id=t.id
+			JOIN `+boardSingleTarget+` WHERE t.id=? AND t.kind=?`, request.TaskID, adbBoardTask).Scan(&document, &serial)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, &QueueFailure{404, "task not found"}
+		}
+		if err != nil {
+			return false, err
+		}
+		var binding boardTaskBinding
+		if json.Unmarshal([]byte(document), &binding) != nil || !binding.valid(serial) {
+			return false, &QueueFailure{404, "task not found"}
+		}
+		if request.Operation == "claim" {
+			request.TracksOutcome = true
+		}
+		return Schedule(ctx, conn, request)
+	}, nil, &boardRegistryHandlers{
+		accept: func(ctx context.Context, request boardAdmission) (desktopAdmissionResult, error) {
+			return acceptBoard(ctx, conn, request)
+		},
+		change: func(ctx context.Context, request boardTransition) (bool, error) {
+			return changeBoard(ctx, conn, request)
+		},
+		lease: func(ctx context.Context, request boardLeaseRequest) (boardLeaseReply, error) {
+			return mutateBoardLease(ctx, conn, request)
+		},
+		match: func(ctx context.Context, request boardRequestMatch) (*string, error) {
+			return matchBoardRequest(ctx, conn, request)
+		},
+	})
+}
+
 func serveRegistry(ctx context.Context, input io.Reader, output io.Writer,
 	query func(context.Context, ReceiptQuery) ReceiptReply,
 	mutate func(context.Context, QueueRequest) (bool, error)) error {
@@ -108,7 +164,18 @@ func serveRegistry(ctx context.Context, input io.Reader, output io.Writer,
 func serveRegistryWithDesktop(ctx context.Context, input io.Reader, output io.Writer,
 	query func(context.Context, ReceiptQuery) ReceiptReply,
 	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers) error {
-	reader := bufio.NewReaderSize(input, MaxRegistryRequestBytes)
+	return serveRegistryWithRuntime(ctx, input, output, query, mutate, desktop, nil)
+}
+
+func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Writer,
+	query func(context.Context, ReceiptQuery) ReceiptReply,
+	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers,
+	board *boardRegistryHandlers) error {
+	frameLimit := MaxRegistryRequestBytes
+	if board != nil {
+		frameLimit = MaxBoardRegistryRequestBytes
+	}
+	reader := bufio.NewReaderSize(input, frameLimit)
 	var previous uint64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -118,16 +185,16 @@ func serveRegistryWithDesktop(ctx context.Context, input io.Reader, output io.Wr
 		if errors.Is(err, io.EOF) && len(line) == 0 {
 			return nil
 		}
-		if err != nil {
+		if err != nil || len(line) > frameLimit {
 			return errRegistryFrame
 		}
 		header, err := parseRegistryHeader(line)
-		if err != nil || header.Sequence <= previous {
+		if err != nil || header.Sequence <= previous || (len(line) > MaxRegistryRequestBytes && header.Operation != "board-state") {
 			return errRegistryFrame
 		}
 		previous = header.Sequence
 		requestCtx, cancel := context.WithTimeout(ctx, registryRequestTimeout)
-		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop)
+		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop, board)
 		cancel()
 		if err != nil {
 			return err
@@ -151,10 +218,8 @@ func parseRegistryHeader(line []byte) (registryHeader, error) {
 	for name := range fields {
 		// Go's struct decoder accepts case-insensitive aliases. A wire field
 		// has one spelling, so aliases cannot overwrite other fields.
-		for _, r := range name {
-			if (r < 'a' || r > 'z') && r != '_' {
-				return header, errRegistryFrame
-			}
+		if !canonicalRegistryField(name) {
+			return header, errRegistryFrame
 		}
 	}
 	if json.Unmarshal(line, &header) != nil || header.Version != RegistryProtocolVersion || header.Sequence == 0 {
@@ -163,9 +228,19 @@ func parseRegistryHeader(line []byte) (registryHeader, error) {
 	return header, nil
 }
 
+func canonicalRegistryField(name string) bool {
+	for _, r := range name {
+		if (r < 'a' || r > 'z') && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
 func handleRegistryRequest(ctx context.Context, header registryHeader, line []byte,
 	query func(context.Context, ReceiptQuery) ReceiptReply,
-	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers) (registryReply, error) {
+	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers,
+	board *boardRegistryHandlers) (registryReply, error) {
 	reply := registryReply{Version: RegistryProtocolVersion, Sequence: header.Sequence,
 		ReceiptReply: readFailure(400, "invalid registry request")}
 	decoder := json.NewDecoder(bytes.NewReader(line))
@@ -215,6 +290,58 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			reply.Changed = &changed
 		}
 		return mutationReply(ctx, reply, err)
+	case "accept-board":
+		var req struct {
+			registryHeader
+			boardAdmission
+		}
+		if board == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		accepted, err := board.accept(ctx, req.boardAdmission)
+		if err == nil {
+			reply.TaskID, reply.Replayed = accepted.TaskID, &accepted.Replayed
+		}
+		return mutationReply(ctx, reply, err)
+	case "board-state":
+		var req struct {
+			registryHeader
+			boardTransition
+		}
+		if board == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		changed, err := board.change(ctx, req.boardTransition)
+		if err == nil {
+			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
+	case "board-lease":
+		var req struct {
+			registryHeader
+			boardLeaseRequest
+		}
+		if board == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		lease, err := board.lease(ctx, req.boardLeaseRequest)
+		if err == nil {
+			reply.boardLeaseReply = &lease
+		}
+		return mutationReply(ctx, reply, err)
+	case "match-board-request":
+		var req struct {
+			registryHeader
+			boardRequestMatch
+		}
+		if board == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		id, err := board.match(ctx, req.boardRequestMatch)
+		if err == nil {
+			reply.BoardMatch = &boardRequestMatchReply{TaskID: id}
+		}
+		return mutationReply(ctx, reply, err)
 	}
 	return reply, nil
 }
@@ -236,9 +363,18 @@ func mutationReply(ctx context.Context, reply registryReply, err error) (registr
 }
 
 func writeRegistryReply(output io.Writer, reply registryReply) error {
-	frame, err := json.Marshal(reply)
+	var packet any = reply
+	if reply.BoardMatch != nil {
+		// A successful miss must return an explicit null, while other replies
+		// retain their existing optional task ID field.
+		packet = struct {
+			registryReply
+			TaskID *string `json:"task_id"`
+		}{reply, reply.BoardMatch.TaskID}
+	}
+	frame, err := json.Marshal(packet)
 	if err != nil || len(frame)+1 > MaxReceiptBytes {
-		if reply.Changed != nil || reply.Replayed != nil {
+		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil {
 			return errors.New("cannot acknowledge registry transition")
 		}
 		failure := readFailure(503, "task receipt unavailable")
