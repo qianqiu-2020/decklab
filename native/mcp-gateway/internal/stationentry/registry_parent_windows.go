@@ -123,7 +123,7 @@ func openRegistryParent(base string, attach registryAttach) (*registryParent, er
 		confirm: confirm,
 		wait: func(ctx context.Context) error {
 			for ctx.Err() == nil {
-				result, err := windows.WaitForSingleObject(watch, uint32((100*time.Millisecond)/time.Millisecond))
+				result, err := windows.WaitForSingleObject(watch, 100)
 				if err != nil {
 					return err
 				}
