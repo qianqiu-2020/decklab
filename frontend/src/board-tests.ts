@@ -106,6 +106,18 @@
     serial?: {data?: string; limited?: boolean};
     warnings?: string[];
   }
+  interface RoundInspection {
+    signature?: string;
+    row?: Round;
+    team?: boolean;
+    platformTaskId?: number;
+    note: string;
+    commands?: string[];
+    evidence?: TeamRound;
+    download?: {url: string; label: string};
+    serial?: {raw: string; preview: string};
+    retry?: boolean;
+  }
   interface VisualCase {
     id: string;
     title: string;
@@ -265,11 +277,9 @@
 
   interface Elements {
     (id: 'b-board-tests' | 'board-tests-close' | 'board-tests-local-tab'
-      | 'board-tests-team-tab' | 'board-tests-visual-tab' | 'titanx-setup-open'
-      | 'board-tests-copy'): HTMLButtonElement;
+      | 'board-tests-team-tab' | 'board-tests-visual-tab' | 'titanx-setup-open'): HTMLButtonElement;
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: 'board-tests-case-name'): HTMLInputElement;
-    (id: 'board-tests-log-download'): HTMLAnchorElement;
     (id: string): HTMLElement;
   }
   function create({byId,fetch,getView,copyText,openAdbReceipt}: UIOptions) {
@@ -285,7 +295,7 @@
     let sequence = 0, followSequence = 0, pending = false;
     let requestId: string | null = null, runningId: string | null | undefined;
     let round: Round | null | undefined;
-    let inspected = '', rawSerial = '';
+    let inspection: RoundInspection | null = null;
     let logRequest: AbortController | null = null;
     let cases: LocalCase[] = [], allowedBuiltins: string[] = [];
     let localCaseId = '', runAmount = '1', runUnit = 'rounds', selectedRun = '', localStatus = '';
@@ -456,6 +466,9 @@
     const localControlsHost = viewMount('board-tests-local-controls', ':scope > .board-tests-form, :scope > .board-tests-actions', localSection);
     const localHistoryHost = viewMount('board-tests-local-history', ':scope > label.ft-field', localRuns);
     const localJumpHost = viewMount('board-tests-local-jump', '#board-tests-jump', localRuns);
+    const inspectorHost = $('board-tests-inspector');
+    // Older installed pages include the former static inspector contents.
+    inspectorHost.replaceChildren();
     let visualStage: VisualStage = 'desktop', visualCaseId = '', visualCamera = false;
     let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
     let loginUser = '', loginMcp = false, loginOpen = false, loginStatus = '';
@@ -1055,6 +1068,11 @@
     }
     function changeRun(event: ControlEvent<HTMLSelectElement>) {
       selectedRun = event.currentTarget.value;
+      if (selectedRun !== task?.id) {
+        round = null;
+        mount(null, $('board-tests-rounds'));
+        resetInspector({note:'正在读取选中的运行记录…'});
+      }
       void follow(selectedRun);
     }
     function renderLocalControls() {
@@ -1197,15 +1215,41 @@
       const time = run.created ? new Date(run.created * 1000).toLocaleString(document.documentElement.lang || undefined) + ' · ' : '';
       runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + states[run.state]);
     }
-    function resetInspector() {
+    function paintInspector() {
+      const view = inspection, row = view?.row;
+      const title = row ? '第 ' + row.round + ' 轮' + (view.team ? '执行详情' : '串口日志') : '本轮串口日志';
+      mount(h(Fragment, null,
+        h('div', {class:'board-tests-log-head'},
+          h('strong', {id:'board-tests-log-title'}, title),
+          h('div', {class:'board-tests-log-actions'},
+            h('button', {id:'board-tests-copy', type:'button', hidden:!view?.serial || !copyText,
+              onClick:() => {
+                if (view === inspection && view?.serial && copyText?.(view.serial.raw, true)) message('已复制串口日志');
+              }}, '复制日志'),
+            h('a', {id:'board-tests-log-download', class:'log-download', hidden:!view?.download,
+              href:view?.download?.url}, view?.download?.label || '下载串口'))),
+        h('p', {id:'board-tests-log-note', role:'status'}, view?.note || ''),
+        h('div', {id:'board-tests-command-results', class:'log-note', 'data-i18n-ignore':''},
+          view?.evidence ? h(TeamEvidence, {data:view.evidence}) : view?.retry
+            ? h('button', {type:'button', onClick:() => { if (view === inspection) inspectRound(row, true); }}, '重新读取本轮')
+            : view?.commands?.join(' · ')),
+        h('pre', {id:'board-tests-log', 'aria-label':'本轮原始串口日志', tabIndex:0,
+          'data-i18n-ignore':'', hidden:!view?.serial, key:view?.signature}, view?.serial?.preview || '')), inspectorHost);
+    }
+
+    function resetInspector(next: RoundInspection | null = null) {
       logRequest?.abort();
       logRequest = null;
-      inspected = '';
-      rawSerial = '';
-      $('board-tests-log').hidden = $('board-tests-copy').hidden = $('board-tests-log-download').hidden = true;
-      $('board-tests-log').textContent = '';
-      mount(null, $('board-tests-command-results'));
+      inspection = next;
+      paintInspector();
     }
+
+    function recentRounds(result: BoardResult) {
+      const rows = [...(result.recent_rounds || [])].reverse();
+      const issue = result.first_issue;
+      return issue ? [issue, ...rows.filter(row => row.round !== issue.round)] : rows;
+    }
+
     function paintRounds(taskId: string, rows: Round[]) {
       mount(h(Fragment, null, rows.map(row => h('li', {key:taskId + '/' + row.round},
         h('button', {type:'button', 'data-round':String(row.round), title:row.reason || '',
@@ -1213,123 +1257,135 @@
         h('span', {class:'board-tests-round-label'}, '第 ' + row.round + ' 轮'),
         h('span', {'data-state':row.status}, roundStates[row.status] || row.status))))), $('board-tests-rounds'));
     }
-    async function inspectTeamRound(row: Round, summary: string, note: HTMLElement) {
-      const request = logRequest = new AbortController();
-      const params = new URLSearchParams({...scope(), view:'round', task_id:task?.id || '', round:String(row.round)});
-      note.textContent = '正在读取本轮回执…';
+
+    function TeamEvidence({data}: {data: TeamRound}) {
+      const commands = data.commands || [];
+      const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
+        h('details', {key, ...(expanded ? {open:true} : {})},
+          h('summary', null, label), h('pre', null, content),
+          source && h('a', {href:source, target:'_blank', rel:'noopener noreferrer'}, '打开用例库中的脚本来源'));
+      const phases: Record<string, string> = {network:'网络准备与检查', probe:'探测执行通道', prepare:'创建目录', upload:'上传并校验脚本', syntax:'检查脚本语法',
+        execute:'执行脚本', cleanup:'清理脚本', command:'板端命令'};
+      const channelNames: Record<ReceiptKind, string> = {'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'};
+      const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
+      const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
+        (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
+        (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
+      const script = data.script || {};
+      let source: string | undefined;
+      if (data.script_url) {
+        try {
+          const url = new URL(data.script_url);
+          if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) source = url.href;
+        } catch (_) { /* An invalid script source does not affect the archived transcript. */ }
+      }
+      return h(Fragment, null,
+        commands.length ? logSection('process', '本轮执行过程', commands.map(label).join('\n') +
+          (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
+        ...commands.map(step => logSection(step.id, label(step), [
+          step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
+          '命令\n' + step.command,
+          (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
+          step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),
+          step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
+          step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
+          step.error, 'DeckLab 任务 ' + step.id].filter(Boolean).join('\n\n'))),
+        data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n')) : null,
+        logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
+          [script.script_preview || '此执行记录未保存脚本正文。', (script.stdin_size || 0) > 65536 && '仅显示前 64 KiB。',
+            script.matched_digest && '正文来自本板另一份上传回执，已核对本轮上传的 SHA-256。',
+            script.stdin_sha256 && '上传时的 SHA-256 · ' + script.stdin_sha256].filter(Boolean).join('\n'), false, source),
+        logSection('serial', '同期板卡串口日志', data.serial?.data || '该时段未找到串口归档行。'),
+        data.serial?.limited && h('p', null, '串口归档预览已截断。'),
+        ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning)));
+    }
+
+    function currentInspection(view: RoundInspection, request: AbortController, gen: number) {
+      return current(gen) && inspection === view && request === logRequest && !request.signal.aborted;
+    }
+
+    async function inspectTeamRound(view: RoundInspection, row: Round, taskId: string, summary: string) {
+      const request = logRequest = new AbortController(), gen = sequence;
+      const params = new URLSearchParams({...scope(), view:'round', task_id:taskId, round:String(row.round)});
       try {
         const response = await fetch('/api/team-test-cases?' + params, {signal:request.signal});
         const data: TeamRound = await response.json();
-        if (request !== logRequest) return;
+        if (!currentInspection(view, request, gen)) return;
         if (!response.ok) throw new Error(data.error || '读取本轮回执失败');
-        const box = $('board-tests-command-results');
-        const commands = data.commands || [];
-        const channels = [...new Set(commands.filter(step => step.round === row.round)
+        const channels = [...new Set((data.commands || []).filter(step => step.round === row.round)
           .map(step => ({'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'}[step.kind])))];
-        note.textContent = [summary, '计划 ' + task?.result?.platform_task_id,
+        view.note = [summary, '计划 ' + view.platformTaskId,
           channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
           data.round.started_at, data.round.ended_at].filter(Boolean).join(' · ');
-        const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
-          h('details', {key, ...(expanded ? {open:true} : {})},
-            h('summary', null, label), h('pre', null, content),
-            source && h('a', {href:source, target:'_blank', rel:'noopener noreferrer'}, '打开用例库中的脚本来源'));
-        const phases: Record<string, string> = {network:'网络准备与检查', probe:'探测执行通道', prepare:'创建目录', upload:'上传并校验脚本', syntax:'检查脚本语法',
-          execute:'执行脚本', cleanup:'清理脚本', command:'板端命令'};
-        const channelNames: Record<ReceiptKind, string> = {'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'};
-        const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
-        const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
-          (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
-          (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
-        const script = data.script || {};
-        let source: string | undefined;
-        if (data.script_url) {
-          try {
-            const url = new URL(data.script_url);
-            if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) source = url.href;
-          } catch (_) { /* An invalid script source does not affect the archived transcript. */ }
-        }
-        mount(h(Fragment, null,
-          commands.length ? logSection('process', '本轮执行过程', commands.map(label).join('\n') +
-            (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
-          ...commands.map(step => logSection(step.id, label(step), [
-            step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
-            '命令\n' + step.command,
-            (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
-            step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),
-            step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
-            step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
-            step.error, 'DeckLab 任务 ' + step.id].filter(Boolean).join('\n\n'))),
-          data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n')) : null,
-          logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
-            [script.script_preview || '此执行记录未保存脚本正文。', (script.stdin_size || 0) > 65536 && '仅显示前 64 KiB。',
-              script.matched_digest && '正文来自本板另一份上传回执，已核对本轮上传的 SHA-256。',
-              script.stdin_sha256 && '上传时的 SHA-256 · ' + script.stdin_sha256].filter(Boolean).join('\n'), false, source),
-          logSection('serial', '同期板卡串口日志', data.serial?.data || '该时段未找到串口归档行。'),
-          data.serial?.limited && h('p', null, '串口归档预览已截断。'),
-          ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning))), box);
+        view.evidence = data;
+        paintInspector();
       } catch (error) {
-        if (request === logRequest && !request.signal.aborted) {
-          note.textContent = failure(error).message;
-          mount(h('button', {type:'button', onClick:() => { inspected = ''; inspectRound(row); }}, '重新读取本轮'),
-            $('board-tests-command-results'));
-        }
+        if (!currentInspection(view, request, gen)) return;
+        view.note = failure(error).message;
+        view.retry = true;
+        paintInspector();
       }
     }
-    async function inspectRound(row?: Round | null) {
+
+    async function inspectRound(row?: Round | null, retry = false) {
       round = row;
-      for (const button of Array.from($('board-tests-rounds').querySelectorAll<HTMLButtonElement>('button[data-round]'))) {
-        button.setAttribute('aria-pressed', String(Number(button.dataset.round) === round?.round));
-      }
       const result = task?.result || {};
       const archive = result.serial_artifact_id;
       const id = row?.serial_artifact_id || (row?.serial_size ? archive : '');
       const signature = [task?.id, row?.round, id, active()].join('/');
-      if (inspected === signature) return;
-      resetInspector();
-      inspected = signature;
-      $('board-tests-log-title').textContent = row ? '第 ' + row.round + ' 轮串口日志' : '本轮串口日志';
-      const note = $('board-tests-log-note');
-      if (!row) { note.textContent = active() ? '等待首轮结果' : '暂无可查看的轮次'; return; }
-      const commands = (row.command_results || []).map(step =>
+      if (!retry && inspection?.signature === signature) return;
+      const view: RoundInspection = {row:row || undefined, signature, note:''};
+      if (task) paintRounds(task.id, recentRounds(result));
+      if (!row || !task) {
+        view.note = active() ? '等待首轮结果' : '暂无可查看的轮次';
+        resetInspector(view);
+        return;
+      }
+      const taskId = task.id;
+      const summary = [roundStates[row.status], row.reason].filter(Boolean).join(' · ');
+      view.commands = (row.command_results || []).map(step =>
         '命令 ' + step.index + ' ' + (roundStates[step.status] || '未执行')
         + (step.expected_matched === true ? '（匹配串口）' : ''));
-      if (row.failed_expected) commands.push('预期串口输出 · ' + row.failed_expected);
-      mount(h(Fragment, null, commands.join(' · ')), $('board-tests-command-results'));
-      const summary = [roundStates[row.status], row.reason].filter(Boolean).join(' · ');
+      if (row.failed_expected) view.commands.push('预期串口输出 · ' + row.failed_expected);
       if (result.source === 'titanx') {
-        $('board-tests-log-title').textContent = '第 ' + row.round + ' 轮执行详情';
-        return inspectTeamRound(row, summary, note);
+        view.team = true;
+        view.platformTaskId = result.platform_task_id;
+        view.note = '正在读取本轮回执…';
+        resetInspector(view);
+        return inspectTeamRound(view, row, taskId, summary);
       }
       if (!id) {
         const missing = row.serial_artifact_error || result.serial_artifact_error
           || (active() && row.serial_size ? '本次任务结束后可查看串口归档。' : '这轮没有保存串口日志。');
-        note.textContent = [summary, missing].filter(Boolean).join(' · ');
+        view.note = [summary, missing].filter(Boolean).join(' · ');
+        resetInspector(view);
         return;
       }
-      const download = $('board-tests-log-download');
-      download.href = artifactURL(id);
-      download.textContent = row.serial_artifact_id ? '下载本轮串口' : '下载本次串口';
-      download.hidden = false;
-      note.textContent = '正在读取本轮串口…';
-      const request = logRequest = new AbortController();
+      view.download = {url:artifactURL(id), label:row.serial_artifact_id ? '下载本轮串口' : '下载本次串口'};
+      view.note = '正在读取本轮串口…';
+      resetInspector(view);
+      const request = logRequest = new AbortController(), gen = sequence;
       const options: RequestInit = {signal:request.signal};
-      if (!row.serial_artifact_id) options.headers = {Range:'bytes=' + row.serial_offset + '-' + ((row.serial_offset ?? 0) + (row.serial_size ?? 0) - 1)};
+      if (!row.serial_artifact_id) {
+        const offset = row.serial_offset ?? 0;
+        options.headers = {Range:'bytes=' + offset + '-' + (offset + (row.serial_size ?? 0) - 1)};
+      }
       try {
-        const response = await fetch(artifactURL(id), options);
+        const response = await fetch(view.download.url, options);
         if (!response.ok || options.headers && response.status !== 206) throw new Error('串口日志暂不可用或已过期。');
         const raw = await response.text();
-        if (request !== logRequest) return;
-        rawSerial = raw;
-        const prefix = 'DECKLAB-CASE ' + task?.id + ' ' + row.round + ' ';
-        $('board-tests-log').textContent = raw.replace(/\r\n/g,'\n').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
+        if (!currentInspection(view, request, gen)) return;
+        const prefix = 'DECKLAB-CASE ' + taskId + ' ' + row.round + ' ';
+        const preview = raw.replace(/\r\n/g,'\n').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
           .split('\n').map(line => line.startsWith(prefix) ? line.slice(prefix.length) : line).join('\n').trimStart();
-        $('board-tests-log').hidden = false;
-        $('board-tests-log').scrollTop = 0;
-        $('board-tests-copy').hidden = !copyText;
-        note.textContent = [summary, row.serial_lines ? row.serial_lines + ' 行' : '',
+        view.serial = {raw, preview};
+        view.note = [summary, row.serial_lines ? row.serial_lines + ' 行' : '',
           row.serial_incomplete ? '串口记录有缺口' : ''].filter(Boolean).join(' · ');
+        paintInspector();
       } catch (error) {
-        if (request === logRequest && !request.signal.aborted) note.textContent = failure(error).message;
+        if (!currentInspection(view, request, gen)) return;
+        view.note = failure(error).message;
+        paintInspector();
       }
     }
     async function findRound(number: number, signal: AbortSignal) {
@@ -1383,12 +1439,8 @@
           : task.error && h('p', null, task.error),
         result.report_artifact_id && h('a', {href:artifactURL(result.report_artifact_id), class:'log-download'}, '下载全部轮次与原始回读'),
         result.report_artifact_error && h('p', null, result.report_artifact_error)), box);
-      const rows = [...(result.recent_rounds || [])].reverse();
-      if (issue) {
-        const index = rows.findIndex(row => row.round === issue.round);
-        if (index >= 0) rows.splice(index,1);
-        rows.unshift(issue);
-      }
+      if (selectedRun && selectedRun !== task.id) return;
+      const rows = recentRounds(result);
       paintRounds(task.id, rows);
       if (!logRequest || !round) inspectRound(rows.find(row => row.round === round?.round) || round || rows[0]);
     }
@@ -1412,8 +1464,10 @@
         if(active()) timer=global.setTimeout(()=>follow(result.task.id),1000);
       } catch(error) {
         if (!current(gen) || request !== followSequence) return;
-        message(failure(error).message);
-        if (!byRequest && ![401,403,404].includes(failure(error).status)) timer=global.setTimeout(()=>follow(id),2000);
+        const problem = failure(error);
+        message(problem.message);
+        if (!byRequest && selectedRun === id && task?.id !== id) resetInspector({note:problem.message});
+        if (!byRequest && ![401,403,404].includes(problem.status)) timer=global.setTimeout(()=>follow(id),2000);
       }
     }
     async function open(existing?: {id: string}) {
@@ -1497,26 +1551,27 @@
         resetInspector();
       }
     });
-    $('board-tests-copy').addEventListener('click',()=>{
-      if (copyText && copyText(rawSerial, true)) message('已复制串口日志');
-    });
     async function jumpToRound(event: FormSubmit) {
       event.preventDefault();
       const number = Number(new FormData(event.currentTarget).get('round'));
       if (!Number.isSafeInteger(number) || number < 1 || !task) return;
-      const recent = (task.result?.recent_rounds || []).find(row => row.round === number);
+      const recent = recentRounds(task.result || {}).find(row => row.round === number);
       if (recent) { inspectRound(recent); return; }
-      resetInspector();
-      const request = logRequest = new AbortController();
-      const note = $('board-tests-log-note');
-      note.textContent = '正在查找轮次…';
+      const view: RoundInspection = {row:round || undefined, team:inspection?.team, note:'正在查找轮次…'};
+      resetInspector(view);
+      const request = logRequest = new AbortController(), gen = sequence;
       try {
         const row = await findRound(number, request.signal);
-        if (request !== logRequest) return;
+        if (!currentInspection(view, request, gen)) return;
         if (row) inspectRound(row);
-        else note.textContent = '没有找到这一轮。';
+        else {
+          view.note = '没有找到这一轮。';
+          paintInspector();
+        }
       } catch(error) {
-        if (request === logRequest && !request.signal.aborted) note.textContent = failure(error).message;
+        if (!currentInspection(view, request, gen)) return;
+        view.note = failure(error).message;
+        paintInspector();
       }
     }
     async function launchLocal() {
@@ -1589,6 +1644,7 @@
       } catch(error) { if(current(gen)) message(failure(error).message); }
       finally { if(current(gen)) {pending=false;render();} }
     }
+    paintInspector();
     return {open};
   }
   global.DeckLabBoardTests={create};

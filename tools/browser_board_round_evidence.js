@@ -1,0 +1,167 @@
+'use strict';
+const assert = require('node:assert/strict');
+
+module.exports = async function boardRoundEvidence({evaluate, until, boardKey, serial, connection}) {
+  const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  const text = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ')?.textContent');
+  const show = (selector, expected) => until(async () => (await text(selector))?.includes(expected), expected);
+  const inPage = (fn, ...args) => evaluate('(' + fn + ')(' + args.map(arg => JSON.stringify(arg)).join(',') + ')');
+  const localId = 'a'.repeat(24), teamId = 'b'.repeat(24), missingId = 'c'.repeat(24);
+
+  await inPage((localId, teamId, missingId) => {
+    const original = window.fetch;
+    const fixture = window.boardRoundFixture = {requests:[], copied:null, teamReads:0};
+    const execCopy = document.execCommand;
+    const textarea = HTMLTextAreaElement.prototype;
+    const property = Object.getOwnPropertyDescriptor(textarea, 'value');
+    Object.defineProperty(textarea, 'value', {...property, set(value) {
+      if (!this.isConnected) fixture.copyInput = value;
+      property.set.call(this, value);
+    }});
+    fixture.restore = () => {
+      window.fetch = original;
+      document.execCommand = execCopy;
+      Object.defineProperty(textarea, 'value', property);
+    };
+    document.execCommand = command => {
+      fixture.copied = Array.from(document.querySelectorAll('textarea')).find(area => area.style.opacity === '0')?.value;
+      return command === 'copy';
+    };
+    const local = {id:localId, kind:'board-test', state:'completed', result:{case_name:'Local fixture', completed_rounds:30,
+      serial_artifact_id:'fixture-aggregate',report_artifact_id:'fixture-report',recent_rounds:[
+        {round:29, status:'passed', serial_artifact_id:'fixture-one'},
+        {round:30, status:'passed', serial_offset:24, serial_size:31, serial_lines:2, serial_incomplete:true,
+          command_results:[{index:1,status:'passed',expected_matched:true}]},
+      ]}};
+    const team = {id:teamId, kind:'team-plan', state:'completed', result:{source:'titanx',case_name:'Team fixture',
+      platform_device:'fixture-target',platform_task_id:19,completed_rounds:1,recent_rounds:[{round:1,status:'passed'}]}};
+    const missing = {id:missingId, kind:'board-test', state:'completed', result:{case_name:'Expired fixture'}};
+    const raw = round => '\u001b[31mDECKLAB-CASE ' + localId + ' ' + round + ' raw ' + round + '\r\nsecond line\r\n';
+    const report = () => {
+      const old = JSON.stringify({round:2,status:'passed',serial_offset:5,serial_size:11});
+      const chunks = ['{"round":1,"status":"passed"}\n' + old.slice(0,20), old.slice(20) + '\n'];
+      return new Response(new ReadableStream({start(controller) {
+        chunks.forEach(chunk => controller.enqueue(new TextEncoder().encode(chunk)));
+        controller.close();
+      }}));
+    };
+    window.fetch = (resource, init) => {
+      const url = new URL(resource, location.href), query = Object.fromEntries(url.searchParams);
+      if (url.pathname === '/api/board-test-cases') return Promise.resolve(Response.json({cases:[]}));
+      if (url.pathname === '/api/hardware' && query.test_cases) return Promise.resolve(Response.json({test_cases:['rtc-wake']}));
+      if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing]}));
+      if (url.pathname === '/api/task' && query.id === localId) return Promise.resolve(Response.json({task:local}));
+      if (url.pathname === '/api/task' && query.id === missingId)
+        return Promise.resolve(Response.json({error:'fixture execution no longer available'},{status:404}));
+      if (url.pathname === '/api/task' && query.id === teamId) {
+        if (fixture.finishTeamLookup) return Promise.resolve(Response.json({task:team}));
+        return new Promise(resolve => {
+          fixture.finishTeamLookup = () => resolve(Response.json({task:team}));
+        });
+      }
+      if (url.pathname === '/api/artifact-download') {
+        const range = new Headers(init?.headers).get('Range');
+        fixture.requests.push({path:url.pathname, ...query, range});
+        if (query.id === 'fixture-report') return Promise.resolve(report());
+        if (query.id === 'fixture-aggregate') return Promise.resolve(new Response(raw(range === 'bytes=24-54' ? 30 : 2),{status:206}));
+        if (query.id === 'fixture-one') return new Promise(resolve => {
+          fixture.localRead = {signal:init.signal, finish:() => resolve(new Response(raw(29)))};
+        });
+      }
+      if (url.pathname === '/api/team-test-cases' && query.view === 'round') {
+        fixture.requests.push({path:url.pathname,...query});
+        if (++fixture.teamReads === 1) return Promise.resolve(Response.json({error:'fixture first read failed'},{status:503}));
+        return Promise.resolve(Response.json({
+          round:{started_at:'2026-09-21 10:00:00',ended_at:'2026-09-21 10:00:04'},
+          commands:[{id:'fixture-receipt',round:1,kind:'ssh-command',phase:'execute',
+            exit_code:0,command:'true',stdout:'fixture stdout',stderr:'fixture stderr',identity_channel:'uart'}],
+          script:{stdin_size:18, script_preview:'printf fixture',stdin_sha256:'a'.repeat(64)},
+          script_url:'https://example.test/team/plan.sh',
+          serial:{data:'fixture parallel UART',limited:true},
+          logs:['fixture platform report']
+        }));
+      }
+      return original(resource, init);
+    };
+  }, localId, teamId, missingId);
+  const selectRun = id => inPage(id => {
+    const history = document.querySelector('#board-tests-history');
+    history.value = id;
+    history.dispatchEvent(new Event('change',{bubbles:true}));
+  }, id);
+
+  try {
+    await click('#grid > .dev[data-key=' + JSON.stringify(boardKey) + ']');
+    await click('#b-board-tests');
+    await show('#board-tests-log','raw 30');
+    assert.equal(await text('#board-tests-log'),'raw 30\nsecond line\n');
+    assert.match(await text('#board-tests-log-note'), /2 行.*串口记录有缺口/);
+    assert.match(await text('#board-tests-command-results'), /命令 1.*匹配串口/);
+    assert.deepEqual(await inPage(() => {
+      const request = boardRoundFixture.requests[0];
+      const download = document.querySelector('#board-tests-log-download');
+      return [request.key, request.serial, request.range, new URL(download.href).searchParams.get('id'), download.textContent];
+    }), [boardKey, serial, 'bytes=24-54', 'fixture-aggregate', '下载本次串口']);
+    await click('#board-tests-copy');
+    assert.equal(await evaluate('boardRoundFixture.copyInput'), '\u001b[31mDECKLAB-CASE ' + localId + ' 30 raw 30\r\nsecond line\r\n');
+    assert.match(await evaluate('boardRoundFixture.copied'), /DECKLAB-CASE.*raw 30\nsecond line/);
+
+    await inPage(() => {
+      document.querySelector('#board-tests-round-number').value = '2';
+      document.querySelector('#board-tests-jump').requestSubmit();
+    });
+    await show('#board-tests-log-title','第 2 轮');
+    await show('#board-tests-log','raw 2');
+    assert.deepEqual(await inPage(() => boardRoundFixture.requests.filter(request => request.id).map(request => [request.id, request.range])),
+      [['fixture-aggregate','bytes=24-54'],['fixture-report',null],['fixture-aggregate','bytes=5-15']]);
+
+    await click('#board-tests-rounds button[data-round="29"]');
+    await until(() => evaluate('!!boardRoundFixture.localRead'), 'held independent round artifact');
+    assert.equal(await text('#board-tests-log-download'),'下载本轮串口');
+    assert.equal(await inPage(() => boardRoundFixture.requests.at(-1).range), null);
+    await selectRun(teamId);
+    await until(() => evaluate('!!boardRoundFixture.finishTeamLookup'), 'waiting on new historical run');
+    assert.equal(await evaluate('boardRoundFixture.localRead.signal.aborted'), true, 'changing runs retires the previous evidence request immediately');
+    await evaluate('boardRoundFixture.localRead.finish()');
+    assert.equal(await evaluate("document.querySelector('#board-tests-log').hidden && !document.querySelector('#board-tests-log').textContent.includes('raw 29')"), true);
+    await evaluate('boardRoundFixture.finishTeamLookup()');
+    await show('#board-tests-log-note','fixture first read failed');
+    assert.match(await text('#board-tests-log-title'), /第 1 轮执行详情/);
+    await click('#board-tests-command-results button');
+    await show('#board-tests-log-note','本轮命令通道 · SSH');
+    const details = await text('#board-tests-command-results');
+    for (const marker of ['执行脚本','退出码 0','fixture-receipt','fixture stdout','fixture stderr','fixture parallel UART',
+      'fixture platform report','printf fixture','板号核对通道 · UART 串口','串口归档预览已截断']) assert.match(details, new RegExp(marker));
+    const links = await inPage(() => {
+      const link = document.querySelector('#board-tests-command-results a');
+      return [link.href, link.target, link.rel];
+    });
+    assert.deepEqual(links,['https://example.test/team/plan.sh','_blank','noopener noreferrer']);
+    assert.deepEqual(await inPage(() => boardRoundFixture.requests.filter(request => request.view)
+      .map(request => [request.key,request.serial,request.connection_id,request.task_id,request.round])),
+      Array.from({length:2}, () => [boardKey,serial,connection,teamId,'1']));
+    assert.equal(await evaluate("document.querySelector('#board-tests-rounds button[data-round=\"1\"]').getAttribute('aria-pressed')"), 'true');
+    await selectRun(missingId);
+    await show('#board-tests-log-note','fixture execution no longer available');
+    assert.equal(await text('#board-tests-command-results'),'');
+    await selectRun(teamId);
+    await show('#board-tests-command-results','fixture stdout');
+    await click('#board-tests-close');
+    await until(() => evaluate("!document.querySelector('#board-tests-dialog').open"), 'close use case library');
+    await click('#b-tasks');
+    await until(() => inPage(() => [...document.querySelectorAll('#d-tasks button')].some(button => button.textContent === '查看轮次')), 'background task evidence link');
+    await inPage(() => [...document.querySelectorAll('#d-tasks button')].find(button => button.textContent === '查看轮次').click());
+    await show('#board-tests-log','raw 30');
+    return {localRange:true, independentArtifact:true, rawCopy:true, streamedReport:true, staleRunResponseIgnored:true,
+      teamReceiptsAndChannels:true, safeScriptLink:true, teamRetry:true, expiredRunRecovery:true, taskDrawerEntry:true};
+  } catch (error) {
+    const state = await inPage(() => ({
+      status:document.querySelector('#board-tests-status')?.textContent,
+      note:document.querySelector('#board-tests-log-note')?.textContent,
+      requests:boardRoundFixture.requests,
+    }));
+    throw new Error(error.message + ' ' + JSON.stringify(state), {cause:error});
+  } finally {
+    await evaluate('boardRoundFixture.restore()');
+  }
+};
