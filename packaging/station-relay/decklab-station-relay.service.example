@@ -1,0 +1,25 @@
+[Unit]
+Description=DeckLab outbound view-only workstation connector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Provision this user and a private, readable station client key.
+User=decklab-relay
+Group=decklab-relay
+EnvironmentFile=/etc/decklab-relay/station.env
+ExecStart=/usr/bin/python3 -B /opt/decklab-relay/relay.py station
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

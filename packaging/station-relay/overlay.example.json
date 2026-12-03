@@ -1,0 +1,17 @@
+{
+  "namespace": "decklab",
+  "name": "station-one",
+  "ingress_class": "nginx",
+  "public_host": "station-one.example.test",
+  "connector_host": "station-one-connect.example.test",
+  "backend_tls_name": "station-one-relay.example.test",
+  "entry_tls_secret": "organization-ingress-tls",
+  "reader_ingress_identity": "station-one-reader-client",
+  "connector_ingress_identity": "station-one-connector-client",
+  "station_client_ca": "station-one-enrollment-ca",
+  "backend_tls_secret": "station-one-relay-backend",
+  "ingress_client_ca": "station-one-ingress-cas",
+  "station_leaf_sha256": "<64 hexadecimal characters from the enrolled station client certificate>",
+  "relay_image": "registry.example.test/decklab-station-relay@sha256:<approved digest>",
+  "nginx_image": "registry.example.test/nginx@sha256:<approved digest>"
+}

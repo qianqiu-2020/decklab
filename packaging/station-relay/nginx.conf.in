@@ -1,0 +1,76 @@
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log stderr crit;
+events { worker_connections 256; }
+http {
+  access_log off;
+  server_tokens off;
+  client_body_temp_path /tmp/body;
+  proxy_temp_path /tmp/proxy;
+  fastcgi_temp_path /tmp/fastcgi;
+  uwsgi_temp_path /tmp/uwsgi;
+  scgi_temp_path /tmp/scgi;
+  client_max_body_size 16k;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_certificate /tls/tls.crt;
+  ssl_certificate_key /tls/tls.key;
+  ssl_verify_client on;
+  ssl_session_tickets off;
+  ssl_session_cache off;
+  map $http_upgrade $upgrade_connection { default upgrade; '' ''; }
+  upstream reader { server unix:/run/decklab-relay/reader.sock; }
+  upstream connector { server unix:/run/decklab-relay/enroll.sock; }
+  proxy_http_version 1.1;
+  proxy_buffering off;
+  proxy_request_buffering off;
+  proxy_read_timeout 90s;
+
+  server {
+    listen 8445 ssl;
+    server_name @PUBLIC_HOST@;
+    ssl_client_certificate /ingress-ca/reader.crt;
+    if ($host != @PUBLIC_HOST@) { return 421; }
+    location = /__station { return 404; }
+    location ^~ /__station/ { return 404; }
+    location / {
+      proxy_pass_request_headers off;
+      proxy_set_header Host $http_host;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection $upgrade_connection;
+      proxy_set_header Origin $http_origin;
+      proxy_set_header Authorization $http_authorization;
+      proxy_set_header Cookie $http_cookie;
+      proxy_set_header Accept $http_accept;
+      proxy_set_header Content-Type $http_content_type;
+      proxy_set_header Last-Event-ID $http_last_event_id;
+      proxy_set_header Mcp-Session-Id $http_mcp_session_id;
+      proxy_set_header MCP-Protocol-Version $http_mcp_protocol_version;
+      proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
+      proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
+      proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
+      proxy_pass http://reader;
+    }
+  }
+  server {
+    listen 8446 ssl;
+    server_name @CONNECTOR_HOST@;
+    ssl_client_certificate /ingress-ca/connector.crt;
+    if ($host != @CONNECTOR_HOST@) { return 421; }
+    location ~ "^/__station/(?:read-link|flow/[0-9a-f]{32})$" {
+      if ($request_method != GET) { return 405; }
+      if ($http_ssl_client_verify != SUCCESS) { return 403; }
+      if ($http_ssl_client_cert = "") { return 403; }
+      # This listener requires the dedicated connector-Ingress TLS identity.
+      # Reconstruct headers. The station leaf was verified by that Ingress.
+      proxy_pass_request_headers off;
+      proxy_set_header Host $host;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection $upgrade_connection;
+      proxy_set_header Sec-WebSocket-Key $http_sec_websocket_key;
+      proxy_set_header Sec-WebSocket-Version $http_sec_websocket_version;
+      proxy_set_header X-DeckLab-Connector-Cert $http_ssl_client_cert;
+      proxy_pass http://connector;
+    }
+    location / { return 404; }
+  }
+}
