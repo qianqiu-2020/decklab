@@ -93,13 +93,16 @@ class DeviceActions:
         client_id = payload.get('client_id', '') if actor == 'web' else ''
         if not isinstance(client_id, str) or client_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client_id):
             return response(400, {'error': 'invalid client_id'})
-        with transactions_for(device).actor_scope(actor, client_id):
+        web_serial_input = actor == 'web' and (
+            action == 'send' or action == 'session-send' and payload.get('sid') == 'serial')
+        with transactions_for(device).actor_scope(actor, client_id, web_serial_input=web_serial_input):
             opener = session_opener(action)
             if opener or action in ('session-send', 'session-resize', 'switch-mode', 'session-takeover'):
                 try:
                     from .board_maintenance import maintenance_for
                     maintenance = maintenance_for(self.manager)
-                    scope = (maintenance.operation(device.serial, exclusive=action == 'switch-mode')
+                    scope = (maintenance.operation(device.serial, exclusive=action == 'switch-mode',
+                                                   web_serial_input=web_serial_input)
                              if maintenance is not None else nullcontext())
                     with scope:
                         if opener:

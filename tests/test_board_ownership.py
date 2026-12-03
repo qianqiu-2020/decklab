@@ -101,8 +101,9 @@ class BoardOwnershipTests(unittest.TestCase):
         with self.store.lock, self.store.db:
             self.store.db.execute('UPDATE board_input_owners SET expires=0')
 
-    def send_via_handler(self, registry, proof=None, *, expected_connection=True):
-        registry.thread = threading.get_ident()
+    def send_via_handler(self, registry, proof=None, *, expected_connection=True, action='session-send'):
+        if registry is not None:
+            registry.thread = threading.get_ident()
         http = MemoryHTTP(self.manager)
         http.actor = 'web'
         payload = {'key': self.device.key, 'serial': self.device.serial,
@@ -111,7 +112,7 @@ class BoardOwnershipTests(unittest.TestCase):
             payload['connection_id'] = self.device.connection_id
         if proof is not None:
             payload['execution_lease'] = proof
-        request = Request('http://fixture.invalid/api/session-send', json.dumps(payload).encode(), method='POST')
+        request = Request('http://fixture.invalid/api/' + action, json.dumps(payload).encode(), method='POST')
         try:
             result = http(request)
         except HTTPError as error:
@@ -246,6 +247,98 @@ class BoardOwnershipTests(unittest.TestCase):
             write.assert_not_called()
         self.assertFalse(maintenance._active)
         self.assertEqual(self.owner.current(serial)['state'], 'recovery')
+
+    def test_web_serial_admission_wait_leaves_another_board_free_to_finish(self):
+        for action in ('send', 'session-send'):
+            with self.subTest(action=action):
+                self.assert_serial_admission_during_registry_write(action)
+
+    def assert_serial_admission_during_registry_write(self, action, *, expire=False, reconnect=False):
+        maintenance = self.owner.maintenance
+        registry = RecontendedRegistry(self.store.lock, maintenance._lock)
+        registry.retry.set()
+        before_admission, proceed = threading.Event(), threading.Event()
+        other_admitted, finish_other = threading.Event(), threading.Event()
+        other_can_finish = Queue()
+        operation = maintenance.operation
+        proof = self.owner.claim(self.device.serial, 'web', 'terminal-fixture')['execution_lease'] if expire else None
+
+        def intercept(serial, *args, **kwargs):
+            if serial == self.device.serial and not before_admission.is_set():
+                before_admission.set()
+                self.assertTrue(proceed.wait(3))
+                registry.thread = threading.get_ident()
+            return operation(serial, *args, **kwargs)
+
+        def enter_other():
+            with maintenance.operation('BOARD-B'):
+                self.store.record_session_input('BOARD-B', 'serial', 'web', ['echo durable'])
+                other_admitted.set()
+                self.assertTrue(finish_other.wait(3))
+                acquired = maintenance._lock.acquire(blocking=False)
+                other_can_finish.put(acquired)
+                if acquired:
+                    maintenance._lock.release()
+
+        with (ThreadPoolExecutor(max_workers=2) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch.object(maintenance, 'operation', side_effect=intercept),
+              mock.patch('decklab_core.device.write_serial', return_value=(True, '')) as write):
+            other = callers.submit(enter_other)
+            try:
+                self.assertTrue(other_admitted.wait(2))
+                pending = callers.submit(self.send_via_handler, None, proof, expected_connection=reconnect, action=action)
+                self.assertTrue(before_admission.wait(2))
+                with registry.lock:
+                    proceed.set()
+                    gate_held = registry.waits.get(timeout=2)
+                    finish_other.set()
+                    self.assertTrue(other_can_finish.get(timeout=2), 'unrelated board cannot finish during admission')
+                    self.assertFalse(gate_held)
+                    other.result(2)
+                    self.assertFalse(maintenance._active)
+                    if expire:
+                        self.expire()
+                    if reconnect:
+                        self.device.connection_id = 'new-fixture-attachment'
+                    write.assert_not_called()
+            finally:
+                proceed.set()
+                finish_other.set()
+            status, result = pending.result(2)
+            if expire:
+                self.assertEqual((status, result['code']), (423, 'lease-recovery'))
+                write.assert_not_called()
+            elif reconnect:
+                self.assertEqual((status, result['ok']), (503, False))
+                self.assertIn('连接已变化', result['error'])
+                write.assert_not_called()
+            else:
+                self.assertEqual(status, 200)
+                self.assertTrue(result['ok'])
+                write.assert_called_once()
+                self.assertEqual(self.store.events(self.device.serial)[0]['action'], action)
+        self.assertFalse(maintenance._active)
+
+    def test_web_serial_admission_rechecks_expired_lease_before_writing(self):
+        self.assert_serial_admission_during_registry_write('session-send', expire=True)
+        self.assertEqual(self.owner.current(self.device.serial)['state'], 'recovery')
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events(self.device.serial)])
+
+    def test_web_serial_admission_rechecks_the_pinned_attachment(self):
+        self.assert_serial_admission_during_registry_write('session-send', reconnect=True)
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events(self.device.serial)])
+
+    def test_only_explicit_web_serial_input_uses_registry_contention_admission(self):
+        maintenance = self.owner.maintenance
+        for action, actor, sid in (('probe', 'web', 'serial'), ('send', 'agent-fixture', 'serial'),
+                                   ('session-send', 'web', 'adb-missing'), ('session-send', 'web', 'ssh-missing'),
+                                   ('session-send', 'web', None), ('session-send', 'agent-fixture', 'serial')):
+            with (self.subTest(action=action, actor=actor, sid=sid),
+                  mock.patch.object(maintenance, 'operation', wraps=maintenance.operation) as operation,
+                  mock.patch('decklab_core.device.write_serial', return_value=(True, ''))):
+                self.actions.execute(action, {'sid': sid, 'actor': 'web', 'data': 'echo fixture\r'}, self.device, actor)
+                self.assertTrue(operation.call_args_list)
+                self.assertTrue(all(not call.kwargs.get('web_serial_input') for call in operation.call_args_list))
 
     def assert_web_serial_rechecks_expired_owner(self, *, check_before_lease):
         serial, client = self.device.serial, 'terminal-fixture'

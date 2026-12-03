@@ -173,25 +173,6 @@ class BoardInputOwnership:
                 and row['actor'] == actor and (actor != 'web' or row['client_id'] == client_id)
                 and secrets.compare_digest(row['token_hash'], hashlib.sha256(proof['token'].encode()).hexdigest()))
 
-    @contextmanager
-    def _check_locks(self, registry_wait_outside_maintenance):
-        if not registry_wait_outside_maintenance:
-            with self.maintenance._lock, self.store.lock:
-                yield
-            return
-        while True:
-            with self.maintenance._lock:
-                if self.store.lock.acquire(blocking=False):
-                    try:
-                        yield
-                    finally:
-                        self.store.lock.release()
-                    return
-            # Wait without the maintenance gate so an admitted operation can finish.
-            # The registry can be busy again by the time we retry in lock order.
-            with self.store.lock:
-                pass
-
     def check(self, serial, actor=None, client_id=None, *, required=False,
               registry_wait_outside_maintenance=False):
         if not serial:
@@ -211,7 +192,7 @@ class BoardInputOwnership:
                 grants.check_actor(actor)
             except GrantRevoked as error:
                 raise TransactionError(error.code, str(error), error.status) from None
-        with self._check_locks(registry_wait_outside_maintenance):
+        with self.maintenance.registry_check_locks(registry_wait_outside_maintenance):
             row = self._row(serial, observe=True)
             if proof is None and (row is None or row['state'] == 'released'):
                 return

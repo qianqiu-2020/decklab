@@ -70,6 +70,25 @@ class BoardMaintenance:
                                              ('board:' + serial,)).fetchall()
         return [dict(row) for row in rows]
 
+    @contextmanager
+    def registry_check_locks(self, registry_wait_outside_maintenance):
+        if not registry_wait_outside_maintenance:
+            with self._lock, self.store.lock:
+                yield
+            return
+        while True:
+            with self._lock:
+                if self.store.lock.acquire(blocking=False):
+                    try:
+                        yield
+                    finally:
+                        self.store.lock.release()
+                    return
+            # Another board can finish while a registry writer is committing.
+            # Retry both locks in acquisition order before checking any state.
+            with self.store.lock:
+                pass
+
     def check(self, serial, *, registry_wait_outside_maintenance=False):
         if not serial:
             return
@@ -450,7 +469,7 @@ class BoardMaintenance:
             self.keep_recovery(task_id)
 
     @contextmanager
-    def operation(self, serial, allow_parallel=False, *, independent=False, exclusive=False):
+    def operation(self, serial, allow_parallel=False, *, independent=False, exclusive=False, web_serial_input=False):
         """Fence all board I/O against maintenance and device reconfiguration.
 
         Independent file links coexist with UART. Exclusive operations change
@@ -467,7 +486,8 @@ class BoardMaintenance:
         if key in owned or (resource, False, True) in owned:
             yield
             return
-        with self._lock:
+        admission_lock = self.registry_check_locks(True) if web_serial_input else self._lock
+        with admission_lock:
             if exclusive:
                 self._check_exclusive(serial, resource)
             else:

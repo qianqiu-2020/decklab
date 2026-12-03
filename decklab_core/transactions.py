@@ -221,16 +221,19 @@ class SerialTransactions:
         return getattr(self._local, 'lease', None)
 
     @contextmanager
-    def actor_scope(self, actor, client_id=''):
+    def actor_scope(self, actor, client_id='', *, web_serial_input=False):
         previous = getattr(self._local, 'actor', 'service')
         previous_client = self.client_id
+        previous_serial_input = getattr(self._local, 'web_serial_input', False)
         self._local.actor = actor
         self._local.client_id = client_id if actor == 'web' else ''
+        self._local.web_serial_input = web_serial_input
         try:
             yield
         finally:
             self._local.actor = previous
             self._local.client_id = previous_client
+            self._local.web_serial_input = previous_serial_input
 
     @contextmanager
     def task_scope(self, cancelled, connection_id, stop):
@@ -267,11 +270,14 @@ class SerialTransactions:
         try:
             from .board_maintenance import maintenance_for
             maintenance = maintenance_for(getattr(self.device, 'manager', None))
+            actor = actor if actor is not None else self.source_actor
             if maintenance is not None:
-                maintenance_scope = maintenance.operation(self.device.serial, exclusive=exclusive_board)
+                web_serial_input = (kind == 'input' and actor == 'web' and not exclusive_board
+                                    and getattr(self._local, 'web_serial_input', False))
+                maintenance_scope = maintenance.operation(self.device.serial, exclusive=exclusive_board,
+                                                         web_serial_input=web_serial_input)
                 maintenance_scope.__enter__()
             task = getattr(self._local, 'task', None)
-            actor = actor if actor is not None else getattr(self._local, 'actor', 'service')
             if kind == 'input' and actor == 'web':
                 self.check_context(registry_wait_outside_maintenance=True)
             else:
