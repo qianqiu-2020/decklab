@@ -14,6 +14,7 @@ import threading
 import time
 
 from . import __version__
+from .tasks import RegistryUnavailable
 
 
 @dataclass(frozen=True)
@@ -122,7 +123,9 @@ class LogMaintenance:
         cutoff = now - self.policy.retention_days * 86400
         cutoff_day = datetime.fromtimestamp(cutoff).date()
         root = os.path.abspath(root)
-        mark_store = getattr(manager, 'store', None) if self.policy.keep_marked else None
+        mark_store = None
+        if self.policy.keep_marked:
+            mark_store = getattr(manager, 'board_registry', None) or getattr(manager, 'store', None)
         mark_cache = {}
         protected_boot = set()
         unknown_boot_dirs = set()
@@ -199,10 +202,10 @@ class LogMaintenance:
                         result['bytes'] += current.st_size
                 except FileNotFoundError:
                     continue  # Renamed/promoted after enumeration.
+                except (OSError, sqlite3.Error, RegistryUnavailable):
+                    result['errors'] += 1
                 except ValueError:
                     continue  # Unknown/invalid dated filenames are never guessed.
-                except (OSError, sqlite3.Error):
-                    result['errors'] += 1
         with self._lock:
             self.last_run, self.last_result = now, result
         return result

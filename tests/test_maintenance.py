@@ -123,8 +123,14 @@ class MaintenanceTests(unittest.TestCase):
             store.set_log_alias(device.serial, 'file', standalone.name, 'Keep this file')
             store.set_log_alias(device.serial, 'boot', boot['id'], 'Keep this boot')
 
+            from decklab_core.tasks import RegistryUnavailable
+
             maintenance = LogMaintenance(MaintenancePolicy(retention_days=7, keep_marked=True))
-            self.assertEqual(maintenance.prune(manager, self.root, now=self.now)['removed'], 1)
+            with mock.patch.object(manager, 'store', None):
+                with mock.patch.object(manager.board_registry, 'log_aliases', side_effect=RegistryUnavailable):
+                    unavailable = maintenance.prune(manager, self.root, now=self.now)
+                self.assertEqual(unavailable, {'removed': 0, 'bytes': 0, 'errors': 4})
+                self.assertEqual(maintenance.prune(manager, self.root, now=self.now)['removed'], 1)
             self.assertTrue(standalone.exists() and boot_start.exists() and boot_next.exists())
             self.assertFalse(unmarked.exists())
             self.assertTrue(maintenance.snapshot()['keep_marked'])
