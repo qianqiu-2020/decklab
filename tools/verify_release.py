@@ -350,6 +350,11 @@ def inspect_release(directory, version, require_components=False, require_center
     windows_receipt = 'windows-install-verification.json'
     aliases = {'decklab-windows-x64-setup.exe': setup,
                'decklab_latest_amd64.deb': deb}
+    station_aliases = {'decklab-station_latest_amd64.deb': component_name('linux-station', version),
+                       'decklab-station-windows-x64-setup.exe': component_name('windows-station', version)}
+    for alias, canonical in station_aliases.items():
+        if require_components or (directory / alias).exists():
+            aliases[alias] = canonical
     component_dirs = {}
     extra_files = []
     center = directory / f'decklab-center-{version}.pyz'
@@ -364,8 +369,7 @@ def inspect_release(directory, version, require_components=False, require_center
             extra_files.extend(names)
     checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases, *extra_files))
     for alias, canonical in aliases.items():
-        if hashlib.sha256((directory / alias).read_bytes()).digest() != hashlib.sha256(
-                (directory / canonical).read_bytes()).digest():
+        if release_file(directory / alias)['sha256'] != release_file(directory / canonical)['sha256']:
             raise ValueError('stable download alias differs from versioned package: ' + alias)
     checksums(directory, 'linux-SHA256SUMS.txt', [deb])
     digest = (directory / (setup + '.sha256')).read_text(encoding='ascii').strip().lower()

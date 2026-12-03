@@ -8,13 +8,16 @@ flashing, desktop sessions and automation to the people who use those boards.
 
 ## Install and open a board
 
-Download the [Windows x64 installer](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)
-or the [Ubuntu amd64 package](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb).
+Download the [Windows x64 workstation installer](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-station-windows-x64-setup.exe)
+or the [Ubuntu amd64 workstation package](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-station_latest_amd64.deb).
 Install it on the computer that is physically connected to the boards. On Ubuntu,
-run `sudo apt install ./decklab_latest_amd64.deb`. On Windows, run the installer
+run `sudo apt install ./decklab-station_latest_amd64.deb`. On Windows, run the installer
 and start DeckLab from the Start menu. Open `http://127.0.0.1:8898/` on that
 computer. For access from another computer, use the authenticated LAN address
 shown by DeckLab.
+
+Install the matching desktop component on demand from the workstation. Complete
+offline installers remain available from [Releases](https://github.com/qianqiu-2020/decklab/releases/latest).
 
 To connect an AI client, open **AI access** on the board page, choose the grant
 scope and configure the client with the displayed Streamable HTTP `/mcp` URL

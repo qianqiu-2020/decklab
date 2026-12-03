@@ -47,11 +47,15 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           linux=decklab_${version}_amd64.deb
           windows=decklab-${version}-windows-x64-setup.exe
+          linux_station=decklab-station_${version}_amd64.deb
+          windows_station=decklab-${version}-station-windows-x64-setup.exe
           cp "$linux" decklab_latest_amd64.deb
           cp "$windows" decklab-windows-x64-setup.exe
+          cp "$linux_station" decklab-station_latest_amd64.deb
+          cp "$windows_station" decklab-station-windows-x64-setup.exe
           assets=("$linux" "$windows" decklab_latest_amd64.deb decklab-windows-x64-setup.exe windows-install-verification.json
-                  "decklab-station_${version}_amd64.deb" "decklab-desktop_${version}_amd64.deb"
-                  "decklab-${version}-station-windows-x64-setup.exe" "decklab-${version}-desktop-windows-amd64.zip"
+                  "$linux_station" decklab-station_latest_amd64.deb "decklab-desktop_${version}_amd64.deb"
+                  "$windows_station" decklab-station-windows-x64-setup.exe "decklab-${version}-desktop-windows-amd64.zip"
                   windows-station-install-verification.json "decklab-center-${version}.pyz")
           sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt

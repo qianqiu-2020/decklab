@@ -4,14 +4,16 @@
 
 ## 安装并打开网页
 
-新工位可选 `decklab-station`。这个包能发现板卡、使用共享终端、刷机和连接 MCP。
-需要 RDP 或 VNC 时，从同一发布渠道安装版本匹配的 `decklab-desktop`。离线工位和
-已安装完整包的工位可直接使用 `decklab`，一次装齐桌面依赖。内部安装从组织渠道获取对应软件包。
+新工位默认安装 `decklab-station`。这个包能发现板卡、使用共享终端、刷机和连接 MCP。
+需要 RDP 或 VNC 时，在控制机本机打开设备的「桌面」，按提示从同一渠道补装同版本的 `decklab-desktop`。
+离线安装和已有完整包的升级可使用 [完整 Debian 包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb)。内部安装从组织渠道获取对应软件包。
 
-从 [GitHub Releases](https://github.com/qianqiu-2020/decklab/releases/latest) 下载 amd64 Debian 包，在控制机运行：
+内部新工位可在本机打开「用例库 → TitanX 团队用例 → 工位接入」，按提示安装同版本的 TitanX 组件。也可在控制机运行 `sudo decklab-update --install-titanx`。离线安装时使用同版本的 `decklab-titanx` Debian 包。
+
+下载 [Ubuntu amd64 工位包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-station_latest_amd64.deb)，在控制机运行以下命令。
 
 ```sh
-sudo apt install ./decklab_latest_amd64.deb
+sudo apt install ./decklab-station_latest_amd64.deb
 systemctl status decklab decklab-collector
 sudo decklab-access
 ```

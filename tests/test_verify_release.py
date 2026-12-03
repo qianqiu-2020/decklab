@@ -135,6 +135,37 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'does not match the exact installer'):
             inspect_release(self.root, '1.19.0')
 
+    def test_component_release_downloads_reference_the_station_installers(self):
+        self.fixture()
+        station_aliases = {
+            'decklab-station_latest_amd64.deb': 'decklab-station_1.19.0_amd64.deb',
+            'decklab-station-windows-x64-setup.exe': 'decklab-1.19.0-station-windows-x64-setup.exe',
+        }
+        extras = ['decklab-desktop_1.19.0_amd64.deb', 'decklab-1.19.0-desktop-windows-amd64.zip',
+                  'windows-station-install-verification.json']
+        for name in [*station_aliases.values(), *extras]:
+            (self.root / name).write_bytes(b'MZ lightweight fixture')
+        for alias, canonical in station_aliases.items():
+            shutil.copyfile(self.root / canonical, self.root / alias)
+        artifacts = [*self.artifacts, *station_aliases, *station_aliases.values(), *extras]
+        self.write_checksums('SHA256SUMS.txt', artifacts)
+        with patch('tools.verify_release.inspect_components'), patch('tools.verify_release.inspect_linux_packages'):
+            inspect_release(self.root, '1.19.0', require_components=True)
+
+        for alias, full in zip(station_aliases, (self.deb, self.setup)):
+            with self.subTest(alias=alias):
+                shutil.copyfile(self.root / full, self.root / alias)
+                self.write_checksums('SHA256SUMS.txt', artifacts)
+                with self.assertRaisesRegex(ValueError, 'stable download alias differs'):
+                    inspect_release(self.root, '1.19.0', require_components=True)
+                shutil.copyfile(self.root / station_aliases[alias], self.root / alias)
+
+        missing = next(iter(station_aliases))
+        (self.root / missing).unlink()
+        self.write_checksums('SHA256SUMS.txt', [name for name in artifacts if name != missing])
+        with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
+            inspect_release(self.root, '1.19.0', require_components=True)
+
     def test_markdown_hashes_required_on_new_windows_receipts(self):
         path = self.root / 'report.json'
         old = {'schema': 1, 'version': '1.19.110', 'sha256': 'a' * 64, 'edition': 'community',

@@ -1,10 +1,12 @@
 # Windows 安装和升级
 
-DeckLab 的 Windows x64 安装器包含主程序、网页、MCP、ADB、Fastboot 和刷机所需的运行时。DeckLab 自动使用安装目录下的 ADB。下载并运行 [Windows 安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)，选择控制机上的安装目录。
+DeckLab 的 Windows x64 工位安装器包含主程序、网页、MCP、ADB、Fastboot 和刷机所需的运行时。DeckLab 自动使用安装目录下的 ADB。下载并运行 [Windows 工位安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-station-windows-x64-setup.exe)，选择控制机上的安装目录。
 
 在安装完成页启动 DeckLab，或从开始菜单选择本机访问。默认入口是 `http://127.0.0.1:8898/`。接入串口板卡后，在页内按 COM 端口或板卡名称查找。使用刷机 USB 时，需要板通过数据线进入下载模式，控制机还须能访问该 USB 接口。[设备身份](../modules/device-identity.md) · [硬件控制](../modules/hardware-control.md)
 
-新工位也可下载本渠道名称含 `-station-windows-x64-setup.exe` 的轻量安装器。串口、ADB、SSH、刷机和 HTTP MCP 安装后即可使用。首次需要 RDP 或 VNC 时，在工位本机网页打开设备的「桌面」，按提示从同一渠道补装同版本桌面组件。离线使用可直接运行完整安装器。
+串口、ADB、SSH、刷机和 HTTP MCP 安装后即可使用。首次需要 RDP 或 VNC 时，在工位本机网页打开设备的「桌面」，按提示从同一渠道补装同版本桌面组件。离线安装和已有完整包的升级可使用 [Windows 完整安装器](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab-windows-x64-setup.exe)。
+
+在内部轻量工位的本机网页打开「用例库 → TitanX 团队用例 → 工位接入」，按提示安装同版本的 TitanX 组件，再选择实验室和本机板卡。没有当前安装目录的写入权限时，可使用同渠道完整安装器。离线轻量工位可用 `decklab.exe update --titanx-archive <文件> --sha256 <发布摘要>` 补装。[工位设置](../modules/titanx-workbench.md)
 
 可在 Windows 浏览器访问已接入 TitanX 的 DeckLab 工位。将 Windows 本机接入 TitanX 需要含 Edge 的组织工位安装包。安装后保持单机 DeckLab 运行，再从「用例库 → TitanX 团队用例 → TitanX 工位接入」选择实验室和本机板卡。[工位设置](../modules/titanx-workbench.md)
 
