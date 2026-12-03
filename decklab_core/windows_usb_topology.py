@@ -17,6 +17,8 @@ INVALID_HANDLE = P(-1).value
 GUID_HUB = 'f18a0e88-c30c-11d0-8815-00a0c906bed8'
 LAST_ARRIVAL = '83da6326-97a6-4088-9453-a1923f573b29'
 COM_NAME = re.compile(r'\((COM[0-9]+)\)$', re.I)
+CM_DRP_CAPABILITIES = 0x10
+CM_DEVCAP_UNIQUEID = 0x10
 
 
 class Interface(c.Structure):
@@ -243,8 +245,8 @@ def read_inventory(api=None, *, port_protocols=None):
                     if api.registry(devinst, 8) == 'Net' and desc:
                         net.append(desc)
                     arrival = api.arrival(devinst)
-                    capabilities = api.registry(devinst, 15)
-                    if conn[20] and isinstance(capabilities, int) and capabilities & 0x10:
+                    capabilities = api.registry(devinst, CM_DRP_CAPABILITIES)
+                    if conn[20] and isinstance(capabilities, int) and capabilities & CM_DEVCAP_UNIQUEID:
                         serial = instance.rsplit('\\', 1)[-1]
                 identity = hashlib.sha256(f'{hub_id}|{path}|{address}|{instance}|{arrival}'.encode()).hexdigest()[:24]
                 node = {'path': path, 'device_number': address, 'instance': identity, 'usb_id': f'{vendor:04x}:{product:04x}',

@@ -231,6 +231,7 @@ type windowsUSBScanner struct {
 	visited    map[string]bool
 	paths      map[windowsUSBPortKey]string
 	companions map[string]windowsUSBPortKey
+	portOrder  []string
 	devicePath map[windows.DEVINST]string
 }
 
@@ -262,6 +263,7 @@ func (s *windowsUSBScanner) scan(path, prefix string, depth int) int {
 			otherHub, otherPort := decodeWindowsUSBCompanion(peer)
 			s.paths[windowsUSBPortKey{key, uint16(port)}] = position
 			s.companions[position] = windowsUSBPortKey{otherHub, otherPort}
+			s.portOrder = append(s.portOrder, position)
 		}
 		data := usbHubQuery(handle, usbHubConnection, 512, uint32(port))
 		var extension []byte
@@ -364,7 +366,8 @@ func windowsUSB(protocols bool) (windowsUSBInventory, error) {
 		}
 	}
 	if protocols {
-		for path, peer := range scanner.companions {
+		for _, path := range scanner.portOrder {
+			peer := scanner.companions[path]
 			if other := scanner.paths[peer]; other != "" {
 				rates := scanner.inventory.PortProtocols
 				if rate := max(rates[path], rates[other]); rate != 0 {

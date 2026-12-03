@@ -1,9 +1,10 @@
+from contextlib import nullcontext
 import struct
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from decklab_core.windows_usb_topology import connection_protocol, connection_speed, flash_matches, read_inventory, usb_tree
+from decklab_core.windows_usb_topology import bind_debug, connection_protocol, connection_speed, flash_matches, read_inventory, usb_tree
 from decklab_core.windows_usb_throughput import Sample
 
 
@@ -59,6 +60,49 @@ class WindowsUsbTopologyTests(unittest.TestCase):
             rows['serial_ports']['COM3'] = '2-6.3'
             with self.assertRaises(OSError):
                 read_inventory()
+
+    def test_legacy_inventory_reads_the_unique_usb_serial(self):
+        properties = {10: 'driver', 15: 'physical object name', 16: 0x10}
+        detail = bytearray(35)
+        detail[20] = 3  # Nonzero descriptor index for the USB serial.
+        detail[31] = 1  # DeviceConnected.
+        replies = {258: b'\0' * 6 + b'\x01', 274: detail, 264: b'\0' * 8 + 'driver'.encode('utf-16le')}
+        api = SimpleNamespace(
+            hubs=lambda: [('root', 1)], instance_id=lambda _: 'USB\\ROOT_HUB30', parent=lambda _: None,
+            pnp_devices=lambda: [('USB\\VID_1234&PID_5678\\FIXTURE-SERIAL', 2)],
+            registry=lambda _, prop: properties.get(prop, ''), arrival=lambda _: 1,
+            hub=lambda _: nullcontext(1), query=lambda _, operation, *args: replies.get(operation, b''),
+        )
+        self.assertEqual(read_inventory(api=api)[1]['1-1'][1], 'FIXTURE-SERIAL')
+        properties[16] = 0
+        self.assertEqual(read_inventory(api=api)[1]['1-1'][1], '')
+
+    def test_adb_annotation_requires_unique_usb_and_current_board_identity(self):
+        state = {'key': 'pico', 'label': 'Pico', 'serial': 'BOARD-SN', 'connection_id': 'active'}
+        device = SimpleNamespace(present=True, serial='BOARD-SN', connection_id='active')
+        devices = {'BOARD-SN': (device, state)}
+        manager = SimpleNamespace(store=SimpleNamespace(has_conflict=lambda _: False))
+        for name, duplicate, endpoints, connection, allowed in (
+            ('duplicate', True, [('USB-SN', '5')], 'active', False),
+            ('not a USB endpoint', False, [], 'active', False),
+            ('board replaced', False, [('USB-SN', '5')], 'replacement', False),
+            ('same USB and board', False, [('USB-SN', '5')], 'active', True),
+        ):
+            with self.subTest(name=name):
+                device.connection_id = connection
+                node = {'bindings': []}
+                nodes = {'1-1': (node, 'USB-SN')}
+                if duplicate:
+                    nodes['1-2'] = ({'bindings': []}, 'USB-SN')
+                with patch('decklab_core.platform_tools.adb_executable', return_value='adb'), \
+                     patch('decklab_core.adb_session.usb_endpoints', return_value=endpoints), \
+                     patch('decklab_core.board_cases.adb_listing', return_value='USB-SN device transport_id:5'), \
+                     patch('decklab_core.board_cases.transport_identity', return_value={
+                         'serial': 'BOARD-SN', 'boot_id': '12345678-1234-1234-1234-123456789abc',
+                     }) as identity:
+                    bind_debug(manager, devices, nodes)
+                self.assertEqual(identity.call_count, int(bool(endpoints) and not duplicate))
+                self.assertEqual(bool(node['bindings']), allowed)
 
     def test_fastboot_selector_compares_usb_address_and_port_path(self):
         node = {'path':'2-6.1', 'device_number':17, 'usb_id':'361c:0001'}
