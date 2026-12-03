@@ -408,9 +408,10 @@ class Device:
             return bytes(session.buf[-2048:]).decode('utf-8', 'replace')
 
     def record_input(self, sid, actor, text):
-        """Reconstruct submitted command lines while refusing password prompts."""
+        """Audit submitted input and collect reusable command lines without passwords."""
         if not self.serial or not self.manager or not text:
             return
+        commands = []
         key = (sid, actor)
         tail = ANSI.sub('', self._output_tail(sid))
         if re.search(r'(?:password|passphrase|密码)[^\n\r:：]{0,80}[:：]\s*$', tail, re.I):
@@ -426,7 +427,7 @@ class Device:
                     r'(?i)(?:password|passwd|passphrase|token|secret|api[_-]?key)\s*=', line)
                 if (reusable_command(command) and not line.startswith(' ') and not contains_secret
                         and key not in self.input_sensitive):
-                    self.manager.store.record_command(self.serial, command)
+                    commands.append(command)
                 line = ''
                 self.input_sensitive.discard(key)
             elif char in ('\x08', '\x7f'):
@@ -437,6 +438,7 @@ class Device:
             elif char == '\t' or ord(char) >= 32:
                 if len(line) < 2048:
                     line += char
+        self.manager.store.record_session_input(self.serial, sid, actor, commands)
         self.input_lines[key] = line
 
     def open_log(self):

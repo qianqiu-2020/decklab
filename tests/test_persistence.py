@@ -645,6 +645,18 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload['commands'][0]['command'], 'uname -a')
 
+    def test_session_input_audit_and_reusable_commands_commit_together(self):
+        d = self.connection()
+        self.identify(d)
+        statements = []
+        self.store.db.set_trace_callback(statements.append)
+        self.addCleanup(self.store.db.set_trace_callback, None)
+        d.record_input('serial', 'web', 'uname -a\rdmesg\rexport API_TOKEN=secret\r')
+        self.assertEqual(statements.count('COMMIT'), 1)
+        rows = self.store.events(d.serial)
+        self.assertEqual((rows[0]['action'], rows[0]['detail']), ('session-send', 'request: sid=serial'))
+        self.assertEqual({row['command'] for row in self.store.commands(d.serial)}, {'uname -a', 'dmesg'})
+
     def test_completed_and_unknown_sessions_survive_close_and_restart(self):
         d = self.connection()
         self.identify(d)

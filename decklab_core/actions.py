@@ -294,8 +294,6 @@ class DeviceActions:
                       if isinstance(s, SessionBase) else s.write(text))
                 err = ''
             if ok:
-                if d.serial:
-                    self.manager.store.event(d.serial, actor, 'session-send', 'request: sid=' + sid)
                 d.record_input(sid, actor, text)
             return response(200 if ok else 503, {'ok': ok, 'error': err})
 
