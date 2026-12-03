@@ -30,10 +30,13 @@ generations and token hashes. Grant schema 3 adds durable revocation generations
 backend acknowledgements and actor fences. Existing input ownership becomes
 recovery on collector restart; it is never silently reassigned.
 
-Explicitly enabling board terminal audits upgrades the registry to schema 17.
-With the option unset, existing schema-16 registries stay at version 16.
-Turning off new board-audit writes after enabling them retains schema 17 and
-keeps the existing audits readable. Each audit
+A packaged full or station collector initializes a fresh registry at
+schema 17 with per-board auditing. Initialization records the choice in the
+registry itself, so restarts use the same default. Retained registries and
+archives keep their current audit mode when installing a new package.
+For existing schema-16 data, turning on per-board auditing explicitly
+upgrades the registry to schema 17. Setting the audit option to `0` writes
+new audits to the main registry and keeps older board audits readable. Each audit
 uses its own SQLite database under `terminal-input-audits/` in the data
 directory. An existing audit keeps its file through a verified serial
 correction. Earlier registry audit and command history remain available.
@@ -108,10 +111,15 @@ an older executable does not automatically downgrade or restore data.
 When rolling back an installation that enabled per-board terminal audits,
 stop the collector and run `decklab-admin --base <data-directory>
 export-legacy-registry --output <new-private-directory>`. On Windows, use
-`decklab-admin.cmd`. The command creates a schema-16 copy with the committed
-terminal audits and merged command history. It leaves the active registry and
-audit files in place. Use the verified copy as the registry for the older
-release, and preserve the original registry and audit files together.
+`decklab-admin.cmd`. The default export creates a schema-16 copy with the
+committed terminal audits and merged command history.
+
+DeckLab 1.19.109 accepts schema 15. Add `--target-schema 15` when returning to
+that release. This export also accepts an existing schema-16 registry, such
+as a registry upgraded from 1.19.109 with per-board writes still disabled.
+The copy retains fleet claim IDs for a future upgrade, and the exporter
+preserves the original registry and audit files. Use the verified copy as
+the registry for the older release.
 
 ## Adding a migration
 

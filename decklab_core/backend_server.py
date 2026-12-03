@@ -144,7 +144,7 @@ def main(*, restart=None, ready=None):
         server.backend_address = (args.bind, server.server_address[1])
         Manager = manager_type()
         os.makedirs(LOG_ROOT, exist_ok=True)
-        with closing(Store(os.path.join(BASE, 'registry.sqlite3'))) as store:
+        with closing(Store.for_collector(os.path.join(BASE, 'registry.sqlite3'))) as store:
             store.recover_sessions()
             if args.demo:
                 from .demo import DemoManager

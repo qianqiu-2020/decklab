@@ -136,7 +136,7 @@ def main():
             MCPHost(local_control_url(control)) as mcp, CollectorLock(BASE):
         control.mcp_host = mcp
         os.makedirs(LOG_ROOT, exist_ok=True)
-        store = Store(os.path.join(BASE, 'registry.sqlite3'))
+        store = Store.for_collector(os.path.join(BASE, 'registry.sqlite3'))
         grants = AgentGrantStore(os.path.join(BASE, 'agent-grants.sqlite3'))
         store.recover_sessions()
         try:

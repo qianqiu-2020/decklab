@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from decklab_core.collector_lock import CollectorLock
+from decklab_core.schema import TERMINAL_AUDIT_POLICY_TABLE
 from decklab_core.storage import Store
 from decklab_core.terminal_audit import TerminalAudit
 from decklab_core.terminal_audit_rollback import export_legacy_registry
@@ -82,3 +83,34 @@ class TerminalAuditRollbackTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             export_legacy_registry(self.base, self.output)
         self.assertEqual(snapshot.read_bytes(), b'existing snapshot')
+
+
+    def test_schema_15_copy_preserves_fleet_history_and_removes_fresh_default(self):
+        with closing(sqlite3.connect(self.origin)) as database, database:
+            database.execute('CREATE TABLE ' + TERMINAL_AUDIT_POLICY_TABLE + ' (policy TEXT PRIMARY KEY)')
+            database.execute('INSERT INTO ' + TERMINAL_AUDIT_POLICY_TABLE + " VALUES ('per-board')")
+            database.execute('INSERT INTO fleet_claims VALUES (?,?,?,?,?)',
+                             ('claim-a', 'BOARD-A', 'fixture-connection', 'fleet/test', 3))
+        original = [path.read_bytes() for path in (self.origin, self.file_a, self.file_b)]
+        report = export_legacy_registry(self.base, self.output, target_schema=15)
+        self.assertEqual(report['schema'], 15)
+        self.assertEqual(report['terminal_events'], 3)
+        with closing(sqlite3.connect(report['path'])) as copied:
+            self.assertEqual(copied.execute('PRAGMA user_version').fetchone(), (15,))
+            self.assertEqual(copied.execute('SELECT id,generation FROM fleet_claims').fetchall(), [('claim-a', 3)])
+            self.assertEqual(copied.execute("SELECT name FROM sqlite_master WHERE name LIKE 'terminal_audit_%'").fetchall(), [])
+        self.assertEqual(original, [path.read_bytes() for path in (self.origin, self.file_a, self.file_b)])
+
+    def test_schema_16_upgrade_can_export_existing_history_to_schema_15(self):
+        first = self.base / 'schema16'
+        first.mkdir()
+        with patch.dict(os.environ, {'DECKLAB_TERMINAL_AUDIT_PER_BOARD': '0'}):
+            with closing(Store(first / self.origin.name)) as registry:
+                registry.bind({'serial': 'BOARD-A'}, '', '', 'first')
+                registry.record_session_input('BOARD-A', 'serial', 'web', ['uname'])
+        report = export_legacy_registry(first, self.output, target_schema=15)
+        self.assertEqual(report['audited_boards'], 0)
+        with closing(sqlite3.connect(report['path'])) as copied:
+            self.assertEqual(copied.execute('PRAGMA user_version').fetchone(), (15,))
+            self.assertEqual(copied.execute('SELECT serial,command,use_count FROM commands').fetchall(),
+                             [('BOARD-A', 'uname', 1)])

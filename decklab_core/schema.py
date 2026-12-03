@@ -204,6 +204,7 @@ REGISTRY_MIGRATIONS = (_registry_initial, _registry_history, _registry_tasks, _r
                        _registry_board_input_owners, _registry_board_test_cases, _registry_board_test_commands,
                        _registry_log_aliases, _registry_board_usage_history, _registry_fleet_claims)
 TERMINAL_AUDIT_SCHEMA_VERSION = len(REGISTRY_MIGRATIONS) + 1
+TERMINAL_AUDIT_POLICY_TABLE = 'terminal_audit_bootstrap'
 GRANT_MIGRATIONS = (_grants_initial, _grants_connections, _grants_revocations)
 _SCHEMAS = {
     'registry': (0x444C5247, REGISTRY_MIGRATIONS, {
@@ -277,7 +278,24 @@ def _backup(db_path, old_version, target_version):
         temporary.unlink(missing_ok=True)
 
 
-def initialize(db, path, kind):
+def uninitialized_registry(db, version):
+    return (version == 0 and db.execute('PRAGMA application_id').fetchone()[0] == 0
+            and db.execute('PRAGMA schema_version').fetchone()[0] == 0
+            and db.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone() is None)
+
+
+def board_audit_bootstrapped(db):
+    table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                       (TERMINAL_AUDIT_POLICY_TABLE,)).fetchone()
+    if table is None:
+        return False
+    policies = db.execute('SELECT policy FROM ' + TERMINAL_AUDIT_POLICY_TABLE).fetchall()
+    if len(policies) != 1 or policies[0][0] != 'per-board':
+        raise SchemaError('invalid terminal audit bootstrap choice')
+    return True
+
+
+def initialize(db, path, kind, *, fresh_board_audit=False):
     """Adopt unversioned databases and migrate forward atomically; never downgrade."""
     application_id, migrations, expected = _SCHEMAS[kind]
     target = len(migrations)
@@ -295,6 +313,8 @@ def initialize(db, path, kind):
         if version == 0 and tables and (not tables.issubset(expected) or
                 ('boards' if 'boards' in expected else 'grants') not in tables):
             raise SchemaError('unrecognized unversioned database layout')
+        if fresh_board_audit and (kind != 'registry-terminal-audit' or not uninitialized_registry(db, version)):
+            raise SchemaError('terminal audit default requires a new registry')
         if version < target and tables and path != ':memory:':
             backup = _backup(path, version, target)
         for index in range(version, target):
@@ -306,6 +326,10 @@ def initialize(db, path, kind):
                 raise SchemaError('incomplete {} schema: {}'.format(kind, table))
         if version < target and db.execute('PRAGMA foreign_key_check').fetchone() is not None:
             raise SchemaError('database contains invalid board references')
+        if fresh_board_audit:
+            db.execute('CREATE TABLE ' + TERMINAL_AUDIT_POLICY_TABLE +
+                       " (policy TEXT PRIMARY KEY NOT NULL CHECK (policy='per-board'))")
+            db.execute('INSERT INTO ' + TERMINAL_AUDIT_POLICY_TABLE + " VALUES ('per-board')")
         db.execute('PRAGMA application_id={}'.format(application_id))
         db.commit()
         return backup

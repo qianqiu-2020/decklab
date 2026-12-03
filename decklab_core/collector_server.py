@@ -41,7 +41,7 @@ def main():
             probe.close()
     # Never unlink an existing socket here: a second launch must fail before touching tty state.
     with CollectorLock(BASE), BoundedThreadingUnixServer(args.socket, web.Handler) as httpd:
-        store = Store(os.path.join(BASE, 'registry.sqlite3'))
+        store = Store.for_collector(os.path.join(BASE, 'registry.sqlite3'))
         store.recover_sessions()
         manager = Manager(store, consume_handoff(HANDOFF), profiles=profiles)
         grants = attach_agent_grants(manager, os.path.join(BASE, 'agent-grants.sqlite3'))

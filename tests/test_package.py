@@ -120,6 +120,9 @@ class PackageTests(unittest.TestCase):
                 code = extracted / 'usr/lib/decklab'
                 info = json.loads((code / 'installation.json').read_text())
                 self.assertEqual((info['titanx_delivery'], info['titanx_worker']), (mode, embedded))
+                self.assertEqual(info['terminal_audit_default'], 'per-board-fresh')
+                self.assertEqual((code / '.collector-build-id').read_text().strip(),
+                                 collector_build_id(fresh_board_audit=True))
                 self.assertEqual((extracted / 'usr/libexec/decklab/titanx/edge').is_file(), embedded)
                 self.assertEqual((extracted / 'lib/systemd/system/decklab-titanx.service').is_file(), embedded)
                 dependencies = subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True)
@@ -341,6 +344,8 @@ class PackageTests(unittest.TestCase):
             dependencies = subprocess.check_output(['dpkg-deb', '--field', str(package), 'Depends'], text=True)
             code = extracted / 'usr/lib/decklab'
             self.assertNotIn('nodejs', dependencies)
+            metadata = json.loads((code / 'installation.json').read_text())
+            self.assertNotIn('terminal_audit_default', metadata)
             self.assertFalse((code / 'decklab_core/terminal_worker.js').exists())
             self.assertFalse((code / 'decklab_core/terminal_snapshot.js').exists())
             self.assertTrue((code / 'terminal-worker/source.json').is_file())
@@ -376,6 +381,8 @@ class PackageTests(unittest.TestCase):
             worker_manifest.write_text('first terminal worker')
             first_worker = collector_build_id(root, terminal_worker_manifest=worker_manifest)
             self.assertNotEqual(first_worker, original)
+            self.assertNotEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest,
+                                                   fresh_board_audit=True), first_worker)
             node_worker = root / 'decklab_core/terminal_worker.js'
             node_worker.write_text('legacy terminal worker')
             self.assertNotEqual(collector_build_id(root), original)

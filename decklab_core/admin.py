@@ -208,7 +208,9 @@ def main():
     resolve.add_argument('--reason', required=True, help='how uniqueness and archive ownership were verified')
     resolve.add_argument('--apply', action='store_true', help='clear conflict and audit; stop service first; default is dry-run')
     export = commands.add_parser('export-legacy-registry', help='copy the registry with board audits for rollback')
-    export.add_argument('--output', required=True, help='new directory for the verified schema-16 copy')
+    export.add_argument('--output', required=True, help='new directory for the verified registry copy')
+    export.add_argument('--target-schema', type=int, choices=(15, 16), default=16,
+                        help='schema 15 for DeckLab 1.19.109, schema 16 for later pre-audit versions')
     args = parser.parse_args()
     try:
         if args.action == 'correct-serial':
@@ -219,7 +221,7 @@ def main():
             result = resolve_conflict(args.base, args.serial, args.reason, args.apply)
         elif args.action == 'export-legacy-registry':
             from .terminal_audit_rollback import export_legacy_registry
-            result = export_legacy_registry(args.base, args.output)
+            result = export_legacy_registry(args.base, args.output, target_schema=args.target_schema)
         else:
             with open(args.mapping, encoding='utf-8') as source:
                 mapping = json.load(source)

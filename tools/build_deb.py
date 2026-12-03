@@ -52,7 +52,7 @@ def agent_build_id(docker_group, root=ROOT):
     return digest.hexdigest()
 
 
-def collector_build_id(root=ROOT, *, terminal_worker_manifest=None):
+def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_audit=False):
     """Hash code and service policy that require replacing the live collector."""
     # The collector owns desktop sessions and board execution. Agent dispatch,
     # review storage, and visual case orchestration run outside the collector.
@@ -85,6 +85,8 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None):
         digest.update(relative + b'\0' + path.read_bytes() + b'\0')
     if terminal_worker_manifest is not None:
         digest.update(b'terminal-worker\0' + terminal_worker_manifest.read_bytes() + b'\0')
+    if fresh_board_audit:
+        digest.update(b'terminal-audit-default\0per-board-fresh\0')
     return digest.hexdigest()
 
 
@@ -308,7 +310,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             (stage / 'usr/lib/decklab/ramboot-tools/lz4cat').symlink_to('lz4')
             for name in ('copyright', 'source.json'):
                 put(lz4 / name, 'usr/share/doc/decklab/ramboot-lz4/' + name)
-        build_id = collector_build_id(terminal_worker_manifest=worker_manifest)
+        build_id = collector_build_id(terminal_worker_manifest=worker_manifest, fresh_board_audit=complete)
         runner_id = agent_build_id(device_agent_docker_group)
         for name in ('decklab.py', 'decklab_demo.py', 'decklabctl.py', 'decklab_mcp.py',
                      'index.html',
@@ -370,6 +372,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             'profile': ('station' if separate_desktop else 'complete') if complete else 'core',
             'version': version, 'titanx_worker': bool(titanx_tools and not titanx_as_addon),
             'terminal_engine': 'go' if worker_manifest is not None else 'node',
+            **({'terminal_audit_default': 'per-board-fresh'} if complete else {}),
             'titanx_delivery': 'separate' if titanx_as_addon else 'embedded' if titanx_tools else 'none',
             'flash_executor': '/usr/libexec/decklab/decklab-flash' if flash_executor else '',
             'ram_loaders': '/usr/lib/decklab/flash-loaders/manifest.json' if flash_loaders else ''}, indent=2) + '\n')

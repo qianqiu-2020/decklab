@@ -4,11 +4,14 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
+from pathlib import Path
 from urllib.parse import quote
-from .schema import TERMINAL_AUDIT_SCHEMA_VERSION, initialize
+from .schema import (TERMINAL_AUDIT_SCHEMA_VERSION, board_audit_bootstrapped, initialize,
+                     uninitialized_registry)
 from .terminal_audit import TerminalAudit, record_command
 
 
@@ -98,13 +101,45 @@ def _private_registry_files(path):
             pass
 
 
+def _fresh_registry_directory(path):
+    registry = Path(path)
+    archives = registry.parent / 'logs'
+    backups = registry.parent / 'backups'
+    retained = [registry.parent / name for name in ('terminal-input-audits', 'collector-handoff.json')]
+    if not registry.exists():
+        retained.extend(registry.with_name(registry.name + suffix) for suffix in ('-wal', '-shm', '-journal'))
+    if any(path.is_symlink() for path in (registry, archives, backups)) or any(os.path.lexists(item) for item in retained):
+        return False
+    try:
+        # Web may initialize and back up the separate grant database first.
+        if backups.exists() and any(item.name.startswith(registry.name + '.') for item in backups.iterdir()):
+            return False
+        return not archives.exists() or not any(archives.iterdir())
+    except OSError:
+        return False
+
+
 class Store:
-    def __init__(self, path):
+    @classmethod
+    def for_collector(cls, path, *, installation=None):
+        if installation is None:
+            installation = (Path(sys.executable).parent if getattr(sys, 'frozen', False)
+                            else Path(__file__).resolve().parents[1])
+        try:
+            metadata = json.loads((Path(installation) / 'installation.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            metadata = {}
+        default = (isinstance(metadata, dict) and metadata.get('profile') in ('station', 'complete')
+                   and metadata.get('terminal_audit_default') == 'per-board-fresh')
+        return cls(path, enable_fresh_board_audit=default)
+
+    def __init__(self, path, *, enable_fresh_board_audit=False):
         path = os.fspath(path)
         self.path = path
         self._terminal_audit = None
-        self._write_terminal_audit = (path != ':memory:' and
-                                      os.environ.get('DECKLAB_TERMINAL_AUDIT_PER_BOARD') == '1')
+        audit_override = os.environ.get('DECKLAB_TERMINAL_AUDIT_PER_BOARD')
+        choose_fresh_audit = (path != ':memory:' and enable_fresh_board_audit and audit_override is None
+                              and _fresh_registry_directory(path))
         if path != ':memory:':
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         _private_registry_files(path)
@@ -114,9 +149,14 @@ class Store:
         self.db.execute('PRAGMA foreign_keys=ON')
         try:
             current_version = self.db.execute('PRAGMA user_version').fetchone()[0]
-            terminal_audit = self._write_terminal_audit or current_version >= TERMINAL_AUDIT_SCHEMA_VERSION
+            fresh_board_audit = choose_fresh_audit and uninitialized_registry(self.db, current_version)
+            terminal_audit = current_version >= TERMINAL_AUDIT_SCHEMA_VERSION
+            self._write_terminal_audit = path != ':memory:' and (
+                audit_override == '1' if audit_override is not None else
+                fresh_board_audit or (terminal_audit and board_audit_bootstrapped(self.db)))
+            terminal_audit = terminal_audit or self._write_terminal_audit
             kind = 'registry-terminal-audit' if terminal_audit else 'registry'
-            self.schema_backup = initialize(self.db, path, kind)
+            self.schema_backup = initialize(self.db, path, kind, fresh_board_audit=fresh_board_audit)
             if terminal_audit:
                 self._terminal_audit = TerminalAudit(path)
             self.db.execute('PRAGMA journal_mode=WAL')
