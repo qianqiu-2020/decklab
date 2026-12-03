@@ -31,7 +31,11 @@ class ConsoleLease:
             raise TransactionError('cancelled', '控制台操作已取消')
         if self.device.connection_id != self.connection_id or self.device.stop is not self.stop:
             raise TransactionError('stale', '设备连接已变化，取消旧操作')
-        self.device.transactions.check_owner(self.actor, self.client_id)
+        transactions = self.device.transactions
+        if self.kind == 'input' and self.actor == 'web':
+            transactions.check_owner(self.actor, self.client_id, registry_wait_outside_maintenance=True)
+        else:
+            transactions.check_owner(self.actor, self.client_id)
         if self.require_open and (self.stop.is_set() or self.device.fd is None):
             raise TransactionError('disconnected', '串口连接已停止')
         if time.monotonic() >= self.deadline:
@@ -98,9 +102,12 @@ class SerialTransactions:
             except GrantRevoked as error:
                 raise TransactionError(error.code, str(error), error.status) from None
 
-    def check_owner(self, actor, client_id=None, *, include_uart=True):
+    def check_owner(self, actor, client_id=None, *, include_uart=True, registry_wait_outside_maintenance=False):
         self._check_actor(actor)
-        self.check_maintenance()
+        if registry_wait_outside_maintenance:
+            self.check_maintenance(registry_wait_outside_maintenance=True)
+        else:
+            self.check_maintenance()
         client_id = self.client_id if client_id is None else client_id
         from .board_ownership import ownership_for
         board_owner = ownership_for(getattr(self.device, 'manager', None))
@@ -264,7 +271,11 @@ class SerialTransactions:
                 maintenance_scope = maintenance.operation(self.device.serial, exclusive=exclusive_board)
                 maintenance_scope.__enter__()
             task = getattr(self._local, 'task', None)
-            self.check_context()
+            actor = actor if actor is not None else getattr(self._local, 'actor', 'service')
+            if kind == 'input' and actor == 'web':
+                self.check_context(registry_wait_outside_maintenance=True)
+            else:
+                self.check_context()
             if expected_connection is not None and expected_connection != self.device.connection_id:
                 raise TransactionError('stale', '设备连接已变化，取消旧操作')
             visibility = getattr(self.device, 'visibility', None)
@@ -272,8 +283,7 @@ class SerialTransactions:
                 raise TransactionError('busy', '终端配置进行中，请稍后重试')
             if not allow_transfer and self.device.file_transfer.active:
                 raise TransactionError('transfer-busy', '串口文件传输中，请完成或取消后再操作')
-            lease = ConsoleLease(self.device, kind, timeout,
-                                 actor if actor is not None else getattr(self._local, 'actor', 'service'),
+            lease = ConsoleLease(self.device, kind, timeout, actor,
                                  require_open, self.client_id if client_id is None else client_id)
             lease.external_cancel = task[0] if task is not None else None
             lease.check()

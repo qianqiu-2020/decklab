@@ -162,6 +162,74 @@ class BoardOwnershipTests(unittest.TestCase):
                     self.assertEqual(denied.exception.code, status)
                 client = 'terminal-fixture' if actor == 'web' else ''
                 self.assertEqual(check.call_args_list[0], mock.call(self.device.serial, actor, client))
+                self.assertTrue(all(not call.kwargs.get('registry_wait_outside_maintenance')
+                                    for call in check.call_args_list))
+
+    def test_web_serial_transaction_rechecks_expired_owner_after_registry_wait(self):
+        self.assert_web_serial_rechecks_expired_owner(check_before_lease=True)
+
+    def test_web_serial_prewrite_rechecks_expired_owner_after_registry_wait(self):
+        self.assert_web_serial_rechecks_expired_owner(check_before_lease=False)
+
+    def assert_web_serial_rechecks_expired_owner(self, *, check_before_lease):
+        serial, client = self.device.serial, 'terminal-fixture'
+        proof = self.owner.claim(serial, 'web', client)['execution_lease']
+        transactions, maintenance = self.device.transactions, self.owner.maintenance
+        registry = ObservedRegistry(self.store.lock, maintenance._lock)
+        reached, proceed = threading.Event(), threading.Event()
+        original_context = transactions.check_context
+
+        def pause():
+            reached.set()
+            self.assertTrue(proceed.wait(3))
+
+        def check_context(*args, **kwargs):
+            if check_before_lease:
+                pause()
+            return original_context(*args, **kwargs)
+
+        def run():
+            registry.thread = threading.get_ident()
+            with self.owner.scope('web', client, proof), transactions.begin('input', 5, 'web', client_id=client):
+                if not check_before_lease:
+                    pause()
+                return self.device._write('echo fixture\r')
+
+        with (ThreadPoolExecutor(max_workers=1) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch.object(transactions, 'check_context', side_effect=check_context),
+              mock.patch('decklab_core.device.write_serial') as write):
+            pending = callers.submit(run)
+            try:
+                self.assertTrue(reached.wait(2))
+                with self.store.lock:
+                    proceed.set()
+                    self.assertTrue(registry.waiting.wait(2))
+                    self.assertFalse(registry.wait_owned_maintenance)
+                    self.assertEqual(maintenance._active.get('board:' + serial), 1)
+                    with self.assertRaises(TransactionError) as still_active:
+                        self.owner.release(serial, 'web', client, proof)
+                    self.assertEqual(still_active.exception.code, 'busy')
+                    self.expire()
+            finally:
+                proceed.set()
+            with self.assertRaises(TransactionError) as denied:
+                pending.result(2)
+            self.assertEqual(denied.exception.code, 'lease-recovery')
+            write.assert_not_called()
+        self.assertFalse(maintenance._active)
+        self.assertEqual(self.owner.current(serial)['state'], 'recovery')
+
+    def test_web_noninput_console_lease_keeps_regular_owner_check(self):
+        serial, client = self.device.serial, 'terminal-fixture'
+        transactions = self.device.transactions
+        proof = self.owner.claim(serial, 'web', client)['execution_lease']
+        with (self.owner.scope('web', client, proof),
+              mock.patch.object(self.owner, 'check', wraps=self.owner.check) as check,
+              transactions.begin('identify', 5, 'web', client_id=client) as lease):
+            lease.check()
+        self.assertTrue(check.call_args_list)
+        self.assertTrue(all(not call.kwargs.get('registry_wait_outside_maintenance')
+                            for call in check.call_args_list))
 
     def test_uart_preflight_rechecks_expired_owner_after_registry_wait(self):
         proof = self.owner.claim('BOARD-A', 'web', 'terminal-fixture')['execution_lease']
