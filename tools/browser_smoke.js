@@ -339,7 +339,8 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
-  if (process.argv.includes('--visual-launch-only')) {
+  const visualEditorOnly = process.argv.includes('--visual-editor-only');
+  if (visualEditorOnly || process.argv.includes('--visual-launch-only')) {
     const until = async (test, label) => {
       for (let step = 0; step < 100; step++) {
         if (await test()) return;
@@ -348,7 +349,8 @@ let chrome, ws;
       throw new Error('Timed out: ' + label);
     };
     const {key, serial, connection_id:connection} = fixtures[0];
-    const result = await require('./browser_visual_launch')({evaluate, rpc, until, boardKey:key, serial, connection});
+    const test = visualEditorOnly ? require('./browser_visual_editor') : require('./browser_visual_launch');
+    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;

@@ -3,6 +3,7 @@
 // Board test controls observe durable collector-side tasks.
 (function (browser) {
     'use strict';
+    const visualDefinitionFields = ['title', 'steps', 'assertion'];
     const visualStages = [
         ['desktop', '已登录桌面'],
         ['setup', '首次设置'],
@@ -189,6 +190,8 @@
             return host;
         }
         const launchHost = visualMount('board-tests-visual-launch', '.board-tests-visual-controls');
+        const visualManagementHost = visualMount('board-tests-visual-management', '#board-tests-visual > .board-tests-sources');
+        const visualEditorHost = visualMount('board-tests-visual-editor-host', '#board-tests-visual-editor');
         const visualDefinitionHost = visualMount('board-tests-visual-details', '#board-tests-visual-definition');
         const loginHost = visualMount('board-tests-visual-feedback', '#board-tests-visual-camera-field, #board-tests-visual-login, #board-tests-visual-status, #board-tests-visual-copy-run');
         const visualResults = $('board-tests-visual-results');
@@ -196,11 +199,10 @@
         let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
         let loginUser = '', loginMcp = false, loginOpen = false, loginStatus = '';
         let loginPassword = null;
-        const editor = $('board-tests-visual-editor'), editorStatus = $('board-tests-visual-editor-status');
-        const draftButton = $('board-tests-visual-draft');
+        let visualEditor = null, visualSavePending = false;
         const visualHistory = $('board-tests-visual-history-panel'), historyList = $('board-tests-visual-history-list');
         const historyStatus = $('board-tests-visual-history-status'), historyMore = $('board-tests-visual-history-more');
-        let editCase = null, editorPending = false, editorVersion = 0, historyRequest = 0, catalogRequest = 0;
+        let historyRequest = 0, catalogRequest = 0;
         let loginAccount, loginPending = false, loginRequest = 0;
         function selectSource(source) {
             const team = source === true;
@@ -287,8 +289,10 @@
                     visualCaseId = event.currentTarget.value;
                     renderVisualControls();
                 } }, visualOptions(cases).map(({ id, title }) => h('option', { key: id, value: id }, title)))), h('button', { type: 'button', id: 'board-tests-visual-run', class: 'pri', disabled: !canRun, onClick: launchVisual }, '运行图形用例'), h('button', { type: 'button', id: 'board-tests-visual-archive', hidden: !visualArchive, onClick: openVisualArchive }, '查看会话归档')), launchHost);
+            mount(h('div', { class: 'board-tests-sources', role: 'group', 'aria-label': '管理图形用例' }, h('button', { type: 'button', id: 'board-tests-visual-create', disabled: visualSavePending,
+                onClick: () => openVisualEditor() }, '新建用例'), h('button', { type: 'button', id: 'board-tests-visual-history', onClick: toggleVisualHistory }, '执行记录'), h('button', { type: 'button', id: 'board-tests-visual-reload', onClick: () => loadVisual(undefined, false) }, '刷新目录')), visualManagementHost);
             mount(h('details', { id: 'board-tests-visual-definition', hidden: !item, open: definitionOpen,
-                onToggle: (event) => { definitionOpen = event.currentTarget.open; } }, h('summary', null, '用例详情'), h('p', { id: 'board-tests-visual-steps' }, item?.steps), h('p', { id: 'board-tests-visual-assertion' }, item?.assertion), h('button', { type: 'button', id: 'board-tests-visual-edit', onClick: () => openVisualEditor(item) }, item?.custom ? '修改用例' : '复制为自定义用例')), visualDefinitionHost);
+                onToggle: (event) => { definitionOpen = event.currentTarget.open; } }, h('summary', null, '用例详情'), h('p', { id: 'board-tests-visual-steps' }, item?.steps), h('p', { id: 'board-tests-visual-assertion' }, item?.assertion), h('button', { type: 'button', id: 'board-tests-visual-edit', disabled: visualSavePending, onClick: () => openVisualEditor(item) }, item?.custom ? '修改用例' : '复制为自定义用例')), visualDefinitionHost);
             mount(h(Fragment, null, h('label', { id: 'board-tests-visual-camera-field', class: 'ft-check', hidden: !usesCamera }, h('input', { id: 'board-tests-visual-camera', type: 'checkbox', checked: visualCamera, disabled: visualBusy,
                 onChange: event => { visualCamera = event.currentTarget.checked; } }), '相机已连接且只对准测试卡'), h('details', { id: 'board-tests-visual-login', hidden: !login, open: loginOpen,
                 onToggle: (event) => { loginOpen = event.currentTarget.open; } }, h('summary', { id: 'board-tests-visual-login-summary' }, savedPassword ? '专用登录账号已保存' : '配置专用登录账号'), h('p', null, 'GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。'), h('form', { id: 'board-tests-visual-login-form', class: 'board-tests-form', onSubmit: (event) => {
@@ -371,51 +375,81 @@
                 }
             }
         }
-        const editorFields = ['title', 'steps', 'assertion'];
-        const editorField = (name) => editor.elements.namedItem(name);
+        function renderVisualEditor(editor, focus = false) {
+            const disabled = Boolean(editor.pending);
+            const field = (name, label, maxLength, rows) => {
+                const props = { name, maxLength, disabled, required: name !== 'description', value: editor.values[name],
+                    onInput: (event) => {
+                        editor.values[name] = event.currentTarget.value;
+                    },
+                };
+                return h('label', { class: 'ft-field' }, label, rows ? h('textarea', { ...props, rows,
+                    placeholder: name === 'description' ? '例如，打开浏览器到哔哩哔哩，播放《三国演义》，确认播放进度前进' : undefined,
+                }) : h('input', props));
+            };
+            const submit = (event) => {
+                event.preventDefault();
+                writeVisualCase(editor, 'save');
+            };
+            mount(h('form', { id: 'board-tests-visual-editor', class: 'visual-case-editor', onSubmit: submit,
+                'aria-busy': disabled }, field('description', '测试描述', 3000, 2), h('button', { type: 'button', id: 'board-tests-visual-draft', disabled,
+                onClick: () => writeVisualCase(editor, 'draft') }, '生成或优化草稿'), field('title', '用例名称', 120), field('steps', '执行步骤', 2000, 4), field('assertion', '通过与失败判据', 2000, 3), h('div', { class: 'visual-login-actions' }, h('button', { type: 'submit', class: 'pri', disabled }, '保存用例'), h('button', { type: 'button', id: 'board-tests-visual-cancel', disabled: editor.pending === 'save',
+                onClick: closeVisualEditor }, '取消')), h('p', { id: 'board-tests-visual-editor-status', role: 'status' }, editor.status)), visualEditorHost);
+            if (focus)
+                visualEditorHost.querySelector('[name=description]')?.focus();
+        }
         function closeVisualEditor() {
-            editorVersion++;
-            editCase = null;
-            editor.reset();
-            editor.hidden = true;
-            editorStatus.textContent = '';
+            visualEditor = null;
+            mount(null, visualEditorHost);
         }
         function openVisualEditor(item) {
-            closeVisualEditor();
-            editCase = item?.custom ? item : null;
-            for (const name of editorFields)
-                editorField(name).value = item?.[name] || '';
-            editor.hidden = false;
-            editorField('description').focus();
-        }
-        async function writeVisualCase(action) {
-            if (editorPending)
+            if (visualSavePending)
                 return;
-            const gen = sequence, activeEditor = editCase, version = editorVersion;
-            const active = () => current(gen) && visualView && !editor.hidden && version === editorVersion;
-            const fields = Object.fromEntries(editorFields.map(name => [name, editorField(name).value.trim()]));
+            closeVisualEditor();
+            visualEditor = {
+                original: item?.custom ? item : undefined,
+                values: { description: '', title: item?.title || '', steps: item?.steps || '', assertion: item?.assertion || '' },
+                pending: null, status: '',
+            };
+            renderVisualEditor(visualEditor, true);
+        }
+        async function writeVisualCase(editor, action) {
+            if (editor !== visualEditor || editor.pending || visualSavePending)
+                return;
+            const gen = sequence, original = editor.original;
+            const active = () => current(gen) && visualView && editor === visualEditor;
+            const fields = {
+                title: editor.values.title.trim(), steps: editor.values.steps.trim(), assertion: editor.values.assertion.trim(),
+            };
             const request = action === 'draft'
-                ? { action, description: editorField('description').value.trim(), current: fields }
-                : { action, ...fields, ...(activeEditor && { case_id: activeEditor.id, version: activeEditor.version }) };
-            editorPending = true;
-            const controls = Array.from(editor.elements);
-            controls.forEach(element => { element.disabled = true; });
-            editorStatus.textContent = action === 'draft' ? '正在生成草稿…' : '正在保存用例…';
+                ? { action, description: editor.values.description.trim(), current: fields }
+                : { action, ...fields, ...(original && { case_id: original.id, version: original.version }) };
+            editor.pending = action;
+            editor.status = action === 'draft' ? '正在生成草稿…' : '正在保存用例…';
+            if (action === 'save') {
+                visualSavePending = true;
+                renderVisualControls();
+            }
+            renderVisualEditor(editor);
             try {
                 const entry = await client.request('/api/visual-case-definition', request);
-                if (!active())
+                if (!active()) {
+                    // A submitted save can finish after changing views. Refresh the catalogue without changing selection.
+                    if (action === 'save' && dialog.open && visualView)
+                        await loadVisual(undefined, false);
                     return;
+                }
                 if (action === 'draft') {
-                    for (const name of editorFields)
-                        editorField(name).value = entry[name];
-                    editorStatus.textContent = '草稿已填入，请核对后保存。';
+                    for (const name of visualDefinitionFields)
+                        editor.values[name] = entry[name];
+                    editor.status = '草稿已填入，请核对后保存。';
                 }
                 else {
                     closeVisualEditor();
                     if (!visualBusy)
                         visualStage = 'desktop';
                     await loadVisual(visualBusy ? undefined : entry.id, false);
-                    if (!visualBusy && visualCaseId === entry.id) {
+                    if (current(gen) && visualView && !visualBusy && visualCaseId === entry.id) {
                         definitionOpen = true;
                         renderVisualControls();
                     }
@@ -423,11 +457,16 @@
             }
             catch (error) {
                 if (active())
-                    editorStatus.textContent = failure(error).message;
+                    editor.status = failure(error).message;
             }
             finally {
-                editorPending = false;
-                controls.forEach(element => { element.disabled = false; });
+                editor.pending = null;
+                if (action === 'save') {
+                    visualSavePending = false;
+                    renderVisualControls();
+                }
+                if (active())
+                    renderVisualEditor(editor);
             }
         }
         function pickVisualRun(id) {
@@ -541,16 +580,11 @@
                     visualTimer = global.setTimeout(followVisual, 2000);
             }
         }
-        $('board-tests-visual-reload').onclick = () => loadVisual(undefined, false);
-        $('board-tests-visual-create').onclick = () => openVisualEditor();
-        $('board-tests-visual-cancel').onclick = closeVisualEditor;
-        draftButton.onclick = () => writeVisualCase('draft');
-        editor.onsubmit = event => { event.preventDefault(); writeVisualCase('save'); };
-        $('board-tests-visual-history').onclick = () => {
+        function toggleVisualHistory() {
             visualHistory.hidden = !visualHistory.hidden;
             if (!visualHistory.hidden)
                 loadVisualHistory();
-        };
+        }
         historyMore.onclick = () => loadVisualHistory(historyMore.value);
         async function launchVisual() {
             if (visualBusy || !visualCatalog)
@@ -1143,6 +1177,7 @@
                 window.clearTimeout(timer);
                 window.clearTimeout(visualTimer);
                 clearLoginPassword();
+                closeVisualEditor();
                 resetInspector();
             }
         });

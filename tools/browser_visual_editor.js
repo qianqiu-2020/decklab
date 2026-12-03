@@ -1,0 +1,106 @@
+'use strict';
+const assert = require('node:assert/strict');
+
+module.exports = async function visualEditor({evaluate, rpc, until, boardKey}) {
+  await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+    localStorage.setItem('decklab-language', 'zh-CN');
+    const fetch = window.fetch.bind(window);
+    const builtIn = {id:'SCREEN', title:'内置桌面检查', steps:'查看桌面', assertion:'显示正常', session:'desktop'};
+    let custom = {id:'custom-screen', title:'已保存检查', steps:'打开浏览器', assertion:'页面可加载',
+      custom:true, version:'first-version', session:'desktop'};
+    const fixture = window.visualEditorFixture = {requests:[], replies:[]};
+    window.fetch = (input, options) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({
+        revision:custom.version, cases:[builtIn, custom]}));
+      if (url.pathname !== '/api/visual-case-definition') return fetch(input, options);
+      const body = JSON.parse(options.body);
+      fixture.requests.push(body);
+      return new Promise(resolve => { fixture.replies.push((data, status = 200) => {
+        if (body.action === 'save' && status === 200) custom = data;
+        resolve(Response.json(data, {status}));
+      }); });
+    };
+  })()`});
+  await rpc('Page.reload');
+  const board = '[data-key="' + boardKey + '"]';
+  await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
+  await evaluate(`window.visualNode = name => document.getElementById('board-tests-visual-' + name);
+    window.visualChoose = value => {
+      const picker = visualNode('case');
+      picker.value = value;
+      picker.dispatchEvent(new Event('change', {bubbles:true}));
+    };
+    window.editorField = name => visualNode('editor').elements.namedItem(name);
+    window.writeField = (name, text) => {
+      const field = editorField(name);
+      field.value = text;
+      field.dispatchEvent(new InputEvent('input', {bubbles:true, inputType:'insertText'}));
+    };
+    document.querySelector(${JSON.stringify(board)}).click();
+    document.querySelector('#b-board-tests').click();
+    visualNode('tab').click();`);
+  await until(() => evaluate(`Boolean(visualNode('case').querySelector('option[value="custom-screen"]'))`), 'visual catalog');
+  await evaluate(`visualNode('create').click()`);
+  assert.ok(await evaluate(`document.activeElement === editorField('description')`));
+  await evaluate(`window.firstForm = visualNode('editor');
+    writeField('description','第一份描述');
+    visualNode('draft').click();
+    visualNode('draft').click();`);
+  assert.ok(await evaluate(`visualEditorFixture.requests.length === 1 && visualNode('draft').disabled &&
+    visualNode('editor').getAttribute('aria-busy') === 'true' && !visualNode('cancel').disabled`));
+  await evaluate(`visualNode('cancel').click(); visualNode('create').click();
+    writeField('description','第二份描述'); visualNode('draft').click();`);
+  assert.ok(await evaluate(`visualNode('editor') !== firstForm && visualEditorFixture.requests.length === 2`));
+  await evaluate(`visualEditorFixture.replies[0]({title:'过期草稿',steps:'旧步骤',assertion:'旧判据'});`);
+  assert.ok(await evaluate(`editorField('description').value === '第二份描述' && !editorField('title').value &&
+    visualNode('draft').disabled && visualNode('editor-status').textContent.includes('正在生成')`));
+  await evaluate(`visualEditorFixture.replies[1]({title:'新草稿',steps:'新步骤',assertion:'新判据'});`);
+  await until(() => evaluate(`editorField('title').value === '新草稿' && !visualNode('draft').disabled`), 'current model draft');
+  assert.deepEqual(await evaluate(`visualEditorFixture.requests.slice(0, 2).map(({action, description,current}) =>
+    ({action,description,current}))`), ['第一份描述','第二份描述'].map(description =>
+    ({action:'draft',description,current:{title:'',steps:'',assertion:''}})));
+
+  await evaluate(`visualNode('cancel').click(); visualChoose('custom-screen'); visualNode('definition').open = true;
+    visualNode('edit').click();`);
+  assert.equal(await evaluate(`editorField('title').value`),'已保存检查');
+  await evaluate(`writeField('title','修改检查'); visualNode('editor').requestSubmit(); visualNode('editor').requestSubmit();`);
+  assert.ok(await evaluate(`visualNode('create').disabled && visualNode('edit').disabled && visualNode('cancel').disabled &&
+    visualEditorFixture.requests.length === 3`));
+  assert.deepEqual(await evaluate(`(() => {
+    const {action,title,steps,assertion,case_id,version} = visualEditorFixture.requests.at(-1);
+    return {action,title,steps,assertion,case_id,version};
+  })()`), {action:'save',title:'修改检查',steps:'打开浏览器',assertion:'页面可加载',case_id:'custom-screen',version:'first-version'});
+  await evaluate(`visualEditorFixture.replies[2]({error:'用例已被更新'},409);`);
+  await until(() => evaluate(`visualNode('editor-status').textContent === '用例已被更新' && !visualNode('create').disabled`), 'revision conflict');
+  assert.equal(await evaluate(`editorField('title').value`),'修改检查');
+
+  await evaluate(`visualNode('cancel').click(); visualChoose('SCREEN'); visualNode('edit').click();
+    writeField('title','桌面检查副本'); visualNode('editor').requestSubmit();`);
+  assert.deepEqual(await evaluate(`(() => {
+    const {action,title,steps,assertion,case_id,version} = visualEditorFixture.requests.at(-1);
+    return [action,title,steps,assertion,case_id ?? null,version ?? null];
+  })()`), ['save','桌面检查副本','查看桌面','显示正常',null,null]);
+  await evaluate(`visualEditorFixture.replies[3]({id:'copy-screen',title:'桌面检查副本',steps:'查看桌面',assertion:'显示正常',
+    custom:true, version:'second-version', session:'desktop'});`);
+  await until(() => evaluate(`!visualNode('editor') && visualNode('case').value === 'copy-screen' &&
+    visualNode('definition').open && visualNode('steps').textContent === '查看桌面'`), 'saved copy selected in refreshed catalog');
+
+  await evaluate(`visualNode('create').click(); writeField('description','切换前的描述'); visualNode('draft').click();
+    document.getElementById('board-tests-local-tab').click(); visualNode('tab').click(); visualNode('create').click();
+    visualEditorFixture.replies[4]({title:'不应出现',steps:'旧步骤',assertion:'旧判据'});`);
+  assert.ok(await evaluate(`!editorField('description').value && !editorField('title').value &&
+    !visualNode('editor-status').textContent`));
+  await evaluate(`writeField('title','后台保存'); writeField('steps','检查窗口'); writeField('assertion','窗口出现');
+    visualNode('editor').requestSubmit(); document.getElementById('board-tests-local-tab').click();
+    visualNode('tab').click(); visualChoose('SCREEN');`);
+  assert.ok(await evaluate(`!visualNode('editor') && visualNode('create').disabled`));
+  await evaluate(`visualEditorFixture.replies[5]({id:'saved-late', title:'后台保存',steps:'检查窗口',assertion:'窗口出现',
+    custom:true, version:'third-version',session:'desktop'});`);
+  await until(() => evaluate(`visualNode('case').querySelector('option[value="saved-late"]') &&
+    !visualNode('create').disabled`), 'submitted save appears after switching views');
+  assert.equal(await evaluate(`visualNode('case').value`), 'SCREEN');
+  return {draft_cancel_and_stale_result:true, permission_and_revision_shape:true, save_conflict_recovery:true,
+    duplicate_submission_prevented:true, builtin_copy_and_catalog_refresh:true, stale_tab_result_ignored:true,
+    completed_save_refreshes_without_resetting_selection:true};
+};
