@@ -2,6 +2,7 @@
   'use strict';
   var UI = window.DeckLabUI, $ = UI.byId, fmt = UI.formatBytes, ago = UI.age, copyText = UI.copyText;
   var fetch = UI.fetch;
+  var renderTaskStatus = window.DeckLabTerminalTaskStatus.mount($('d-status'));
   function ownsInput(owner) { return owner && owner.scope !== 'board' && owner.actor === 'web' && owner.client_id === UI.clientId; }
   var boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
   var webUpdate = window.DeckLabWebUpdate.create(refreshAccess);
@@ -341,16 +342,11 @@
     if ($('d-term').scrollIntoView) $('d-term').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  function showTaskStatus(ctx, message, taskId) {
-    var status = $('d-status');
-    status.textContent = message;
-    if (!taskId) return;
-    var details = document.createElement('button');
-    details.type = 'button'; details.textContent = '任务详情';
-    details.addEventListener('click', function () {
+  function showTaskStatus(ctx, message, taskId, retry) {
+    var details = taskId ? function () {
       if (isCurrent(ctx)) diagnostics.task(ctx, taskId);
-    });
-    status.appendChild(details);
+    } : undefined;
+    renderTaskStatus(message, details, retry);
   }
 
   function recoverAdb(ctx, task) {
@@ -372,13 +368,9 @@
       switchSession(result.sid);
     } catch (error) {
       if (connectionCurrent(ctx, connection)) {
-        showTaskStatus(ctx, error.message, error.taskId);
-        if (!recoverFrom && boardRecoveryAuthorized && window.DeckLabTasks.adbRecoverable(error.task, ctx)) {
-          var recover = document.createElement('button'); recover.type = 'button';
-          recover.textContent = '重启 ADB 服务并重连';
-          recover.addEventListener('click', function () { recoverAdb(ctx, error.task); });
-          $('d-status').appendChild(recover);
-        }
+        var retry = !recoverFrom && boardRecoveryAuthorized && window.DeckLabTasks.adbRecoverable(error.task, ctx)
+          ? function () { if (connectionCurrent(ctx, connection)) recoverAdb(ctx, error.task); } : undefined;
+        showTaskStatus(ctx, error.message, error.taskId, retry);
       }
     } finally {
       ctx.adbConnecting = false;

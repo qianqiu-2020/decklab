@@ -67,7 +67,7 @@ class Element {
   emit(name, event = {type:name, target:this, currentTarget:this}) {
     for (const fn of this.events[name] || []) fn.call(this, event);
   }
-  click() { if (!this.disabled) this.emit('click', { type: 'click', stopPropagation() {} }); }
+  click() { if (!this.disabled) this.emit('click', { type: 'click', target:this, currentTarget:this, stopPropagation() {} }); }
   focus() {}
   scrollIntoView(options) { this.scrolled = options || true; }
   select() {}
@@ -1327,6 +1327,45 @@ test('ADB tabs open independent terminals on the selected USB board', async () =
   assert.equal(h.terminals.at(-1), terminal);
   assert.equal(tabs().filter(button => button.dataset.kind === 'adb').length, 0);
 });
+
+test('ADB status offers one authorized retry for the failed task on the current connection', async () => {
+  const failed = {id:'mock-adb-dropped', kind:'adb-connect', state:'failed', error:'USB ADB 已断开',
+    targets:[{serial:'SN-A', connection_id:'connection-A'}],
+    progress:{stages:[{phase:'adb-usb-transport-closed', endpoint:'01234567-abcd-efab-1234-0123456789ab'}]}};
+  for (const authorized of [false, true]) {
+    const h = await sshCredentialFixture();
+    h.take('/api/access').resolve({board_recovery_authorized:authorized});
+    await drain();
+    const buttons = () => h.get('d-status').children[0]?.children.filter(child => child.tagName === 'button') || [];
+    h.get('d-tabs').children.find(button => button.textContent === 'ADB').click();
+    h.take('/api/task-start').resolve({task:failed});
+    await drain();
+    assert.equal(buttons()[0].textContent, '任务详情');
+    if (!authorized) {
+      assert.equal(buttons().length, 1);
+      continue;
+    }
+    const recover = buttons()[1];
+    assert.equal(recover.textContent, '重启 ADB 服务并重连');
+    recover.click();
+    assert.match(h.get('d-status').textContent, /正在恢复 USB ADB/);
+    const retry = h.take('/api/task-start');
+    assert.equal(retry.body.recover_from, failed.id);
+    assert.equal(retry.body.serial, 'SN-A');
+    assert.equal(retry.body.connection_id, 'connection-A');
+    retry.resolve({task:{...failed, id:'mock-adb-retry'}});
+    await drain();
+    assert.equal(buttons().length, 1, 'an unsuccessful explicit retry cannot offer a loop');
+    const afterRetry = h.requests.length;
+    recover.click();
+    assert.equal(h.requests.length, afterRetry, 'the removed retry button is inert even on the same connection');
+    const stale = buttons()[0];
+    h.select('B');
+    const requests = h.requests.length;
+    stale.click(); recover.click();
+    assert.equal(h.requests.length, requests, 'detached status buttons cannot act on the new board');
+  }
+});
 function submitSshCredentials(h, user = 'ubuntu', password = 'private-ssh-password') {
   h.get('ssh-credentials-user').value = user;
   h.get('ssh-credentials-password').value = password;
@@ -1544,7 +1583,7 @@ test('SSH network failures and lost submissions do not ask for passwords or repl
     error: 'SSH 连接超时', result: null}});
   await drain();
   assert.notEqual(h.get('ssh-credentials-dialog').open, true);
-  h.get('d-status').children.find(child => child.textContent === '任务详情').click();
+  h.get('d-status').children[0].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task', request => request.url.includes('id=network-failure')).resolve({task: {
     id: 'network-failure', kind: 'ssh-connect', state: 'failed',
     progress: {phase: 'authenticating-ssh-saved', stages: [{phase: 'authenticating-ssh-saved',
