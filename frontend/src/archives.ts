@@ -124,6 +124,15 @@
     selectedBoot?: {id: string; date: string; reveal: boolean};
   }
   interface ArchiveDay {files: ArchiveFile[]; boots: BootLog[]}
+  interface CatalogDay extends ArchiveDay {date: string; open: boolean; populated: boolean}
+  interface CatalogView {
+    ctx: ArchiveContext;
+    connection?: string;
+    days: CatalogDay[];
+    selected?: ArchiveState['selectedBoot'];
+    filtering: boolean;
+    allowAliases: boolean;
+  }
   type AliasKind = 'boot' | 'file';
   interface AliasTarget {ctx: ArchiveContext; kind: AliasKind; name: string}
   type InputId = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-alias-name' | 'archive-filter'
@@ -183,18 +192,13 @@
     var positionSteps = Number(position.max) || 10000;
     var aliasDialog = $('archive-alias-dialog'), aliasTarget: AliasTarget | null = null;
     var bootMatches = $('boot-search-matches');
+    const catalogBox = $('d-logs'), captureBox = $('archive-connections');
+    let catalogView: CatalogView | null = null;
     function connectionQuery(ctx: ArchiveContext) {
       return !ctx.serial && ctx.archiveConnection ? '&archive_connection=' + encodeURIComponent(ctx.archiveConnection) : '';
     }
     function archiveName(ctx: ArchiveContext, name: string) {
       return !ctx.serial && ctx.archiveConnection ? ctx.archiveConnection + ':' + name : name;
-    }
-    function action(label: string, callback: () => void) {
-      var button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = label;
-      button.addEventListener('click', callback);
-      return button;
     }
     function linkedArchive(board: Pick<ArchiveContext, 'key' | 'serial'>): LinkedArchive | undefined {
       var params = new URLSearchParams((global.location?.hash || '').slice(1));
@@ -746,155 +750,164 @@
       if (current?.archiveBoots) renderArchive(current);
     }
 
-    function dailyFileRow(ctx: ArchiveContext, file: ArchiveFile, singleFile: boolean) {
-      var row = document.createElement('div'); row.className = 'log-row';
-      var url = '/api/log?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '')
-        + '&file=' + encodeURIComponent(file.name) + connectionQuery(ctx);
-      var open = document.createElement('button'); open.type = 'button';
-      open.textContent = file.alias || (singleFile ? '查看全天日志' : file.name);
-      if (file.alias || !singleFile) open.dataset.i18nIgnore = '';
-      open.title = file.name;
-      open.dataset.entry = 'file:' + file.name;
-      if (ctx.sid === 'log:' + archiveName(ctx, file.name)) open.setAttribute('aria-current', 'true');
-      var connection = ctx.archiveConnection;
-      open.addEventListener('click', function () {
-        if (isCurrent(ctx) && archiveState.connection === connection)
-          options.openArchive(ctx, archiveName(ctx, file.name), file.alias || '串口日志 · ' + archiveDate(file),
-            file.name === ctx.currentSerialLog ? url + '&tail=1' : url);
-      });
-      var size = document.createElement('span'); size.className = 'log-size'; size.textContent = fmt(file.size);
-      var download = document.createElement('a'); download.className = 'log-download';
-      download.dataset.entry = 'download:' + file.name;
-      download.href = url + '&download=1'; download.download = file.name; download.textContent = '下载';
-      row.appendChild(open); row.appendChild(size); row.appendChild(download);
-      if (ctx.serial && options.canEdit()) row.appendChild(action('别名', function () {
-        editAlias(ctx, 'file', file.name, file.alias);
-      }));
-      return row;
+    function canUseCatalog(view: CatalogView) {
+      return catalogView === view && isCurrent(view.ctx) && archiveState.connection === view.connection;
     }
 
-    function appendDayEntries(day: HTMLDetailsElement, ctx: ArchiveContext, date: string, entries: ArchiveDay) {
-      entries.files.forEach(function (file) {
-        day.appendChild(dailyFileRow(ctx, file, entries.files.length === 1));
-      });
-      var connection = ctx.archiveConnection;
-      entries.boots.forEach(function (boot) {
-        var row = document.createElement('div'); row.className = 'boot-entry';
-        var button = document.createElement('button'); button.type = 'button'; button.className = 'boot-row';
-        button.dataset.entry = 'boot:' + boot.id;
-        var selected = archiveState.selectedBoot;
-        if (ctx.sid === 'log:' + archiveName(ctx, boot.id)
-            && (selected?.id !== boot.id || selected.date === date)) button.setAttribute('aria-current', 'true');
-        var label = document.createElement('strong'); label.textContent = '启动 #' + boot.number;
-        if (boot.alias) { label.textContent += ' · ' + boot.alias; label.dataset.i18nIgnore = ''; }
-        var time = document.createElement('span');
-        time.textContent = bootStartDate(boot) === date ? (boot.started || '').slice(11)
-          : '跨日延续 · 起于 ' + (boot.started || '时间未知');
-        var marker = document.createElement('small'); marker.textContent = boot.marker || '';
-        marker.dataset.i18nIgnore = '';
-        button.appendChild(label); button.appendChild(time); button.appendChild(marker);
-        button.addEventListener('click', function () {
-          if (archiveState.connection === connection) openBootLog(ctx, Object.assign({date:date}, boot));
-        });
-        row.appendChild(button);
-        if (ctx.serial && options.canEdit()) row.appendChild(action('别名', function () {
-          editAlias(ctx, 'boot', boot.id, boot.alias);
-        }));
-        day.appendChild(row);
-      });
+    function CatalogFile({view, file, single}: {view: CatalogView; file: ArchiveFile; single: boolean}) {
+      const ctx = view.ctx;
+      const url = '/api/log?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '')
+        + '&file=' + encodeURIComponent(file.name) + connectionQuery(ctx);
+      const name = archiveName(ctx, file.name);
+      return h('div', {className:'log-row'},
+        h('button', {type:'button', title:file.name, 'data-entry':'file:' + file.name,
+          'data-i18n-ignore':file.alias || !single ? '' : undefined,
+          'aria-current':ctx.sid === 'log:' + name ? 'true' : undefined,
+          onClick:() => {
+            if (canUseCatalog(view)) options.openArchive(ctx, name, file.alias || '串口日志 · ' + archiveDate(file),
+              file.name === ctx.currentSerialLog ? url + '&tail=1' : url);
+          }}, file.alias || (single ? '查看全天日志' : file.name)),
+        h('span', {className:'log-size'}, fmt(file.size)),
+        h('a', {className:'log-download', 'data-entry':'download:' + file.name, href:url + '&download=1', download:file.name,
+          onClick:(event: MouseEvent) => { if (!canUseCatalog(view)) event.preventDefault(); }}, '下载'),
+        view.allowAliases && h('button', {type:'button', 'data-entry':'alias:file:' + file.name, onClick:() => {
+          if (canUseCatalog(view)) editAlias(ctx, 'file', file.name, file.alias);
+        }}, '别名'));
+    }
+
+    function CatalogBoot({view, date, boot}: {view: CatalogView; date: string; boot: BootLog}) {
+      const ctx = view.ctx, selected = view.selected;
+      const current = ctx.sid === 'log:' + archiveName(ctx, boot.id)
+        && (selected?.id !== boot.id || selected.date === date);
+      return h('div', {className:'boot-entry'},
+        h('button', {type:'button', className:'boot-row', 'data-entry':'boot:' + boot.id,
+          'aria-current':current ? 'true' : undefined, onClick:() => {
+            if (canUseCatalog(view)) openBootLog(ctx, {...boot, date});
+          }},
+        h('strong', {'data-i18n-ignore':boot.alias ? '' : undefined},
+          '启动 #' + boot.number + (boot.alias ? ' · ' + boot.alias : '')),
+        h('span', null, bootStartDate(boot) === date ? (boot.started || '').slice(11)
+          : '跨日延续 · 起于 ' + (boot.started || '时间未知')),
+        h('small', {'data-i18n-ignore':''}, boot.marker || '')),
+        view.allowAliases && h('button', {type:'button', 'data-entry':'alias:boot:' + boot.id, onClick:() => {
+          if (canUseCatalog(view)) editAlias(ctx, 'boot', boot.id, boot.alias);
+        }}, '别名'));
+    }
+
+    function CatalogDate({view, day}: {view: CatalogView; day: CatalogDay}) {
+      return h('details', {className:'archive-day', 'data-date':day.date,
+        // Native keyboard/pointer changes open before its queued toggle event.
+        // Read the property again when committing a refresh or revealing a match.
+        ref:(node: HTMLDetailsElement | null) => { if (node && node.open !== day.open) node.open = day.open; },
+        onToggle:(event: Event) => {
+          if (catalogView !== view) return;
+          const open = (event.currentTarget as HTMLDetailsElement).open;
+          if (day.open === open) return;
+          day.open = open;
+          day.populated ||= open;
+          paintCatalog(view);
+        }},
+      h('summary', {'aria-current':view.selected?.date === day.date ? 'true' : undefined}, day.date),
+      day.populated && day.files.map(file => h(CatalogFile, {key:file.name, view, file, single:day.files.length === 1})),
+      day.populated && day.boots.map(boot => h(CatalogBoot, {key:boot.id, view, date:day.date, boot})));
+    }
+
+    function paintCatalog(view: CatalogView) {
+      render(view.days.length ? h(Fragment, null, view.days.map(day => h(CatalogDate, {key:day.date, view, day})))
+        : view.filtering ? '没有匹配的归档日志' : '还没有串口日志文件', catalogBox);
+    }
+
+    function showCatalogMessage(message: string | null = null) {
+      catalogView = null;
+      render(message, catalogBox);
+    }
+
+    function CapturePicker({ctx}: {ctx: ArchiveContext}) {
+      return h('select', {'aria-label':'选择串口连接', value:ctx.archiveConnection || '',
+        onChange:(event: Event) => {
+          if (!isCurrent(ctx)) return;
+          archiveState.connection = (event.currentTarget as HTMLSelectElement).value;
+          clearBootSearch();
+          showCatalogMessage('正在读取日志…');
+          loadLogs();
+        }}, ctx.archiveConnections?.map(capture => h('option', {key:capture.id, value:capture.id},
+        (capture.current ? '当前连接' : '历史连接') + ' · '
+          + (capture.started || new Date(capture.last_seen * 1000).toLocaleString()) + ' · ' + fmt(capture.size))));
     }
 
     function renderArchive(ctx: ArchiveContext) {
       if (!isCurrent(ctx)) return;
-      var box = $('d-logs');
-      var selected = archiveState.selectedBoot;
+      let selected = archiveState.selectedBoot;
       if (selected && ctx.sid !== 'log:' + archiveName(ctx, selected.id)) selected = undefined;
-      var filter = $('archive-filter').value.trim().toLowerCase();
+      const filter = $('archive-filter').value.trim().toLowerCase();
       function matches(fields: (string | undefined)[]) { return !filter || fields.join(' ').toLowerCase().includes(filter); }
       const focused = document.activeElement as HTMLElement | null;
-      var focusedDay = focused?.closest?.<HTMLDetailsElement>('#d-logs .archive-day');
-      var previous = new Map(Array.from(box.children as HTMLCollectionOf<HTMLDetailsElement>,
-        day => [day.dataset.date, day.open]));
-      box.textContent = '';
-      var connections = $('archive-connections'); connections.textContent = '';
-      connections.hidden = !ctx.archiveConnections || !ctx.archiveConnections.length;
-      if (ctx.archiveConnections?.length) {
-        var captures = document.createElement('select'); captures.setAttribute('aria-label', '选择串口连接');
-        ctx.archiveConnections.forEach(function (capture) {
-          var option = document.createElement('option'); option.value = capture.id;
-          option.textContent = (capture.current ? '当前连接' : '历史连接') + ' · '
-            + (capture.started || new Date(capture.last_seen * 1000).toLocaleString()) + ' · ' + fmt(capture.size);
-          captures.appendChild(option);
-        });
-        captures.value = ctx.archiveConnection || '';
-        captures.addEventListener('change', function () {
-          if (!isCurrent(ctx)) return;
-          archiveState.connection = captures.value;
-          clearBootSearch(); $('d-logs').textContent = '正在读取日志…';
-          loadLogs();
-        });
-        connections.appendChild(captures);
-      }
-      var days = new Map<string, ArchiveDay>();
-      function entries(date: string) {
-        var day = days.get(date);
+      const focusedDate = focused?.closest?.<HTMLDetailsElement>('#d-logs .archive-day')?.dataset.date;
+      const expandedDates = new Map(Array.from(catalogBox.children as HTMLCollectionOf<HTMLDetailsElement>,
+        day => [day.dataset?.date, day.open]));
+      captureBox.hidden = !ctx.archiveConnections?.length;
+      render(captureBox.hidden ? null : h(CapturePicker, {ctx}), captureBox);
+
+      const entries = new Map<string, ArchiveDay>();
+      function archiveDay(date: string) {
+        let day = entries.get(date);
         if (!day) {
           day = {files: [], boots: []};
-          days.set(date, day);
+          entries.set(date, day);
         }
         return day;
       }
-      ctx.archiveFiles?.forEach(function (file) {
-        var date = archiveDate(file);
-        if (matches([file.alias, file.name, date])) entries(date).files.push(file);
+      ctx.archiveFiles?.forEach(file => {
+        const date = archiveDate(file);
+        if (matches([file.alias, file.name, date])) archiveDay(date).files.push(file);
       });
-      ctx.archiveBoots?.forEach(function (boot) {
-        var dates = boot.dates && boot.dates.length ? boot.dates : [bootStartDate(boot) || '日期未知'];
-        new Set(dates).forEach(function (date) {
+      ctx.archiveBoots?.forEach(boot => {
+        const dates = boot.dates?.length ? boot.dates : [bootStartDate(boot) || '日期未知'];
+        new Set(dates).forEach(date => {
           if ((selected?.id === boot.id && selected.date === date)
-              || matches([boot.alias, boot.started, boot.marker, date])) entries(date).boots.push(boot);
+              || matches([boot.alias, boot.started, boot.marker, date])) archiveDay(date).boots.push(boot);
         });
       });
-      var dates = Array.from(days.keys()).sort().reverse();
-      dates.forEach(function (date, index) {
-        var day = document.createElement('details'); day.className = 'archive-day'; day.dataset.date = date;
-        var current = selected?.date === date;
-        var reveal = current && selected?.reveal;
-        day.open = !!reveal || !!filter || (previous.get(date) ?? index === 0);
-        var summary = document.createElement('summary'); summary.textContent = date;
-        if (current) summary.setAttribute('aria-current', 'true');
-        day.appendChild(summary);
-        function populate() {
-          if (day.open && day.children.length === 1) appendDayEntries(day, ctx, date, entries(date));
-        }
-        populate();
-        day.addEventListener('toggle', populate);
-        box.appendChild(day);
-        if (reveal && selected) {
-          selected.reveal = false;
-          var row = day.querySelector('.boot-row[aria-current="true"]') || summary;
-          revealRow(row, 'nearest');
-        }
-        if (focused && focusedDay && focusedDay.dataset.date === date) {
-          var entry = Array.from(day.querySelectorAll<HTMLElement>('[data-entry]')).find(function (node) {
-            return node.dataset.entry === focused.dataset.entry;
-          });
-          (entry || summary).focus({preventScroll:true});
-        }
+      const days = Array.from(entries.keys()).sort().reverse().map((date, index): CatalogDay => {
+        const open = !!(selected?.reveal && selected.date === date) || !!filter || (expandedDates.get(date) ?? index === 0);
+        return {date, open, populated:open, ...archiveDay(date)};
       });
-      if (!dates.length) box.textContent = filter ? '没有匹配的归档日志' : '还没有串口日志文件';
+      const view: CatalogView = {ctx, connection:ctx.archiveConnection, days, selected,
+        filtering:!!filter, allowAliases:!!ctx.serial && options.canEdit()};
+      catalogView = view;
+      paintCatalog(view);
+      function findDay(date: string) {
+        return Array.from(catalogBox.children as HTMLCollectionOf<HTMLDetailsElement>).find(day => day.dataset?.date === date);
+      }
+      if (selected?.reveal) {
+        const day = findDay(selected.date);
+        if (day) {
+          selected.reveal = false;
+          const target = day.querySelector('.boot-row[aria-current="true"]') || day.querySelector('summary');
+          if (target) revealRow(target, 'nearest');
+        }
+      }
+      if (focused && focusedDate && document.activeElement !== focused) {
+        const day = findDay(focusedDate);
+        const entry = focused.dataset.entry && day && Array.from(day.querySelectorAll<HTMLElement>('[data-entry]'))
+          .find(node => node.dataset.entry === focused.dataset.entry);
+        (entry || day?.querySelector('summary'))?.focus({preventScroll:true});
+      }
     }
 
     function loadLogs() {
       var ctx = options.getView();
       if (!isCurrent(ctx)) return;
+      // Older asset shells clear the catalog themselves when selecting a board.
+      if (!catalogBox.firstChild) showCatalogMessage();
       if (archiveState.key !== ctx.key || archiveState.serial !== (ctx.serial || '')
           || archiveState.liveConnection !== ctx.connectionId) {
         archiveState = { key: ctx.key, serial: ctx.serial || '', connection: '',
           liveConnection: ctx.connectionId };
-        $('archive-connections').hidden = true; $('archive-connections').textContent = '';
+        captureBox.hidden = true;
+        render(null, captureBox);
         $('archive-filter').value = '';
-        $('d-logs').textContent = '';
+        showCatalogMessage();
         $('log-location').textContent = '';
       }
       var seq = ++ctx.logsSeq;
@@ -919,7 +932,7 @@
             ? 'logs/' + d.archive + '/' : '待识别连接的临时日志';
           renderArchive(ctx);
         }).catch(function (e) {
-          if (isCurrent(ctx) && seq === ctx.logsSeq) $('d-logs').textContent = '读取日志列表失败：' + errorMessage(e);
+          if (isCurrent(ctx) && seq === ctx.logsSeq) showCatalogMessage('读取日志列表失败：' + errorMessage(e));
         });
     }
 
@@ -992,7 +1005,8 @@
     aliasDialog.addEventListener('close', function () { if (!aliasDialog.open) aliasTarget = null; });
 
     return {
-      load: loadLogs, search: searchBootLogs, searchAll: searchAllBootLogs, clearSearch: clearBootSearch,
+      load: loadLogs, clearCatalog: showCatalogMessage,
+      search: searchBootLogs, searchAll: searchAllBootLogs, clearSearch: clearBootSearch,
       linkedArchive: linkedArchive, openCommand: openCommand,
       openPreview: openPreview, closePreview: closePreview, searchPreview: searchPreview, refreshPreview: refreshPreview,
       startRefresh: function () {

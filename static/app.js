@@ -394,7 +394,8 @@
     $('d-status').textContent = '';
     $('d-hint').hidden = true;
     $('d-in').value = '';
-    $('d-logs').textContent = '';
+    if (archives.clearCatalog) archives.clearCatalog();
+    else $('d-logs').textContent = '';
     sessionPage = 0; eventPage = 0;
     $('event-pager').hidden = $('activity-pager').hidden = true;
     // Let the shared log reach the browser before loading the auxiliary panels.

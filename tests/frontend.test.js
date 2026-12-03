@@ -37,6 +37,7 @@ class Element {
     };
   }
   set textContent(value) {
+    for (const child of this.children) child.parentNode = null;
     this._text = value; this.children = [];
     this._textNode = value ? { nodeType: 3, nodeValue: String(value) } : null;
   }
@@ -1746,8 +1747,12 @@ function archiveDay(h, index = 0) {
   return h.get('d-logs').children[index];
 }
 function expandDay(day) {
-  day.open = true; day.emit('toggle');
+  day.open = true; day.emit('toggle', {type:'toggle', currentTarget:day});
   return day;
+}
+function chooseArchiveCapture(picker, value) {
+  picker.value = value;
+  picker.emit('change', {type:'change', currentTarget:picker});
 }
 function dailyRow(day) {
   return day.children.find(row => row.className === 'log-row');
@@ -1819,7 +1824,7 @@ test('unidentified attachment captures have separate selectors, URLs and cached 
   const picker = h.get('archive-connections').children[0];
   assert.equal(picker.value, 'new');
   assert.ok(picker.children[1].textContent.includes('历史连接'));
-  picker.value = 'old'; picker.emit('change');
+  chooseArchiveCapture(picker, 'old');
   const oldRequest = h.take('/api/logs');
   assert.ok(oldRequest.url.includes('archive_connection=old'));
   oldRequest.resolve(result('old')); await drain();
@@ -1832,7 +1837,7 @@ test('unidentified attachment captures have separate selectors, URLs and cached 
   h.take('/api/logs').resolve(result('old')); await drain(); previous.flush();
   assert.equal(previous.parsed, 'previous');
   const oldPicker = h.get('archive-connections').children[0];
-  oldPicker.value = 'new'; oldPicker.emit('change');
+  chooseArchiveCapture(oldPicker, 'new');
   h.take('/api/logs').resolve(result('new')); await drain();
   row = dailyRow(archiveDay(h)); row.children[0].click();
   const current = h.terminals.at(-1);
@@ -1841,7 +1846,7 @@ test('unidentified attachment captures have separate selectors, URLs and cached 
   assert.equal(current.parsed, 'current');
   assert.equal(h.sends().length, 0);
   const stale = h.take('/api/logs');
-  h.select('B'); oldPicker.value = 'old'; oldPicker.emit('change');
+  h.select('B'); chooseArchiveCapture(oldPicker, 'old');
   assert.equal(h.get('archive-connections').hidden, true);
   h.take('/api/logs', r => r.url.includes('key=B')).resolve({key: 'B', serial: 'SN-B', files: []}); await drain();
   stale.resolve(result('new')); await drain();
@@ -2073,13 +2078,33 @@ test('refresh includes new boots and preserves collapsed dates', async () => {
   h.take('/api/logs').resolve({ key: 'A', files: [file], boots: [boot(1)] }); await drain();
   h.get('b-records').click();
   h.take('/api/logs').resolve({ key: 'A', files: [file], boots: [boot(1)] }); await drain();
-  assert.equal(bootRows(archiveDay(h)).length, 1);
-  archiveDay(h).open = false;
-  h.intervals.find(item => item.delay === 15000).fn();
-  h.take('/api/logs').resolve({ key: 'A', files: [file], boots: [boot(2), boot(1)] }); await drain();
   const day = archiveDay(h);
+  const firstBoot = bootRows(day)[0], summary = day.children[0], daily = dailyRow(day);
+  const refresh = h.intervals.find(item => item.delay === 15000).fn;
+  refresh();
+  h.take('/api/logs').resolve({key:'A', files:[file], boots:[boot(2), boot(1)]}); await drain();
+  assert.equal(archiveDay(h), day);
+  assert.equal(day.children[0], summary);
+  assert.equal(dailyRow(day), daily);
+  assert.equal(bootRows(day)[1], firstBoot);
+  day.open = false;
+  refresh();
+  h.take('/api/logs').resolve({key:'A', files:[file], boots:[boot(3), boot(2), boot(1)]}); await drain();
   assert.equal(day.open, false, 'refresh preserves a collapsed day');
-  assert.deepEqual(bootRows(expandDay(day)).map(row => row.children[0].textContent), ['启动 #2', '启动 #1']);
+  assert.deepEqual(bootRows(expandDay(day)).map(row => row.children[0].textContent), ['启动 #3', '启动 #2', '启动 #1']);
+});
+
+test('a shell that still clears the catalog lets the next fetch mount it again', async () => {
+  const h = await setup(); h.select('A');
+  const result = {key:'A', files:[{name:'serial-20261010.log', kind:'serial', size:100}]};
+  h.take('/api/logs').resolve(result); await drain();
+  const disconnected = archiveDay(h);
+  h.get('d-logs').textContent = '';
+  h.get('b-records').click();
+  h.take('/api/logs').resolve(result); await drain();
+  assert.deepEqual(h.get('d-logs').children.map(day => day.dataset.date), ['2026-10-10']);
+  assert.notEqual(archiveDay(h), disconnected);
+  assert.equal(disconnected.parentNode, null);
 });
 
 test('older log-list responses cannot replace a newer refresh', async () => {
