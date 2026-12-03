@@ -3653,6 +3653,45 @@ test('task diagnostics show original scope, uncertain outcome and recorded execu
   assert.match(h.get('diagnostics-body').textContent, /original-request.*结果未知.*previous.*执行经过.*发送探测命令/);
 });
 
+test('task diagnostic serial readbacks stay with their report after refreshing', async () => {
+  let copied;
+  const h = harness({execCommand() { copied = h.document.body.children.at(-1).value; return true; }});
+  h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+  await drain(); h.select('A');
+  const task = {id:'inspect', kind:'identify', state:'completed',
+    progress:{stages:[{phase:'sending-probe', at_ms:1700000000000, endpoint:'fixture endpoint'}]}};
+  h.take('/api/tasks').resolve({tasks:[task]});
+  await drain();
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task});
+  await drain();
+  const body = h.get('diagnostics-body');
+  const action = label => body.children.find(child => child.className === 'ft-actions')
+    .children.find(child => child.textContent === label);
+  action('复制脱敏摘要').click();
+  assert.match(copied, /identify · inspect[\s\S]*发送探测命令/);
+  assert.doesNotMatch(copied, /fixture endpoint/);
+  action('查看任务时段串口').click();
+  assert.equal(action('查看任务时段串口').disabled, true);
+  const old = h.take('/api/logs', request => request.url.includes('task_window=inspect'));
+  const scope = new URL(old.url, 'http://example.test').searchParams;
+  assert.equal(scope.get('key'), 'A');
+  assert.equal(scope.get('serial'), 'SN-A');
+  h.get('diagnostics-refresh').click();
+  h.take('/api/task').resolve({task});
+  await drain();
+  old.resolve({}, 502);
+  await drain();
+  assert.match(h.get('diagnostics-status').textContent, /读取时间/);
+  action('查看任务时段串口').click();
+  h.take('/api/logs', request => request.url.includes('task_window=inspect')).resolve({
+    from:1700000000, to:1700000300, data:'<board-output>\n', limited:true});
+  await drain();
+  assert.match(body.textContent, /只显示可读取的末段日志/);
+  assert.equal(body.children.find(child => child.tagName === 'pre').textContent, '<board-output>\n');
+  assert.equal(action('下载串口片段').tagName, 'button');
+});
+
 test('board control task details show controller confirmation independently from board evidence', async () => {
   const h = harness();
   h.take('/api/devices').resolve({devices: [{key: 'A', serial: 'SN-A', connection_id: 'current', alive: true}]});
