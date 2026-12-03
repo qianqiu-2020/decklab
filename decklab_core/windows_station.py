@@ -24,6 +24,7 @@ from .web_settings import SettingsError, WebSettings, _atomic
 
 RECEIPT = 'station-processes.json'
 RELOAD = 'station-web-reload.json'
+SHUTDOWN = 'station-shutdown.json'
 RESTART = 75
 LEGACY = '.windows-legacy-launch'
 
@@ -472,6 +473,8 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
         titanx = StationTitanX(Path(sys.executable).resolve().parent, base, link.connection)
     titanx_check = 0
     last_reload = None
+    last_shutdown = None
+    shutdown_lease = ExitStack()
     try:
         write_status(required=True)
         backend = start_backend()
@@ -514,6 +517,25 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
                 write_status(state='running' if web else 'web-exited', backend_pid=backend.pid)
             elif status is not None:
                 raise RuntimeError('Windows hardware process exited: %s' % status)
+
+            try:
+                shutdown = _read_record(base / SHUTDOWN)
+            except (OSError, ValueError):
+                shutdown = {}
+            shutdown_id = shutdown.get('id')
+            if (shutdown.get('run_id') == run_id and isinstance(shutdown_id, str)
+                    and len(shutdown_id) == 32 and shutdown_id != last_shutdown):
+                last_shutdown = shutdown_id
+                try:
+                    shutdown_lease.enter_context(_update_lease(link))
+                except (OSError, SettingsError, http.client.HTTPException) as error:
+                    write_status(shutdown_id=shutdown_id, shutdown_result='denied',
+                                 shutdown_error=str(error) if isinstance(error, SettingsError) else
+                                 '无法取得采集器的停止许可')
+                else:
+                    write_status(state='stopping', shutdown_id=shutdown_id, shutdown_result='accepted',
+                                 shutdown_error=None)
+                    break
 
             try:
                 request = _read_record(base / RELOAD)
@@ -567,10 +589,13 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             if titanx is not None:
                 titanx.close()
         finally:
-            _stop(web)
-            _stop(agent)
-            _stop(backend)
-            write_status(state='stopped', web_pid=None, agent_pid=None, backend_pid=None, titanx_state='inactive')
+            try:
+                _stop(web)
+                _stop(agent)
+                _stop(backend)
+                write_status(state='stopped', web_pid=None, agent_pid=None, backend_pid=None, titanx_state='inactive')
+            finally:
+                shutdown_lease.close()
 
 
 def _settings(base):
@@ -616,6 +641,41 @@ def reload_main(argv=None):
     base = Path(settings.effective()['environment']['BASE'])
     with CollectorLock(base / '.station-reload'):
         _reload(base, root)
+
+
+def stop_main(argv=None):
+    parser = argparse.ArgumentParser(description='Stop the current split station after its collector confirms it is idle')
+    parser.parse_args(argv)
+    base = Path(_settings(os.environ['DECKLAB_BASE']).effective()['environment']['BASE'])
+    try:
+        with CollectorLock(base / '.station-shutdown'):
+            _request_shutdown(base)
+    except (OSError, RuntimeError, ValueError) as error:
+        parser.exit(1, f'DeckLab station-stop: {error}\n')
+
+
+def _request_shutdown(base):
+    station = _read_record(base / RECEIPT)
+    state = station.get('state')
+    if state == 'stopped':
+        return
+    if state not in ('running', 'web-exited') or not station.get('backend_pid'):
+        raise RuntimeError('no ready split station')
+    run_id = station['run_id']
+    shutdown_id = secrets.token_hex(16)
+    _write_record(base / SHUTDOWN, {'id': shutdown_id, 'run_id': run_id})
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        current = _read_record(base / RECEIPT)
+        if current.get('run_id') != run_id:
+            raise RuntimeError('station was replaced while requesting shutdown')
+        if current.get('shutdown_id') == shutdown_id:
+            if current.get('shutdown_result') == 'denied':
+                raise RuntimeError(current.get('shutdown_error') or 'collector refused to stop')
+            if current.get('state') == 'stopped':
+                return
+        time.sleep(.1)
+    raise RuntimeError('station stop has not been confirmed; inspect the station process receipt')
 
 
 def _reload(base, root=None):

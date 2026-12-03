@@ -1,5 +1,6 @@
 from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import http.client
 from io import BytesIO
@@ -32,6 +33,64 @@ OWNER = 'windows-web-update-fixture'
 
 
 class WindowsWebUpdateTests(unittest.TestCase):
+    def test_shutdown_uses_the_current_collector_lease_through_child_cleanup(self):
+        from decklab_core import windows_station
+        from decklab_core.web_settings import SettingsError
+
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed), TemporaryDirectory() as directory:
+                parent = Path(directory)
+                base, runtime = parent / 'data', parent / 'processes'
+                base.mkdir()
+                runtime.mkdir()
+                options = Namespace(demo=None, bind='127.0.0.1', port=0, no_browser=True)
+                children = {'backend': Mock(pid=100), 'web': Mock(pid=101)}
+                children['backend'].poll.side_effect = (None, KeyboardInterrupt)
+                children['web'].poll.return_value = None
+                events = []
+                records = []
+                write = windows_station._write_record
+
+                def capture(path, record):
+                    write(path, record)
+                    if path == base / windows_station.RECEIPT:
+                        records.append(dict(record))
+                        if record['state'] == 'running' and not (base / windows_station.SHUTDOWN).exists():
+                            write(base / windows_station.SHUTDOWN,
+                                  {'run_id': record['run_id'], 'id': '0' * 32})
+
+                @contextmanager
+                def lease(_):
+                    if not allowed:
+                        raise SettingsError('board case running', 409)
+                    events.append('held')
+                    try:
+                        yield
+                    finally:
+                        events.append('released')
+
+                def stop(child):
+                    if child:
+                        events.append(child.pid)
+
+                with (patch.dict(os.environ, {'DECKLAB_STATIC': str(ROOT)}),
+                      patch.object(windows_station, '_write_record', side_effect=capture),
+                      patch.object(windows_station, '_update_lease', side_effect=lease),
+                      patch.object(windows_station, '_start', side_effect=lambda _, role, *_a, **_k: children[role]),
+                      patch.object(windows_station, '_ready'),
+                      patch.object(windows_station, '_stop', side_effect=stop),
+                      patch.object(windows_station.time, 'sleep')):
+                    windows_station._run_station(options, [], windows_station._settings(base), runtime, base)
+
+                if allowed:
+                    self.assertEqual(events, ['held', 101, 100, 'released'])
+                    self.assertEqual(records[-2]['state'], 'stopping')
+                    self.assertEqual(records[-1]['state'], 'stopped')
+                else:
+                    self.assertEqual(records[-2]['state'], 'running')
+                    self.assertEqual(records[-2]['shutdown_result'], 'denied')
+                    self.assertEqual(records[-2]['shutdown_error'], 'board case running')
+
     def test_noninteractive_split_station_can_update_only_the_web_component(self):
         server = SimpleNamespace()
         process = Mock()

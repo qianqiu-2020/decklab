@@ -45,11 +45,11 @@ if len(sys.argv) > 1 and sys.argv[1] == 'update-web':
     raise SystemExit(update_web(sys.argv[2:]))
 
 # The Windows station supervisor and its children dispatch before opening COM.
-if len(sys.argv) > 1 and sys.argv[1] in ('station', 'station-child', 'station-reload-web'):
+if len(sys.argv) > 1 and sys.argv[1] in ('station', 'station-child', 'station-reload-web', 'station-stop'):
     from decklab_core import windows_station
     role = sys.argv[1]
     method = {'station': windows_station.main, 'station-child': windows_station.child_main,
-              'station-reload-web': windows_station.reload_main}[role]
+              'station-reload-web': windows_station.reload_main, 'station-stop': windows_station.stop_main}[role]
     raise SystemExit(method(sys.argv[2:]))
 
 # A desktop worker shares the host interpreter without starting a COM collector.

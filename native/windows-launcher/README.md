@@ -35,3 +35,42 @@ x86_64-w64-mingw32-gcc -D_WIN32_WINNT=0x0a00 -std=c11 -Wall -Wextra -Werror -Wco
 在只有虚拟设备的 Windows 客体，从关闭 UAC 的管理员交互会话，在新建的测试目录运行测试。它记录进程的隔离桌面和匿名管道，并验证低权限子进程无法写入高完整性文件或父进程。用普通账号运行 `test_restricted_station.exe --ordinary`，确认现有用户不进入降权启动。日志为测试目录中的 `parent.txt` 和 `child.txt`。
 
 Microsoft API 文档见 [EnableLUA](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-gpsb/958053ae-5397-4f96-977f-b7700ee461ec)、[CreateRestrictedToken](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-createrestrictedtoken)、[CreateProcessAsUserW](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessasuserw) 和 [CreateWindowStationW](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowstationw)。
+
+## 独立的机器级安装
+
+现有 Inno 安装器仍提供原来的按用户安装。以下安装选项用于关闭 UAC 的管理员工位，也能由普通用户启动已安装的受保护工位。机器级入口独立于现有 Inno 发布和默认升级路径。
+
+### 构建签名交付目录
+
+在可信构建环境按上文编译命令，将测试入口换成 `machine_station.c`，输出 `DeckLabMachineLauncher.exe`。用同一发行版的 Windows 冻结包目录作为 Application。该目录需要包含完整文件清单及定稿的发行渠道、版本和安装配置。DataSchema 由发布方按整个工位持久化数据的兼容性维护。出现较新版才可读取的数据库结构时提高此值。
+
+```powershell
+.\Build-DeckLabMachinePayload.ps1 -Application C:\release\application -Launcher C:\release\DeckLabMachineLauncher.exe -CertificateThumbprint $publisherThumbprint -Profile complete -DataSchema 1 -Output C:\release\decklab-machine
+```
+
+构建器核验分发清单，再签名启动器、覆盖整个 payload 目录的 SHA-256 Windows 文件目录及管理脚本。它输出实际签名证书的 SHA-256。正式通道应通过可信的签名发布记录提供该值。构建器使用已经获准的签名证书和 Windows 信任配置。
+
+### 初次建立信任
+
+由 Windows 管理员或组织部署工具从受信任的发布渠道取得文件。用已有的受信任工具将签名管理脚本放在 x64 Program Files 的 `DeckLabMachine` 目录，把数据包的 `payload` 和 `payload.cat` 放在 Program Files 下 `DeckLabMachineStaging\<版本>` 的新目录。相关目录和文件应由 Administrators、SYSTEM 或 TrustedInstaller 拥有，普通用户只拥有读取和执行权限。禁止重解析点。部署工具应先建立目标访问控制，再创建文件。
+
+初次执行管理脚本前，在可信 Windows PowerShell 中，以 `-NoProfile` 启动并只加载系统自带模块。用 `Get-AuthenticodeSignature` 核实管理脚本的结果是 Valid，再计算其 `SignerCertificate.RawData` 的 SHA-256，与组织发布的已批准值比较。只有通过这两项检查，才从受保护目录运行管理脚本。签名链或明确批准的证书值缺失时保持现有安装。此流程不导入证书或改变 Windows 策略。
+
+工位需要已有的组织策略允许执行受信任的签名 PowerShell 脚本。若策略禁止执行，保留现有安装。独立启动器应从受保护安装入口启动。
+
+### 安装、使用和回滚
+
+在受保护目录使用 `Manage-DeckLabMachine.ps1`。以下命令中的路径、证书 SHA-256 和发行版取自已审核的交付记录。
+
+```powershell
+.\Manage-DeckLabMachine.ps1 -Action Install -SignerSha256 $approvedPublisher -Edition internal -Stage 'C:\Program Files\DeckLabMachineStaging\1.19.117'
+.\Manage-DeckLabMachine.ps1 -Action Start -SignerSha256 $approvedPublisher -DataDirectory 'D:\DeckLab\data'
+.\Manage-DeckLabMachine.ps1 -Action Stop -SignerSha256 $approvedPublisher -DataDirectory 'D:\DeckLab\data'
+.\Manage-DeckLabMachine.ps1 -Action Rollback -SignerSha256 $approvedPublisher
+```
+
+装新版本前，通过原有入口关闭当前采集器。后续使用 Stop 时，主管进程先从实际采集器取得停止许可，再按顺序关闭 Web、Agent 和采集器。存在占用或在途操作时，采集器会拒绝停机。Install 和 Rollback 检查受保护工位的实际可执行文件路径。仍有匹配进程时，保留当前选择。Start 要求原工位用户提供同一个绝对数据目录，并检查是否另有 DeckLab 进程，避免两个采集器同时打开串口。
+
+受保护目录中，每个版本独立存放。管理脚本在受保护副本上核对批准的 Authenticode 发布者、完整目录摘要、渠道及版本，再原子替换活动版本记录。回滚只允许已签名、同渠道且数据兼容的上一版本。整包切换不恢复数据库备份，也不覆盖日志或证书。切换完成后通过 Start 启动所选版本。安装文件移到版本新目录时，独立网页组件需要重新通过新版本兼容性检查。对同一已运行版本，现有的独立网页更新仍只替换 Web 进程。
+
+本机启动日志在原数据目录的 `station-bootstrap.log`。以 `station-processes.json` 及本机 HTTP/HTTPS 验证实际主管、采集器、Web 和 Agent 的运行情况。原生启动器自身的进程号不用于标识工位。此选项尚未接入现有普通版的 GitHub/Nexus 发布任务。
