@@ -100,24 +100,31 @@ class TitanXRuntime:
             self.stopping.wait(5 if self.state != 'failed' else 20)
 
 
-def start(executable_root, base, origin, grants, connect):
+def _runtime_executable(root):
     from .titanx_component import installed
-    root = Path(executable_root)
+
+    root = Path(root)
     try:
         installation = json.loads((root / 'installation.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return None
     if not isinstance(installation, dict):
         return None
-    executable = root / 'titanx' / 'edge.exe' if installation.get('titanx_worker') is True else installed(root, __version__)
-    if executable and executable.is_file():
+    if installation.get('titanx_worker') is True:
+        edge = root / 'titanx' / 'edge.exe'
+        return edge if edge.is_file() else None
+    return installed(root, __version__)
+
+
+def start(executable_root, base, origin, grants, connect):
+    executable = _runtime_executable(executable_root)
+    if executable is not None:
         return TitanXRuntime(executable, Path(base), origin, grants, connect).start()
     return None
 
 
 def addon_status(root, base):
-    from .titanx_component import installed
-    if not installed(root, __version__):
+    if _runtime_executable(root) is None:
         return None
     try:
         receipt = json.loads((Path(base) / 'station-processes.json').read_text(encoding='utf-8'))
@@ -128,19 +135,18 @@ def addon_status(root, base):
 
 
 class StationTitanX:
-    """Hold the addon worker in the supervisor while Windows Web is replaced."""
+    """Hold the TitanX worker in the supervisor while Windows Web is replaced."""
     def __init__(self, root, base, connect):
         self.root, self.base, self.connect = root, Path(base), connect
         self.grants = self.runtime = None
 
     def tick(self, origin):
-        from .titanx_component import installed
         if origin is None:
             if self.runtime is not None:
                 self.close()
             return 'inactive'
         if self.runtime is None:
-            edge = installed(self.root, __version__)
+            edge = _runtime_executable(self.root)
             if edge is None:
                 return 'inactive'
             try:

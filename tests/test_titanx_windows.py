@@ -105,6 +105,7 @@ class WindowsTitanXTests(unittest.TestCase):
                 patch.object(titanx_windows, 'AgentGrantStore') as grants, \
                 patch.object(titanx_windows, 'TitanXRuntime') as runtime:
             root = Path(directory)
+            (root / 'installation.json').write_text('{"profile":"station"}')
             origin = 'http://127.0.0.1:8898'
             connect = Mock()
             station = titanx_windows.StationTitanX(root, root, connect)
@@ -118,6 +119,45 @@ class WindowsTitanXTests(unittest.TestCase):
             runtime.assert_called_once_with(component.return_value, root, origin, grants.return_value, connect)
             worker.close.assert_not_called()
             self.assertEqual(station.tick(None), 'inactive')
+            worker.close.assert_called_once()
+            grants.return_value.close.assert_called_once()
+
+    def test_split_supervisor_reuses_bundled_worker_and_runtime_state(self):
+        with TemporaryDirectory() as directory, \
+                patch.object(titanx_component, 'installed') as component, \
+                patch.object(titanx_windows, 'AgentGrantStore') as grants, \
+                patch.object(titanx_windows, 'TitanXRuntime') as runtime:
+            root = Path(directory)
+            (root / 'installation.json').write_text('{"profile":"complete","titanx_worker":true}')
+            edge = root / 'titanx' / 'edge.exe'
+            edge.parent.mkdir()
+            base = root / 'data'
+            config = base / 'titanx' / 'edge.yaml'
+            config.parent.mkdir(parents=True)
+            config.write_bytes(b'fixture: preserve user configuration\n')
+            registry = base / 'registry.sqlite3'
+            registry.write_bytes(b'fixture: preserve existing registry')
+            origin = 'http://127.0.0.1:8898'
+            connect = Mock()
+            supervisor = titanx_windows.StationTitanX(root, base, connect)
+            self.assertEqual(supervisor.tick(origin), 'inactive')
+            grants.assert_not_called()
+            self.assertIsNone(titanx_windows.addon_status(root, base))
+
+            edge.write_bytes(fixture_pe(b'fixture bundled Edge'))
+            worker = runtime.return_value.start.return_value
+            worker.origin, worker.state = origin, 'active'
+            self.assertEqual(supervisor.tick(origin), 'active')
+            self.assertEqual(supervisor.tick(origin), 'active')
+            (base / 'station-processes.json').write_text('{"titanx_state":"active"}')
+            self.assertEqual(titanx_windows.addon_status(root, base).state, 'active')
+            runtime.assert_called_once_with(edge, base, origin, grants.return_value, connect)
+            component.assert_not_called()
+            worker.close.assert_not_called()
+            self.assertEqual(config.read_bytes(), b'fixture: preserve user configuration\n')
+            self.assertEqual(registry.read_bytes(), b'fixture: preserve existing registry')
+
+            supervisor.close()
             worker.close.assert_called_once()
             grants.return_value.close.assert_called_once()
 
