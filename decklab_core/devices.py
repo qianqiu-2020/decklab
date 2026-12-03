@@ -30,6 +30,7 @@ from .tasks import TaskManager, TaskError
 from .transfer_artifacts import TransferArtifacts
 from .hardware import HardwareBook
 from .serial_relay import is_reserved
+from . import uart_native
 
 class Manager:
     """设备发现 + 每个实际 tty 一个采集线程;旧线程退出后才转移所有权。"""
@@ -515,6 +516,14 @@ class Manager:
     @staticmethod
     def _matches(d):
         try:
+            matched = uart_native.linux_matches(BY_PATH, d.by_path, d.identity)
+            if matched is not None:
+                return matched
+        except uart_native.UartDiscoveryError:
+            # A discovery worker error does not disconnect an open UART. Verify
+            # the attachment directly before retaining or opening the reader.
+            pass
+        try:
             s = os.stat(os.path.join(BY_PATH, d.by_path))
             return (s.st_dev, s.st_ino, s.st_rdev) == d.identity
         except OSError:
@@ -614,13 +623,16 @@ class Manager:
             return {key: value[0] for key, value in found.items()}
 
     def _discover(self):
+        with self.lock:
+            existing = dict(self.devices)
+        found = uart_native.linux_snapshot(BY_PATH, existing)
+        if found is not None:
+            return found
         found = {}
         try:
             names = sorted(os.listdir(BY_PATH))
         except OSError:
             names = []
-        with self.lock:
-            existing = dict(self.devices)
         # 新 udev 会给同一 tty 多个别名;优先保留原锚点,按设备号去重。
         names.sort(key=lambda key: (key not in existing, key))
         seen = set()

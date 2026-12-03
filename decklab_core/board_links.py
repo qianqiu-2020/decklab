@@ -1,6 +1,7 @@
 """Board link components and their station-side operation handlers."""
 from typing import Callable, NamedTuple, TYPE_CHECKING
 
+from . import uart_native
 from .session_base import open_ssh_terminal, ssh_address
 
 if TYPE_CHECKING:
@@ -76,15 +77,17 @@ def _fastboot(ctx):
     return fastboot
 
 
+def _ssh_session_active(device):
+    with device.sessions_lock:
+        return any(getattr(session, 'kind', 'ssh') == 'ssh' and not getattr(session, 'closed', True)
+                   and getattr(session, 'fd', None) is not None for session in device.ssh_sessions.values())
+
+
 def _ssh(ctx):
     snapshot = ctx.snapshot
     info = snapshot.get('info') or {}
-    with ctx.device.sessions_lock:
-        active = any(getattr(session, 'kind', 'ssh') == 'ssh'
-                     and not getattr(session, 'closed', True) and getattr(session, 'fd', None) is not None
-                     for session in ctx.device.ssh_sessions.values())
     address = ssh_address(info)
-    if active:
+    if _ssh_session_active(ctx.device):
         state = 'connected'
     elif address and snapshot.get('alive') and info.get('sshd') in ('active', 'running'):
         state = 'observed'
@@ -185,8 +188,53 @@ def session_opener(action):
     return BOARD_LINK_ADAPTERS.sessions.get(action)
 
 
-def board_links(manager, device, snapshot, actor, flash_book, *, connection_only=False):
-    """Project existing collector observations. Never probe or interact with a board here."""
-    ctx = LinkContext(manager, device, snapshot, actor, flash_book)
-    adapters = (SERIAL_ATTACHMENT,) if connection_only or not snapshot.get('serial') else BOARD_LINK_ADAPTERS.adapters
+def _python_links(ctx, serial_only):
+    adapters = (SERIAL_ATTACHMENT,) if serial_only else BOARD_LINK_ADAPTERS.adapters
     return {adapter.key: {**adapter.observe(ctx), 'label': adapter.label} for adapter in adapters}
+
+
+def _link_evidence(ctx, serial_only):
+    snapshot, flash_book = ctx.snapshot, ctx.flash_book
+    wiring = snapshot['usb_wiring']
+    evidence = {'serial_only': serial_only, 'uart_alive': bool(snapshot.get('alive')),
+                'uart_known': bool(snapshot.get('last_dev')),
+                'uart_location': (wiring.get('serial') or {}).get('path') or snapshot.get('dev') or ''}
+    if serial_only:
+        return evidence
+
+    serial, store = snapshot['serial'], getattr(ctx.manager, 'store', None)
+    adb, flash = wiring.get('adb') or {}, wiring.get('flash') or {}
+    flash_state = flash.get('state') or ''
+    flash_configured = bool(flash_book and serial in flash_book.boards)
+    identity_error = bool(snapshot.get('identity_error'))
+    can_inspect_flash = flash_book is not None and not identity_error and flash_state != 'ambiguous'
+    flash_supported = bool(can_inspect_flash and flash_configured and flash_book.available(serial, ctx.actor)['supported'])
+    check_conflict = can_inspect_flash and (flash_supported or (not flash_configured and flash_state == 'verified'))
+    info, management = snapshot.get('info') or {}, snapshot.get('management') or {}
+    control = control_capabilities(ctx.manager, serial, ctx.actor)
+    evidence.update(adb_state=adb.get('state') or '', adb_location=adb.get('path') or '',
+                    flash_state=flash_state, flash_location=flash.get('path') or '',
+                    flash_available=flash_book is not None, flash_configured=flash_configured,
+                    flash_supported=flash_supported, identity_error=identity_error,
+                    identity_conflict=bool(check_conflict and store and store.has_conflict(serial)),
+                    ssh_active=_ssh_session_active(ctx.device), ssh_address=bool(ssh_address(info)),
+                    ssh_service=info.get('sshd') in ('active', 'running'),
+                    ssh_saved=bool((snapshot.get('ssh_settings') or {}).get('saved')),
+                    control_actions=control['actions'] if control['supported'] else [],
+                    control_providers=list(control['providers'].values()),
+                    management_reached=bool(management.get('provider') and management.get('reachable')))
+    return evidence
+
+
+def board_links_many(manager, devices_and_snapshots, actor, flash_book, *, connection_only=False):
+    """Project a scoped response from one batch of existing observations."""
+    contexts = [(LinkContext(manager, device, snapshot, actor, flash_book),
+                 bool(connection_only or not snapshot.get('serial'))) for device, snapshot in devices_and_snapshots]
+    binary = uart_native.station_gateway()
+    if binary is None:
+        return [_python_links(ctx, serial_only) for ctx, serial_only in contexts]
+    return uart_native.link_snapshots(binary, [_link_evidence(ctx, serial_only) for ctx, serial_only in contexts])
+
+
+def board_links(manager, device, snapshot, actor, flash_book, *, connection_only=False):
+    return board_links_many(manager, [(device, snapshot)], actor, flash_book, connection_only=connection_only)[0]

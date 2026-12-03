@@ -435,11 +435,13 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(200, self.manager.board_usage.history_window(serial, window))
 
         if route == '/api/devices':
-            from .board_links import board_links
+            from .board_links import board_links_many
             from .flash_tasks import configured_flash_book
+            from .uart_native import UartDiscoveryError
             from .usb_topology import device_wiring
             devices = self.manager.all_devices()
             devs = []
+            observations = []
             actor = self.headers.get('X-DeckLab-Actor') or 'web'
             connection_only = bool(self.headers.get('X-DeckLab-Connection'))
             try:
@@ -452,9 +454,14 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 if browser_archive and snapshot.get('serial') and snapshot.get('recent_output') == []:
                     snapshot['recent_output'] = device.archived_output(snapshot['serial'])
                 snapshot['usb_wiring'] = device_wiring(self.manager, device, snapshot)
-                snapshot['links'] = board_links(self.manager, device, snapshot, actor, book,
-                                                connection_only=connection_only)
                 devs.append(snapshot)
+                observations.append((device, snapshot))
+            try:
+                links = board_links_many(self.manager, observations, actor, book, connection_only=connection_only)
+            except UartDiscoveryError as error:
+                return self._json(503, {'error': str(error)})
+            for snapshot, board in zip(devs, links):
+                snapshot['links'] = board
             devs.sort(key=lambda x: x['key'])
             return self._json(200, {'devices': devs, 'by_path': BY_PATH,
                                     'storage': disk_status(LOG_ROOT, self.manager.maintenance.policy),

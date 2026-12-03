@@ -7,6 +7,7 @@ import time
 import serial
 from serial.tools import list_ports
 
+from . import uart_native
 from .devices import Manager
 
 
@@ -36,8 +37,12 @@ class WindowsManager(Manager):
         return tuple(entry['identity']) == identity
 
     def _discover(self):
+        ports = list(list_ports.comports())
+        found = uart_native.windows_snapshot(ports)
+        if found is not None:
+            return found
+        ports.sort(key=lambda item: item.device)
         found = {}
-        ports = sorted(list_ports.comports(), key=lambda item: item.device)
         keys = [port_key(port) for port in ports]
         for port, base_key in zip(ports, keys):
             # If topology cannot distinguish ports on one adapter, keep *all*
@@ -49,6 +54,13 @@ class WindowsManager(Manager):
     @staticmethod
     def _matches(device):
         ports = list(list_ports.comports())
+        try:
+            found = uart_native.windows_snapshot(ports)
+            if found is not None:
+                return found.get(device.by_path) == (device.dev, device.identity)
+        except uart_native.UartDiscoveryError:
+            # Keep the native COM reader available when the worker is restarting.
+            pass
         keys = [port_key(port) for port in ports]
         return any(port.device == device.dev
                    and device.by_path == (port.device if keys.count(key) > 1 else key)
