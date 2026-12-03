@@ -183,6 +183,8 @@ jobs:
         run: node tools/browser_device_order.js
       - name: Web configuration in an isolated hardware-free host
         run: node tools/settings_smoke.js
+      - name: Workstation registration, exclusive lease and task recovery after a center restart
+        run: python tools/test_fleet_station.py
       - name: NOR workspace in desktop and mobile browsers without hardware
         run: node tools/browser_nor_workspace.js dist/nor-workspace-browser
       - name: Real browser against the simulated host

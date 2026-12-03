@@ -23,6 +23,30 @@ python3 -m decklab_fleet --db "$db" serve
 --key /path/to/private-key.pem --public-origin https://fleet.example.test:8900`。
 备份该私有 SQLite 数据库，中心升级时使用原路径。
 
+### 在 Linux 登录账户下长期运行
+
+使用带 systemd 用户服务的工位时，将已经验收的中心包和仓库中的服务文件安装一次。
+下面的 `center_package` 指向本次下载的中心包。使用相同的数据库路径会保留已有节点、
+租约和回执；每次升级只需替换中心包并重启 `decklab-center.service`。
+
+```sh
+center_package=./decklab-center.pyz
+install -d -m 700 "$HOME/.local/share/decklab-fleet" "$HOME/.local/lib/decklab-center"
+install -d "$HOME/.config/systemd/user"
+install -m 644 "$center_package" "$HOME/.local/lib/decklab-center/center.pyz.next"
+mv "$HOME/.local/lib/decklab-center/center.pyz.next" "$HOME/.local/lib/decklab-center/center.pyz"
+install -m 644 packaging/decklab-center.service "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload
+systemctl --user enable --now decklab-center.service
+curl --fail http://127.0.0.1:8900/healthz
+```
+
+服务监听本机的 8900 端口。需要退出登录后持续运行时，用
+`loginctl show-user "$USER" -p Linger` 检查账户，服务器管理员可以用
+`loginctl enable-linger 用户名` 启用。通过可信 HTTPS 向团队提供同一中心时，
+将反向代理指向该回环服务，并按实际域名在服务的 `ExecStart` 中添加
+`--public-origin https://fleet.example.test`。工位升级与中心升级可以分别进行。
+
 ## 预填工位的中心地址
 
 工位管理员可以预填「系统配置 → 资源共享」中的中心地址。Linux 在 `/etc/decklab/decklab.env` 写入以下设置。标准 Ubuntu 工位重启 `decklab.service`，独立部署 Web 的节点重启 `decklab-web.service`。Windows 为运行 DeckLab 的用户或服务设置同名环境变量，CA 路径换成本机绝对路径，重新启动 DeckLab。

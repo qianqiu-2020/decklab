@@ -1,0 +1,13 @@
+[Unit]
+Description=DeckLab resource center
+
+[Service]
+Type=simple
+UMask=0077
+ExecStart=/usr/bin/python3 %h/.local/lib/decklab-center/center.pyz --db %h/.local/share/decklab-fleet/center.sqlite3 serve --bind 127.0.0.1 --port 8900
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
