@@ -116,6 +116,11 @@ function harness(options = {}) {
       const field = findId(recordsHeader, id);
       if (field) return field;
     }
+    if (id === 'd-activity' || id.startsWith('activity-') || id === 'd-events' || id.startsWith('event-')) {
+      const panel = id === 'd-events' || id.startsWith('event-') ? 'events' : 'sessions';
+      const field = findId(elements.get('record-panel-' + panel), id);
+      if (field) return field;
+    }
     if (id.startsWith('ia-')) {
       const field = findId(elements.get('identity-association-dialog'), id);
       if (field) return field;
@@ -2700,6 +2705,8 @@ test('SSH sessions and key events have independent bounded pages', async () => {
 
   h.get('activity-next').click();
   const sessionPage = h.take('/api/activity');
+  assert.equal(h.get('activity-page').textContent, '第 1 / 3 页 · 25 条');
+  assert.ok(h.get('activity-next').disabled && h.get('event-next').disabled);
   assert.ok(sessionPage.url.includes('session_offset=10'));
   assert.ok(sessionPage.url.includes('event_offset=0'));
   sessionPage.resolve({ sessions: sessions.slice(0, 3), session_total: 13,
@@ -2728,6 +2735,60 @@ test('ADB history selects USB sessions from the first page', async () => {
   await drain();
   assert.ok(h.get('d-activity').textContent.includes('ADB · USB'));
   assert.ok(!h.get('d-activity').textContent.includes('SSH'));
+});
+
+test('earlier history pages and their archive replies cannot replace a later filter or selected board', async () => {
+  const h = await setup(); h.select('A');
+  const row = {sid:'ssh-old', started:1, status:'closed', title:'old SSH'};
+  h.take('/api/logs').resolve({files:[]});
+  h.take('/api/activity').resolve({sessions:[row], events:[]}); await drain();
+  h.get('d-activity').children[0].children.at(-1).click();
+  const oldFiles = h.take('/api/logs');
+  const filter = h.get('activity-kind');
+  filter.value = 'ssh'; filter.emit('change');
+  const oldPage = h.take('/api/activity');
+  filter.value = 'adb'; filter.emit('change');
+  const newPage = h.take('/api/activity');
+  newPage.resolve({sessions:[{sid:'adb2', title:'new selection', started:2, status:'closed'}]}); await drain();
+  oldPage.resolve({sessions:[row]});
+  oldFiles.resolve({files:[{name:'ssh-ssh-old-20260921.log'}]}); await drain();
+  assert.ok(h.get('d-activity').textContent.includes('new selection'));
+  assert.ok(!h.get('d-tabs').textContent.includes('SSH 记录'));
+  h.get('d-activity').children[0].children.at(-1).click();
+  const adbFiles = h.take('/api/logs');
+  h.select('B');
+  const nextBoard = h.take('/api/activity', r => r.url.includes('key=B'));
+  assert.ok(nextBoard.url.includes('session_kind=adb') && nextBoard.url.includes('session_offset=0'));
+  adbFiles.resolve({files:[{name:'adb-adb2-20260921.log'}]});
+  nextBoard.resolve({error:'rejected'}); await drain();
+  assert.ok(h.get('d-activity').textContent.includes('rejected') && h.get('d-events').textContent.includes('rejected'));
+  assert.ok(h.get('activity-pager').hidden && h.get('event-pager').hidden);
+  assert.equal(h.requests.filter(r => r.url.startsWith('/api/log?')).length,0);
+});
+
+test('same-connection history refresh preserves the day chooser, replacement hardware invalidates its action', async () => {
+  const h = await sshCredentialFixture();
+  const row = {sid:'ssh-days',started:1,status:'closed'};
+  h.take('/api/logs').resolve({files:[]});
+  h.take('/api/activity').resolve({sessions:[row]}); await drain();
+  h.get('d-activity').children[0].children.at(-1).click();
+  const archive = h.take('/api/logs');
+  for (const [index, connection] of ['connection-A', 'replacement-A'].entries()) {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:sshBoards(connection)}); await drain();
+    if (index === 0) {
+      h.take('/api/activity').resolve({sessions:[row]}); await drain();
+      archive.resolve({files:['20260920','20260921'].map(d => ({name:'ssh-ssh-days-' + d + '.log'}))});
+      await drain();
+      assert.ok(h.get('d-activity').textContent.includes('2026-09-21'));
+    } else {
+      const date = h.get('d-activity').children[0].children[0].children.at(-1).children[0];
+      date.click(); await drain();
+      assert.equal(h.requests.filter(r => r.url.startsWith('/api/log?')).length, 0);
+      h.take('/api/activity').resolve({sessions:[]}); await drain();
+      assert.ok(h.get('d-activity').textContent.includes('尚无终端会话记录'));
+    }
+  }
 });
 
 test('completed SSH transcript opens in a read-only terminal tab', async () => {

@@ -5,86 +5,6 @@
     const global = browser;
     const { h, render, Fragment } = global.preact;
     const { byId: $, fetch } = global.DeckLabUI;
-    const activityStates = new Map([['active', '已连接'], ['closed', '已关闭'], ['completed', '已完成'],
-        ['interrupted', '已中断'], ['unknown', '结果未知']]);
-    const actionNames = new Map([
-        ['desktop-adb', '远程桌面 · ADB'], ['desktop-connection', '远程桌面 · 连接决策'],
-        ['identified', '识别完成'], ['identify', '识别请求'], ['identity-promoted', '身份升级'],
-        ['identity-corrected', '身份更正'], ['identity-confirmed', '身份确认'], ['identity-conflict-resolved', '解除身份冲突'],
-        ['boot-marker-initialized', '初始化 /boot 标记'], ['rescue', '串口自愈'], ['ssh-enable', '启用 SSH'],
-        ['session-takeover', '人工介入终端'], ['ssh-auto-config', '自动配置 SSH'], ['switch-armed', '准备更换设备'],
-        ['session-release', '释放终端控制权'],
-    ]);
-    function ActivityMeta({ timestamp, actor, result }) {
-        return h('div', { className: 'activity-meta' }, h('span', { className: 'actor' }, actor?.startsWith('device-agent/') ? '设备助手' : actor || 'service'), h('span', null, ' · ' + new Date(timestamp * 1000).toLocaleString(document.documentElement.lang || undefined)
-            + (result ? ' · ' + result : '')));
-    }
-    class ActivityRow extends global.preact.Component {
-        constructor() {
-            super(...arguments);
-            this.state = { pending: false };
-            this.firstDay = global.preact.createRef();
-            this.opening = false;
-        }
-        componentDidUpdate(_previous, previous) {
-            if (this.state.days !== previous.days)
-                this.firstDay.current?.focus();
-        }
-        async open(kind, prefix, label) {
-            const { entry, actions } = this.props;
-            if (entry.status === 'active') {
-                actions.openLive(entry, kind);
-                return;
-            }
-            if (!actions.isCurrent() || this.opening)
-                return;
-            this.opening = true;
-            this.setState({ pending: true });
-            try {
-                const files = await actions.loadFiles();
-                if (!actions.isCurrent())
-                    return;
-                const days = files.filter(file => file.startsWith(prefix) && /^\d{8}\.log$/.test(file.slice(prefix.length)))
-                    .sort().reverse();
-                if (days.length === 1)
-                    actions.openArchive(days[0], label);
-                else
-                    this.setState({ days });
-            }
-            catch (error) {
-                if (!actions.isCurrent())
-                    return;
-                this.opening = false;
-                this.setState({ pending: false });
-                actions.fail(error);
-            }
-        }
-        render({ entry, actions }, { pending, days }) {
-            const kind = entry.sid.startsWith('adb') ? 'adb' : 'ssh';
-            const prefix = kind + '-' + entry.sid + '-';
-            const label = kind.toUpperCase() + ' 记录 · ' + (entry.actor || entry.sid);
-            const target = entry.title === 'USB ADB' ? entry.ip || entry.sid : entry.title || entry.ip || entry.sid;
-            const status = activityStates.get(entry.status || '') || entry.status || '';
-            const result = status + (Number.isInteger(entry.exit_code) ? ' · 退出码 ' + entry.exit_code : '');
-            return h('div', { className: 'activity-row' }, h('div', { className: 'activity-main' }, h('code', null, kind.toUpperCase() + ' · ' + target), h(ActivityMeta, { timestamp: entry.started, actor: entry.actor, result }), pending ? h('div', { className: 'activity-files', role: 'status' }, days
-                ? days.length ? days.map((file, index) => {
-                    const date = file.slice(prefix.length, -4).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-                    return h('button', { type: 'button', key: file, ref: index === 0 ? this.firstDay : undefined,
-                        onClick: () => { if (actions.isCurrent())
-                            actions.openArchive(file, label + ' · ' + date); } }, date);
-                }) : '该会话没有可用日志' : null) : null), h('button', { type: 'button', disabled: pending, hidden: !!days?.length, onClick: () => this.open(kind, prefix, label) }, entry.status === 'active' ? '实时查看' : '查看记录'));
-        }
-    }
-    function renderActivity(page) {
-        if (!page || typeof page === 'string') {
-            const message = page || null;
-            render(message, $('d-activity'));
-            render(message, $('d-events'));
-            return;
-        }
-        render(page.sessions.length ? page.sessions.map(entry => h(ActivityRow, { key: page.revision + ':' + entry.sid, entry, actions: page.actions })) : '尚无终端会话记录', $('d-activity'));
-        render(page.events.length ? page.events.map((entry, index) => h('div', { className: 'activity-row', key: index }, h('div', { className: 'activity-main' }, h('strong', null, actionNames.get(entry.action) || entry.action), h(ActivityMeta, { timestamp: entry.ts, actor: entry.actor }), entry.detail ? h('code', null, entry.detail) : null))) : '尚无关键操作记录', $('d-events'));
-    }
     const button = (id) => $(id);
     function shared(kind) { return kind === 'adb' || kind === 'ssh'; }
     function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
@@ -511,7 +431,7 @@
         });
         return { renderTabs, renderControls, controllerName, takenOver: (sid) => takenOver.has(sid) };
     }
-    global.DeckLabTerminalSessions = { create, createSsh, renderActivity };
+    global.DeckLabTerminalSessions = { create, createSsh };
 })(window);
 
 "use strict";
@@ -651,4 +571,199 @@
         return { refresh };
     }
     Object.assign(browser, { DeckLabTerminalInputOwner: { create } });
+})(window);
+
+"use strict";
+(function (browser) {
+    'use strict';
+    const global = browser;
+    const { h, render, Fragment } = global.preact;
+    const { byId: $, fetch } = global.DeckLabUI;
+    function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
+    const activityStates = new Map([['active', '已连接'], ['closed', '已关闭'], ['completed', '已完成'],
+        ['interrupted', '已中断'], ['unknown', '结果未知']]);
+    const actionNames = new Map([
+        ['desktop-adb', '远程桌面 · ADB'], ['desktop-connection', '远程桌面 · 连接决策'],
+        ['identified', '识别完成'], ['identify', '识别请求'], ['identity-promoted', '身份升级'],
+        ['identity-corrected', '身份更正'], ['identity-confirmed', '身份确认'], ['identity-conflict-resolved', '解除身份冲突'],
+        ['boot-marker-initialized', '初始化 /boot 标记'], ['rescue', '串口自愈'], ['ssh-enable', '启用 SSH'],
+        ['session-takeover', '人工介入终端'], ['ssh-auto-config', '自动配置 SSH'], ['switch-armed', '准备更换设备'],
+        ['session-release', '释放终端控制权'],
+    ]);
+    function ActivityMeta({ timestamp, actor, result }) {
+        return h('div', { className: 'activity-meta' }, h('span', { className: 'actor' }, actor?.startsWith('device-agent/') ? '设备助手' : actor || 'service'), h('span', null, ' · ' + new Date(timestamp * 1000).toLocaleString(document.documentElement.lang || undefined)
+            + (result ? ' · ' + result : '')));
+    }
+    class ActivityRow extends global.preact.Component {
+        constructor() {
+            super(...arguments);
+            this.state = { pending: false };
+            this.firstDay = global.preact.createRef();
+            this.opening = false;
+            this.mounted = true;
+        }
+        componentWillUnmount() { this.mounted = false; }
+        componentDidUpdate(_previous, previous) {
+            if (this.state.days !== previous.days)
+                this.firstDay.current?.focus();
+        }
+        async open(kind, prefix, label) {
+            const { entry, actions } = this.props;
+            if (!this.mounted || !actions.isCurrent() || this.opening)
+                return;
+            if (entry.status === 'active') {
+                actions.openLive(entry, kind);
+                return;
+            }
+            this.opening = true;
+            this.setState({ pending: true });
+            try {
+                const files = await actions.loadFiles();
+                if (!this.mounted || !actions.isCurrent())
+                    return;
+                const days = files.filter(file => file.startsWith(prefix) && /^\d{8}\.log$/.test(file.slice(prefix.length)))
+                    .sort().reverse();
+                if (days.length === 1)
+                    actions.openArchive(days[0], label);
+                else
+                    this.setState({ days });
+            }
+            catch (error) {
+                if (!this.mounted || !actions.isCurrent())
+                    return;
+                this.opening = false;
+                this.setState({ pending: false });
+                actions.fail(error);
+            }
+        }
+        render({ entry, actions }, { pending, days }) {
+            const kind = entry.sid.startsWith('adb') ? 'adb' : 'ssh';
+            const prefix = kind + '-' + entry.sid + '-';
+            const label = kind.toUpperCase() + ' 记录 · ' + (entry.actor || entry.sid);
+            const target = entry.title === 'USB ADB' ? entry.ip || entry.sid : entry.title || entry.ip || entry.sid;
+            const status = activityStates.get(entry.status || '') || entry.status || '';
+            const result = status + (Number.isInteger(entry.exit_code) ? ' · 退出码 ' + entry.exit_code : '');
+            return h('div', { className: 'activity-row' }, h('div', { className: 'activity-main' }, h('code', null, kind.toUpperCase() + ' · ' + target), h(ActivityMeta, { timestamp: entry.started, actor: entry.actor, result }), pending ? h('div', { className: 'activity-files', role: 'status' }, days
+                ? days.length ? days.map((file, index) => {
+                    const date = file.slice(prefix.length, -4).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+                    return h('button', { type: 'button', key: file, ref: index === 0 ? this.firstDay : undefined,
+                        onClick: () => { if (this.mounted && actions.isCurrent())
+                            actions.openArchive(file, label + ' · ' + date); } }, date);
+                }) : '该会话没有可用日志' : null) : null), h('button', { type: 'button', disabled: pending, hidden: !!days?.length, onClick: () => this.open(kind, prefix, label) }, entry.status === 'active' ? '实时查看' : '查看记录'));
+        }
+    }
+    const activityPageSize = 10;
+    function activityRows(panel, page) {
+        if (!page || typeof page === 'string')
+            return page || null;
+        if (panel === 'sessions')
+            return page.sessions.length ? page.sessions.map(entry => h(ActivityRow, { key: page.revision + ':' + entry.status + ':' + entry.sid, entry, actions: page.actions })) : '尚无终端会话记录';
+        return page.events.length ? page.events.map((entry, index) => h('div', { className: 'activity-row', key: index }, h('div', { className: 'activity-main' }, h('strong', null, actionNames.get(entry.action) || entry.action), h(ActivityMeta, { timestamp: entry.ts, actor: entry.actor }), entry.detail ? h('code', null, entry.detail) : null))) : '尚无关键操作记录';
+    }
+    // Older app.js calls this entry point with its own paging controls.
+    function renderActivity(page) {
+        render(activityRows('sessions', page), $('d-activity'));
+        render(activityRows('events', page), $('d-events'));
+    }
+    function HistoryPanel({ panel, content, filter, page, total, pending, setFilter, move }) {
+        const sessions = panel === 'sessions';
+        const prefix = sessions ? 'activity' : 'event';
+        const count = content && typeof content !== 'string' ? content[panel].length : 0;
+        const pages = Math.max(1, Math.ceil(total / activityPageSize));
+        return h(Fragment, null, sessions ? h('label', null, '连接方式 ', h('select', { id: 'activity-kind', value: filter,
+            onChange: (e) => {
+                const kind = e.currentTarget.value;
+                if (kind === '' || kind === 'adb' || kind === 'ssh')
+                    setFilter(kind);
+            } }, h('option', { value: '' }, '全部'), h('option', { value: 'adb' }, 'USB ADB'), h('option', { value: 'ssh' }, 'SSH'))) : null, h('div', { id: sessions ? 'd-activity' : 'd-events', className: 'activity' }, activityRows(panel, content)), h('div', { className: 'pager', id: prefix + '-pager', hidden: !content || typeof content === 'string' || (pages === 1 && page === 0) }, h('button', { type: 'button', id: prefix + '-prev', disabled: pending || page === 0, onClick: () => move(panel, -1) }, '较新'), h('span', { id: prefix + '-page' }, '第 ' + (page + 1) + ' / ' + pages + ' 页 · ' + total + ' 条'), h('button', { type: 'button', id: prefix + '-next', disabled: pending || page * activityPageSize + count >= total,
+            onClick: () => move(panel, 1) }, '更早')));
+    }
+    function createActivity(options) {
+        const panels = { sessions: $('record-panel-sessions'), events: $('record-panel-events') };
+        const names = ['sessions', 'events'];
+        const page = { sessions: 0, events: 0 };
+        let shown = { ...page };
+        let total = { sessions: 0, events: 0 };
+        let content;
+        let filter = '';
+        let sequence = 0, selection = 0, pending = false;
+        function draw() {
+            for (const panel of names)
+                render(h(HistoryPanel, { panel, content, filter, page: shown[panel],
+                    total: total[panel], pending, setFilter, move }), panels[panel]);
+        }
+        function reset() {
+            selection++;
+            sequence++;
+            pending = false;
+            page.sessions = page.events = 0;
+            shown = { ...page };
+            total = { sessions: 0, events: 0 };
+            content = undefined;
+            draw();
+        }
+        function setFilter(kind) {
+            selection++;
+            filter = kind;
+            page.sessions = 0;
+            void load();
+        }
+        function move(panel, delta) {
+            selection++;
+            page[panel] += delta;
+            void load();
+        }
+        async function load() {
+            const view = options.current();
+            if (!view || !options.isCurrent(view))
+                return;
+            const request = ++sequence;
+            const { key, serial, connectionId } = view;
+            const attachment = options.connection(view), selected = selection;
+            const current = () => selected === selection && options.isCurrent(view) && view.key === key
+                && view.serial === serial && view.connectionId === connectionId && options.connection(view) === attachment;
+            const scope = '?key=' + encodeURIComponent(key) + '&serial=' + encodeURIComponent(serial || '');
+            pending = true;
+            draw();
+            try {
+                const response = await fetch('/api/activity' + scope + (filter ? '&session_kind=' + filter : '')
+                    + '&session_offset=' + page.sessions * activityPageSize + '&event_offset=' + page.events * activityPageSize
+                    + '&limit=' + activityPageSize);
+                const data = await response.json();
+                if (request !== sequence || !current())
+                    return;
+                if (!Array.isArray(data.sessions) || (data.events != null && !Array.isArray(data.events))) {
+                    throw new Error(data.error || '返回数据不完整');
+                }
+                const events = data.events || [];
+                shown = { ...page };
+                total = { sessions: data.session_total ?? data.sessions.length, events: data.event_total ?? events.length };
+                content = { sessions: data.sessions, events, revision: JSON.stringify([view.gen, attachment, selection]), actions: {
+                        isCurrent: current, openLive: options.openLive,
+                        async loadFiles() {
+                            const response = await fetch('/api/logs' + scope);
+                            const logs = await response.json();
+                            if (!Array.isArray(logs.files))
+                                throw new Error(logs.error || '返回数据不完整');
+                            return logs.files.map(file => file.name);
+                        },
+                        openArchive: (file, label) => options.openArchive(view, file, label),
+                        fail: error => { $('d-status').textContent = '读取归档失败：' + errorMessage(error); }
+                    } };
+            }
+            catch (error) {
+                if (request !== sequence || !current())
+                    return;
+                content = '读取记录失败：' + errorMessage(error);
+            }
+            pending = false;
+            draw();
+        }
+        // Keep the server-rendered panel elements, their tab roles and IDs on older HTML.
+        for (const panel of names)
+            panels[panel].textContent = '';
+        draw();
+        return { load, reset };
+    }
+    Object.assign(global.DeckLabTerminalSessions, { createActivity, renderActivity });
 })(window);

@@ -33,7 +33,6 @@
   }
   var curSid = 'serial';              // serial、sshN 或本地只读 log:* 标签
   var sessions = [{ sid: 'serial', kind: 'serial' }];
-  var sessionPage = 0, eventPage = 0;
   var records = window.DeckLabTerminalRecords.create({
     logs: function () { loadLogs(); },
     sessions: loadActivity, events: loadActivity,
@@ -46,7 +45,6 @@
     },
     commands: function () { loadCommands(true); }
   });
-  var ACTIVITY_PAGE_SIZE = 10;
   var terminalSessions = window.DeckLabTerminalSessions.create({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
@@ -59,7 +57,16 @@
     loadSessions: loadSessions, resize: function () { terminalView.resize(); }
   });
   var renderTabs = terminalSessions.renderTabs, terminalControllerName = terminalSessions.controllerName;
-  var renderActivity = window.DeckLabTerminalSessions.renderActivity;
+  var activityHistory = window.DeckLabTerminalSessions.createActivity({
+    current: function () { return terminalView.current; },
+    isCurrent: function (ctx) { return isCurrent(ctx); },
+    connection: function (ctx) { var board = deviceDirectory.find(ctx.key); return board && board.connection_id; },
+    openLive: function (entry, kind) {
+      if (!sessions.some(function (s) { return s.sid === entry.sid; })) sessions.push(Object.assign({kind:kind}, entry));
+      switchSession(entry.sid);
+    },
+    openArchive: openArchivedLog
+  });
   var deviceDirectory = window.DeckLabDevices.create({
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
@@ -405,11 +412,9 @@
     $('d-in').value = '';
     if (archives.clearCatalog) archives.clearCatalog();
     else $('d-logs').textContent = '';
-    sessionPage = 0; eventPage = 0;
-    $('event-pager').hidden = $('activity-pager').hidden = true;
     // Let the shared log reach the browser before loading the auxiliary panels.
     if (archived) loadArchivedLog(ctx, archived);
-    renderActivity();
+    activityHistory.reset();
     terminalNavigation.renderFrequent('');
     loadActivity();
     taskUI.refresh();
@@ -662,62 +667,7 @@
     loadCommandHistory(commandHistoryOffset + commandHistoryPageSize);
   });
 
-  function setPager(prefix, page, total, count) {
-    var pages = Math.max(1, Math.ceil(total / ACTIVITY_PAGE_SIZE));
-    $(prefix + '-pager').hidden = pages === 1 && page === 0;
-    $(prefix + '-page').textContent = '第 ' + (page + 1) + ' / ' + pages + ' 页 · ' + total + ' 条';
-    $(prefix + '-prev').disabled = page === 0;
-    $(prefix + '-next').disabled = (page * ACTIVITY_PAGE_SIZE + count) >= total;
-  }
-
-  function loadActivity() {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx)) return;
-    var seq = ++ctx.activitySeq;
-    ['activity-prev', 'activity-next', 'event-prev', 'event-next'].forEach(function (id) {
-      $(id).disabled = true;
-    });
-    var sessionOffset = sessionPage * ACTIVITY_PAGE_SIZE;
-    var eventOffset = eventPage * ACTIVITY_PAGE_SIZE;
-    fetch('/api/activity?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '')
-      + ($('activity-kind').value ? '&session_kind=' + encodeURIComponent($('activity-kind').value) : '')
-      + '&session_offset=' + sessionOffset + '&event_offset=' + eventOffset + '&limit=' + ACTIVITY_PAGE_SIZE)
-      .then(function (r) { return r.json(); }).then(function (d) {
-        if (!isCurrent(ctx) || seq !== ctx.activitySeq) return;
-        if (!Array.isArray(d.sessions)) throw new Error(d.error || '返回数据不完整');
-        var events = d.events || [];
-        function current() { return isCurrent(ctx) && seq === ctx.activitySeq; }
-        renderActivity({sessions:d.sessions, events:events, revision:ctx.gen + ':' + seq,
-          actions:{
-            isCurrent:current,
-            openLive:function (entry, kind) {
-              if (!isCurrent(ctx)) return;
-              if (!sessions.some(function (s) { return s.sid === entry.sid; })) sessions.push(Object.assign({kind:kind}, entry));
-              switchSession(entry.sid);
-            },
-            loadFiles:async function () {
-              var response = await fetch('/api/logs?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || ''));
-              var logs = await response.json();
-              if (!Array.isArray(logs.files)) throw new Error(logs.error || '返回数据不完整');
-              return logs.files.map(function (file) { return file.name; });
-            },
-            openArchive:function (file, label) { openArchivedLog(ctx, file, label); },
-            fail:function (error) { $('d-status').textContent = '读取归档失败：' + error.message; }
-          }
-        });
-        setPager('activity', sessionPage, d.session_total === undefined ? d.sessions.length : d.session_total, d.sessions.length);
-        setPager('event', eventPage, d.event_total === undefined ? events.length : d.event_total, events.length);
-      }).catch(function (error) {
-        if (!isCurrent(ctx) || seq !== ctx.activitySeq) return;
-        renderActivity('读取记录失败：' + error.message);
-        $('activity-pager').hidden = $('event-pager').hidden = true;
-      });
-  }
-  $('activity-kind').addEventListener('change', function () { sessionPage = 0; loadActivity(); });
-  $('activity-prev').addEventListener('click', function () { if (sessionPage) { sessionPage--; loadActivity(); } });
-  $('activity-next').addEventListener('click', function () { sessionPage++; loadActivity(); });
-  $('event-prev').addEventListener('click', function () { if (eventPage) { eventPage--; loadActivity(); } });
-  $('event-next').addEventListener('click', function () { eventPage++; loadActivity(); });
+  function loadActivity() { return activityHistory.load(); }
   $('terminal-search-current').addEventListener('click', function () { searchTerminal(1, true); });
   $('terminal-search-boots').addEventListener('click', searchBootLogs);
   $('terminal-search-next').addEventListener('click', function () { searchTerminal(1); });

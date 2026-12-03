@@ -22,6 +22,7 @@ const flashCalibrations = [];
 const hardwarePosts = [];
 const boardControlFixture = process.argv.includes('--board-control-only')
   ? require('./browser_board_control').fixture() : null;
+const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
 const flashUsbTargets = [2, 3].map(port => ({target_id:'fixture-usb-' + port,
   target_generation:'fixture-generation-' + port, label:'模拟 USB 下载设备 ' + port,
@@ -230,12 +231,14 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/api/sessions') return json({ sessions: [
     { sid: 'serial', kind: 'serial' }, { sid: 'ssh123abc', kind: 'ssh', actor: 'claude-code', ip: '192.0.2.42' },
     ...fixtureSshSessions] });
+  if (u.pathname === '/api/activity' && historyFixture) return json(historyFixture.page(u.searchParams));
   if (u.pathname === '/api/activity') return json({ next_offset: 2, sessions: [
     { sid: 'ssh123abc', actor: 'claude-code', title: 'dmesg | tail -50', status: 'active', started: Date.now()/1000, exit_code: null },
     { sid: 'ssh456def', actor: 'codex/diagnosis', title: 'uname -a', status: 'completed', started: Date.now()/1000-300, exit_code: 0 },
   ] });
   if (u.pathname === '/api/logs') return json({ serial: '0061020304050607', label: 'milkv2', files: [
     { name: 'ssh-ssh456def-20260919.log', size: log.length },
+    ...(historyFixture ? [{name:'ssh-ssh456def-20260921.log', size:log.length}] : []),
     { name: 'serial-20260921.log', kind: 'serial', date: '2026-09-21', size: 8192 },
     { name: 'serial-20260920.log', kind: 'serial', date: '2026-09-20', size: 4096 }],
     boots: [
@@ -308,6 +311,12 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (historyFixture) {
+    await historyFixture.run({evaluate, rpc, out, posts});
+    assert.deepEqual(errors, []);
+    console.log('Activity history browser checks passed.');
+    return;
+  }
   if (process.argv.includes('--device-shortcuts-only')) {
     await require('./browser_device_shortcuts')({evaluate, rpc, out});
     assert.equal(posts.includes('/api/session-send'), false, 'navigation shortcuts must not be sent to a board');

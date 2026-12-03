@@ -55,7 +55,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的日期目录、历史连接和跨启动搜索由 `frontend/src/archives.ts` 渲染。打开分享链接时先读目标归档行，随后加载日志目录和终端会话列表。`frontend/src/boot-compare.ts` 渲染启动日志对比。`frontend/src/terminal-sessions.ts` 渲染会话标签，并通过原有 API 处理共享 ADB 和 SSH 的接管、释放、交还及关闭。该组件也处理 SSH 的账号提示、连接任务和失败重试。提交、取消或切换设备时清空密码输入。
 
-`frontend/src/device-agent.ts` 渲染设备助手的对话、历史消息和执行步骤，按消息 ID 更新流式回复。打开设备助手时加载安装包内的 Markdown 渲染器。对话与图形用例回放共用执行步骤列表。`frontend/src/titanx-setup.ts` 渲染 TitanX 的实验室、设备和工位槽位，沿用原有授权和可选组件安装接口。`frontend/src/file-transfer.ts` 处理文件传输与回执，来源端、目标端和时间线由 Preact 渲染。后台任务抽屉在 `frontend/src/tasks.ts` 渲染 Preact 任务卡片，复用同一任务客户端、设备过滤、分页、取消和回执。终端记录侧栏由 `frontend/src/terminal-navigation/records.ts` 管理标签页、快捷入口、键盘焦点和可拖动宽度。打开记录或调整宽度时，各面板的内容和当前终端持续保留。
+`frontend/src/device-agent.ts` 渲染设备助手的对话、历史消息和执行步骤，按消息 ID 更新流式回复。打开设备助手时加载安装包内的 Markdown 渲染器。对话与图形用例回放共用执行步骤列表。`frontend/src/titanx-setup.ts` 渲染 TitanX 的实验室、设备和工位槽位，沿用原有授权和可选组件安装接口。`frontend/src/file-transfer.ts` 处理文件传输与回执，来源端、目标端和时间线由 Preact 渲染。后台任务抽屉在 `frontend/src/tasks.ts` 渲染 Preact 任务卡片，复用同一任务客户端、设备过滤、分页、取消和回执。终端记录侧栏由 `frontend/src/terminal-navigation/records.ts` 管理标签页、快捷入口、键盘焦点和可拖动宽度。打开记录或调整宽度时，各面板的内容和当前终端持续保留。终端会话和操作记录由 `frontend/src/terminal-sessions/activity.ts` 管理筛选、独立翻页和记录打开方式。切换设备、连接或筛选条件后，迟到的响应会被丢弃。
 
 终端的电源与启动操作由 `frontend/src/board-control.ts` 按控制器上报的能力渲染。每次确认生成一个请求编号，浏览器在连接中断后重发同一请求时，工位返回原任务。串口、ADB 和 SSH 会话共用同一连接上的板控任务。切换到其他板卡后，前一块板的迟到回执仍保存在原任务中。
 
