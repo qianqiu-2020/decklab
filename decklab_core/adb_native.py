@@ -45,6 +45,7 @@ class StationAdbWorker:
         self._ssh_command_supported = False
         self._redfish_supported = False
         self._bmc_supported = False
+        self._home_assistant_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
 
@@ -58,6 +59,7 @@ class StationAdbWorker:
         self._ssh_command_supported = False
         self._redfish_supported = False
         self._bmc_supported = False
+        self._home_assistant_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
         if process is None:
@@ -104,6 +106,7 @@ class StationAdbWorker:
                 self._ssh_command_supported = info.get('ssh_command') is True
                 self._redfish_supported = info.get('redfish_control') is True
                 self._bmc_supported = info.get('bmc_control') is True
+                self._home_assistant_supported = info.get('home_assistant_control') is True
                 self._relay_supported = info.get('serial_relay') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
@@ -142,6 +145,10 @@ class StationAdbWorker:
     def supports_relay(self, binary):
         self.bootstrap(binary)
         return self._relay_supported
+
+    def supports_home_assistant(self, binary):
+        self.bootstrap(binary)
+        return self._home_assistant_supported
 
     def supports_bmc(self, binary):
         self.bootstrap(binary)

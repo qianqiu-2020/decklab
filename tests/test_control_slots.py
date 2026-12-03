@@ -189,7 +189,8 @@ class ControlSlotsTests(unittest.TestCase):
         action = self.manager.hardware.command('A','enter-download','web')
         state = {'entity_id':action.entity, 'state':'unknown'}
         for reply in ([], TaskError('timed out',502)):
-            with patch('decklab_core.ha_slots.request', side_effect=[state,reply]) as api:
+            with (patch('decklab_core.ha_native.bundled_gateway', return_value=None),
+                  patch('decklab_core.ha_slots.request', side_effect=[state, reply]) as api):
                 outcome=Mock()
                 if isinstance(reply, list):
                     self.assertEqual(action.run(lambda:None,outcome=outcome)['control_result'],'acknowledged')

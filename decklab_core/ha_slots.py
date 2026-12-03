@@ -9,6 +9,7 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
+from .ha_native import home_assistant_session
 from .websocket_io import _protocol_modules
 
 from .tasks import TaskError
@@ -162,21 +163,26 @@ class SlotAction:
         slot = inventory(self.url, self.token).get(self.key, {})
         if slot.get('entities', {}).get(self.action) != self.entity:
             raise TaskError('槽位离线或实体已变化，请重新检测接线', 409)
-        state = request(self.url, self.token, '/api/states/' + self.entity, None)
-        if not isinstance(state, dict) or state.get('entity_id') != self.entity or state.get('state') == 'unavailable':
-            raise TaskError('槽位实体不可用，请检查控制器连接', 409)
-        check()
-        if outcome:
-            outcome('issued')
-        service = 'switch/turn_on' if self.entity.startswith('switch.') else 'button/press'
-        try:
-            receipt = request(self.url, self.token, '/api/services/' + service, {'entity_id': self.entity})
-            if not isinstance(receipt, list):
-                raise TaskError('Home Assistant 回执无效', 502)
-        except TaskError as error:
+        with home_assistant_session(self, check) as native:
+            if native is None:
+                state = request(self.url, self.token, '/api/states/' + self.entity, None)
+                if not isinstance(state, dict) or state.get('entity_id') != self.entity or state.get('state') == 'unavailable':
+                    raise TaskError('槽位实体不可用，请检查控制器连接', 409)
+            check()
             if outcome:
-                outcome('unknown')
-            raise TaskError(str(error) + '；操作结果未知，请核对原任务和设备', 502) from None
+                outcome('issued')
+            try:
+                if native is not None:
+                    native.execute()
+                else:
+                    service = 'switch/turn_on' if self.entity.startswith('switch.') else 'button/press'
+                    receipt = request(self.url, self.token, '/api/services/' + service, {'entity_id': self.entity})
+                    if not isinstance(receipt, list):
+                        raise TaskError('Home Assistant 回执无效', 502)
+            except TaskError as error:
+                if outcome:
+                    outcome('unknown')
+                raise TaskError(str(error) + '；操作结果未知，请核对原任务和设备', 502) from None
         if outcome:
             outcome('acknowledged')
         return {'provider': self.provider, 'control_result': 'acknowledged'}

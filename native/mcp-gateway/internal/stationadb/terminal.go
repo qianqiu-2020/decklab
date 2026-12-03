@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"decklab/mcp-gateway/internal/homeassistant"
 	"decklab/mcp-gateway/internal/redfish"
 	"decklab/mcp-gateway/internal/spacemitbmc"
 	"decklab/mcp-gateway/internal/stationuart"
@@ -62,6 +63,7 @@ type request struct {
 	ADBFileToken   string                      `json:"adb_file_token"`
 	Redfish        *redfish.Target             `json:"redfish"`
 	BMC            *spacemitbmc.Target         `json:"bmc"`
+	HomeAssistant  *homeassistant.Target       `json:"home_assistant"`
 	Relay          *relayRequest               `json:"relay"`
 }
 
@@ -121,6 +123,9 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 		return req, nil
 	}
 	if req.Operation == "serial-relay" && req.Relay != nil && req.Relay.valid() {
+		return req, nil
+	}
+	if req.Operation == "home-assistant-control" && req.HomeAssistant != nil && req.HomeAssistant.Valid() {
 		return req, nil
 	}
 	if req.Operation == "bmc-control" && req.BMC != nil && req.BMC.Valid() {
@@ -258,6 +263,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "serial-relay" {
 		return serveRelay(input, client, *req.Relay)
 	}
+	if req.Operation == "home-assistant-control" {
+		return serveHomeAssistant(input, client, *req.HomeAssistant)
+	}
 	if req.Operation == "bmc-control" {
 		return serveBMC(input, client, *req.BMC)
 	}
@@ -356,15 +364,16 @@ func Run(reader io.Reader, writer io.Writer) error {
 	key := hex.EncodeToString(secret[:])
 	if err := json.NewEncoder(writer).Encode(map[string]any{
 		"version": 1, "port": listener.Addr().(*net.TCPAddr).Port, "key": key,
-		"com_capture":      stationuart.COMAvailable,
-		"ssh_terminal":     true,
-		"adb_command":      true,
-		"adb_transfer":     true,
-		"ssh_command":      true,
-		"terminal_control": true,
-		"redfish_control":  true,
-		"bmc_control":      true,
-		"serial_relay":     stationuart.RelayAvailable,
+		"com_capture":            stationuart.COMAvailable,
+		"ssh_terminal":           true,
+		"adb_command":            true,
+		"adb_transfer":           true,
+		"ssh_command":            true,
+		"terminal_control":       true,
+		"redfish_control":        true,
+		"bmc_control":            true,
+		"home_assistant_control": true,
+		"serial_relay":           stationuart.RelayAvailable,
 	}); err != nil {
 		return err
 	}

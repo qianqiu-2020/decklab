@@ -2,9 +2,12 @@ package controllerhttp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
+	"time"
 )
 
 func TestObjectRequiresUTF8(t *testing.T) {
@@ -41,5 +44,25 @@ func TestObjectRequiresUTF8(t *testing.T) {
 				t.Fatalf("invalid encoding accepted: %v", body)
 			}
 		})
+	}
+}
+
+func TestProviderIdleTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	client, err := NewWithIdleTimeout(server.URL, "", 25*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	response, err := client.Request(ctx, http.MethodGet, "/", nil, "")
+	if response != nil {
+		_ = response.Body.Close()
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected provider idle deadline, got %v", err)
 	}
 }

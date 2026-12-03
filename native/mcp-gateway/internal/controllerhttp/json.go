@@ -10,20 +10,19 @@ import (
 	"unicode/utf8"
 )
 
-var errObject = errors.New("invalid controller JSON object")
+var errJSON = errors.New("invalid controller JSON")
 
-func objectJSON(raw []byte) (map[string]any, error) {
+func parseJSON(raw []byte) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	value, err := jsonValue(decoder, 0)
 	if err != nil {
 		return nil, err
 	}
-	object, ok := value.(map[string]any)
-	if _, trailing := decoder.Token(); !ok || trailing != io.EOF {
-		return nil, errObject
+	if _, trailing := decoder.Token(); trailing != io.EOF {
+		return nil, errJSON
 	}
-	return object, nil
+	return value, nil
 }
 
 // Older controller clients used Python's JSON bytes decoder, which detects
@@ -58,14 +57,14 @@ func legacyJSONUTF8(raw []byte) ([]byte, error) {
 
 func jsonUTF8Only(raw []byte) ([]byte, error) {
 	if !utf8.Valid(raw) {
-		return nil, errObject
+		return nil, errJSON
 	}
 	return bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), nil
 }
 
 func utf16JSON(raw []byte, order binary.ByteOrder) ([]byte, error) {
 	if len(raw)%2 != 0 {
-		return nil, errObject
+		return nil, errJSON
 	}
 	units := make([]uint16, len(raw)/2)
 	for index := range units {
@@ -76,13 +75,13 @@ func utf16JSON(raw []byte, order binary.ByteOrder) ([]byte, error) {
 
 func utf32JSON(raw []byte, order binary.ByteOrder) ([]byte, error) {
 	if len(raw)%4 != 0 {
-		return nil, errObject
+		return nil, errJSON
 	}
 	out := make([]byte, 0, len(raw)/4)
 	for index := 0; index < len(raw); index += 4 {
 		value := order.Uint32(raw[index:])
 		if value > utf8.MaxRune {
-			return nil, errObject
+			return nil, errJSON
 		}
 		out = utf8.AppendRune(out, rune(value))
 	}
@@ -91,7 +90,7 @@ func utf32JSON(raw []byte, order binary.ByteOrder) ([]byte, error) {
 
 func jsonValue(decoder *json.Decoder, depth int) (any, error) {
 	if depth >= 1000 {
-		return nil, errObject
+		return nil, errJSON
 	}
 	token, err := decoder.Token()
 	if err != nil {
@@ -104,7 +103,7 @@ func jsonValue(decoder *json.Decoder, depth int) (any, error) {
 			token, err := decoder.Token()
 			key, valid := token.(string)
 			if _, duplicate := object[key]; err != nil || !valid || duplicate {
-				return nil, errObject
+				return nil, errJSON
 			}
 			value, err := jsonValue(decoder, depth+1)
 			if err != nil {
