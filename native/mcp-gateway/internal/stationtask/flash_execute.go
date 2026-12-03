@@ -37,6 +37,14 @@ type flashExecuteBinding struct {
 	SelectionLayout    string  `json:"selection_layout,omitempty"`
 	SelectionBinding   string  `json:"selection_binding,omitempty"`
 	SelectionDeadline  float64 `json:"selection_deadline,omitempty"`
+
+	WorkspaceBootROM bool            `json:"bootrom_workspace,omitempty"`
+	LoaderIssued     bool            `json:"loader_prepare_issued,omitempty"`
+	FinalGeneration  string          `json:"prepared_target_generation,omitempty"`
+	FinalEndpoint    string          `json:"final_usb_endpoint,omitempty"`
+	FinalFingerprint string          `json:"final_usb_fingerprint,omitempty"`
+	LoaderObserved   bool            `json:"prepared_loader_observed,omitempty"`
+	UARTLink         json.RawMessage `json:"prepared_uart_link,omitempty"`
 }
 
 type flashExecutePlan struct {
@@ -77,7 +85,7 @@ func (d flashExecuteBinding) valid(id string) bool {
 		(taskReceiptID.MatchString(d.PlanID) && desktopDigest.MatchString(d.PlanDigest) ||
 			d.SelectionWorkspace && !d.Issued && d.PlanID == "" && d.PlanDigest == "") &&
 		desktopDigest.MatchString(d.USBFingerprint) && d.Revision >= 1 && d.AdmittedAt > 0 &&
-		validFlashPrepareEndpoint(d.Endpoint)
+		validFlashPrepareEndpoint(d.Endpoint) && d.validWorkspaceLoader()
 }
 
 func validFlashExecuteQueueRow(id, document string) bool {
@@ -86,11 +94,11 @@ func validFlashExecuteQueueRow(id, document string) bool {
 }
 
 func (d flashExecuteBinding) resources() []string {
-	return flashProbeResources(flashProbeDetails{Serial: d.Serial, TargetID: d.TargetID, Endpoint: d.Endpoint})
+	return d.workspaceLoader().holds().resources()
 }
 
 func (d flashExecuteBinding) attachment(req flashPrepareRequest, client string) flashProbeRequest {
-	return flashProbeRequest{TargetID: d.TargetID, Generation: d.Generation, Serial: d.Serial,
+	return flashProbeRequest{TargetID: d.TargetID, Generation: d.effectiveGeneration(), Serial: d.Serial,
 		Actor: req.Actor, ClientID: client, Proof: req.Proof}
 }
 
@@ -138,6 +146,12 @@ func flashExecuteFingerprint(selector string) (string, error) {
 
 func checkFlashExecuteAttachment(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	d flashExecuteBinding, client string, now float64) error {
+	if d.WorkspaceBootROM {
+		if req.TargetID != "" && req.TargetID != d.TargetID {
+			return flashExecuteStale
+		}
+		return checkFlashPreviewAttachment(ctx, tx, workspaceLoaderRequest(req), d.workspaceLoader(), client, now)
+	}
 	if req.Generation != d.Generation {
 		return flashExecuteStale
 	}
@@ -168,7 +182,7 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (fl
 	if actor != "web" || serial != d.Serial || target != d.TargetID || d.PlanDigest != "" && digest != d.PlanDigest ||
 		hex.EncodeToString(hash[:]) != digest || created <= 0 || d.AdmittedAt-created > 3600 || len(raw) > 1024*1024 ||
 		json.Unmarshal([]byte(raw), &plan) != nil || plan.Operation != "" || plan.Actor != actor || plan.Serial != serial ||
-		plan.TargetID != target || plan.Generation != d.Generation || plan.Revision < 1 || d.Revision != 0 && plan.Revision != d.Revision ||
+		plan.TargetID != target || plan.Generation != d.effectiveGeneration() || plan.Revision < 1 || d.Revision != 0 && plan.Revision != d.Revision ||
 		!desktopDigest.MatchString(plan.BindingDigest) || plan.RequiresPrepare == nil || *plan.RequiresPrepare ||
 		(!d.SelectionWorkspace && plan.SelectionTask != "" || d.SelectionWorkspace &&
 			(plan.SelectionTask != d.Attempt || plan.BindingDigest != d.SelectionBinding)) ||
@@ -184,9 +198,10 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding) (fl
 		!slices.Contains([]string{"none", "if-supported", "required"}, plan.Intent.Verify) {
 		return plan, nil, flashExecuteStale
 	}
-	if len(plan.ExecutionDevice) > 0 && string(plan.ExecutionDevice) != "null" {
+	if d.WorkspaceBootROM || len(plan.ExecutionDevice) > 0 && string(plan.ExecutionDevice) != "null" {
 		bound, err := flashExecuteFingerprint(string(plan.ExecutionDevice))
-		if err != nil || bound != d.USBFingerprint {
+		_, _, fingerprint := d.workspaceLoader().selected()
+		if err != nil || bound != fingerprint {
 			return plan, nil, flashExecuteStale
 		}
 	}
@@ -467,9 +482,13 @@ func updateFlashExecuteDetails(ctx context.Context, tx *sql.Tx, req flashPrepare
 	if !mergeFlashExecuteFields(req.Details, patch, allowed) {
 		return flashExecuteInvalid
 	}
+	if d.WorkspaceBootROM && len(patch["nor_before"]) != 0 {
+		return flashExecuteStale
+	}
 	if path, present := patch["workspace"]; present {
 		var workspace string
-		if json.Unmarshal(path, &workspace) != nil || !validFlashPreviewWorkspace(workspace) {
+		if json.Unmarshal(path, &workspace) != nil || !validFlashPreviewWorkspace(workspace) ||
+			d.WorkspaceBootROM && d.LoaderIssued && workspace != flashExecuteDetailsString(details, "workspace") {
 			return flashExecuteInvalid
 		}
 	}
@@ -505,7 +524,7 @@ func recordFlashExecuteProgress(ctx context.Context, tx *sql.Tx, id string, raw 
 
 func issueFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
 	details map[string]json.RawMessage, client string, now float64) error {
-	if d.Issued {
+	if d.Issued || d.WorkspaceBootROM && !d.LoaderObserved {
 		return flashExecuteStale
 	}
 	if err := checkFlashExecuteAttachment(ctx, tx, req, d, client, now); err != nil {
@@ -635,7 +654,8 @@ func recoverFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 	details map[string]json.RawMessage, state string, now float64) error {
 	reason := strings.TrimSpace(req.Reason)
 	if !req.Stopped || req.WorkerActive || req.Attempt != d.Attempt || req.TargetID != d.TargetID ||
-		!terminalForRecovery(state) || req.Generation != "" && req.Generation != d.Generation || reason == "" ||
+		!terminalForRecovery(state) || req.Generation != "" && req.Generation != d.Generation &&
+		req.Generation != d.effectiveGeneration() || reason == "" ||
 		len(reason) > 2048 || strings.ContainsFunc(reason, func(char rune) bool { return char < 32 || char >= 127 && char <= 159 }) {
 		return flashExecuteStale
 	}
@@ -685,7 +705,7 @@ func recoverFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 
 func skipFlashExecuteVerification(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
 	details map[string]json.RawMessage, now float64) error {
-	if req.TargetID != d.TargetID || req.Generation != d.Generation || !d.Issued {
+	if req.TargetID != d.TargetID || req.Generation != d.effectiveGeneration() || !d.Issued {
 		return flashExecuteStale
 	}
 	if string(details["verify_skip_requested"]) == "true" {
@@ -713,6 +733,7 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 	if req.Action != "execute-match" && req.Action != "execute-plan" && !taskReceiptID.MatchString(req.TaskID) ||
 		len(req.Error) > 2048 || len(req.Selector) > 2048 || len(req.Event) > 8192 ||
 		len(req.Details) > 65536 || len(req.Result) > 16384 || len(req.Progress) > 4096 || len(req.Claims) > 512 ||
+		len(req.Observation) > 768<<10 ||
 		len(req.PlanDocument) > maxFlashPreviewPlanBytes || len(req.LayoutDigest) > 128 {
 		return flashPrepareReply{}, flashExecuteInvalid
 	}
@@ -772,7 +793,23 @@ func flashExecuteJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 			err = recordFlashExecuteProgress(ctx, tx, d.Attempt, req.Progress, now)
 		case "execute-details":
 			err = updateFlashExecuteDetails(ctx, tx, req, d, details)
+		case "execute-workspace-prepare":
+			err = issueFlashWorkspaceLoader(ctx, tx, req, d, details, client, now)
+		case "execute-workspace-checkpoint":
+			err = checkFlashWorkspacePreparation(ctx, tx, req, d, client, now)
+		case "execute-workspace-handoff":
+			reply.Generation, err = handoffFlashWorkspaceLoader(ctx, tx, req, d, details, client, now)
+		case "execute-workspace-loader-observation":
+			err = publishFlashWorkspaceLoader(ctx, tx, req, d, details, client, now)
 		case "execute-workspace-snapshot":
+			if d.WorkspaceBootROM {
+				if !d.LoaderObserved {
+					return flashPrepareReply{}, flashExecuteStale
+				}
+				if err := checkFlashExecuteAttachment(ctx, tx, req, d, client, now); err != nil {
+					return flashPrepareReply{}, err
+				}
+			}
 			err = recordFlashWorkspaceSnapshot(ctx, tx, req, d, details)
 		case "execute-begin-selection":
 			reply.Deadline, err = beginFlashSelection(ctx, tx, req, d, details, client, now)

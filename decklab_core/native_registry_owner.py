@@ -413,7 +413,8 @@ class NativeRegistryOwner:
                                   'invalid shell case transition', 'board task result too large'):
                         raise TaskError(detail, status)
                 if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download', 'team-run')
-                        or operation == 'flash-prepare' and params['action'].startswith(('ram-', 'priority-'))):
+                        or operation == 'flash-prepare'
+                        and params['action'].startswith(('ram-', 'priority-', 'execute-workspace-'))):
                     detail = reply.get('detail')
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
                         raise TaskError(detail, status)
@@ -815,7 +816,7 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         return self._call('flash-prepare', dict(params, action=action),
                           mutates=action not in ('match', 'events', 'execute-match', 'execute-plan', 'execute-claims',
-                                                 'execute-selection-check', 'execute-selection-load',
+                                                 'execute-selection-check', 'execute-selection-load', 'execute-workspace-checkpoint',
                                                  'ram-match', 'ram-check', 'stream-match', 'stream-check',
                                                  'priority-match'))['flash_prepare']
 
@@ -947,7 +948,7 @@ class NativeRegistryOwner:
             return (isinstance(plan, dict) and isinstance(plan.get('plan_id'), str)
                     and TASK_ID.fullmatch(plan['plan_id']) is not None
                     and isinstance(plan.get('digest'), str) and re.fullmatch(r'[0-9a-f]{64}', plan['digest']) is not None)
-        if action in ('handoff', 'ram-handoff'):
+        if action in ('handoff', 'ram-handoff', 'execute-workspace-handoff'):
             generation = prepared.get('generation')
             return isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))
         if action in ('recover', 'ram-recover'):

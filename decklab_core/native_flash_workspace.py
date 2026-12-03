@@ -1,10 +1,12 @@
-"""Start an ordinary flash workspace with a Go-owned NOR snapshot receipt."""
+"""Run an ordinary protected NOR workspace on the selected native USB target."""
 import re
 
 from .board_maintenance import check_local_attachment
 from .flash_discovery import _encoded
+from .flash_loaders import k3_dedicated_ram_loader_installed
 from .flash_store import encode_document, validate_request
 from .native_flash_execution import NativeFlashExecution, match
+from .native_flash_prepare import adopt_prepared_loader
 from .results import response
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
@@ -13,14 +15,59 @@ def workspace_supported(binding, executor):
     profile = binding.profile_data
     return bool(binding.target_id and binding.serial and binding.argv and 'usb_address' in binding.device
                 and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
-                and not profile.get('bootrom_identity') and getattr(executor, 'supports_nor_snapshot', False))
+                and getattr(executor, 'supports_nor_snapshot', False)
+                and (not profile.get('bootrom_identity') or k3_dedicated_ram_loader_installed()
+                     and callable(getattr(executor, 'prepare', None))))
+
+
+def matches_workspace_attachment(task, target, generation):
+    details = task.get('flash') or {}
+    origin = generation
+    if details.get('native_execute') == 'native-ready-flash-v1' and details.get('bootrom_workspace') is True:
+        if (details.get('prepared_loader_observed') is not True or details.get('target_id') != target
+                or not generation or details.get('prepared_target_generation') != generation):
+            return False
+        origin = details.get('target_generation')
+    return any(row['target_id'] == target and row['generation'] == origin for row in task.get('flash_targets', ()))
 
 
 class NativeFlashWorkspace(NativeFlashExecution):
+    def prepare_workspace(self, execution, executor, manager, context, event, check):
+        from .flash_tasks import _discovery
+
+        protocol = 'spacemit-ram-v1'
+        if execution.profile_data.get('ram_loader_protocol') != protocol:
+            raise TaskError('NOR backup requires the managed K3 RAM loader', 409)
+        original = dict(generation=self.generation, proof=self.proof)
+        generation = dict(original)
+
+        def checkpoint():
+            context.check()
+            self.owner.flash_probe_checkpoint()
+            self._call('workspace-checkpoint', context.id, **original)
+
+        def check_ready(*, force=False):
+            context.check()
+            self.owner.flash_probe_checkpoint()
+            self._call('check', context.id, **generation)
+
+        def call(action, **parameters):
+            return self._call('workspace-' + action, context.id, **parameters)
+
+        event({'event': 'phase', 'phase': 'preparing-loader'})
+        check()
+        call('prepare', **original)
+        prepared = executor.prepare(execution, event, checkpoint, task_id=context.id, attempt_id=context.id)
+        ready = adopt_prepared_loader(_discovery(manager), executor, execution, prepared, generation,
+                                      checkpoint, check_ready, call, task_id=context.id, protocol=protocol)
+        self.generation = ready.target_generation
+        self.next_check = 0.0
+        return ready
+
     def record_snapshot(self, task_id, backup, inspection):
         details = {'nor_before': backup, 'inspection': inspection}
         encode_document(details)
-        self._call('workspace-snapshot', task_id, details=details)
+        self._call('workspace-snapshot', task_id, generation=self.generation, proof=self.proof, details=details)
 
 
 def start(actions, payload, actor, input_digest):

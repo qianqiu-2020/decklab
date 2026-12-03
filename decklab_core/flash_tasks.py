@@ -300,11 +300,11 @@ class FlashActions:
 
     def waiting_payload_serial(self, payload, actor='web'):
         """Validate host-only payload imports under the original prepared task."""
+        from .native_flash_workspace import matches_workspace_attachment
+
         task = self._owned_task(payload.get('task_id'), actor, payload.get('serial'))
-        snapshot = next((value for value in task.get('flash_targets', [])
-            if value['target_id'] == payload.get('target_id')
-            and value['generation'] == payload.get('target_generation')), None)
-        if task['state'] != 'running' or task['progress'].get('phase') != 'awaiting-selection' or not snapshot:
+        if (task['state'] != 'running' or task['progress'].get('phase') != 'awaiting-selection'
+                or not matches_workspace_attachment(task, payload.get('target_id'), payload.get('target_generation'))):
             raise TaskError('flash task is not waiting for a payload selection', 409)
         _services(self.manager)
         with self.manager._flash_waiters_lock:
@@ -341,11 +341,11 @@ class FlashActions:
             if not isinstance(payload, dict):
                 raise TaskError('JSON object required')
             if payload.get('task_id'):
+                from .native_flash_workspace import matches_workspace_attachment
+
                 task = self._owned_task(payload['task_id'], actor, payload.get('serial'))
-                snapshot = next((value for value in task.get('flash_targets', [])
-                    if value['target_id'] == payload.get('target_id')
-                    and value['generation'] == payload.get('target_generation')), None)
-                if task['state'] != 'running' or task['progress'].get('phase') != 'awaiting-selection' or not snapshot:
+                if (task['state'] != 'running' or task['progress'].get('phase') != 'awaiting-selection'
+                        or not matches_workspace_attachment(task, payload.get('target_id'), payload.get('target_generation'))):
                     raise TaskError('flash task is not waiting for a payload selection', 409)
                 with self.manager._flash_waiters_lock:
                     waiter = self.manager._flash_waiters.get(task['id'])
@@ -1971,7 +1971,9 @@ class FlashOperation:
                 if self.native:
                     store.update_details(context.id, {'workspace': record['workspace']})
                     if record['requires_prepare']:
-                        raise TaskError('NOR workspace requires a ready loader', 409)
+                        self.binding = self.native.prepare_workspace(self.binding, self.executor, self.manager, context, event, check)
+                        self.final_generation = self.binding.target_generation
+                        record.update(requires_prepare=False, execution_profile=self.binding.profile_data)
                 else:
                     record = store.put_plan(record)
                     store.update_details(context.id, {'workspace': record['workspace'], 'plan_id': record['plan_id']})

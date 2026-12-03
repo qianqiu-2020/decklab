@@ -112,6 +112,7 @@ def _preview(actions, payload, actor, waiter, native, request, task_id):
 
 def select(actions, payload, actor):
     from .flash_tasks import _selection_layout_matches, _services, _source_ids
+    from .native_flash_workspace import matches_workspace_attachment
 
     if actor != 'web':
         raise TaskError('ordinary flash requires the web owner', 403)
@@ -126,8 +127,7 @@ def select(actions, payload, actor):
     details = task.get('flash') or {}
     target, generation = payload.get('target_id'), payload.get('target_generation')
     if (not details.get('selection_workspace') or not target or not generation
-            or not any(row['target_id'] == target and row['generation'] == generation
-                       for row in task.get('flash_targets', ()))):
+            or not matches_workspace_attachment(task, target, generation)):
         raise TaskError('flash selection USB target changed', 409)
     retain = payload.get('retain_backup', False)
     if type(retain) is not bool or retain and payload.get('preview') is True:

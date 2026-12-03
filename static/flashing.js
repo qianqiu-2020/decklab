@@ -440,6 +440,11 @@
       });
       if (!snapshot) return false;
       selected.target_generation = snapshot.generation || snapshot.target_generation;
+      var details = current.flash || {};
+      if (details.native_execute === 'native-ready-flash-v1' && details.bootrom_workspace === true
+          && details.prepared_loader_observed === true && details.target_id === selected.target_id
+          && details.target_generation === selected.target_generation && /^[0-9a-f]{24}$/.test(details.prepared_target_generation))
+        selected.target_generation = details.prepared_target_generation;
       var serials = current.board_targets || [];
       selected.serial = current.flash && typeof current.flash.request_serial === 'string' ? current.flash.request_serial
         : serials.length === 1 ? (typeof serials[0] === 'string' ? serials[0] : serials[0].serial || '') : '';

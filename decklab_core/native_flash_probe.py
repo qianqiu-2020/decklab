@@ -163,7 +163,7 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         bootrom = bootrom_preview_supported(binding, data)
         ready = ready_loader(binding) and data.get('mode') == 'loader'
         stream_prepare = bootrom_stream_supported(binding, data, discovery.executor)
-        if ready and artifacts is not None:
+        if (ready or bootrom) and artifacts is not None:
             from .native_flash_workspace import workspace_supported
             if workspace_supported(binding, discovery.executor):
                 result.update(nor_workspace_supported=True, storage_inventory_only=False,
@@ -190,4 +190,6 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 from .flash_loaders import installed_for
                 result.update(bootrom_preview_supported=True, preparable=True, can_prepare_from_image=True,
                               loader_sources=(['builtin'] if installed_for(profile.get('chip_family')) else []) + ['image'])
+                if result['nor_workspace_supported'] and 'partitions' not in result['modes']:
+                    result['modes'] = [*result['modes'], 'partitions']
     return result

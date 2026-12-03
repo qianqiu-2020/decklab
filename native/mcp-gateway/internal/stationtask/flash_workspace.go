@@ -28,18 +28,19 @@ func acceptExecuteWorkspace(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
-	var target struct {
-		Device    json.RawMessage `json:"device"`
-		Supported bool            `json:"supported"`
-		Mode      string          `json:"mode"`
-		Profile   struct {
-			ID      string `json:"id"`
-			Chip    string `json:"chip_family"`
-			BootROM bool   `json:"bootrom_identity"`
-		} `json:"profile"`
+	var target flashPreviewTarget
+	if json.Unmarshal(selected.Document, &target) != nil || target.Profile.ID != "auto-spacemit-gpt-v1" ||
+		target.Profile.Chip != "k3" {
+		return flashPrepareReply{}, flashExecuteStale
 	}
-	if json.Unmarshal(selected.Document, &target) != nil || !target.Supported || target.Mode != "loader" ||
-		target.Profile.ID != "auto-spacemit-gpt-v1" || target.Profile.Chip != "k3" || target.Profile.BootROM {
+	switch {
+	case target.bootROM():
+		if _, _, err := flashEEPROMSelector(string(target.Device)); err != nil {
+			return flashPrepareReply{}, flashExecuteStale
+		}
+		d.WorkspaceBootROM, d.UARTLink = true, target.UARTLink
+	case target.Mode == "loader" && target.ready():
+	default:
 		return flashPrepareReply{}, flashExecuteStale
 	}
 	d.Endpoint = endpoint
@@ -81,7 +82,11 @@ func acceptExecuteWorkspace(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
-	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), "reading-nor", encoded, now); err != nil {
+	phase := "reading-nor"
+	if d.WorkspaceBootROM {
+		phase = "preparing-loader"
+	}
+	if err := reserveFlashAttempt(ctx, tx, req, d.resources(), phase, encoded, now); err != nil {
 		return flashPrepareReply{}, err
 	}
 	return flashPrepareReply{TaskID: &d.Attempt, Replayed: &replayed}, nil
@@ -141,5 +146,87 @@ func recordFlashWorkspaceSnapshot(ctx context.Context, tx *sql.Tx, req flashPrep
 		return flashExecuteSourceChanged
 	}
 	details["inspection"], details["nor_before"] = patch["inspection"], patch["nor_before"]
+	return saveFlashExecute(ctx, tx, d, details)
+}
+
+func (d flashExecuteBinding) workspaceLoader() flashPreviewBinding {
+	return flashPreviewBinding{Marker: flashPreviewMarker, Attempt: d.Attempt, Serial: d.Serial, TargetID: d.TargetID,
+		Generation: d.Generation, Endpoint: d.Endpoint, Fingerprint: d.USBFingerprint, Revision: d.Revision,
+		Issued: d.LoaderIssued, BootROM: d.WorkspaceBootROM, Chip: "k3", AdmittedAt: d.AdmittedAt,
+		UARTLink: d.UARTLink, FinalGeneration: d.FinalGeneration, FinalEndpoint: d.FinalEndpoint,
+		FinalFingerprint: d.FinalFingerprint, ObservedLoader: d.LoaderObserved}
+}
+
+func (d flashExecuteBinding) effectiveGeneration() string {
+	generation, _, _ := d.workspaceLoader().selected()
+	return generation
+}
+
+func (d flashExecuteBinding) validWorkspaceLoader() bool {
+	if !d.WorkspaceBootROM {
+		return !d.LoaderIssued && d.FinalGeneration == "" && d.FinalEndpoint == "" && d.FinalFingerprint == "" &&
+			!d.LoaderObserved && len(d.UARTLink) == 0
+	}
+	return d.SelectionWorkspace && d.workspaceLoader().valid(d.Attempt) &&
+		(!d.Issued && d.SelectionDeadline == 0 && d.PlanID == "" || d.LoaderObserved)
+}
+
+func workspaceLoaderRequest(req flashPrepareRequest) flashPreviewRequest {
+	return flashPreviewRequest{TaskID: req.TaskID, Actor: req.Actor, TargetID: req.TargetID,
+		Generation: req.Generation, Serial: req.Serial, Selector: req.Selector,
+		Proof: req.Proof, Observation: req.Observation}
+}
+
+func issueFlashWorkspaceLoader(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
+	details map[string]json.RawMessage, client string, now float64) error {
+	workspace := flashExecuteDetailsString(details, "workspace")
+	if !d.WorkspaceBootROM || d.LoaderIssued || workspace == "" || !validFlashPreviewWorkspace(workspace) {
+		return flashExecuteStale
+	}
+	if err := checkFlashExecuteAttachment(ctx, tx, req, d, client, now); err != nil {
+		return err
+	}
+	d.LoaderIssued, d.Cleanup = true, false
+	return saveFlashExecute(ctx, tx, d, details)
+}
+
+func checkFlashWorkspacePreparation(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
+	client string, now float64) error {
+	if !d.WorkspaceBootROM || !d.LoaderIssued || d.FinalGeneration != "" || req.Generation != d.Generation ||
+		req.TargetID != "" && req.TargetID != d.TargetID {
+		return flashExecuteStale
+	}
+	if err := permitProbeBoard(ctx, tx, d.attachment(req, client), now); err != nil {
+		return err
+	}
+	return flashEndpointAvailable(ctx, tx, d.Endpoint, d.Attempt)
+}
+
+func handoffFlashWorkspaceLoader(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
+	details map[string]json.RawMessage, client string, now float64) (string, error) {
+	if err := checkFlashWorkspacePreparation(ctx, tx, req, d, client, now); err != nil {
+		return "", err
+	}
+	if _, _, err := flashEEPROMSelector(req.Selector); err != nil {
+		return "", flashExecuteStale
+	}
+	prepared, err := stagePreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.workspaceLoader(), client, now)
+	if err != nil {
+		return "", err
+	}
+	d.FinalGeneration, d.FinalEndpoint, d.FinalFingerprint = prepared.FinalGeneration, prepared.FinalEndpoint, prepared.FinalFingerprint
+	return d.FinalGeneration, saveFlashExecute(ctx, tx, d, details)
+}
+
+func publishFlashWorkspaceLoader(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
+	details map[string]json.RawMessage, client string, now float64) error {
+	if !d.WorkspaceBootROM {
+		return flashExecuteStale
+	}
+	prepared, err := publishPreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.workspaceLoader(), client, now, "spacemit-ram-v1")
+	if err != nil {
+		return err
+	}
+	d.LoaderObserved = prepared.ObservedLoader
 	return saveFlashExecute(ctx, tx, d, details)
 }

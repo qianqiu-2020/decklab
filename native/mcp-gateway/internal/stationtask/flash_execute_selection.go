@@ -30,7 +30,7 @@ func selectionInput(req flashPrepareRequest) flashSelectionRequest {
 
 func sameFlashSelection(req flashPrepareRequest, d flashExecuteBinding, saved json.RawMessage) bool {
 	var original flashSelectionRequest
-	return d.SelectionWorkspace && req.TargetID == d.TargetID && req.Generation == d.Generation &&
+	return d.SelectionWorkspace && req.TargetID == d.TargetID && req.Generation == d.effectiveGeneration() &&
 		json.Unmarshal(saved, &original) == nil && original == selectionInput(req)
 }
 
@@ -72,7 +72,7 @@ func validateFlashSelectionPlan(raw string, d flashExecuteBinding) (flashExecute
 	var plan flashExecutePlan
 	if raw == "" || len(raw) > maxFlashPreviewPlanBytes || !safeFlashExecuteValue(json.RawMessage(raw)) ||
 		json.Unmarshal([]byte(raw), &plan) != nil || plan.Actor != "web" || plan.Serial != d.Serial ||
-		plan.TargetID != d.TargetID || plan.Generation != d.Generation || plan.Revision != d.Revision ||
+		plan.TargetID != d.TargetID || plan.Generation != d.effectiveGeneration() || plan.Revision != d.Revision ||
 		plan.Operation != "" || plan.BindingDigest != d.SelectionBinding || plan.SelectionTask != d.Attempt ||
 		plan.RequiresPrepare == nil || *plan.RequiresPrepare || plan.ExecutorPlan.Review ||
 		!artifactID.MatchString(plan.Intent.Artifact) || len(plan.Intent.Selections) > 128 ||
@@ -84,9 +84,10 @@ func validateFlashSelectionPlan(raw string, d flashExecuteBinding) (flashExecute
 	if !flashSelectionWriteScope(plan) {
 		return plan, flashSelectionLayoutChanged
 	}
-	if len(plan.ExecutionDevice) > 0 && string(plan.ExecutionDevice) != "null" {
+	if d.WorkspaceBootROM || len(plan.ExecutionDevice) > 0 && string(plan.ExecutionDevice) != "null" {
 		fingerprint, err := flashExecuteFingerprint(string(plan.ExecutionDevice))
-		if err != nil || fingerprint != d.USBFingerprint {
+		_, _, expected := d.workspaceLoader().selected()
+		if err != nil || fingerprint != expected {
 			return plan, flashSelectionStale
 		}
 	}
@@ -206,7 +207,7 @@ func claimFlashSelectionSources(ctx context.Context, tx *sql.Tx, task string, pl
 func applyFlashSelection(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
 	details map[string]json.RawMessage, client string, now float64) (json.RawMessage, error) {
 	if !d.SelectionWorkspace || d.Issued || d.PlanID != "" || now >= d.SelectionDeadline ||
-		req.TargetID != d.TargetID || req.Generation != d.Generation {
+		req.TargetID != d.TargetID || req.Generation != d.effectiveGeneration() {
 		return nil, flashSelectionStale
 	}
 	if req.LayoutDigest != d.SelectionLayout {

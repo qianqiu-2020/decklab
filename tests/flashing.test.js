@@ -2359,6 +2359,26 @@ test('reopening a prepared task restores reset capability without probing or cha
   assert.equal(h.requests.some(r=>r.url.startsWith('/api/flash-capabilities')),false);
 });
 
+test('a BootROM NOR workspace uses the verified loader connection for preview and confirmation', async () => {
+  const h=harness(), original='1'.repeat(24), loader='2'.repeat(24);
+  const target={...norTarget,target_generation:original,mode:'bootrom'};
+  const task={...norReady,flash_targets:[{target_id:target.target_id,generation:original}],
+    flash:{...norReady.flash,target_id:target.target_id,target_generation:original,
+      native_execute:'native-ready-flash-v1',bootrom_workspace:true,prepared_target_generation:loader}};
+  h.api.open(target,{...task,progress:{phase:'preparing-loader'}});await drain();
+
+  const poll=[...h.timers.values()][0];poll();
+  h.take('/api/task?id=').resolve({task:{...task,flash:{...task.flash,prepared_loader_observed:true}}});await drain();
+  choosePartitionArtifact(partitionRows(h)[0],artifact.id);h.get('fl-select').click();
+  const preview=h.take('/api/flash-selection');
+  assert.equal(preview.payload.id,norReady.id);assert.equal(preview.payload.target_generation,loader);
+  preview.resolve({plan:{id:'prepared-loader-plan',writes:[{storage:'active',partition:'opensbi',size:32}]}});
+  await drain();
+  h.get('fl-select').click();
+  const confirm=h.take('/api/flash-selection');
+  assert.equal(confirm.payload.id,norReady.id);assert.equal(confirm.payload.target_generation,loader);
+});
+
 test('history recovery restores reset capability and late capability results cannot cross devices', async () => {
   const h=harness();h.api.open(norTarget);h.take('/api/tasks').resolve({tasks:[norReady]});await drain();
   const stale=h.take('/api/flash-capabilities');
