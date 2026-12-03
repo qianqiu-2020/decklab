@@ -373,13 +373,16 @@ class TransferArtifacts:
                 stack.enter_context(self._lock(artifact_id))
             yield
 
+    def require_no_recovery_readers(self, artifact_ids):
+        with self._guard:
+            if any(self._readers.get(artifact_id, 0) for artifact_id in artifact_ids):
+                raise TaskError('artifact task changed or reader is still active', 409)
+
     def finish_recovery_claims(self, artifact_ids, task_id, now):
         """Return held uploads to ready within the caller's SQLite transaction."""
         if self.registry_owner is not None:
             raise TaskError('native recovery must update claims in the task transaction', 503)
-        with self._guard:
-            if any(self._readers.get(artifact_id, 0) for artifact_id in artifact_ids):
-                raise TaskError('artifact task changed or reader is still active', 409)
+        self.require_no_recovery_readers(artifact_ids)
         count = self.store.db.executemany(
             "UPDATE transfer_artifacts SET state='ready',task_id=NULL,updated=? "
             "WHERE id=? AND task_id=? AND state='claimed'",

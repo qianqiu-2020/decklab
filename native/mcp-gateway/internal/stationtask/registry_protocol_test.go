@@ -92,6 +92,45 @@ func TestRegistryRejectsBadFramingBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestRegistryOnlyAdmitsLargeImageTaskFrames(t *testing.T) {
+	payload := strings.Repeat("x", maxFlashProbeRequestBytes+4096)
+	for _, operation := range []string{"image-prepare", "image-download", "query"} {
+		t.Run(operation, func(t *testing.T) {
+			frame := `{"version":1,"sequence":1,"operation":"` + operation + `","result":{"test":"` + payload + `"}}` + "\n"
+			output := new(bytes.Buffer)
+			imageCalls := 0
+			handlers := &boardRegistryHandlers{
+				imagePrepare: func(_ context.Context, req imagePrepareRequest) (imagePrepareReply, error) {
+					imageCalls++
+					if len(req.Result) <= maxFlashProbeRequestBytes {
+						t.Fatal("truncated preparation result")
+					}
+					return imagePrepareReply{}, nil
+				},
+				imageDownload: func(_ context.Context, req imageDownloadRequest) (imageDownloadReply, error) {
+					imageCalls++
+					if len(req.Result) <= maxFlashProbeRequestBytes {
+						t.Fatal("truncated cached download receipt")
+					}
+					return imageDownloadReply{}, nil
+				},
+			}
+			err := serveRegistryWithRuntime(t.Context(), strings.NewReader(frame), output,
+				func(context.Context, ReceiptQuery) ReceiptReply {
+					t.Fatal("large frame reached the ordinary query handler")
+					return ReceiptReply{}
+				}, nil, nil, handlers, nil)
+			if operation == "query" {
+				if !errors.Is(err, errRegistryFrame) || imageCalls != 0 || output.Len() != 0 {
+					t.Fatalf("large ordinary query was not rejected: %v", err)
+				}
+			} else if err != nil || imageCalls != 1 || output.Len() == 0 {
+				t.Fatalf("large image receipt was not acknowledged: %v", err)
+			}
+		})
+	}
+}
+
 func TestRegistryNeverExecutesStaleSequence(t *testing.T) {
 	const claim = `{"version":1,"sequence":1,"operation":"claim","task_id":"` + testRegistryTask + `"}` + "\n"
 	var output bytes.Buffer

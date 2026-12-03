@@ -12,7 +12,7 @@ import time
 from urllib.parse import unquote, urljoin, urlsplit
 
 from .results import response
-from .tasks import TaskError, TaskCancelled
+from .tasks import RegistryUnavailable, TaskError, TaskCancelled
 
 def download_digest(url, name, checksum=None, serial=''):
     return hashlib.sha256(json.dumps({'kind': 'image-download', 'url': url,
@@ -36,19 +36,24 @@ def download_matches(manager, actor, digests):
     """Resolve exact historical download requests, without persisting source URLs."""
     keys = sorted(set(digests))
     matches = {}
-    for start in range(0, len(keys), 500):
-        batch = keys[start:start + 500]
-        with manager.store.lock:
-            rows = manager.store.db.execute(
-                "SELECT DISTINCT r.input_digest,t.id,t.state,t.created,a.id AS artifact_id,a.size "
-                "FROM flash_requests r JOIN tasks t ON t.id=r.task_id "
-                "LEFT JOIN transfer_artifacts a ON a.id=json_extract(t.result,'$.artifact.id') "
-                "WHERE r.actor=? AND t.actor=r.actor AND t.kind='image-download' "
-                "AND r.input_digest IN (" + ','.join('?' for _ in batch) + ") "
-                "AND ((t.state='completed' AND a.actor=r.actor AND a.direction='upload' "
-                "AND a.state IN ('ready','claimed') AND a.sha256=json_extract(t.result,'$.artifact.sha256')) "
-                "OR (t.state IN ('queued','running') AND t.cancel_requested=0)) "
-                "ORDER BY t.state='completed' DESC,t.created DESC,t.id DESC", (actor, *batch)).fetchall()
+    owner = getattr(manager.tasks, 'registry_owner', None)
+    batch_size = 100 if owner is not None else 500
+    for start in range(0, len(keys), batch_size):
+        batch = keys[start:start + batch_size]
+        if owner is not None:
+            rows = owner.image_download('matches', actor=actor, digests=batch)['matches']
+        else:
+            with manager.store.lock:
+                rows = manager.store.db.execute(
+                    "SELECT DISTINCT r.input_digest,t.id,t.state,t.created,a.id AS artifact_id,a.size "
+                    "FROM flash_requests r JOIN tasks t ON t.id=r.task_id "
+                    "LEFT JOIN transfer_artifacts a ON a.id=json_extract(t.result,'$.artifact.id') "
+                    "WHERE r.actor=? AND t.actor=r.actor AND t.kind='image-download' "
+                    "AND r.input_digest IN (" + ','.join('?' for _ in batch) + ") "
+                    "AND ((t.state='completed' AND a.actor=r.actor AND a.direction='upload' "
+                    "AND a.state IN ('ready','claimed') AND a.sha256=json_extract(t.result,'$.artifact.sha256')) "
+                    "OR (t.state IN ('queued','running') AND t.cancel_requested=0)) "
+                    "ORDER BY t.state='completed' DESC,t.created DESC,t.id DESC", (actor, *batch)).fetchall()
         for row in rows:
             key = row['input_digest']
             if key in matches:
@@ -230,6 +235,10 @@ def fetch_image(artifacts, context, url, serial, name=None, sha256=None, actor='
                         'download': receipt}
             finally:
                 connection.close()
+    except RegistryUnavailable:
+        # A sealed artifact may already have been published. Let the next
+        # owner reconcile durable metadata and files.
+        raise
     except BaseException as error:
         if artifact is not None:
             artifacts.fail(artifact['id'], context.id)
@@ -253,6 +262,9 @@ class ImageDownloads:
                     'url', 'name', 'sha256', 'request_id', 'client_id', 'actor', 'key', 'serial',
                     'target_id', 'target_generation', 'connection_id', 'task_id'}:
                 raise TaskError('invalid image download request')
+            owner = getattr(self.manager.tasks, 'registry_owner', None)
+            if owner is not None and payload.get('task_id'):
+                raise TaskError('the native registry does not support waiting flash payload selection', 503)
             source = image_url(payload.get('url'))
             if actor.startswith('fleet/'):
                 from .image_catalog import fleet_download
@@ -291,7 +303,9 @@ class ImageDownloads:
             # miss the same URL before either one has recorded its task.
             with self.manager.tasks._lock:
                 self.manager.tasks._check_actor(actor)
-                previous = self.manager.tasks.store.find_request(actor, request_id, digest)
+                previous = (owner.image_download('request', actor=actor, request_id=request_id,
+                            input_digest=digest).get('task_id') if owner is not None else
+                            self.manager.tasks.store.find_request(actor, request_id, digest))
                 if previous:
                     return response(202, {'ok': True, 'task': self.manager.tasks.store.get(previous)})
                 match = preferred_download(download_matches(self.manager, actor, keys), keys)
@@ -302,9 +316,17 @@ class ImageDownloads:
                     return response(202, {'ok': True, 'task': task})
                 # Bind this request as well, so a lost response can recover the
                 # exact same task even if the cached file is deleted afterward.
-                with self.manager.store.lock, self.manager.store.db:
-                    self.manager.store.db.execute('INSERT INTO flash_requests VALUES (?,?,?,?)',
-                        (actor, request_id, digest, match['id']))
+                if owner is not None:
+                    bound = owner.image_download('bind', actor=actor, request_id=request_id,
+                        input_digest=digest, digests=keys, task_id=match['id'])
+                    if not bound.get('task_id'):
+                        raise TaskError('cached image changed while attaching the download request', 409)
+                    if bound.get('replayed'):
+                        return response(202, {'ok': True, 'task': self.manager.tasks.store.get(bound['task_id'])})
+                else:
+                    with self.manager.store.lock, self.manager.store.db:
+                        self.manager.store.db.execute('INSERT INTO flash_requests VALUES (?,?,?,?)',
+                            (actor, request_id, digest, match['id']))
                 task = self.manager.tasks.store.get(match['id'])
             if task['state'] == 'completed':
                 from .image_preparation import for_manager

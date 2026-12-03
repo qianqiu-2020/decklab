@@ -229,7 +229,7 @@ def catalog(source='public', path='', refresh=False):
     return json.loads(json.dumps(result))
 
 
-def library(manager, actor='web', serial=None, *, history=False):
+def _legacy_library_ids(manager, actor, serial, history):
     artifact_scope, task_scope, arguments = "1=1", "1=1", ()
     if actor != 'web':
         artifact_scope, task_scope, arguments = 'actor=?', 't.actor=?', (actor,)
@@ -242,7 +242,7 @@ def library(manager, actor='web', serial=None, *, history=False):
             ids = [row[0] for row in manager.store.db.execute(
                 'SELECT DISTINCT t.id FROM tasks t JOIN task_targets s ON s.task_id=t.id WHERE ' + task_scope +
                 " AND t.kind IN ('image-download','image-prepare') ORDER BY t.created DESC,t.id DESC LIMIT 20", arguments)]
-        return {'tasks': [manager.tasks.store.get(task_id) for task_id in ids]}
+        return {'tasks': ids}
     with manager.store.lock:
         ids = [row[0] for row in manager.store.db.execute(
             "SELECT id FROM transfer_artifacts WHERE " + artifact_scope +
@@ -251,10 +251,22 @@ def library(manager, actor='web', serial=None, *, history=False):
             "SELECT t.id FROM tasks t JOIN task_targets s ON s.task_id=t.id WHERE " + task_scope +
             " AND t.kind IN ('image-download','image-prepare') "
             "AND t.state IN ('queued','running') ORDER BY t.created DESC LIMIT 10", arguments)]
+    return {'artifacts': ids, 'tasks': active}
+
+
+def library(manager, actor='web', serial=None, *, history=False):
+    owner = getattr(manager.tasks, 'registry_owner', None)
+    if owner is None:
+        result = _legacy_library_ids(manager, actor, serial, history)
+    else:
+        result = owner.image_download('library', actor=actor, serial=serial, history=history)
+    active = result['tasks']
+    if history:
+        return {'tasks': [manager.tasks.store.get(task_id) for task_id in active]}
     from .image_preparation import for_manager
     preparations = for_manager(manager)
     artifacts = []
-    for artifact_id in ids:
+    for artifact_id in result['artifacts']:
         row = manager.artifacts.get(artifact_id, actor, None if actor == 'web' else serial)
         item = {k: row[k] for k in ('id', 'name', 'size', 'sha256', 'updated', 'serial', 'state')}
         from .image_workspaces import public_directory_info

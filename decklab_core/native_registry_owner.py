@@ -20,6 +20,7 @@ MAX_REQUEST = 8192
 MAX_BOARD_STATE = 72 << 10
 MAX_FLASH_OBSERVATION = 128 << 10
 MAX_FLASH_PROBE = 1 << 20
+MAX_IMAGE_TASK = 9 << 20
 MAX_REPLY = (20 << 20) + 1
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
@@ -286,7 +287,8 @@ class NativeRegistryOwner:
             raise TaskError(_ERRORS[400], 400) from None
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
-                 'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE}.get(request['operation'], MAX_REQUEST)
+                 'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
+                 'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK}.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -331,6 +333,12 @@ class NativeRegistryOwner:
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
+                if operation in ('image-download', 'image-prepare'):
+                    detail = reply.get('detail')
+                    if status == 429 or (status == 503 and detail == 'collector is stopping'):
+                        raise TaskError(detail, status)
+                    if status in (400, 403, 404, 409, 413, 423) and isinstance(detail, str) and detail:
+                        raise TaskError(detail, status)
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
                                                     'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
                     detail = reply.get('detail')
@@ -399,6 +407,30 @@ class NativeRegistryOwner:
                 raise
         finally:
             self._lock.release()
+
+    def image_download(self, action, **fields):
+        self._require_board_runtime()
+        mutates = action in ('accept', 'bind', 'transition')
+        result = self._call('image-download', dict(fields, action=action), mutates=mutates).get('image_download')
+        if not isinstance(result, dict):
+            result = {}
+        task_id = result.get('task_id')
+        valid_id = isinstance(task_id, str) and TASK_ID.fullmatch(task_id) is not None
+        if action == 'accept' and valid_id:
+            return result
+        if action == 'request' and (not result or valid_id):
+            return result
+        if action == 'bind' and (valid_id or result == {'changed': False}):
+            return result
+        if action == 'transition' and type(result.get('changed')) is bool:
+            return result
+        if action == 'matches' and isinstance(result.get('matches'), list):
+            return result
+        if action == 'library' and isinstance(result.get('tasks'), list):
+            return result
+        if mutates:
+            raise RegistryOutcomeUnknown(fields.get('task_id'), 'image-download', fields.get('request_id'))
+        raise RegistryUnavailable()
 
     def query(self, **params):
         if params.get('task_id') == '' and params.get('request_id') is None:

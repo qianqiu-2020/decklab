@@ -663,10 +663,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
             desktop = registry_owner.supports_desktop and route in ('/api/desktop/open', '/api/desktop/input', '/api/desktop/close')
             staging = (route in ('/api/artifact-create', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
-                       and not payload.get('target_id') and payload.get('prepare_image') is not True)
+                       and not payload.get('target_id'))
             flash_probe = (route == '/api/flash-target' and 'action' not in payload
                            or route == '/api/flash-recovery' and bool(payload.get('target_id')))
-            if not board_lease and not desktop and not staging and not flash_probe and route not in (
+            host_image = route in ('/api/image-download', '/api/image-prepare')
+            if not board_lease and not desktop and not staging and not flash_probe and not host_image and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})

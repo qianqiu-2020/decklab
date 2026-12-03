@@ -7,6 +7,7 @@ import threading
 import time
 
 from .flash_runner import ImagePreparationQuotaError, public_plan
+from .native_image_preparation import image_preparation
 from .results import response
 from .tasks import TaskError
 
@@ -26,15 +27,24 @@ class ImagePreparations:
         self.manager = manager
         self._lock = threading.RLock()
 
+    def _native(self):
+        owner = getattr(self.manager.tasks, 'registry_owner', None)
+        return owner if owner is not None and owner.supports_board else None
+
     def latest(self, artifact_id, actor='web'):
-        with self.manager.store.lock:
-            row = self.manager.store.db.execute(
-                "SELECT t.id FROM tasks t JOIN task_targets s ON s.task_id=t.id "
-                "WHERE t.kind='image-prepare' AND t.actor=? AND s.connection_id=? "
-                "ORDER BY t.created DESC LIMIT 1", (actor, 'image-prepare:' + artifact_id)).fetchone()
-        if not row:
+        owner = self._native()
+        if owner is None:
+            with self.manager.store.lock:
+                row = self.manager.store.db.execute(
+                    "SELECT t.id FROM tasks t JOIN task_targets s ON s.task_id=t.id "
+                    "WHERE t.kind='image-prepare' AND t.actor=? AND s.connection_id=? "
+                    "ORDER BY t.created DESC LIMIT 1", (actor, 'image-prepare:' + artifact_id)).fetchone()
+            task_id = row[0] if row else None
+        else:
+            task_id = image_preparation(owner, 'latest', actor, artifact_id=artifact_id).get('task_id')
+        if not task_id:
             return None
-        task = self.manager.tasks.store.get(row[0])
+        task = self.manager.tasks.store.get(task_id)
         executor = getattr(self.manager, 'flash_executor', None)
         artifact = (task.get('result') or {}).get('artifact')
         if (task['state'] == 'completed' and artifact and artifact.get('sha256')
@@ -60,8 +70,13 @@ class ImagePreparations:
             raise TaskError('image must be sealed before preparation', 409)
         identity = hashlib.sha256(json.dumps({'kind': 'image-prepare', 'artifact_id': artifact_id,
             'sha256': row['sha256'], 'serial': row['serial']}, sort_keys=True).encode()).hexdigest()
+        owner = self._native()
         if request_id is not None:
-            previous = self.manager.tasks.store.find_request(actor, request_id, identity)
+            if owner is None:
+                previous = self.manager.tasks.store.find_request(actor, request_id, identity)
+            else:
+                previous = image_preparation(owner, 'match', actor, request_id=request_id,
+                                             input_digest=identity).get('task_id')
             if previous is not None:
                 return self.manager.tasks.store.get(previous)
         argv = executor_command()
@@ -87,12 +102,17 @@ class ImagePreparations:
         maintenance = maintenance_for(self.manager)
         if maintenance:
             maintenance.check_preparation()
-        FlashActions(self.manager).expire()
+        if owner is None:
+            FlashActions(self.manager).expire()
+
         def prepare(context):
             context.store.update(context.id, result={'image': {'name': source['name']}})
             # This pin protects the source upload, not a USB endpoint or board.
             guard = getattr(executor, 'image_guard', lambda source, check: nullcontext())
             with guard(source, context.check):
+                if owner is not None:
+                    workspace = str(executor.image_workspace(source)) if hasattr(executor, 'image_workspace') else ''
+                    context.store.begin_image(context.id, workspace)
                 if maintenance:
                     maintenance.begin_image(context.id, row['sha256'],
                         str(executor.image_workspace(source)) if hasattr(executor, 'image_workspace') else '', artifact_id)
@@ -135,7 +155,7 @@ class ImagePreparations:
                         result = executor.prepare_image(argv, source, event, context.check)
                     except ImagePreparationQuotaError as error:
                         context.check()
-                        if not error.reclaim_bytes:
+                        if owner is not None or not error.reclaim_bytes:
                             raise
                         context.stage('reclaiming-image-cache')
                         last_progress[0] = ''
@@ -147,9 +167,12 @@ class ImagePreparations:
                     return {'artifact': {k: row[k] for k in ('id', 'name', 'size', 'sha256', 'serial', 'state')},
                             'preparation': public_plan(result)}
                 except BaseException as error:
-                    if maintenance and getattr(error, 'cleanup_confirmed', True) is False:
+                    if (maintenance or owner is not None) and getattr(error, 'cleanup_confirmed', True) is False:
                         uncertain = True
-                        maintenance.retain_image_failure(context.id, {'workspace': getattr(error, 'workspace', '')})
+                        if owner is not None:
+                            context.store.retain_image(context.id)
+                        else:
+                            maintenance.retain_image_failure(context.id, {'workspace': getattr(error, 'workspace', '')})
                         if not hasattr(self.manager, '_flash_recovery_pins'):
                             self.manager._flash_recovery_pins = {}
                         self.manager._flash_recovery_pins[context.id] = reader
@@ -163,13 +186,15 @@ class ImagePreparations:
                     if not uncertain:
                         if claimed:
                             self.manager.artifacts.finish_claim(artifact_id, context.id)
+                        if owner is not None:
+                            context.store.release_image(context.id)
                         if maintenance:
                             from .flash_store import FlashStore
                             FlashStore(self.manager.store).update_details(context.id, {'cleanup_confirmed': True})
                             maintenance.release(context.id, confirmed=True)
         return self.manager.tasks.start('image-prepare', actor, client_id,
             [{'serial': row['serial'] or '', 'connection_id': 'image-prepare:' + artifact_id}], prepare,
-            request_id=request_id, input_digest=identity)
+            request_id=request_id, input_digest=identity, tracks_outcome=owner is not None)
 
     def request(self, payload, actor='web'):
         try:
@@ -180,16 +205,21 @@ class ImagePreparations:
                 task = self.manager.tasks.store.get(payload.get('task_id'))
                 if task['kind'] != 'image-prepare' or actor != 'web':
                     raise TaskError('only the human owner may recover image preparation', 403)
-                if payload.get('confirm_stopped') is not True or not payload.get('reason', '').strip():
+                reason = payload.get('reason')
+                if payload.get('confirm_stopped') is not True or not isinstance(reason, str) or not reason.strip():
                     raise TaskError('confirm the original process has stopped and give a reason', 409)
-                if task['id'] in self.manager.tasks._active:
-                    raise TaskError('image preparation worker is still active', 409)
-                from .flash_store import FlashStore
-                details = FlashStore(self.manager.store).details(task['id'])
-                if details.get('attempt_id') != payload.get('attempt_id'):
-                    raise TaskError('image preparation recovery attempt changed', 409)
-                task = maintenance_for(self.manager).confirm_recovery(task['id'], actor,
-                    payload.get('attempt_id'), payload.get('reason'), True, self.manager.artifacts)
+                owner = self._native()
+                if owner is None:
+                    if task['id'] in self.manager.tasks._active:
+                        raise TaskError('image preparation worker is still active', 409)
+                    from .flash_store import FlashStore
+                    details = FlashStore(self.manager.store).details(task['id'])
+                    if details.get('attempt_id') != payload.get('attempt_id'):
+                        raise TaskError('image preparation recovery attempt changed', 409)
+                    task = maintenance_for(self.manager).confirm_recovery(task['id'], actor,
+                        payload.get('attempt_id'), payload['reason'], True, self.manager.artifacts)
+                else:
+                    task = self._recover_native(owner, task['id'], payload)
                 return response(200, {'ok': True, 'task': task})
             if payload.get('action') not in (None, 'prepare'):
                 raise TaskError('invalid image preparation action')
@@ -199,6 +229,25 @@ class ImagePreparations:
             return response(202, {'ok': True, 'task': task})
         except (TaskError, ValueError, OSError) as error:
             return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
+
+    def _recover_native(self, owner, task_id, payload):
+        runtime = self.manager.tasks
+        with runtime._lock:
+            task = runtime.store.get(task_id)
+            if task_id in runtime._active:
+                raise TaskError('image preparation worker is still active', 409)
+            details = task.get('flash') or {}
+            if not details.get('native_image_prepare') or details.get('attempt_id') != payload.get('attempt_id'):
+                raise TaskError('image preparation recovery attempt changed', 409)
+            artifact_id = details['artifact_id']
+            with self.manager.artifacts.recovery_claim_locks((artifact_id,)):
+                pin = getattr(self.manager, '_flash_recovery_pins', {}).pop(task_id, None)
+                if pin is not None:
+                    pin.close()
+                self.manager.artifacts.require_no_recovery_readers((artifact_id,))
+                image_preparation(owner, 'recover', 'web', task_id=task_id, attempt_id=payload['attempt_id'],
+                                  reason=payload['reason'], stopped=True)
+                return runtime.store.get(task_id)
 
     def after_upload(self, row, actor='web', client_id=''):
         """Seal/import succeeds independently; a preparation error remains a task."""

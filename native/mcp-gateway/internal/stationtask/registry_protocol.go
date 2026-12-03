@@ -19,6 +19,9 @@ const MaxRegistryRequestBytes = 8192
 const MaxBoardRegistryRequestBytes = 73728
 const maxFlashObservationRequestBytes = 128 << 10
 const maxFlashProbeRequestBytes = 1 << 20
+
+// An archive preparation result may include up to 8 MiB of executor data.
+const maxImageTaskRequestBytes = 9 << 20
 const registryRequestTimeout = 8 * time.Second
 
 var errRegistryFrame = errors.New("invalid registry request frame")
@@ -62,6 +65,8 @@ type registryReply struct {
 	FlashProbe       *flashProbeReply        `json:"flash_probe,omitempty"`
 	TitanxEvidence   *titanxEvidenceReply    `json:"titanx_evidence,omitempty"`
 	FlashPrepare     *flashPrepareReply      `json:"flash_prepare,omitempty"`
+	ImageDownload    *imageDownloadReply     `json:"image_download,omitempty"`
+	ImagePrepare     *imagePrepareReply      `json:"image_prepare,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -97,6 +102,8 @@ type boardRegistryHandlers struct {
 	probeFlash     func(context.Context, flashProbeRequest) (flashProbeReply, error)
 	titanxEvidence func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
 	prepareFlash   func(context.Context, flashPrepareRequest) (flashPrepareReply, error)
+	imageDownload  func(context.Context, imageDownloadRequest) (imageDownloadReply, error)
+	imagePrepare   func(context.Context, imagePrepareRequest) (imagePrepareReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -206,6 +213,12 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			probeFlash: func(ctx context.Context, request flashProbeRequest) (flashProbeReply, error) {
 				return flashProbeJournal(ctx, conn, request)
 			},
+			imageDownload: func(ctx context.Context, req imageDownloadRequest) (imageDownloadReply, error) {
+				return imageDownloadJournal(ctx, conn, req)
+			},
+			imagePrepare: func(ctx context.Context, req imagePrepareRequest) (imagePrepareReply, error) {
+				return imagePrepareJournal(ctx, conn, req)
+			},
 			prepareFlash: func(ctx context.Context, request flashPrepareRequest) (flashPrepareReply, error) {
 				return flashPrepareJournal(ctx, conn, request)
 			},
@@ -238,6 +251,11 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		}
 		switch {
 		case kind == desktopTaskKind && desktopEnabled:
+		case kind == imageDownloadKind && boardEnabled:
+		case kind == "image-prepare" && boardEnabled:
+			if _, err := nativeImagePrepareBinding(ctx, conn, request.TaskID); err != nil {
+				return false, err
+			}
 		case transferTaskKind(kind) && desktopEnabled && boardEnabled:
 		case boundBoardTaskKind(kind) && boardEnabled:
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
@@ -261,7 +279,7 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		}
 		// These execution handlers persist dispatch separately from claiming.
 		if request.Operation == "claim" {
-			request.TracksOutcome = true
+			request.TracksOutcome = kind != imageDownloadKind
 		}
 		return Schedule(ctx, conn, request)
 	}, desktop, board, func(ctx context.Context, request manualRecoveryRequest) (bool, error) {
@@ -296,17 +314,17 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 	query func(context.Context, ReceiptQuery) ReceiptReply,
 	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers,
 	board *boardRegistryHandlers, recoverOperation func(context.Context, manualRecoveryRequest) (bool, error)) error {
-	frameLimit := MaxRegistryRequestBytes
+	frameLimit, bufferLimit := MaxRegistryRequestBytes, MaxRegistryRequestBytes
 	if board != nil {
-		frameLimit = maxFlashProbeRequestBytes
+		frameLimit, bufferLimit = maxImageTaskRequestBytes, maxFlashProbeRequestBytes
 	}
-	reader := bufio.NewReaderSize(input, frameLimit)
+	reader := bufio.NewReaderSize(input, bufferLimit)
 	var previous uint64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		line, err := reader.ReadSlice('\n')
+		line, err := readRegistryFrame(reader, frameLimit)
 		if errors.Is(err, io.EOF) && len(line) == 0 {
 			return nil
 		}
@@ -319,6 +337,8 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			switch header.Operation {
 			case "board-state":
 				requestLimit = maxSerialResultBytes + MaxRegistryRequestBytes
+			case "image-prepare", "image-download":
+				requestLimit = maxImageTaskRequestBytes
 			case "board-identity", "transfer-state", "flash-prepare":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
@@ -341,6 +361,23 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			return err
 		}
 	}
+}
+
+func readRegistryFrame(reader *bufio.Reader, limit int) ([]byte, error) {
+	line, err := reader.ReadSlice('\n')
+	if !errors.Is(err, bufio.ErrBufferFull) || len(line) >= limit {
+		return line, err
+	}
+	line = bytes.Clone(line)
+	for errors.Is(err, bufio.ErrBufferFull) {
+		var part []byte
+		part, err = reader.ReadSlice('\n')
+		if len(part) > limit-len(line) {
+			return nil, errRegistryFrame
+		}
+		line = append(line, part...)
+	}
+	return line, err
 }
 
 func parseRegistryHeader(line []byte) (registryHeader, error) {
@@ -384,6 +421,32 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	switch header.Operation {
+	case "image-download":
+		var req struct {
+			registryHeader
+			imageDownloadRequest
+		}
+		if board == nil || board.imageDownload == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.imageDownload(ctx, req.imageDownloadRequest)
+		if err == nil {
+			reply.ImageDownload = &result
+		}
+		return mutationReply(ctx, reply, err)
+	case "image-prepare":
+		var req struct {
+			registryHeader
+			imagePrepareRequest
+		}
+		if board == nil || board.imagePrepare == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.imagePrepare(ctx, req.imagePrepareRequest)
+		if err == nil {
+			reply.ImagePrepare = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "flash-prepare":
 		var request struct {
 			registryHeader

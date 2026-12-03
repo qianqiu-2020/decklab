@@ -739,6 +739,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		var pending []recovery
 		var interruptedProbes []string
 		var interruptedPreparations []string
+		var interruptedImages []string
 		for rows.Next() {
 			var id string
 			row := request{Event: "restart"}
@@ -757,8 +758,15 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				interruptedPreparations = append(interruptedPreparations, id)
 				continue
 			}
+			if row.Kind == imagePrepareKind && metadata.Valid {
+				var preparation imagePrepareDetails
+				if json.Unmarshal([]byte(metadata.String), &preparation) == nil && preparation.valid(id) {
+					interruptedImages = append(interruptedImages, id)
+					continue
+				}
+			}
 			var binding boardTaskBinding
-			stationTask := desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
+			stationTask := row.Kind == "image-download" || desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
 			if !stationTask {
 				if !boundBoardTaskKind(row.Kind) || !metadata.Valid || !serial.Valid || serial.String == "" ||
 					json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String, row.Kind) {
@@ -795,6 +803,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			return 0, err
 		}
 		now := desktopJournalTime()
+		for _, id := range interruptedImages {
+			if err := restartImagePreparation(ctx, tx, id); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedPreparations {
 			prepared, state, _, _, err := readFlashPrepare(ctx, tx, id)
 			if err != nil {
@@ -850,6 +863,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
-		return len(pending) + len(interruptedProbes) + len(interruptedPreparations), nil
+		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedImages), nil
 	})
 }

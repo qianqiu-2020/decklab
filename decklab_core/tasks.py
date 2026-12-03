@@ -1089,9 +1089,17 @@ class TaskManager:
             else:
                 args = (actor, client_id, targets, request_id, input_digest,
                         len(self._active), self.max_active, self._closing)
-                if flash_target is not None or not tracks_outcome:
+                if flash_target is not None or (not tracks_outcome and kind != 'image-download'):
                     raise TaskError('task kind is not supported by the native registry runtime', 503)
-                if kind in FILE_TRANSFER_TASK_KINDS and self.transfer_store is not None:
+                if kind == 'image-download' and self.registry_owner.supports_board:
+                    from .native_image_download import NativeImageDownloadStore
+                    context_store = NativeImageDownloadStore(self.registry_owner)
+                    task_id, replayed = context_store.accept(*args)
+                elif kind == 'image-prepare' and self.registry_owner.supports_board:
+                    from .native_image_preparation import NativeImagePreparationStore
+                    context_store = NativeImagePreparationStore(self.registry_owner)
+                    task_id, replayed = context_store.accept(*args)
+                elif kind in FILE_TRANSFER_TASK_KINDS and self.transfer_store is not None:
                     context_store = self.transfer_store
                     task_id, replayed = context_store.accept(kind, *args)
                 elif kind == 'desktop-input' and self._desktop_store is not None:
