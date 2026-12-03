@@ -89,6 +89,11 @@ def _bytes(document):
     return json.dumps(document, ensure_ascii=False, sort_keys=True, allow_nan=False).encode('utf-8')
 
 
+def _revision_source(saved, document):
+    return {'saved': saved, 'external_documents': {key: value for key, value in document['documents'].items()
+                                                   if key not in saved.get('documents', {})}}
+
+
 def _redact(value, key=''):
     if any(word in key.lower() for word in ('password', 'token', 'secret', 'private_key')):
         return deepcopy(REDACTED) if value else value
@@ -215,9 +220,7 @@ class WebSettings:
     def snapshot(self, secrets=False):
         saved = self.read()
         document = self.effective(saved)
-        source_revision = {'saved': saved, 'external_documents': {key: value
-                           for key, value in document['documents'].items()
-                           if key not in saved.get('documents', {})}}
+        source_revision = _revision_source(saved, document)
         revision = hashlib.sha256(_bytes(source_revision)).hexdigest()
         startup = deepcopy(source_revision)
         for key in LIVE_FIELDS:
@@ -310,7 +313,7 @@ class WebSettings:
             raise SettingsError('配置超过 2 MiB')
         return document
 
-    def save(self, incoming, revision, preview=False):
+    def save(self, incoming, revision, preview=False, *, commit=None):
         with _LOCK, _disk_lock(self.path):
             before = self.snapshot(secrets=True)
             if revision != before['revision']:
@@ -323,10 +326,21 @@ class WebSettings:
             old_docs, new_docs = before['configuration']['documents'], document['documents']
             changes += ['document:' + name for name in dict.fromkeys((*old_docs, *new_docs))
                         if old_docs.get(name) != new_docs.get(name)]
-            if not preview and proposed != saved:
-                _atomic(self.path, _bytes(proposed))
+            if not preview:
+                revision = hashlib.sha256(_bytes(_revision_source(proposed, document))).hexdigest()
+                data = _bytes(proposed) if proposed != saved else None
+
+                def persist():
+                    if data is not None:
+                        _atomic(self.path, data)
+                    return revision
+
+                if commit is None:
+                    persist()
+                else:
+                    commit(persist)
             return {'ok': True, 'changes': changes, 'apply': 'restart-required',
-                    'preview': preview, 'revision': self.snapshot()['revision']}
+                    'preview': preview, 'revision': revision}
 
 
 def load_environment(path):

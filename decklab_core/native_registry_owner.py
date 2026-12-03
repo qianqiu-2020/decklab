@@ -295,6 +295,7 @@ class NativeRegistryOwner:
                  'terminal-journal': 192 << 10, 'terminal-audit': 192 << 10,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
+                 'check-control-wiring': MAX_FLASH_PROBE,
                  'control-download': MAX_FLASH_PROBE,
                  'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
                  'flash-preview': MAX_IMAGE_TASK, 'device-preferences': MAX_IMAGE_TASK
@@ -341,6 +342,10 @@ class NativeRegistryOwner:
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
+                if operation == 'check-control-wiring' and status in (400, 409, 423):
+                    detail = reply.get('detail')
+                    if isinstance(detail, str) and detail:
+                        raise TaskError(detail, status)
                 if (operation == 'device-preferences' or
                         operation == 'board-directory' and params['action'] == 'probe-settings'):
                     detail = reply.get('detail')
@@ -536,6 +541,19 @@ class NativeRegistryOwner:
         if not isinstance(reply, dict):
             raise _unavailable()
         return reply
+
+    def commit_control_wiring(self, targets, commit):
+        self._require_board_runtime()
+
+        def consume(reply):
+            if reply.get('wiring_checked') is not True:
+                raise _unavailable()
+            return commit()
+
+        # The inherited owner has no other client. Consume the approval
+        # before releasing its request lock, so later task/lease admissions
+        # see the activated hardware configuration.
+        return self._call('check-control-wiring', {'targets': targets}, consume=consume)
 
     def board_case_library(self, action, **params):
         self._require_board_runtime()

@@ -681,7 +681,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',
-                    '/api/device-preferences', '/api/probe-settings'):
+                    '/api/device-preferences', '/api/probe-settings', '/api/control-slots'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -725,6 +725,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 return self._json(200, self.manager.control_slots.execute(payload))
             except (TaskError, ValueError) as error:
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
+            except OSError:
+                return self._json(503, {'error': '无法保存或读取工位接线，请重新打开核对'})
         if route == '/api/image-workspace':
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
                 return self._json(403, {'error': '只有网页所有者可以访问控制机镜像目录'})

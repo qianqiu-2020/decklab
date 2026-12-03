@@ -20,6 +20,7 @@ const MaxBoardRegistryRequestBytes = 73728
 const maxFlashObservationRequestBytes = 128 << 10
 const maxFlashProbeRequestBytes = 1 << 20
 const maxTerminalAuditRequestBytes = 192 << 10
+const maxControlWiringRequestBytes = 1 << 20
 
 // An archive preparation result may include up to 8 MiB of executor data.
 const maxImageTaskRequestBytes = 9 << 20
@@ -46,8 +47,9 @@ type registryMutation struct {
 }
 
 type registryReply struct {
-	Version  int    `json:"version"`
-	Sequence uint64 `json:"sequence"`
+	WiringChecked bool   `json:"wiring_checked,omitempty"`
+	Version       int    `json:"version"`
+	Sequence      uint64 `json:"sequence"`
 	ReceiptReply
 	Changed          *bool  `json:"changed,omitempty"`
 	TaskID           string `json:"task_id,omitempty"`
@@ -97,6 +99,7 @@ type boardRegistryHandlers struct {
 	stopped         func(context.Context, string) (bool, error)
 	directory       func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
 	caseLibrary     func(context.Context, boardCaseLibraryRequest) (boardCaseLibraryReply, error)
+	checkWiring     func(context.Context, map[string]bool) error
 	preferences     func(context.Context, devicePreferencesRequest) (devicePreferencesReply, error)
 	identity        func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
 	activity        func(context.Context) (stationActivity, error)
@@ -216,6 +219,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			caseLibrary: func(ctx context.Context, request boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
 				return handleBoardCaseLibrary(ctx, conn, request)
+			},
+			checkWiring: func(ctx context.Context, targets map[string]bool) error {
+				return checkControlWiring(ctx, conn, targets)
 			},
 			preferences: func(ctx context.Context, request devicePreferencesRequest) (devicePreferencesReply, error) {
 				return devicePreferences(ctx, conn, request)
@@ -388,6 +394,8 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxFlashObservationRequestBytes
 			case "terminal-audit", "terminal-journal":
 				requestLimit = maxTerminalAuditRequestBytes
+			case "check-control-wiring":
+				requestLimit = maxControlWiringRequestBytes
 			case "flash-probe", "control-download":
 				requestLimit = maxFlashProbeRequestBytes
 			}
@@ -886,6 +894,17 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.Directory = &result
 		}
+		return mutationReply(ctx, reply, err)
+	case "check-control-wiring":
+		var req struct {
+			registryHeader
+			Targets map[string]bool `json:"targets"`
+		}
+		if board == nil || board.checkWiring == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		err := board.checkWiring(ctx, req.Targets)
+		reply.WiringChecked = err == nil
 		return mutationReply(ctx, reply, err)
 	case "board-case-library":
 		var req struct {

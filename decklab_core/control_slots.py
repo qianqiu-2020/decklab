@@ -1,5 +1,5 @@
 """Owner setup and atomic live updates to the existing hardware document."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from pathlib import PurePath
 import secrets
@@ -60,12 +60,31 @@ class ControlSlots:
             with self.lock:
                 self.in_use.discard(serial)
 
-    def _apply(self, edited, revision):
+    def _registry(self):
+        owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+        return owner if getattr(owner, 'supports_board', False) else None
+
+    def _apply(self, edited, revision, *, native_targets=None):
         active = HardwareBook(edited)
-        saved = self.settings.save({'version': 1, 'documents': {'hardware': edited}}, revision)
-        self.manager.hardware = active
-        if self.active_revision == revision:
-            self.active_revision = saved['revision']
+        document = {'version': 1, 'documents': {'hardware': edited}}
+
+        def activate(saved_revision):
+            self.manager.hardware = active
+            if self.active_revision == revision:
+                self.active_revision = saved_revision
+
+        if native_targets is not None:
+            owner = self._registry()
+
+            def commit(persist):
+                # Keep the file CAS and the live provider update in the same
+                # owner admission window. The callback cannot call the owner.
+                owner.commit_control_wiring(native_targets, lambda: activate(persist()))
+
+            saved = self.settings.save(document, revision, commit=commit)
+        else:
+            saved = self.settings.save(document, revision)
+            activate(saved['revision'])
         return saved['revision']
 
     def unbind(self, serial):
@@ -98,6 +117,9 @@ class ControlSlots:
         if self.settings is None:
             raise TaskError('控制机未启用配置管理', 503)
         op = payload.get('action', 'list')
+        owner = self._registry()
+        if owner is not None and op == 'identify-slot':
+            raise TaskError('当前工位运行模式不支持通过槽位触发识别。请先按串口或 USB 识别板卡，再保存接线。', 503)
         snapshot = self.settings.snapshot(secrets=True)
         document = snapshot['configuration']['documents'].get('hardware', {})
         connections = document.get('home_assistant', {})
@@ -154,7 +176,7 @@ class ControlSlots:
             return self.identify_slot(payload, snapshot, document, connections)
         if op != 'save':
             raise TaskError('未知接线操作')
-        with self.lock:
+        with (self.manager.lock if owner is not None else nullcontext()), self.lock:
             scan = self.scans.get(payload.get('scan')) if isinstance(payload.get('scan'), str) else None
             if not scan or scan[0] < time.monotonic() or scan[1] != snapshot['revision']:
                 raise TaskError('槽位清单已过期，请重新检测', 409)
@@ -168,9 +190,12 @@ class ControlSlots:
                 raise TaskError('槽位变更无效')
             edited = deepcopy(document)
             conn = edited.setdefault('home_assistant', {}).setdefault(url, {'slots': {}})
-            conn['secret_token'] = token
             slots = conn['slots']
-            affected = set()
+            # Replacing a controller credential also changes providers for
+            # unchanged slots on that controller.
+            affected = {value['serial'] for value in slots.values()} if conn.get('secret_token') != token else set()
+            conn['secret_token'] = token
+            assigned = set()
             for key, change in changes.items():
                 if (key not in inventory and key not in slots or not isinstance(change, dict)
                         or not isinstance(change.get('serial'), str) or type(change.get('allow_agent')) is not bool):
@@ -188,16 +213,18 @@ class ControlSlots:
                 if serial:
                     if key not in inventory:
                         raise TaskError('尚未检测到此槽位，只能解除绑定', 409)
-                    if serial not in self.manager.boards or self.manager.store.has_conflict(serial):
+                    if serial not in self.manager.boards or (owner is None and self.manager.store.has_conflict(serial)):
                         raise TaskError('请先确认板卡身份或解决序列号冲突', 409)
                     s = inventory[key]
                     slots[key] = dict(serial=serial, allow_agent=change['allow_agent'],
                                       name=s['name'], area=s['area'], entities=s['entities'])
                     affected.add(serial)
+                    assigned.add(serial)
             maintenance = maintenance_for(self.manager)
             if affected & self.in_use or maintenance and any(maintenance.holds(sn) for sn in affected):
                 raise TaskError('所选板卡仍被任务占用，请结束后再改接线', 423)
-            revision = self._apply(edited, snapshot['revision'])
+            native_targets = {serial: serial in assigned for serial in sorted(affected)} if owner is not None else None
+            revision = self._apply(edited, snapshot['revision'], native_targets=native_targets)
             self.scans.pop(payload['scan'])
             return {'ok': True, 'revision': revision}
 
