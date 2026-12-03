@@ -31,8 +31,42 @@ async function tab(port, url, width, height) {
   };
   await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
   await wait(()=>evaluate('typeof Terminal === "function" && document.querySelectorAll(".dev").length===1'),'fixture UI ready');
-  await evaluate('window.OriginalTerminal=Terminal;window.Terminal=class extends OriginalTerminal{constructor(...args){super(...args);window.testTerm=this;}};document.querySelector(".dev").click()');
+  await evaluate(`
+    window.fixtureTerminalHost = document.querySelector('#d-term');
+    window.OriginalTerminal = Terminal;
+    window.Terminal = class extends OriginalTerminal {
+      constructor(...args) { super(...args); window.testTerm = this; }
+    };
+    document.querySelector('.dev').click()
+  `);
   return {rpc,evaluate};
+}
+async function checkMount(browser, label, previous) {
+  const result = await browser.evaluate(`(() => {
+    const host = document.querySelector('#d-term');
+    const mounts = host.querySelectorAll(':scope > .terminal-session-surface');
+    const current = mounts[0], before = window.fixtureTerminalSurface;
+    window.fixtureTerminalSurface = current;
+    return {stableHost:host === fixtureTerminalHost && host.isConnected,
+      mountCount:mounts.length, terminalCount:host.querySelectorAll('.xterm').length,
+      ownsTerminal:!!current && current === window.testTerm?.element?.parentElement,
+      reused:!!before && before === current, oldDetached:!!before && !before.isConnected};
+  })()`);
+  assert.equal(result.stableHost, true, label+' preserves the public terminal host');
+  assert.equal(result.mountCount, 1, label+' has exactly one session surface');
+  assert.equal(result.terminalCount, 1, label+' has exactly one xterm');
+  assert.equal(result.ownsTerminal, true, label+' attaches the current xterm to the session surface');
+  if (previous === 'replaced') assert.equal(result.oldDetached, true, label+' detaches the previous session surface');
+  if (previous === 'retained') assert.equal(result.reused, true, label+' retains the current session surface');
+}
+function selectTerminalTab(browser, channel, role) {
+  return wait(() => browser.evaluate(`(() => {
+    const tab = [...document.querySelectorAll('#d-tabs button')]
+      .find(button => button.dataset.kind === ${JSON.stringify(channel)});
+    if (!tab) return false;
+    tab.click();
+    return true;
+  })()`), role+' sees the '+channel+' tab');
 }
 function input(t, text) { return t.evaluate('testTerm.input(' + JSON.stringify(text) + ')'); }
 function boardInput(channel) {
@@ -51,8 +85,8 @@ async function compose(tab, channel, role, committed) {
     for (const type of ['compositionstart', 'compositionupdate', 'compositionend']) {
       textarea.addEventListener(type, event => fixtureImeEvents.push([event.type, event.data, event.isTrusted]));
     }
-    testTerm.focus();
-    if (document.activeElement !== textarea) throw new Error('xterm textarea must have focus');
+    fixtureTerminalHost.click();
+    if (document.activeElement !== textarea) throw new Error('public terminal host click must focus the current xterm');
   })()`);
   const before = boardInput(channel).length;
   const preedit = 'decklabime';
@@ -101,16 +135,13 @@ async function checkIme(owner, observer, channel) {
 async function runImeFixture(port, url) {
   const owner=await tab(port,url,1500,900), observer=await tab(port,url,950,620);
   const idlePrompt = 'testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().trim()==="root@fixture:~#"';
-  const select = (browser, channel, role) => wait(() => browser.evaluate(`(() => {
-    const tab = [...document.querySelectorAll('#d-tabs button')]
-      .find(button => button.dataset.kind === ${JSON.stringify(channel)});
-    if (!tab) return false;
-    tab.click();
-    return true;
-  })()`), role+' sees the '+channel+' tab');
+  await checkMount(owner, 'IME controller initial serial');
+  await checkMount(observer, 'IME observer initial serial');
   for (const channel of ['ssh', 'serial']) {
-    await select(owner, channel, 'controller');
-    await select(observer, channel, 'observer');
+    await selectTerminalTab(owner, channel, 'IME controller');
+    await selectTerminalTab(observer, channel, 'IME observer');
+    await checkMount(owner, channel+' IME controller', 'replaced');
+    await checkMount(observer, channel+' IME observer', 'replaced');
     await wait(()=>owner.evaluate(idlePrompt), channel+' IME fixture shell is idle');
     if (channel === 'serial') await owner.evaluate('document.querySelector("#b-input-owner").click()');
     else await owner.evaluate('if (document.querySelector("#d-in").disabled) document.querySelector("#b-takeover").click()');
@@ -136,7 +167,7 @@ async function runImeFixture(port, url) {
     worker.sha256 = digest.digest('hex');
     fs.writeFileSync(output, JSON.stringify({simulated:true, hardwareAccess:false, worker, imeChecks}, null, 2)+'\n', {mode:0o600});
   }
-  console.log('Chromium IME smoke passed: exact committed CJK bytes on serial and SSH PTYs, no bytes from read-only observers.');
+  console.log('Chromium IME smoke passed: stable terminal host, one surface per session, terminal focus, exact committed CJK bytes on serial and SSH PTYs, no bytes from read-only observers.');
 }
 const pasteSample = '#!/bin/sh\r\nif true; then\r\n\t  printf "PASTE汉字"\n\n\tprintf "second line"\r\nfi';
 async function checkVimPaste(t, name, method) {
@@ -186,6 +217,7 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
     return;
   }
   const a=await tab(launched.port,url,1500,900);
+  await checkMount(a, 'controller initial serial');
   const fitsWithNotice=await a.evaluate(`(() => {
     const host=document.querySelector('#d-term'), notice=document.querySelector('#d-size-status');
     const before=host.getBoundingClientRect().height;
@@ -195,8 +227,8 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
     return before > 0 && before === during && during === host.getBoundingClientRect().height;
   })()`);
   assert.ok(fitsWithNotice,'serial size notice leaves the terminal viewport unchanged');
-  await wait(()=>a.evaluate('Array.from(document.querySelectorAll("#d-tabs button")).some(b=>b.dataset.kind==="ssh")'),'SSH tab');
-  await a.evaluate('Array.from(document.querySelectorAll("#d-tabs button")).find(b=>b.dataset.kind==="ssh").click()');
+  await selectTerminalTab(a, 'ssh', 'controller');
+  await checkMount(a, 'controller serial to SSH switch', 'replaced');
   await wait(()=>a.evaluate('testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().includes("root@fixture")'),'SSH root prompt');
   // This SSH session was created by the fixture before either browser joined.
   await a.evaluate('if (document.querySelector("#d-in").disabled) document.querySelector("#b-takeover").click()');
@@ -205,8 +237,9 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
   await input(a, 'vim -Nu NONE -n -c \'autocmd VimResized * call writefile([&columns."x".&lines],"vim-geometry.txt")\' sample.txt\r');
   await wait(()=>a.evaluate('testTerm.buffer.active.type==="alternate"'),'SSH Vim alternate screen');
   const b=await tab(launched.port,url,950,620);
-  await wait(()=>b.evaluate('Array.from(document.querySelectorAll("#d-tabs button")).some(b=>b.dataset.kind==="ssh")'),'observer SSH tab');
-  await b.evaluate('Array.from(document.querySelectorAll("#d-tabs button")).find(b=>b.dataset.kind==="ssh").click()');
+  await checkMount(b, 'observer initial serial');
+  await selectTerminalTab(b, 'ssh', 'observer');
+  await checkMount(b, 'observer serial to SSH switch', 'replaced');
   await wait(()=>b.evaluate('testTerm.buffer.active.type==="alternate"'),'observer joins running Vim');
   await delay(200);
   assert.deepEqual(await b.evaluate(screen),await a.evaluate(screen),'late observer sees the canonical Vim screen');
@@ -223,6 +256,18 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
     consecutiveMatches = JSON.stringify(controller) === JSON.stringify(observer) ? consecutiveMatches + 1 : 0;
     return consecutiveMatches >= 2;
   }, 'live screens converge with identical cursor and modes after escape');
+  const beforeRejoin = await a.evaluate(screen);
+  const sshInputBeforeRejoin = boardInput('ssh').length;
+  await selectTerminalTab(b, 'serial', 'observer');
+  await checkMount(b, 'observer SSH to serial switch', 'replaced');
+  await selectTerminalTab(b, 'ssh', 'observer rejoining Vim');
+  await checkMount(b, 'observer returns to SSH', 'replaced');
+  await wait(async()=>JSON.stringify(await b.evaluate(screen))===JSON.stringify(beforeRejoin),
+    'rejoining Vim restores identical alternate screen, grid and cursor');
+  assert.equal(await b.evaluate('document.querySelector("#d-in").disabled'), true, 'rejoining remains read-only');
+  assert.deepEqual(await a.evaluate(screen), beforeRejoin, 'observer remount leaves the controller screen intact');
+  assert.equal(withoutFocus(boardInput('ssh').subarray(sshInputBeforeRejoin)).length, 0,
+    'observer remount sends no input to the SSH PTY');
   async function chooseFont(value) {
     await b.evaluate(`(() => {const picker=document.querySelector('#terminal-font-size');
       picker.value=${JSON.stringify(value)}; picker.dispatchEvent(new Event('change'));})()`);
@@ -245,6 +290,7 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
   await b.evaluate('document.querySelector("#b-takeover").click()');
   await wait(()=>a.evaluate('document.querySelector("#d-in").disabled'),'old controller becomes read-only');
   await wait(()=>b.evaluate('!document.querySelector("#d-in").disabled'),'new controller input');
+  await checkMount(b, 'control handover', 'retained');
   await wait(()=>b.evaluate('testTerm.cols<'+previousCols),'new controller drives the real PTY width');
   try {
     await wait(async()=>fs.existsSync(geometryFile)&&fs.readFileSync(geometryFile,'utf8').trim()===await b.evaluate('testTerm.cols+"x"+testTerm.rows'),'Vim receives the actual SSH PTY resize event');
@@ -309,7 +355,7 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
   const silentGeometry = await a.evaluate(geometryAfterReturn);
   assert.deepEqual(silentGeometry,[silentGeometry[0]],'Return with no output keeps the grid and font stable');
 
-  console.log('Shared terminal smoke passed: real Vim over serial/SSH PTYs, exact native, toolbar and right-click paste bytes, stable paste geometry, late join, live edits, takeover, resize and quiet tab restoration.');
+  console.log('Shared terminal smoke passed: stable host and keyed session surfaces, real Vim over serial/SSH PTYs, exact native, toolbar and right-click paste bytes, stable paste geometry, read-only rejoin, live edits, takeover, resize and quiet tab restoration.');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
   for(const socket of sockets)socket.close();
   await stopBrowser(chrome);if(fixture){fixture.kill('SIGTERM');await delay(700);}
