@@ -5,6 +5,7 @@ from unittest import mock
 
 from decklab_core.actions import DeviceActions
 from decklab_core.device import Device
+from decklab_core.devices import Manager
 from decklab_core.terminal_state import SerialTerminalState
 
 
@@ -15,10 +16,11 @@ class SerialTerminalTests(unittest.TestCase):
         logs = mock.patch('decklab_core.device.LOG_ROOT', temporary.name)
         logs.start()
         self.addCleanup(logs.stop)
-        self.device = Device('fixture-port', '/fake/tty', record={
+        manager = Manager()
+        self.device = Device('fixture-port', '/fake/tty', manager, record={
             'serial': 'SN-terminal', 'label': 'board', 'info': {}})
         self.device.fd, self.device.present = 98765, True
-        self.actions = DeviceActions(mock.Mock())
+        self.actions = DeviceActions(manager)
         self.writer = mock.patch.object(self.device, '_write', return_value=(True, ''))
         self.write = self.writer.start()
         self.addCleanup(self.writer.stop)

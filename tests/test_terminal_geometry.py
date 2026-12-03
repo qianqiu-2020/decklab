@@ -21,6 +21,7 @@ class TerminalGeometryTests(unittest.TestCase):
         import termios
         from decklab_core.actions import DeviceActions
         from decklab_core.device import Device
+        from decklab_core.devices import Manager
 
         busybox = shutil.which('busybox')
         with tempfile.TemporaryDirectory() as temporary:
@@ -38,10 +39,11 @@ class TerminalGeometryTests(unittest.TestCase):
             try:
                 with mock.patch('decklab_core.device.LOG_ROOT', temporary), \
                         mock.patch.object(Device, '_protocol_reply', return_value=True):
-                    device = Device('fixture-busybox-pty', '/fixture-only-local-pty', record={
+                    manager = Manager()
+                    device = Device('fixture-busybox-pty', '/fixture-only-local-pty', manager, record={
                         'serial': 'LOCAL-BUSYBOX-PTY', 'label': 'busybox', 'info': {}})
                     device.fd, device.present = fd, True
-                    actions = DeviceActions(mock.Mock())
+                    actions = DeviceActions(manager)
 
                     def read_prompt():
                         output = bytearray()
