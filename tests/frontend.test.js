@@ -180,8 +180,8 @@ function harness(options = {}) {
       const field = findId(elements.get('probe-settings-dialog'), id);
       if (field) return field;
     }
-    if (id.startsWith('ssh-credentials-')) {
-      const field = findId(elements.get('ssh-credentials-form'), id);
+    if (id !== 'ssh-credentials-dialog' && (id.startsWith('ssh-credentials-') || id.startsWith('ssh-root-'))) {
+      const field = findId(elements.get('ssh-credentials-dialog'), id);
       if (field) return field;
     }
     if (['d-in', 'b-send', 'b-cr', 'b-ctrlc'].includes(id)) {
@@ -1400,7 +1400,7 @@ test('ADB status offers one authorized retry for the failed task on the current 
 function submitSshCredentials(h, user = 'ubuntu', password = 'private-ssh-password') {
   h.get('ssh-credentials-user').value = user;
   h.get('ssh-credentials-password').value = password;
-  h.get('ssh-credentials-form').emit('submit', {preventDefault() {}});
+  h.get('ssh-credentials-form').emit('submit', {type:'submit', preventDefault() {}});
 }
 
 test('known Debian and Buildroot open SSH setup without a speculative task', async () => {
@@ -1450,7 +1450,7 @@ test('SSH authentication failures offer explicit credentials without replaying d
     actor: 'web', client_id: h.clientId, ssh_user: 'ubuntu', ssh_password: 'private-ssh-password'});
   assert.equal(h.get('ssh-credentials-dialog').open, false);
   assert.equal(h.get('ssh-credentials-password').value, '');
-  h.get('ssh-credentials-form').emit('submit', {preventDefault() {}});
+  h.get('ssh-credentials-form').emit('submit', {type:'submit', preventDefault() {}});
   assert.equal(h.requests.filter(request => request.url === '/api/task-start').length, 2);
   sshAuthFailure(retry, 'ubuntu'); await drain();
   assert.equal(h.get('ssh-credentials-dialog').open, true);
@@ -1625,7 +1625,7 @@ test('SSH settings reopen directly and never submit credentials after cancellati
     }
     assert.equal(h.get('ssh-credentials-dialog').open, false, action);
     assert.equal(h.get('ssh-credentials-password').value, '', action);
-    h.get('ssh-credentials-form').emit('submit', {preventDefault() {}});
+    h.get('ssh-credentials-form').emit('submit', {type:'submit', preventDefault() {}});
     assert.equal(h.requests.filter(request => request.url === '/api/task-start').length, 0, action);
     if (action === 'cancel' || action === 'escape') {
       h.get('d-tabs').children.at(-1).children[1].click();
@@ -1701,12 +1701,15 @@ test('root SSH guidance copies individual steps without sending them to a termin
   h.document.execCommand = () => { copied = h.document.body.children.at(-1)?.value; return true; };
   h.get('d-tabs').children.at(-1).children[1].click();
   const requestCount = h.requests.length;
-  const markup = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-  for (const step of ['passwd', 'edit', 'config', 'restart', 'check']) {
-    const match = markup.match(new RegExp('id="ssh-root-command-' + step + '"[^>]*>([\\s\\S]*?)</code>'));
-    assert.ok(match, step);
-    const command = match[1].replaceAll('&amp;', '&');
-    h.get('ssh-root-command-' + step).textContent = command;
+  const steps = {
+    passwd:'sudo passwd root',
+    edit:'sudoedit /etc/ssh/sshd_config',
+    config:'PermitRootLogin yes\nPasswordAuthentication yes',
+    restart:'sudo /usr/sbin/sshd -t && sudo systemctl restart ssh',
+    check:"sudo /usr/sbin/sshd -T | grep -E '^(permitrootlogin|passwordauthentication) '",
+  };
+  for (const [step, command] of Object.entries(steps)) {
+    assert.equal(h.get('ssh-root-command-' + step).textContent, command, step);
     h.get('ssh-root-copy-' + step).click();
     assert.equal(copied, command);
   }
@@ -1723,6 +1726,7 @@ test('ADB root SSH setup previews the script only on the original board', async 
     h.get('ssh-root-adb').click();
     const request = h.take('/static/root-ssh-policy.sh');
     if (switched) h.select('B');
+    assert.equal(request.options.signal.aborted, switched);
     request.resolve(script); await drain();
     assert.equal(h.get('ssh-root-adb-preview').hidden, switched);
     if (!switched) assert.equal(h.get('ssh-root-adb-script').textContent, script);

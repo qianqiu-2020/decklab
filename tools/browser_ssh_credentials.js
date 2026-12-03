@@ -16,22 +16,28 @@ module.exports = async function runSshChecks({evaluate, rpc, address, out, posts
   await evaluate('document.querySelector("#ssh-credentials-target").textContent += " · 浏览器测试夹具，模拟设备"');
   const sshShot=await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'ui-ssh-credentials.png'),Buffer.from(sshShot.data,'base64'));
-  await evaluate(`(() => {
-    const fetch = window.fetch;
-    window.fetch = function (url, options) {
-      if (new URL(url, location.href).pathname !== '/static/root-ssh-policy.sh') return fetch.call(this, url, options);
-      window.fetch = fetch;
-      return new Promise(resolve => {
-        window.finishSshPreview = () => resolve(new Response('fixture-only delayed policy'));
-      });
+  await evaluate('(' + (() => {
+    const original = window.fetch;
+    const fixture = window.sshGuideFixture = {reads:0, signal:null, original};
+    window.fetch = (url, options) => {
+      if (new URL(url, location.href).pathname !== '/static/root-ssh-policy.sh') return original(url, options);
+      fixture.reads++;
+      fixture.signal = options.signal;
+      return new Promise(resolve => { fixture.finish = () => resolve(new Response('fixture-only delayed policy')); });
     };
-    document.querySelector('#ssh-root-adb').click();
-  })()`);
-  assert.equal(await evaluate('typeof window.finishSshPreview'), 'function');
-  await evaluate(`document.querySelector('#ssh-credentials-cancel').click();
-    Array.from(document.querySelectorAll('#d-tabs button')).find(button => button.textContent.startsWith('SSH 设置')).click();
-    window.finishSshPreview(); delete window.finishSshPreview;`);
+    const preview = document.querySelector('#ssh-root-adb');
+    preview.click();
+    preview.click();
+  }) + ')()');
+  assert.deepEqual(await evaluate('[sshGuideFixture.reads,document.querySelector("#ssh-root-adb").disabled]'), [1,true]);
+  await evaluate('(' + (() => {
+    document.querySelector('#ssh-credentials-cancel').click();
+    [...document.querySelectorAll('#d-tabs button')].find(button => button.textContent.startsWith('SSH 设置')).click();
+    sshGuideFixture.finish();
+    window.fetch = sshGuideFixture.original;
+  }) + ')()');
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.equal(await evaluate('sshGuideFixture.signal.aborted'), true, 'retiring the prompt cancels its preview');
   assert.equal(await evaluate('document.querySelector("#ssh-root-adb-preview").hidden'), true);
   assert.equal(await evaluate('document.querySelector("#ssh-root-adb-script").textContent'), '', 'the retired prompt cannot supply the new prompt with a preview');
   const attempts = sshConnectPosts.length;
@@ -43,6 +49,43 @@ module.exports = async function runSshChecks({evaluate, rpc, address, out, posts
     ['ssh-credentials-user', '请填写 SSH 用户名', 'local-only-invalid-draft', true]);
   assert.equal(sshConnectPosts.length, attempts, 'invalid username must keep the draft local');
   const serialWrites=posts.filter(route=>route==='/api/session-send').length;
+  const policy = 'synthetic preview text ✓\n';
+  await evaluate('(' + ((policy) => {
+    const original = window.fetch;
+    const fixture = window.sshGuideFixture = {attempts:0,original};
+    window.fetch = (url, options) => {
+      if (new URL(url,location.href).pathname !== '/static/root-ssh-policy.sh') return original(url,options);
+      if (++fixture.attempts === 1) return Promise.resolve(new Response('unavailable',{status:503}));
+      return Promise.resolve(new Response(policy));
+    };
+    fixture.password = document.querySelector('#ssh-credentials-password');
+    document.querySelector('#ssh-root-guide summary').click();
+    document.querySelector('#ssh-root-adb').click();
+  }) + ')(' + JSON.stringify(policy) + ')');
+  for (let n=0;n<30 && !await evaluate('document.querySelector("#ssh-root-copy-status").textContent.includes("请重试")');n++) await delay(50);
+  assert.equal(await evaluate('document.querySelector("#ssh-root-copy-status").textContent'), '无法读取配置命令，请重试。');
+  await evaluate('document.querySelector("#ssh-root-adb").click()');
+  for (let n=0;n<30 && await evaluate('document.querySelector("#ssh-root-adb-preview").hidden');n++) await delay(50);
+  assert.deepEqual(await evaluate('(' + (() => [
+    sshGuideFixture.attempts,document.querySelector('#ssh-root-adb-script').textContent,
+    document.querySelector('#ssh-credentials-password') === sshGuideFixture.password,sshGuideFixture.password.value,
+    document.querySelector('#ssh-root-guide').open]) + ')()'), [2,policy,true,'local-only-invalid-draft',true]);
+  const encoded = await evaluate('(' + (() => {
+    const execute = document.execCommand;
+    document.execCommand = action => {
+      const area = [...document.querySelectorAll('textarea')].find(field => field.style.opacity === '0');
+      sshGuideFixture.copied = area?.value;
+      return action === 'copy';
+    };
+    try { document.querySelector('#ssh-root-adb-copy').click(); }
+    finally { document.execCommand = execute; window.fetch = sshGuideFixture.original; }
+    return sshGuideFixture.copied;
+  }) + ')()');
+  const wrapper = /^printf %s '([^']+)' \| base64 -d \| sh$/.exec(encoded);
+  assert.equal(Buffer.from(wrapper?.[1] || '', 'base64').toString('utf8'),policy,'copies the unchanged preview as the original command wrapper');
+  assert.equal(await evaluate('document.querySelector("#ssh-root-copy-status").textContent.includes("本板 ADB")'),true);
+  assert.equal(posts.filter(route=>route==='/api/session-send').length,serialWrites,'ADB guidance must only preview and copy');
+
   await evaluate('document.querySelector("#ssh-root-guide").open=true;document.querySelector("#ssh-root-copy-passwd").click()', true);
   assert.ok(await evaluate('document.querySelector("#ssh-root-copy-status").textContent.includes("分步执行")'));
   assert.equal(posts.filter(route=>route==='/api/session-send').length,serialWrites,'root guide must only copy');

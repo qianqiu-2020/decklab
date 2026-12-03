@@ -194,47 +194,7 @@
       </div>
       <div class="hint" id="d-hint" hidden></div>
     </div>
-    <dialog id="ssh-credentials-dialog" class="ssh-credentials-dialog" aria-labelledby="ssh-credentials-title" aria-describedby="ssh-credentials-intro">
-      <div class="agent-share-head"><strong id="ssh-credentials-title">SSH 连接设置</strong><button id="ssh-credentials-close" type="button" aria-label="关闭">关闭</button></div>
-      <p id="ssh-credentials-target" class="ssh-credentials-target" data-i18n-ignore></p>
-      <p id="ssh-credentials-intro">连接成功后，服务端按已识别设备保存账号和密码，后续连接自动使用；不修改板端账号。</p>
-      <p id="ssh-credentials-saved-status"></p>
-      <form id="ssh-credentials-form">
-        <div class="ssh-credentials-fields">
-          <label>SSH 用户<input id="ssh-credentials-user" type="text" autocomplete="username" maxlength="128" required spellcheck="false" data-i18n-ignore></label>
-          <label>SSH 密码<input id="ssh-credentials-password" type="password" autocomplete="off" maxlength="4096" data-i18n-ignore></label>
-        </div>
-        <p id="ssh-credentials-status" role="status"></p>
-        <div class="ft-actions"><button id="ssh-credentials-cancel" type="button">取消</button><button id="ssh-credentials-connect" class="pri" type="submit">使用此账号连接</button></div>
-      </form>
-      <details id="ssh-root-guide" class="ssh-root-guide">
-        <summary>需要 root 密码登录？</summary>
-        <p>普通 SSH 用户可直接连接。需要 root 密码登录时，先在板上启用对应策略，再到上方验证并保存账号。</p>
-        <p>Debian / Ubuntu 已运行 OpenSSH 时，优先使用本板已授权的 USB ADB。ADB 无需输入板端账号密码，配置命令需要 root 或免密 sudo。点击后可预览命令，执行时会检查配置并重新加载 SSH 服务，沿用已有 root 密码。</p>
-        <button id="ssh-root-adb" type="button">预览 ADB 配置命令</button>
-        <div id="ssh-root-adb-preview" hidden>
-          <pre id="ssh-root-adb-script" data-i18n-ignore></pre>
-          <button id="ssh-root-adb-copy" type="button">复制到剪贴板</button>
-        </div>
-        <p>没有可用的 ADB 时，在串口用该镜像提供的 root 账号密码或有 sudo 权限的账号登录。已是 root 时省略 sudo，编辑器可用 vi。仅在需要设置新密码时执行第一步。</p>
-        <p>请分步执行，完成当前命令的密码输入并返回 shell 后，再执行下一步。不要将整份指引一次性粘贴到串口。</p>
-        <div class="ssh-root-step"><strong>1. 设置 root 密码</strong><button id="ssh-root-stage-passwd" type="button">填入串口</button><button id="ssh-root-copy-passwd" type="button">复制改密命令</button></div>
-        <p>sudo 提示时输入当前普通用户密码；随后按提示输入两次你选择的 root 新密码。</p>
-        <pre><code id="ssh-root-command-passwd">sudo passwd root</code></pre>
-        <div class="ssh-root-step"><strong>2. 编辑 SSH 服务配置</strong><button id="ssh-root-stage-edit" type="button">填入串口</button><button id="ssh-root-copy-edit" type="button">复制编辑命令</button></div>
-        <pre><code id="ssh-root-command-edit">sudoedit /etc/ssh/sshd_config</code></pre>
-        <p>将以下两项放在配置文件开头、Include 之前，然后保存退出。</p>
-        <div class="ssh-root-step"><span>配置片段</span><button id="ssh-root-copy-config" type="button">复制配置片段</button></div>
-        <pre><code id="ssh-root-command-config">PermitRootLogin yes
-PasswordAuthentication yes</code></pre>
-        <div class="ssh-root-step"><strong>3. 检查并重启 SSH</strong><button id="ssh-root-stage-restart" type="button">填入串口</button><button id="ssh-root-copy-restart" type="button">复制检查和重启命令</button></div>
-        <pre><code id="ssh-root-command-restart">sudo /usr/sbin/sshd -t &amp;&amp; sudo systemctl restart ssh</code></pre>
-        <div class="ssh-root-step"><strong>4. 确认生效配置</strong><button id="ssh-root-stage-check" type="button">填入串口</button><button id="ssh-root-copy-check" type="button">复制验证命令</button></div>
-        <pre><code id="ssh-root-command-check">sudo /usr/sbin/sshd -T | grep -E '^(permitrootlogin|passwordauthentication) '</code></pre>
-        <p>确认两项均为 yes 后，在上方填写 root 和刚设置的密码重试。</p>
-        <p id="ssh-root-copy-status" role="status"></p>
-      </details>
-    </dialog>
+    <dialog id="ssh-credentials-dialog" class="ssh-credentials-dialog" aria-labelledby="ssh-credentials-title" aria-describedby="ssh-credentials-intro"></dialog>
     <form id="desktop-connection" class="desktop-connection" hidden></form>
     <div id="records-resize" class="records-resize" role="separator" tabindex="0" aria-orientation="vertical"
       aria-label="调整记录侧栏宽度" aria-controls="d-records" title="拖动调整记录侧栏宽度"></div>
