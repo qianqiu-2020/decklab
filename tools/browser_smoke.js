@@ -25,6 +25,7 @@ const boardControlFixture = process.argv.includes('--board-control-only')
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
 const fastSource = process.argv.includes('--fast-source-only') ? require('./browser_fast_source').fixture() : null;
 const eeprom = process.argv.includes('--flash-eeprom-only') ? require('./browser_flash_eeprom').fixture() : null;
+const commandHistory = process.argv.includes('--command-history-only') ? require('./browser_command_history').fixture() : null;
 const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
@@ -53,6 +54,7 @@ const fixtures = [
   bytes: 8192, probes: 0, last_seen: Date.now() / 1000,
   info: ['milkv2', 'milkv'].includes(d.key) ? { serial: d.serial, reported_serial: '0123456789ABCDEF',
     serial_source: d.key === 'milkv' ? 'boot-marker' : 'soc-sysfs', identity_status: 'provisional' } : {} }));
+if (commandHistory) commandHistory.attach(fixtures[0]);
 const log = '<script>globalThis.injected = true</script>\n'
   + '2026-09-19 command: uname -a\nLinux bianbu 6.6.63 riscv64\n'
   + '2026-09-19 10:00:00  root@bianbu:~# uname -a\nLinux riscv64\n'
@@ -69,6 +71,7 @@ const server = http.createServer((req, res) => {
     const deferred = probeSettingsReplies[req.method].shift();
     if (deferred) deferred(reply); else reply();
   }
+  if (commandHistory?.serve(req, u, json)) return;
   if (eeprom?.serve(req, res, u, json)) return;
   if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
   if (req.method === 'POST') {
@@ -325,6 +328,12 @@ let chrome, ws;
   if (clipboardWrites) {
     serialPayload = 'clipboard-fixture\r\n\x1b[?2004h';
     await require('./browser_terminal_clipboard')({evaluate,rpc,out,posts,writes:clipboardWrites});
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (commandHistory) {
+    serialPayload = 'root@fixture:~# ';
+    await require('./browser_command_history').run({evaluate, rpc, out, mock:commandHistory, posts});
     assert.deepEqual(errors, []);
     return;
   }

@@ -195,7 +195,10 @@
     const catalogBox = $('d-logs'), captureBox = $('archive-connections');
     let catalogView: CatalogView | null = null;
     function connectionQuery(ctx: ArchiveContext) {
-      return !ctx.serial && ctx.archiveConnection ? '&archive_connection=' + encodeURIComponent(ctx.archiveConnection) : '';
+      // The default API path reads the current attachment and also works for
+      // a link scoped to that connection. Only an older capture needs its ID.
+      return !ctx.serial && ctx.archiveConnection && ctx.archiveConnection !== ctx.connectionId
+        ? '&archive_connection=' + encodeURIComponent(ctx.archiveConnection) : '';
     }
     function archiveName(ctx: ArchiveContext, name: string) {
       return !ctx.serial && ctx.archiveConnection ? ctx.archiveConnection + ':' + name : name;
@@ -912,8 +915,11 @@
       }
       var seq = ++ctx.logsSeq;
       var requestedConnection = archiveState.connection;
+      // Command history and log links share the selection even while the
+      // catalog for this capture is being fetched, including after tab changes.
+      ctx.archiveConnection = requestedConnection;
       fetch('/api/logs?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '')
-        + (requestedConnection ? '&archive_connection=' + encodeURIComponent(requestedConnection) : ''), { cache: 'no-store' })
+        + connectionQuery(ctx), { cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (d: ArchiveCatalog) {
           if (!isCurrent(ctx) || seq !== ctx.logsSeq || (d.key && d.key !== ctx.key)

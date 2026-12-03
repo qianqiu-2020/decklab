@@ -110,6 +110,10 @@ function harness(options = {}) {
   historyTabs.setAttribute('id', 'history-tabs');
   historyTabs.parentElement = recordsHeader;
   recordsHeader.appendChild(historyTabs);
+  const commandHistory = new Element('section'), historyHeading = new Element('h3');
+  historyHeading.setAttribute('id', 'command-history-heading');
+  historyHeading.parentElement = commandHistory;
+  commandHistory.appendChild(historyHeading);
   function findId(node, id) {
     if (node?.getAttribute?.('id') === id) return node;
     for (const child of node?.children || []) {
@@ -118,6 +122,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id === 'd-command-history' || id.startsWith('command-history-')) {
+      const control = findId(commandHistory, id);
+      if (control) return control;
+    }
     if (id === 'terminal-search' || id.startsWith('terminal-search-') && id !== 'terminal-search-status') {
       const control = findId(searchTools, id);
       if (control) return control;
@@ -2211,6 +2219,50 @@ test('archived input navigation pages older commands and opens their original li
   request.resolve({file,lines:[{off:80,text:'tablet:/ $ getprop'}]});
   await drain();
   assert.equal(h.get('archive-pages').children[0].children[0].getAttribute('aria-current'),'true');
+});
+
+test('an error for a different board cannot replace displayed or loading commands', async () => {
+  const h = await setup(); h.select('A');
+  h.take('/api/commands').resolve({commands:[{command:'uname -a'}]}); await drain();
+  h.get('b-commands').click();
+  h.take('/api/commands', req => req.url.includes('view=frequent')).resolve({key:'B',error:'unrelated'});
+  h.get('b-command-nav').click();
+  h.take('/api/commands', req => req.url.includes('view=history')).resolve({key:'B',error:'unrelated'});
+  await drain();
+  assert.equal(h.get('d-commands').textContent, 'uname -a');
+  assert.equal(h.get('command-history-status').textContent, '正在读取归档命令…');
+});
+
+test('history reopens the last valid page when archived commands were pruned', async () => {
+  const h = await setup(); h.select('A');
+  h.get('b-command-nav').click();
+  const page = offset => h.take('/api/commands', req => req.url.includes('view=history') && req.url.includes('offset=' + offset));
+  const commands = Array.from({length:30}, (_, i) => ({command:'echo ' + i}));
+  page(0).resolve({commands,total:38}); await drain();
+  h.get('command-history-next').click();
+  page(30).resolve({commands:[],total:1}); await drain();
+  page(0).resolve({commands:[{command:'pwd'}],total:1}); await drain();
+  assert.equal(h.get('command-history-position').textContent, '1–1 / 1');
+  assert.equal(h.get('command-history-pager').hidden, true);
+  assert.equal(h.get('d-command-history').children[0].children[0].textContent, 'pwd');
+});
+
+test('a connection-scoped viewer reads the current command and original line without a cross-capture query', async () => {
+  const h = harness(), file = 'serial-20261001.log';
+  h.take('/api/devices').resolve({devices:[{key:'port', connection_id:'live', alive:true}]});
+  await drain(); h.select('port');
+  h.take('/api/logs').resolve({key:'port', archive_connection:'live', connections:[], files:[]});
+  await drain();
+  h.get('b-command-nav').click();
+  const history = h.take('/api/commands', req => req.url.includes('view=history'));
+  assert.equal(new URL(history.url,'https://example.test').searchParams.has('archive_connection'), false);
+  history.resolve({commands:[{command:'pwd',kind:'serial',file,off:16}],total:1}); await drain();
+  h.get('d-command-history').children[0].click();
+  const preview = h.take('/api/log');
+  const params = new URL(preview.url, 'https://example.test').searchParams;
+  assert.equal(params.get('file'), file);
+  assert.equal(params.get('off'), '16');
+  assert.equal(params.has('archive_connection'), false);
 });
 
 test('the frequent command panel loads the archive-inclusive view without executing commands', async () => {

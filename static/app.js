@@ -41,9 +41,9 @@
     inputs: function () {
       if (!terminalView.current) return;
       renderCommandNav(terminalView.current);
-      loadCommandHistory(0);
+      commandLists.history(0);
     },
-    commands: function () { loadCommands(true); }
+    commands: function () { commandLists.frequent(true); }
   });
   var terminalSessions = window.DeckLabTerminalSessions.create({
     current: function () { return terminalView.current; },
@@ -95,7 +95,7 @@
     clearCommandNav: function () { terminalNavigation.clearNavigation(); },
     renderCommandNav: function (ctx) { renderCommandNav(ctx); },
     scheduleCommandNav: function (ctx) { scheduleCommandNav(ctx); },
-    searchTerminal: function (direction) { workspace.search(direction); }, loadCommands: loadCommands,
+    searchTerminal: function (direction) { workspace.search(direction); }, loadCommands: function () { commandLists.frequent(); },
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: function (ctx, owner) {
       if (ctx.ownerPending) return;
@@ -130,7 +130,10 @@
   var clearCommandDecorations = terminalNavigation.clearDecorations;
   var renderCommandNav = terminalNavigation.renderNavigation;
   var scheduleCommandNav = terminalNavigation.scheduleNavigation;
-  var jumpToCommand = terminalNavigation.jump;
+  var commandLists = terminalNavigation.mountCommands({
+    board:deviceDirectory.find, frequentVisible:function () { return records.visible('commands'); },
+    openArchive:function (view, entry) { archives.openCommand(view, entry); }
+  });
   var archives = window.DeckLabArchives.create({
     byId: $, formatBytes: fmt, fetch: fetch, isCurrent: isCurrent,
     getView: function () { return terminalView.current; },
@@ -303,11 +306,11 @@
     terminalNavigation.renderFrequent('');
     loadActivity();
     taskUI.refresh();
-    loadCommands();
-    if (records.visible('inputs')) loadCommandHistory(0);
+    loadLogs();
+    commandLists.frequent();
+    if (records.visible('inputs')) commandLists.history(0);
     deviceDirectory.rememberInfo(d);
     resizeTerm();
-    loadLogs();
     renderInfo(d && d.info, d);
     markSelected();                    // 高亮立刻跟上,不等轮询
     renderTabs();
@@ -330,7 +333,7 @@
     renderTabs();
     loadSessions();
     loadLogs();
-    loadCommands();
+    commandLists.frequent();
     if (records.visible('sessions') || records.visible('events')) loadActivity();
     var selected = sessions.filter(function (s) { return s.sid === sid; })[0];
     if (selected && selected.kind === 'log') loadArchivedLog(ctx, selected);
@@ -477,81 +480,6 @@
       }, archived.searchQuery);
   }
 
-  function commandArchiveConnection(ctx) {
-    return !ctx.serial && ctx.archiveConnection ? '&archive_connection=' + encodeURIComponent(ctx.archiveConnection) : '';
-  }
-  function loadCommands(includeArchive = records.visible('commands')) {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx)) return;
-    var seq = ctx.commandsSeq = (ctx.commandsSeq || 0) + 1;
-    fetch('/api/commands?key=' + encodeURIComponent(ctx.key)
-      + '&serial=' + encodeURIComponent(ctx.serial || '')
-      + (includeArchive ? '&view=frequent' + commandArchiveConnection(ctx) : ''), { cache: 'no-store' })
-      .then(function (response) { return response.json(); })
-      .then(function (data) {
-        if (!isCurrent(ctx) || seq !== ctx.commandsSeq || (data.key && data.key !== ctx.key)) return;
-        if (data.error) throw new Error(data.error);
-        terminalNavigation.renderFrequent(data.commands || [], function (command) {
-          // Commands remain available when switching terminal tabs on this board.
-          if (!isCurrent(terminalView.current) || terminalView.current.key !== ctx.key
-              || (terminalView.current.serial || '') !== (ctx.serial || '')) return;
-          if (terminalView.current.readonly) {
-            $('d-status').textContent = '当前会话只读；请切换可输入的终端会话，或先介入该会话';
-            return;
-          }
-          $('d-in').value = command; $('d-in').focus();
-        });
-      }).catch(function (error) {
-        if (isCurrent(ctx) && seq === ctx.commandsSeq) {
-          terminalNavigation.renderFrequent('读取命令历史失败：' + error.message);
-        }
-      });
-  }
-
-  var commandHistorySeq = 0, commandHistoryOffset = 0, commandHistoryPageSize = 30;
-  async function loadCommandHistory(offset) {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx)) return;
-    var seq = ++commandHistorySeq, scope = commandArchiveConnection(ctx);
-    var status = $('command-history-status');
-    function currentHistory() {
-      var view = terminalView.current;
-      return seq === commandHistorySeq && records.visible('inputs')
-        && view?.key === ctx.key && view.serial === ctx.serial && commandArchiveConnection(view) === scope;
-    }
-    commandHistoryOffset = offset;
-    terminalNavigation.renderArchived([]);
-    status.textContent = '正在读取归档命令…';
-    $('command-history-pager').hidden = true;
-    try {
-      var params = new URLSearchParams({key:ctx.key,serial:ctx.serial || '',view:'history',offset,limit:commandHistoryPageSize});
-      var response = await fetch('/api/commands?' + params + scope, {cache:'no-store'});
-      var data = await response.json();
-      if (!currentHistory()) return;
-      if (data.error) throw new Error(data.error);
-      if (!data.commands.length && offset && data.total <= offset) {
-        loadCommandHistory(Math.max(0, Math.ceil(data.total / commandHistoryPageSize) - 1) * commandHistoryPageSize);
-        return;
-      }
-      status.textContent = data.commands.length ? '' : '归档中暂无可识别的命令';
-      $('command-history-pager').hidden = data.total <= commandHistoryPageSize;
-      $('command-history-position').textContent = (offset + 1) + '–' + (offset + data.commands.length) + ' / ' + data.total;
-      $('command-history-prev').disabled = offset === 0;
-      $('command-history-next').disabled = offset + data.commands.length >= data.total;
-      terminalNavigation.renderArchived(data.commands, function (entry) {
-        if (currentHistory()) archives.openCommand(terminalView.current, entry);
-      });
-    } catch (error) {
-      if (currentHistory()) status.textContent = '读取命令历史失败：' + error.message;
-    }
-  }
-  $('command-history-prev').addEventListener('click', function () {
-    loadCommandHistory(Math.max(0, commandHistoryOffset - commandHistoryPageSize));
-  });
-  $('command-history-next').addEventListener('click', function () {
-    loadCommandHistory(commandHistoryOffset + commandHistoryPageSize);
-  });
-
   function loadActivity() { return activityHistory.load(); }
   function updateUsageHistory(board) {
     if (!records.visible('usage')) return;
@@ -579,23 +507,6 @@
     if (!deviceDirectory.selected) return;
     var selected = deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0];
     if (selected) DeckLabBootCompare.open(selected, deviceDirectory.items);
-  });
-  [-1, 1].forEach(function (step) {
-    $('command-nav-' + (step < 0 ? 'prev' : 'next')).addEventListener('click', function () {
-      var ctx = terminalView.current;
-      if (!isCurrent(ctx)) return;
-      renderCommandNav(ctx);
-      if (!ctx.navEntries.length) return;
-      var current = ctx.navSelected;
-      if (current < 0) {
-        var active = ctx.term.buffer.active;
-        var visible = (active.viewportY || 0) + ctx.term.rows / 2;
-        current = ctx.navEntries.findIndex(function (entry) { return entry.row >= visible; });
-        if (current < 0) current = ctx.navEntries.length - 1;
-        current -= step;
-      }
-      jumpToCommand(ctx, Math.max(0, Math.min(ctx.navEntries.length - 1, current + step)));
-    });
   });
   /* ---------- 动作 ---------- */
   $('b-send').addEventListener('click', function () {
