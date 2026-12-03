@@ -5,12 +5,12 @@ from .tasks import RegistryUnavailable, TASK_ID, TaskCancelled, TaskError
 
 def image_preparation(owner, action, actor, **params):
     owner._require_board_runtime()
-    mutates = action in ('accept', 'state', 'recover')
+    mutates = action in ('accept', 'accept-import', 'state', 'recover')
     reply = owner._call('image-prepare', dict(params, action=action, actor=actor), mutates=mutates).get('image_prepare')
     if not isinstance(reply, dict) or type(reply.get('changed')) is not bool or type(reply.get('replayed')) is not bool:
         raise RegistryUnavailable()
     task_id = reply.get('task_id')
-    if (action == 'accept' or task_id is not None) and (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)):
+    if (action in ('accept', 'accept-import') or task_id is not None) and (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)):
         raise RegistryUnavailable()
     return reply
 
@@ -22,11 +22,12 @@ class NativeImagePreparationStore(NativeDesktopTaskStore):
             raise TaskError('image preparation requires one artifact target')
         target = targets[0]
         connection = target['connection_id']
-        if not isinstance(connection, str) or not connection.startswith('image-prepare:'):
-            raise TaskError('image preparation requires an artifact target')
+        if not isinstance(connection, str) or (connection != 'image-import' and not connection.startswith('image-prepare:')):
+            raise TaskError('image preparation requires a controller import or artifact target')
         self.actor = actor
-        reply = image_preparation(self.owner, 'accept', actor, client_id=client_id,
-            serial=target['serial'], artifact_id=connection.removeprefix('image-prepare:'), request_id=request_id,
+        action = 'accept-import' if connection == 'image-import' else 'accept'
+        reply = image_preparation(self.owner, action, actor, client_id=client_id,
+            serial=target['serial'], artifact_id='' if action == 'accept-import' else connection.removeprefix('image-prepare:'), request_id=request_id,
             input_digest=input_digest, active=active, limit=limit, closing=closing)
         return reply['task_id'], reply['replayed']
 
@@ -36,6 +37,14 @@ class NativeImagePreparationStore(NativeDesktopTaskStore):
     def begin_image(self, task_id, workspace):
         try:
             self._require_state(task_id, 'begin', workspace=workspace)
+        except TaskError as error:
+            if error.status == 409 and str(error) == 'task cancelled':
+                raise TaskCancelled('task cancelled') from error
+            raise
+
+    def bind_import_output(self, task_id, artifact_id):
+        try:
+            self._require_state(task_id, 'bind-import-output', artifact_id=artifact_id)
         except TaskError as error:
             if error.status == 409 and str(error) == 'task cancelled':
                 raise TaskCancelled('task cancelled') from error

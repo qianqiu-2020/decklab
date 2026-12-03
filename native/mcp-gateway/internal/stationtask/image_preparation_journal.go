@@ -70,16 +70,22 @@ type imagePrepareConfirmation struct {
 }
 
 func (d imagePrepareDetails) valid(id string) bool {
-	return d.NativeImagePrepare && d.AttemptID == id && d.Operation == "image-preparation" &&
-		taskReceiptID.MatchString(d.ArtifactID) && desktopDigest.MatchString(d.ImageSHA256) &&
-		d.WriteResult == "not-started"
+	if !d.NativeImagePrepare || d.AttemptID != id || d.WriteResult != "not-started" {
+		return false
+	}
+	if d.Operation == controllerImageImport {
+		return !d.Dispatched && d.CleanupConfirmed && !d.RecoveryRequired && d.Workspace == "" &&
+			d.ImageSHA256 == "" && (d.ArtifactID == "" || taskReceiptID.MatchString(d.ArtifactID))
+	}
+	return d.Operation == "image-preparation" && taskReceiptID.MatchString(d.ArtifactID) && desktopDigest.MatchString(d.ImageSHA256)
 }
 
 func nativeImagePrepareBinding(ctx context.Context, db artifactQueryer, id string) (imagePrepareDetails, error) {
 	var raw string
 	var details imagePrepareDetails
 	err := db.QueryRowContext(ctx, `SELECT d.document FROM flash_details d JOIN tasks t ON t.id=d.task_id
-		JOIN task_targets s ON s.task_id=t.id AND s.connection_id='image-prepare:' || json_extract(d.document,'$.artifact_id')
+		JOIN task_targets s ON s.task_id=t.id AND s.connection_id=CASE json_extract(d.document,'$.operation')
+		WHEN 'image-import' THEN 'image-import' ELSE 'image-prepare:' || json_extract(d.document,'$.artifact_id') END
 		WHERE t.id=? AND t.kind='image-prepare'`, id).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return details, err
@@ -198,6 +204,8 @@ func imagePrepareJournal(ctx context.Context, db *sql.Conn, req imagePrepareRequ
 		return imagePrepareReply{Cache: &snapshot}, err
 	case "accept":
 		return acceptImagePreparation(ctx, db, req)
+	case "accept-import":
+		return acceptControllerImageImport(ctx, db, req)
 	case "match":
 		if !requestIDPattern.MatchString(req.RequestID) || !desktopDigest.MatchString(req.InputDigest) {
 			return imagePrepareReply{}, badImagePrepare
@@ -242,6 +250,9 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 		return false, err
 	}
 	if req.Action == "recover" {
+		if d.Operation == controllerImageImport {
+			return false, staleImagePrepare
+		}
 		return recoverImagePreparation(ctx, tx, req, d, state)
 	}
 	if actor != req.Actor {
@@ -249,6 +260,9 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 	}
 	if state != "running" && (state != "queued" || req.Event != "fail") {
 		return false, nil
+	}
+	if d.Operation == controllerImageImport {
+		return changeControllerImageImport(ctx, tx, req, d, state, cancelled)
 	}
 	now := desktopJournalTime()
 	value, err := readJournalResult(saved)

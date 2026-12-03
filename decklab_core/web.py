@@ -668,7 +668,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                            or route == '/api/flash-recovery' and bool(payload.get('target_id')))
             flash_review = (bool(payload.get('target_id')) and (route == '/api/flash-plan'
                             or route == '/api/flash-selection' and payload.get('action') == 'skip-verification'))
-            host_image = route in ('/api/image-download', '/api/image-prepare')
+            host_image = (route in ('/api/image-download', '/api/image-prepare')
+                          or route == '/api/image-workspace' and payload.get('action', 'list') in
+                          ('directories', 'stage', 'import', 'import-archive', 'list', 'read'))
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias'):
@@ -712,6 +714,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except (TaskError, ValueError) as error:
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
         if route == '/api/image-workspace':
+            if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+                return self._json(403, {'error': '只有网页所有者可以访问控制机镜像目录'})
             from .image_workspaces import ImageWorkspaces
             result = ImageWorkspaces(self.manager).request(payload, payload.get('actor') or 'web')
             return self._json(result.status, result.payload)

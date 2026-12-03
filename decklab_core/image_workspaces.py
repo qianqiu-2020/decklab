@@ -151,12 +151,18 @@ class ImageWorkspaces:
 
     def import_archive(self, path, payload):
         from .image_preparation import for_manager
+        from .native_image_preparation import image_preparation
+        runtime = self.manager.tasks
+        owner = runtime.registry_owner
         request_id = payload.get('request_id')
-        digest = self.manager.tasks.store.request_digest({'operation':'controller-image-import', 'path':str(path)})
+        digest = runtime.store.request_digest({'operation':'controller-image-import', 'path':str(path)})
         if request_id is not None:
-            previous = self.manager.tasks.store.find_request('web', request_id, digest)
+            previous = (image_preparation(owner, 'match', 'web', request_id=request_id, input_digest=digest).get('task_id')
+                        if owner is not None else runtime.store.find_request('web', request_id, digest))
             if previous:
-                return self.manager.tasks.store.get(previous)
+                return runtime.store.get(previous)
+        elif owner is not None:
+            request_id = 'image-import-' + secrets.token_hex(12)
         if not path.name.lower().endswith(IMAGE_ARCHIVES) or path.resolve(strict=True) != path:
             raise TaskError('请选择控制机上的普通镜像包（tar.gz、tgz、tar 或 zip）', 400)
         initial = path.lstat()
@@ -180,6 +186,8 @@ class ImageWorkspaces:
                     total = initial.st_size
                     artifact = artifacts.create('upload', path.name, total, 'web', '', context.id)
                     artifact_id = artifact['id']
+                    if owner is not None:
+                        context.store.bind_import_output(context.id, artifact_id)
                     artifacts._update(artifact_id, state='writing')
                     offset = 0
                     context.progress(0, total, 'importing-image')
@@ -194,6 +202,8 @@ class ImageWorkspaces:
                     if identity(os.fstat(source.fileno())) != identity(initial):
                         raise TaskError('控制机镜像包已变化', 409)
                 artifact = artifacts.finish_import(artifact_id, context.id, check=context.check)
+            except RegistryUnavailable:
+                raise
             except BaseException:
                 if artifact_id is not None:
                     artifacts.fail(artifact_id, context.id)
@@ -201,9 +211,9 @@ class ImageWorkspaces:
             prepared = for_manager(self.manager).after_upload(artifact, 'web', client_id)
             return {'artifact': artifact, 'preparation_task': prepared}
 
-        return self.manager.tasks.start('image-prepare', 'web', client_id,
+        return runtime.start('image-prepare', 'web', client_id,
             [{'serial':'', 'connection_id':'image-import'}], run,
-            request_id=request_id, input_digest=digest)
+            request_id=request_id, input_digest=digest, tracks_outcome=owner is not None)
 
     def locate(self, artifact_id):
         from .flash_tasks import _services
