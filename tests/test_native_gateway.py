@@ -2,9 +2,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
-from tools.build_native_gateway import gateway_source_inputs, verify_gateway, sha256
+from tools.build_native_gateway import SOURCE, gateway_source_inputs, verify_gateway, sha256
 
 
 def package_gateway_fixture(platform, output, notices, *, ubuntu=False):
@@ -23,6 +23,41 @@ def package_gateway_fixture(platform, output, notices, *, ubuntu=False):
 
 
 class GatewayPackageTests(unittest.TestCase):
+    def test_station_registry_is_explicit_and_verifies_compiled_dependencies(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            exe, notices = root / 'gateway', root / 'notices'
+            package_gateway_fixture('linux-amd64', exe, notices)
+            inventory = notices / 'inventory.json'
+            manifest = json.loads(inventory.read_text())
+            manifest.update(station_registry=True, source=gateway_source_inputs())
+            inventory.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, 'build mode'):
+                verify_gateway(exe, 'linux-amd64', notices)
+            with self.assertRaisesRegex(ValueError, 'module source fingerprint'):
+                verify_gateway(exe, 'linux-amd64', notices, station_registry=True)
+
+            manifest['source'] = gateway_source_inputs(station_registry=True)
+            path = notices / 'modernc.org/sqlite/LICENSE'
+            path.parent.mkdir(parents=True)
+            path.write_text('Test fixture\n')
+            manifest['modules']['modernc.org/sqlite'] = 'v1.40.1'
+            manifest['notices']['modernc.org/sqlite/LICENSE'] = sha256(path)
+            inventory.write_text(json.dumps(manifest))
+            metadata = {'GoVersion': manifest['go_version'],
+                        'Settings': [{'Key': key, 'Value': value} for key, value in
+                                     {'GOOS': 'linux', 'GOARCH': 'amd64', '-tags': 'decklab_registry_slice'}.items()],
+                        'Deps': [{'Path': name, 'Version': version} for name, version in manifest['modules'].items()]}
+            with patch('tools.build_native_gateway.subprocess.check_output') as go_version:
+                go_version.return_value = json.dumps(metadata)
+                verify_gateway(exe, 'linux-amd64', notices, require_current_source=True, station_registry=True)
+                go_version.assert_called_once_with(['go', 'version', '-m', '-json', str(exe)], cwd=SOURCE,
+                                                   env=ANY, text=True)
+                metadata['Deps'].pop()
+                go_version.return_value = json.dumps(metadata)
+                with self.assertRaisesRegex(ValueError, 'linked modules'):
+                    verify_gateway(exe, 'linux-amd64', notices, station_registry=True)
+
     def test_prebuilt_gateway_requires_source_provenance_matching_the_checkout(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)

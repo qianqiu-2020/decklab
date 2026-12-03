@@ -14,6 +14,9 @@ import tempfile
 SOURCE = Path(__file__).resolve().parents[1] / 'native/mcp-gateway'
 TARGETS = {'linux-amd64': 62, 'linux-arm64': 183, 'linux-riscv64': 243, 'windows-amd64': 0x8664}
 GATEWAY_SOURCE_SCHEMA = 1
+REGISTRY_TAG = 'decklab_registry_slice'
+REGISTRY_MODULE_FILES = ('registry-slice.mod', 'registry-slice.sum')
+REGISTRY_SQLITE = 'modernc.org/sqlite'
 
 
 VISUAL_STATIC = SOURCE.parents[1] / 'packaging/visual-static-linux-amd64.json'
@@ -55,12 +58,13 @@ def source_digest(files):
     return hashlib.sha256(data).hexdigest()
 
 
-def gateway_source_inputs(project=None):
+def gateway_source_inputs(project=None, *, station_registry=False):
     """Fingerprint the station and MCP Go inputs, independent of checkout EOLs."""
     root = SOURCE if project is None else project / 'native/mcp-gateway'
     recipe = Path(__file__) if project is None else project / 'tools/build_native_gateway.py'
     static = VISUAL_STATIC if project is None else project / 'packaging/visual-static-linux-amd64.json'
-    paths = {f'native/mcp-gateway/{name}': root / name for name in ('go.mod', 'go.sum')}
+    module_files = ('go.mod', 'go.sum') + (REGISTRY_MODULE_FILES if station_registry else ())
+    paths = {f'native/mcp-gateway/{name}': root / name for name in module_files}
     for path in root.rglob('*'):
         if path.suffix in ('.go', '.c', '.cc', '.cpp', '.h', '.s', '.S', '.syso') and not path.name.endswith('_test.go'):
             paths[f'native/mcp-gateway/{path.relative_to(root).as_posix()}'] = path
@@ -76,7 +80,21 @@ def gateway_source_inputs(project=None):
     return {'schema': GATEWAY_SOURCE_SCHEMA, 'sha256': source_digest(files), 'files': files}
 
 
-def verify_gateway(executable, platform, notices, *, require_current_source=False):
+def verify_registry_build(executable, platform, go_version, modules):
+    command = ['go', 'version', '-m', '-json', str(Path(executable).resolve())]
+    build = json.loads(subprocess.check_output(command, cwd=SOURCE, env={**os.environ, 'GOWORK': 'off'}, text=True))
+    settings = {row['Key']: row['Value'] for row in build['Settings']}
+    dependencies = build.get('Deps', [])
+    linked = {row['Path']: row['Version'] for row in dependencies}
+    goos, arch = platform.split('-')
+    tags = settings.get('-tags', '').split(',')
+    if (build['GoVersion'] != go_version or settings.get('GOOS') != goos or settings.get('GOARCH') != arch
+            or REGISTRY_TAG not in tags or REGISTRY_SQLITE not in linked
+            or linked != modules or any(row.get('Replace') for row in dependencies)):
+        raise ValueError('Station registry gateway build settings or linked modules differ from inventory')
+
+
+def verify_gateway(executable, platform, notices, *, require_current_source=False, station_registry=False):
     verify_binary(executable, platform)
     if platform.startswith('linux-') and not Path(executable).stat().st_mode & 0o111:
         raise ValueError('MCP gateway is not executable')
@@ -86,18 +104,23 @@ def verify_gateway(executable, platform, notices, *, require_current_source=Fals
             or not manifest.get('go_version') or not isinstance(manifest.get('modules'), dict)
             or not manifest['modules']):
         raise ValueError('MCP gateway build inventory differs from executable')
+    if manifest.get('station_registry', False) is not station_registry:
+        raise ValueError('Native gateway build mode differs from inventory')
     actual = {p.relative_to(directory).as_posix(): sha256(p) for p in directory.rglob('*')
               if p.is_file() and p != directory / 'inventory.json'}
     if not actual or manifest.get('notices') != actual:
         raise ValueError('MCP gateway notices differ from inventory')
     provenance = manifest.get('source')
+    files = provenance.get('files') if isinstance(provenance, dict) else None
     if provenance is not None:
-        files = provenance.get('files') if isinstance(provenance, dict) else None
         if (not isinstance(files, dict) or not files or provenance.get('schema') != GATEWAY_SOURCE_SCHEMA
                 or any(not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest)
                        for digest in files.values()) or provenance.get('sha256') != source_digest(files)):
             raise ValueError('Invalid source fingerprint in native gateway inventory')
-    if require_current_source and provenance != gateway_source_inputs():
+    if station_registry and (provenance is None or any(
+            f'native/mcp-gateway/{name}' not in files for name in REGISTRY_MODULE_FILES)):
+        raise ValueError('Station registry gateway is missing its module source fingerprint')
+    if require_current_source and provenance != gateway_source_inputs(station_registry=station_registry):
         raise ValueError('Native gateway was built from different or unrecorded source inputs')
     native = manifest.get('native_libraries', {})
     if native and (platform != 'linux-amd64' or native != json.loads(VISUAL_STATIC.read_text(encoding='utf-8'))):
@@ -120,18 +143,23 @@ def verify_gateway(executable, platform, notices, *, require_current_source=Fals
     for module in ['Go', *manifest['modules'], *native]:
         if not any(Path(name).parent.as_posix() == module for name in actual):
             raise ValueError('MCP gateway missing module license: ' + module)
+    if station_registry:
+        notice_modules = {Path(name).parent.as_posix() for name in actual}
+        if notice_modules != {'Go', *manifest['modules'], *native}:
+            raise ValueError('Station registry gateway notices contain an unexpected module')
+        verify_registry_build(executable, platform, manifest['go_version'], manifest['modules'])
     return manifest
 
 
-def build(platform, output, notices=None, *, ubuntu=False):
+def build(platform, output, notices=None, *, ubuntu=False, station_registry=False):
     if platform not in TARGETS:
         raise ValueError('unsupported gateway platform: ' + platform)
     output = Path(output).resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     notices = Path(notices) if notices else output.parent / 'third-party/mcp-gateway'
     goos, arch = platform.split('-')
-    provenance = gateway_source_inputs()
-    env = {**os.environ, 'GOOS': goos, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOWORK': 'off'}
+    provenance = gateway_source_inputs(station_registry=station_registry)
+    env = {**os.environ, 'GOOS': goos, 'GOARCH': arch, 'CGO_ENABLED': '0', 'GOWORK': 'off', 'GOFLAGS': ''}
     def go(*args, capture=False):
         return subprocess.run(['go', *args], cwd=SOURCE, env=env, check=True,
                               text=True, stdout=subprocess.PIPE if capture else None).stdout
@@ -147,24 +175,31 @@ def build(platform, output, notices=None, *, ubuntu=False):
             shutil.copyfile('/usr/include/libdeflate.h', include / 'libdeflate.h')
             env.update(CC='/usr/bin/x86_64-linux-musl-gcc', REALGCC='/usr/bin/x86_64-linux-gnu-gcc-11', CGO_ENABLED='1',
                        CGO_CFLAGS='-I' + str(include), CGO_LDFLAGS='/usr/lib/x86_64-linux-gnu/libdeflate.a')
-            tags = ['-tags', 'decklab_deflate,netgo,osusergo']
+            tags = ['decklab_deflate', 'netgo', 'osusergo']
             ldflags += ' -linkmode=external -extldflags=-static'
-        go('build', *tags, '-mod=readonly', '-trimpath', '-buildvcs=false', '-ldflags=' + ldflags, '-o', str(exe), '.')
+        module_args = ['-mod=readonly']
+        if station_registry:
+            tags.append(REGISTRY_TAG)
+            module_args.append('-modfile=' + REGISTRY_MODULE_FILES[0])
+        build_args = (['-tags', ','.join(tags)] if tags else []) + module_args
+        go('build', *build_args, '-trimpath', '-buildvcs=false', '-ldflags=' + ldflags, '-o', str(exe), '.')
         verify_binary(exe, platform)
         licenses = temporary / 'notices'
         goroot = Path(go('env', 'GOROOT', capture=True).strip())
         module_paths = {}
         modules = {}
         template = '{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}{{end}}'
-        for line in go('list', *tags, '-mod=readonly', '-deps', '-f', template, '.', capture=True).splitlines():
+        for line in go('list', *build_args, '-deps', '-f', template, '.', capture=True).splitlines():
             if line:
                 name, version, directory = line.split('\t')
                 module_paths[name] = Path(directory)
                 modules[name] = version
         files = {}
+        notice_separator = r'[.-]' if station_registry else r'\.'
         for name, source in {'Go': goroot, **module_paths}.items():
             candidates = [p for p in source.iterdir() if p.is_file() and
-                          p.name.upper().split('.')[0] in ('LICENSE', 'COPYING', 'NOTICE', 'PATENTS')]
+                          re.split(notice_separator, p.name.upper(), maxsplit=1)[0]
+                          in ('LICENSE', 'COPYING', 'NOTICE', 'PATENTS')]
             if not candidates:
                 raise ValueError('no redistributable notice found for gateway module ' + name)
             for p in candidates:
@@ -181,9 +216,11 @@ def build(platform, output, notices=None, *, ubuntu=False):
         manifest = {'native_libraries': native, 'platform': platform, 'sha256': sha256(exe), 'modules': modules,
                     'notices': files, 'source': provenance,
                     'go_version': go('env', 'GOVERSION', capture=True).strip()}
+        if station_registry:
+            manifest['station_registry'] = True
         (licenses / 'inventory.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n',
                                                 encoding='utf-8')
-        verify_gateway(exe, platform, licenses, require_current_source=True)
+        verify_gateway(exe, platform, licenses, require_current_source=True, station_registry=station_registry)
         if notices.exists():
             if not (notices / 'inventory.json').is_file():
                 raise ValueError('refusing to replace a directory without gateway inventory')
@@ -199,5 +236,7 @@ if __name__ == '__main__':
     parser.add_argument('--platform', choices=sorted(TARGETS), required=True)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--notices', type=Path)
+    parser.add_argument('--station-registry', action='store_true',
+                        help='build the experimental station registry service for isolated verification')
     options = parser.parse_args()
-    print(build(options.platform, options.output, options.notices))
+    print(build(options.platform, options.output, options.notices, station_registry=options.station_registry))
