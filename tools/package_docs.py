@@ -35,6 +35,7 @@ def document_map(platform):
     pairs['packaging/kubernetes/station-https/ingress-nginx.yaml.example'] = (
         'examples/station-https-ingress-nginx.yaml.example')
     pairs['tools/check_station_https.py'] = 'examples/check_station_https.py'
+    pairs['tools/render_station_ingress.py'] = 'examples/render_station_ingress.py'
     if platform == 'windows':
         pairs['README.md'] = 'README-project.md'
     return pairs
