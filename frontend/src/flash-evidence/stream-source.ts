@@ -132,7 +132,13 @@
         mediaDefaults();
       }
     }
-    return {show, reset, restoreURL, values, limitation, validURL};
+    function restorePreparation(source: {source_url: string; media: string[]; verify_archive: boolean}) {
+      field('fl-fast-url').value = source.source_url;
+      field('fl-fast-system').checked = source.media.includes('system');
+      field('fl-fast-nor').checked = source.media.includes('nor');
+      field('fl-fast-verify-archive').checked = source.verify_archive;
+    }
+    return {show, reset, restoreURL, restorePreparation, values, limitation, validURL};
   }
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountStreamSource});
 })(window);

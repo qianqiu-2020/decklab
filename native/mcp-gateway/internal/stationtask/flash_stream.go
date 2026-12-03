@@ -52,22 +52,23 @@ type flashStreamLayoutOffer struct {
 
 type flashStreamBinding struct {
 	flashStreamOptions
-	Marker      string                  `json:"native_stream"`
-	Operation   string                  `json:"operation"`
-	Attempt     string                  `json:"attempt_id"`
-	Serial      string                  `json:"request_serial"`
-	TargetID    string                  `json:"target_id"`
-	Generation  string                  `json:"target_generation"`
-	Endpoint    string                  `json:"usb_endpoint"`
-	Fingerprint string                  `json:"usb_fingerprint"`
-	Chip        string                  `json:"chip_family"`
-	Revision    int                     `json:"binding_revision"`
-	Issued      bool                    `json:"dispatch_issued"`
-	Writing     bool                    `json:"stream_write_observed"`
-	Cleanup     bool                    `json:"cleanup_confirmed"`
-	Recovery    bool                    `json:"recovery_required"`
-	Offer       *flashStreamLayoutOffer `json:"builtin_layout,omitempty"`
-	Recovered   *flashProbeRecovery     `json:"recovery_confirmation,omitempty"`
+	Marker       string                  `json:"native_stream"`
+	Operation    string                  `json:"operation"`
+	Attempt      string                  `json:"attempt_id"`
+	Serial       string                  `json:"request_serial"`
+	TargetID     string                  `json:"target_id"`
+	Generation   string                  `json:"target_generation"`
+	Endpoint     string                  `json:"usb_endpoint"`
+	Fingerprint  string                  `json:"usb_fingerprint"`
+	Chip         string                  `json:"chip_family"`
+	Revision     int                     `json:"binding_revision"`
+	Issued       bool                    `json:"dispatch_issued"`
+	Writing      bool                    `json:"stream_write_observed"`
+	Cleanup      bool                    `json:"cleanup_confirmed"`
+	Recovery     bool                    `json:"recovery_required"`
+	Offer        *flashStreamLayoutOffer `json:"builtin_layout,omitempty"`
+	Recovered    *flashProbeRecovery     `json:"recovery_confirmation,omitempty"`
+	PreparedFrom string                  `json:"prepared_stream_from,omitempty"`
 }
 
 func validFlashStreamSource(source string) (archive string, ok bool) {
@@ -123,7 +124,8 @@ func (d flashStreamBinding) valid(id string) bool {
 	return d.Marker == flashStreamMarker && d.Operation == "stream" && d.Attempt == id && d.Revision == 1 &&
 		validRegistrySerial(d.Serial) && taskReceiptID.MatchString(d.TargetID) && taskReceiptID.MatchString(d.Generation) &&
 		validFlashPrepareEndpoint(d.Endpoint) && desktopDigest.MatchString(d.Fingerprint) && d.flashStreamOptions.valid(d.Chip) &&
-		(!d.Writing || d.Issued) && (d.Offer == nil || d.Offer.valid() && d.Issued && !d.Writing && d.Cleanup)
+		(!d.Writing || d.Issued) && (d.Offer == nil || d.Offer.valid() && d.Issued && !d.Writing && d.Cleanup) &&
+		(d.PreparedFrom == "" || d.Chip == "k3" && taskReceiptID.MatchString(d.PreparedFrom) && d.OriginalID == "")
 }
 
 func validFlashStreamQueueRow(id, document string) bool {
@@ -250,9 +252,17 @@ func acceptFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if observed, err := flashExecuteFingerprint(req.Selector); err != nil || observed != d.Fingerprint {
 		return flashPrepareReply{}, flashStreamStale
 	}
+	var confirmation struct {
+		PreparedFrom string `json:"prepared_stream_from"`
+	}
 	if !mergeFlashExecuteFields(req.Details, make(map[string]json.RawMessage),
-		"source_url source_sha256 system_storage media reset_after memory_budget verify_archive builtin_layout_from") ||
-		json.Unmarshal(req.Details, &d.flashStreamOptions) != nil || !d.valid(req.TaskID) {
+		"source_url source_sha256 system_storage media reset_after memory_budget verify_archive builtin_layout_from prepared_stream_from") ||
+		json.Unmarshal(req.Details, &confirmation) != nil ||
+		json.Unmarshal(req.Details, &d.flashStreamOptions) != nil {
+		return flashPrepareReply{}, flashStreamInvalid
+	}
+	d.PreparedFrom = confirmation.PreparedFrom
+	if !d.valid(req.TaskID) {
 		return flashPrepareReply{}, flashStreamInvalid
 	}
 	if err := permitProbeBoard(ctx, tx, probe, now); err != nil {
@@ -268,6 +278,9 @@ func acceptFlashStream(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 		return flashPrepareReply{}, err
 	}
 	if err := validateFlashStreamRetry(ctx, tx, d, req.Actor); err != nil {
+		return flashPrepareReply{}, err
+	}
+	if err := validateBootROMStreamConfirmation(ctx, tx, d); err != nil {
 		return flashPrepareReply{}, err
 	}
 	details := map[string]json.RawMessage{

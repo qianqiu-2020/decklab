@@ -154,13 +154,15 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         from .flash_tasks import _flash_features
         from .image_workspaces import public_directory_info
         from .native_flash_preview import bootrom_preview_supported, ready_loader
+        from .native_flash_stream import bootrom_stream_supported
         binding = discovery.binding(target_id, generation)
         artifacts = discovery.manager.artifacts
         bootrom = bootrom_preview_supported(binding, data)
         ready = ready_loader(binding) and data.get('mode') == 'loader'
-        if (ready and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') in ('k1', 'k3')
+        stream_prepare = bootrom_stream_supported(binding, data, discovery.executor)
+        if ((ready or stream_prepare) and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') in ('k1', 'k3')
                 and getattr(discovery.executor, 'supports_stream_flash', False)):
-            result.update(stream_flash_supported=True,
+            result.update(stream_flash_supported=True, stream_prepare_only=stream_prepare,
                           stream_flash_extended=_flash_features(discovery.executor, discovery.argv)['stream_flash_extended'])
         if artifacts is not None and (bootrom or ready_loader(binding) and data.get('mode') != 'bootrom'):
             rows = discovery.registry_owner.transfer_artifact('scan', scan='flash-ready', after='')['rows']

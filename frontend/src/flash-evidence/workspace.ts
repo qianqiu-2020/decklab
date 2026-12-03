@@ -21,7 +21,7 @@
     busy: boolean; uploading: boolean; preparingBoard: boolean; submissionUnknown: boolean; cancelPending: boolean;
     retryBeforeWriting: boolean; mediaMismatch: boolean; reenter: boolean;
     fallback: boolean; builtinLayout: boolean;
-    fastReady: boolean; ramReady: boolean; ramReason: string;
+    fastReady: boolean; fastPrepare: boolean; fastPrepared: boolean; ramReady: boolean; ramReason: string;
     previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; preparable: boolean;
     fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
     nor: boolean; chooseDisk: boolean; needsCatalogue: boolean; packageReview: boolean; selectionReady: boolean;
@@ -40,7 +40,7 @@
     const listReady = v.flow === 'normal' && flash?.operation === 'storage-inventory' && task?.state === 'completed' && !flash.recovery_required;
     let stage: Stage = 'setup';
     if (readEnded && reviewing) stage = 'review';
-    else if (!listReady && !reading && !preparingReview && !readEnded) {
+    else if (!listReady && !reading && !preparingReview && !readEnded && !v.fastPrepared) {
       if (task && !selecting) stage = 'run';
       else if (reviewing) stage = 'review';
     }
@@ -80,15 +80,17 @@
       : !active || task?.cancel_requested || v.uploading);
     const readingStorage = v.storageRead && (v.flow === 'normal' || v.flow === 'fast' && task?.flash?.operation === 'storage-inventory');
     const cancelLabel = preview ? '取消预览' : active && task?.kind === 'ram-boot' ? '取消内存启动'
-      : v.otherPreparation || v.nor && selecting ? '结束准备' : readingStorage ? '取消读取' : '取消刷机';
+      : v.otherPreparation || v.nor && selecting || task?.flash?.operation === 'stream-prepare' ? '结束准备'
+        : readingStorage ? '取消读取' : '取消刷机';
     const startLabel = v.plan?.confirm_after_prepare && v.plan.ready === false
       ? (v.systemPlan ? '准备环境并核对写入范围' : '准备环境并核对固件范围') : v.prepareOnly ? '准备刷机环境并读取布局' : '开始刷写';
     return {
       edit: {label:'返回修改', hidden:stage !== 'review' || !(v.plan && !task || v.hasSelectionPlan && !v.fullConfirmation), disabled:locked},
       new: {label:v.mediaMismatch ? '调整写入介质' : retry ? '重新检测设备' : v.flow === 'ram' ? '再次内存启动' : '准备下一次刷写',
         hidden:stage !== 'run' && !retry || active || task?.flash?.recovery_required, disabled:preparing, primary:retry},
-      'fast-start': {label:'确认覆盖并刷写', hidden:v.flow !== 'fast' || stage !== 'setup' || v.otherPreparation,
-        disabled:v.flow !== 'fast' || preparing || !!task || !v.fastReady, primary:true},
+      'fast-start': {label:v.fastPrepare ? '准备刷机环境' : '确认覆盖并刷写',
+        hidden:v.flow !== 'fast' || stage !== 'setup' || v.otherPreparation,
+        disabled:v.flow !== 'fast' || preparing || !v.fastPrepared && (!!task || !v.fastReady), primary:true},
       'ram-boot': {label:'从镜像内存启动', title:v.ramReason, hidden:v.flow !== 'ram' || active || task?.kind === 'ram-boot',
         disabled:v.flow !== 'ram' || preparing || active || !v.ramReady, primary:true},
       plan: {label:planLabel(v), hidden:v.flow !== 'normal' || stage !== 'setup' || selecting || preparingReview || !!preview || v.previewPending || v.hidePlan,

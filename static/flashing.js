@@ -274,6 +274,19 @@
     function retainedTask(current) {
       return ['queued','running'].includes(current.state) || !!(current.flash && current.flash.recovery_required);
     }
+    function streamPreparation(current) {
+      return current?.flash?.operation === 'stream-prepare';
+    }
+    function preparedStream(current, selected) {
+      var receipt = current?.result?.stream_preparation, details = current?.flash;
+      return selected && streamPreparation(current) && current.state === 'completed' && !details.recovery_required
+        && current.result?.write_result === 'not-started' && receipt && receipt.target_id === selected.target_id
+        && receipt.serial === selected.serial && receipt.target_generation === details.prepared_target_generation
+        && receipt.target_generation !== details.target_generation && /^[0-9a-f]{24}$/.test(receipt.target_generation)
+        && (!selected.discoveryGeneration || [details.target_generation, receipt.target_generation].includes(selected.discoveryGeneration))
+        && Array.isArray(receipt.media) && receipt.media.length && typeof receipt.source_url === 'string'
+        && fastSource.validURL(receipt.source_url) ? receipt : null;
+    }
     function previewUpdate(current) {
       previewTask = current;
       if (current.state === 'cancelled') {
@@ -591,7 +604,8 @@
     }
     function taskWriteOptions(current) {
       var details = current.flash || {};
-      return (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
+      return current.result?.stream_preparation
+        || (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
     }
     function renderStage(active, selecting, phase) {
       var stage = phase.stage, reading = phase.reading, preparingReview = phase.preparingReview, readEnded = phase.readEnded;
@@ -778,7 +792,7 @@
         cancelPending:!!cancellingDownload && same(cancellingDownload.board, cancellingDownload.seq) && downloadTask?.id === cancellingDownload.id,
         clearable:!$('fl-delete').hidden, clearLocked:$('fl-delete').disabled,
         verifyLocked:!!k1NorOnly || busy || submissionUnknown || (selecting ? uploading : preparingBoard || !!active),
-        resetLocked:busy || preparingBoard || uploading || submissionUnknown || !!active && !selecting
+        resetLocked:busy || preparingBoard || uploading || submissionUnknown || !!preparedStream(task, board) || !!active && !selecting
           || (capabilities ? !capabilities.reset_after_supported : !!active),
         requiredSupported:!!requiredSupported, verifyTitle:requiredSupported ? '' : capabilities.supported === false || preparable
           ? '回读支持待确认' : '当前下载环境不支持写后回读校验。'});
@@ -831,6 +845,7 @@
         retryBeforeWriting:!!failedBeforeWriting(task), mediaMismatch:!!streamMediaMismatch(), reenter:!!canReenter(),
         fallback:!!streamLayoutFallback(), builtinLayout:!!canUseStreamBuiltinLayout(),
         fastReady:!!(fast || canResolve) && fastSourceView.ready && (!fastSourceView.system || !!$('fl-fast-storage').value),
+        fastPrepare:capabilities?.stream_prepare_only === true && !task, fastPrepared:!!preparedStream(task, board),
         ramReady:!!(canResolve || capabilities?.ram_boot_supported) && !!ramSource(primary) && !mismatched.length,
         ramReason:capabilities?.ram_boot_reason || '', previewPending:!!previewRequestId && busy,
         hidePlan:!!(targetMissing || canReadPartitions || readingStorage),
@@ -1124,7 +1139,7 @@
     }
     async function loadHistory(selected, seq, existing, fresh) {
       if (existing) {
-        if (existing.kind === 'flash-preview') await resumePreview(existing, selected, seq);
+        if (existing.kind === 'flash-preview' && !streamPreparation(existing)) await resumePreview(existing, selected, seq);
         else observe(existing, selected, seq);
         return true;
       }
@@ -1135,6 +1150,9 @@
           var originalId = awaitingReceipt ? reference.slice(6) : reference;
           var original = await client.request('/api/task?request_id=' + encodeURIComponent(originalId) + query(selected));
           if (!same(selected, seq)) return true;
+          if (streamPreparation(original.task) && (retainedTask(original.task) || preparedStream(original.task, selected))) {
+            observe(original.task, selected, seq); return true;
+          }
           if ((!fresh || retainedTask(original.task)) && original.task.kind === 'flash-preview' && (['queued','running'].includes(original.task.state)
               || Date.now()/1000-original.task.updated < 600)) {
             await resumePreview(original.task, selected, seq, originalId); return true;
@@ -1144,7 +1162,12 @@
           }
         } catch (error) {
           if (!same(selected, seq)) return true;
-          if (![403,404].includes(error.status)) { submissionUnknown = true; previewRequestId = originalId; status(error.message,true); updateControls(); return true; }
+          if (![403,404].includes(error.status)) {
+            submissionUnknown = true;
+            if (awaitingReceipt) requestId = originalId;
+            else previewRequestId = originalId;
+            status(error.message,true); updateControls(); return true;
+          }
         }
         operationReference(selected, null);
       }
@@ -1154,11 +1177,17 @@
         return ['flash','flash-inspect','flash-preview','ram-boot'].includes(entry.kind) && retainedTask(entry);
       });
       if (current) {
-        if (current.kind === 'flash-preview') await resumePreview(current, selected, seq);
+        if (current.kind === 'flash-preview' && !streamPreparation(current)) await resumePreview(current, selected, seq);
         else observe(current, selected, seq);
         return true;
       }
       if (flow === 'fast' && selected.target_id && selected.target_generation) {
+        var pending = (records.tasks || []).find(function (entry) {
+          return preparedStream(entry, selected) && !(records.tasks || []).some(function (child) {
+            return child.flash?.prepared_stream_from === entry.id && (retainedTask(child) || child.flash?.dispatch_issued);
+          });
+        });
+        if (pending) { observe(pending, selected, seq); return true; }
         var receipt = (records.tasks || []).find(function (entry) {
           return entry.state === 'completed' && entry.flash?.operation === 'storage-inventory'
             && entry.flash.target_id === selected.target_id && entry.result?.target_generation === selected.target_generation
@@ -1171,6 +1200,7 @@
     async function selectTarget(target, fresh, probed, manualBoard, automatic) {
       if (!target || busy || uploading || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
       var selected = { target_id: target.target_id || target.id, serialIdentity: pageBoard && pageBoard.serial,
+        discoveryGeneration: target.target_generation || target.generation,
         stream_flash_extended: target.stream_flash_extended, eeprom_identity_supported: target.eeprom_identity_supported,
         target_generation: target.target_generation || target.generation, label: target.label, serial: target.serial || '',
         present:target.present, product:target.product, usb:target.usb, chip:target.chip, mode:target.mode,
@@ -1720,7 +1750,8 @@
         imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
       }
       task = current; $('flash-dialog').dataset.taskState = current.state;
-      var p = current.progress || {}, result = current.result || {}, details = current.flash || {};
+      var result = current.result || {}, details = current.flash || {};
+      var p = streamPreparation(current) ? details.preview_progress || current.progress || {} : current.progress || {};
       if (details.operation === 'calibrate' && current.state === 'completed' && details.configuration && capabilities)
         capabilities.flash_configuration = details.configuration;
       if (!awaitingSelection(current)) previewProgress = null;
@@ -1757,7 +1788,7 @@
       if (showingResult && !awaitingSelection(current)) $('fl-execution').hidden = false;
       var remaining = Math.max(0, Math.ceil((details.selection_deadline || 0) - Date.now() / 1000));
       setMessage('fl-task-status', selectionExpired(current) ? translate(details.recovery_required ? '确认已超时。请先处理恢复占用。' : '确认已超时，本次未开始写入。请重新检测设备。') : taskError(current) || (current.cancel_requested
-        ? '已请求取消；等待执行器确认停止，可能已部分写入。'
+        ? streamPreparation(current) ? '已请求取消准备，等待执行器停止。' : '已请求取消；等待执行器确认停止，可能已部分写入。'
         : fastPreparationBlocks(current)
           ? '这块板正在等待普通刷机确认。点「结束准备」释放板卡后，即可继续 URL 极速刷机。'
         : awaitingSelection(current) && details.selection_deadline
@@ -1882,17 +1913,18 @@
     function observe(current, selected, seq) {
       if (!same(selected, seq)) return;
       if (current.kind === 'ram-boot') applyFlow('ram');
-      else if ((current.flash || {}).operation === 'stream') applyFlow('fast');
+      else if ((current.flash || {}).operation === 'stream' || streamPreparation(current)) applyFlow('fast');
+      var prepared = preparedStream(current, selected);
       var originalRequest = current.request_id || current.flash && current.flash.request_id;
       if (originalRequest) {
-        if (retainedTask(current)) operationReference(selected, 'write/' + originalRequest);
+        if (retainedTask(current) || prepared) operationReference(selected, 'write/' + originalRequest);
         else if ($('flash-dialog').open && operationReference(selected) === 'write/' + originalRequest)
           operationReference(selected, null);
       }
       if (current.state === 'cancelled' && !current.flash?.recovery_required
           && (current.flash?.write_result === 'not-started' || !current.flash?.write_result && current.flash?.operation === 'nor-workspace' && !current.flash.selection_request)) {
         // Drop the task's original USB generation before enabling new board operations.
-        var resumeUSB = selected.target_id && (fastPreparationBlocks(task)
+        var resumeUSB = selected.target_id && (streamPreparation(current) || fastPreparationBlocks(task)
           || flow === 'normal' && current.flash?.operation === 'nor-workspace');
         busy = false;
         if (resumeUSB && $('flash-dialog').open) {
@@ -1914,6 +1946,24 @@
         resetEventLog();
       }
       renderTask(current); loadEvents(selected, seq, current);
+      if (prepared) {
+        fastSource.restorePreparation(prepared);
+        $('fl-reset-after').checked = prepared.reset_after === true;
+        var disk = $('fl-fast-storage');
+        if (prepared.media.includes('system') && !Array.from(disk.options || disk.children).some(function (item) {
+          return item.value === prepared.system_storage;
+        })) text('option', prepared.system_storage, disk).value = prepared.system_storage;
+        disk.value = prepared.system_storage;
+        var media = [];
+        if (prepared.media.includes('system')) media.push(translate('目标系统盘') + ' · ' +
+          (prepared.system_storage === 'auto' ? translate('自动选择唯一可用系统盘') : prepared.system_storage));
+        if (prepared.media.includes('nor')) media.push(translate('NOR 启动固件'));
+        status(translate('刷机环境已就绪。请核对镜像和写入介质，再确认覆盖。') + '\n' + media.join(' · ')
+          + '\n' + translate('如需更换镜像或介质，请重新进入下载模式后再准备。'));
+        setMessage('fl-task-status', '');
+        $('fl-execution').hidden = true;
+        updateControls();
+      }
       offerReenter(current, selected, seq);
       if ((current.flash || {}).operation === 'storage-inventory' && current.state === 'completed'
           && ['normal','fast'].includes(flow) && current.flash.storage_inventory) {
@@ -2132,7 +2182,7 @@
           var found = await client.request('/api/task?request_id=' + encodeURIComponent(requestId) + query(selected));
           if (!same(selected, seq)) return;
           if (!found.task || (flow === 'ram' ? found.task.kind !== 'ram-boot'
-            : !['stream', 'storage-inventory'].includes(found.task.flash?.operation)))
+            : !['stream', 'stream-prepare', 'storage-inventory'].includes(found.task.flash?.operation)))
             throw new Error(translate('任务响应与请求不匹配'));
           submissionUnknown = false; observe(found.task, selected, seq);
         } catch (error) { if (same(selected, seq)) status(error.message, true); }
@@ -2443,12 +2493,13 @@
       reenterOffer = null; reenterCheckedTask = '';
       $('fl-reenter-dialog').close();
       applyFlow(requestedFlow || (existing && existing.kind === 'ram-boot' ? 'ram'
-        : existing && (existing.flash || {}).operation === 'stream' ? 'fast' : 'normal'));
+        : existing && (existing.flash?.operation === 'stream' || streamPreparation(existing)) ? 'fast' : 'normal'));
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId=''; $('fl-package-contents').textContent='';
       rememberImage();
       imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
       // Copy so task-scope restoration never mutates the caller's device row.
       board = Object.assign({}, selected || {}); selected = board; var seq = ++sequence; clearTimeout(pollTimer);
+      if (selected.target_id) selected.discoveryGeneration = selected.target_generation || selected.generation;
       if (!selected.key || selected.target_id || identity(pageBoard) !== identity(selected)
           || pageBoard.connection_id !== selected.connection_id) downloadControl = null;
       pageBoard = selected.key && !selected.target_id ? Object.assign({}, selected) : null;
@@ -2479,7 +2530,7 @@
         if (downloadControl?.request_id || !same(selected, seq)) return;
       }
       if (selected.target_id && existing) {
-        if (existing.kind === 'flash-preview') await resumePreview(existing, selected, seq);
+        if (existing.kind === 'flash-preview' && !streamPreparation(existing)) await resumePreview(existing, selected, seq);
         else observe(existing, selected, seq);
         return;
       }
@@ -2821,6 +2872,14 @@
     }
     async function fastFlash() {
       if (!board || $('fl-fast-start').disabled) return;
+      var prepared = preparedStream(task, board);
+      if (prepared) {
+        await submitStream({prepared_stream_from:task.id, target_generation:prepared.target_generation,
+          url:prepared.source_url, sha256:prepared.source_sha256, system_storage:prepared.system_storage,
+          media:prepared.media, reset_after:prepared.reset_after, memory_budget:prepared.memory_budget,
+          verify_archive:prepared.verify_archive});
+        return;
+      }
       var draft = fastSource.values(), selectedDisk = $('fl-fast-storage').value;
       if (pageBoard && !hasDownloadTarget()
           && !await prepareDevice('fast', '当前开发板还未进入下载模式。确认后将重启此板并核对 USB。介质核对通过后，将按镜像中的分区表覆盖已选介质。')) return;
@@ -2839,12 +2898,14 @@
       }
       var storage = draft.media.includes('system') ? $('fl-fast-storage').value : 'auto';
       if (!storage) { status('请选择要覆盖的系统盘。', true); return; }
-      await submitStream(Object.assign(draft, {system_storage:storage, reset_after:$('fl-reset-after').checked}));
+      await submitStream(Object.assign(draft, {system_storage:storage, reset_after:$('fl-reset-after').checked},
+        capabilities?.stream_prepare_only ? {prepare_only:true, binding_revision:capabilities.binding_revision} : null));
     }
     async function submitStream(payload) {
       var selected = board, seq = sequence;
+      var originalReference = payload.prepared_stream_from && operationReference(selected);
       requestId = id();
-      busy = true; updateControls(); status('正在提交极速刷写任务…');
+      busy = true; updateControls(); status(payload.prepare_only ? '正在准备刷机环境…' : '正在提交极速刷写任务…');
       try {
         operationReference(selected, 'write/' + requestId);
         var result = await client.request('/api/flash-stream', Object.assign(scope(selected), payload, {
@@ -2852,15 +2913,16 @@
         if (!same(selected, seq)) return;
         if (!result.task || !result.task.id) throw new Error('缺少刷机任务回执');
         busy = false; observe(result.task, selected, seq);
-        status('极速刷写已开始：边下载边写入所选介质。');
+        if (!payload.prepare_only) status('极速刷写已开始：边下载边写入所选介质。');
       } catch (error) {
         if (!same(selected, seq)) return;
         if (!error.result || error.status >= 500) {
           submissionUnknown = true;
           status('提交结果未确认；请查询原任务。', true);
         } else {
-          operationReference(selected, null);
-          status(error.message, true);
+          operationReference(selected, originalReference || null);
+          status(error.message === 'prepared USB loader requires the original URL flash confirmation'
+            ? '这块板正在等待确认原 URL 刷机。请打开原准备记录。' : error.message, true);
         }
       } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }

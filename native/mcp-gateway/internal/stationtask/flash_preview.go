@@ -21,57 +21,61 @@ var flashPreviewInvalid = &QueueFailure{400, "invalid ordinary flash preview req
 var flashPreviewStale = &QueueFailure{409, "ordinary flash preview or attachment changed"}
 
 type flashPreviewRequest struct {
-	Action           string           `json:"action"`
-	TaskID           string           `json:"task_id"`
-	Actor            string           `json:"actor"`
-	ClientID         string           `json:"client_id"`
-	RequestID        string           `json:"request_id"`
-	InputDigest      string           `json:"input_digest"`
-	Serial           string           `json:"serial"`
-	TargetID         string           `json:"target_id"`
-	Generation       string           `json:"generation"`
-	BindingRevision  int              `json:"binding_revision"`
-	Selector         string           `json:"selector"`
-	Observation      json.RawMessage  `json:"observation"`
-	Proof            *boardLeaseProof `json:"proof"`
-	Event            json.RawMessage  `json:"event"`
-	Details          json.RawMessage  `json:"details"`
-	Result           json.RawMessage  `json:"result"`
-	PlanID           string           `json:"plan_id"`
-	PlanDocument     string           `json:"plan_document"`
-	Workspace        string           `json:"workspace"`
-	SourceWorkspaces []string         `json:"source_workspaces"`
-	Error            string           `json:"error"`
-	Cleanup          bool             `json:"cleanup"`
-	Cancelled        bool             `json:"cancelled"`
-	Attempt          string           `json:"attempt_id"`
-	Stopped          bool             `json:"stopped"`
-	WorkerActive     bool             `json:"worker_active"`
-	Reason           string           `json:"reason"`
-	Claims           []string         `json:"claims"`
+	Action           string              `json:"action"`
+	TaskID           string              `json:"task_id"`
+	Actor            string              `json:"actor"`
+	ClientID         string              `json:"client_id"`
+	RequestID        string              `json:"request_id"`
+	InputDigest      string              `json:"input_digest"`
+	Serial           string              `json:"serial"`
+	TargetID         string              `json:"target_id"`
+	Generation       string              `json:"generation"`
+	BindingRevision  int                 `json:"binding_revision"`
+	Selector         string              `json:"selector"`
+	Observation      json.RawMessage     `json:"observation"`
+	Proof            *boardLeaseProof    `json:"proof"`
+	Event            json.RawMessage     `json:"event"`
+	Details          json.RawMessage     `json:"details"`
+	Result           json.RawMessage     `json:"result"`
+	PlanID           string              `json:"plan_id"`
+	PlanDocument     string              `json:"plan_document"`
+	Workspace        string              `json:"workspace"`
+	SourceWorkspaces []string            `json:"source_workspaces"`
+	Error            string              `json:"error"`
+	Cleanup          bool                `json:"cleanup"`
+	Cancelled        bool                `json:"cancelled"`
+	Attempt          string              `json:"attempt_id"`
+	Stopped          bool                `json:"stopped"`
+	WorkerActive     bool                `json:"worker_active"`
+	Reason           string              `json:"reason"`
+	Claims           []string            `json:"claims"`
+	StreamOptions    *flashStreamOptions `json:"stream_options"`
 }
 
 // Use a separate marker so a preview cannot authorize the write-gating journal.
 type flashPreviewBinding struct {
-	Marker           string          `json:"native_preview"`
-	Attempt          string          `json:"attempt_id"`
-	Serial           string          `json:"request_serial"`
-	TargetID         string          `json:"target_id"`
-	Generation       string          `json:"target_generation"`
-	Endpoint         string          `json:"usb_endpoint"`
-	Fingerprint      string          `json:"usb_fingerprint"`
-	Revision         int             `json:"binding_revision"`
-	Issued           bool            `json:"dispatch_issued"`
-	Cleanup          bool            `json:"cleanup_confirmed"`
-	Recovery         bool            `json:"recovery_required"`
-	BootROM          bool            `json:"bootrom_preview,omitempty"`
-	Chip             string          `json:"bootrom_chip,omitempty"`
-	AdmittedAt       float64         `json:"reserved_at,omitempty"`
-	UARTLink         json.RawMessage `json:"prepared_uart_link,omitempty"`
-	FinalGeneration  string          `json:"prepared_target_generation,omitempty"`
-	FinalEndpoint    string          `json:"final_usb_endpoint,omitempty"`
-	FinalFingerprint string          `json:"final_usb_fingerprint,omitempty"`
-	ObservedLoader   bool            `json:"prepared_loader_observed,omitempty"`
+	Marker           string              `json:"native_preview"`
+	Attempt          string              `json:"attempt_id"`
+	Serial           string              `json:"request_serial"`
+	TargetID         string              `json:"target_id"`
+	Generation       string              `json:"target_generation"`
+	Endpoint         string              `json:"usb_endpoint"`
+	Fingerprint      string              `json:"usb_fingerprint"`
+	Revision         int                 `json:"binding_revision"`
+	Issued           bool                `json:"dispatch_issued"`
+	Cleanup          bool                `json:"cleanup_confirmed"`
+	Recovery         bool                `json:"recovery_required"`
+	BootROM          bool                `json:"bootrom_preview,omitempty"`
+	Chip             string              `json:"bootrom_chip,omitempty"`
+	AdmittedAt       float64             `json:"reserved_at,omitempty"`
+	UARTLink         json.RawMessage     `json:"prepared_uart_link,omitempty"`
+	FinalGeneration  string              `json:"prepared_target_generation,omitempty"`
+	FinalEndpoint    string              `json:"final_usb_endpoint,omitempty"`
+	FinalFingerprint string              `json:"final_usb_fingerprint,omitempty"`
+	ObservedLoader   bool                `json:"prepared_loader_observed,omitempty"`
+	Operation        string              `json:"operation,omitempty"`
+	StreamOptions    *flashStreamOptions `json:"stream_options,omitempty"`
+	WriteResult      string              `json:"write_result,omitempty"`
 }
 
 type flashPreviewReply struct {
@@ -87,6 +91,10 @@ func (d flashPreviewBinding) valid(id string) bool {
 		!taskReceiptID.MatchString(d.TargetID) || !taskReceiptID.MatchString(d.Generation) ||
 		!validFlashPrepareEndpoint(d.Endpoint) || !desktopDigest.MatchString(d.Fingerprint) || d.Revision != 1 ||
 		d.BootROM && (d.Chip != "k1" && d.Chip != "k3" || d.AdmittedAt <= 0) {
+		return false
+	}
+	if d.StreamOptions != nil && (!d.BootROM || d.Chip != "k3" || d.Operation != flashStreamPrepareOperation || d.WriteResult != "not-started" ||
+		!validBootROMStreamOptions(*d.StreamOptions)) || d.StreamOptions == nil && d.Operation != "" {
 		return false
 	}
 	if d.FinalGeneration == "" {
@@ -208,6 +216,17 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 		d.BootROM, d.Chip, d.AdmittedAt = true, document.Profile.Chip, now
 		d.UARTLink = document.UARTLink
 	}
+	phase := "checking-upload"
+	if req.StreamOptions != nil {
+		if !d.BootROM || d.Chip != "k3" {
+			return flashPreviewReply{}, flashStreamPrepareDevice
+		}
+		if !validBootROMStreamOptions(*req.StreamOptions) {
+			return flashPreviewReply{}, flashStreamInvalid
+		}
+		d.Operation, d.StreamOptions = flashStreamPrepareOperation, req.StreamOptions
+		d.WriteResult, phase = "not-started", "preparing-loader"
+	}
 	details, err := json.Marshal(d)
 	if err != nil {
 		return flashPreviewReply{}, err
@@ -216,8 +235,8 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 		sql  string
 		args []any
 	}{
-		{`INSERT INTO tasks VALUES(?,'flash-preview',?,?,'running','{"phase":"checking-upload"}',
-			'{"_task_outcome":"not-issued"}','',?,?,0)`, []any{req.TaskID, req.Actor, req.ClientID, now, now}},
+		{`INSERT INTO tasks VALUES(?,'flash-preview',?,?,'running',json_object('phase',?),
+			'{"_task_outcome":"not-issued"}','',?,?,0)`, []any{req.TaskID, req.Actor, req.ClientID, phase, now, now}},
 		{"INSERT INTO task_flash_targets VALUES(?,?,?)", []any{req.TaskID, d.TargetID, d.Generation}},
 		{"INSERT INTO task_board_targets VALUES(?,?)", []any{req.TaskID, d.Serial}},
 		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, req.RequestID, req.InputDigest, req.TaskID}},
@@ -368,13 +387,24 @@ func finishFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 	if d.Issued {
 		outcome = "unknown"
 	}
+	if d.StreamOptions != nil {
+		result["write_result"] = json.RawMessage(`"not-started"`)
+	}
 	if state == "completed" {
-		if !d.Issued || d.BootROM && !d.ObservedLoader || !req.Cleanup ||
-			!mergeFlashExecuteFields(req.Result, result, "ok plan requires_prepare inspection pending_checks") {
+		if !d.Issued || d.BootROM && !d.ObservedLoader || !req.Cleanup {
 			return flashPreviewInvalid
 		}
-		if err := insertFlashPreviewPlan(ctx, tx, req, d, fields, result, now); err != nil {
-			return err
+		if d.StreamOptions != nil {
+			if err := completeBootROMStreamPreparation(req, d, result); err != nil {
+				return err
+			}
+		} else {
+			if !mergeFlashExecuteFields(req.Result, result, "ok plan requires_prepare inspection pending_checks") {
+				return flashPreviewInvalid
+			}
+			if err := insertFlashPreviewPlan(ctx, tx, req, d, fields, result, now); err != nil {
+				return err
+			}
 		}
 		outcome = "observed"
 	} else if req.Workspace != "" || len(req.SourceWorkspaces) > 0 {
@@ -508,6 +538,9 @@ func flashPreviewJournal(ctx context.Context, db *sql.Conn, req flashPreviewRequ
 		case "handoff":
 			reply.Generation, err = handoffFlashPreview(ctx, tx, req, d, fields, client, now)
 		case "loader-observation":
+			if d.StreamOptions != nil && !observedK3StreamLoader(req.Observation) {
+				return flashPreviewReply{}, flashStreamPrepareDevice
+			}
 			err = recordFlashPreviewLoader(ctx, tx, req, d, fields, client, now)
 		case "event":
 			if !safeFlashExecuteValue(req.Event) {

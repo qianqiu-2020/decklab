@@ -2638,6 +2638,132 @@ const otherUSB = {target_id:'unrelated-usb', target_generation:'usb-generation-1
 const usbCapabilities = {...capabilities, stream_flash_supported:true, ram_boot_supported:true,
   nor_workspace_supported:true, storage_inventory_supported:true};
 
+const streamBootrom = {...nativeBootromTarget, target_id:'a'.repeat(24), target_generation:'b'.repeat(24),
+  chip:'k3', stream_flash_extended:true};
+const streamLoader = {...streamBootrom, target_generation:'c'.repeat(24), mode:'loader'};
+const streamBootromCaps = {...usbCapabilities, ...streamBootrom, board_serial:streamBootrom.serial,
+  binding_revision:1, stream_prepare_only:true, reset_after_supported:true};
+const streamPreparationId = 'd'.repeat(24);
+
+async function openStreamBootrom(h) {
+  h.api.open(streamBootrom, null, false, 'fast');
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:streamBootrom, capabilities:streamBootromCaps}); await drain();
+  const url = h.get('fl-fast-url');
+  url.value = 'https://images.example/system-and-firmware.tar.gz'; url.emit('input');
+  h.get('fl-fast-nor').checked = true; h.get('fl-fast-nor').emit('change');
+  h.get('fl-fast-verify-archive').checked = true; h.get('fl-fast-verify-archive').emit('change');
+  h.get('fl-reset-after').checked = false; h.get('fl-reset-after').emit('change');
+}
+
+function streamPreparation(request, changes = {}) {
+  const draft = request.payload;
+  return {id:streamPreparationId, kind:'flash-preview', actor:'web', request_id:draft.request_id, state:'completed',
+    updated:Date.now()/1000, board_targets:[streamBootrom.serial],
+    flash_targets:[{target_id:streamBootrom.target_id,generation:streamBootrom.target_generation}],
+    flash:{operation:'stream-prepare', bootrom_preview:true, target_id:streamBootrom.target_id,
+      request_serial:streamBootrom.serial, target_generation:streamBootrom.target_generation,
+      prepared_target_generation:streamLoader.target_generation, binding_revision:streamBootromCaps.binding_revision,
+      write_result:'not-started'},
+    result:{ok:true, write_result:'not-started', stream_preparation:{
+      target_id:streamBootrom.target_id, target_generation:streamLoader.target_generation, serial:streamBootrom.serial,
+      binding_revision:streamBootromCaps.binding_revision, source_url:draft.url, source_sha256:draft.sha256 || '',
+      system_storage:draft.system_storage, media:draft.media, verify_archive:draft.verify_archive,
+      reset_after:draft.reset_after, memory_budget:1 << 30,
+    }}, ...changes};
+}
+
+test('BootROM URL flash prepares without writing, then confirms the recorded options on the new generation', async () => {
+  const h = harness(new Map()); await openStreamBootrom(h);
+  const start = h.get('fl-fast-start');
+  assert.equal(start.textContent,'准备刷机环境');
+  assert.equal(start.disabled,false);
+  start.click(); start.click();
+  const request = h.take('/api/flash-stream');
+  assert.equal(request.payload.prepare_only,true);
+  assert.equal(request.payload.target_id,streamBootrom.target_id);
+  assert.equal(request.payload.target_generation,streamBootrom.target_generation);
+  assert.equal(request.payload.serial,streamBootrom.serial);
+  assert.equal(request.payload.binding_revision,streamBootromCaps.binding_revision);
+  assert.equal(request.payload.url,h.get('fl-fast-url').value);
+  assert.equal(request.payload.system_storage,'auto');
+  assert.deepEqual(request.payload.media,['system','nor']);
+  assert.equal(request.payload.verify_archive,true);
+  assert.equal(request.payload.reset_after,false);
+  assert.equal(request.payload.prepared_stream_from,undefined);
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false);
+
+  const ready = streamPreparation(request);
+  request.resolve({task:ready},202); await drain();
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' || entry.url === '/api/task-start'),false);
+  assert.equal(h.get('fl-fast-start').textContent,'确认覆盖并刷写');
+  assert.equal(h.get('fl-fast-start').disabled,false);
+  assert.equal(h.get('fl-reenter-dialog').open,false);
+  assert.equal(h.get('fl-fast-url').disabled,true);
+  assert.equal(h.get('fl-fast-storage').disabled,true);
+  assert.equal(h.get('fl-reset-after').disabled,true);
+  h.get('fl-fast-start').click(); h.get('fl-fast-start').click();
+  const confirmed = h.take('/api/flash-stream');
+  assert.equal(confirmed.payload.prepared_stream_from,ready.id);
+  assert.notEqual(confirmed.payload.prepare_only,true);
+  assert.notEqual(confirmed.payload.request_id,request.payload.request_id);
+  const sealed = ready.result.stream_preparation;
+  for (const field of ['target_id','target_generation','serial','system_storage','verify_archive','reset_after','memory_budget'])
+    assert.equal(confirmed.payload[field],sealed[field],field);
+  assert.equal(confirmed.payload.url,sealed.source_url);
+  assert.equal(confirmed.payload.sha256 || '',sealed.source_sha256);
+  assert.deepEqual(confirmed.payload.media,sealed.media);
+  assert.equal(h.get('fl-reenter-dialog').open,false);
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false,'no duplicate confirmation');
+});
+
+test('a mismatched BootROM URL receipt cannot enable write confirmation on another generation', async () => {
+  const h = harness(new Map()); await openStreamBootrom(h);
+  h.get('fl-fast-start').click();
+  const request = h.take('/api/flash-stream'), ready = streamPreparation(request);
+  ready.flash.prepared_target_generation = 'e'.repeat(24);
+  request.resolve({task:ready},202); await drain();
+  const start = h.get('fl-fast-start');
+  assert.ok(start.textContent !== '确认覆盖并刷写' || start.disabled || start.hidden);
+  if (!start.disabled && !start.hidden) start.click();
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' && entry.payload.prepare_only !== true),false);
+});
+
+test('refresh restores the original BootROM URL preparation only on its recorded USB generation', async () => {
+  const storage = new Map(), h = harness(storage); await openStreamBootrom(h);
+  h.get('fl-fast-start').click();
+  const request = h.take('/api/flash-stream'), ready = streamPreparation(request);
+  request.resolve({task:ready},202); await drain();
+  const reopened = harness(new Map(storage));
+  reopened.api.open(streamLoader, null, false, 'fast');
+  const lookup = reopened.take('/api/task?request_id=');
+  assert.equal(new URL(lookup.url,'http://test').searchParams.get('request_id'),request.payload.request_id);
+  lookup.resolve({task:ready}); await drain();
+  assert.equal(reopened.get('fl-fast-url').value,ready.result.stream_preparation.source_url);
+  assert.equal(reopened.get('fl-fast-start').textContent,'确认覆盖并刷写');
+  assert.equal(reopened.get('fl-fast-start').disabled,false);
+  assert.equal(reopened.requests.some(entry => entry.url === '/api/flash-stream'),false);
+
+  const history = harness();
+  history.api.open(streamLoader, ready, false, 'fast'); await drain();
+  if (history.requests.some(entry => entry.url.startsWith('/api/flash-capabilities?'))) {
+    history.take('/api/flash-capabilities?').resolve({...streamBootromCaps, ...streamLoader, stream_prepare_only:false});
+    await drain();
+  }
+  assert.equal(history.get('fl-fast-start').textContent,'确认覆盖并刷写');
+  assert.equal(history.get('fl-fast-start').disabled,false);
+  assert.equal(history.get('fl-reset-after').checked,ready.result.stream_preparation.reset_after);
+  assert.equal(history.get('fl-reset-after').disabled,true);
+  assert.equal(history.requests.some(entry => entry.url === '/api/flash-stream'),false);
+
+  const replaced = harness(new Map(storage));
+  replaced.api.open({...streamLoader,target_generation:'e'.repeat(24)}, ready, false, 'fast'); await drain();
+  const start = replaced.get('fl-fast-start');
+  assert.ok(start.disabled || start.hidden);
+  start.click();
+  assert.equal(replaced.requests.some(entry => entry.url === '/api/flash-stream'),false);
+});
+
 async function openWithoutUSB(h, operation, initialCapabilities = capabilities) {
   h.api.open(controlledBoard, null, false, operation);
   h.take('/api/flash-capabilities').resolve({...initialCapabilities, supported:false}); await drain();

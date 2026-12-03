@@ -933,12 +933,21 @@ class FlashActions:
             if not isinstance(payload, dict) or set(payload) - {
                     'actor', 'client_id', 'request_id', 'target_id', 'target_generation', 'serial',
                     'url', 'sha256', 'system_storage', 'reset_after', 'memory_budget', 'verify_archive', 'media',
-                    'builtin_layout_from', 'builtin_layout_sha256'}:
+                    'builtin_layout_from', 'builtin_layout_sha256', 'prepare_only', 'prepared_stream_from',
+                    'binding_revision'}:
                 raise TaskError('invalid fast flashing request')
             owner = getattr(self.manager.tasks, 'registry_owner', None)
             if owner is not None and actor != 'web':
                 raise TaskError('URL flash requires the web owner', 403)
             original_id = payload.get('builtin_layout_from')
+            prepare_only = payload.get('prepare_only', False)
+            prepared_from = payload.get('prepared_stream_from')
+            if (type(prepare_only) is not bool or 'prepared_stream_from' in payload
+                    and (not isinstance(prepared_from, str) or not re.fullmatch(r'[0-9a-f]{24}', prepared_from))
+                    or prepare_only and prepared_from or (prepare_only or prepared_from) and original_id):
+                raise TaskError('invalid USB preparation or URL confirmation')
+            if (prepare_only or prepared_from) and owner is None:
+                raise TaskError('URL flash loader preparation requires the native registry', 409)
             if 'builtin_layout_sha256' in payload and not original_id:
                 raise TaskError('a built-in partition table requires an original fast flashing task')
             if 'builtin_layout_from' in payload:
@@ -1001,11 +1010,15 @@ class FlashActions:
                 identity['verify_archive'] = True
             if original_id:
                 identity['builtin_layout_from'] = original_id
+            if prepare_only or prepared_from:
+                identity.update(serial=payload.get('serial'), prepare_only=prepare_only,
+                                binding_revision=payload.get('binding_revision'), prepared_stream_from=prepared_from)
             input_digest = _digest(identity)
             with self.manager._flash_plans_lock:
                 if owner is not None:
                     from . import native_flash_stream
-                    previous = native_flash_stream.match(owner, actor, payload.get('request_id'), input_digest)
+                    match = native_flash_stream.match_preparation if prepare_only else native_flash_stream.match
+                    previous = match(owner, actor, payload.get('request_id'), input_digest)
                 else:
                     previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
                 if previous:
@@ -1023,10 +1036,11 @@ class FlashActions:
                     raise TaskError('K3 需要选择实际系统盘或自动检测')
                 if original_id and family != 'k3':
                     raise TaskError('内置分区表只可用于匹配的 K3 系统镜像', 409)
-                if owner is not None and device.row['document'].get('mode') != 'loader':
+                details = {'source_url': payload['url'], 'source_sha256': checksum, 'system_storage': storage, 'media': media,
+                           'reset_after': reset_after, 'memory_budget': budget, 'verify_archive': verify_archive}
+                if owner is not None and not prepare_only and device.row['document'].get('mode') != 'loader':
                     raise TaskError('URL flash requires a verified local USB loader', 409)
-                native = native_flash_stream.NativeFlashStream(self.manager, actor, binding) if owner is not None else None
-                url, store = payload['url'], native or self.store
+                url = payload['url']
                 from .flash_runner import stream_request_for_executor
                 request = {'version': 1, 'device': binding.device, 'chip_family': family, 'source_url': url,
                            'system_storage': storage, 'reset_after': reset_after, 'memory_budget': budget}
@@ -1043,6 +1057,16 @@ class FlashActions:
                 if original_id:
                     request['use_builtin_layout'] = True
                 request = stream_request_for_executor(request, _flash_features(executor, binding.argv)['stream_flash_extended'])
+                if prepare_only:
+                    if not native_flash_stream.bootrom_stream_supported(binding, device.row['document'], executor):
+                        raise TaskError('当前 BootROM 无可用的 URL 刷机临时加载器', 409)
+                    if type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision:
+                        raise TaskError('USB 连接信息已变化，请重新检测设备', 409)
+                    return native_flash_stream.prepare(self, binding, executor, actor, client, payload['request_id'],
+                                                       input_digest, details)
+                native = native_flash_stream.NativeFlashStream(self.manager, actor, binding) if owner is not None else None
+                store = native or self.store
+
                 def run(context):
                     from .flash_loaders import prepare_materials
                     from .flash_runner import FlashRunnerError
@@ -1121,9 +1145,10 @@ class FlashActions:
                         'verify_result': result.get('verify_result', 'not-requested'),
                         'boot_result': result.get('boot_result', 'not-requested'), 'system_os': ''})
                     return result
-                details = {'source_url': url, 'source_sha256': checksum, 'system_storage': storage, 'media': media,
-                           'reset_after': reset_after, 'memory_budget': budget, 'verify_archive': verify_archive,
-                           **({'builtin_layout_from': original_id} if original_id else {})}
+                if original_id:
+                    details['builtin_layout_from'] = original_id
+                if prepared_from:
+                    details['prepared_stream_from'] = prepared_from
                 if native:
                     return native.start(self.manager, binding, client, payload['request_id'], input_digest, details, run)
                 details.update(operation='stream', target_id=binding.target_id, target_generation=binding.target_generation,
