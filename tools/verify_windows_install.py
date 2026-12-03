@@ -19,10 +19,11 @@ from tools.verify_release import browser_source_files, source_digest
 from tools.build_native_gateway import verify_gateway
 from tools.installed_desktop_check import check_pixel_executable
 from tools.windows_desktop_component import verify as verify_desktop_component
+from decklab_core.titanx_component import DIRECTORY as TITANX_ADDON, installed as installed_titanx
 from decklab_core.version import __version__
 
 
-def inspect(installation, installer, staging, station_desktop=None):
+def inspect(installation, installer, staging, station_desktop=None, station_titanx=None):
     manifest = verify(installation, installed=True)
     if (installation / NAME).read_bytes() != (staging / NAME).read_bytes():
         raise ValueError('Installed file inventory differs from the package build')
@@ -39,7 +40,16 @@ def inspect(installation, installer, staging, station_desktop=None):
         source = source_root / relative
         if source.read_bytes() != (installation / '_internal' / relative).read_bytes():
             raise ValueError('Installed source differs from release checkout: ' + relative)
-    inspect_complete_install(installation, 'windows-amd64', profile)
+    layout = inspect_complete_install(installation, 'windows-amd64', profile)
+    bundled_titanx = layout.get('titanx_worker') is True
+    if (bundled_titanx != (installation / 'titanx/edge.exe').is_file()
+            or profile == 'station' and (installation / 'titanx').exists()
+            or (installation / TITANX_ADDON).exists()):
+        raise ValueError('Windows TitanX files do not match the fresh installation profile')
+    separate_titanx = layout.get('titanx_component') is True
+    if (separate_titanx != (station_titanx is not None)
+            or separate_titanx and (profile, edition) != ('station', 'internal')):
+        raise ValueError('Expected the TitanX archive declared by the internal station installer')
     gateway = verify_gateway(installation / 'decklab-mcp-gateway.exe', 'windows-amd64',
                              installation / 'third-party/mcp-gateway', require_current_source=True)
     component = installation / 'desktop-component'
@@ -58,6 +68,7 @@ def inspect(installation, installer, staging, station_desktop=None):
               'browser_sources_sha256': source_digest(browser), 'browser_source_files': browser,
               **markdown, **frozen, 'native_source_archive': notices['native_source_archive'],
               'version': __version__, 'edition': edition,
+              'titanx_worker': bundled_titanx, 'titanx_component': separate_titanx,
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
               'installer_bytes': installer.stat().st_size,
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
@@ -82,6 +93,13 @@ def inspect(installation, installer, staging, station_desktop=None):
     finally:
         if station_desktop is not None:
             shutil.rmtree(component)
+    if station_titanx is not None:
+        digest = hashlib.sha256(station_titanx.read_bytes()).hexdigest()
+        subprocess.run([str(installation / 'decklab.exe'), 'update', '--titanx-archive',
+                        str(station_titanx.resolve()), '--sha256', digest], check=True, timeout=120)
+        if not installed_titanx(installation, __version__):
+            raise ValueError('The verified TitanX archive was not installed on the matching station')
+        report['titanx_sha256'] = digest
     return report
 
 
@@ -92,6 +110,7 @@ if __name__ == '__main__':
     parser.add_argument('staging', type=Path)
     parser.add_argument('result', type=Path)
     parser.add_argument('--station-desktop', type=Path, help='Validate an installed station with the exact desktop ZIP')
+    parser.add_argument('--station-titanx', type=Path, help='Validate an internal station with the exact TitanX ZIP')
     args = parser.parse_args()
-    result = inspect(args.installation, args.installer, args.staging, args.station_desktop)
+    result = inspect(args.installation, args.installer, args.staging, args.station_desktop, args.station_titanx)
     args.result.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')

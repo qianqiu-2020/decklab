@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import time
 
 from .collector_lock import CollectorLock
 from .backend_link import BackendLink
+from .network import url_host
 from .web_settings import SettingsError, WebSettings, _atomic
 
 
@@ -39,6 +41,18 @@ def default_start(installation, base):
 
 def select_legacy(base):
     _atomic(Path(base) / LEGACY, b'1\n')
+
+
+def _titanx_origin(bind, port):
+    try:
+        address = ipaddress.ip_address(bind)
+    except ValueError:
+        return None
+    if address.is_unspecified:
+        address = ipaddress.ip_address('::1' if address.version == 6 else '127.0.0.1')
+    if address.is_loopback:
+        return 'http://%s:%d' % (url_host(str(address)), port)
+    return None
 
 
 def grant_update_lease(handler):
@@ -107,7 +121,7 @@ class _LocalStationWeb:
         install_root = Path(sys.executable).resolve().parent
         update_lock = threading.Lock()
 
-        def open_installer(version, *, desktop=False, web=False):
+        def open_installer(version, *, desktop=False, titanx=False, web=False):
             if web and self.agent_link is None:
                 raise updates.UpdateError('当前工位未启用独立 Web 更新')
             if self.agent_link is not None and browser_status(BASE).get('state') in ('downloading', 'installing'):
@@ -117,6 +131,10 @@ class _LocalStationWeb:
             lease = ExitStack()
             try:
                 server.update_install_failure = None
+                if titanx:
+                    updates.install_windows_titanx(updates.titanx_package(version, 'windows'), version)
+                    update_lock.release()
+                    return 'installed'
                 if web:
                     setup = launch_browser_update(version)
                 else:
@@ -429,6 +447,11 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
             _stop(child)
             raise
 
+    titanx = None
+    if getattr(sys, 'frozen', False) and not options.demo:
+        from .titanx_windows import StationTitanX
+        titanx = StationTitanX(Path(sys.executable).resolve().parent, base, link.connection)
+    titanx_check = 0
     last_reload = None
     try:
         write_status(required=True)
@@ -506,14 +529,23 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
                     except (OSError, RuntimeError, ValueError):
                         pass
                 write_status(state='running' if web else 'web-exited', web_pid=web.pid if web else None)
+            if titanx is not None and web is not None and time.monotonic() >= titanx_check:
+                titanx_check = time.monotonic() + 2
+                state = titanx.tick(_titanx_origin(record['bind'], record['web_port']))
+                if state != record.get('titanx_state'):
+                    write_status(titanx_state=state)
             time.sleep(.1)
     except KeyboardInterrupt:
         pass
     finally:
-        _stop(web)
-        _stop(agent)
-        _stop(backend)
-        write_status(state='stopped', web_pid=None, agent_pid=None, backend_pid=None)
+        try:
+            if titanx is not None:
+                titanx.close()
+        finally:
+            _stop(web)
+            _stop(agent)
+            _stop(backend)
+            write_status(state='stopped', web_pid=None, agent_pid=None, backend_pid=None, titanx_state='inactive')
 
 
 def _settings(base):

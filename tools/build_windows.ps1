@@ -286,12 +286,17 @@ if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
         Set-Content -LiteralPath (Join-Path $bundle 'installation.json') -Value '{"profile":"core"}' -Encoding ASCII
     }
     if ($TitanXTools) {
-        & $python tools/stage_titanx_tools.py $TitanXTools $bundle
-        if ($LASTEXITCODE -ne 0) { throw 'TitanX Windows tools failed validation.' }
-        $installationPath = Join-Path $bundle 'installation.json'
-        $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
-        $installation | Add-Member -NotePropertyName titanx_worker -NotePropertyValue $true
-        $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
+        if ($WithoutDesktop) {
+            & $python tools/build_windows_titanx.py $TitanXTools (Join-Path $root 'dist') --version $version
+            if ($LASTEXITCODE -ne 0) { throw 'Optional TitanX package failed validation.' }
+        } else {
+            & $python tools/stage_titanx_tools.py $TitanXTools $bundle
+            if ($LASTEXITCODE -ne 0) { throw 'TitanX Windows tools failed validation.' }
+            $installationPath = Join-Path $bundle 'installation.json'
+            $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
+            $installation | Add-Member -NotePropertyName titanx_worker -NotePropertyValue $true
+            $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
+        }
     }
 
     $launchers = Join-Path $root 'tools\windows-launchers'
@@ -308,10 +313,14 @@ if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
     & $python tools/package_docs.py $bundle --platform windows
     if ($LASTEXITCODE -ne 0) { throw 'Installed documentation links failed validation.' }
     if ($WithoutDesktop) {
+        foreach ($name in @('titanx', 'titanx-component')) {
+            if (Test-Path -LiteralPath (Join-Path $bundle $name)) { throw 'Lightweight Windows bundle contains a TitanX runtime.' }
+        }
         $installationPath = Join-Path $bundle 'installation.json'
         $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
         $installation.profile = 'station'
         $installation | Add-Member -NotePropertyName process_model -NotePropertyValue 'split'
+        if ($TitanXTools) { $installation | Add-Member -NotePropertyName titanx_component -NotePropertyValue $true }
         $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
     }
     Set-Content -LiteralPath (Join-Path $bundle 'package-version.txt') -Value $version -Encoding ASCII

@@ -148,7 +148,8 @@ def main():
                 from decklab_core.updates import interactive_windows_desktop
                 if getattr(sys, 'frozen', False) and interactive_windows_desktop():
                     from decklab_core.updates import (check_update, desktop_package, install_windows,
-                                                      install_windows_desktop, package_for_version)
+                                                      install_windows_desktop, install_windows_titanx,
+                                                      package_for_version, titanx_package)
                     update_lock = threading.Lock()
 
                     @contextmanager
@@ -171,11 +172,19 @@ def main():
                                     manager.tasks._closing = False
                             update_lock.release()
 
-                    def open_update_installer(version, *, desktop=False):
+                    def open_update_installer(version, *, desktop=False, titanx=False):
                         if not update_lock.acquire(blocking=False):
                             raise SettingsError('已有更新正在下载或安装', 409)
                         try:
                             control.update_install_failure = None
+                            if titanx:
+                                install_windows_titanx(titanx_package(version, 'windows'), version)
+                                from decklab_core import titanx_windows
+                                control.titanx_runtime = titanx_windows.start(
+                                    ROOT, BASE, local_control_url(control), grants,
+                                    lambda timeout: collector_connection(collector.server_address, timeout=timeout))
+                                update_lock.release()
+                                return 'installed'
                             package = (desktop_package(version, 'windows') if desktop else
                                        package_for_version(check_update(target='windows'), version))
                             if desktop and package['name'].endswith('.zip'):

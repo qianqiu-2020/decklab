@@ -133,7 +133,15 @@ try {
     $receipt = if ($Station) { 'windows-station-install-verification.json' } else { 'windows-install-verification.json' }
     $verification = Join-Path (Join-Path $root 'dist') $receipt
     $extra = @()
-    if ($Station) { $extra = @('--station-desktop', (Join-Path $root "dist\decklab-$version-desktop-windows-amd64.zip")) }
+    if ($Station) {
+        $extra = @('--station-desktop', (Join-Path $root "dist\decklab-$version-desktop-windows-amd64.zip"))
+        $titanx = Join-Path $root "dist\decklab-$version-titanx-windows-amd64.zip"
+        $layout = Get-Content -LiteralPath (Join-Path $bundle 'installation.json') -Raw | ConvertFrom-Json
+        if ($layout.titanx_component) {
+            if (-not (Test-Path -LiteralPath $titanx -PathType Leaf)) { throw 'TitanX component archive is missing.' }
+            $extra += @('--station-titanx', $titanx)
+        }
+    }
     $python = Join-Path $root 'build\windows-venv\Scripts\python.exe'
     & $python (Join-Path $root 'tools\verify_windows_install.py') $target $setup $bundle $verification @extra
     if ($LASTEXITCODE -ne 0) { throw 'Installed distribution content verification failed.' }

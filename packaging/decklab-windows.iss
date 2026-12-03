@@ -24,6 +24,9 @@
 #if FileExists(BundleDir + "\_internal\station-docker-installer.txt")
   #define StationDockerInstaller
 #endif
+#if FileExists(BundleDir + "\titanx\edge.exe")
+  #define BundledTitanX
+#endif
 
 #ifndef RetirementTransactionSource
   #define RetirementTransactionSource "windows-upgrade-transaction.ps1"
@@ -144,6 +147,8 @@ Name: "{userdesktop}\DeckLab"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingD
 [CustomMessages]
 english.EditionMismatch=The installed DeckLab edition conflicts with this installer or cannot be identified. Use the original release channel and restore its installation metadata.
 chinesesimplified.EditionMismatch=此安装包与现有 DeckLab 的发行渠道不符，或无法识别原渠道。请核对原安装渠道和安装清单后重试。
+english.TitanXMissing=Use the same-channel complete installer to keep this station's TitanX worker.
+chinesesimplified.TitanXMissing=此工位已安装 TitanX，请使用同渠道完整安装器保留执行器。
 english.LaunchProtectedLAN=Start DeckLab with password-protected LAN sharing
 chinesesimplified.LaunchProtectedLAN=启动 DeckLab（局域网有密码）
 english.CloseOtherSession=DeckLab is running from this directory in another Windows session. Close that DeckLab window and run Setup again.
@@ -203,6 +208,15 @@ begin
     ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
+#ifndef BundledTitanX
+function HasTitanX(Dir: String): Boolean;
+begin
+  Result := (Dir <> '') and
+    (FileExists(AddBackslash(Dir) + 'titanx\edge.exe') or
+     FileExists(AddBackslash(Dir) + 'titanx-component\edge.exe'));
+end;
+#endif
+
 function PrepareExistingInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
@@ -225,6 +239,13 @@ begin
       Result := ExpandConstant('{cm:EditionMismatch}');
       Exit;
     end;
+#ifndef BundledTitanX
+  if HasTitanX(ExpandConstant('{app}')) or HasTitanX(OldDir) then
+  begin
+    Result := ExpandConstant('{cm:TitanXMissing}');
+    Exit;
+  end;
+#endif
   if PreviousMode <> 0 then Exit;
   if not IsAutomaticUpdate and not (FileExists(ExpandConstant('{app}\decklab.exe')) or
       FileExists(ExpandConstant('{app}\seriald.exe'))) then Exit;

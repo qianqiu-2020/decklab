@@ -2,14 +2,18 @@
 import ipaddress
 import json
 from pathlib import Path
+import sqlite3
 import threading
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from . import titanx_setup, titanx_workbench
+from .agent_grants import AgentGrantStore
 from .process_windows import WindowsProcess
 from .tasks import TaskError
 from .titanx_enroll import enroll
 from .web_settings import SettingsError
+from .version import __version__
 
 
 class TitanXRuntime:
@@ -97,12 +101,64 @@ class TitanXRuntime:
 
 
 def start(executable_root, base, origin, grants, connect):
+    from .titanx_component import installed
     root = Path(executable_root)
-    executable = root / 'titanx' / 'edge.exe'
     try:
         installation = json.loads((root / 'installation.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError):
         return None
-    if isinstance(installation, dict) and installation.get('titanx_worker') is True and executable.is_file():
+    if not isinstance(installation, dict):
+        return None
+    executable = root / 'titanx' / 'edge.exe' if installation.get('titanx_worker') is True else installed(root, __version__)
+    if executable and executable.is_file():
         return TitanXRuntime(executable, Path(base), origin, grants, connect).start()
     return None
+
+
+def addon_status(root, base):
+    from .titanx_component import installed
+    if not installed(root, __version__):
+        return None
+    try:
+        receipt = json.loads((Path(base) / 'station-processes.json').read_text(encoding='utf-8'))
+        state = receipt.get('titanx_state', 'inactive')
+    except (AttributeError, OSError, ValueError):
+        state = 'inactive'
+    return SimpleNamespace(state=state)
+
+
+class StationTitanX:
+    """Hold the addon worker in the supervisor while Windows Web is replaced."""
+    def __init__(self, root, base, connect):
+        self.root, self.base, self.connect = root, Path(base), connect
+        self.grants = self.runtime = None
+
+    def tick(self, origin):
+        from .titanx_component import installed
+        if origin is None:
+            if self.runtime is not None:
+                self.close()
+            return 'inactive'
+        if self.runtime is None:
+            edge = installed(self.root, __version__)
+            if edge is None:
+                return 'inactive'
+            try:
+                self.grants = AgentGrantStore(self.base / 'agent-grants.sqlite3')
+                self.runtime = TitanXRuntime(edge, self.base, origin, self.grants, self.connect).start()
+            except (OSError, sqlite3.Error, RuntimeError, ValueError):
+                self.close()
+                return 'failed'
+        elif origin != self.runtime.origin:
+            self.close()
+            return 'activating'
+        return self.runtime.state
+
+    def close(self):
+        try:
+            if self.runtime is not None:
+                self.runtime.close()
+        finally:
+            if self.grants is not None:
+                self.grants.close()
+            self.runtime = self.grants = None

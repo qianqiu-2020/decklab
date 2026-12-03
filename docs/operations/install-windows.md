@@ -8,7 +8,7 @@ DeckLab 的 Windows x64 工位安装器包含主程序、网页、MCP、ADB、Fa
 
 在内部轻量工位的本机网页打开「用例库 → TitanX 团队用例 → 工位接入」，按提示安装同版本的 TitanX 组件，再选择实验室和本机板卡。没有当前安装目录的写入权限时，可使用同渠道完整安装器。离线轻量工位可用 `decklab.exe update --titanx-archive <文件> --sha256 <发布摘要>` 补装。[工位设置](../modules/titanx-workbench.md)
 
-可在 Windows 浏览器访问已接入 TitanX 的 DeckLab 工位。将 Windows 本机接入 TitanX 需要含 Edge 的组织工位安装包。安装后保持单机 DeckLab 运行，再从「用例库 → TitanX 团队用例 → TitanX 工位接入」选择实验室和本机板卡。[工位设置](../modules/titanx-workbench.md)
+已安装 TitanX 的内部工位用同渠道的完整安装器升级。完整安装器提供新版本的 Edge，沿用原有工位配置、板卡分配和任务记录。
 
 Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用工位包自带的 `sh` 和 `case-cli.exe`。需要 Linux 工具的用例可单独选用 Docker Desktop 的 Linux 容器，继续通过本机 DeckLab 操作板卡。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
 
