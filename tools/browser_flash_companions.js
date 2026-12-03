@@ -1,0 +1,191 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const tableName='partition_8M.json';
+const images=['Fixture-OS-K3.zip','Fixture-Firmware-K3.zip','Legacy-Firmware-K3.zip','Alternate-OS-K3.zip']
+  .map((name,index)=>({name,id:'abcd'[index].repeat(24),size:2**20,state:'ready'}));
+const [system,firmware,withoutEC,alternate]=images;
+
+function preparation(image) {
+  const systemImage=image.id===system.id || image.id===alternate.id;
+  const bootinfo={name:'bootinfo',payload:'factory/bootinfo_spinor.bin',available:true,offset:0,size:16384};
+  const nor={name:tableName,format:'mtd',selected:!systemImage,partitions:[bootinfo]};
+  const catalog=systemImage?[{name:'partition_universal.json',format:'gpt',selected:true,
+    partitions:[{name:'rootfs',payload:'rootfs.ext4',offset:1048576,size:2097152,available:true}]},nor,
+    {...nor,name:'partition_nand.json',partitions:[{...bootinfo,payload:'factory/bootinfo_spinand.bin'}]},
+    {...nor,name:'partition_missing.json',partitions:[{...bootinfo,available:false}]}]:[nor];
+  const ec=[system.id,firmware.id].includes(image.id)?{member:'factory/ec.bin',size:8192,
+    sha256:'9'.repeat(64),version_text:systemImage?'EC OS v1':'EC companion v2'}:null;
+  return {id:'prepare-'+image.id,kind:'image-prepare',state:'completed',
+    result:{preparation:{layout_version:2,catalogue:catalog,...(ec?{ec}:{})}}};
+}
+function fixture() {
+  const target={target_id:'fixture-port',target_generation:'generation-a',serial:'FIXTURE-A',label:'Mock loader',
+    mode:'loader',chip:'k3',present:true,usb:{port_path:[1,5]}};
+  const preparations=[],plans=[],probes=[];
+  function serve(req,res,url,json) {
+    const route=url.pathname;
+    if (req.method==='GET') {
+      if (route==='/api/flash-discover') json({targets:[target],available:true});
+      else if (route==='/api/tasks') json({tasks:[]});
+      else if (route==='/api/image-library') json({artifacts:images,tasks:[]});
+      else if (route==='/api/task') {res.statusCode=404;json({error:'No prior fixture task'});}
+      else return false;
+      return true;
+    }
+    if (req.method!=='POST'||!['/api/flash-target','/api/flash-plan','/api/image-prepare'].includes(route)) return false;
+    let raw='';
+    req.on('data',chunk=>{raw+=chunk;});
+    req.on('end',()=>{
+      const body=JSON.parse(raw);
+      if (route==='/api/image-prepare') {
+        const image=images.find(item=>item.id===body.id);
+        if (!image) {res.statusCode=404;json({error:'Unknown fixture image'});return;}
+        preparations.push(body.id);json({task:preparation(image)});return;
+      }
+      if (body.target_id!==target.target_id || body.target_generation!==target.target_generation) {
+        res.statusCode=409;json({error:'Fixture attachment changed'});return;
+      }
+      if (route==='/api/flash-target') {
+        probes.push(body);
+        const preparable=target.mode==='bootrom';
+        json({target,capabilities:{supported:true,preparable,can_prepare_from_image:preparable,can_upload:true,
+          image_preparation_supported:true,chip:'k3',target_id:target.target_id,target_generation:target.target_generation,
+          binding_revision:1,modes:['full','partitions'],storages:[],artifacts:images,
+          loader_sources:!preparable?[]:target.serial==='FIXTURE-B'?['builtin','image']:['builtin']}});return;
+      }
+      plans.push(body);
+      const preparing=target.mode==='bootrom' && body.mode==='partitions';
+      const writes=preparing?[]:[{storage:'active',partition:'rootfs',size:1048576},
+        {storage:'nor',partition:'bootinfo',size:16384}];
+      json({plan:{id:'plan-'+plans.length,ready:!preparing,requires_prepare:preparing,mode:body.mode,
+        binding_revision:1,loader_source:body.loader_source,writes,write_layout:!preparing}});
+    });
+    return true;
+  }
+  return {serve,target,plans,preparations,probes,
+    reconnect(serial){target.serial=serial;target.target_generation=serial==='FIXTURE-B'?'generation-b':'generation-c';
+      target.mode='bootrom';target.label='Mock BootROM';}
+  };
+}
+
+async function run({evaluate,rpc,out,mock,posts}) {
+  const el=id=>'document.getElementById('+JSON.stringify(id)+')';
+  const click=id=>evaluate(el(id)+'.click()');
+  const change=(id,value)=>evaluate(`{const input=${el(id)};input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('change',{bubbles:true}));}`);
+  const waitPaint=()=>evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+  const state=()=>evaluate(`(() => {
+    const $=id=>document.getElementById(id);
+    return {stage:$('flash-dialog').dataset.stage,source:$('fl-artifact').value,firmware:$('fl-firmware').value,
+      loaders:Array.from($('fl-loader-source').options,o=>[o.value,o.disabled]),loader:$('fl-loader-source').value,
+      availableEC:!$('fl-ec-field').hidden,checked:$('fl-write-ec').checked,ecLabel:$('fl-ec-label').textContent,
+      options:Array.from($('fl-firmware').options,o=>o.value),startDisabled:$('fl-start').disabled,
+      board:$('fl-board').textContent,status:$('fl-status').textContent,pickerStatus:$('is-status').textContent};
+  })()`);
+  const browser=(await rpc('Browser.getVersion')).product,frames=[];
+  const persist=extra=>fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser,frames,
+    preparations:mock.preparations,plans:mock.plans,probes:mock.probes,otherPosts:posts,...extra},null,2)+'\n');
+  async function until(fn,label){
+    for(let n=0;n<140;n++){if(await fn())return;await new Promise(resolve=>setTimeout(resolve,55));}
+    const last=await state();persist({failed:label,last});throw new Error(label+' '+JSON.stringify(last));
+  }
+  const wait=(expr,label)=>until(()=>evaluate(expr),label||expr);
+  async function frame(name){
+    const {data}=await rpc('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(path.join(out,name+'.png'),Buffer.from(data,'base64'));
+    frames.push({name,...await state()});persist({});
+  }
+  async function preview(){
+    await wait('!'+el('fl-plan')+'.hidden && !'+el('fl-plan')+'.disabled','can preview chosen combination');
+    const count=mock.plans.length;
+    await click('fl-plan');
+    await until(()=>mock.plans.length===count+1,'one preview submitted');
+    await wait(el('flash-dialog')+'.dataset.stage==="review"','returned preparation preview');
+    return mock.plans[count];
+  }
+  const useFor=image=>'Array.from(document.querySelectorAll("#is-list .is-row")).find(r=>r.querySelector("strong")?.textContent==='
+    +JSON.stringify(image.name)+')?.querySelector("button")';
+  async function openLibrary(image) {
+    await click('fl-firmware-choose');
+    await wait(el('image-store-dialog')+'.open && ('+useFor(image)+')?.textContent==="使用"','cached companion picker ready');
+  }
+  async function focusAcrossUpdate(id) {
+    await evaluate(el(id)+'.focus();window.__chosenControl='+el(id)+';void 0');
+    await change('language-select','en');await change('language-select','zh-CN');await waitPaint();
+    assert.equal(await evaluate('window.__chosenControl==='+el(id)+' && document.activeElement===window.__chosenControl'),true,id+' retains focus after re-render');
+  }
+  if (await evaluate("!!document.getElementById('b-home-flash-menu')")) await click('b-home-flash-menu');
+  await click('b-flash-discover');
+  await wait(el('fl-device')+'.value==="fixture-port" && !'+el('fl-device')+'.disabled');
+  await change('fl-artifact',system.id);
+  const embedded='table:'+tableName;
+  await until(async()=>(await state()).options.includes(embedded),'prepared OS exposes SPI NOR table');
+  assert.deepEqual((await state()).options.filter(x=>x.startsWith('table:')),[embedded],'NAND and missing payload tables are excluded');
+  await change('fl-firmware',embedded);
+  await until(async()=>{const v=await state();return v.availableEC && v.checked && v.ecLabel.includes('EC OS v1');},'OS EC version visible');
+  await click('fl-write-ec');
+  await focusAcrossUpdate('fl-firmware');
+  let view=await state();
+  assert.equal(view.firmware,embedded);assert.equal(view.checked,false);assert.equal(await evaluate(el('fl-loader-field')+'.hidden'),true);
+  await frame('01-embedded-nor-and-ec-opt-out');
+  const embeddedPlan=await preview();
+  assert.equal(embeddedPlan.artifact_id,system.id);assert.equal(embeddedPlan.firmware_table,tableName);
+  assert.equal(Object.hasOwn(embeddedPlan,'firmware_artifact_id'),false);
+  assert.equal(embeddedPlan.skip_ec,true);assert.equal(Object.hasOwn(embeddedPlan,'loader_source'),false);
+  await click('fl-edit');
+  await openLibrary(firmware);await evaluate('('+useFor(firmware)+').click()');
+  await until(async()=>{const s=await state();return s.firmware===firmware.id && s.availableEC && s.checked && s.ecLabel.includes('EC companion v2');},
+    'changing firmware updates EC source and resets opt-in');
+  assert.equal((await state()).startDisabled,true);
+  const companionPlan=await preview();
+  assert.equal(companionPlan.firmware_artifact_id,firmware.id);assert.equal(companionPlan.artifact_id,system.id);
+  assert.equal(Object.hasOwn(companionPlan,'firmware_table'),false);assert.equal(Object.hasOwn(companionPlan,'skip_ec'),false);
+  await frame('02-companion-firmware-preview');
+  await click('fl-edit');await change('fl-firmware',withoutEC.id);
+  await until(async()=>{const s=await state();return !s.availableEC && s.firmware===withoutEC.id
+    && mock.preparations.includes(withoutEC.id);},'EC absent in selected companion');
+  const litePlan=await preview();
+  assert.equal(litePlan.firmware_artifact_id,withoutEC.id);assert.equal(Object.hasOwn(litePlan,'skip_ec'),false);
+  await click('fl-edit');await frame('03-firmware-without-ec');
+
+  // Simulate return from a local file picker that was opened for a previous source.
+  await evaluate(`${el('fl-firmware-file')}.addEventListener('click',e=>e.preventDefault(),{once:true});${el('fl-firmware-local')}.click();`);
+  await change('fl-artifact',alternate.id);
+  await until(async()=>(await state()).source===alternate.id && mock.preparations.includes(alternate.id),'new source prepared');
+  const beforeFile=await state();
+  await evaluate(`{const input=${el('fl-firmware-file')}, data=new DataTransfer();
+    data.items.add(new File(['mock firmware'],'stale-firmware.zip'));input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));}`);
+  await wait(el('fl-status')+'.textContent.includes("已变化")','late native file choice rejects replaced main image');
+  assert.equal((await state()).source,alternate.id);assert.equal((await state()).firmware,beforeFile.firmware);
+  await frame('04-local-picker-rejected-after-source-change');
+
+  await openLibrary(firmware);mock.reconnect('FIXTURE-B');
+  await until(()=>mock.probes.at(-1)?.target_generation===mock.target.target_generation,'enumerated replacement board');
+  await wait(el('fl-board')+'.textContent.includes("FIXTURE-B") && !'+el('fl-device')+'.disabled');
+  const replacement=await state();
+  await evaluate('('+useFor(firmware)+').click()');
+  await wait(el('is-status')+'.textContent.includes("已变化")','late library selection rejects replaced board');
+  await click('is-close');
+  view=await state();
+  assert.equal(view.source,replacement.source);assert.equal(view.firmware,replacement.firmware);
+  assert.equal(view.startDisabled,true);
+  await frame('05-library-rejected-after-board-change');
+  await change('fl-mode','partitions');
+  await wait('!'+el('fl-loader-field')+'.hidden && !'+el('fl-loader-source')+'.disabled');
+  await change('fl-loader-source','image');await focusAcrossUpdate('fl-loader-source');
+  assert.deepEqual((await state()).loaders,[['builtin',false],['image',false]]);
+  const loaderPlan=await preview();
+  assert.equal(loaderPlan.mode,'partitions');assert.equal(loaderPlan.loader_source,'image');
+  assert.deepEqual(loaderPlan.selections,[]);
+  await click('fl-edit');mock.reconnect('FIXTURE-C');
+  await until(()=>mock.probes.at(-1)?.target_generation==='generation-c','replacement offers built-in loader only');
+  await until(async()=>{const v=await state();return v.board.includes('FIXTURE-C') && v.loader==='builtin'
+    && v.loaders.some(([value,disabled])=>value==='image'&&disabled);},'unsupported loader cannot remain selected');
+  await frame('06-loader-capability-change');
+  assert.equal(mock.plans.length,4);assert.deepEqual(posts,[],'no upload or execution request from stale pickers');
+  persist({passed:true});
+  console.log('Companion source, embedded NOR, EC opt-out, loaders and stale pickers passed.');
+}
+module.exports={fixture,run};

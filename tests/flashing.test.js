@@ -271,6 +271,23 @@ test('choosing an OS with its optional firmware previews both and clearing it re
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('an earlier library choice cannot overwrite a later firmware selection on the same image', async () => {
+  const h = harness(); await open(h);
+  const paired = {...artifact, id:'paired-fw', name:'Firmware.tar.gz'};
+  const os = {...artifact, id:'paired-os', name:'OS.tar.gz', firmware:paired};
+  h.get('fl-cache').click(); h.chooseImage(os);
+  h.get('fl-firmware-choose').click();
+  const choice = h.get('fl-firmware');
+  assert.equal(choice.value, paired.id);
+  choice.value = ''; choice.emit('change');
+  assert.throws(() => h.chooseImage({...paired, id:'late-firmware'}), /重新选择配套固件/);
+  assert.equal(choice.value, '');
+  h.get('fl-plan').click();
+  const {payload} = h.take('/api/flash-plan');
+  assert.equal(payload.artifact_id, os.id);
+  assert.equal(payload.firmware_artifact_id, undefined);
+});
+
 test('manually replace an automatic firmware from disk or library without replacing the OS', async () => {
   const h = harness(); await open(h);
   const original = {...artifact, id:'paired', name:'Firmware.tar.gz'};
@@ -285,7 +302,7 @@ test('manually replace an automatic firmware from disk or library without replac
   h.get('fl-firmware-local').click();
   const input = h.get('fl-firmware-file');
   input.files = [{name:'nightly.tar.gz',size:1,slice:()=>({arrayBuffer:async()=>new Uint8Array([1]).buffer})}];
-  input.onchange();
+  input.emit('change');
   const local = {...artifact,id:'local',name:'nightly.tar.gz',size:1};
   const create = h.take('/api/artifact-create'); assert.equal(create.payload.name,local.name);
   create.resolve({artifact:local}); await drain();
