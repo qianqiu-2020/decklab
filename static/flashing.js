@@ -9,6 +9,15 @@
       format:format, review:review, client:client, requestId:id, begin:beginTableRevision, apply:useTableRevision, status:status,
       artifact:function (id) { return artifacts.find(function (item) { return item.id === id; }); }
     });
+    var preparationView = global.DeckLabFlashEvidence.mountImagePreparation({
+      byId:$, format:format, timing:progressView.preparationStages, cancel:cancelImagePreparation,
+      recover:recoverImagePreparation,
+      retry:function (artifactId) {
+        var artifact = artifacts.find(function (item) { return item.id === artifactId; });
+        prepareSource(artifact, null, true);
+      },
+      copy:function (error) { status(options.copyText(error, true) ? '错误详情已复制' : '复制失败，请手动选中错误详情。'); }
+    });
     var readout = global.DeckLabFlashEvidence.mountReadout($, format);
     var selectors = global.DeckLabFlashEvidence.mountSelectors($, format, function () {
       invalidatePlan();
@@ -144,46 +153,18 @@
       firmwareInputs.sources($('fl-artifact').value, artifacts, catalogue, selected);
     }
     function renderPreparation() {
-      var current = selectedPreparation(), box = $('fl-image-preparation');
-      box.hidden = !current;
+      var current = selectedPreparation(), artifactId = $('fl-artifact').value;
+      var directory = artifacts.some(function (item) { return item.id === artifactId && /\.directory$/i.test(item.name); });
+      preparationView(current ? {artifactId:artifactId, job:current, directory:directory, cancelling:cancellingImage(current)} : null);
       if (!current) { catalogueView.clear(); return; }
-      var catalogueKey = JSON.stringify([$('fl-artifact').value, current.id, current.state]);
+      var catalogueKey = JSON.stringify([artifactId, current.id, current.state]);
       if (firmwareCatalogue !== catalogueKey) {
         firmwareCatalogue = catalogueKey;
         var saved = rememberedImage && rememberedImage.id === $('fl-artifact').value && rememberedImage.firmware;
         renderFirmwareOptions(firmwareInputs.choice || saved || '');
         if (firmwareInputs.table) rememberImage();
       }
-      var progress = current.progress || {}, active = preparingImage(current);
-      var directorySource = artifacts.find(function(item){return item.id===$('fl-artifact').value&&/\.directory$/i.test(item.name);});
-      var phases = {'checking-image-sha256':'校验镜像 SHA-256', 'expanding-image':directorySource?'建立目录快照':'解压镜像',
-        'checking-payloads':'校验包内文件', 'reading-payload-metadata':'读取文件系统与版本信息',
-        'reclaiming-image-cache':'正在释放闲置的镜像准备缓存'};
-      setMessage('fl-image-preparation-status', current.state === 'completed' ? '镜像已准备，可复用于其他板卡'
-        : active ? (cancellingImage(current) ? '正在取消镜像准备…' : phases[progress.phase] || '等待准备镜像')
-        : current.state === 'cancelled' ? '已取消镜像准备，可更换镜像。' : current.error || '镜像准备未完成');
-      $('fl-image-error-copy').hidden = !current.error || active || current.state === 'cancelled';
-      box.dataset.state = current.state;
-      var timing = active && current.flash && current.flash.preview_progress;
-      $('fl-image-overall').hidden = !timing;
-      var bar = $('fl-image-preparation-progress'); bar.hidden = !active;
-      if (timing) {
-        bar.max = 100;
-        progressView.stageProgress(timing, phases, $('fl-image-stages'), bar, $('fl-image-overall-text'), '总体', true);
-      } else {
-        bar.max = progress.total || 1;
-        if (progress.total) bar.value = Math.min(progress.done || 0, progress.total);
-        else bar.removeAttribute('value');
-      }
-      $('fl-image-preparation-bytes').textContent = active && progress.total
-        ? format(progress.done || 0) + ' / ' + format(progress.total)
-          + (timing ? '' : ' · ' + Math.floor(100*(progress.done || 0)/progress.total) + '%') : '';
-      var recovery = current.flash && current.flash.recovery_required;
-      $('fl-image-recovery').hidden = !recovery;
-      $('fl-image-preparation-retry').hidden = active || current.state === 'completed' || !!recovery;
-      $('fl-image-preparation-cancel').hidden = !active || !current.id;
-      $('fl-image-preparation-cancel').disabled = cancellingImage(current);
-      var sources = [$('fl-artifact').value];
+      var sources = [artifactId];
       if ($('fl-mode').value === 'full' && !firmwareInputs.table && firmwareInputs.choice) sources.push(firmwareInputs.choice);
       catalogueView.show(sources.map(function (id) {
         return {id:id, name:artifacts.find(item => item.id === id)?.name, job:imagePreparations[id]};
@@ -261,6 +242,23 @@
       } finally {
         imagePreparationCancels.delete(current.id);
         updateControls();
+      }
+    }
+    async function recoverImagePreparation(artifactId, current, reason) {
+      var selected = board, seq = sequence, original = imagePreparations[artifactId];
+      var attempt = current.flash?.attempt_id;
+      if (!original || !current.id || !attempt || current.id !== original.id ||
+          attempt !== original.flash?.attempt_id || !original.flash?.recovery_required) return;
+      try {
+        var result = await client.request('/api/image-prepare', {action:'recover', task_id:current.id,
+          attempt_id:attempt, confirm_stopped:true, reason:reason});
+        if (result.task?.id !== current.id || result.task.flash?.recovery_required !== false)
+          throw new Error(translate('恢复占用尚未确认释放，请重新查询原任务。'));
+        var latest = imagePreparations[artifactId];
+        if (latest?.id === current.id && latest.flash?.attempt_id === attempt) imagePreparations[artifactId] = result.task;
+        if ($('flash-dialog').open && flow === 'normal' && [$('fl-artifact').value, firmwareInputs.choice].includes(artifactId)) updateControls();
+      } catch (error) {
+        if (same(selected, seq) && artifactId === $('fl-artifact').value) status(error.message, true);
       }
     }
     function operationReference(selected, value) {
@@ -2427,28 +2425,6 @@
         }
       } catch (error) { if (same(selected, seq)) status(error.message); }
     }
-    $('fl-image-recover').addEventListener('click', async function () {
-      var current = selectedPreparation(), reason = $('fl-image-recovery-reason').value.trim();
-      if (!current || !current.flash || !$('fl-image-stopped').checked || !reason) {
-        status('请先确认原准备进程已停止，并填写依据。', true); return;
-      }
-      try {
-        var result = await client.request('/api/image-prepare', {action:'recover', task_id:current.id,
-          attempt_id:current.flash.attempt_id, confirm_stopped:true, reason:reason});
-        imagePreparations[$('fl-artifact').value] = result.task;
-        $('fl-image-stopped').checked = false; $('fl-image-recovery-reason').value = '';
-        renderPreparation(); updateControls();
-      } catch (error) { status(error.message, true); }
-    });
-    $('fl-image-error-copy').addEventListener('click', function () {
-      var current = selectedPreparation();
-      if (current && current.error) status(options.copyText(current.error, true) ? '错误详情已复制' : '复制失败，请手动选中错误详情。');
-    });
-    $('fl-image-preparation-retry').addEventListener('click', function () {
-      var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
-      prepareSource(source, null, true);
-    });
-    $('fl-image-preparation-cancel').addEventListener('click', function () { return cancelImagePreparation($('fl-artifact').value); });
     function setFirmware(firmware) {
       var main = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
       if (!main || firmware && (!firmwareInputs.accepts(firmware.name) || firmware.id === main.id))

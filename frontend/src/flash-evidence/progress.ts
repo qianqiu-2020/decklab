@@ -29,8 +29,6 @@
     component?: string; target?: string; layout?: boolean; size: number;
   }
   interface Timing {id: string; rates: Map<string, number>; index: number; started: number; count: number}
-  interface Step {phase: string; state: string; elapsed_seconds?: number; estimated_seconds?: number}
-  interface StageProgress {active?: boolean; updated: number; stages?: Step[]; state?: string; sample_count?: number}
   const phaseLabels: Record<string, string> = {
     'checking-upload':'核对上传文件 SHA-256', 'checking-image-sha256':'核对镜像 SHA-256',
     'expanding-image':'解压镜像（压缩包读取）', 'checking-payloads':'核对包内载荷', 'checking-layout':'核对现场布局',
@@ -169,8 +167,7 @@
         h('progress', {id:id + '-bar', max:meter.max, value:meter.value, 'aria-label':kind === 'read' ? '压缩包读取进度' : '当前分区写入进度'}));
     }), h('span', {id:'fl-stream-write-rate', class:'fl-hint', hidden:!rateText}, rateText));
   }
-  function stageProgress(model: StageProgress, names: Record<string, string>, box: HTMLElement,
-    bar: HTMLProgressElement, labelNode: HTMLElement, title: string, compact = false) {
+  function preparationStages(model: FlashStageProgress, names: Record<string, string>, title: string, compact = false) {
     let pending = 0, completed = 0;
     const now = Date.now() / 1000;
     const rows = (model.stages || []).map((step, index) => {
@@ -185,14 +182,13 @@
         'aria-current':compact && step.state === 'running' ? 'step' : undefined},
         name + (compact ? '' : ' · ' + state + (step.state === 'completed' ? ' · ' + Math.ceil(elapsed) + ' ' + translate('秒') : '')));
     });
-    render(h(Fragment, null, rows), box);
     const percent = model.state === 'completed' ? 100 : Math.min(99, Math.floor(100 * completed / Math.max(1, completed + pending)));
-    bar.value = percent;
-    labelNode.textContent = translate(title) + ' · ' + percent + '%' + (model.active ? ' · '
+    const label = translate(title) + ' · ' + percent + '%' + (model.active ? ' · '
       + translate(model.sample_count ? '预计剩余' : '初步估算剩余') + ' ' + roundedDuration(Math.ceil(pending)) : '');
+    return {rows, percent, label};
   }
 
-  interface Preview {calculating: boolean; model?: StageProgress}
+  interface Preview {calculating: boolean; model?: FlashStageProgress}
   function mountProgress(byId: (id: string) => HTMLElement, format: Bytes) {
     let sample: Sample | null = null, transfer: Sample | null = null, timing: Timing | undefined;
     let counters: Counters = {};
@@ -220,7 +216,12 @@
       byId('fl-preview-phase').textContent = label;
       const model = preview.model, bar = progress('fl-overall-bar'), text = byId('fl-overall-text');
       byId('fl-stage-timing').hidden = !model?.active;
-      if (model?.active) stageProgress(model, phaseLabels, list, bar, text, '整体预览进度');
+      if (model?.active) {
+        const timing = preparationStages(model, phaseLabels, '整体预览进度');
+        render(timing.rows, list);
+        bar.value = timing.percent;
+        text.textContent = timing.label;
+      }
       else { render(null, list); text.textContent = ''; bar.removeAttribute('value'); }
     }
     function setPhase(title: string, phase: string, done: number, total: number, active: boolean,
@@ -294,7 +295,7 @@
       render(h(Stream, {counters, format, now:Date.now()}), streamBox);
       return true;
     }
-    return {setPhase, setTransfer, stageProgress, rememberStream, showStream,
+    return {setPhase, setTransfer, preparationStages, rememberStream, showStream,
       resetTransfer() { transfer = null; }, resetTask() { counters = {}; sample = null; timing = undefined; }};
   }
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountProgress});

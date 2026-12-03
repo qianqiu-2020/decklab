@@ -237,7 +237,9 @@ test('refresh exposes recovery of the original preparation without a new task or
     flash:{recovery_required:true,attempt_id:'original-image-attempt'}};
   h.take('/api/image-prepare').resolve({task:original});await drain();
   assert.equal(h.get('fl-image-recovery').hidden,false);assert.equal(h.get('fl-image-preparation-retry').hidden,true);
-  h.get('fl-image-stopped').checked=true;h.get('fl-image-recovery-reason').value='confirmed process stopped';
+  h.get('fl-image-stopped').checked=true; h.get('fl-image-stopped').emit('change');
+  h.get('fl-image-recovery-reason').value='confirmed process stopped'; h.get('fl-image-recovery-reason').emit('input');
+  await drain();
   h.get('fl-image-recover').click();const recover=h.take('/api/image-prepare');
   assert.equal(recover.payload.action,'recover');assert.equal(recover.payload.task_id,original.id);
   assert.equal(recover.payload.attempt_id,original.flash.attempt_id);assert.equal(recover.payload.serial,undefined);

@@ -1050,7 +1050,7 @@
             return h(Fragment, { key: kind }, h('div', { class: 'fl-progress-heading' }, h('strong', { id: kind === 'write' ? id + '-title' : undefined }, kind === 'write' ? name : translate('压缩包读取')), h('span', { id: id + '-count' }, meter.count)), h('progress', { id: id + '-bar', max: meter.max, value: meter.value, 'aria-label': kind === 'read' ? '压缩包读取进度' : '当前分区写入进度' }));
         }), h('span', { id: 'fl-stream-write-rate', class: 'fl-hint', hidden: !rateText }, rateText));
     }
-    function stageProgress(model, names, box, bar, labelNode, title, compact = false) {
+    function preparationStages(model, names, title, compact = false) {
         let pending = 0, completed = 0;
         const now = Date.now() / 1000;
         const rows = (model.stages || []).map((step, index) => {
@@ -1066,11 +1066,10 @@
             return h('li', { key: index, 'data-state': step.state, 'aria-label': compact ? name + ' · ' + state : undefined,
                 'aria-current': compact && step.state === 'running' ? 'step' : undefined }, name + (compact ? '' : ' · ' + state + (step.state === 'completed' ? ' · ' + Math.ceil(elapsed) + ' ' + translate('秒') : '')));
         });
-        render(h(Fragment, null, rows), box);
         const percent = model.state === 'completed' ? 100 : Math.min(99, Math.floor(100 * completed / Math.max(1, completed + pending)));
-        bar.value = percent;
-        labelNode.textContent = translate(title) + ' · ' + percent + '%' + (model.active ? ' · '
+        const label = translate(title) + ' · ' + percent + '%' + (model.active ? ' · '
             + translate(model.sample_count ? '预计剩余' : '初步估算剩余') + ' ' + roundedDuration(Math.ceil(pending)) : '');
+        return { rows, percent, label };
     }
     function mountProgress(byId, format) {
         let sample = null, transfer = null, timing;
@@ -1104,8 +1103,12 @@
             byId('fl-preview-phase').textContent = label;
             const model = preview.model, bar = progress('fl-overall-bar'), text = byId('fl-overall-text');
             byId('fl-stage-timing').hidden = !model?.active;
-            if (model?.active)
-                stageProgress(model, phaseLabels, list, bar, text, '整体预览进度');
+            if (model?.active) {
+                const timing = preparationStages(model, phaseLabels, '整体预览进度');
+                render(timing.rows, list);
+                bar.value = timing.percent;
+                text.textContent = timing.label;
+            }
             else {
                 render(null, list);
                 text.textContent = '';
@@ -1196,7 +1199,7 @@
             render(h(Stream, { counters, format, now: Date.now() }), streamBox);
             return true;
         }
-        return { setPhase, setTransfer, stageProgress, rememberStream, showStream,
+        return { setPhase, setTransfer, preparationStages, rememberStream, showStream,
             resetTransfer() { transfer = null; }, resetTask() { counters = {}; sample = null; timing = undefined; } };
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountProgress });
@@ -2175,4 +2178,94 @@
         };
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountFirmwareInputs });
+})(window);
+
+"use strict";
+/* Present the preparation task shared by every board using this image. */
+(function (browser) {
+    'use strict';
+    const { h, Fragment, Component, render } = browser.preact;
+    const tr = (text) => browser.DeckLabI18n?.translate(text) ?? text;
+    const active = (job) => ['queued', 'running'].includes(job.state);
+    const recoveryKey = ({ artifactId, job }) => JSON.stringify([artifactId, job.id, job.flash?.attempt_id]);
+    function Preparation({ view, presentation }) {
+        const { artifactId, job, directory, cancelling } = view;
+        const { state, error, progress = {} } = job;
+        const running = active(job);
+        const phases = {
+            'checking-image-sha256': '校验镜像 SHA-256', 'expanding-image': directory ? '建立目录快照' : '解压镜像',
+            'checking-payloads': '校验包内文件', 'reading-payload-metadata': '读取文件系统与版本信息',
+            'reclaiming-image-cache': '正在释放闲置的镜像准备缓存',
+        };
+        const trouble = !running && state !== 'completed' && state !== 'cancelled';
+        const copyAvailable = !running && state !== 'cancelled' && !!error;
+        const retryable = !running && state !== 'completed' && !job.flash?.recovery_required;
+        const status = state === 'completed' ? '镜像已准备，可复用于其他板卡' : running
+            ? cancelling ? '正在取消镜像准备…' : phases[progress.phase || ''] || '等待准备镜像'
+            : state === 'cancelled' ? '已取消镜像准备，可更换镜像。' : '镜像准备未完成';
+        const elapsed = running && job.flash?.preview_progress;
+        const timing = elapsed && presentation.timing(elapsed, phases, '总体', true);
+        const total = progress.total || 0, done = progress.done || 0;
+        const bytes = running && total ? presentation.format(done) + ' / ' + presentation.format(total)
+            + (timing ? '' : ' · ' + Math.floor(100 * done / total) + '%') : '';
+        const receipt = trouble && error ? error : tr(status);
+        return h(Fragment, null, h('div', { class: 'fl-preparation-head' }, h('div', null, h('strong', { id: 'fl-image-preparation-status', 'data-i18n-ignore': '' }, receipt), h('span', { id: 'fl-image-preparation-bytes' }, bytes), h('button', { id: 'fl-image-error-copy', type: 'button', hidden: !copyAvailable,
+            onClick: () => { if (copyAvailable)
+                presentation.copy(error); } }, tr('复制错误详情'))), h('button', { id: 'fl-image-preparation-cancel', type: 'button', hidden: !running || !job.id, disabled: cancelling,
+            onClick: () => { if (running && job.id && !cancelling)
+                presentation.cancel(artifactId); } }, tr('取消镜像准备')), h('button', { id: 'fl-image-preparation-retry', type: 'button', hidden: !retryable,
+            onClick: () => { if (retryable)
+                presentation.retry(artifactId); } }, tr('重新准备镜像'))), h('progress', { id: 'fl-image-preparation-progress', hidden: !running, max: timing ? 100 : total || 1,
+            value: timing ? timing.percent : total ? Math.min(done, total) : undefined, 'aria-label': '镜像准备进度' }), h('div', { id: 'fl-image-overall', hidden: !timing }, h('p', { id: 'fl-image-overall-text' }, timing ? timing.label : ''), h('ol', { id: 'fl-image-stages' }, timing ? timing.rows : null)));
+    }
+    class Recovery extends Component {
+        constructor() {
+            super(...arguments);
+            this.state = { stopped: false, reason: '' };
+        }
+        render({ busy, submit }, { stopped, reason }) {
+            return h(Fragment, null, h('label', null, h('input', { id: 'fl-image-stopped', type: 'checkbox', checked: stopped,
+                disabled: busy, onChange: (event) => this.setState({ stopped: event.currentTarget.checked }) }), tr('已检查并确认原镜像准备进程停止')), h('input', { id: 'fl-image-recovery-reason', type: 'text', placeholder: '确认依据', 'aria-label': '镜像准备恢复依据',
+                disabled: busy, value: reason, onInput: (event) => this.setState({ reason: event.currentTarget.value }) }), h('button', { id: 'fl-image-recover', type: 'button', disabled: busy || !stopped || !reason.trim(),
+                onClick: () => { if (!busy && stopped && reason.trim())
+                    submit(reason.trim()); } }, tr(busy ? '正在释放恢复占用…' : '释放占用')));
+        }
+    }
+    function mountImagePreparation(presentation) {
+        const root = presentation.byId('fl-image-preparation');
+        const catalogue = presentation.byId('fl-image-information-details');
+        const summary = document.createElement('div'), recovery = document.createElement('div');
+        // Preserve the catalogue root when replacing older installed form markup.
+        for (const child of Array.from(root.children))
+            if (child !== catalogue)
+                child.remove();
+        root.insertBefore(summary, catalogue.parentNode === root ? catalogue : null);
+        root.appendChild(recovery);
+        let current = null;
+        const pending = new Set();
+        function paint() {
+            root.hidden = !current;
+            root.dataset.state = current?.job.state || '';
+            render(current ? h(Preparation, { view: current, presentation }) : null, summary);
+            const view = current, key = view ? recoveryKey(view) : '';
+            const action = view && view.job.flash?.recovery_required === true && !!view.job.id && !!view.job.flash.attempt_id;
+            render(h('div', { id: 'fl-image-recovery', hidden: !action }, action && h(Recovery, { key, busy: pending.has(key), submit: reason => { void release(view, reason); } })), recovery);
+        }
+        async function release(view, reason) {
+            const key = recoveryKey(view);
+            if (view !== current || pending.has(key))
+                return;
+            pending.add(key);
+            paint();
+            try {
+                await presentation.recover(view.artifactId, view.job, reason);
+            }
+            finally {
+                pending.delete(key);
+                paint();
+            }
+        }
+        return function show(view) { current = view; paint(); };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { mountImagePreparation });
 })(window);

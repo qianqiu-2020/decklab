@@ -6,10 +6,15 @@ const root=path.resolve(__dirname,'..'),out=path.resolve(process.argv[2]||'build
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'decklab-image-ui-'));
 const html=fs.readFileSync(path.join(root,'index.html'),'utf8');
 const dialog=html.slice(html.indexOf('<dialog id="flash-dialog"'),html.indexOf('<dialog id="probe-settings-dialog"'));
+const evidenceScript=html.includes('src="/static/flash-evidence.js"') ? '<script src="/static/flash-evidence.js"></script>' : '';
 const artifact={id:'browser-image',name:'Debian-fixture.tar.gz',size:4e9,sha256:'a'.repeat(64),state:'ready'};
+const alternate={...artifact,id:'alternate-image',name:'Bianbu-fixture.zip'};
 let target={target_id:'board-a',target_generation:'bootrom-a',serial:'A',label:'模拟板卡 A'}, preparations=0,probe=0,phase='running',errors=[];
-function prepareTask(){return {id:'prepare-original',kind:'image-prepare',state:phase,error:phase==='failed'?'镜像格式或包内布局无效（诊断 abc123）: image-invalid':'',progress:{phase:'checking-payloads',done:6e9,total:12e9},
- flash:{preview_progress:{active:phase==='running',state:phase,sample_count:0,updated:Date.now()/1000,stages:[
+let recoveries=0,cancels=0,releaseRecovery,originalRecoveryRequired=true;
+function prepareTask(){return {id:'prepare-original',kind:'image-prepare',state:phase,error:phase==='failed'?'镜像格式或包内布局无效（诊断 abc123）: image-invalid'
+  :phase==='interrupted'?'原镜像准备进程需要恢复':'',progress:{phase:'checking-payloads',done:6e9,total:12e9},
+ flash:{recovery_required:phase==='interrupted'&&originalRecoveryRequired,attempt_id:'original-attempt',
+ preview_progress:{active:phase==='running',state:phase,sample_count:0,updated:Date.now()/1000,stages:[
  {phase:'checking-image-sha256',state:'completed',elapsed_seconds:8,estimated_seconds:8},
  {phase:'expanding-image',state:'completed',elapsed_seconds:80,estimated_seconds:80},
  {phase:'checking-payloads',state:phase==='running'?'running':'completed',elapsed_seconds:15,estimated_seconds:30},
@@ -25,15 +30,56 @@ function prepareTask(){return {id:'prepare-original',kind:'image-prepare',state:
    payload_metadata:[{partition:'rootfs',content:{size:12e9,version:'Debian GNU/Linux 13（模拟）',version_state:'identified',filesystem:{type:'ext4',label:'rootfs'}}},
      {partition:'opensbi',sha256:'b'.repeat(64),content:{size:270000,version:'OpenSBI v1.6 '+ 'a'.repeat(72)}}],
    firmware_versions:[{name:'OpenSBI',member:'long-directory-name-that-cannot-fit-narrow-columns/fw_dynamic.itb',sha256:'b'.repeat(64),version:18,cab_digests:['c'.repeat(64)]}]}}:null};}
-const caps=()=>({supported:true,chip:'k1',image_preparation_supported:true,profile:'fixture',modes:['full','partitions'],artifacts:[artifact],storages:[]});
+const caps=()=>({supported:true,chip:'k1',image_preparation_supported:true,profile:'fixture',modes:['full','partitions'],artifacts:[artifact,alternate],storages:[]});
 const server=http.createServer((req,res)=>{const url=new URL(req.url,'http://localhost');res.setHeader('Cache-Control','no-store');
  const json=value=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));};
  if(req.method==='POST'){let body='';req.on('data',d=>body+=d);req.on('end',()=>{try{const p=JSON.parse(body||'{}');
   if(url.pathname==='/api/flash-target'){probe++;return json({target,capabilities:caps()});}
-  if(url.pathname==='/api/image-prepare'){preparations++;assert.equal(p.id,artifact.id);assert.equal(p.serial,undefined);return json({task:prepareTask()});}
+  if(url.pathname==='/api/image-prepare'){
+    assert.equal(p.serial,undefined);
+    if (p.action==='recover') {
+      recoveries++;
+      assert.deepEqual(p,{action:'recover',task_id:'prepare-original',attempt_id:'original-attempt',reason:'原进程已停止',confirm_stopped:true});
+      releaseRecovery=()=>{originalRecoveryRequired=false;json({task:prepareTask()});};
+      return;
+    }
+    preparations++;
+    if (p.id===alternate.id) return json({task:{id:'prepare-alternate',kind:'image-prepare',state:'cancelled'}});
+    assert.equal(p.id,artifact.id);
+    if (p.request_id) phase='running';
+    return json({task:prepareTask()});
+  }
+  if(url.pathname==='/api/task-cancel'){
+    cancels++;assert.deepEqual(p,{id:'prepare-original'});phase='cancelled';return json({task:prepareTask()});
+  }
   throw new Error('unexpected mutation '+url.pathname);
  }catch(e){errors.push(e.stack);res.statusCode=500;json({error:e.message});}});return;}
- if(url.pathname==='/') {res.setHeader('Content-Type','text/html');return res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css"><body>'+dialog+'<p>SIMULATED · 模拟镜像与板卡，无真实设备操作</p><script src="/static/ui-common.js"></script><script src="/vendor/preact/preact.umd.js"></script><script src="/static/tasks.js"></script><script src="/static/flash-evidence.js"></script><script src="/static/flashing.js"></script><script>window.ui=DeckLabFlashing.create({byId:id=>document.getElementById(id),fetch:fetch,copyText:DeckLabUI.copyText,openImageStore:choose=>choose('+JSON.stringify(artifact)+'),formatBytes:n=>(n/1e9).toFixed(1)+" GB"});ui.open('+JSON.stringify(target)+');setInterval(()=>ui.refreshUSB(),500);</script></body></html>');}
+ if(url.pathname==='/') {
+   res.setHeader('Content-Type','text/html');
+   return res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+     <meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css">
+     <body>${dialog}<p>SIMULATED · 模拟镜像与板卡，无真实设备操作</p>
+     <script src="/static/ui-common.js"></script><script src="/vendor/preact/preact.umd.js"></script>
+     <script src="/static/tasks.js"></script>${evidenceScript}<script src="/static/flashing.js"></script>
+     <script>
+       async function trackedFetch(url, options) {
+         const response = await fetch(url, options);
+         if (url === '/api/image-prepare' && JSON.parse(options?.body || '{}').action === 'recover') {
+           const read = response.json.bind(response);
+           response.json = async () => {
+             const data = await read();
+             requestAnimationFrame(() => { window.recoveryReplyRead = true; });
+             return data;
+           };
+         }
+         return response;
+       }
+       window.ui = DeckLabFlashing.create({byId:id=>document.getElementById(id),fetch:trackedFetch,
+         copyText:DeckLabUI.copyText,openImageStore:choose=>choose(${JSON.stringify(artifact)}),
+         formatBytes:n=>(n/1e9).toFixed(1)+' GB'});
+       ui.open(${JSON.stringify(target)});setInterval(()=>ui.refreshUSB(),500);
+     </script></body></html>`);
+ }
  if(url.pathname==='/api/tasks')return json({tasks:[]});
  if(url.pathname==='/api/flash-discover')return json({targets:[target]});
  if(url.pathname==='/api/task')return json({task:prepareTask()});
@@ -52,7 +98,7 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await rpc('Runtime.enable');await rpc('Page.enable');await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:1100,deviceScaleFactor:1,mobile:false});
  await wait('document.querySelector("#fl-artifact option[value=browser-image]") && !document.querySelector("#fl-cache").disabled');
  await evaluate('document.querySelector("#fl-cache").click()');
- await wait('document.querySelector("#fl-image-preparation-bytes").textContent.includes("6.0 GB / 12.0 GB")');
+ await wait('document.querySelector("#fl-image-preparation-bytes")?.textContent.includes("6.0 GB / 12.0 GB")');
  assert.equal(await evaluate('document.querySelectorAll("#fl-image-preparation progress").length'),1);
  assert.equal(await evaluate('document.querySelector("#fl-image-stages [aria-current=step]").textContent'),'校验包内文件');
  assert.equal(await evaluate('document.querySelector("#fl-image-overall-text").textContent.startsWith("总体 · ")'),true);
@@ -93,7 +139,7 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  assert.equal(await evaluate('document.querySelector("#flash-dialog").scrollWidth<=document.querySelector("#flash-dialog").clientWidth+1'),true);await shot('prepared-mobile-simulated');
  phase='failed';
  await rpc('Page.reload');
- await wait('document.querySelector("#fl-image-error-copy").checkVisibility()');
+ await wait('document.querySelector("#fl-image-error-copy")?.checkVisibility()');
  const error=await evaluate('document.querySelector("#fl-image-preparation-status").textContent');
  assert.match(error,/abc123/);
  await evaluate(`{
@@ -113,5 +159,45 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await rpc('Input.dispatchMouseEvent',{type:'mouseReleased',...button,button:'left',clickCount:1});
  await wait('document.querySelector("#fl-status").textContent==="错误详情已复制"');
  assert.equal(await evaluate('navigator.clipboard.readText()'),error);
- assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,progress_bytes:true,all_preparation_stages:true,filesystem_and_version:true,close_reopen_preserved:true,usb_reconnect_preserved:true,another_board_reused:true,refresh_restored:true,mobile_fits:true,preparations,probes:probe},null,2));console.log('Image preparation browser flow passed');
+ phase='interrupted';
+ await rpc('Page.reload');
+ await wait('document.querySelector("#fl-image-recovery")?.checkVisibility()');
+ const marker='document.querySelector("#fl-image-recover")';
+ assert.equal(await evaluate(marker+'.disabled'),true);
+ await evaluate(`document.querySelector('#fl-image-stopped').click();
+   const input=document.querySelector('#fl-image-recovery-reason');input.focus();input.value='原进程已停止';
+   input.dispatchEvent(new Event('input',{bubbles:true}));
+   document.querySelector('#fl-reset-after').dispatchEvent(new Event('change'));`);
+ assert.ok(await evaluate(`document.querySelector('#fl-image-stopped').checked &&
+   document.activeElement.id==='fl-image-recovery-reason' && document.activeElement.value==='原进程已停止'`));
+ await wait('!'+marker+'.disabled');
+ await evaluate(marker+'.click();'+marker+'.click()');
+ for(let n=0;n<100&&!releaseRecovery;n++)await delay(50);
+ assert.equal(recoveries,1,'one release is submitted for the original attempt');
+ const chooseImage=id=>evaluate(`(() => {
+   const select=document.querySelector('#fl-artifact');
+   select.value=${JSON.stringify(id)};select.dispatchEvent(new Event('change'));
+ })()`);
+ await chooseImage(alternate.id);
+ const cancelled='document.querySelector("#fl-image-preparation-status").textContent.includes("已取消镜像准备")';
+ await wait(cancelled);
+ releaseRecovery();
+ await wait('window.recoveryReplyRead === true');
+ assert.equal(await evaluate(cancelled),true,'the first image recovery response cannot replace the second image task');
+ await chooseImage(artifact.id);
+ await wait('document.querySelector("#fl-image-preparation-retry")?.checkVisibility()');
+ assert.equal(await evaluate('document.querySelector("#fl-image-recovery").hidden'),true);
+ await evaluate('document.querySelector("#fl-image-preparation-retry").click()');
+ await wait('document.querySelector("#fl-image-preparation-cancel")?.checkVisibility()');
+ await evaluate('document.querySelector("#fl-image-preparation-cancel").click()');
+ await wait(cancelled);
+ assert.equal(cancels,1);
+ assert.deepEqual(errors,[]);
+ const {product}=await rpc('Browser.getVersion');
+ fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser:product,simulated:true,hardware_access:false,
+   progress_bytes:true,all_preparation_stages:true,filesystem_and_version:true,close_reopen_preserved:true,
+   usb_reconnect_preserved:true,another_board_reused:true,refresh_restored:true,mobile_fits:true,
+   preserves_error_selection_and_copy:true,recovery_bound_to_original_image:true,retry_and_cancel:true,
+   recoveries,cancels,preparations,probes:probe},null,2));
+ console.log('Image preparation browser flow passed');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});

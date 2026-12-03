@@ -49,3 +49,8 @@ interface TerminalColorRange {
   width: number;
   color: string;
 }
+
+interface FlashStageProgress {
+  active?: boolean; updated: number; state?: string; sample_count?: number;
+  stages?: {phase: string; state: string; elapsed_seconds?: number; estimated_seconds?: number}[];
+}
