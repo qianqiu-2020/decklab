@@ -23,10 +23,23 @@ class Element {
     this.children.splice(index,0,child);return child;
   }
   addEventListener(name, handler) { (this.events[name] ||= []).push(handler); }
-  setAttribute(name, value) { this.attributes[name] = String(value); }
+  removeEventListener(name, handler) { this.events[name] = (this.events[name] || []).filter(fn => fn !== handler); }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+    if (name === 'class') this.className = String(value);
+    const key = dataKey(name);
+    if (key) this.dataset[key] = String(value);
+  }
+  removeAttribute(name) {
+    delete this.attributes[name];
+    const key = dataKey(name);
+    if (key) delete this.dataset[key];
+    if (name === 'class') this.className = '';
+  }
   emit(name, extra = {}) {
-    const event = { preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }, ...extra };
-    (this.events[name] || []).forEach(fn => fn(event));
+    const event = { type:name, currentTarget:this, preventDefault() { this.prevented = true; },
+      stopPropagation() { this.stopped = true; }, ...extra };
+    (this.events[name] || []).forEach(fn => fn.call(this, event));
     return event;
   }
   click() { if (!this.disabled) this.emit('click'); }
@@ -44,6 +57,12 @@ class Element {
 }
 
 prepareElements(Element);
+for (const event of ['click', 'mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
+Element.prototype.title = '';
+
+function dataKey(name) {
+  return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
+}
 
 function harness(storage = new Map(), clock = Date) {
   const elements = new Map(), requests = [], opened = [], usageHistory = [];
@@ -61,7 +80,7 @@ function harness(storage = new Map(), clock = Date) {
   context.window = context;
   context.DeckLabDeviceOverview = require('./device-overview-fixture');
   loadPreact(context);
-  for (const name of ['device-card.js', 'devices.js']) {
+  for (const name of ['board-links.js', 'device-card.js', 'devices.js']) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static', name), 'utf8'), context);
   }
   const controller = context.DeckLabDevices.create({ byId,
@@ -603,12 +622,12 @@ test('USB topology shows companion buses once per physical connector and offers 
   const busCards=tree.children[0].children;
   assert.ok(busCards.every(bus=>bus.className===hub.className && bus.children[0].className===hub.children[0].className));
   const roots=busCards.flatMap(bus=>bus.children[1].children);
-  assert.deepEqual(Array.from(roots,n=>n.dataset.tone),[hub.dataset.tone,hub.dataset.tone,2]);
+  assert.deepEqual(Array.from(roots,n=>n.dataset.tone),[hub.dataset.tone,hub.dataset.tone,'2']);
   assert.match(tree.textContent, /USB 总线 2.*2-3.*Hub.*2-3\.1全速 12 Mb\/s.*FTDI.*Pico · 串口 · \/dev\/ttyUSB1.*USB 总线 3.*3-4.*Companion Hub.*Pico · ADB/);
   assert.doesNotMatch(tree.textContent, /Camera|Missing Hub Board/);
   assert.match(tree.textContent, /2-3\.3空闲端口能力 USB 3\.x · ≥5 Gb\/sOld Board · 刷机口/);
   h.byId('usb-topology-physical-view').click();
-  const findButton = node => node.tagName === 'button' ? node : node.children.map(findButton).find(Boolean);
+  const findButton = node => node.tagName === 'button' ? node : node.children?.map(findButton).find(Boolean);
   findButton(physical).click();
   assert.equal(dialog.open, false);
   assert.deepEqual(h.opened, ['pico']);
@@ -635,12 +654,14 @@ test('USB throughput is opt-in and a late sample cannot update a closed view', a
   assert.equal(calls.length, 0);
   const toggle = h.byId('usb-throughput-toggle');
   const panel = h.byId('usb-topology-connections');
+  const originalCard = panel.children[0];
   toggle.click();
   assert.equal(calls[0].route, '/api/usb-throughput');
   calls.shift().reply({available:true, dropped:0, devices:{
     '2-3':{instance:'12:7',tx_bytes_per_second:32000000,rx_bytes_per_second:1200000}}});
   await new Promise(done => setImmediate(done));
   assert.match(panel.textContent, /发送 32 MB\/s · 接收 1\.2 MB\/s/);
+  assert.equal(panel.children[0], originalCard, 'sampling updates only its existing label');
   toggle.click();
   toggle.click();
   h.byId('usb-topology-close').click();
