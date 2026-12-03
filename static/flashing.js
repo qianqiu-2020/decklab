@@ -557,7 +557,7 @@
     function invalidatePlan() {
       dismissDelete();
       if (plan && board) operationReference(board, null);
-      plan = null; requestId = ''; submissionUnknown = false;
+      plan = null; requestId = ''; submissionUnknown = !!downloadControl?.request_id;
       selectionPlan = null; selectionRequestId = '';
       previewProgress = null; $('fl-preview-stages').textContent = ''; $('fl-preview-overall').hidden = true;
       review.reset();
@@ -1289,6 +1289,83 @@
     function downloadScope(context) {
       return {key:context.key, serial:context.serial, connection_id:context.connection_id};
     }
+    function controlledDownloadReference(context, pending) {
+      if (!context?.serial) return null;
+      var key = 'decklab-controlled-download:' + context.serial;
+      try {
+        if (pending === undefined) {
+          var saved = JSON.parse(global.sessionStorage?.getItem(key) || 'null');
+          return saved?.serial === context.serial && typeof saved.connection_id === 'string' && saved.connection_id
+            && typeof saved.request_id === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(saved.request_id) ? saved : null;
+        }
+        if (pending) global.sessionStorage?.setItem(key, JSON.stringify(pending));
+        else global.sessionStorage?.removeItem(key);
+      } catch (_) { /* The collector still fences unresolved attempts. */ }
+      return null;
+    }
+    function clearControlledDownload(context, pending) {
+      if (downloadControl !== pending) return;
+      controlledDownloadReference(context, null);
+      downloadControl = null; submissionUnknown = false;
+    }
+    async function observeControlledDownload(initial, context, pending, currentView) {
+      var result = await client.watch(initial, {key:'', serial:pending.serial}, function (current) {
+        var targets = current.targets || [];
+        if (current.kind !== 'hardware-enter-download' || current.actor !== 'web' || current.request_id !== pending.request_id
+            || targets.length !== 1 || targets[0]?.serial !== pending.serial || targets[0]?.connection_id !== pending.connection_id)
+          throw new Error('任务响应与请求不匹配');
+        if (['queued','running'].includes(current.state)) {
+          status(global.DeckLabTasks.phaseLabel(current.progress?.phase || '') || '正在让当前开发板进入下载模式…');
+        } else if (current.state !== 'completed') {
+          var recovered = current.result?.recovery_confirmation?.confirmed_stopped === true;
+          var stopped = current.result?.cleanup_confirmed === true && current.flash?.recovery_required !== true;
+          var known = current.outcome === 'not-issued' || current.outcome === 'acknowledged' && current.result?.control?.acknowledged === true;
+          if (recovered || stopped && known) clearControlledDownload(context, pending);
+        }
+      }, currentView);
+      if (!currentView()) return false;
+      var confirmed = result?.flash_target;
+      if (typeof confirmed?.target_id !== 'string' || !confirmed.target_id || typeof confirmed.target_generation !== 'string'
+          || !confirmed.target_generation || confirmed.serial !== pending.serial)
+        throw new Error('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。');
+      var reply;
+      try { reply = await client.request('/api/flash-capabilities?' + query(confirmed).slice(1)); }
+      catch (error) {
+        if (currentView() && error.result && [404,409].includes(error.status)) {
+          clearControlledDownload(context, pending);
+          throw new Error('原 USB 刷机连接已变化，请重新检测设备并提交刷机。');
+        }
+        throw error;
+      }
+      if (!currentView()) return false;
+      var latest = reply.capabilities || reply;
+      if (latest.target_id !== confirmed.target_id || latest.target_generation !== confirmed.target_generation
+          || latest.board_serial !== pending.serial || latest.serial && latest.serial !== pending.serial || latest.present !== true)
+        throw new Error('原 USB 刷机连接已变化，请重新检测设备并提交刷机。');
+      var target = Object.assign({}, latest, confirmed);
+      discovered = discovered.filter(item => (item.target_id || item.id) !== target.target_id).concat(target);
+      await selectTarget(target, true, {target:target, capabilities:latest});
+      if (!currentView()) return false;
+      if (!hasDownloadTarget() || board.target_id !== target.target_id || board.target_generation !== target.target_generation)
+        throw new Error('原 USB 刷机连接已变化，请重新检测设备并提交刷机。');
+      clearControlledDownload(context, pending);
+      updateControls();
+      return !task;
+    }
+    async function resumeControlledDownload() {
+      var context = pageBoard, pending = downloadControl, epoch = downloadEpoch;
+      if (preparingBoard || !context || !pending?.request_id) return;
+      var currentView = () => $('flash-dialog').open && pageBoard === context && epoch === downloadEpoch;
+      preparingBoard = true; submissionUnknown = true; updateControls();
+      status('正在读取任务…');
+      try {
+        var reply = await client.request('/api/task?request_id=' + encodeURIComponent(pending.request_id)
+          + '&serial=' + encodeURIComponent(pending.serial));
+        if (currentView() && await observeControlledDownload(reply.task, context, pending, currentView))
+          status('已进入下载模式。');
+      } catch (error) { if (currentView()) status(error.message, true); }
+      finally { preparingBoard = false; updateControls(); }
+    }
     async function getDownloadWiring(context) {
       if (!context.connection_id) return null;
       var payload = downloadScope(context);
@@ -1350,8 +1427,9 @@
     async function prepareDevice(operation, action, reenter) {
       if (!reenter && hasDownloadTarget()) return true;
       if (!pageBoard) return !!capabilities;
-      if (preparingBoard) return false;
+      if (preparingBoard || downloadControl?.request_id) return false;
       var context = pageBoard, epoch = downloadEpoch;
+      var controlled = context.controlled_download_supported === true;
       var currentView = function () {
         return $('flash-dialog').open && pageBoard === context && flow === operation && downloadEpoch === epoch;
       };
@@ -1359,12 +1437,14 @@
       try {
         var previous;
         if (reenter) {
-          // Remember the live USB generations so a failed loader cannot be
-          // mistaken for the new BootROM connection after the reset.
-          var before = await flashTargets();
+          if (!controlled) {
+            // Legacy stations identify the new connection in the browser.
+            var before = await flashTargets();
+            if (!currentView()) return false;
+            previous = new Set(before.targets.map(function (target) { return target.target_generation || target.generation; }));
+            previous.add(reenter.selected.target_generation);
+          }
           if (!currentView() || !same(reenter.selected, reenter.seq) || !task || task.id !== reenter.taskId) return false;
-          previous = new Set(before.targets.map(function (target) { return target.target_generation || target.generation; }));
-          previous.add(reenter.selected.target_generation);
         } else {
           if (!await discover() || !currentView() || task || submissionUnknown) return false;
           if (hasDownloadTarget()) { downloadControl = null; return true; }
@@ -1372,10 +1452,10 @@
         var wiring = reenter ? reenter.wiring : downloadWiring;
         if (!wiring) throw new Error(translate(manualDownloadMessage()));
         if (downloadControl) throw new Error(translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
-        if (!reenter && action) {
+        if (!reenter && (action || controlled)) {
           var confirmed = await new Promise(function (resolve) {
             downloadConsent = resolve;
-            showDownloadDialog('进入下载模式？', action, '进入下载模式并继续');
+            showDownloadDialog('进入下载模式？', action || '确认后将重启此板、核对 USB 连接。', '进入下载模式并继续');
           });
           if (!confirmed || !currentView()) return false;
         }
@@ -1383,6 +1463,21 @@
         var details = Object.assign(downloadScope(context), {
           kind:'hardware-enter-download', actor:'web', wiring_revision:wiring.revision || '', request_id:id()
         });
+        if (controlled) {
+          details.resolve_flash_target = true;
+          details.client_id = options.clientId || global.DeckLabUI?.clientId || '';
+          var pending = {request_id:details.request_id, serial:details.serial, connection_id:details.connection_id};
+          downloadControl = pending; submissionUnknown = true;
+          controlledDownloadReference(context, pending); updateControls();
+          var original;
+          try { original = await client.request('/api/task-start', details); }
+          catch (error) {
+            if (error.result && error.status >= 400 && error.status < 500) clearControlledDownload(context, pending);
+            else error.submissionUnknown = true;
+            throw error;
+          }
+          return currentView() && await observeControlledDownload(original.task, context, pending, currentView);
+        }
         downloadControl = details.request_id;
         try { await client.start(details, function (current) {
           if (!['queued','running','completed'].includes(current.state) && current.outcome === 'not-issued') downloadControl = null;
@@ -1497,7 +1592,7 @@
     }
 
     async function discover(expectedTargetId) {
-      if (busy || uploading || task && ['queued', 'running'].includes(task.state)) return;
+      if (busy || uploading || downloadControl?.request_id || task && ['queued', 'running'].includes(task.state)) return;
       busy = true; resetDiscovery();
       var selected = board, seq = sequence;
       status('正在检测下载模式设备…');
@@ -2029,6 +2124,7 @@
     }
     async function recover() {
       if (!board || busy) return;
+      if (downloadControl?.request_id) { await resumeControlledDownload(); return; }
       var selected = board, seq = sequence;
       if (requestId && flow !== 'normal') {
         busy = true; updateControls();
@@ -2356,6 +2452,7 @@
       if (!selected.key || selected.target_id || identity(pageBoard) !== identity(selected)
           || pageBoard.connection_id !== selected.connection_id) downloadControl = null;
       pageBoard = selected.key && !selected.target_id ? Object.assign({}, selected) : null;
+      if (pageBoard && !downloadControl) downloadControl = controlledDownloadReference(pageBoard);
       $('flash-dialog').dataset.entry = pageBoard ? 'device' : 'home';
       $('fl-setup').insertBefore($('fl-connect'), $(pageBoard ? 'fl-image-section' : 'fl-fast'));
       downloadWiring = null;
@@ -2377,6 +2474,10 @@
       setProgress('', 0, 0, false); renderBackups();
       discovered = []; renderTarget();
       updateControls(); $('flash-dialog').show(); status('正在读取刷机能力…');
+      if (downloadControl?.request_id) {
+        await resumeControlledDownload();
+        if (downloadControl?.request_id || !same(selected, seq)) return;
+      }
       if (selected.target_id && existing) {
         if (existing.kind === 'flash-preview') await resumePreview(existing, selected, seq);
         else observe(existing, selected, seq);
@@ -2413,6 +2514,8 @@
         var result = await client.request('/api/flash-capabilities?key=' + encodeURIComponent(selected.key));
         if (!same(selected, seq)) return;
         capabilities = result.capabilities || result;
+        pageBoard.controlled_download_supported = capabilities.controlled_download_supported === true
+          && capabilities.board_serial === pageBoard.serial;
         pageBoard.stream_flash_extended = capabilities.stream_flash_extended === true;
         pageBoard.eeprom_identity_supported = capabilities.eeprom_identity_supported === true;
         renderCapabilities();

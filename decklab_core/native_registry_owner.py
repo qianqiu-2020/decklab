@@ -291,6 +291,7 @@ class NativeRegistryOwner:
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_BOARD_STATE,
+                 'control-download': MAX_FLASH_PROBE,
                  'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
                  'flash-preview': MAX_IMAGE_TASK}.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
@@ -337,7 +338,7 @@ class NativeRegistryOwner:
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-prepare' and reply.get('detail') in _FLASH_PREPARE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
-                if operation in ('image-download', 'image-prepare', 'flash-preview'):
+                if operation in ('image-download', 'image-prepare', 'flash-preview', 'control-download'):
                     detail = reply.get('detail')
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
                         raise TaskError(detail, status)
@@ -405,6 +406,8 @@ class NativeRegistryOwner:
                 elif operation == 'flash-prepare' and not self._flash_prepare_ack(reply, params['action']):
                     self._abort()
                 elif operation == 'flash-preview' and not self._flash_preview_ack(reply, params['action']):
+                    self._abort()
+                elif operation == 'control-download' and not self._control_download_ack(reply, params['action']):
                     self._abort()
                 return reply if consume is None else consume(reply)
             except TaskError as error:
@@ -626,6 +629,27 @@ class NativeRegistryOwner:
         return self._call('flash-preview', dict(params, action=action),
                           mutates=action in ('accept', 'issue', 'event', 'details', 'handoff',
                                              'loader-observation', 'finish', 'recover'))['flash_preview']
+
+    def control_download(self, action, **params):
+        self._require_board_runtime()
+        return self._call('control-download', dict(params, action=action), mutates=True)['control_download']
+
+    @staticmethod
+    def _control_download_ack(reply, action):
+        result = reply.get('control_download')
+        if not isinstance(result, dict):
+            return False
+        if action == 'candidate':
+            target = result.get('target')
+            return ('target' in result and (target is None or NativeRegistryOwner._flash_row(target))
+                    and type(result.get('require_uart')) is bool)
+        if action == 'publish':
+            target = result.get('flash_target')
+            return (isinstance(target, dict) and set(target) == {'serial', 'target_id', 'target_generation'}
+                    and isinstance(target['serial'], str) and bool(target['serial'])
+                    and all(isinstance(target[key], str) and TASK_ID.fullmatch(target[key])
+                            for key in ('target_id', 'target_generation')))
+        return result.get('changed') is True
 
     @staticmethod
     def _flash_preview_ack(reply, action):

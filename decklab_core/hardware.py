@@ -297,6 +297,10 @@ class HardwareOperation:
         device = self.device
         transactions = transactions_for(device)
         native = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None
+        controlled = None
+        if native and self.resolve_flash_target:
+            from .native_control_download import ControlledDownload
+            controlled = ControlledDownload(self, context)
         receipt = {'provider': self.command.provider, 'observation': 'not-checked'}
         if self.command.provider == 'serial-relay':
             receipt.update(unit=self.command.unit, slot=self.command.slot)
@@ -323,6 +327,8 @@ class HardwareOperation:
         def outcome(value):
             if value == 'issued':
                 check()
+                if controlled is not None:
+                    controlled.recheck_source()
             if native and value == 'acknowledged':
                 receipt['acknowledged'] = True
                 context.store.update(context.id, outcome=value,
@@ -334,14 +340,16 @@ class HardwareOperation:
         guard = slots.using(self.serial, self.action, self.command) if slots else nullcontext()
         with guard, transactions.actor_scope(self.actor, self.client_id), \
                 transactions.task_scope(context.cancelled, self.connection, self.stop, task_id=context.id), \
-                transactions.begin('hardware-' + self.action, self.command.timeout + 1,
+                transactions.begin('hardware-' + self.action, self.command.timeout + (16 if controlled else 1),
                                    require_open=False, exclusive_board=True) as lease:
             check()
             if not native:
                 self.manager.store.event(self.serial, self.actor, 'hardware-start', self.action)
             context.stage('preparing-board-controller')
             try:
-                if self.resolve_flash_target:
+                if controlled is not None:
+                    controlled.prepare(check)
+                elif self.resolve_flash_target:
                     from .board_cases import adb_binding
                     from .flash_discovery import download_ports
                     from .flash_tasks import _discovery
@@ -375,12 +383,16 @@ class HardwareOperation:
                 if receipt.get('acknowledged'):
                     output['control_result'] = 'acknowledged'
             except Exception as error:
+                if controlled is not None and getattr(error, 'cleanup_confirmed', True) is False:
+                    context.retain_cleanup_failure(self.serial)
                 if not native:
                     self.manager.store.event(self.serial, self.actor, 'hardware-stopped', self.action)
                 if isinstance(error, TransactionError) and error.code == 'cancelled':
                     raise TaskCancelled('hardware operation cancelled; outcome may be partial') from error
                 raise
-        if self.resolve_flash_target:
+        if controlled is not None:
+            controlled.verify()
+        elif self.resolve_flash_target:
             context.stage('checking-usb-identity')
             output['flash_target'] = discovery.wait_for_download(self.serial, ports, previous, context,
                 actor=self.actor, client_id=self.client_id,

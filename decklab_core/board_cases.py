@@ -408,19 +408,21 @@ def resolve_connection(executable, serial, registered):
     return {'usb_port':port, 'uart':'/dev/' + consoles[0], 'cases':cases}
 
 
-def adb_binding(manager, device, scan=None):
+def adb_binding(manager, device, scan=None, *, require_unique=False):
     """Return the currently verified USB path for a board."""
     serial, generation = device.serial, device.connection_id
     if getattr(device, 'simulated', False) is True:
         raise TaskError('演示设备没有物理 USB 接线', 409)
-    if not serial or not device.present or manager.store.has_conflict(serial):
+    registry = getattr(manager, 'board_registry', manager.store)
+    if not serial or not device.present or registry.has_conflict(serial):
         raise TaskError('板卡尚未在线或身份有冲突', 409)
     executable = platform_tools.adb_executable()
     if not executable:
         raise TaskError('控制机缺少 adb', 503)
     previous_wiring = getattr(device, 'adb_wiring', None)
     try:
-        port, _, facts = find_transport(executable, serial, manager.hardware.board_tests.get(serial), allow_relocation=True, scan=scan)
+        registered = None if require_unique else manager.hardware.board_tests.get(serial)
+        port, _, facts = find_transport(executable, serial, registered, allow_relocation=True, scan=scan)
     except ConnectionError as error:
         if (scan is None and device.connection_id == generation
                 and getattr(device, 'adb_wiring', None) is previous_wiring):
@@ -430,7 +432,7 @@ def adb_binding(manager, device, scan=None):
         raise TaskError('控制机暂时无法读取 USB 调试连接', 503) from error
     if (not (USB_PORT.fullmatch(port) or sys.platform == 'win32' and WINDOWS_ADB_BINDING.fullmatch(port))
             or device.serial != serial or device.connection_id != generation
-            or not device.present or manager.store.has_conflict(serial)):
+            or not device.present or registry.has_conflict(serial)):
         raise TaskError('USB 连接已变化，请重新检测', 409)
     if scan is None:
         from .usb_topology import remember_adb_wiring, usb_device

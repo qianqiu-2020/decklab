@@ -8,7 +8,7 @@ from .flash_discovery import _diagnostic, _link_speed, _profile, _selector, _str
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 
 
-def _evidence(discovery, row, selected, check):
+def _evidence(discovery, row, selected, check, *, controlled_serial=None, console_connection=None):
     links = discovery.manager.console_links
     token = links.start()
     try:
@@ -23,26 +23,38 @@ def _evidence(discovery, row, selected, check):
             raise TaskError('flashing discovery returned invalid identity metadata', 502)
         if _selector(candidate.get('device')) != selected:
             raise TaskError('USB connection changed during capability detection', 409)
-        if _strong_serial(candidate) != row['serial']:
+        serial = _strong_serial(candidate)
+        identity = candidate.get('identity') or {}
+        bootrom = (candidate.get('mode') == 'bootrom' and
+                   (candidate.get('preparable') is True or candidate.get('can_prepare_from_image') is True))
+        expected = controlled_serial or row['serial']
+        if (serial != expected and not (controlled_serial and not serial and bootrom)
+                or controlled_serial and identity.get('eeprom-serial') not in (None, '', expected)
+                or controlled_serial and not bootrom and identity.get('eeprom-serial') != expected):
             raise TaskError('USB probe did not verify the selected board serial', 409)
         profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
         echoed = links.finish(token) if candidate.get('link_sent') is True else []
-        link, _ = discovery._link_document(echoed, row['serial'])
+        link, _ = discovery._link_document(echoed, expected)
         if link and link['state'] in ('ambiguous', 'mismatch', 'pending-bind'):
             raise TaskError('USB probe could not confirm the selected board console link', 409)
+        if console_connection is not None and (not link or link['state'] != 'linked' or link['serial'] != expected
+                                               or link['connection_id'] != console_connection):
+            raise TaskError('下载设备没有在原板当前串口连接上返回唯一匹配的识别回显', 409)
         document = dict(row['document'], identity=candidate.get('identity', {}), mode=candidate.get('mode', 'unknown'),
                         usb_link_speed=_link_speed(candidate), chip=candidate.get('chip', ''), profile=profile,
                         inspection=candidate.get('inspection'), modes=candidate.get('modes') or [],
                         supported=candidate.get('supported') is True and profile is not None,
                         reason=str(candidate.get('reason') or '')[:512], diagnostic=_diagnostic(candidate.get('diagnostic')),
                         preparable=bool(candidate.get('preparable') or candidate.get('can_prepare_from_image')))
-        board = discovery.manager.board_registry.get(row['serial']) or {}
+        board = discovery.manager.board_registry.get(expected) or {}
         document['label'] = board.get('label') or (
             str(document['identity'].get('product') or document['chip'] or 'USB') + ' · ' + document['endpoint'])
         if link:
             document['uart_link'] = link
         if 'usb_address' not in selected:
             document.update(supported=False, reason='USB connection generation is unavailable; reconnect and detect again')
+        if controlled_serial:
+            return document, serial == expected
         return document
     finally:
         links.cancel(token)

@@ -169,7 +169,8 @@ type controlStep struct {
 func validControlPhase(phase string) bool {
 	switch phase {
 	case "checking-board-control-target", "preparing-board-controller", "sending-board-control",
-		"board-controller-acknowledged", "board-control-finished":
+		"board-controller-acknowledged", "board-control-finished", "recording-existing-usb-targets", "checking-usb-identity",
+		"board-usb-identity-verified":
 		return true
 	default:
 		return false
@@ -285,6 +286,11 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			if err != nil {
 				return false, err
 			}
+			if binding.ResolveDownload {
+				if err := issueControlDownload(ctx, tx, req.TaskID, serial, binding, now); err != nil {
+					return false, err
+				}
+			}
 			if _, err := tx.ExecContext(ctx, `UPDATE flash_details SET document=json_set(document,
 				'$.board_dispatch_issued',json('true')) WHERE task_id=?`, req.TaskID); err != nil {
 				return false, err
@@ -331,6 +337,15 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				binding.ControlCleanupFailed || !after.completed(action) {
 				return false, &QueueFailure{409, "hardware task has no matching controller acknowledgement"}
 			}
+			if binding.ResolveDownload {
+				var target controlDownloadTarget
+				if binding.Download == nil || !binding.Download.Published || json.Unmarshal(value["flash_target"], &target) != nil ||
+					target.Serial != serial || target.TargetID != binding.Download.Candidate.TargetID ||
+					target.Generation != binding.Download.Candidate.Generation {
+					return false, controlDownloadStale
+				}
+				outcome = "observed"
+			}
 			terminal, release = true, true
 			state, audit = "completed", "hardware-complete"
 			value["cleanup_confirmed"] = json.RawMessage("true")
@@ -349,6 +364,12 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			}
 			if binding.Issued {
 				outcome, message = "unknown", "board control outcome unknown; inspect the original task and board before another action"
+				if binding.Download != nil && binding.Download.Stopped && !binding.ControlCleanupFailed && before.Acknowledged {
+					release = true
+					outcome = stoppedControlDownloadOutcome(*binding.Download)
+					value["cleanup_confirmed"] = json.RawMessage(`true`)
+					message = "download controller acknowledged; USB observation did not complete"
+				}
 			} else {
 				message = "board control preflight failed; no control request sent"
 			}
@@ -362,6 +383,13 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			}
 			for key, field := range received {
 				value[key] = field
+			}
+		}
+		if state == "completed" && binding.ResolveDownload {
+			after.Control.Observation = "usb-identity-verified"
+			value["control"], err = json.Marshal(after.Control)
+			if err != nil {
+				return false, err
 			}
 		}
 		value["_task_outcome"] = json.RawMessage(strconv.Quote(outcome))

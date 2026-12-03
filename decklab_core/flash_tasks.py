@@ -362,8 +362,13 @@ class FlashActions:
                     board_serial = getattr(device, 'serial', '')
                     if not board_serial or board_serial not in self.manager.boards:
                         raise TaskError('flashing requires a registered board', 404)
+                    attached = (device.present and bool(device.dev) and bool(device.by_path)
+                                and getattr(device, 'simulated', False) is not True)
+                    control = self.manager.hardware.available(board_serial, actor) if attached and actor == 'web' else {}
                     return response(200, {'supported': False, 'board_serial': board_serial, 'modes': [],
                                           'artifacts': [], 'storages': [], 'can_upload': False,
+                                          'controlled_download_supported': (control.get('supported') is True and
+                                                                           'enter-download' in control.get('actions', [])),
                                           'reason': '请先选择已核实的 USB 下载设备。'})
                 from .native_flash_probe import inspection_capabilities
                 return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation, serial, actor))

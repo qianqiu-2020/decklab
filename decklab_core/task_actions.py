@@ -47,8 +47,7 @@ class TaskActions:
                                   and getattr(writer, 'supports_board', False))
                 if storage_inventory and actor != 'web':
                     raise TaskError('USB storage inventory requires the web owner', 403)
-                native_control = (kind in BOARD_CONTROL_TASK_KINDS and getattr(writer, 'supports_board', False)
-                                  and payload.get('resolve_flash_target', False) is False)
+                native_control = kind in BOARD_CONTROL_TASK_KINDS and getattr(writer, 'supports_board', False)
                 if reader is not writer or not (board_task or storage_inventory or ordinary_flash or native_control
                                                  or transfer and getattr(writer, 'supports_transfer', False)):
                     raise TaskError('task creation is unavailable with this registry owner', 503)
@@ -72,7 +71,7 @@ class TaskActions:
                 return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
             self.tasks._check_actor(actor)
             request_id, input_digest = payload.get('request_id'), None
-            if native_control and request_id is None:
+            if native_control and request_id is None and payload.get('resolve_flash_target') is not True:
                 request_id = secrets.token_hex(16)
             recovery_boot = None
             if 'recover_from' in payload:
@@ -140,10 +139,16 @@ class TaskActions:
                 if type(resolve_flash_target) is not bool or (resolve_flash_target and kind != 'hardware-enter-download'):
                     raise TaskError('刷机目标检测仅适用于进入下载模式')
                 if resolve_flash_target:
-                    from .board_ownership import ownership_for
-                    owner = ownership_for(self.manager).current(source_serial)
-                    if not owner or owner['state'] != 'active' or not request_id:
-                        raise TaskError('检测下载目标需要当前板卡占用和请求编号', 423)
+                    if native_control:
+                        if actor != 'web' or not device.present or stop.is_set():
+                            raise TaskError('检测下载目标需要主访问身份和当前在线板卡', 403)
+                        if not request_id:
+                            raise TaskError('检测下载目标需要请求编号，刷新后可查询原任务')
+                    else:
+                        from .board_ownership import ownership_for
+                        owner = ownership_for(self.manager).current(source_serial)
+                        if not owner or owner['state'] != 'active' or not request_id:
+                            raise TaskError('检测下载目标需要当前板卡占用和请求编号', 423)
                 operation = HardwareOperation(self.manager, device, kind[9:], actor, client,
                                               resolve_flash_target=resolve_flash_target)
                 if 'wiring_revision' in payload and payload['wiring_revision'] != (
@@ -153,7 +158,8 @@ class TaskActions:
                     if payload.get('serial', source_serial) != source_serial:
                         raise TaskError('hardware target connection or identity changed', 409)
                     task = self.tasks.start_board(kind, actor, client, source_serial, operation.run,
-                                                  connection_id=connection, offline=not device.present, **submission)
+                                                  connection_id=connection, offline=not device.present,
+                                                  resolve_flash_target=resolve_flash_target, **submission)
                 else:
                     task = self.tasks.start(kind, actor, client,
                         [{'serial': source_serial, 'connection_id': connection}], operation.run, **submission)

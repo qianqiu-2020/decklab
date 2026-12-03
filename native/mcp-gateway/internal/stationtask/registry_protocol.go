@@ -66,6 +66,7 @@ type registryReply struct {
 	TitanxEvidence   *titanxEvidenceReply    `json:"titanx_evidence,omitempty"`
 	FlashPrepare     *flashPrepareReply      `json:"flash_prepare,omitempty"`
 	FlashPreview     *flashPreviewReply      `json:"flash_preview,omitempty"`
+	ControlDownload  *controlDownloadReply   `json:"control_download,omitempty"`
 	ImageDownload    *imageDownloadReply     `json:"image_download,omitempty"`
 	ImagePrepare     *imagePrepareReply      `json:"image_prepare,omitempty"`
 }
@@ -83,29 +84,30 @@ type desktopRegistryHandlers struct {
 }
 
 type boardRegistryHandlers struct {
-	accept         func(context.Context, boardAdmission) (desktopAdmissionResult, error)
-	change         func(context.Context, boardTransition) (bool, error)
-	lease          func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
-	match          func(context.Context, boardRequestMatch) (*string, error)
-	fence          func(context.Context, string) (bool, error)
-	stopped        func(context.Context, string) (bool, error)
-	directory      func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
-	identity       func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
-	activity       func(context.Context) (stationActivity, error)
-	artifact       func(context.Context, artifactJournalRequest) (artifactJournalReply, error)
-	acceptTransfer func(context.Context, transferAdmission) (desktopAdmissionResult, error)
-	changeTransfer func(context.Context, transferTransition) (bool, error)
-	matchTransfer  func(context.Context, boardRequestMatch) (*string, error)
-	recordTransfer func(context.Context, desktopActivity) (bool, error)
-	boardLogin     func(context.Context, string) (*boardSSHLogin, error)
-	usage          func(context.Context, boardUsageRequest) (boardUsageReply, error)
-	observeFlash   func(context.Context, flashObservationRequest) (flashObservationReply, error)
-	probeFlash     func(context.Context, flashProbeRequest) (flashProbeReply, error)
-	titanxEvidence func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
-	prepareFlash   func(context.Context, flashPrepareRequest) (flashPrepareReply, error)
-	previewFlash   func(context.Context, flashPreviewRequest) (flashPreviewReply, error)
-	imageDownload  func(context.Context, imageDownloadRequest) (imageDownloadReply, error)
-	imagePrepare   func(context.Context, imagePrepareRequest) (imagePrepareReply, error)
+	accept          func(context.Context, boardAdmission) (desktopAdmissionResult, error)
+	change          func(context.Context, boardTransition) (bool, error)
+	lease           func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
+	match           func(context.Context, boardRequestMatch) (*string, error)
+	fence           func(context.Context, string) (bool, error)
+	stopped         func(context.Context, string) (bool, error)
+	directory       func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
+	identity        func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
+	activity        func(context.Context) (stationActivity, error)
+	artifact        func(context.Context, artifactJournalRequest) (artifactJournalReply, error)
+	acceptTransfer  func(context.Context, transferAdmission) (desktopAdmissionResult, error)
+	changeTransfer  func(context.Context, transferTransition) (bool, error)
+	matchTransfer   func(context.Context, boardRequestMatch) (*string, error)
+	recordTransfer  func(context.Context, desktopActivity) (bool, error)
+	boardLogin      func(context.Context, string) (*boardSSHLogin, error)
+	usage           func(context.Context, boardUsageRequest) (boardUsageReply, error)
+	observeFlash    func(context.Context, flashObservationRequest) (flashObservationReply, error)
+	probeFlash      func(context.Context, flashProbeRequest) (flashProbeReply, error)
+	titanxEvidence  func(context.Context, titanxEvidenceRequest) (titanxEvidenceReply, error)
+	prepareFlash    func(context.Context, flashPrepareRequest) (flashPrepareReply, error)
+	previewFlash    func(context.Context, flashPreviewRequest) (flashPreviewReply, error)
+	downloadControl func(context.Context, controlDownloadRequest) (controlDownloadReply, error)
+	imageDownload   func(context.Context, imageDownloadRequest) (imageDownloadReply, error)
+	imagePrepare    func(context.Context, imagePrepareRequest) (imagePrepareReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -226,6 +228,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			previewFlash: func(ctx context.Context, request flashPreviewRequest) (flashPreviewReply, error) {
 				return flashPreviewJournal(ctx, conn, request)
+			},
+			downloadControl: func(ctx context.Context, request controlDownloadRequest) (controlDownloadReply, error) {
+				return controlDownloadJournal(ctx, conn, request)
 			},
 		}
 	}
@@ -351,7 +356,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
-			case "flash-probe":
+			case "flash-probe", "control-download":
 				requestLimit = maxFlashProbeRequestBytes
 			}
 		}
@@ -479,6 +484,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		result, err := board.previewFlash(ctx, request.flashPreviewRequest)
 		if err == nil {
 			reply.FlashPreview = &result
+		}
+		return mutationReply(ctx, reply, err)
+	case "control-download":
+		var request struct {
+			registryHeader
+			controlDownloadRequest
+		}
+		if board == nil || board.downloadControl == nil || decoder.Decode(&request) != nil {
+			return reply, nil
+		}
+		result, err := board.downloadControl(ctx, request.controlDownloadRequest)
+		if err == nil {
+			reply.ControlDownload = &result
 		}
 		return mutationReply(ctx, reply, err)
 	case "flash-probe":

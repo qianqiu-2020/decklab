@@ -2726,6 +2726,143 @@ async function confirmDownload(h, button, detectedCapabilities = usbCapabilities
   probe.resolve({target:scopedUSB,capabilities:detectedCapabilities}); await drain();
 }
 
+const controlledDownloadCapabilities = {...capabilities,controlled_download_supported:true,board_serial:controlledBoard.serial};
+const verifiedDownloadCapabilities = {...usbCapabilities,...scopedUSB, board_serial:controlledBoard.serial};
+function controlledDownloadTask(request, options = {}) {
+  return {id:'native-download-task', kind:'hardware-enter-download', actor:'web', request_id:request,
+    state:'completed', progress:{phase:'board-usb-identity-verified'},
+    targets:[{serial:controlledBoard.serial,connection_id:controlledBoard.connection_id}],
+    result:{flash_target:{target_id:scopedUSB.target_id,target_generation:scopedUSB.target_generation,serial:controlledBoard.serial}},
+    ...options};
+}
+async function askControlledDownload(h, button = 'fl-prepare-board') {
+  h.get(button).click();
+  h.take('/api/flash-discover').resolve({targets:[otherUSB]}); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'native-wiring'}}); await drain();
+  assert.equal(h.get('fl-reenter-dialog').open,true);
+  assert.equal(h.requests.some(entry => ['/api/task-start','/api/flash-target'].includes(entry.url)),false);
+}
+async function startControlledDownload(h, button) {
+  await askControlledDownload(h, button);
+  h.get('fl-reenter-submit').click(); h.get('fl-reenter-submit').click(); await drain();
+  const request = h.take('/api/task-start');
+  assert.equal(request.payload.resolve_flash_target,true);
+  assert.equal(request.payload.kind,'hardware-enter-download');
+  assert.equal(request.payload.serial,controlledBoard.serial);
+  assert.equal(request.payload.connection_id,controlledBoard.connection_id);
+  assert.equal(request.payload.wiring_revision,'native-wiring');
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+  return request;
+}
+async function adoptControlledDownload(h) {
+  const lookup = h.take('/api/flash-capabilities?target_id=');
+  const parameters = new URL(lookup.url,'http://test').searchParams;
+  assert.equal(parameters.get('target_id'),scopedUSB.target_id);
+  assert.equal(parameters.get('target_generation'),scopedUSB.target_generation);
+  assert.equal(parameters.get('serial'),controlledBoard.serial);
+  lookup.resolve(verifiedDownloadCapabilities); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.requests.some(entry => ['/api/flash-discover','/api/flash-target'].includes(entry.url)),false);
+}
+
+test('native Enter Download requires explicit consent from the board page', async () => {
+  const h = harness(new Map());
+  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+  await askControlledDownload(h);
+  h.get('fl-reenter-cancel').click(); await drain();
+  assert.equal(h.get('fl-prepare-board').disabled,false);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+  const request = await startControlledDownload(h);
+  request.resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
+  await adoptControlledDownload(h);
+  assert.match(h.get('fl-status').textContent,/已进入下载模式/);
+});
+
+test('native controlled URL flash starts only on the exact USB generation certified by the control task', async () => {
+  const h = harness(new Map());
+  await openWithoutUSB(h,'fast',controlledDownloadCapabilities);
+  h.get('fl-fast-url').value = 'https://images.example/os.tar.gz'; h.get('fl-fast-url').emit('input');
+  const request = await startControlledDownload(h,'fl-fast-start');
+  request.resolve({task:controlledDownloadTask(request.payload.request_id,{state:'running',result:{}})}); await drain();
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' || entry.url === '/api/flash-discover'),false);
+  h.take('/api/task?id=').resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
+  await adoptControlledDownload(h);
+  const stream = h.take('/api/flash-stream');
+  assert.equal(stream.payload.target_id,scopedUSB.target_id);
+  assert.equal(stream.payload.target_generation,scopedUSB.target_generation);
+  assert.equal(stream.payload.serial,controlledBoard.serial);
+});
+
+test('refresh follows the original native download task across a lost admission response', async () => {
+  const storage = new Map(), h = harness(storage);
+  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+  const request = await startControlledDownload(h);
+  request.reject(new Error('lost admission response')); await drain();
+  assert.equal(h.get('fl-recover').hidden,false);
+  const refreshed = harness(storage);
+  refreshed.api.open({...controlledBoard,connection_id:'next-uart-generation'});
+  const lookup = refreshed.take('/api/task?request_id=');
+  assert.equal(new URL(lookup.url,'http://test').searchParams.get('request_id'),request.payload.request_id);
+  assert.equal(refreshed.requests.length,0);
+  lookup.resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
+  await adoptControlledDownload(refreshed);
+  assert.equal(refreshed.get('fl-recover').hidden,true);
+  assert.equal(refreshed.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-plan'),false);
+});
+
+test('a wrong control task or a stale USB receipt offers read-only recovery without another controller or probe', async () => {
+  for (const mismatch of ['scope','usb']) {
+    const h = harness(new Map());
+    await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+    const request = await startControlledDownload(h), task = controlledDownloadTask(request.payload.request_id);
+    if (mismatch === 'scope') task.targets[0].connection_id = 'unrelated-uart-generation';
+    request.resolve({task}); await drain();
+    if (mismatch === 'usb') {
+      h.take('/api/flash-capabilities?target_id=').resolve({...verifiedDownloadCapabilities,target_generation:'another-generation'});
+      await drain();
+    }
+    assert.match(h.get('fl-status').textContent,/响应与请求不匹配|USB 刷机连接已变化/);
+    assert.equal(h.get('fl-prepare-board').disabled,true);
+    h.get('fl-prepare-board').click(); h.api.refreshUSB(); await drain();
+    assert.equal(h.requests.length,0);
+    h.get('fl-recover').click(); await drain();
+    const recovery = h.take('/api/task?request_id=');
+    assert.equal(new URL(recovery.url,'http://test').searchParams.get('request_id'),request.payload.request_id);
+    recovery.resolve({error:'task not found'},404); await drain();
+    assert.equal(h.get('fl-recover').hidden,false);
+    assert.equal(h.requests.length,0);
+  }
+});
+
+test('an authenticated exact target disappearance ends controlled setup without a fallback probe or write', async () => {
+  const h = harness(new Map());
+  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+  const request = await startControlledDownload(h);
+  request.resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
+  h.take('/api/flash-capabilities?target_id=').resolve({error:'USB target generation changed'},409); await drain();
+  assert.match(h.get('fl-status').textContent,/USB 刷机连接已变化/);
+  assert.equal(h.get('fl-recover').hidden,true);
+  assert.equal(h.requests.length,0);
+});
+
+test('a recovered terminal control task proven not issued restores setup without resetting the board', async () => {
+  const storage = new Map(), h = harness(storage);
+  await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+  const request = await startControlledDownload(h);
+  request.reject(new Error('lost admission response')); await drain();
+  const refreshed = harness(storage);
+  refreshed.api.open(controlledBoard);
+  refreshed.take('/api/task?request_id=').resolve({task:controlledDownloadTask(request.payload.request_id,
+    {state:'failed',outcome:'not-issued',error:'controller unavailable',result:{cleanup_confirmed:true}})}); await drain();
+  refreshed.take('/api/flash-capabilities?key=').resolve({...controlledDownloadCapabilities,supported:false}); await drain();
+  refreshed.take('/api/tasks').resolve({tasks:[]}); await drain();
+  refreshed.take('/api/flash-discover').resolve({targets:[]}); await drain();
+  refreshed.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'new-wiring'}}); await drain();
+  assert.equal(refreshed.get('fl-prepare-board').disabled,false);
+  assert.equal(refreshed.get('fl-recover').hidden,true);
+  assert.equal(refreshed.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-target'),false);
+});
+
 test('device fast flash enters download and submits exactly one stream with one confirmation', async () => {
   const h = harness(new Map()); await openWithoutUSB(h, 'fast');
   h.get('fl-fast-url').value='https://images.example/os.tar.gz?key=temporary'; h.get('fl-fast-url').emit('input');

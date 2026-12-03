@@ -85,6 +85,7 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 			return false, err
 		}
 		operation.NeedsCleanup = bytes.Equal(bytes.TrimSpace(document["cleanup_confirmed"]), []byte("false"))
+		operation.Download = binding.ResolveDownload && binding.Download != nil
 		var previous struct {
 			Updated *float64 `json:"previous_updated"`
 			Reason  string   `json:"reason"`
@@ -109,7 +110,7 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		case "unready":
 			return false, unready
 		case "release":
-			expected := boardResources(serial.String, binding.USBPort)
+			expected := binding.controlResources(serial.String)
 			if len(plan.Resources) != len(expected) {
 				return false, unready
 			}

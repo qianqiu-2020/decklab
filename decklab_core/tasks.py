@@ -1126,7 +1126,8 @@ class TaskManager:
 
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
-                    target_id=None, target_generation=None, tracks_outcome=False, offline=False, remote=None):
+                    target_id=None, target_generation=None, tracks_outcome=False, offline=False, remote=None,
+                    resolve_flash_target=False):
         native = self.registry_owner is not None
         control = kind in BOARD_CONTROL_TASK_KINDS
         if native and (not self.registry_owner.supports_board or (kind not in BOARD_COMMAND_TASK_KINDS and not control)
@@ -1144,7 +1145,7 @@ class TaskManager:
                     context_store = NativeControlTaskStore(self.registry_owner, self.store)
                 task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
                     request_id, input_digest, len(self._active), self.max_active, self._closing,
-                    offline=offline, remote=remote)
+                    offline=offline, remote=remote, resolve_flash_target=resolve_flash_target)
                 if replayed:
                     return self.store.get(task_id)
             else:

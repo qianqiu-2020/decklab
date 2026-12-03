@@ -162,7 +162,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
         return self.owner.match_board_request(actor, request_id, input_digest)
 
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
-                     request_id, input_digest, active, limit, closing, *, offline=False, remote=None):
+                     request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
+                     resolve_flash_target=False):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
@@ -174,6 +175,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             raise TaskError('native serial task requires the board resource')
         check_local_attachment(self.ownership.manager, serial, actor, client_id)
         attachment = {'offline': True} if offline else {}
+        if resolve_flash_target:
+            attachment['resolve_flash_target'] = True
         if remote is not None:
             attachment['remote'] = remote
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,

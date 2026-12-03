@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/strictjson"
@@ -52,11 +53,12 @@ var boardUSBPort = regexp.MustCompile(`^(?:[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9
 
 type boardAdmission struct {
 	desktopAdmission
-	Kind    string                `json:"kind"`
-	USBPort string                `json:"usb_port"`
-	Proof   *boardLeaseProof      `json:"proof"`
-	Offline bool                  `json:"offline,omitempty"`
-	Remote  *remoteBoardAdmission `json:"remote,omitempty"`
+	Kind            string                `json:"kind"`
+	USBPort         string                `json:"usb_port"`
+	Proof           *boardLeaseProof      `json:"proof"`
+	Offline         bool                  `json:"offline,omitempty"`
+	Remote          *remoteBoardAdmission `json:"remote,omitempty"`
+	ResolveDownload bool                  `json:"resolve_flash_target,omitempty"`
 }
 
 type boardRequestMatch struct {
@@ -74,15 +76,17 @@ type boardTransition struct {
 }
 
 type boardTaskBinding struct {
-	Attempt              string                `json:"attempt_id"`
-	LeaseID              string                `json:"board_lease_id"`
-	LeaseRevision        int64                 `json:"board_lease_generation"`
-	USBPort              string                `json:"usb_port"`
-	Issued               bool                  `json:"board_dispatch_issued,omitempty"`
-	InputArtifact        string                `json:"board_input_artifact,omitempty"`
-	Offline              bool                  `json:"offline,omitempty"`
-	ControlCleanupFailed bool                  `json:"control_cleanup_failed,omitempty"`
-	Remote               *remoteBoardAdmission `json:"board_remote,omitempty"`
+	Attempt              string                  `json:"attempt_id"`
+	LeaseID              string                  `json:"board_lease_id"`
+	LeaseRevision        int64                   `json:"board_lease_generation"`
+	USBPort              string                  `json:"usb_port"`
+	Issued               bool                    `json:"board_dispatch_issued,omitempty"`
+	InputArtifact        string                  `json:"board_input_artifact,omitempty"`
+	Offline              bool                    `json:"offline,omitempty"`
+	ControlCleanupFailed bool                    `json:"control_cleanup_failed,omitempty"`
+	Remote               *remoteBoardAdmission   `json:"board_remote,omitempty"`
+	ResolveDownload      bool                    `json:"resolve_flash_target,omitempty"`
+	Download             *controlDownloadBinding `json:"control_download,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -110,6 +114,9 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 		(leaseBound || control && binding.LeaseID == "" && binding.LeaseRevision == 0) &&
 		(control || !binding.Offline && !binding.ControlCleanupFailed) && validBoardCommandPort(kind, binding.USBPort, serial) &&
 		(binding.InputArtifact == "" || kind == serialBoardTask && artifactID.MatchString(binding.InputArtifact)) &&
+		(!binding.ResolveDownload || kind == controlDownloadKind && !binding.Offline) &&
+		(binding.Download == nil || binding.ResolveDownload && binding.Download.valid() && (binding.Download.IssuedAt > 0) == binding.Issued) &&
+		(!binding.ResolveDownload || !binding.Issued || binding.Download != nil) &&
 		validRemoteBoardAdmission(kind, binding.Remote)
 }
 
@@ -182,6 +189,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	}
 	control := controlTaskKind(req.Kind)
 	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !control ||
+		req.ResolveDownload && (req.Kind != controlDownloadKind || req.Offline || req.Actor != "web" && req.Proof == nil) ||
 		!validRemoteBoardAdmission(req.Kind, req.Remote) {
 		return desktopAdmissionResult{}, &QueueFailure{400, "invalid board task kind or USB port"}
 	}
@@ -239,6 +247,15 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			return reply, err
 		}
 		resources := boardResources(req.Serial, req.USBPort)
+		if req.USBPort != "" && !strings.HasPrefix(req.USBPort, "win-") {
+			endpoint := strings.Replace(req.USBPort, "-", ".", 1)
+			if err := flashEndpointAvailable(ctx, tx, endpoint, ""); err != nil {
+				if errors.Is(err, flashPrepareBusy) {
+					err = &QueueFailure{423, "board or USB endpoint is reserved by another task"}
+				}
+				return reply, err
+			}
+		}
 		for _, name := range resources {
 			var held int
 			err := tx.QueryRowContext(ctx, "SELECT 1 FROM flash_resource_holds WHERE resource=?", name).Scan(&held)
@@ -254,7 +271,8 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 				return reply, err
 			}
 		}
-		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote}
+		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote,
+			ResolveDownload: req.ResolveDownload}
 		if req.Proof != nil {
 			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
 		}
@@ -794,6 +812,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			if err != nil {
 				return 0, err
 			}
+			downloadStopped := controlTaskKind(row.Kind) && binding.Download != nil && binding.Download.Stopped && !binding.ControlCleanupFailed
+			if downloadStopped {
+				plan.Outcome = stoppedControlDownloadOutcome(*binding.Download)
+				value["cleanup_confirmed"] = json.RawMessage(`true`)
+			}
 			value["_task_outcome"] = json.RawMessage(strconv.Quote(plan.Outcome))
 			encoded, err := json.Marshal(value)
 			if err != nil {
@@ -802,7 +825,8 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
 			release := remoteBoardCommand(row.Kind) && plan.Hold == "release" && (!binding.Issued || confirmed) ||
 				row.Kind == serialBoardTask && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued") ||
-				controlTaskKind(row.Kind) && !binding.Issued && row.CleanupConfirmed == nil && row.Outcome == "not-issued"
+				controlTaskKind(row.Kind) && !binding.Issued && row.CleanupConfirmed == nil && row.Outcome == "not-issued" ||
+				downloadStopped
 			pending = append(pending, recovery{id, string(encoded), release})
 		}
 		if err := rows.Err(); err != nil {
