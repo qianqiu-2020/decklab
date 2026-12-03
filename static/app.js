@@ -95,7 +95,7 @@
     clearCommandNav: function () { terminalNavigation.clearNavigation(); },
     renderCommandNav: function (ctx) { renderCommandNav(ctx); },
     scheduleCommandNav: function (ctx) { scheduleCommandNav(ctx); },
-    searchTerminal: searchTerminal, loadCommands: loadCommands,
+    searchTerminal: function (direction) { workspace.search(direction); }, loadCommands: loadCommands,
     copyText: copyText, copySel: copySel,
     updateInputOwner: function (ctx, owner) {
       if (ctx.ownerPending) return;
@@ -119,7 +119,7 @@
   });
   function createView(key, sid) { archives.closePreview(); return terminalView.create(key, sid); }
   function disposeView() { archives.closePreview(); terminalView.dispose(); }
-  var resizeTerm = terminalView.resize, redrawTerminal = terminalView.redraw;
+  var resizeTerm = terminalView.resize;
   var writeTerminalPayload = terminalView.write, startStream = terminalView.start, send = terminalView.send;
   var terminalNavigation = window.DeckLabTerminalNavigation.create({
     byId: $, isCurrent: isCurrent,
@@ -139,7 +139,15 @@
     openArchive: openArchivedLog,
     canEdit: function () { return boardRecoveryAuthorized; }
   });
-  var loadLogs = archives.load, searchBootLogs = archives.search, clearBootSearch = archives.clearSearch;
+  var loadLogs = archives.load, clearBootSearch = archives.clearSearch;
+  var workspace = window.DeckLabTerminalWorkspace.create({
+    selected: function () { return !!deviceDirectory.selected; },
+    searchPreview: archives.searchPreview, searchTerminal: terminalNavigation.search,
+    searchAll: archives.searchAll, searchBoots: archives.search,
+    resetMatch: terminalNavigation.resetMatch, clearSearch: clearTerminalSearch,
+    resize: resizeTerm, syncSerialSize: terminalView.syncSerialSize,
+    refreshPreview: archives.refreshPreview, redraw: terminalView.redraw
+  });
   var diagnostics = window.DeckLabDiagnostics.create({
     byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText,
     controllerName:terminalControllerName
@@ -256,16 +264,6 @@
       $('d-status').textContent = !owner ? '已恢复共享串口输入'
         : owner.scope === 'board' ? '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
         : ownsInput(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看';
-    }
-  }
-
-  function searchTerminal(direction, includeArchiveOnMiss = false) {
-    var query = $('terminal-search').value.trim();
-    var found = archives.searchPreview(query, direction);
-    if (found === null) found = terminalNavigation.search(direction);
-    if (includeArchiveOnMiss && query && !found) {
-      $('terminal-search-status').textContent = '当前未匹配，正在搜索全部启动日志…';
-      archives.searchAll(query);
     }
   }
 
@@ -397,11 +395,7 @@
     var target = followLink && archives.linkedArchive(d || {key: key});
     var archived = target && archiveSession(target.name, target.label, target.url, target.anchor);
     var ctx = createView(key, archived ? archived.sid : 'serial');
-    $('detail').hidden = false;
-    $('detail').classList.remove('info-open');
-    $('b-info').setAttribute('aria-expanded', 'false');
-    $('workspace').classList.toggle('selected', true);
-    document.body.classList.toggle('detail-open', true);
+    workspace.showDetail(true);
     clearTerminalSearch(false);
     $('d-name').textContent = d ? d.label : key;
     $('d-dev').textContent = d ? d.dev : '';
@@ -668,63 +662,6 @@
   });
 
   function loadActivity() { return activityHistory.load(); }
-  $('terminal-search-current').addEventListener('click', function () { searchTerminal(1, true); });
-  $('terminal-search-boots').addEventListener('click', searchBootLogs);
-  $('terminal-search-next').addEventListener('click', function () { searchTerminal(1); });
-  $('terminal-search-prev').addEventListener('click', function () { searchTerminal(-1); });
-  $('b-serial-size').addEventListener('click', terminalView.syncSerialSize);
-  $('b-redraw').addEventListener('click', function () { if (!archives.refreshPreview()) redrawTerminal(); });
-  function setDevicePaneCollapsed(collapsed) {
-    $('workspace').classList.toggle('pane-collapsed', collapsed);
-    var toggle = $('b-device-pane');
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    toggle.title = collapsed ? '展开设备列表' : '收起设备列表';
-    toggle.setAttribute('aria-label', toggle.title);
-    $('device-pane-icon').setAttribute('href', '/static/icons.svg#i-layout-sidebar-left-' + (collapsed ? 'expand' : 'collapse'));
-  }
-  try { setDevicePaneCollapsed(localStorage.getItem('decklab-pane-collapsed') === '1'); } catch (_) {}
-  $('b-device-pane').addEventListener('click', function () {
-    var collapsed = !$('workspace').classList.contains('pane-collapsed');
-    setDevicePaneCollapsed(collapsed);
-    try { localStorage.setItem('decklab-pane-collapsed', collapsed ? '1' : '0'); } catch (_) {}
-    resizeTerm();
-  });
-  $('b-info').addEventListener('click', function () {
-    var open = $('detail').classList.toggle('info-open');
-    $('b-info').setAttribute('aria-expanded', open ? 'true' : 'false');
-    setTimeout(resizeTerm, 0);
-  });
-  function setTerminalExpanded(expanded) {
-    document.body.classList.toggle('terminal-max', expanded);
-    $('b-expand-label').textContent = expanded ? '还原' : '放大';
-    $('b-expand').title = expanded ? '还原工作台' : '放大终端';
-    $('b-expand').setAttribute('aria-pressed', String(expanded));
-    $('terminal-expand-icon').setAttribute('href', '/static/icons.svg#i-' + (expanded ? 'arrows-minimize' : 'expand'));
-  }
-  $('b-expand').addEventListener('click', function () {
-    setTerminalExpanded(!document.body.classList.contains('terminal-max'));
-    setTimeout(resizeTerm, 0);
-  });
-  $('terminal-search').addEventListener('input', function () {
-    if (terminalView.current) { terminalView.current.searchQuery = ''; terminalView.current.searchMatch = -1; terminalView.current.term.clearSelection(); }
-    $('terminal-search-status').textContent = '';
-  });
-  $('terminal-search').addEventListener('keydown', function (event) {
-    if (event.key === 'Enter') {
-      if (event.preventDefault) event.preventDefault();
-      if (event.ctrlKey || event.metaKey) searchBootLogs();
-      else searchTerminal(event.shiftKey ? -1 : 1, true);
-    } else if (event.key === 'Escape') {
-      if (event.preventDefault) event.preventDefault();
-      clearTerminalSearch(true);
-    }
-  });
-  document.addEventListener('keydown', function (event) {
-    if (!deviceDirectory.selected || !(event.ctrlKey || event.metaKey) || String(event.key).toLowerCase() !== 'f') return;
-    if (event.preventDefault) event.preventDefault();
-    $('terminal-search').focus();
-    if ($('terminal-search').select) $('terminal-search').select();
-  });
   function updateUsageHistory(board) {
     if (!records.visible('usage')) return;
     deviceDirectory.renderUsageHistory(board);
@@ -815,11 +752,9 @@
     if (boardControl) boardControl.close();
     if (desktop) desktop.close();
     identity.close(); probeSettings.close(); ssh.close();
-    disposeView(); deviceDirectory.selectionChanged(null); $('detail').hidden = true;
+    disposeView(); deviceDirectory.selectionChanged(null);
+    workspace.showDetail(false);
     if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
-    $('workspace').classList.toggle('selected', false);
-    document.body.classList.toggle('detail-open', false);
-    setTerminalExpanded(false);
     markSelected(); pollDevices();
     $('device-search').focus();
   }

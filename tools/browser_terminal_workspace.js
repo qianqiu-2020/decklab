@@ -1,0 +1,103 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
+  const id = name => 'document.getElementById(' + JSON.stringify(name) + ')';
+  const click = name => evaluate(id(name) + '.click()');
+  const attr = (name, key) => evaluate(id(name) + '.getAttribute(' + JSON.stringify(key) + ')');
+  async function wait(expression) {
+    for (let i = 0; i < 90; i++) {
+      if (await evaluate(expression)) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail(expression);
+  }
+  async function key(name, modifiers = 0) {
+    const keys = {f:70,Enter:13,Escape:27};
+    const params = {key:name,code:name === 'f' ? 'KeyF' : name,modifiers,windowsVirtualKeyCode:keys[name]};
+    await rpc('Input.dispatchKeyEvent',{...params,type:'keyDown'});
+    await rpc('Input.dispatchKeyEvent',{...params,type:'keyUp'});
+  }
+
+  // Simulate a live serial stream and record only the query scope of archive searches.
+  await evaluate(`window.workspaceTerminals = [];
+    const Original = window.Terminal;
+    window.Terminal = class extends Original {
+      constructor(...args) { super(...args); workspaceTerminals.push(this); }
+    };
+    window.workspaceSearches = [];
+    const previous = window.fetch;
+    window.fetch = function(url, ...rest) {
+      const address = new URL(url, location.href);
+      if (address.pathname === '/api/boot-search') {
+        workspaceSearches.push(Object.fromEntries(address.searchParams));
+        return Promise.resolve(new Response(JSON.stringify({results:[],more:false,total:0})));
+      }
+      return previous.call(this, url, ...rest);
+    };
+    document.querySelector('[data-key="milkv2"]').click();`);
+  await wait('workspaceTerminals[0]?.buffer.active.getLine(0)?.translateToString(true).includes("workspace-marker")');
+  assert.equal(await evaluate('document.querySelectorAll("[role=search] #terminal-search").length'),1);
+  // The workbench shortcut bubbles from its controls. xterm owns terminal control keys.
+  await evaluate('window.workspaceInput = document.getElementById("terminal-search"); document.getElementById("terminal-search-current").focus()');
+  await key('f', 2);
+  assert.ok(await evaluate('document.activeElement === workspaceInput'));
+  await rpc('Input.insertText', {text:'workspace-marker'});
+  await key('Enter');
+  await wait(id('terminal-search-status') + '.textContent === "1 / 2"');
+  await key('Enter', 8);
+  await wait(id('terminal-search-status') + '.textContent === "2 / 2"');
+  await click('terminal-search-next');
+  assert.equal(await evaluate(id('terminal-search-status') + '.textContent'), '1 / 2');
+  await click('terminal-search-prev');
+  assert.equal(await evaluate(id('terminal-search-status') + '.textContent'), '2 / 2');
+  await click('terminal-search-current');
+  assert.equal(await evaluate(id('terminal-search-status') + '.textContent'), '1 / 2');
+  assert.equal(await evaluate('workspaceSearches.length'),0);
+  await evaluate('workspaceInput.focus()');
+  await key('Enter', 2);
+  await wait('workspaceSearches.length === 1');
+  assert.deepEqual(await evaluate('[workspaceSearches[0].key,workspaceSearches[0].q,workspaceSearches[0].recent]'),
+    ['milkv2','workspace-marker','1']);
+  await click('b-records-close');
+  await key('f', 2);
+  assert.deepEqual(await evaluate('[document.activeElement === workspaceInput,workspaceInput.selectionStart,workspaceInput.selectionEnd]'),
+    [true,0,'workspace-marker'.length]);
+  await rpc('Input.insertText',{text:'not-on-this-screen'});
+  await key('Enter');
+  await wait('workspaceSearches.length === 2');
+  assert.deepEqual(await evaluate('[workspaceSearches[1].q, !!workspaceSearches[1].recent, !!workspaceSearches[1].since, !!workspaceSearches[1].until]'),
+    ['not-on-this-screen',false,false,false]);
+  await click('b-records-close');
+  await evaluate('workspaceInput.focus()'); await key('Escape');
+  assert.deepEqual(await evaluate('[workspaceInput.value,document.getElementById("terminal-search-status").textContent,'+
+    'document.activeElement === workspaceTerminals[0].textarea]'), ['','',true]);
+
+  await click('b-device-pane');
+  assert.equal(await attr('b-device-pane','aria-expanded'),'false');
+  assert.equal(await attr('device-pane-icon','href'),'/static/icons.svg#i-layout-sidebar-left-expand');
+  assert.equal(await evaluate('localStorage.getItem("decklab-pane-collapsed")'),'1');
+  await click('b-info');
+  assert.equal(await attr('b-info','aria-expanded'),'true');
+  await click('b-expand');
+  assert.equal(await attr('b-expand','aria-pressed'),'true');
+  assert.equal(await attr('terminal-expand-icon','href'),'/static/icons.svg#i-arrows-minimize');
+  assert.equal(await evaluate('document.getElementById("b-expand-label").textContent'),'还原');
+  assert.deepEqual(await evaluate('[document.body.classList.contains("terminal-max"),workspaceTerminals.length,'+
+    'workspaceInput === document.getElementById("terminal-search"),workspaceTerminals[0].element.isConnected]'),
+    [true,1,true,true]);
+  fs.writeFileSync(path.join(out,'ui-terminal-workspace.png'), Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await click('b-expand');
+  assert.equal(await attr('b-expand','aria-pressed'),'false');
+  await click('b-home');
+  assert.equal(await evaluate('document.getElementById("detail").hidden'),true);
+  await evaluate('document.querySelector(\'[data-key="musepi2"]\').click()');
+  assert.equal(await attr('b-info','aria-expanded'),'false');
+  assert.equal(await attr('b-device-pane','aria-expanded'),'false');
+  await click('b-device-pane');
+  assert.equal(await evaluate('localStorage.getItem("decklab-pane-collapsed")'),'0');
+  assert.deepEqual(posts, [], 'local search and workspace navigation must not write input or geometry to a board');
+};

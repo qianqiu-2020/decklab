@@ -146,14 +146,18 @@
       return true;
     }
 
-    function clearTerminalSearch(focusTerminal?: boolean) {
-      $('terminal-search').value = '';
+    function resetMatch() {
       $('terminal-search-status').textContent = '';
       var view = options.getView();
       if (view && view.term) {
         view.searchQuery = ''; view.searchMatch = -1; view.term.clearSelection();
-        if (focusTerminal) view.term.focus();
       }
+    }
+
+    function clearTerminalSearch(focusTerminal?: boolean) {
+      $('terminal-search').value = '';
+      resetMatch();
+      if (focusTerminal) options.getView()?.term.focus();
     }
 
     // Index what the shell actually echoed, never raw keystrokes that could be
@@ -273,7 +277,7 @@
     }
 
     return {
-      search: searchTerminal, clearSearch: clearTerminalSearch,
+      search: searchTerminal, clearSearch: clearTerminalSearch, resetMatch,
       clearDecorations: clearCommandDecorations, clearNavigation, renderNavigation: renderCommandNav,
       scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, renderArchived
     };

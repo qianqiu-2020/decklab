@@ -100,6 +100,10 @@ Element.prototype.readOnly = false;
 
 function harness(options = {}) {
   const elements = new Map();
+  const searchTools = new Element('div'), searchField = new Element('input');
+  searchField.setAttribute('id', 'terminal-search');
+  searchField.parentElement = searchTools;
+  searchTools.appendChild(searchField);
   const recordsHeader = new Element('div'), historyTabs = new Element('div');
   historyTabs.setAttribute('id', 'history-tabs');
   historyTabs.parentElement = recordsHeader;
@@ -112,6 +116,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id === 'terminal-search' || id.startsWith('terminal-search-') && id !== 'terminal-search-status') {
+      const control = findId(searchTools, id);
+      if (control) return control;
+    }
     if (id.startsWith('record-tab-') || ['history-tabs', 'records-heading', 'b-records-close', 'task-refresh'].includes(id)) {
       const field = findId(recordsHeader, id);
       if (field) return field;
@@ -2912,6 +2920,33 @@ test('agent SSH activity opens read-only without input or resize writes', async 
   assert.equal(h.sends().at(-1).body.data, 'human intervention\r');
 });
 
+test('workspace focus and layout follow device selection while preserving the original search field and saved pane width policy', async () => {
+  const storage = new Map([['decklab-pane-collapsed','1']]);
+  const h = await setup({storage});
+  const input = h.get('terminal-search'), pane = h.get('b-device-pane');
+  let focused = 0, selected = 0;
+  input.focus = () => focused++; input.select = () => selected++;
+  const find = () => h.document.emit('keydown',{key:'F',metaKey:true,preventDefault() {}});
+  find();
+  assert.equal(focused,0);
+  const terminal = h.select('A');
+  assert.equal(pane.getAttribute('aria-expanded'),'false');
+  pane.click();
+  assert.equal(storage.get('decklab-pane-collapsed'),'0');
+  assert.equal(pane.getAttribute('aria-expanded'),'true');
+  find();
+  assert.equal(focused,1); assert.equal(selected,1);
+  h.get('b-expand').click();
+  assert.ok(h.document.body.classList.contains('terminal-max'));
+  assert.equal(h.get('b-expand').getAttribute('aria-pressed'),'true');
+  assert.equal(h.terminals.at(-1),terminal);
+  assert.equal(h.get('terminal-search'),input);
+  h.get('b-home').click();
+  assert.equal(h.document.body.classList.contains('terminal-max'),false);
+  assert.equal(h.get('b-expand').getAttribute('aria-pressed'),'false');
+  find(); assert.equal(focused,1);
+});
+
 test('terminal search selects matches and wraps in both directions', async () => {
   const h = await setup(); const terminal = h.select('A');
   h.take('/api/session').resolve(readResponse('A', 'alpha root\nbeta\nroot gamma'));
@@ -2926,7 +2961,7 @@ test('terminal search selects matches and wraps in both directions', async () =>
   assert.deepEqual(terminal.selected, { col: 6, row: 0, length: 4 });
   h.get('terminal-search-prev').click();
   assert.deepEqual(terminal.selected, { col: 0, row: 2, length: 4 });
-  h.get('terminal-search').emit('keydown', { key: 'Escape', preventDefault() {} });
+  h.get('terminal-search').emit('keydown', { type:'keydown', key: 'Escape', preventDefault() {} });
   assert.equal(h.get('terminal-search').value, '');
   assert.equal(h.get('terminal-search-status').textContent, '');
   assert.equal(terminal.selected, undefined);
