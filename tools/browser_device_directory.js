@@ -9,9 +9,17 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
   const selected = () => evaluate(`document.querySelector('${grid}.sel')?.dataset.key`);
   const focus = key => evaluate(`document.querySelector('${row(key)}').focus()`);
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  const keyPress = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+  const k3 = row('demo-k3');
+  const usage = k3 + ' > .device-usage';
+  const x100Chart = usage + ' .device-usage-values > div:first-child canvas';
+  const paint = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+  const logPreview = key => evaluate(`Array.from(document.querySelectorAll('${row(key)} .device-output-line'), line => {
+    const stamp = line.querySelector('time');
+    return {text:line.querySelector('span').textContent, date:stamp?.dateTime, visible:stamp?.textContent};
+  })`);
+  const keyPress = async (key, code, windowsVirtualKeyCode, modifiers = 0, text) => {
     const keys = {key, code, windowsVirtualKeyCode, modifiers};
-    await rpc('Input.dispatchKeyEvent', {type:'keyDown', ...keys});
+    await rpc('Input.dispatchKeyEvent', {type:'keyDown', ...keys, text, unmodifiedText:text});
     await rpc('Input.dispatchKeyEvent', {type:'keyUp', ...keys});
   };
   const desktop = {width:1440, height:960, deviceScaleFactor:1, mobile:false};
@@ -50,9 +58,24 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     await evaluate(`(() => {
       const fixture = window.directoryFixture;
       const originalFetch = fixture.original;
-      const time = Math.floor(Date.now() / 1000);
+      const time = fixture.time = Math.floor(Date.now() / 1000) - 5;
+      const yesterday = new Date(time * 1000);
+      yesterday.setDate(yesterday.getDate()-1);
+      yesterday.setHours(9,20,30,0);
+      const archived = fixture.archived = yesterday.getTime() / 1000;
       const retained = {text:'retain this text across polling', at:time-2};
       const previous = {text:'previous line', at:time-1};
+      const sample = (at, x100, a100, memory, disk) => [at, (x100+a100)/2, memory, disk, {X100:x100,A100:a100}];
+      const usage = (at, source, x100, a100, trend) => ({sampled_at:at, source, cpu:(x100+a100)/2,
+        cpu_cores:{used:(x100+a100)*0.08,total:16,models:[
+          {name:'X100',count:8,used:x100*0.08,percent:x100}, {name:'A100',count:8,used:a100*0.08,percent:a100},
+        ]}, memory:{used_kib:1048576,total_kib:2097152,percent:50},
+        disk:{used_kib:3145728,total_kib:8388608,percent:37.5},trend});
+      const latest = [
+        usage(time-6, 'adb', 88.25, 33.75, [sample(time-1280,12,25,30,45), sample(time-6,88.25,33.75,50,37.5)]),
+        usage(time-1, 'ssh', 21.25, 87.5, [sample(time-1280,73,14,25,35), sample(time-1,21.25,87.5,50,37.5)]),
+        usage(time-155, 'serial', 31.25, 43.75, [sample(time-4000,31.25,43.75,50,37.5)]),
+      ];
       const pending = {key:'fixture-pending', hostname:'fixture-pending', state:'pending', alive:true,
         by_path:'fixture-port-1', dev:'/dev/fixture-serial', connection_id:'fixture-pending-1'};
       const duplicate = {key:'fixture-ambiguous', label:'fixture duplicate', state:'online', alive:true};
@@ -61,10 +84,18 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
         const raw = await originalFetch(input, options);
         if (new URL(typeof input === 'string' ? input : input.url, location.origin).pathname !== '/api/devices') return raw;
         const data = await raw.json();
+        const old = data.devices.find(device => device.key === 'demo-k1');
+        delete old.recent_output;
+        old.last_line = 'legacy last_line fixture';
+        old.last_rx = time-4;
+        delete old.system_usage;
+        data.devices.find(device => device.key === 'demo-offline').system_usage = latest[0];
         const board = data.devices.find(device => device.key === 'demo-k3');
+        board.system_usage = latest[fixture.snapshot];
         board.recent_output = fixture.snapshot
           ? [retained, previous, {text:'new live fixture line', at:time}]
-          : [{text:'old fixture line', at:time-3}, retained, previous];
+          : [{text:'--- 以下为历史串口日志 ---', at:archived}, {text:'old archived fixture line', at:archived, archived:true},
+            retained, {text:'--- 历史结束 ---', at:time-1}, previous];
         data.devices.push(pending, {...duplicate, serial:'FIXTURE-A'}, {...duplicate, serial:'FIXTURE-B'});
         return Response.json(data);
       };
@@ -93,6 +124,44 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     await click(row('fixture-ambiguous'));
     assert.equal(await selected(), undefined, 'duplicate keys cannot open an ambiguous board');
 
+    const {time, archived} = await evaluate('({time:directoryFixture.time, archived:directoryFixture.archived})');
+    const iso = seconds => new Date(seconds * 1000).toISOString();
+    const initialPreview = await logPreview('demo-k3');
+    assert.deepEqual(initialPreview.map(({text, date}) => [text, date]), [
+      ['old archived fixture line', iso(archived)], ['retain this text across polling', iso(time-2)], ['previous line', iso(time-1)],
+    ]);
+    const archivedDay = await evaluate(`(() => {
+      const date = new Date(${archived} * 1000);
+      return date.toLocaleDateString(undefined, {month:'2-digit',day:'2-digit',
+        ...(date.getFullYear() === new Date().getFullYear() ? {} : {year:'numeric'})});
+    })()`);
+    assert.ok(initialPreview[0].visible.startsWith(archivedDay + ' '), 'archive rows show the date and local time');
+    assert.match(initialPreview[1].visible, /\d{1,2}:\d{2}:\d{2}/);
+    assert.equal((await logPreview('demo-k1'))[0].text, 'legacy last_line fixture');
+    const [x100, a100, x100Percent, a100Percent] = await evaluate('[7.06,2.7,88.25,33.75].map(value => value.toLocaleString())');
+    assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('${usage} .device-usage-values > div'), metric =>
+      [metric.firstElementChild.textContent, metric.querySelector('strong').textContent, metric.classList.contains('device-usage-high')])`), [
+      ['X100', `${x100} / 8 核 · ${x100Percent}%`, true], ['A100', `${a100} / 8 核 · ${a100Percent}%`, false],
+      ['内存', '1.0 / 2.0 GiB', false], ['磁盘 /', '3.0 / 8.0 GiB', false],
+    ]);
+    assert.deepEqual(await evaluate(`(() => {
+      const offline = document.querySelector('${row('demo-offline')} > .device-usage');
+      const missing = document.querySelector('${row('demo-k1')} > .device-usage');
+      return [offline.classList.contains('empty-output'), !offline.querySelector('canvas'), offline.firstElementChild.textContent,
+        missing.classList.contains('empty-output'), missing.firstElementChild.textContent, !!missing.querySelector('.device-usage-history-link')];
+    })()`), [true, true, '—', true, '暂无用量数据', true]);
+    await paint();
+    assert.deepEqual(await evaluate(`(() => {
+      const fixture = directoryFixture;
+      const section = document.querySelector('${usage}');
+      const canvas = fixture.canvas = document.querySelector('${x100Chart}');
+      fixture.chartPixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+      fixture.historyButton = section.querySelector('.device-usage-history-link');
+      return [canvas.width, canvas.height, canvas.getAttribute('role'), canvas.getAttribute('aria-label'),
+        fixture.chartPixels.some((value, index) => index % 4 === 3 && value > 0),
+        section.querySelector('time').dateTime, section.querySelector('time + small').textContent];
+    })()`), [144, 38, 'img', 'X100 · 近 1 小时', true, iso(time-6), 'ADB']);
+
     await evaluate(`(() => {
       const savedRow = directoryFixture.row = document.querySelector('${row('demo-k3')}');
       directoryFixture.line = [...savedRow.querySelectorAll('.device-output-line span')]
@@ -111,6 +180,21 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     await until(() => evaluate(`document.querySelector('${row('demo-k3')} .device-activity').textContent.includes('new live fixture line')`),
       'next device poll with a rotating live log');
     assert.deepEqual(await selection(), retainedSelection);
+    assert.deepEqual((await logPreview('demo-k3')).map(({text, date}) => [text, date]), [
+      ['retain this text across polling', iso(time-2)], ['previous line', iso(time-1)], ['new live fixture line', iso(time)],
+    ]);
+    await paint();
+    assert.deepEqual(await evaluate(`(() => {
+      const fixture = directoryFixture;
+      const canvas = document.querySelector('${x100Chart}');
+      const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+      const section = document.querySelector('${usage}');
+      return [canvas === fixture.canvas,
+        pixels.some((value, index) => index % 4 === 3 && value === 0 && fixture.chartPixels[index] > 0),
+        pixels.some((value, index) => index % 4 === 3 && value > 0 && fixture.chartPixels[index] === 0),
+        [...section.querySelectorAll('.device-usage-high > span:first-child')].map(metric => metric.textContent),
+        section.querySelector('time').dateTime, section.querySelector('time + small').textContent];
+    })()`), [true, true, true, ['A100'], iso(time-1), 'SSH'], 'paint the new data and clear old pixels on the same canvas');
     await keyPress('ArrowUp', 'ArrowUp', 38, 1);
     const moved = await order();
     assert.equal(moved.indexOf('demo-k3') + 1, moved.indexOf('demo-k1'), 'Alt+Up reorders the visible rows');
@@ -133,6 +217,22 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
         range.focusNode === heading, range.focusOffset, !range.isCollapsed];
     })()`), [true, true, 9, true, 1, true], 'backwards selection extending outside the grid survives reordering');
     await evaluate('getSelection().removeAllRanges()');
+
+    await evaluate(`directoryFixture.historyButton.focus(); directoryFixture.snapshot = 2`);
+    await until(() => evaluate(`document.querySelector('${usage}.device-usage-stale')?.textContent.includes('采样过期')`),
+      'stale resource sample on the same board card');
+    assert.deepEqual(await evaluate(`(() => {
+      const section = document.querySelector('${usage}');
+      return [!section.querySelector('canvas'), !directoryFixture.canvas.isConnected,
+        section.querySelector('time').dateTime, section.querySelector('time + small').textContent,
+        section.querySelector('.device-usage-history-link') === directoryFixture.historyButton,
+        document.activeElement === directoryFixture.historyButton];
+    })()`), [true, true, iso(time-155), '串口', true, true]);
+    await keyPress('Enter', 'Enter', 13, 0, '\r');
+    await until(() => evaluate(`document.querySelector('#record-panel-usage').checkVisibility()`), 'focused performance-history action');
+    assert.equal(await selected(), 'demo-k3');
+    assert.equal(await evaluate(`document.querySelector('#d-key').textContent`), 'SN DEMO-002');
+    await click('#b-home');
 
     await rpc('Emulation.setDeviceMetricsOverride', mobile);
     await rpc('Emulation.setTouchEmulationEnabled', {enabled:true, maxTouchPoints:1});
@@ -166,5 +266,5 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
       document.querySelectorAll('${grid}').length === 3`), 'restore the unmodified demo workbench');
     assert.deepEqual(await order(), originalOrder);
   }
-  console.log('ok - device directory row hooks, keyboard selection and ordering, pending and duplicate devices, live text selection and mobile touch cancellation');
+  console.log('ok - device directory keys, selection, drag and touch; log timestamps and selection; live CPU models, trend pixels, stale samples and history action');
 };
