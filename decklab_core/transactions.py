@@ -115,11 +115,14 @@ class SerialTransactions:
             if owner and not self._same(owner, actor, client_id):
                 raise TransactionError('input-owned', '串口输入由 %s 占用；仍可查看输出' % owner['actor'], 423)
 
-    def check_maintenance(self):
+    def check_maintenance(self, *, registry_wait_outside_maintenance=False):
         from .board_maintenance import maintenance_for
         maintenance = maintenance_for(getattr(self.device, 'manager', None))
         if maintenance is not None:
-            maintenance.check(self.device.serial)
+            if registry_wait_outside_maintenance:
+                maintenance.check(self.device.serial, registry_wait_outside_maintenance=True)
+            else:
+                maintenance.check(self.device.serial)
 
     def claim(self, actor, takeover=False, expected_owner=None):
         from .board_maintenance import maintenance_for
@@ -231,9 +234,12 @@ class SerialTransactions:
         finally:
             self._local.task = previous
 
-    def check_context(self):
+    def check_context(self, *, registry_wait_outside_maintenance=False):
         """Recheck a request/task attachment immediately before starting device work."""
-        self.check_maintenance()
+        if registry_wait_outside_maintenance:
+            self.check_maintenance(registry_wait_outside_maintenance=True)
+        else:
+            self.check_maintenance()
         self._check_actor(self.source_actor)
         task = getattr(self._local, 'task', None)
         if task is not None:

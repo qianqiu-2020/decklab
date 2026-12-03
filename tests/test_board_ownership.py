@@ -1,4 +1,5 @@
 """Board input ownership with fake connections and private temporary SQLite."""
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -9,6 +10,8 @@ import time
 import sys
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
+from urllib.request import Request
 
 from decklab_core.actions import DeviceActions
 from decklab_core.board_ownership import ownership_for
@@ -16,6 +19,34 @@ from decklab_core.device import Device
 from decklab_core.devices import Manager
 from decklab_core.storage import Store
 from decklab_core.transactions import TransactionError
+from test_integration_client import MemoryHTTP
+
+
+class ObservedRegistry:
+    def __init__(self, lock, maintenance):
+        self.lock, self.maintenance = lock, maintenance
+        self.waiting = threading.Event()
+        self.thread = None
+        self.probe_owned_maintenance = False
+        self.wait_owned_maintenance = False
+
+    def acquire(self, *args, **kwargs):
+        if threading.get_ident() == self.thread and not self.waiting.is_set():
+            if kwargs.get('blocking') is False:
+                self.probe_owned_maintenance = self.maintenance._is_owned()
+            elif self.probe_owned_maintenance:
+                self.wait_owned_maintenance = self.maintenance._is_owned()
+                self.waiting.set()
+        return self.lock.acquire(*args, **kwargs)
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, *_):
+        self.lock.release()
+
+    def __getattr__(self, name):
+        return getattr(self.lock, name)
 
 
 class BoardOwnershipTests(unittest.TestCase):
@@ -43,6 +74,81 @@ class BoardOwnershipTests(unittest.TestCase):
     def expire(self):
         with self.store.lock, self.store.db:
             self.store.db.execute('UPDATE board_input_owners SET expires=0')
+
+    def send_via_handler(self, registry, proof=None):
+        registry.thread = threading.get_ident()
+        http = MemoryHTTP(self.manager)
+        http.actor = 'web'
+        payload = {'key': self.device.key, 'connection_id': self.device.connection_id,
+                   'sid': 'serial', 'client_id': 'terminal-fixture', 'data': 'echo fixture\r'}
+        if proof is not None:
+            payload['execution_lease'] = proof
+        request = Request('http://fixture.invalid/api/session-send', json.dumps(payload).encode(), method='POST')
+        try:
+            result = http(request)
+        except HTTPError as error:
+            return error.code, json.load(error.fp)
+        return 200, json.load(result)
+
+    def test_uart_preflight_waiting_for_registry_lets_another_board_finish(self):
+        maintenance = self.owner.maintenance
+        committed, finish = threading.Event(), threading.Event()
+        registry = ObservedRegistry(self.store.lock, maintenance._lock)
+
+        def commit_and_finish():
+            with maintenance.operation('BOARD-B'):
+                self.store.record_session_input('BOARD-B', 'serial', 'web', ['echo durable'])
+                committed.set()
+                self.assertTrue(finish.wait(3))
+
+        with (ThreadPoolExecutor(max_workers=2) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch.object(self.device, '_write', return_value=(True, '')) as write):
+            other = callers.submit(commit_and_finish)
+            try:
+                self.assertTrue(committed.wait(2))
+                with self.store.lock:
+                    pending = callers.submit(self.send_via_handler, registry)
+                    self.assertTrue(registry.waiting.wait(2))
+                    self.assertFalse(registry.wait_owned_maintenance)
+                    finish.set()
+                    other.result(2)
+                    write.assert_not_called()
+            finally:
+                finish.set()
+            self.assertEqual(pending.result(2)[0], 200)
+        write.assert_called_once_with('echo fixture\r')
+        for serial in ('BOARD-A', 'BOARD-B'):
+            self.assertEqual([row['action'] for row in self.store.events(serial)], ['session-send'])
+
+    def test_uart_preflight_rechecks_expired_owner_after_registry_wait(self):
+        proof = self.owner.claim('BOARD-A', 'web', 'terminal-fixture')['execution_lease']
+        registry = ObservedRegistry(self.store.lock, self.owner.maintenance._lock)
+        with (ThreadPoolExecutor(max_workers=1) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch.object(self.device, '_write') as write):
+            with self.store.lock:
+                pending = callers.submit(self.send_via_handler, registry, proof)
+                self.assertTrue(registry.waiting.wait(2))
+                self.assertFalse(registry.wait_owned_maintenance)
+                self.expire()
+            status, denied = pending.result(2)
+        self.assertEqual((status, denied['code']), (423, 'lease-recovery'))
+        self.assertEqual(self.owner.current('BOARD-A')['state'], 'recovery')
+        write.assert_not_called()
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events('BOARD-A')])
+
+    def test_uart_preflight_rechecks_attachment_after_registry_wait(self):
+        registry = ObservedRegistry(self.store.lock, self.owner.maintenance._lock)
+        with (ThreadPoolExecutor(max_workers=1) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch.object(self.device, '_write') as write):
+            with self.store.lock:
+                pending = callers.submit(self.send_via_handler, registry)
+                self.assertTrue(registry.waiting.wait(2))
+                self.assertFalse(registry.wait_owned_maintenance)
+                self.device.connection_id = 'fixture-new-attachment'
+            status, denied = pending.result(2)
+        self.assertEqual((status, denied['code']), (409, 'stale'))
+        write.assert_not_called()
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events('BOARD-A')])
 
     def test_default_shared_input_remains_and_board_proof_is_not_public(self):
         with mock.patch.object(self.device, '_write', return_value=(True, '')) as write:

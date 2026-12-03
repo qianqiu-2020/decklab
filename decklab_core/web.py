@@ -868,8 +868,13 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         expected = self.headers.get('X-DeckLab-Connection') or payload.get('connection_id')
         if expected:
             try:
-                with transactions_for(d).task_scope(threading.Event(), expected, d.stop):
-                    transactions_for(d).check_context()
+                transactions = transactions_for(d)
+                with transactions.task_scope(threading.Event(), expected, d.stop):
+                    # This UART preflight runs before reserving a maintenance operation.
+                    if route == '/api/session-send' and str(payload.get('sid') or 'serial') == 'serial':
+                        transactions.check_context(registry_wait_outside_maintenance=True)
+                    else:
+                        transactions.check_context()
                     result = actions.execute(route.removeprefix('/api/'), payload, d, actor)
             except TransactionError as error:
                 return self._json(error.status, {'error': str(error), 'code': error.code})

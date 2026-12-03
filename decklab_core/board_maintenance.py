@@ -70,11 +70,15 @@ class BoardMaintenance:
                                              ('board:' + serial,)).fetchall()
         return [dict(row) for row in rows]
 
-    def check(self, serial):
+    def check(self, serial, *, registry_wait_outside_maintenance=False):
         if not serial:
             return
         from .board_ownership import ownership_for
-        ownership_for(self.manager).check(serial)
+        owner = ownership_for(self.manager)
+        if registry_wait_outside_maintenance:
+            owner.check(serial, registry_wait_outside_maintenance=True)
+        else:
+            owner.check(serial)
         if self.holds(serial):
             raise TransactionError('board-maintenance', '开发板正在刷机或等待恢复；仍可查看输出', 423)
 
