@@ -500,14 +500,32 @@ class Manager:
         with self.lock:
             if expected_serial is not None and device.serial != expected_serial:
                 raise IdentityError('设备身份已变化，请刷新后修改标签')
+            if connection_id is not None and device.connection_id != connection_id:
+                raise IdentityError('串口连接已变化，请刷新后修改标签')
+            native = self.store is None and self.board_registry is not None
             if not device.serial:
                 if (expected_serial != '' or connection_id != device.connection_id
                         or not device.present or device.stop.is_set()
                         or self.devices.get(device.by_path) is not device):
                     raise IdentityError('串口连接已变化，请刷新后修改标签')
-                device.attachment_label = self.store.rename_attachment(device.by_path, label)
+                if native:
+                    previous = device.attachment_label
+                    device.attachment_label = self.board_registry.rename_attachment(
+                        device.by_path, label, device.connection_id)
+                    if previous != device.attachment_label:
+                        logging.getLogger(__name__).info('web changed attachment label for %r from %r to %r',
+                                                         device.by_path, previous, device.attachment_label)
+                else:
+                    device.attachment_label = self.store.rename_attachment(device.by_path, label)
                 return device.key
-            device.record = self.store.rename(device.serial, label)
+            if native:
+                board = self.boards.get(device.serial)
+                if board is None or self._board_view(board) is not device:
+                    raise IdentityError('设备身份已变化，请刷新后修改标签')
+                device.record = self.board_registry.rename(
+                    device.serial, label, device.connection_id if device.present else None)
+            else:
+                device.record = self.store.rename(device.serial, label)
             return device.key
 
     def prepare_switch(self, device, actor='web'):

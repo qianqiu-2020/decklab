@@ -45,6 +45,52 @@ func boardIdentityFixture(t *testing.T) *sql.Conn {
 	return conn
 }
 
+func TestBoardRenamePreservesIdentityAndAuditsOnlyChange(t *testing.T) {
+	conn, ctx := boardIdentityFixture(t), t.Context()
+	generation := "fixture-identified-connection"
+	alpha := "alpha"
+	beta := "beta"
+	if _, err := mutateBoardIdentity(ctx, conn, boardIdentityRequest{Action: "bind", Serial: "FIXTURE-ALPHA",
+		ConnectionID: &generation, Label: &alpha, Info: json.RawMessage(`{"serial":"FIXTURE-ALPHA"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mutateBoardIdentity(ctx, conn, boardIdentityRequest{Action: "bind", Serial: "FIXTURE-BETA",
+		Label: &beta, Info: json.RawMessage(`{"serial":"FIXTURE-BETA"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	rename := boardIdentityRequest{Action: "rename", Serial: "FIXTURE-ALPHA", ConnectionID: &generation, Label: &beta}
+	_, err := mutateBoardIdentity(ctx, conn, rename)
+	checkDesktopFailure(t, err, 409)
+	pending := "fixture-pending-connection"
+	newLabel := "Beta"
+	rename.Label, rename.ConnectionID = &newLabel, &pending
+	_, err = mutateBoardIdentity(ctx, conn, rename)
+	checkDesktopFailure(t, err, 409)
+	rename.ConnectionID = &generation
+	for i := 0; i < 2; i++ {
+		reply, err := mutateBoardIdentity(ctx, conn, rename)
+		if err != nil || reply.Board == nil || reply.Board.Serial != rename.Serial || reply.Board.Label != newLabel {
+			t.Fatalf("board rename changed identity: %+v %v", reply, err)
+		}
+	}
+	attachment := boardIdentityRequest{Action: "rename-attachment", Label: &newLabel, Path: "fixture-uart", ConnectionID: &generation}
+	_, err = mutateBoardIdentity(ctx, conn, attachment)
+	checkDesktopFailure(t, err, 409)
+	attachment.ConnectionID = &pending
+	reply, err := mutateBoardIdentity(ctx, conn, attachment)
+	if err != nil || reply.Board != nil || reply.Label != newLabel {
+		t.Fatalf("attachment annotation invented identity: %+v %v", reply, err)
+	}
+	var auditCount, mappedCount int
+	if err := conn.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM events WHERE serial='FIXTURE-ALPHA' AND actor='web'
+			AND action='board-label-changed' AND json_extract(detail,'$.label')='Beta'),
+		(SELECT count(*) FROM connection_identities WHERE serial='FIXTURE-ALPHA' AND connection_id=?)`,
+		generation).Scan(&auditCount, &mappedCount); err != nil || auditCount != 1 || mappedCount != 1 {
+		t.Fatalf("wrong audit or changed identity: %d %d %v", auditCount, mappedCount, err)
+	}
+}
+
 func TestBoardIdentityBindsGenerationAndOnlyProvenArtifacts(t *testing.T) {
 	conn := boardIdentityFixture(t)
 	ctx := t.Context()

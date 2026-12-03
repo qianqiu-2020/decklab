@@ -16,6 +16,7 @@ from . import __version__
 from .hardware import ACTIONS, host_adapter
 from .terminal_backend import SharedTerminal, control_session, screen_for
 from .session_base import SessionBase
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable
 
 
 def valid_client_id(client_id):
@@ -435,6 +436,8 @@ class DeviceActions:
             return response(200 if r.get('ok') else 502, r)
 
         if action == 'label':
+            if actor != 'web':
+                return response(403, {'ok': False, 'error': '只有主访问凭证可以修改设备标签'})
             try:
                 key = self.manager.rename(d, payload.get('label'), payload.get('connection_id'),
                                           payload.get('serial'))
@@ -442,5 +445,10 @@ class DeviceActions:
                                       'attachment_label': d.attachment_label if not d.serial else ''})
             except IdentityError as error:
                 return response(409, {'ok': False, 'error': str(error)})
+            except RegistryOutcomeUnknown:
+                return response(503, {'ok': False, 'error': '标签保存结果未知，请刷新设备列表核对',
+                                      'code': 'device-label-outcome-unknown'})
+            except RegistryUnavailable as error:
+                return response(503, {'ok': False, 'error': str(error)})
 
         return response(404, {'error': 'not found'})

@@ -35,6 +35,7 @@ type boardConflictResolution struct {
 
 type boardIdentityReply struct {
 	Board      *boardRegistryRecord `json:"board,omitempty"`
+	Label      string               `json:"label,omitempty"`
 	LastSeen   *float64             `json:"last_seen,omitempty"`
 	DetectedAt *float64             `json:"detected_at,omitempty"`
 	Changed    *bool                `json:"changed,omitempty"`
@@ -57,6 +58,9 @@ func validIdentityPath(path string) bool {
 }
 
 func validateBoardIdentity(req boardIdentityRequest) error {
+	if req.Action == "rename" || req.Action == "rename-attachment" {
+		return validateBoardRename(req)
+	}
 	if !validRegistrySerial(req.Serial) {
 		if strings.ContainsFunc(req.Serial, func(ch rune) bool { return ch < 32 }) {
 			return &QueueFailure{400, "序列号含控制字符"}
@@ -108,6 +112,85 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 		}
 	}
 	return nil
+}
+
+func validateBoardRename(req boardIdentityRequest) error {
+	if req.Label == nil || !boardRegistryLabel.MatchString(*req.Label) {
+		return &QueueFailure{400, "标签须为 1–64 位字母、数字、点、下划线或连字符，首位为字母或数字"}
+	}
+	if !validRegistryLabel(*req.Label) {
+		return &QueueFailure{400, "pending- 和 unprovisioned- 前缀保留给待识别连接"}
+	}
+	if req.Device != "" || req.Info != nil || req.OldSerial != "" ||
+		req.ConflictResolution != nil || req.SourceEvent != "" || req.ArchiveAlias != nil ||
+		(req.ConnectionID != nil && (*req.ConnectionID == "" || utf8.RuneCountInString(*req.ConnectionID) > 80)) {
+		return &QueueFailure{400, "invalid board label request"}
+	}
+	if req.Action == "rename-attachment" {
+		if req.Serial != "" || req.Path == "" || len(req.Path) > 2048 || req.ConnectionID == nil ||
+			strings.ContainsFunc(req.Path, func(ch rune) bool { return ch < 32 }) {
+			return &QueueFailure{400, "当前串口没有有效的连接位置"}
+		}
+	} else if !validRegistrySerial(req.Serial) || req.Path != "" {
+		return &QueueFailure{400, "请先识别设备序列号"}
+	}
+	return nil
+}
+
+func renameBoardRegistry(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, error) {
+	if req.ConnectionID != nil {
+		var identified bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM connection_identities WHERE connection_id=? AND serial=?)",
+			*req.ConnectionID, req.Serial).Scan(&identified); err != nil {
+			return nil, err
+		}
+		if !identified {
+			return nil, &QueueFailure{409, "串口连接已变化，请刷新后修改标签"}
+		}
+	}
+	old, err := readBoardRegistryRow(ctx, tx, req.Serial)
+	if err != nil {
+		return nil, err
+	}
+	if old == nil {
+		return nil, &QueueFailure{404, "请先识别设备序列号"}
+	}
+	if old.Label == *req.Label {
+		return old, nil
+	}
+	available, err := boardLabelAvailable(ctx, tx, req.Serial, *req.Label)
+	if err != nil {
+		return nil, err
+	}
+	if !available {
+		return nil, &QueueFailure{409, "标签已被其他设备使用"}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE boards SET label=? WHERE serial=?", *req.Label, req.Serial); err != nil {
+		return nil, err
+	}
+	detail, _ := json.Marshal(map[string]string{"previous": old.Label, "label": *req.Label})
+	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+		VALUES(?,?,'web','board-label-changed',?)`, req.Serial, now, string(detail)); err != nil {
+		return nil, err
+	}
+	old.Label = *req.Label
+	return old, nil
+}
+
+func renameRegistryAttachment(ctx context.Context, tx *sql.Tx, req boardIdentityRequest) error {
+	var identified bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM connection_identities WHERE connection_id=?)",
+		*req.ConnectionID).Scan(&identified); err != nil {
+		return err
+	}
+	if identified {
+		return &QueueFailure{409, "设备身份已变化，请刷新后修改标签"}
+	}
+	// The collector verifies the live device and its current plug generation
+	// under its device lock. This persists only the annotation of that port.
+	_, err := tx.ExecContext(ctx, `INSERT INTO attachment_labels(port,label) VALUES(?,?)
+		ON CONFLICT(port) DO UPDATE SET label=excluded.label`, req.Path, *req.Label)
+	return err
 }
 
 func readBoardRegistryRow(ctx context.Context, tx *sql.Tx, serial string) (*boardRegistryRecord, error) {
@@ -333,6 +416,13 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 		switch req.Action {
 		case "bind":
 			reply.Board, err = upsertBoardIdentity(ctx, tx, req, now)
+		case "rename":
+			reply.Board, err = renameBoardRegistry(ctx, tx, req, now)
+		case "rename-attachment":
+			err = renameRegistryAttachment(ctx, tx, req)
+			if err == nil {
+				reply.Label = *req.Label
+			}
 		case "promote":
 			reply.Board, err = promoteBoardIdentity(ctx, tx, req, now)
 		case "touch":

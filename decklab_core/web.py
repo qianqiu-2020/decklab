@@ -671,7 +671,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
-                    '/api/log-alias'):
+                    '/api/log-alias', '/api/label'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -703,6 +703,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(error.status, {'ok': False, 'error': str(error), 'code': error.code})
 
     def _post_payload(self, route, payload):
+        if route == '/api/label' and self.headers.get('X-DeckLab-Actor', 'web') != 'web':
+            return self._json(403, {'error': '只有主访问凭证可以修改设备标签'})
         if route == '/api/control-slots':
             if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                     or payload.get('actor', 'web') != 'web'):

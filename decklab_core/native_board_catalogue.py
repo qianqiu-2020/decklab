@@ -1,6 +1,6 @@
 """Board identity and archive metadata on the station's existing registry owner."""
 
-from .storage import IdentityError
+from .storage import IdentityError, validate_label
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
 
@@ -63,6 +63,24 @@ class NativeBoardCatalogue:
         label = self.owner.board_directory('attachment', port=port).get('label')
         if not isinstance(label, str):
             raise RegistryUnavailable()
+        return label
+
+    def rename(self, serial, label, connection_id=None):
+        label = validate_label(label)
+        reply = self._write('rename', serial=serial, label=label, connection_id=connection_id)
+        try:
+            record = _board(reply.get('board'))
+        except RegistryUnavailable:
+            raise RegistryOutcomeUnknown(None, 'rename') from None
+        if record['serial'] != serial or record['label'] != label:
+            raise RegistryOutcomeUnknown(None, 'rename')
+        return record
+
+    def rename_attachment(self, port, label, connection_id):
+        label = validate_label(label)
+        reply = self._write('rename-attachment', serial='', label=label, path=port, connection_id=connection_id)
+        if reply.get('label') != label:
+            raise RegistryOutcomeUnknown(None, 'rename-attachment')
         return label
 
     def log_aliases(self, serial):

@@ -1751,7 +1751,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._agent_route(route, write=True)
         if route == '/api/visual-login-account':
             return self._visual_login_account(write=True)
-        if route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases', '/api/log-alias'):
+        if route in ('/api/device-preferences', '/api/control-slots', '/api/board-test-cases', '/api/log-alias', '/api/label'):
             if not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问凭证可以管理此配置'})
             if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':

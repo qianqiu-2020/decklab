@@ -430,7 +430,7 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | `/api/identify` | Optional `init_boot_marker=true` or web-only `association={nonce,serial,reason}`; active shell probe, may log in |
 | `/api/probe` | Sends CR to request a prompt; this writes to the shared console |
 | `/api/ssh-enable` | Explicitly install/start SSH from an already-root serial shell; requires authorization for board changes |
-| `/api/label` | `label`; rename without moving archives. Pending serial attachments also require expected `serial=""` and `connection_id`; their display label does not change the API key or create a board identity. |
+| `/api/label` | `label`. The main Web operator can rename without moving archives. Pending serial attachments require expected `serial=""` and `connection_id`. Their display label leaves the API key and board registry intact. |
 | `/api/switch-mode` | Prepare this physical attachment for another board |
 | `/api/rescue` | Explicit host USB recovery where supported |
 
