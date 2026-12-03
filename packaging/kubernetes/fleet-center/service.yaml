@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: decklab-center
+  labels:
+    app.kubernetes.io/name: decklab-center
+spec:
+  selector:
+    app.kubernetes.io/name: decklab-center
+  ports:
+    - name: https
+      port: 443
+      targetPort: https

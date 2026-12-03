@@ -1,0 +1,16 @@
+*
+!LICENSE
+!NOTICE
+!decklab_fleet/
+!decklab_fleet/**
+!decklab_core/
+!decklab_core/version.py
+!tools/
+!tools/build_fleet_center.py
+!vendor/
+!vendor/preact/
+!vendor/preact/preact.umd.js
+!vendor/preact/LICENSE
+!vendor/preact/source.json
+**/__pycache__/
+**/*.pyc

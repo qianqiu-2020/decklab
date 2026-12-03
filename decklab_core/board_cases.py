@@ -16,6 +16,7 @@ import time
 
 from . import platform_tools
 from .board_maintenance import maintenance_for
+from .board_ownership import ownership_for
 from .flash_store import FlashStore, validate_request
 from .tasks import TaskCancelled, TaskError
 
@@ -815,7 +816,10 @@ class BoardCase:
 
 def start(manager, device, payload, actor):
     if actor != 'web':
-        raise TaskError('板卡用例仅限主访问身份', 403)
+        ownership = ownership_for(manager) if actor.startswith('fleet/') else None
+        if ownership is None:
+            raise TaskError('板卡用例需要主访问身份或中心分配授权', 403)
+        ownership.check(device.serial, actor, required=True)
     if set(payload) - {'kind', 'key', 'serial', 'actor', 'client_id', 'connection_id', 'request_id',
                        'case', 'case_revision', 'rounds', 'seconds'}:
         raise TaskError('用例仅接受已保存的用例和轮数或时长')

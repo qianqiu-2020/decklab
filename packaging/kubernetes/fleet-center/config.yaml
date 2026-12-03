@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: decklab-center
+  labels:
+    app.kubernetes.io/name: decklab-center
+data:
+  public-origin: https://fleet.example.test

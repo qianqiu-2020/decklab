@@ -1,7 +1,7 @@
 # 中心调度与工位共享
 
-个人电脑上的 DeckLab 可以单独使用。团队需要共用板卡或机柜服务器时，可以在一台
-服务器上部署中心。工位主动连接中心，项目通过中心的网页、HTTP API 或 MCP 申请资源。
+个人电脑上的 DeckLab 可以单独使用。团队需要共用板卡或机柜服务器时，可以在
+Kubernetes 集群中部署中心。工位主动连接中心，项目通过中心的网页、HTTP API 或 MCP 申请资源。
 
 ## 启动中心
 
@@ -22,6 +22,82 @@ python3 -m decklab_fleet --db "$db" serve
 时使用 `serve --bind 0.0.0.0 --port 8900 --cert /path/to/chain.pem
 --key /path/to/private-key.pem --public-origin https://fleet.example.test:8900`。
 备份该私有 SQLite 数据库，中心升级时使用原路径。
+
+### 在 Kubernetes 上部署团队中心
+
+仓库的 `packaging/kubernetes/fleet-center/` 提供 Deployment、HTTPS Service、
+ConfigMap 和 SQLite 持久卷声明。中心使用单副本及 `Recreate` 更新策略，升级时先退出
+原进程，再挂载同一个卷启动新进程。进程以 UID/GID 10001 运行。SQLite 需要可靠的本地
+文件锁和同步写入，使用支持这些语义的持久块盘或节点本地卷。节点本地卷应设节点亲和性，
+节点失效后从备份恢复。SQLite 数据目录应避开 NFS，副本数保持为 1。
+
+在对应发行版的源码根目录构建中心镜像。团队仓库可在 Kustomize 覆盖里使用镜像摘要，
+基础镜像也可用 `--build-arg PYTHON_IMAGE=...` 固定为审核过的镜像摘要。
+
+```sh
+center_image=registry.example.test/decklab/center:1.19.116
+docker build -f packaging/kubernetes/fleet-center/Dockerfile -t "$center_image" .
+docker run --rm "$center_image" --version
+docker push "$center_image"
+```
+
+集群已有审核过的 Python 精简镜像时，也可以沿用该镜像，把同版 `decklab-center.pyz`
+作为版本化、不可变的 ConfigMap 文件挂载到 `/opt/decklab-center/decklab-center.pyz`。
+Deployment 用 `python3 /opt/decklab-center/decklab-center.pyz` 作为命令，保留原参数、
+数据卷和 TLS Secret。发布新版本时变更引用的 ConfigMap 名称。
+
+请用部署版本对应的镜像名替换示例。下面的 Kustomize 覆盖可以放在仓库根下的
+`fleet-site/`，按实际地址和存储类调整。没有动态供给时，由集群管理员准备访问模式和
+存储类匹配的 PV。单独保留持久卷和数据库备份，便于更换容器或节点后恢复。
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: decklab-fleet
+resources:
+  - ../packaging/kubernetes/fleet-center
+images:
+  - name: decklab-center
+    newName: registry.example.test/decklab/center
+    newTag: 1.19.116
+patches:
+  - target:
+      kind: ConfigMap
+      name: decklab-center
+    patch: |-
+      - op: replace
+        path: /data/public-origin
+        value: https://fleet.example.test
+```
+
+中心以 HTTPS 监听容器端口 8900，ClusterIP Service 提供 443 端口。使用集群现有的
+HTTPS 入口向工位开放该 Service，保留外部 `Host`，并为 HTTPS 后端配置 TLS 透传，或让
+入口校验后端证书后重新加密。证书由客户端信任的 CA 签发，并覆盖实际使用的域名。
+直接在集群中访问中心的客户端也要使用 `public-origin` 配置的 HTTPS 地址。探针使用
+`localhost:8900`，并独立于外部 DNS。
+
+```sh
+kubectl create namespace decklab-fleet
+kubectl -n decklab-fleet create secret tls decklab-center-tls --cert /path/to/chain.pem --key /path/to/private-key.pem
+kubectl apply -k fleet-site
+kubectl -n decklab-fleet rollout status deployment/decklab-center
+curl --fail https://fleet.example.test/healthz
+```
+
+部署后通过现有中心 CLI 发放项目凭据和一次性注册码。凭据应保存到目标 CI 的密钥配置，
+注册码应通过受控渠道交给工位主人。
+
+```sh
+kubectl -n decklab-fleet exec deployment/decklab-center -- \
+  python3 /opt/decklab-center/decklab-center.pyz --db /var/lib/decklab-center/center.sqlite3 project-token team
+kubectl -n decklab-fleet exec deployment/decklab-center -- \
+  python3 /opt/decklab-center/decklab-center.pyz --db /var/lib/decklab-center/center.sqlite3 invite team --pool personal
+```
+
+更新证书、外部地址或代码后检查 Deployment 重启及探针，工位、租约和操作回执沿用原 SQLite
+数据。迁移现有中心时，先停止旧中心，再用 SQLite 备份将数据库放至新卷的
+`/var/lib/decklab-center/center.sqlite3`，文件归 UID 10001 读写。原先的工位继续使用相同的
+HTTPS 地址时可沿用已登记身份。卸载 Deployment 时保留数据库所在的 PVC。
 
 ### 在 Linux 登录账户下长期运行
 
@@ -98,3 +174,23 @@ DECKLAB_FLEET_CENTER_CA=/etc/decklab/fleet-ca.pem
 
 `python3 tools/test_fleet_station.py` 使用临时中心和模拟工位检查共享选择、并发占用、
 终端读取以及中心重启后的原任务回查。它不会打开真实板卡的串口或 USB。
+
+## 从 CI 验证实板用例
+
+在独立验收项目中登记板卡所在工位和另一在线工位。只共享本次批准的实板，在工位保存一个
+会输出串口内容且持续几秒的只读 Shell 用例。记录该用例的 ID 和修订号。CI 只访问中心的
+HTTPS 入口。安排在无法直连工位的运行器上，凭据由 CI 以文件方式注入。
+
+```sh
+python3 tools/fleet_ci_acceptance.py \
+  --origin "$DECKLAB_CENTER_ORIGIN" --token-file "$DECKLAB_PROJECT_TOKEN_FILE" \
+  --node "$DECKLAB_BOARD_NODE_ID" --peer "$DECKLAB_PEER_NODE_ID" \
+  --serial "$DECKLAB_BOARD_SERIAL" --connection "$DECKLAB_CONNECTION_ID" \
+  --model "$DECKLAB_BOARD_MODEL" --case "$DECKLAB_CASE_ID" --revision "$DECKLAB_CASE_REVISION" \
+  --run-id "$DECKLAB_CI_REQUEST_ID" --report decklab-ci-receipt.json --run
+```
+
+省略 `--run` 可只核对两台在线工位、唯一匹配资源及当前物理连接。执行时脚本申请板卡、
+打开共享串口、提交固定修订的用例、在运行中读取串口，再查询同一任务和串口中的结果标记。
+报告保存任务编号、串口字节数和摘要、关闭旁观及分配释放结果。报告不收录凭据或串口正文。
+如果用例提交或执行结果待核查，请用报告中的分配、操作和原任务编号查询，确认后再释放。
