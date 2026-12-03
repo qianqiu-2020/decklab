@@ -167,7 +167,8 @@ fixture.desktop = DeckLabDesktop.create({byId: $, fetch: window.fetch, clientId:
 fixture.desktop.refresh(controller.current);
 fixture.ready = true;
 `;
-const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/markdown-it/markdown-it.min.js', 'vendor/preact/preact.umd.js',
+const markdownRoute = '/vendor/markdown-it/markdown-it.min.js';
+const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/preact/preact.umd.js',
   'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
   'static/terminal-policy.js', 'static/terminal-view.js', 'static/desktop-ui.js', 'static/desktop.js'];
 const server = http.createServer((req, res) => {
@@ -215,6 +216,7 @@ let chrome, ws;
   const output = path.join(root, 'dist', 'desktop-stream-frontend'); fs.mkdirSync(output, {recursive: true});
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await until('window.fixture && fixture.ready && !document.getElementById("b-desktop").hidden', 'fixture startup');
+  assert.equal(requests.includes(markdownRoute), false, 'startup does not download the assistant renderer');
   await evaluate(`fixture.openError='desktop-connection-refused'; $('b-desktop').click()`);
   await until("!$('desktop-error').hidden", 'ordinary connection failure');
   assert.ok(await evaluate("!fixture.componentReads && $('desktop-component').hidden"));
@@ -279,6 +281,8 @@ let chrome, ws;
   assert.equal(await evaluate('fixture.streams.length'), 1, 'desktop must not create another terminal reader');
   await until('!$("b-device-agent").hidden', 'device assistant available to configure');
   await evaluate(`$('desktop-float').click(); $('b-device-agent').click(); $('d-tabs').firstElementChild.click()`);
+  await until('typeof window.markdownit === "function"', 'lazily loaded assistant renderer');
+  assert.equal(requests.filter(route => route === markdownRoute).length, 1);
   assert.equal(await evaluate('$("device-agent-config").open && $("device-agent-send").disabled'), true);
   await evaluate(`$('device-agent-key').value='fixture-key'; $('device-agent-config-form').requestSubmit()`);
   await until('!$("device-agent-check").disabled && $("device-agent-key").value===""', 'model setup makes assistant ready without echoing key');

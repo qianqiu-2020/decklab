@@ -137,8 +137,11 @@
   const sources = {web: '设备助手对话', diagnostics: '外部诊断', visual: '图形用例执行'};
   const executors = {web: '设备助手', diagnostics: '外部诊断', visual: '图形用例执行器'};
   const storageKey = 'decklab-device-agent-chat';
-  const markdown = global.markdownit?.({html:false, linkify:false, breaks:true});
-  if (markdown) {
+  let markdown = makeMarkdown(), markdownLoading = false;
+
+  function makeMarkdown() {
+    const markdown = global.markdownit?.({html:false, linkify:false, breaks:true});
+    if (!markdown) return;
     markdown.validateLink = value => /^https?:\/\//i.test(value);
     // A reply can show an image description, but cannot silently fetch a URL.
     markdown.renderer.rules.image = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content);
@@ -147,6 +150,28 @@
       tokens[index].attrSet('rel', 'noopener noreferrer');
       return renderer.renderToken(tokens, index, options);
     };
+    return markdown;
+  }
+
+  function loadMarkdown() {
+    if (markdown || markdownLoading) return;
+    const script = document.createElement('script');
+    script.src = '/vendor/markdown-it/markdown-it.min.js';
+    markdownLoading = true;
+    script.onload = () => {
+      markdownLoading = false;
+      markdown = makeMarkdown();
+      if (!markdown) { script.remove(); return; }
+      if (pane.hidden || log.hidden || chatNotice) return;
+      const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 64;
+      paintTimeline(chatTurns());
+      if (stick) log.scrollTop = log.scrollHeight;
+    };
+    script.onerror = () => {
+      markdownLoading = false;
+      script.remove();
+    };
+    document.head.appendChild(script);
   }
   const pending = new Map<string, ChatTurn>(), expanded = new Map<string, boolean>();
   let available = false, configured = false, settingsRead: object | null = null, preparing: number | undefined;
@@ -699,6 +724,7 @@
     $('workspace').classList.toggle('agent-open', show);
     toggle.setAttribute('aria-expanded', String(show));
     if (show && restricted.hidden) {
+      loadMarkdown();
       settings.open = !available && (!conversation || conversation.chat.source === 'web');
       if (!active && remembered()) selectChat(remembered());
       else if (!active || !history.hidden) showHistory(true);

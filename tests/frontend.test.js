@@ -183,7 +183,7 @@ function harness(options = {}) {
     getElementById: get, createElement: tag => new Element(tag),
     createTextNode: textContent => ({textContent,nodeType:3}),
     createElementNS: (_, tag) => new Element(tag), querySelectorAll: () => [],
-    documentElement: new Element('html'), body: new Element('body'), events: {}, activeElement: null,
+    documentElement: new Element('html'), head: new Element('head'), body: new Element('body'), events: {}, activeElement: null,
     addEventListener(name, fn) { (this.events[name] ||= []).push(fn); },
     emit(name, event = {}) { for (const fn of this.events[name] || []) fn(event); },
     dispatchEvent(event) { this.emit(event.type, event); },
@@ -360,7 +360,9 @@ test('assistant uses literal text when the Markdown renderer is absent', async (
   h.take('/api/device-agent').resolve({available:true, configured:true, board_commands:true});
   await drain();
   const answer = '<strong>literal</strong>';
+  assert.equal(h.document.head.children.length, 0);
   h.agent.openArchive('literal-chat');
+  assert.equal(h.document.head.children[0].src, '/vendor/markdown-it/markdown-it.min.js');
   h.take('/api/device-agent/chats', request => request.url.includes('chat_id=literal-chat')).resolve({
     chat:{id:'literal-chat', source:'web'}, previous:'', turns:[{id:'literal-turn', message:'question', answer, state:'completed'}],
   });
@@ -370,6 +372,9 @@ test('assistant uses literal text when the Markdown renderer is absent', async (
   const message = reply.children.find(child => child.className === 'device-agent-markdown');
   assert.equal(message.firstChild.nodeValue, answer);
   assert.equal(message.getAttribute('data-i18n-ignore'), '');
+  h.get('device-agent-close').click();
+  h.get('b-device-agent').click();
+  assert.equal(h.document.head.children.length, 1, 'a pending renderer request is shared after reopening');
 });
 
 test('TitanX shows only the selected board in the case library and every slot in settings', async () => {
