@@ -14,7 +14,7 @@ from .board_maintenance import maintenance_for
 from .flash_store import AUDIT_EVENTS, FlashStore
 from .protocol import stock_os_id
 from .results import response
-from .tasks import TaskCancelled, TaskError
+from .tasks import RegistryOutcomeUnknown, TaskCancelled, TaskError
 from .transactions import TransactionError
 
 
@@ -227,6 +227,8 @@ class FlashActions:
             result = discovery.refresh()
             features = _flash_features(discovery.executor, discovery.argv)
             return response(200, dict(result, targets=[dict(target, **features) for target in result['targets']]))
+        except RegistryOutcomeUnknown:
+            return response(503, {'ok': False, 'error': 'USB discovery snapshot could not be confirmed'})
         except (TaskError, TransactionError, ValueError, OSError) as error:
             return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})
 

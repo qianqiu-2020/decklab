@@ -190,17 +190,22 @@ class Manager:
 
     def refresh_flash_presence(self):
         """Cache recent USB observations without changing UART connection state."""
+        registry_owner = getattr(getattr(self, 'tasks', None), 'registry_owner', None)
         if self.store is None:
-            return
-        with self.store.lock:
-            rows = self.store.db.execute('SELECT serial,document,seen,present FROM flash_targets').fetchall()
-            conflicts = {row['serial'] for row in self.store.db.execute('SELECT serial FROM identity_conflicts')}
+            if registry_owner is None:
+                return
+            rows = registry_owner.flash_observation('presence')
+            conflicts = set()
+        else:
+            with self.store.lock:
+                rows = self.store.db.execute('SELECT serial,document,seen,present FROM flash_targets').fetchall()
+                conflicts = {row['serial'] for row in self.store.db.execute('SELECT serial FROM identity_conflicts')}
         presence = {}
         ambiguous = set()
         now = time.time()
         from .usb_topology import flash_usb_path, usb_device
         for row in rows:
-            document = json.loads(row['document'])
+            document = row['document'] if registry_owner is not None else json.loads(row['document'])
             # A console echo of this attachment's link nonce names the board too.
             link = document.get('uart_link') or {}
             serial = row['serial'] or (link.get('serial') if link.get('state') == 'linked' else None)

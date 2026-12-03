@@ -18,6 +18,7 @@ VERSION = 1
 GUARDED_VERSION = 2
 MAX_REQUEST = 8192
 MAX_BOARD_STATE = 72 << 10
+MAX_FLASH_OBSERVATION = 128 << 10
 MAX_REPLY = (20 << 20) + 1
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
@@ -48,6 +49,17 @@ _ARTIFACT_ERRORS = {
           'artifact is owned by an active task', 'artifact ID already reserved'),
     413: ('invalid artifact direction or size', 'artifact quota exceeded'),
     503: ('insufficient free space for artifact',),
+}
+_FLASH_OBSERVATION_ERRORS = {
+    400: ('invalid USB flash target request',),
+    404: ('USB flash target not found',),
+    409: ('USB flash connection changed; detect the device again',
+          'multiple flashing devices occupy the same physical selector'),
+    413: ('USB flash target response too large',),
+    502: ('flashing discovery returned an invalid device list',
+          'flashing discovery returned an invalid USB selector',
+          'invalid flashing discovery attachment plan',
+          'flashing discovery attachment plan conflicts with stored identity'),
 }
 
 
@@ -250,7 +262,8 @@ class NativeRegistryOwner:
             frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
-        limit = MAX_BOARD_STATE if request['operation'] in ('board-state', 'board-identity', 'transfer-state') else MAX_REQUEST
+        limit = {'board-state': MAX_BOARD_STATE, 'board-identity': MAX_BOARD_STATE,
+                 'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION}.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -288,6 +301,8 @@ class NativeRegistryOwner:
                     self._abort()
                 status = reply['status']
                 if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
+                    raise TaskError(reply['detail'], status)
+                if operation == 'flash-observation' and reply.get('detail') in _FLASH_OBSERVATION_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
                                                     'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
@@ -339,6 +354,8 @@ class NativeRegistryOwner:
                     if task_id is not None and (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)):
                         self._abort()
                 elif operation == 'board-lease' and not self._lease_reply(reply, params['action']):
+                    self._abort()
+                elif operation == 'flash-observation' and mutates and not self._flash_snapshot_ack(reply, params):
                     self._abort()
                 return reply
             except TaskError as error:
@@ -484,6 +501,38 @@ class NativeRegistryOwner:
                                   or type(login['revision']) is not int):
             raise _unavailable()
         return login
+
+    def flash_observation(self, action, **params):
+        self._require_board_runtime()
+        mutates = action == 'snapshot'
+        reply = self._call('flash-observation', dict(params, action=action), mutates=mutates).get('flash_observation')
+        if mutates:
+            return reply['seen']
+        if isinstance(reply, dict):
+            if action == 'get' and reply.keys() == {'target'} and self._flash_row(reply['target']):
+                return reply['target']
+            if (action in ('recoverable', 'presence') and reply.keys() == {'targets'}
+                    and isinstance(reply['targets'], list) and all(map(self._flash_row, reply['targets']))):
+                return reply['targets']
+        raise _unavailable()
+
+    @staticmethod
+    def _flash_snapshot_ack(reply, params):
+        observation = reply.get('flash_observation')
+        if not isinstance(observation, dict) or observation.keys() != {'seen'}:
+            return False
+        seen = observation['seen']
+        return (isinstance(seen, list) and len(seen) == len(params['observed'])
+                and all(isinstance(value, str) and TASK_ID.fullmatch(value) for value in seen)
+                and len(set(seen)) == len(seen))
+
+    @staticmethod
+    def _flash_row(row):
+        return (isinstance(row, dict) and row.keys() == {'id', 'generation', 'serial', 'document', 'seen', 'present'}
+                and all(isinstance(row[key], str) and TASK_ID.fullmatch(row[key]) for key in ('id', 'generation'))
+                and (row['serial'] is None or isinstance(row['serial'], str))
+                and isinstance(row['document'], dict) and type(row['seen']) in (int, float)
+                and type(row['present']) is bool)
 
     def accept_board(self, **request):
         self._require_board_runtime()

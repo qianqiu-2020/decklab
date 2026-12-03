@@ -17,6 +17,7 @@ import (
 const RegistryProtocolVersion = 1
 const MaxRegistryRequestBytes = 8192
 const MaxBoardRegistryRequestBytes = 73728
+const maxFlashObservationRequestBytes = 128 << 10
 const registryRequestTimeout = 8 * time.Second
 
 var errRegistryFrame = errors.New("invalid registry request frame")
@@ -49,13 +50,14 @@ type registryReply struct {
 	Stopped          *bool  `json:"stopped,omitempty"`
 	IdentityConflict *bool  `json:"identity_conflict,omitempty"`
 	*boardLeaseReply
-	BoardMatch *boardRequestMatchReply `json:"-"`
-	Directory  *boardDirectoryReply    `json:"directory,omitempty"`
-	Identity   *boardIdentityReply     `json:"identity,omitempty"`
-	Activity   *stationActivity        `json:"activity,omitempty"`
-	Artifact   *artifactJournalReply   `json:"artifact_journal,omitempty"`
-	Usage      *boardUsageReply        `json:"board_usage,omitempty"`
-	Login      *boardSSHLogin          `json:"board_ssh_login,omitempty"`
+	BoardMatch       *boardRequestMatchReply `json:"-"`
+	Directory        *boardDirectoryReply    `json:"directory,omitempty"`
+	Identity         *boardIdentityReply     `json:"identity,omitempty"`
+	Activity         *stationActivity        `json:"activity,omitempty"`
+	Artifact         *artifactJournalReply   `json:"artifact_journal,omitempty"`
+	Usage            *boardUsageReply        `json:"board_usage,omitempty"`
+	Login            *boardSSHLogin          `json:"board_ssh_login,omitempty"`
+	FlashObservation *flashObservationReply  `json:"flash_observation,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -87,6 +89,7 @@ type boardRegistryHandlers struct {
 	recordTransfer func(context.Context, desktopActivity) (bool, error)
 	boardLogin     func(context.Context, string) (*boardSSHLogin, error)
 	usage          func(context.Context, boardUsageRequest) (boardUsageReply, error)
+	observeFlash   func(context.Context, flashObservationRequest) (flashObservationReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -184,6 +187,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			usage: func(ctx context.Context, request boardUsageRequest) (boardUsageReply, error) {
 				return boardUsage(ctx, conn, request)
 			},
+			observeFlash: func(ctx context.Context, request flashObservationRequest) (flashObservationReply, error) {
+				return observeFlashRegistry(ctx, conn, request)
+			},
 		}
 	}
 	if desktopEnabled && boardEnabled {
@@ -263,7 +269,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 	board *boardRegistryHandlers, recoverOperation func(context.Context, manualRecoveryRequest) (bool, error)) error {
 	frameLimit := MaxRegistryRequestBytes
 	if board != nil {
-		frameLimit = MaxBoardRegistryRequestBytes
+		frameLimit = maxFlashObservationRequestBytes
 	}
 	reader := bufio.NewReaderSize(input, frameLimit)
 	var previous uint64
@@ -279,8 +285,16 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			return errRegistryFrame
 		}
 		header, err := parseRegistryHeader(line)
-		largeBoardFrame := header.Operation == "board-state" || header.Operation == "board-identity" || header.Operation == "transfer-state"
-		if err != nil || header.Sequence <= previous || (len(line) > MaxRegistryRequestBytes && !largeBoardFrame) {
+		requestLimit := MaxRegistryRequestBytes
+		if board != nil {
+			switch header.Operation {
+			case "board-state", "board-identity", "transfer-state":
+				requestLimit = MaxBoardRegistryRequestBytes
+			case "flash-observation":
+				requestLimit = maxFlashObservationRequestBytes
+			}
+		}
+		if err != nil || header.Sequence <= previous || len(line) > requestLimit {
 			return errRegistryFrame
 		}
 		previous = header.Sequence
@@ -337,6 +351,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	switch header.Operation {
+	case "flash-observation":
+		var request struct {
+			registryHeader
+			flashObservationRequest
+		}
+		if board == nil || board.observeFlash == nil || decoder.Decode(&request) != nil {
+			return reply, nil
+		}
+		result, err := board.observeFlash(ctx, request.flashObservationRequest)
+		if err == nil {
+			reply.FlashObservation = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "artifact":
 		var request struct {
 			registryHeader
@@ -671,7 +698,8 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 	frame, err := json.Marshal(packet)
 	if err != nil || len(frame)+1 > MaxReceiptBytes {
 		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil ||
-			reply.Artifact != nil && reply.Artifact.Mutation {
+			reply.Artifact != nil && reply.Artifact.Mutation ||
+			reply.FlashObservation != nil && reply.FlashObservation.Seen != nil {
 			return errors.New("cannot acknowledge registry transition")
 		}
 		failure := readFailure(503, "task receipt unavailable")

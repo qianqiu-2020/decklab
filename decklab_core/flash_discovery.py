@@ -15,7 +15,7 @@ from .flash_runner import FlashBinding, BoardControl, SerialEndpoint
 from .flash_snapshot import plan_flash_snapshot
 from .models import Board
 from .storage import IdentityError
-from .tasks import TaskError
+from .tasks import RegistryOutcomeUnknown, TaskError
 from .uart_native import UartDiscoveryError, native_linux_download_ports
 
 
@@ -201,6 +201,7 @@ def _strong_serial(candidate):
 class FlashDiscovery:
     def __init__(self, manager, executor, argv=None):
         self.manager, self.store, self.executor = manager, manager.store, executor
+        self.registry_owner = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
         self.argv = tuple(argv) if argv is not None else executor_command()
         self.lock = manager.flash_discovery_lock if hasattr(manager, 'flash_discovery_lock') else threading.RLock()
 
@@ -222,6 +223,9 @@ class FlashDiscovery:
     def get(self, target_id, generation=None, require_present=True):
         if not isinstance(target_id, str) or not re.fullmatch(r'[0-9a-f]{24}', target_id):
             raise TaskError('USB flash target not found', 404)
+        if self.registry_owner is not None:
+            return self.registry_owner.flash_observation(
+                'get', target_id=target_id, generation=generation, require_present=require_present)
         with self.store.lock:
             row = self.store.db.execute('SELECT * FROM flash_targets WHERE id=?', (target_id,)).fetchone()
         if row is None:
@@ -249,11 +253,12 @@ class FlashDiscovery:
         link = row['document'].get('uart_link')
         if not link:
             return None
+        catalogue = self.manager.board_registry if self.registry_owner is not None else self.store
         result = {'state': link.get('state', ''), 'reason': link.get('reason', '')}
         for key in ('serial', 'usb_serial'):
             if link.get(key):
                 result[key] = link[key]
-                result[key.replace('serial', 'label')] = (self.store.get(link[key]) or {}).get('label', '')
+                result[key.replace('serial', 'label')] = (catalogue.get(link[key]) or {}).get('label', '')
         return result
 
     def switch_bindings(self, serial, connection_id):
@@ -287,7 +292,9 @@ class FlashDiscovery:
         with self.lock:
             try:
                 return self._refresh()
-            except (TaskError, ValueError, OSError) as error:
+            except RegistryOutcomeUnknown:
+                raise
+            except (TaskError, ValueError, OSError):
                 retained = self._recoverable_targets()
                 if retained:
                     return {'available': False, 'reason': 'USB discovery is unavailable; retained tasks can still be managed',
@@ -379,17 +386,21 @@ class FlashDiscovery:
 
     def _recoverable_targets(self, exclude=()):
         """Outstanding executions stay reachable even after their cable vanishes."""
-        with self.store.lock:
-            rows = self.store.db.execute('SELECT DISTINCT f.* FROM flash_targets f '
-                'JOIN task_flash_targets x ON x.target_id=f.id JOIN tasks t ON t.id=x.task_id '
-                "WHERE t.state IN ('queued','running') OR EXISTS "
-                '(SELECT 1 FROM flash_resource_holds h WHERE h.task_id=t.id) ORDER BY f.id').fetchall()
+        if self.registry_owner is not None:
+            rows = self.registry_owner.flash_observation('recoverable')
+        else:
+            with self.store.lock:
+                rows = self.store.db.execute('SELECT DISTINCT f.* FROM flash_targets f '
+                    'JOIN task_flash_targets x ON x.target_id=f.id JOIN tasks t ON t.id=x.task_id '
+                    "WHERE t.state IN ('queued','running') OR EXISTS "
+                    '(SELECT 1 FROM flash_resource_holds h WHERE h.task_id=t.id) ORDER BY f.id').fetchall()
         result = []
         for value in rows:
             if value['id'] in exclude:
                 continue
             row = dict(value)
-            row['document'] = json.loads(row['document'])
+            if self.registry_owner is None:
+                row['document'] = json.loads(row['document'])
             row['present'] = False
             target = self.public(row)
             target.update(supported=False,
@@ -440,6 +451,12 @@ class FlashDiscovery:
         return existing
 
     def _commit_snapshot(self, observed, candidates):
+        if self.registry_owner is not None:
+            return self.registry_owner.flash_observation('snapshot', observed=[
+                {'selector': _encoded(selector), 'mode': candidate.get('mode', 'unknown'),
+                 'link_speed': _link_speed(candidate)}
+                for selector, candidate in candidates
+            ])
         try:
             with self.store.lock, self.store.db:
                 # Keep the durable read, Go plan and writes in one transaction.

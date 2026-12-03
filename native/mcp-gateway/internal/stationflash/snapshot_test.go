@@ -11,20 +11,20 @@ func TestAttachmentLifecycle(t *testing.T) {
 	differentHash := strings.Repeat("b", 64)
 	priorID := strings.Repeat("1", 24)
 	priorGeneration := strings.Repeat("2", 24)
-	seen := observation{Endpoint: "1.4", Fingerprint: hash}
+	seen := Observation{Endpoint: "1.4", Fingerprint: hash}
 	for _, example := range []struct {
 		name  string
-		prior []storedTarget
+		prior []StoredTarget
 		reuse bool
 		oldID bool
 	}{
-		{"new", []storedTarget{}, false, false},
-		{"unchanged", []storedTarget{{seen, priorID, priorGeneration, true}}, true, true},
-		{"reattached", []storedTarget{{seen, priorID, priorGeneration, false}}, false, true},
-		{"replacement", []storedTarget{{observation{"1.4", differentHash}, priorID, priorGeneration, true}}, false, true},
+		{"new", []StoredTarget{}, false, false},
+		{"unchanged", []StoredTarget{{seen, priorID, priorGeneration, true}}, true, true},
+		{"reattached", []StoredTarget{{seen, priorID, priorGeneration, false}}, false, true},
+		{"replacement", []StoredTarget{{Observation{"1.4", differentHash}, priorID, priorGeneration, true}}, false, true},
 	} {
 		t.Run(example.name, func(t *testing.T) {
-			raw, err := json.Marshal(snapshot{Observed: []observation{seen}, Stored: example.prior})
+			raw, err := json.Marshal(Snapshot{Observed: []Observation{seen}, Stored: example.prior})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -32,9 +32,9 @@ func TestAttachmentLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var plan struct{ Attachments []attachment }
+			var plan struct{ Attachments []Attachment }
 			if err := json.Unmarshal(response, &plan); err != nil || len(plan.Attachments) != 1 {
-				t.Fatalf("invalid snapshot plan: %s (%v)", response, err)
+				t.Fatalf("invalid Snapshot plan: %s (%v)", response, err)
 			}
 			entry := plan.Attachments[0]
 			if entry.Reuse != example.reuse || (entry.ID == priorID) != example.oldID ||
@@ -42,20 +42,20 @@ func TestAttachmentLifecycle(t *testing.T) {
 				t.Fatalf("unexpected decision: %+v", entry)
 			}
 			if !targetID.MatchString(entry.ID) || !targetID.MatchString(entry.Generation) {
-				t.Fatalf("invalid attachment identity: %+v", entry)
+				t.Fatalf("invalid Attachment identity: %+v", entry)
 			}
 		})
 	}
 }
 
 func TestDuplicateSelectorReturnsNoPartialPlan(t *testing.T) {
-	observed := observation{Endpoint: "2.3.4", Fingerprint: strings.Repeat("3", 64)}
-	input, err := json.Marshal(snapshot{Observed: []observation{observed, observed}, Stored: []storedTarget{}})
+	observed := Observation{Endpoint: "2.3.4", Fingerprint: strings.Repeat("3", 64)}
+	input, err := json.Marshal(Snapshot{Observed: []Observation{observed, observed}, Stored: []StoredTarget{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	plan, err := Evaluate(input)
 	if err != nil || string(plan) != `{"error":"duplicate-selector"}` {
-		t.Fatalf("unexpected snapshot reply: %s (%v)", plan, err)
+		t.Fatalf("unexpected Snapshot reply: %s (%v)", plan, err)
 	}
 }
