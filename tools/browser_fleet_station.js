@@ -4,6 +4,52 @@ const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
 const path = require('node:path');
 
+async function checkTerminalObserver({origin, token, api, rpc, evaluate, click, wait, until}) {
+  // The project client already owns the terminal when the observer opens its receipt.
+  const {allocation} = await api('/allocations', {request_id:'browser-lease', capabilities:['ssh']});
+  const base = '/allocations/' + allocation.id;
+  const commands = base + '/commands';
+  const submit = (kind, args) => api(commands, {request_id:'browser-' + kind, kind, args});
+  const completed = command => until(async () => {
+    const row = (await api(commands + '/' + command.id)).command;
+    if (['queued', 'sent'].includes(row.status)) return false;
+    assert.equal(row.status, 'ok', JSON.stringify(row));
+    return true;
+  }, command.kind);
+  await until(async () => (await api(base)).allocation.state === 'active', 'activate the observer fixture lease');
+  assert.equal((await api(base)).allocation.serial, 'DEMO-002');
+  const {command: open} = await submit('terminal-open', {channel:'ssh'});
+  await completed(open);
+  const {session_id} = (await api(commands + '/' + open.id)).command.result;
+
+  await rpc('Page.navigate', {url:origin});
+  await wait('!!document.querySelector("#auth-form button") && document.readyState === "complete"', 'open the center');
+  await evaluate('document.querySelector("[name=token]").value=' + JSON.stringify(token));
+  await click('#auth-form button');
+  const receiptButton = `Array.from(document.querySelectorAll('#commands button')).find(b => b.textContent.includes(${JSON.stringify(open.id.slice(0, 8))}))`;
+  await wait('!!' + receiptButton, 'find the existing terminal receipt');
+  await evaluate(receiptButton + '.click()');
+  await wait('document.querySelector("#watch-terminal")?.hidden === false', 'offer continuous observation');
+  await click('#watch-terminal');
+  await wait('document.querySelector("#watch-output").textContent.includes("root@demo-k3:~#")', 'see the existing SSH prompt without entering a command');
+  const history = async () => (await api(commands)).commands;
+  await until(async () => (await history()).filter(row => row.kind === 'terminal-read' && row.status === 'ok').length >= 2,
+    'keep reading after the first output');
+  await click('#watch-terminal');
+  assert.equal(await evaluate('document.querySelector("#watch-terminal").getAttribute("aria-pressed")'), 'false');
+  const rows = await history();
+  assert.deepEqual(rows.filter(row => row.kind !== 'terminal-read').map(row => row.kind), ['terminal-open', 'claim']);
+  assert.deepEqual((await api('/allocations')).allocations.map(a => a.id), [allocation.id]);
+  for (const row of rows.filter(row => row.kind === 'terminal-read' && row.status === 'ok')) {
+    assert.equal((await api(commands + '/' + row.id)).command.result.session_id, session_id);
+  }
+
+  await completed((await submit('terminal-close', {session_id})).command);
+  await completed((await submit('release', {})).command);
+  assert.equal((await api(base)).allocation.state, 'released');
+  console.log('ok - center follows the existing lease and terminal with read operations only');
+}
+
 // Register through the workstation Web UI and verify which boards the real center receives.
 module.exports = async function checkFleetStation({address, profile, evaluate, rpc, until}) {
   const fixture = [
@@ -27,11 +73,13 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     const pane = '#settings-panel-fleet';
     const wait = (condition, label) => until(() => evaluate(condition), label);
     const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
-    const resources = async () => {
-      const response = await fetch(origin + '/api/fleet/resources', {headers:{Authorization:'Bearer ' + token}});
+    const api = async (route, body) => {
+      const response = await fetch(origin + '/api/fleet' + route, {method:body ? 'POST' : 'GET',
+        headers:{Authorization:'Bearer ' + token, 'Content-Type':'application/json'}, body:JSON.stringify(body)});
       assert.equal(response.status, 200);
-      return (await response.json()).resources;
+      return response.json();
     };
+    const resources = async () => (await api('/resources')).resources;
     const state = async () => (await fetch(address + 'api/fleet-node')).json();
     const apply = () => click(pane + ' button[type=submit]');
     const feedback = async text => {
@@ -77,6 +125,15 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
       const list = await resources();
       return list.length === 1 && list[0].serial === 'DEMO-002' && list[0].available && !list[0].paused;
     }, 'selected board is available in the scheduler');
+    await click('.settings-header button:last-child');
+    await wait('!document.querySelector(".settings-dialog")', 'close saved settings before visiting the center');
+    await checkTerminalObserver({origin, token, api, rpc, evaluate, click, wait, until});
+    await rpc('Page.navigate', {url:address});
+    await wait('document.querySelectorAll(".dev").length === 3', 'return to the registered workstation');
+    await click('#b-settings');
+    await wait('document.querySelector(".settings-dialog")?.open', 'open the saved sharing settings');
+    await click('#settings-tab-fleet');
+    await wait('document.querySelector("#settings-panel-fleet input[value=DEMO-002]")?.checked', 'restore the shared board context');
     await click(pane + ' form > label:first-of-type input');
     await apply();
     await until(async () => {
