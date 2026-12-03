@@ -6,7 +6,7 @@ from .agent_grants import GrantRevoked
 from .board_maintenance import check_local_attachment
 from .board_ownership import BoardInputOwnership
 from .native_desktop_tasks import NativeDesktopTaskStore
-from .tasks import RegistryUnavailable, TaskError
+from .tasks import BOARD_CONTROL_TASK_KINDS, RegistryUnavailable, TaskError
 from .transactions import TransactionError
 
 
@@ -144,7 +144,7 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
         return self.owner.match_board_request(actor, request_id, input_digest)
 
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
-                     request_id, input_digest, active, limit, closing):
+                     request_id, input_digest, active, limit, closing, *, offline=False):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
@@ -152,13 +152,14 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
                 raise TaskError('native board command requires one verified USB connection')
             port = resources[0].removeprefix('board-test-usb:')
-        elif kind not in ('serial-command', 'ssh-command') or resources:
+        elif kind not in ('serial-command', 'ssh-command', *BOARD_CONTROL_TASK_KINDS) or resources:
             raise TaskError('native serial task requires the board resource')
         check_local_attachment(self.ownership.manager, serial, actor, client_id)
+        attachment = {'offline': True} if offline else {}
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
                                        connection_id=connection_id, request_id=request_id, input_digest=input_digest,
                                        active=active, limit=limit, closing=closing,
-                                       usb_port=port, proof=self.ownership.proof())
+                                       usb_port=port, proof=self.ownership.proof(), **attachment)
 
     def update(self, task_id, *, result=None, outcome=None, progress=None):
         return self._state(task_id, 'update', result=result, outcome=outcome, progress=progress)
@@ -196,3 +197,22 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             document['error'] = 'board command failed'
         return self.owner.board_state(task_id, event, **{key: value for key, value in document.items()
                                                         if value is not None})
+
+
+class NativeControlTaskStore(NativeDesktopTaskStore):
+    def __init__(self, owner, board_store):
+        super().__init__(owner)
+        self.board_store = board_store
+
+    def update(self, task_id, *, result=None, outcome=None, progress=None):
+        return self._state(task_id, 'update', result=result, outcome=outcome, progress=progress)
+
+    def retain_cleanup_failure(self, task_id, _serial):
+        if not self._state(task_id, 'retain'):
+            raise TaskError('hardware task cleanup hold could not be retained', 409)
+
+    def _state(self, task_id, event, **document):
+        if event == 'issue':
+            document['proof'] = self.board_store.ownership.proof()
+        return self.owner.board_state(task_id, event, control=True,
+                                      **{key: value for key, value in document.items() if value is not None})

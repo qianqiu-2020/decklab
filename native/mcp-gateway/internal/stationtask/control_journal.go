@@ -1,0 +1,388 @@
+package stationtask
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+func controlTaskKind(kind string) bool {
+	switch kind {
+	case "hardware-reset", "hardware-power-on", "hardware-power-off", "hardware-enter-download", "hardware-flash":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateControlAttachment(ctx context.Context, tx *sql.Tx, serial, connection string, offline bool) error {
+	if !offline {
+		return boardValidateTarget(ctx, tx, serial, connection)
+	}
+	var registered int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM boards WHERE serial=?
+		AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=?)`, serial, serial).Scan(&registered)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &QueueFailure{409, "hardware target connection or identity changed"}
+	}
+	return err
+}
+
+func checkControlLease(ctx context.Context, tx *sql.Tx, serial, actor, client string, proof *boardLeaseProof, now float64) error {
+	if proof != nil {
+		return requireBoardLease(ctx, tx, serial, actor, client, proof, now)
+	}
+	row, expired, err := readBoardLease(ctx, tx, serial, now)
+	if err != nil || row == nil || row.State == "released" {
+		return err
+	}
+	if row.State == "recovery" {
+		denied := deniedBoardLease("lease-recovery")
+		if expired {
+			return &boardLeaseExpiry{denied}
+		}
+		return denied
+	}
+	return deniedBoardLease("input-owned")
+}
+
+type controlReceipt struct {
+	Provider     string `json:"provider"`
+	Observation  string `json:"observation"`
+	Unit         *int   `json:"unit"`
+	Slot         *int   `json:"slot"`
+	Controller   string `json:"controller"`
+	Driver       string `json:"driver"`
+	Acknowledged bool   `json:"acknowledged"`
+	DriverID     string `json:"driver_receipt_id"`
+}
+
+type controlResult struct {
+	Action        string         `json:"action"`
+	Control       controlReceipt `json:"control"`
+	ControlResult string         `json:"control_result"`
+	Duration      *int           `json:"duration_ms"`
+	Driver        string         `json:"driver"`
+	DriverID      string         `json:"driver_receipt_id"`
+	ExitCode      *int           `json:"exit_code"`
+	HTTPStatus    *int           `json:"http_status"`
+	OK            bool           `json:"ok"`
+	Provider      string         `json:"provider"`
+	Slot          *int           `json:"slot"`
+	Unit          *int           `json:"unit"`
+}
+
+var controlIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
+
+func readControlResult(raw json.RawMessage) (controlResult, bool) {
+	var result controlResult
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if len(raw) > 8192 || !canonicalRegistryFields(raw, "control") || dec.Decode(&result) != nil {
+		return result, false
+	}
+	r := result.Control
+	if r.Observation != "not-checked" || strings.ContainsFunc(r.Controller, unicode.IsControl) ||
+		utf8.RuneCountInString(r.Controller) > 2048 ||
+		(r.DriverID != "" && (!r.Acknowledged || r.Provider != "external" || !controlIdentifier.MatchString(r.DriverID))) ||
+		(result.ControlResult == "acknowledged") != r.Acknowledged ||
+		(!r.Acknowledged && result.ControlResult != "") {
+		return result, false
+	}
+	switch r.Provider {
+	case "external":
+		if r.Unit != nil || r.Slot == nil || *r.Slot < 1 || *r.Slot > 65536 ||
+			!controlIdentifier.MatchString(r.Driver) || r.Controller != "" {
+			return result, false
+		}
+	case "serial-relay":
+		if r.Unit == nil || *r.Unit < 1 || *r.Unit > 247 || r.Slot == nil || *r.Slot < 1 || *r.Slot > 65536 ||
+			r.Driver != "" || r.Controller != "" {
+			return result, false
+		}
+	case "home-assistant":
+		if r.Unit != nil || r.Driver != "" || (r.Slot != nil && (*r.Slot < 0 || *r.Slot > 65535)) {
+			return result, false
+		}
+	case "command", "bmc", "redfish":
+		if r.Unit != nil || r.Slot != nil || r.Driver != "" || r.Controller != "" {
+			return result, false
+		}
+	default:
+		return result, false
+	}
+	return result, true
+}
+
+func canonicalRegistryFields(raw json.RawMessage, nested string) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return false
+	}
+	for key, field := range fields {
+		if !canonicalRegistryField(key) || (key == nested && !canonicalRegistryFields(field, "")) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameControlBinding(before, after controlReceipt) bool {
+	before.Acknowledged, after.Acknowledged = false, false
+	before.DriverID, after.DriverID = "", ""
+	return reflect.DeepEqual(before, after)
+}
+
+func (value controlResult) completed(action string) bool {
+	receipt := value.Control
+	return value.OK && value.Action == action && receipt.Acknowledged &&
+		(value.Provider == "" || value.Provider == receipt.Provider) &&
+		(value.Driver == "" || value.Driver == receipt.Driver) &&
+		(value.DriverID == "" || value.DriverID == receipt.DriverID) &&
+		(value.Slot == nil || reflect.DeepEqual(value.Slot, receipt.Slot)) &&
+		(value.Unit == nil || reflect.DeepEqual(value.Unit, receipt.Unit)) &&
+		(value.ExitCode == nil || receipt.Provider == "command" && *value.ExitCode == 0) &&
+		(value.HTTPStatus == nil || receipt.Provider == "redfish" && *value.HTTPStatus >= 200 && *value.HTTPStatus < 300) &&
+		(value.Duration == nil || *value.Duration >= 0)
+}
+
+type controlProgress struct {
+	Phase  string        `json:"phase"`
+	Done   int           `json:"done"`
+	Total  int           `json:"total"`
+	Stages []controlStep `json:"stages"`
+}
+
+type controlStep struct {
+	Phase string `json:"phase"`
+	At    int64  `json:"at_ms"`
+}
+
+func validControlPhase(phase string) bool {
+	switch phase {
+	case "checking-board-control-target", "preparing-board-controller", "sending-board-control",
+		"board-controller-acknowledged", "board-control-finished":
+		return true
+	default:
+		return false
+	}
+}
+
+func validControlProgress(raw json.RawMessage) bool {
+	var p controlProgress
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if len(raw) > 4096 || dec.Decode(&p) != nil || !validControlPhase(p.Phase) || p.Done < 0 ||
+		p.Total < p.Done || len(p.Stages) > 16 {
+		return false
+	}
+	for _, step := range p.Stages {
+		if !validControlPhase(step.Phase) || step.At <= 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
+	invalid := &QueueFailure{400, "invalid hardware task transition"}
+	if !taskReceiptID.MatchString(req.TaskID) || req.ArtifactID != "" ||
+		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered)) ||
+		(req.Event != "issue" && req.Proof != nil) ||
+		(req.Progress != nil && (req.Event != "update" || req.Result != nil || req.Outcome != "")) {
+		return false, invalid
+	}
+	var after controlResult
+	if req.Result != nil {
+		var ok bool
+		after, ok = readControlResult(req.Result)
+		if !ok || (req.Event != "complete" && (after.OK || after.Action != "" || after.Provider != "" ||
+			after.Duration != nil || after.Driver != "" || after.DriverID != "" || after.ExitCode != nil ||
+			after.HTTPStatus != nil || after.Slot != nil || after.Unit != nil)) {
+			return false, invalid
+		}
+	}
+	if req.Progress != nil && !validControlProgress(req.Progress) {
+		return false, invalid
+	}
+	return boardTransaction(ctx, db, func(tx *sql.Tx) (bool, error) {
+		var row request
+		var actor, client, serial, connection, bindingJSON string
+		var saved sql.NullString
+		var cancelled bool
+		err := tx.QueryRowContext(ctx, `SELECT t.kind,t.state,t.actor,t.client_id,x.serial,x.connection_id,
+			d.document,t.result,t.cancel_requested FROM tasks t JOIN `+boardSingleTarget+`
+			JOIN flash_details d ON d.task_id=t.id WHERE t.id=?`, req.TaskID).
+			Scan(&row.Kind, &row.State, &actor, &client, &serial, &connection, &bindingJSON, &saved, &cancelled)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && !controlTaskKind(row.Kind) {
+			return false, &QueueFailure{404, "task not found"}
+		}
+		if err != nil {
+			return false, err
+		}
+		if row.State != "running" && (row.State != "queued" || req.Event != "fail") {
+			return false, nil
+		}
+		var binding boardTaskBinding
+		if json.Unmarshal([]byte(bindingJSON), &binding) != nil || !binding.valid(serial, row.Kind) {
+			return false, &QueueFailure{409, "hardware task requires original registry owner"}
+		}
+		value, err := readJournalResult(saved)
+		if err != nil {
+			return false, err
+		}
+		if req.Progress != nil {
+			_, err := tx.ExecContext(ctx, "UPDATE tasks SET progress=?,updated=? WHERE id=?",
+				string(req.Progress), desktopJournalTime(), req.TaskID)
+			return err == nil, err
+		}
+		var before controlReceipt
+		hasControl := value["control"] != nil
+		if hasControl && json.Unmarshal(value["control"], &before) != nil {
+			return false, invalid
+		}
+		if req.Result != nil && hasControl && (!sameControlBinding(before, after.Control) ||
+			before.Acknowledged && !after.Control.Acknowledged || before.DriverID != "" && before.DriverID != after.Control.DriverID) {
+			return false, &QueueFailure{409, "hardware controller receipt changed"}
+		}
+		action := strings.TrimPrefix(row.Kind, "hardware-")
+		state, outcome := row.State, journalOutcome(value)
+		now := desktopJournalTime()
+		var terminal, release bool
+		var audit, message string
+		switch req.Event {
+		case "issue":
+			if cancelled {
+				return false, &QueueFailure{409, "task cancelled"}
+			}
+			if !hasControl || req.Result != nil || req.Outcome != "" || binding.Issued || binding.ControlCleanupFailed || outcome != "not-issued" {
+				return false, &QueueFailure{409, "hardware task cannot be dispatched again"}
+			}
+			if binding.LeaseID == "" && req.Proof != nil || binding.LeaseID != "" &&
+				(req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision) {
+				return false, deniedBoardLease("stale-lease")
+			}
+			if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline); err != nil {
+				return false, err
+			}
+			if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
+				return false, err
+			}
+			var held int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM flash_resource_holds
+				WHERE resource=? AND task_id=? AND state='active'`, "board:"+serial, req.TaskID).Scan(&held)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, &QueueFailure{423, "hardware task no longer owns its board"}
+			}
+			if err != nil {
+				return false, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE flash_details SET document=json_set(document,
+				'$.board_dispatch_issued',json('true')) WHERE task_id=?`, req.TaskID); err != nil {
+				return false, err
+			}
+			outcome = "issued"
+			value["cleanup_confirmed"] = json.RawMessage("false")
+		case "update":
+			switch req.Outcome {
+			case "acknowledged":
+				if outcome != "issued" || req.Result == nil || !after.Control.Acknowledged {
+					return false, invalid
+				}
+				outcome = "acknowledged"
+			case "unknown":
+				if !binding.Issued || req.Result != nil {
+					return false, invalid
+				}
+				outcome = "unknown"
+			case "":
+				if req.Result == nil || (!hasControl && after.Control.Acknowledged) ||
+					(hasControl && before.Acknowledged != after.Control.Acknowledged) {
+					return false, invalid
+				}
+				if !hasControl {
+					audit = "hardware-start"
+					// A supervisor interruption before the provider returns cannot
+					// prove that its preparation process relinquished its handles.
+					value["cleanup_confirmed"] = json.RawMessage("false")
+				}
+			default:
+				return false, invalid
+			}
+		case "retain":
+			if req.Result != nil || req.Outcome != "" {
+				return false, invalid
+			}
+			value["cleanup_confirmed"] = json.RawMessage("false")
+			if _, err := tx.ExecContext(ctx, `UPDATE flash_details SET document=json_set(document,
+				'$.control_cleanup_failed',json('true')) WHERE task_id=?`, req.TaskID); err != nil {
+				return false, err
+			}
+		case "complete":
+			if req.Result == nil || req.Outcome != "" || outcome != "acknowledged" || !before.Acknowledged ||
+				binding.ControlCleanupFailed || !after.completed(action) {
+				return false, &QueueFailure{409, "hardware task has no matching controller acknowledgement"}
+			}
+			terminal, release = true, true
+			state, audit = "completed", "hardware-complete"
+			value["cleanup_confirmed"] = json.RawMessage("true")
+		case "fail":
+			if req.Result != nil || req.Outcome != "" {
+				return false, invalid
+			}
+			terminal = true
+			release = !binding.Issued && !binding.ControlCleanupFailed
+			if release {
+				value["cleanup_confirmed"] = json.RawMessage("true")
+			}
+			state, audit = "failed", "hardware-stopped"
+			if req.Cancelled {
+				state = "cancelled"
+			}
+			if binding.Issued {
+				outcome, message = "unknown", "board control outcome unknown; inspect the original task and board before another action"
+			} else {
+				message = "board control preflight failed; no control request sent"
+			}
+		default:
+			return false, invalid
+		}
+		if req.Result != nil {
+			var received map[string]json.RawMessage
+			if err := json.Unmarshal(req.Result, &received); err != nil {
+				return false, invalid
+			}
+			for key, field := range received {
+				value[key] = field
+			}
+		}
+		value["_task_outcome"] = json.RawMessage(strconv.Quote(outcome))
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE tasks SET state=?,result=?,updated=?,error=? WHERE id=?",
+			state, string(encoded), now, message, req.TaskID); err != nil {
+			return false, err
+		}
+		if audit != "" {
+			if err := boardLeaseEvent(ctx, tx, boardLeaseRequest{Serial: serial, Actor: actor}, now, audit, action); err != nil {
+				return false, err
+			}
+		}
+		if terminal {
+			if err := finishBoardHolds(ctx, tx, req.TaskID, now, release); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+}

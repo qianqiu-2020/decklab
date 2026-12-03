@@ -25,6 +25,10 @@ func boardCommandKind(kind string) bool {
 	return remoteBoardCommand(kind) || kind == serialBoardTask
 }
 
+func boundBoardTaskKind(kind string) bool {
+	return boardCommandKind(kind) || controlTaskKind(kind)
+}
+
 func remoteBoardCommand(kind string) bool {
 	return kind == adbBoardTask || kind == sshBoardTask
 }
@@ -51,6 +55,7 @@ type boardAdmission struct {
 	Kind    string           `json:"kind"`
 	USBPort string           `json:"usb_port"`
 	Proof   *boardLeaseProof `json:"proof"`
+	Offline bool             `json:"offline,omitempty"`
 }
 
 type boardRequestMatch struct {
@@ -64,15 +69,18 @@ type boardTransition struct {
 	Proof      *boardLeaseProof `json:"proof"`
 	Progress   json.RawMessage  `json:"progress"`
 	ArtifactID string           `json:"artifact_id"`
+	Control    bool             `json:"control,omitempty"`
 }
 
 type boardTaskBinding struct {
-	Attempt       string `json:"attempt_id"`
-	LeaseID       string `json:"board_lease_id"`
-	LeaseRevision int64  `json:"board_lease_generation"`
-	USBPort       string `json:"usb_port"`
-	Issued        bool   `json:"board_dispatch_issued,omitempty"`
-	InputArtifact string `json:"board_input_artifact,omitempty"`
+	Attempt              string `json:"attempt_id"`
+	LeaseID              string `json:"board_lease_id"`
+	LeaseRevision        int64  `json:"board_lease_generation"`
+	USBPort              string `json:"usb_port"`
+	Issued               bool   `json:"board_dispatch_issued,omitempty"`
+	InputArtifact        string `json:"board_input_artifact,omitempty"`
+	Offline              bool   `json:"offline,omitempty"`
+	ControlCleanupFailed bool   `json:"control_cleanup_failed,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -90,12 +98,15 @@ func validBoardUSBPort(port, serial string) bool {
 
 func validBoardCommandPort(kind, port, serial string) bool {
 	return remoteBoardCommand(kind) && validBoardUSBPort(port, serial) ||
-		(kind == serialBoardTask || kind == sshBoardTask) && port == ""
+		(kind == serialBoardTask || kind == sshBoardTask || controlTaskKind(kind)) && port == ""
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
-	return requestIDPattern.MatchString(binding.Attempt) && boardLeaseID.MatchString(binding.LeaseID) &&
-		binding.LeaseRevision > 0 && validBoardCommandPort(kind, binding.USBPort, serial) &&
+	leaseBound := boardLeaseID.MatchString(binding.LeaseID) && binding.LeaseRevision > 0
+	control := controlTaskKind(kind)
+	return requestIDPattern.MatchString(binding.Attempt) &&
+		(leaseBound || control && binding.LeaseID == "" && binding.LeaseRevision == 0) &&
+		(control || !binding.Offline && !binding.ControlCleanupFailed) && validBoardCommandPort(kind, binding.USBPort, serial) &&
 		(binding.InputArtifact == "" || kind == serialBoardTask && artifactID.MatchString(binding.InputArtifact))
 }
 
@@ -147,7 +158,7 @@ func matchBoardRequest(ctx context.Context, db *sql.Conn, needle boardRequestMat
 	if err != nil {
 		return nil, err
 	}
-	if !boardCommandKind(kind) || subtle.ConstantTimeCompare([]byte(digest), []byte(needle.InputDigest)) != 1 {
+	if !boundBoardTaskKind(kind) || subtle.ConstantTimeCompare([]byte(digest), []byte(needle.InputDigest)) != 1 {
 		return nil, boardRequestConflict()
 	}
 	return &id, nil
@@ -166,7 +177,8 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	if err := validateDesktopAdmission(req.desktopAdmission); err != nil {
 		return desktopAdmissionResult{}, err
 	}
-	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) {
+	control := controlTaskKind(req.Kind)
+	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !control {
 		return desktopAdmissionResult{}, &QueueFailure{400, "invalid board task kind or USB port"}
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (reply desktopAdmissionResult, err error) {
@@ -194,7 +206,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		case "busy":
 			return reply, &QueueFailure{429, "too many active tasks"}
 		}
-		if err := boardValidateTarget(ctx, tx, req.Serial, req.ConnectionID); err != nil {
+		if err := validateControlAttachment(ctx, tx, req.Serial, req.ConnectionID, req.Offline); err != nil {
 			return reply, err
 		}
 		client := req.ClientID
@@ -202,7 +214,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			client = ""
 		}
 		now := desktopJournalTime()
-		if err := requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now); err != nil {
+		if control {
+			if err := checkControlLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now); err != nil {
+				return reply, err
+			}
+		} else if err := requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now); err != nil {
 			return reply, err
 		}
 		var desktopPending bool
@@ -229,8 +245,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 				return reply, err
 			}
 		}
-		binding, err := json.Marshal(boardTaskBinding{Attempt: req.RequestID, LeaseID: req.Proof.ID,
-			LeaseRevision: req.Proof.Generation, USBPort: req.USBPort})
+		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline}
+		if req.Proof != nil {
+			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
+		}
+		binding, err := json.Marshal(accepted)
 		if err != nil {
 			return reply, err
 		}
@@ -413,6 +432,9 @@ func sameBoardReceipt(previous, current json.RawMessage) bool {
 }
 
 func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
+	if req.Control {
+		return changeControlTask(ctx, db, req)
+	}
 	invalid := &QueueFailure{400, "invalid board task transition"}
 	if !taskReceiptID.MatchString(req.TaskID) || utf8.RuneCountInString(req.Error) > 2048 ||
 		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered)) ||
@@ -721,7 +743,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			var binding boardTaskBinding
 			stationTask := desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
 			if !stationTask {
-				if !boardCommandKind(row.Kind) || !metadata.Valid || !serial.Valid || serial.String == "" ||
+				if !boundBoardTaskKind(row.Kind) || !metadata.Valid || !serial.Valid || serial.String == "" ||
 					json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String, row.Kind) {
 					return 0, &QueueFailure{409, "other unfinished tasks require the original registry owner"}
 				}
@@ -731,7 +753,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 			row.Outcome = journalOutcome(value)
-			if boardCommandKind(row.Kind) {
+			if boundBoardTaskKind(row.Kind) {
 				row.CleanupConfirmed = boardCleanup(value)
 			}
 			plan, err := decide(row)
@@ -745,7 +767,8 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
 			release := remoteBoardCommand(row.Kind) && plan.Hold == "release" && (!binding.Issued || confirmed) ||
-				row.Kind == serialBoardTask && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued")
+				row.Kind == serialBoardTask && (confirmed || !binding.Issued && binding.InputArtifact == "" && row.Outcome == "not-issued") ||
+				controlTaskKind(row.Kind) && !binding.Issued && row.CleanupConfirmed == nil && row.Outcome == "not-issued"
 			pending = append(pending, recovery{id, string(encoded), release})
 		}
 		if err := rows.Err(); err != nil {

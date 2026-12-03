@@ -24,10 +24,11 @@ from .api_contract import FILE_TRANSFER_CHANNELS, OUTCOMES
 _OUTCOME_FIELD = '_task_outcome'
 FILE_TRANSFER_TASK_KINDS = ('file-copy', 'file-upload', 'file-download')
 BOARD_COMMAND_TASK_KINDS = ('adb-command', 'ssh-command', 'serial-command')
+BOARD_CONTROL_TASK_KINDS = ('hardware-reset', 'hardware-power-on', 'hardware-power-off',
+                            'hardware-enter-download', 'hardware-flash')
 TASK_ID = re.compile(r'[0-9a-f]{24}')
 DISCRETE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy', 'file-upload',
-                       'file-download', 'hardware-reset', 'hardware-power-on',
-                       'hardware-power-off', 'hardware-enter-download', 'hardware-flash')
+                       'file-download', *BOARD_CONTROL_TASK_KINDS)
 
 
 class TaskError(ValueError):
@@ -1117,19 +1118,24 @@ class TaskManager:
 
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
-                    target_id=None, target_generation=None, tracks_outcome=False):
+                    target_id=None, target_generation=None, tracks_outcome=False, offline=False):
         native = self.registry_owner is not None
-        if native and (not self.registry_owner.supports_board or kind not in BOARD_COMMAND_TASK_KINDS
+        control = kind in BOARD_CONTROL_TASK_KINDS
+        if native and (not self.registry_owner.supports_board or (kind not in BOARD_COMMAND_TASK_KINDS and not control)
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):
             raise TaskError('board task requires a runner and maintenance coordinator')
         with self._lock:
             self._check_actor(actor)
+            context_store = self.store
             if native:
                 run = self._execution_runner(run, actor, client_id)
+                if control:
+                    from .native_board_tasks import NativeControlTaskStore
+                    context_store = NativeControlTaskStore(self.registry_owner, self.store)
                 task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
-                    request_id, input_digest, len(self._active), self.max_active, self._closing)
+                    request_id, input_digest, len(self._active), self.max_active, self._closing, offline=offline)
                 if replayed:
                     return self.store.get(task_id)
             else:
@@ -1147,7 +1153,7 @@ class TaskManager:
                     self.store.create_board(kind, actor, client_id, serial, request_id, input_digest,
                         details if details is not None else {}, selected, connection_id,
                         target_id=target_id, target_generation=target_generation, task_id=task_id)
-            context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
+            context = TaskContext(task_id, context_store, lambda: self._check_actor(actor), tracks_outcome)
             worker = (threading.Thread(target=self._run, args=(context, run), daemon=True) if native else
                       threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True))
             self._active[task_id] = (context, worker)
@@ -1155,7 +1161,7 @@ class TaskManager:
                 worker.start()
             except Exception:
                 self._active.pop(task_id)
-                self._record_failure(task_id, 'worker could not start', False, False)
+                self._record_failure(task_id, 'worker could not start', False, False, store=context.store)
                 if not native:
                     maintenance.release(task_id, confirmed=True, active_only=True)
                 raise

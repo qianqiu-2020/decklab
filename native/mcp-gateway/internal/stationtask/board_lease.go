@@ -234,7 +234,9 @@ func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID
 			SELECT 1 FROM task_flash_targets t JOIN flash_targets f ON f.id=t.target_id
 			WHERE t.task_id=h.task_id AND (f.serial=? OR f.serial IS NULL OR f.serial='')
 		)) AND NOT (h.task_id=? AND h.state='active' AND h.resource=? AND EXISTS (
-			SELECT 1 FROM tasks t WHERE t.id=h.task_id AND t.kind='serial-command' AND t.state='running'
+			SELECT 1 FROM tasks t WHERE t.id=h.task_id AND t.state='running'
+			AND t.kind IN ('serial-command','hardware-reset','hardware-power-on','hardware-power-off',
+				'hardware-enter-download','hardware-flash')
 		)))`, "board:"+serial, serial, serialTaskID, "board:"+serial).Scan(&held)
 	if err != nil {
 		return err

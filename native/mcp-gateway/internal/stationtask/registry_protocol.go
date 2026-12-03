@@ -239,7 +239,7 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		switch {
 		case kind == desktopTaskKind && desktopEnabled:
 		case transferTaskKind(kind) && desktopEnabled && boardEnabled:
-		case boardCommandKind(kind) && boardEnabled:
+		case boundBoardTaskKind(kind) && boardEnabled:
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
 				return false, err
 			}

@@ -65,11 +65,11 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		}
 		var binding boardTaskBinding
 		switch {
-		case boardCommandKind(snapshot.Kind) && allowBoard:
+		case boundBoardTaskKind(snapshot.Kind) && allowBoard:
 			// Legacy serial commands have no native dispatch document, but
 			// their single exact board hold still supports explicit recovery.
 			if !serial.Valid || serial.String == "" ||
-				(remoteBoardCommand(snapshot.Kind) && !metadata.Valid) ||
+				(snapshot.Kind != serialBoardTask && !metadata.Valid) ||
 				(metadata.Valid && (json.Unmarshal([]byte(metadata.String), &binding) != nil ||
 					!binding.valid(serial.String, snapshot.Kind))) {
 				return false, missing

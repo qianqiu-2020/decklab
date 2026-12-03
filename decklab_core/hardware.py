@@ -296,6 +296,7 @@ class HardwareOperation:
         from .board_control import record_control_outcome
         device = self.device
         transactions = transactions_for(device)
+        native = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None
         receipt = {'provider': self.command.provider, 'observation': 'not-checked'}
         if self.command.provider == 'serial-relay':
             receipt.update(unit=self.command.unit, slot=self.command.slot)
@@ -322,15 +323,22 @@ class HardwareOperation:
         def outcome(value):
             if value == 'issued':
                 check()
-            record_control_outcome(context, value, receipt)
+            if native and value == 'acknowledged':
+                receipt['acknowledged'] = True
+                context.store.update(context.id, outcome=value,
+                                     result={'control': receipt, 'control_result': value})
+                context.stage('board-controller-acknowledged')
+            else:
+                record_control_outcome(context, value, receipt)
         slots = getattr(self.manager, 'control_slots', None)
         guard = slots.using(self.serial, self.action, self.command) if slots else nullcontext()
         with guard, transactions.actor_scope(self.actor, self.client_id), \
-                transactions.task_scope(context.cancelled, self.connection, self.stop), \
+                transactions.task_scope(context.cancelled, self.connection, self.stop, task_id=context.id), \
                 transactions.begin('hardware-' + self.action, self.command.timeout + 1,
                                    require_open=False, exclusive_board=True) as lease:
             check()
-            self.manager.store.event(self.serial, self.actor, 'hardware-start', self.action)
+            if not native:
+                self.manager.store.event(self.serial, self.actor, 'hardware-start', self.action)
             context.stage('preparing-board-controller')
             try:
                 if self.resolve_flash_target:
@@ -360,13 +368,15 @@ class HardwareOperation:
                     receipt['driver_receipt_id'] = result['driver_receipt_id']
                     context.store.update(context.id, result={'control': receipt, 'control_result': 'acknowledged'})
                 check()
-                self.manager.store.event(self.serial, self.actor, 'hardware-complete', self.action)
+                if not native:
+                    self.manager.store.event(self.serial, self.actor, 'hardware-complete', self.action)
                 context.stage('board-control-finished', done=1, total=1)
                 output = dict(result, ok=True, action=self.action, control=receipt)
                 if receipt.get('acknowledged'):
                     output['control_result'] = 'acknowledged'
             except Exception as error:
-                self.manager.store.event(self.serial, self.actor, 'hardware-stopped', self.action)
+                if not native:
+                    self.manager.store.event(self.serial, self.actor, 'hardware-stopped', self.action)
                 if isinstance(error, TransactionError) and error.code == 'cancelled':
                     raise TaskCancelled('hardware operation cancelled; outcome may be partial') from error
                 raise

@@ -1,0 +1,154 @@
+//go:build decklab_registry_slice
+
+package stationtask
+
+import (
+	"database/sql"
+	"encoding/json"
+	"testing"
+)
+
+const mockControlPrepared = `{"control":{"provider":"command","observation":"not-checked"}}`
+const mockControlAck = `{"control":{"provider":"command","observation":"not-checked","acknowledged":true},"control_result":"acknowledged"}`
+const mockControlComplete = `{"control":{"provider":"command","observation":"not-checked","acknowledged":true},"control_result":"acknowledged","action":"reset","ok":true,"exit_code":0}`
+
+func prepareControlTask(t *testing.T, conn *sql.Conn, req boardAdmission) (string, func(event, result, outcome string) (bool, error)) {
+	t.Helper()
+	id := claimBoardJournalTask(t, conn, req)
+	transition := func(event, result, outcome string) (bool, error) {
+		change := boardTransition{Control: true, desktopTransition: desktopTransition{
+			TaskID: id, Event: event, Outcome: outcome,
+		}}
+		if result != "" {
+			change.Result = json.RawMessage(result)
+		}
+		if event == "issue" {
+			change.Proof = req.Proof
+		}
+		return changeBoard(t.Context(), conn, change)
+	}
+	if changed, err := transition("update", mockControlPrepared, ""); err != nil || !changed {
+		t.Fatalf("cannot save hardware preflight: %v", err)
+	}
+	return id, transition
+}
+
+func assertControlRecord(t *testing.T, conn *sql.Conn, id, state, outcome, hold string) {
+	t.Helper()
+	var gotState, gotOutcome string
+	var gotHold sql.NullString
+	err := conn.QueryRowContext(t.Context(), `SELECT state,json_extract(result,'$._task_outcome'),
+		(SELECT state FROM flash_resource_holds WHERE task_id=?) FROM tasks WHERE id=?`, id, id).
+		Scan(&gotState, &gotOutcome, &gotHold)
+	if err != nil || gotState != state || gotOutcome != outcome || gotHold.String != hold {
+		t.Fatalf("unexpected hardware task outcome or hold: %q/%q/%q, %v", gotState, gotOutcome, gotHold.String, err)
+	}
+}
+
+func TestNativeControlAcknowledgementReleasesOnlyOriginalHold(t *testing.T) {
+	conn, req := boardJournalFixture(t)
+	req.Kind, req.USBPort = "hardware-reset", ""
+	noProof := req
+	noProof.Proof = nil
+	_, err := acceptBoard(t.Context(), conn, noProof)
+	checkDesktopFailure(t, err, 423)
+
+	id, change := prepareControlTask(t, conn, req)
+	_, err = change("complete", mockControlComplete, "")
+	checkDesktopFailure(t, err, 409)
+	_, err = mutateBoardLease(t.Context(), conn, boardLeaseRequest{Action: "serial-access", Actor: "service", Serial: req.Serial})
+	checkDesktopFailure(t, err, 423)
+	if _, err = mutateBoardLease(t.Context(), conn, boardLeaseRequest{
+		Action: "serial-access", Actor: "service", Serial: req.Serial, TaskID: id,
+	}); err != nil {
+		t.Fatalf("original hardware runner blocked by its own hold: %v", err)
+	}
+	for _, step := range [][3]string{
+		{"issue", "", ""},
+		{"update", mockControlAck, "acknowledged"},
+		{"complete", mockControlComplete, ""},
+	} {
+		if changed, err := change(step[0], step[1], step[2]); err != nil || !changed {
+			t.Fatalf("control transition %q not recorded: %v", step[0], err)
+		}
+		if step[0] == "issue" {
+			_, err = change("issue", "", "")
+			checkDesktopFailure(t, err, 409)
+		}
+	}
+	assertControlRecord(t, conn, id, "completed", "acknowledged", "")
+	replay, err := acceptBoard(t.Context(), conn, req)
+	if err != nil || !replay.Replayed || replay.TaskID != id {
+		t.Fatalf("hardware operation not replayed as same receipt: %+v %v", replay, err)
+	}
+	var audits int
+	err = conn.QueryRowContext(t.Context(), `SELECT count(*) FROM events
+		WHERE serial=? AND detail='reset' AND action IN ('hardware-start','hardware-complete')`, req.Serial).Scan(&audits)
+	if err != nil || audits != 2 {
+		t.Fatalf("hardware audit entries missing: %d %v", audits, err)
+	}
+}
+
+func TestNativeControlKeepsInterruptedAndFailedCleanupFenced(t *testing.T) {
+	for _, scenario := range []struct {
+		name, event, state, outcome, hold string
+	}{
+		{"clean-preflight", "fail", "failed", "not-issued", ""},
+		{"failed-preflight-cleanup", "retain", "failed", "not-issued", "recovery"},
+		{"lost-receipt", "issue", "failed", "unknown", "recovery"},
+		{"restart-during-preflight", "restart", "interrupted", "not-issued", "recovery"},
+		{"restart-after-issue", "issue-restart", "interrupted", "unknown", "recovery"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			conn, req := boardJournalFixture(t)
+			req.Kind, req.USBPort = "hardware-reset", ""
+			id, change := prepareControlTask(t, conn, req)
+			switch scenario.event {
+			case "retain", "issue", "issue-restart":
+				event := scenario.event
+				if event == "issue-restart" {
+					event = "issue"
+				}
+				if changed, err := change(event, "", ""); err != nil || !changed {
+					t.Fatalf("transition %q: %v", event, err)
+				}
+			}
+			if scenario.state == "interrupted" {
+				if changed, err := RecoverBoard(t.Context(), conn); err != nil || changed != 1 {
+					t.Fatalf("hardware restart outcome: %d %v", changed, err)
+				}
+			} else if changed, err := change("fail", "", ""); err != nil || !changed {
+				t.Fatalf("hardware failure not recorded: %v", err)
+			}
+			assertControlRecord(t, conn, id, scenario.state, scenario.outcome, scenario.hold)
+			if scenario.hold == "" {
+				return
+			}
+			var updated float64
+			if err := conn.QueryRowContext(t.Context(), "SELECT updated FROM tasks WHERE id=?", id).Scan(&updated); err != nil {
+				t.Fatal(err)
+			}
+			request := manualRecoveryRequest{TaskID: id, Actor: "web", ExpectedUpdated: &updated, Stopped: true, Reason: "confirmed stopped"}
+			if changed, err := recoverSupportedOperation(t.Context(), conn, request, false, true); err != nil || !changed {
+				t.Fatalf("original hardware hold not recoverable: %v", err)
+			}
+			assertControlRecord(t, conn, id, scenario.state, scenario.outcome, "")
+		})
+	}
+}
+
+func TestNativeOfflineControlRejectsIdentityConflictAndDoesNotRequireNewLease(t *testing.T) {
+	conn, req := boardJournalFixture(t)
+	req.Kind, req.USBPort, req.Proof, req.Offline = "hardware-power-on", "", nil, true
+	req.ConnectionID = "offline-fixture-connection"
+	if _, err := conn.ExecContext(t.Context(), "UPDATE board_input_owners SET state='released'"); err != nil {
+		t.Fatal(err)
+	}
+	id, change := prepareControlTask(t, conn, req)
+	if _, err := conn.ExecContext(t.Context(), "INSERT INTO identity_conflicts (serial) VALUES (?)", req.Serial); err != nil {
+		t.Fatal(err)
+	}
+	_, err := change("issue", "", "")
+	checkDesktopFailure(t, err, 409)
+	assertControlRecord(t, conn, id, "running", "not-issued", "active")
+}

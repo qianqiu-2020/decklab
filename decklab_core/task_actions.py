@@ -1,10 +1,11 @@
 """Async operation adapters; all hardware work still uses DeviceActions."""
 import re
+import secrets
 from .actions import DeviceActions, validate_identify_request
 from .results import response
 from .api_contract import BASE_TASK_KINDS
 from .board_links import task_handler
-from .tasks import BOARD_COMMAND_TASK_KINDS, FILE_TRANSFER_TASK_KINDS, TaskCancelled, TaskError
+from .tasks import BOARD_COMMAND_TASK_KINDS, BOARD_CONTROL_TASK_KINDS, FILE_TRANSFER_TASK_KINDS, TaskCancelled, TaskError
 from .transactions import transactions_for, TransactionError
 from .transfer_tasks import TransferCopy, TransferFile
 from .file_transfer import TransferError
@@ -35,6 +36,7 @@ class TaskActions:
             kind = payload.get('kind')
             reader = self._receipt_reader()
             transfer = kind in FILE_TRANSFER_TASK_KINDS
+            native_control = False
             if reader is not None:
                 writer = getattr(self.tasks, 'registry_owner', None)
                 board_task = kind in BOARD_COMMAND_TASK_KINDS and getattr(writer, 'supports_board', False)
@@ -43,8 +45,10 @@ class TaskActions:
                                      and getattr(writer, 'supports_board', False))
                 if storage_inventory and actor != 'web':
                     raise TaskError('USB storage inventory requires the web owner', 403)
-                if reader is not writer or not (board_task or storage_inventory
-                                                  or transfer and getattr(writer, 'supports_transfer', False)):
+                native_control = (kind in BOARD_CONTROL_TASK_KINDS and getattr(writer, 'supports_board', False)
+                                  and payload.get('resolve_flash_target', False) is False)
+                if reader is not writer or not (board_task or storage_inventory or native_control
+                                                 or transfer and getattr(writer, 'supports_transfer', False)):
                     raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:
                 raise TaskError('unsupported task kind')
@@ -66,6 +70,8 @@ class TaskActions:
                 return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
             self.tasks._check_actor(actor)
             request_id, input_digest = payload.get('request_id'), None
+            if native_control and request_id is None:
+                request_id = secrets.token_hex(16)
             recovery_boot = None
             if 'recover_from' in payload:
                 from .board_cases import BOOT_ID
@@ -141,8 +147,14 @@ class TaskActions:
                 if 'wiring_revision' in payload and payload['wiring_revision'] != (
                         operation.book.wiring(source_serial) or {}).get('revision', ''):
                     raise TaskError('接线已更新，请重新打开电源与启动并核对槽位', 409)
-                task = self.tasks.start(kind, actor, client,
-                    [{'serial': source_serial, 'connection_id': connection}], operation.run, **submission)
+                if native_control:
+                    if payload.get('serial', source_serial) != source_serial:
+                        raise TaskError('hardware target connection or identity changed', 409)
+                    task = self.tasks.start_board(kind, actor, client, source_serial, operation.run,
+                                                  connection_id=connection, offline=not device.present, **submission)
+                else:
+                    task = self.tasks.start(kind, actor, client,
+                        [{'serial': source_serial, 'connection_id': connection}], operation.run, **submission)
                 return response(202, {'ok': True, 'task': task})
             if kind in ('file-upload', 'file-download'):
                 operation = TransferFile(self.manager, device, actor, client,
