@@ -77,9 +77,12 @@ class NativeBoardOwnership(BoardInputOwnership):
         fields = {}
         with self.manager.tasks._lock:
             board = self.manager.boards.get(serial)
-            device = board.connection if board is not None else None
-            if device is None or not device.present or device.stop.is_set():
-                raise self._error('执行占用需要当前在线板卡', 'not-found', 404)
+            device = self._claim_target(board)
+            if device is None:
+                raise self._error('执行占用需要当前在线板卡或已核实的管理网络设备', 'not-found', 404)
+            detached = not device.present
+            if detached:
+                fields['management_id'] = board.record['info']['management_id']
             if fleet_claim is not None:
                 if connection_id != device.connection_id:
                     raise self._error('分配目标连接已变化', 'stale-lease', 409)
@@ -90,11 +93,26 @@ class NativeBoardOwnership(BoardInputOwnership):
                 if fleet_claim is None:
                     raise self._error(str(error), 'busy', error.status) from error
                 fields['local_busy'] = True
-            if (board.connection is not device or not device.present or device.stop.is_set()
+            if (self._claim_target(board) is not device or detached != (not device.present)
                     or fleet_claim is not None and connection_id != device.connection_id):
                 raise self._error('分配目标连接已变化', 'stale-lease', 409)
             lease = self._lease('claim', serial, actor, client_id, ttl=ttl, connection_id=device.connection_id, **fields)
         return {'ok': True, **lease}
+
+    def _claim_target(self, board):
+        if board is None:
+            return None
+        device = board.connection
+        if device is not None and device.present and not device.stop.is_set():
+            return device
+        # A Redfish-only resource has a stable registry identity and an
+        # offline Web view, but it never acquires a UART connection identity.
+        facts = board.record['info']
+        management = self.manager.management_status.get(board.serial, {})
+        if (device is None and facts.get('serial_source') == 'redfish' and facts.get('management_id')
+                and management.get('reachable') is True and management.get('resource_id') == facts['management_id']):
+            return board.history
+        return None
 
     def renew(self, serial, actor, client_id, proof, ttl=300):
         return {'ok': True, **self._lease('renew', serial, actor, client_id, proof=self._proof(proof), ttl=self._ttl(ttl))}

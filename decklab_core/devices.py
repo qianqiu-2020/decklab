@@ -179,10 +179,10 @@ class Manager:
                         board.record['info'].get('management_id') != target.resource_id):
                     status.update(reachable=False, actions=[], power_state='Unknown',
                                   error='configured Redfish system no longer matches the registered board')
-                if status['reachable'] and self.store and serial not in self.boards:
+                if status['reachable'] and self.board_registry is not None and board is None:
                     info = {'serial': serial, 'serial_source': 'redfish', 'identity_status': 'confirmed',
                             'management_id': target.resource_id}
-                    record = self.store.bind(info, '', '')
+                    record = self.board_registry.bind(info, '', '')
                     self.boards[serial] = Board(record)
                 self.management_status[serial] = status
         finally:

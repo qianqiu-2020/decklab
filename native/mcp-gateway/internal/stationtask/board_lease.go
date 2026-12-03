@@ -18,6 +18,7 @@ type boardLeaseRequest struct {
 	Action             string                   `json:"action"`
 	Serial             string                   `json:"serial"`
 	ConnectionID       string                   `json:"connection_id"`
+	ManagementID       string                   `json:"management_id,omitempty"`
 	Actor              string                   `json:"actor"`
 	ClientID           string                   `json:"client_id"`
 	TTL                int                      `json:"ttl"`
@@ -129,6 +130,10 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 	}
 	if req.Action == "claim" && (req.ConnectionID == "" || req.Proof != nil) {
 		return &QueueFailure{400, "invalid execution lease target"}
+	}
+	if req.ManagementID != "" && (req.Action != "claim" || len(req.ManagementID) > 256 ||
+		strings.ContainsFunc(req.ManagementID, func(ch rune) bool { return ch < 32 })) {
+		return &QueueFailure{400, "invalid management identity"}
 	}
 	if allocation := req.FleetClaim; allocation != nil &&
 		(req.Action != "claim" || !strings.HasPrefix(req.Actor, "fleet/") ||
@@ -275,6 +280,11 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 	if req.Action == "status" {
 		return reply, nil
 	}
+	if req.ManagementID != "" {
+		if err := validateBoardLeaseClaimTarget(ctx, tx, req); err != nil {
+			return boardLeaseReply{}, err
+		}
+	}
 	if req.FleetClaim != nil {
 		replayed, found, err := replayFleetBoardLease(ctx, tx, req, row, now)
 		if found || err != nil {
@@ -299,12 +309,14 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 	}
 	switch req.Action {
 	case "claim":
-		if err := desktopValidateTarget(ctx, tx, req.ConnectionID, req.Serial); err != nil {
-			var failure *QueueFailure
-			if errors.As(err, &failure) && failure.Status == 409 {
-				return boardLeaseReply{}, &QueueFailure{409, "board connection identity changed"}
+		if req.ManagementID == "" {
+			if err := desktopValidateTarget(ctx, tx, req.ConnectionID, req.Serial); err != nil {
+				var failure *QueueFailure
+				if errors.As(err, &failure) && failure.Status == 409 {
+					return boardLeaseReply{}, &QueueFailure{409, "board connection identity changed"}
+				}
+				return boardLeaseReply{}, err
 			}
-			return boardLeaseReply{}, err
 		}
 		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
 			return boardLeaseReply{}, err
@@ -344,6 +356,20 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 		return boardLeaseReply{}, releaseBoardLease(ctx, tx, req, row, now)
 	}
 	return reply, nil
+}
+
+func validateBoardLeaseClaimTarget(ctx context.Context, tx *sql.Tx, req boardLeaseRequest) error {
+	var registered int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM boards b WHERE b.serial=?
+		AND json_extract(b.info,'$.serial_source')='redfish'
+		AND json_extract(b.info,'$.identity_status')='confirmed'
+		AND json_extract(b.info,'$.management_id')=?
+		AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=b.serial)`,
+		req.Serial, req.ManagementID).Scan(&registered)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &QueueFailure{409, "board management identity changed"}
+	}
+	return err
 }
 
 func replayFleetBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row *boardLeaseRow,

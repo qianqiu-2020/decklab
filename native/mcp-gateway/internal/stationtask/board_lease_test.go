@@ -94,6 +94,33 @@ func boardLeaseFixture(t *testing.T) (*sql.Conn, boardLeaseRequest) {
 		Actor: board.Actor, ClientID: board.ClientID, TTL: 30}
 }
 
+func TestBoardLeaseForRegisteredRedfishDoesNotInventUARTAttachment(t *testing.T) {
+	conn, req := boardLeaseFixture(t)
+	if _, err := conn.ExecContext(t.Context(), "ALTER TABLE boards ADD COLUMN info TEXT"); err != nil {
+		t.Fatal(err)
+	}
+	identity := `{"serial_source":"redfish","identity_status":"confirmed","management_id":"redfish:fixture-asset"}`
+	if _, err := conn.ExecContext(t.Context(), "UPDATE boards SET info=? WHERE serial=?", identity, req.Serial); err != nil {
+		t.Fatal(err)
+	}
+	req.ConnectionID = "offline-view-fixture"
+	_, err := mutateBoardLease(t.Context(), conn, req)
+	checkDesktopFailure(t, err, 409)
+	req.ManagementID = "redfish:another-fixture"
+	_, err = mutateBoardLease(t.Context(), conn, req)
+	checkDesktopFailure(t, err, 409)
+	req.ManagementID = "redfish:fixture-asset"
+	lease, err := mutateBoardLease(t.Context(), conn, req)
+	if err != nil || lease.InputOwner == nil || lease.InputOwner.Serial != req.Serial || lease.ExecutionLease == nil {
+		t.Fatalf("Redfish lease did not bind the registered identity: %+v %v", lease.InputOwner, err)
+	}
+	var fabricated int
+	if err := conn.QueryRowContext(t.Context(), "SELECT count(*) FROM connection_identities WHERE connection_id=?",
+		req.ConnectionID).Scan(&fabricated); err != nil || fabricated != 0 {
+		t.Fatalf("Redfish lease fabricated a UART attachment: %d %v", fabricated, err)
+	}
+}
+
 func TestBoardLeasePersistsRecoveryAndAuditsWithoutProof(t *testing.T) {
 	conn, req := boardLeaseFixture(t)
 	claimed, err := mutateBoardLease(t.Context(), conn, req)
