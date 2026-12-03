@@ -46,6 +46,7 @@ type registryReply struct {
 	Changed  *bool  `json:"changed,omitempty"`
 	TaskID   string `json:"task_id,omitempty"`
 	Replayed *bool  `json:"replayed,omitempty"`
+	Stopped  *bool  `json:"stopped,omitempty"`
 	*boardLeaseReply
 	BoardMatch *boardRequestMatchReply `json:"-"`
 }
@@ -55,8 +56,9 @@ type boardRequestMatchReply struct {
 }
 
 type desktopRegistryHandlers struct {
-	accept func(context.Context, desktopAdmission) (desktopAdmissionResult, error)
-	change func(context.Context, desktopTransition) (bool, error)
+	accept  func(context.Context, desktopAdmission) (desktopAdmissionResult, error)
+	change  func(context.Context, desktopTransition) (bool, error)
+	stopped func(context.Context, string) (bool, error)
 }
 
 type boardRegistryHandlers struct {
@@ -109,6 +111,9 @@ func ServeDesktopRegistry(ctx context.Context, input io.Reader, output io.Writer
 		},
 		change: func(ctx context.Context, request desktopTransition) (bool, error) {
 			return changeDesktop(ctx, conn, request)
+		},
+		stopped: func(ctx context.Context, actor string) (bool, error) {
+			return actorStopped(ctx, conn, actor)
 		},
 	})
 }
@@ -252,6 +257,22 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			return reply, nil
 		}
 		reply.ReceiptReply = query(ctx, req.ReceiptQuery)
+	case "actor-stopped":
+		var req struct {
+			registryHeader
+			Actor string `json:"actor"`
+		}
+		if desktop == nil || desktop.stopped == nil || decoder.Decode(&req) != nil ||
+			req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 {
+			return reply, nil
+		}
+		stopped, err := desktop.stopped(ctx, req.Actor)
+		if err != nil {
+			reply.ReceiptReply = readFailure(503, "task registry unavailable")
+			return reply, nil
+		}
+		reply.Stopped = &stopped
+		reply.ReceiptReply = ReceiptReply{Status: 200}
 	case "claim", "cancel":
 		var req registryMutation
 		if decoder.Decode(&req) != nil || utf8.RuneCountInString(req.Actor) > 80 ||

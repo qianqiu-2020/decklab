@@ -133,3 +133,28 @@ func TestDesktopSQLiteRecoveryFencesOtherUnfinishedKinds(t *testing.T) {
 		t.Fatalf("unexpected recovery: %s %s %s %s %v", state, reason, outcome, foreignHold, err)
 	}
 }
+
+func TestRegistryActorStoppedRequiresWorkerAndRecoveryClearance(t *testing.T) {
+	conn, _ := desktopFixture(t)
+	ctx := t.Context()
+	steps := []struct {
+		statement string
+		stopped   bool
+	}{
+		{"INSERT INTO tasks (id,kind,actor,state,result) VALUES ('other','desktop-input','other','running','{}')", true},
+		{"INSERT INTO tasks (id,kind,actor,state,result) VALUES ('target','desktop-input','revoked','running','{}')", false},
+		{`UPDATE tasks SET state='interrupted',result='{"cleanup_confirmed":false}' WHERE id='target'`, false},
+		{`UPDATE tasks SET result='{"cleanup_confirmed":false,"recovery_confirmation":{"confirmed_stopped":true}}' WHERE id='target'`, true},
+		{"INSERT INTO tasks (id,kind,actor,state,result) VALUES ('old','flash','revoked','failed','{}')", true},
+		{"INSERT INTO flash_resource_holds VALUES ('old-board','old','recovery',0)", false},
+		{"DELETE FROM flash_resource_holds WHERE task_id='old'", true},
+	}
+	for _, step := range steps {
+		if _, err := conn.ExecContext(ctx, step.statement); err != nil {
+			t.Fatal(err)
+		}
+		if stopped, err := actorStopped(ctx, conn, "revoked"); err != nil || stopped != step.stopped {
+			t.Fatalf("after %s: stopped = %v, %v; want %v", step.statement, stopped, err, step.stopped)
+		}
+	}
+}

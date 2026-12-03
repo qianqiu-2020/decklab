@@ -28,6 +28,20 @@ func (q *QueueFailure) Error() string { return q.Detail }
 
 var ErrJournalConnection = errors.New("task journal connection must close")
 
+// A stopped task can still require confirmed cleanup before its actor's
+// resources may be reused. Include historical holds from every task kind.
+func actorStopped(ctx context.Context, conn *sql.Conn, actor string) (bool, error) {
+	var active bool
+	err := conn.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM tasks WHERE actor=? AND
+			(state IN ('queued','running') OR (
+				json_extract(result,'$.cleanup_confirmed')=0 AND
+				COALESCE(json_extract(result,'$.recovery_confirmation.confirmed_stopped'),0)!=1)))
+		OR EXISTS (SELECT 1 FROM flash_resource_holds h JOIN tasks t ON t.id=h.task_id
+			WHERE t.actor=? AND h.state IN ('active','recovery'))`, actor, actor).Scan(&active)
+	return err == nil && !active, err
+}
+
 // VerifyRegistry checks the on-disk identity without changing the schema.
 // Both shipped WAL layout versions are supported.
 func VerifyRegistry(ctx context.Context, db *sql.Conn) error {

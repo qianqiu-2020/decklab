@@ -1198,12 +1198,11 @@ class TaskManager:
 
     def actor_stopped(self, actor):
         """Do not acknowledge revoke while any actor worker/cleanup remains active."""
-        if self.registry_owner is not None:
-            # The narrow runtime cannot yet certify all historical board holds.
-            return False
         with self._lock:
             if any(self.store.get(task_id)['actor'] == actor for task_id in self._active):
                 return False
+            if self.registry_owner is not None:
+                return self.registry_owner.actor_stopped(actor)
             with self.store.store.lock:
                 held = self.store.store.db.execute(
                     'SELECT 1 FROM flash_resource_holds h JOIN tasks t ON t.id=h.task_id '

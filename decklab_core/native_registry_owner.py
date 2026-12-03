@@ -264,6 +264,8 @@ class NativeRegistryOwner:
                         self._abort()
                 elif operation in ('claim', 'cancel', 'desktop-state', 'board-state') and type(reply.get('changed')) is not bool:
                     self._abort()
+                elif operation == 'actor-stopped' and type(reply.get('stopped')) is not bool:
+                    self._abort()
                 elif operation == 'match-board-request':
                     task_id = reply.get('task_id')
                     if task_id is not None and (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)):
@@ -314,6 +316,11 @@ class NativeRegistryOwner:
         if self._runtime != 'desktop' or not self._runtime_taken:
             raise _unavailable()
         return self._call('desktop-state', dict(document, task_id=task_id, event=event), mutates=True)['changed']
+
+    def actor_stopped(self, actor):
+        if not self._runtime_taken:
+            raise _unavailable()
+        return self._call('actor-stopped', {'actor': actor})['stopped']
 
     def _require_board_runtime(self):
         if self._runtime != 'board' or not self._runtime_taken:
