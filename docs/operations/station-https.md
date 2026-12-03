@@ -14,6 +14,27 @@
 
 已有 ingress-nginx 的组织可以用[工位路由模板](../../packaging/kubernetes/station-https/ingress-nginx.yaml.example)连到集群之外的工位。每台工位使用自己的域名、Service、EndpointSlice 和上游 CA 引用。入口证书可沿用组织网关已有的同域证书。已有通配 DNS 时，按组织流程分配新的主机名即可，Ingress 仍须配置该主机名和证书。清单中的域名、地址、端口、命名空间、IngressClass 和 Secret 名称都要替换为实际值。[无 selector 的 Kubernetes Service](https://kubernetes.io/docs/concepts/services-networking/service/#services-without-selectors) · [Ingress 上游证书校验](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#backend-certificate-authentication)
 
+使用[工位路由生成工具](../../tools/render_station_ingress.py)可以从同一组参数生成审批材料。先确认
+工位域名归属和入口证书的 Secret。在能连到工位的网关网络运行以下命令。
+
+```sh
+python3 tools/render_station_ingress.py \
+  --namespace decklab --name decklab-station --public-host station.example.test \
+  --upstream-ip 192.0.2.21 --upstream-port 8444 \
+  --upstream-name station-node.example.test --upstream-ca station-upstream-ca.pem \
+  --entry-secret organization-ingress-tls --output station-route --check-upstream
+```
+
+生成目录包含 `ingress.json`、`station.env` 和 `routes.json`。清单只引用现有入口证书，包含一份
+只存工位公开 CA 的上游 Secret。将 `station.env` 的单行地址合入原工位配置，或把同一地址填入
+网页的「工位对外地址」。`routes.json` 给出浏览器和 MCP 的同源地址。工位 `decklab-access`
+按运行中 Web 的同一配置生成浏览器登录链接。工具仅在指定新目录生成材料，不连接 Kubernetes。
+
+`--check-upstream` 要求工位以所选证书和名称建立 TLS，并为匿名访问返回 DeckLab 的认证验证响应。
+只有通过才生成材料。若需提前准备，可省略该参数先审阅清单，连通性准备好后仍须通过下面的验收。
+获准部署时只应用生成的 `ingress.json`，然后从远端验证外部地址。若更换 IPv4/IPv6 类型，先由网关
+管理员规划原 Service 的调整，再重新检查路由和证书。
+
 启用组织路由前，先从工位本机确认 `/api/access` 的 `open_access` 为 `false`。已有局域网代理占用 8443 时，工位可把原生 HTTPS 监听设为 8444。只向网关放行该端口。从 ingress 控制器所在的网络运行[上游验收工具](../../tools/check_station_https.py)。为 `--upstream-ip` 填工位地址，为 `--upstream-name` 填 Ingress 的 `proxy-ssl-name`，为 `--ca-file` 提供配置中 `ca.crt` 的公开 CA。位置参数使用工位对外的完整 HTTPS 地址。
 
 ```sh
