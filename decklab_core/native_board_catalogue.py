@@ -77,6 +77,12 @@ class NativeBoardCatalogue:
             result[row['kind'], row['name']] = row['alias']
         return result
 
+    def set_log_alias(self, serial, kind, name, alias):
+        reply = self.owner.board_identity('set-log-alias', serial=serial,
+                                          archive_alias=dict(kind=kind, name=name, alias=alias))
+        if reply.get('changed') is not True:
+            raise RegistryOutcomeUnknown(None, 'set-log-alias')
+
     def _write(self, action, **fields):
         try:
             return self.owner.board_identity(action, **fields)

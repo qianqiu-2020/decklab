@@ -25,7 +25,7 @@ from .maintenance import disk_status, diagnostic_summary, usb_serial_warnings
 from .task_actions import TaskActions
 from .board_links import task_handler
 from .artifact_actions import ArtifactActions, body_limit
-from .tasks import TaskError
+from .tasks import RegistryOutcomeUnknown, TaskError
 from .flash_tasks import FlashActions
 from .request_json import load_object
 from .terminal_backend import screen_for, terminal_payload
@@ -662,7 +662,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             staging = (route in ('/api/artifact-create', '/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
                        and not payload.get('target_id') and payload.get('prepare_image') is not True)
             if not board_lease and not desktop and not staging and route not in (
-                    '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke'):
+                    '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
+                    '/api/log-alias'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -812,6 +813,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 with self.manager.lock:
                     result = self._archives().set_alias(d, payload)
                 return self._json(result.status, result.payload)
+            except RegistryOutcomeUnknown:
+                return self._json(503, {'error': '日志别名保存结果未知，请先刷新日志列表核对',
+                                        'code': 'log-alias-outcome-unknown'})
+            except TaskError as error:
+                return self._json(error.status, {'error': str(error)})
             except sqlite3.Error:
                 return self._json(503, {'error': '保存日志别名失败'})
         if (route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'

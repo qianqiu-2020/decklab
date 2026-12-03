@@ -23,6 +23,7 @@ type boardIdentityRequest struct {
 	OldSerial          string                   `json:"old_serial"`
 	ConflictResolution *boardConflictResolution `json:"conflict_resolution"`
 	SourceEvent        string                   `json:"source_event"`
+	ArchiveAlias       *boardArchiveAlias       `json:"archive_alias"`
 }
 
 type boardConflictResolution struct {
@@ -87,8 +88,15 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 			return &QueueFailure{400, "invalid board identification event"}
 		}
 	case "record-adb-path":
+	case "set-log-alias":
+		if !validArchiveAlias(req.ArchiveAlias) {
+			return &QueueFailure{400, "无效的日志别名"}
+		}
 	default:
 		return &QueueFailure{400, "invalid board identity action"}
+	}
+	if req.ArchiveAlias != nil && req.Action != "set-log-alias" {
+		return &QueueFailure{400, "无效的日志别名请求"}
 	}
 	if resolve := req.ConflictResolution; resolve != nil {
 		if req.Action != "bind" || resolve.Serial != req.Serial || resolve.Actor != "web" || resolve.DetectedAt <= 0 {
@@ -349,6 +357,10 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
 				VALUES(?,?,?,?,?)`, req.Serial, now, actor, event, string(detail))
+			changed := err == nil
+			reply.Changed = &changed
+		case "set-log-alias":
+			err = saveArchiveAlias(ctx, tx, req.Serial, *req.ArchiveAlias)
 			changed := err == nil
 			reply.Changed = &changed
 		}

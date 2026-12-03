@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode/utf8"
 )
 
 type boardRegistryRecord struct {
@@ -130,6 +131,31 @@ func lookupArchiveAliases(ctx context.Context, conn *sql.Conn, serial string) (*
 		aliases = append(aliases, item)
 	}
 	return &aliases, rows.Err()
+}
+
+func validArchiveAlias(item *boardArchiveAlias) bool {
+	return item != nil && (item.Kind == "file" || item.Kind == "boot") && validDirectoryKey(&item.Name) &&
+		utf8.RuneCountInString(item.Alias) <= 80 &&
+		!strings.ContainsFunc(item.Alias, func(ch rune) bool { return ch < 32 || (ch >= 127 && ch <= 159) })
+}
+
+func saveArchiveAlias(ctx context.Context, tx *sql.Tx, serial string, item boardArchiveAlias) error {
+	if item.Alias == "" {
+		_, err := tx.ExecContext(ctx, "DELETE FROM log_aliases WHERE serial=? AND kind=? AND name=?",
+			serial, item.Kind, item.Name)
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO log_aliases(serial,kind,name,alias)
+		SELECT serial,?,?,? FROM boards WHERE serial=?
+		ON CONFLICT(serial,kind,name) DO UPDATE SET alias=excluded.alias`, item.Kind, item.Name, item.Alias, serial)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err == nil && count == 0 {
+		return &QueueFailure{404, "找不到该板卡"}
+	}
+	return err
 }
 
 func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirectoryRequest) (boardDirectoryReply, error) {

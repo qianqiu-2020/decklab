@@ -134,7 +134,8 @@ class ArchiveQueries:
         if not known or device.serial != serial:
             return response(404, {'error': '找不到该日志'})
         alias = alias.strip()
-        self.manager.store.set_log_alias(serial, kind, name, alias)
+        registry = getattr(self.manager, 'board_registry', None) or self.manager.store
+        registry.set_log_alias(serial, kind, name, alias)
         return response(200, {'alias': alias})
 
     def _query(self, action, params, d, allow_connection_history=True, actor='web'):

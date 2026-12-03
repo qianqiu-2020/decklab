@@ -28,6 +28,7 @@ func boardIdentityFixture(t *testing.T) *sql.Conn {
 		"PRAGMA foreign_keys=ON",
 		"CREATE TABLE boards(serial TEXT PRIMARY KEY,label TEXT UNIQUE,info,first_seen,last_seen,last_path,last_dev)",
 		"CREATE TABLE identity_conflicts(serial TEXT PRIMARY KEY,detected)",
+		"CREATE TABLE log_aliases(serial REFERENCES boards(serial) ON UPDATE CASCADE ON DELETE CASCADE,kind,name,alias,PRIMARY KEY(serial,kind,name))",
 		"CREATE TABLE attachment_labels(port TEXT PRIMARY KEY,label)",
 		"CREATE TABLE connection_identities(connection_id TEXT PRIMARY KEY,serial REFERENCES boards(serial),identified)",
 		"CREATE TABLE events(id INTEGER PRIMARY KEY,serial REFERENCES boards(serial),ts,actor,action,detail)",
@@ -154,6 +155,38 @@ func TestBoardIdentityConflictAndPromotionPreserveHistory(t *testing.T) {
 	if err := conn.QueryRowContext(ctx, "SELECT serial FROM task_targets").Scan(&historical); err != nil ||
 		historical != old.Serial {
 		t.Fatalf("promotion rewrote the historical task target: %q %v", historical, err)
+	}
+}
+
+func TestArchiveAliasWritesAreVisibleInOriginalRegistry(t *testing.T) {
+	conn := boardIdentityFixture(t)
+	ctx := t.Context()
+	serial, name := "FIXTURE-ALIAS", "serial-20260401.log"
+	if _, err := mutateBoardIdentity(ctx, conn, boardIdentityRequest{
+		Action: "bind", Serial: serial, Info: json.RawMessage(`{"serial":"FIXTURE-ALIAS"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	change := boardIdentityRequest{Action: "set-log-alias", Serial: serial,
+		ArchiveAlias: &boardArchiveAlias{Kind: "file", Name: name, Alias: "夜间记录"}}
+	for _, want := range []string{"夜间记录", "重命名", "", ""} {
+		change.ArchiveAlias.Alias = want
+		result, err := mutateBoardIdentity(ctx, conn, change)
+		if err != nil || result.Changed == nil || !*result.Changed {
+			t.Fatalf("save alias %q = %+v, %v", want, result, err)
+		}
+		aliases, err := lookupArchiveAliases(ctx, conn, serial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == "" && len(*aliases) != 0 || want != "" &&
+			(len(*aliases) != 1 || (*aliases)[0] != *change.ArchiveAlias) {
+			t.Fatalf("read alias %q = %+v", want, *aliases)
+		}
+	}
+	change.ArchiveAlias.Alias = "line\nfeed"
+	if _, err := mutateBoardIdentity(ctx, conn, change); err == nil {
+		t.Fatal("accepted control character in archive alias")
 	}
 }
 

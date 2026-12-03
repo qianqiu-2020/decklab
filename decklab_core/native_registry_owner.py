@@ -38,7 +38,7 @@ _BOARD_IDENTITY_ERRORS = frozenset((
     '标签已被其他设备使用', '冲突记录已变化，请重新识别并确认',
     '档案不存在，无法核实冲突归属', '候选档案或 EEPROM 正式身份不满足自动迁移条件',
     '开发板刷机维护占用尚未释放，不能修改身份', 'invalid board identity document',
-    'invalid board attachment path', 'invalid connection identity',
+    'invalid board attachment path', 'invalid connection identity', '无效的日志别名', '无效的日志别名请求',
 ))
 _ARTIFACT_ERRORS = {
     400: ('invalid artifact registry request', 'invalid artifact filename', 'invalid artifact task',
@@ -301,7 +301,9 @@ class NativeRegistryOwner:
                         'task recovery resources changed', 'fleet allocation deadline passed')
                     known_identity = (operation == 'board-identity' and status in (400, 409)
                                       and isinstance(detail, str) and detail in _BOARD_IDENTITY_ERRORS)
-                    if not (known_input or known_conflict or known_identity):
+                    missing_alias_board = (operation == 'board-identity' and params.get('action') == 'set-log-alias'
+                                           and status == 404 and detail == '找不到该板卡')
+                    if not (known_input or known_conflict or known_identity or missing_alias_board):
                         detail = _ERRORS[status]
                     raise TaskError(detail, status)
                 if status == 429 and operation in ('accept-desktop', 'accept-board'):
