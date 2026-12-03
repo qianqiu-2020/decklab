@@ -96,6 +96,8 @@ Element.prototype.title = '';
 Element.prototype.onchange = null;
 Element.prototype.onkeydown = null;
 Element.prototype.oninput = null;
+Element.prototype.onpaste = null;
+Element.prototype.onblur = null;
 Element.prototype.readOnly = false;
 
 function harness(options = {}) {
@@ -1697,10 +1699,10 @@ test('a present adapter whose collector is not reading can still request a scope
 
 test('closing the panel cancels late paste and rescue effects', async () => {
   const h = await setup(); h.select('A');
-  h.get('b-paste').click(); const paste = h.document.body.children.at(-1);
+  h.get('b-paste').click(); const paste = h.document.body.children.at(-1).firstChild;
   h.get('b-rescue').click(); const rescue = h.take('/api/rescue');
   h.get('b-close').click();
-  paste.emit('paste', { clipboardData: { getData: () => 'old clipboard' }, preventDefault() {} });
+  paste.emit('paste', { type:'paste', clipboardData: { getData: () => 'old clipboard' }, preventDefault() {} });
   rescue.resolve({ ok: false, recovered: false, note: 'not recovered' }); await drain();
   assert.equal(h.sends().length, 0);
   assert.equal(h.requests.filter(r => r.url === '/api/rescue').length, 1);
@@ -1754,9 +1756,9 @@ test('both paste entry points preserve Vim indentation with keyboard passthrough
     let destination = h.document;
     if (toolbar) {
       h.get('b-paste').click();
-      destination = h.document.body.children.at(-1);
+      destination = h.document.body.children.at(-1).firstChild;
     }
-    destination.emit('paste', {clipboardData:{getData:()=> 'one\r\n\t  two\n\nthree'},
+    destination.emit('paste', {type:'paste', clipboardData:{getData:()=> 'one\r\n\t  two\n\nthree'},
       preventDefault(){}, stopPropagation(){}});
     term.data('ordinary keyboard input');
     await drain();
@@ -1843,11 +1845,44 @@ test('right-click clipboard fallback accepts native paste and never sends the ol
   const h = await setup();
   h.select('A');
   h.get('d-term').emit('contextmenu', {button:2, preventDefault(){}, stopImmediatePropagation(){}});
-  const field = h.document.body.children.at(-1);
+  const field = h.document.body.children.at(-1).firstChild;
   assert.equal(field.className,'terminal-paste-field');
   h.select('B');
-  field.emit('paste',{clipboardData:{getData:()=> 'stale'}, preventDefault(){}});
+  field.emit('paste',{type:'paste',clipboardData:{getData:()=> 'stale'}, preventDefault(){}});
   assert.equal(h.sends().length,0);
+});
+
+test('changing the board connection while the clipboard is waiting discards the pending paste', async () => {
+  let resolve;
+  const h = await setup({clipboard:{readText:() => new Promise(done => { resolve = done; })}});
+  h.select('A'); h.get('b-paste').click();
+  h.intervals.find(timer => timer.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices:[{key:'A',label:'A',alive:true,connection_id:'next-attachment'}]});
+  await drain(); resolve('stale'); await drain();
+  assert.equal(h.sends().length,0);
+});
+
+test('a clipboard read that returns during a peer lease stays read-only and never claims input', async () => {
+  let resolve;
+  const h = await setup({sse:true,clipboard:{readText:() => new Promise(done => { resolve = done; })}});
+  h.select('A'); h.get('b-paste').click();
+  const stream = h.streams[0], state = {key:'A',sid:'serial',off:0,alive:true,data_b64:''};
+  stream.emit({...state,input_owner:{id:'peer',actor:'web',client_id:'other-browser'}});
+  resolve('held'); await drain();
+  assert.equal(h.sends().length,0); assert.match(h.get('d-clipboard-status').textContent,/只读/);
+  stream.emit({...state,input_owner:null}); await drain();
+  assert.equal(h.sends().length,0); assert.equal(h.requests.some(r=>r.url==='/api/input-claim'),false);
+});
+
+test('editable content receives native paste and a pending toolbar read cannot interrupt typing', async () => {
+  let resolve;
+  const h = await setup({clipboard:{readText:() => new Promise(done => { resolve = done; })}});
+  h.select('A'); h.get('b-paste').click();
+  const editor = new Element('div'); editor.isContentEditable = true; h.document.activeElement = editor;
+  let prevented = false;
+  h.document.emit('paste',{preventDefault(){prevented=true;},stopPropagation(){},clipboardData:{getData:()=>'editor text'}});
+  resolve('old clipboard'); await drain();
+  assert.equal(prevented,false); assert.equal(h.sends().length,0);
 });
 
 test('terminal font size persists across board changes and reload', async () => {

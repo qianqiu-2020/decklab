@@ -24,6 +24,7 @@ const boardControlFixture = process.argv.includes('--board-control-only')
   ? require('./browser_board_control').fixture() : null;
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
 const fastSource = process.argv.includes('--fast-source-only') ? require('./browser_fast_source').fixture() : null;
+const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
 const flashUsbTargets = [2, 3].map(port => ({target_id:'fixture-usb-' + port,
@@ -70,6 +71,12 @@ const server = http.createServer((req, res) => {
   if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
   if (req.method === 'POST') {
     posts.push(u.pathname);
+    if (clipboardWrites && u.pathname === '/api/session-send') {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => { clipboardWrites.push(JSON.parse(body)); json({ok:true}); });
+      return;
+    }
     if (u.pathname === '/api/desktop/discover') return json({candidates:[]});
     if (u.pathname === '/api/flash-target') {
       let body = ''; req.on('data', chunk => {body += chunk;});
@@ -296,7 +303,7 @@ let chrome, ws;
 (async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = 'http://127.0.0.1:' + server.address().port;
-  const launched = await launchBrowser(profile);
+  const launched = await launchBrowser(profile, clipboardWrites ? ['--ozone-platform=headless'] : []);
   chrome = launched.chrome;
   const port = launched.port;
   const tab = await (await fetch('http://127.0.0.1:' + port + '/json/new?' + encodeURIComponent(address), { method: 'PUT' })).json();
@@ -313,6 +320,12 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (clipboardWrites) {
+    serialPayload = 'clipboard-fixture\r\n\x1b[?2004h';
+    await require('./browser_terminal_clipboard')({evaluate,rpc,out,posts,writes:clipboardWrites});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (fastSource) {
     await require('./browser_fast_source').run({evaluate, rpc, out, mock:fastSource, posts});
     assert.deepEqual(errors, []);

@@ -96,7 +96,7 @@
     renderCommandNav: function (ctx) { renderCommandNav(ctx); },
     scheduleCommandNav: function (ctx) { scheduleCommandNav(ctx); },
     searchTerminal: function (direction) { workspace.search(direction); }, loadCommands: loadCommands,
-    copyText: copyText, copySel: copySel,
+    copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: function (ctx, owner) {
       if (ctx.ownerPending) return;
       deviceDirectory.advanceOwnership();
@@ -117,8 +117,8 @@
       if (board) board.input_owner = owner;
     }
   });
-  function createView(key, sid) { archives.closePreview(); return terminalView.create(key, sid); }
-  function disposeView() { archives.closePreview(); terminalView.dispose(); }
+  function createView(key, sid) { terminalClipboard.reset(); archives.closePreview(); return terminalView.create(key, sid); }
+  function disposeView() { terminalClipboard.reset(); archives.closePreview(); terminalView.dispose(); }
   var resizeTerm = terminalView.resize;
   var writeTerminalPayload = terminalView.write, startStream = terminalView.start, send = terminalView.send;
   var terminalNavigation = window.DeckLabTerminalNavigation.create({
@@ -267,128 +267,19 @@
     }
   }
 
-  /* ---------- 复制 / 粘贴 ----------
-     注意:页面是 http://内网IP,不是安全上下文,所以 navigator.clipboard 用不了。
-     复制走 execCommand('copy') + 临时 textarea(用户手势内有效);
-     粘贴走原生 paste 事件(非安全上下文里也能拿到 clipboardData)。
-     另外终端惯例:Ctrl+C 是发给板子的中断信号,复制用 Ctrl+Shift+C。 */
-  function copySel(ctx) {
-    if (!isCurrent(ctx)) return;
-    var s = ctx.term.getSelection();
-    if (!s) { $('d-status').textContent = ' 没有选中内容（鼠标拖选后重试）'; return; }
-    copyText(s, false);
-    ctx.term.clearSelection();
-  }
-  function pasteInto(text, ctx) {
-    if (!isCurrent(ctx)) return;
-    if (ctx.readonly) {
-      clipboardNotice(ctx.kind === 'log' ? '当前是只读归档日志' : '当前会话只读');
-      return;
-    }
-    if (!text) { clipboardNotice('剪贴板里没有文本'); return; }
-    if (ctx.sid === 'serial' && $('d-slow-paste').checked) {
-      var chars = Array.from(text);
-      chars.forEach(function (char) { send(char, ctx, true, true); });
-      clipboardNotice('正在逐字符粘贴 ' + chars.length + ' 字符');
-    } else {
-      ctx.paste(text);
-      clipboardNotice('已粘贴 ' + text.length + ' 字符');
-    }
-  }
-  var clipboardTimer, clipboardGeneration = 0, pasteField = null;
-  function clipboardNotice(message) {
-    clearTimeout(clipboardTimer);
-    $('d-clipboard-status').textContent = message;
-    if (message) clipboardTimer = setTimeout(function () { $('d-clipboard-status').textContent = ''; }, 2600);
-  }
-  // 原生粘贴(Ctrl+V / 中键)在终端里也要能送到板子 —— 不受"键盘直通"开关影响。
-  // 挂在 document 上而不是 d-term 上：焦点不在终端里时(例如从别处复制完切回浏览器、
-  // 没先点一下终端就按 Ctrl+V)，paste 事件的目标是 body，挂在 d-term 上的监听器
-  // 根本收不到,表现就是"按了完全没反应"。但同时要给页面自己的输入框让路。
-  document.addEventListener('paste', function (e) {
-    if (!deviceDirectory.selected || $('detail').classList.contains('desktop-active')) return;
-    var ae = document.activeElement;
-    if (ae && ae.closest && ae.closest('#desktop-connection,#ssh-credentials-dialog')) return;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')
-        && String(ae.className).indexOf('xterm-helper-textarea') < 0) return;   // 发送命令框等,照常粘贴
-    var cb = e.clipboardData || window.clipboardData;
-    var t = cb && cb.getData ? cb.getData('text') : '';
-    e.preventDefault(); e.stopPropagation();
-    pasteInto(t, terminalView.current);
-  }, true);
-  function pasteWithKeyboard(ctx) {
-    var ta = document.createElement('textarea');
-    pasteField = ta;
-    ta.placeholder = '在这里按 Ctrl+V 或 ⌘V，将文本粘贴到终端';
-    ta.setAttribute('aria-label', ta.placeholder);
-    ta.className = 'terminal-paste-field';
-    document.body.appendChild(ta);
-    ta.focus();
-    function dismiss() {
-      ta.remove();
-      if (pasteField === ta) pasteField = null;
-    }
-    ta.addEventListener('paste', function (ev) {
-      var t = (ev.clipboardData || {}).getData ? ev.clipboardData.getData('text') : '';
-      ev.preventDefault();
-      if (pasteField !== ta) return;
-      dismiss();
-      pasteInto(t, ctx);
-      if (isCurrent(ctx)) ctx.term.focus();
-    });
-    ta.addEventListener('keydown', function (ev) {
-      if (ev.key !== 'Escape') return;
-      ev.preventDefault(); ev.stopPropagation(); dismiss();
-      if (isCurrent(ctx)) ctx.term.focus();
-    });
-    ta.addEventListener('blur', dismiss);
-  }
-  function requestPaste() {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx) || $('detail').classList.contains('desktop-active')) return;
-    if (ctx.readonly) { pasteInto('', ctx); return; }
-    if (pasteField) { pasteField.remove(); pasteField = null; }
-    var request = ++clipboardGeneration;
-    var clipboard = window.navigator && window.navigator.clipboard;
-    if (!clipboard || typeof clipboard.readText !== 'function') { pasteWithKeyboard(ctx); return; }
-    clipboard.readText().then(function (text) {
-      if (isCurrent(ctx) && request === clipboardGeneration) pasteInto(text, ctx);
-    }).catch(function () {
-      if (isCurrent(ctx) && !ctx.readonly && request === clipboardGeneration) pasteWithKeyboard(ctx);
-    });
-  }
-  $('b-paste').addEventListener('click', requestPaste);
-  var rightPaste = $('d-right-paste'), fontSize = $('terminal-font-size');
-  rightPaste.checked = true;
-  try { rightPaste.checked = localStorage.getItem('decklab-terminal-right-paste') !== '0'; } catch (_) {}
-  rightPaste.addEventListener('change', function () {
-    try { localStorage.setItem('decklab-terminal-right-paste', rightPaste.checked ? '1' : '0'); } catch (_) {}
+  var terminalClipboard = window.DeckLabTerminalView.mountClipboard({
+    byId:$, current:function () { return terminalView.current; },
+    connection:function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText:copyText, send:send
   });
+  var fontSize = $('terminal-font-size');
   fontSize.value = String(terminalView.fontSize);
   fontSize.addEventListener('change', function () { terminalView.setFontSize(fontSize.value); });
-  function capturesRightPaste(event) {
-    var ctx = terminalView.current;
-    return rightPaste.checked && isCurrent(ctx) && !ctx.readonly && event.button === 2 && !event.shiftKey
-      && event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents;
-  }
-  $('d-term').addEventListener('mousedown', function (event) {
-    if (capturesRightPaste(event)) {
-      // Firefox handles the xterm context action on mousedown.
-      event.preventDefault(); event.stopImmediatePropagation();
-    }
-  }, true);
-  $('d-term').addEventListener('contextmenu', function (event) {
-    if (!capturesRightPaste(event)) return;
-    event.preventDefault(); event.stopImmediatePropagation();
-    requestPaste();
-  }, true);
 
   /* ---------- 设备列表 ---------- */
   function select(key, followLink = false) {
     // Slow paste is a workaround for one firmware input path, not a board-wide
     // default.  Keep it only while staying on the same selected board.
     if (key !== deviceDirectory.selected) { $('d-slow-paste').checked = false; clearBootSearch(); }
-    clipboardNotice('');
     // 切设备时立即清掉旧会话标签；迟到的列表/动作响应不能借用新 deviceDirectory.selected。
     sessions = [{ sid: 'serial', kind: 'serial' }];
     var d = (deviceDirectory.items || []).filter(function (x) { return x.key === key; })[0];
