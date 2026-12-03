@@ -69,7 +69,7 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 			// Legacy serial commands have no native dispatch document, but
 			// their single exact board hold still supports explicit recovery.
 			if !serial.Valid || serial.String == "" ||
-				(snapshot.Kind == adbBoardTask && !metadata.Valid) ||
+				(remoteBoardCommand(snapshot.Kind) && !metadata.Valid) ||
 				(metadata.Valid && (json.Unmarshal([]byte(metadata.String), &binding) != nil ||
 					!binding.valid(serial.String, snapshot.Kind))) {
 				return false, missing

@@ -166,6 +166,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			lease: func(ctx context.Context, request boardLeaseRequest) (boardLeaseReply, error) {
 				return mutateBoardLease(ctx, conn, request)
 			},
+			boardLogin: func(ctx context.Context, serial string) (*boardSSHLogin, error) {
+				return readBoardSSHLogin(ctx, conn, serial)
+			},
 			match: func(ctx context.Context, request boardRequestMatch) (*string, error) {
 				return matchBoardRequest(ctx, conn, request)
 			},
@@ -210,9 +213,6 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		}
 		board.recordTransfer = func(ctx context.Context, activity desktopActivity) (bool, error) {
 			return recordTransferActivity(ctx, conn, activity)
-		}
-		board.boardLogin = func(ctx context.Context, serial string) (*boardSSHLogin, error) {
-			return readBoardSSHLogin(ctx, conn, serial)
 		}
 	}
 	return serveRegistryWithRuntime(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {

@@ -23,6 +23,7 @@ from .api_contract import FILE_TRANSFER_CHANNELS, OUTCOMES
 
 _OUTCOME_FIELD = '_task_outcome'
 FILE_TRANSFER_TASK_KINDS = ('file-copy', 'file-upload', 'file-download')
+BOARD_COMMAND_TASK_KINDS = ('adb-command', 'ssh-command', 'serial-command')
 TASK_ID = re.compile(r'[0-9a-f]{24}')
 DISCRETE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy', 'file-upload',
                        'file-download', 'hardware-reset', 'hardware-power-on',
@@ -1118,7 +1119,7 @@ class TaskManager:
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False):
         native = self.registry_owner is not None
-        if native and (not self.registry_owner.supports_board or kind not in ('adb-command', 'serial-command')
+        if native and (not self.registry_owner.supports_board or kind not in BOARD_COMMAND_TASK_KINDS
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):

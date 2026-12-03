@@ -18,10 +18,28 @@ import (
 )
 
 const adbBoardTask = "adb-command"
+const sshBoardTask = "ssh-command"
 const serialBoardTask = "serial-command"
 
 func boardCommandKind(kind string) bool {
-	return kind == adbBoardTask || kind == serialBoardTask
+	return remoteBoardCommand(kind) || kind == serialBoardTask
+}
+
+func remoteBoardCommand(kind string) bool {
+	return kind == adbBoardTask || kind == sshBoardTask
+}
+
+func boardReceiptKey(kind string) string {
+	switch kind {
+	case adbBoardTask:
+		return "adb_receipt"
+	case sshBoardTask:
+		return "ssh_receipt"
+	case serialBoardTask:
+		return "serial_receipt"
+	default:
+		return ""
+	}
 }
 
 const maxBoardResultBytes = 65536
@@ -69,8 +87,8 @@ func validBoardUSBPort(port, serial string) bool {
 }
 
 func validBoardCommandPort(kind, port, serial string) bool {
-	return kind == adbBoardTask && validBoardUSBPort(port, serial) ||
-		kind == serialBoardTask && port == ""
+	return remoteBoardCommand(kind) && validBoardUSBPort(port, serial) ||
+		(kind == serialBoardTask || kind == sshBoardTask) && port == ""
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
@@ -256,12 +274,23 @@ type adbBoardReceipt struct {
 	StdoutTruncatedBytes *uint64            `json:"stdout_truncated_bytes"`
 	StderrTruncatedBytes *uint64            `json:"stderr_truncated_bytes"`
 	ADBExitCode          *int               `json:"adb_exit_code"`
+	SSHExitCode          *int               `json:"ssh_exit_code"`
 	SerialWindow         *boardSerialWindow `json:"serial_window"`
 }
 
 type boardSerialWindow struct {
 	ConnectionID string  `json:"connection_id"`
 	StartOff     *uint64 `json:"start_off"`
+}
+
+func sshBoardIdentityProved(receipt adbBoardReceipt) bool {
+	if receipt.SerialWindow == nil {
+		return false
+	}
+	if receipt.USBPort == "" {
+		return receipt.IdentityChannel == "uart" && receipt.TransportID == nil
+	}
+	return receipt.IdentityChannel == "adb" && receipt.TransportID != nil && *receipt.TransportID != ""
 }
 
 type boardResult struct {
@@ -287,12 +316,16 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 				return parsed, invalid
 			}
 			parsed.cleanup = &clean
-		case "adb_receipt", "serial_receipt":
+		case "adb_receipt", "ssh_receipt", "serial_receipt":
 			if parsed.kind != "" {
 				return parsed, invalid
 			}
-			parsed.kind = adbBoardTask
-			if key == "serial_receipt" {
+			switch key {
+			case "adb_receipt":
+				parsed.kind = adbBoardTask
+			case "ssh_receipt":
+				parsed.kind = sshBoardTask
+			case "serial_receipt":
 				parsed.kind = serialBoardTask
 			}
 		case "reservation_id":
@@ -308,9 +341,12 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 		parsed.receipt = receipt
 		return parsed, nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(parsed.values["adb_receipt"]))
+	remote := parsed.values[boardReceiptKey(parsed.kind)]
+	decoder := json.NewDecoder(bytes.NewReader(remote))
 	decoder.DisallowUnknownFields()
-	if !canonicalBoardReceiptFields(parsed.values["adb_receipt"]) || decoder.Decode(&parsed.receipt) != nil ||
+	if !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
+		parsed.kind == sshBoardTask && parsed.receipt.ADBExitCode != nil ||
+		parsed.kind == adbBoardTask && parsed.receipt.SSHExitCode != nil ||
 		parsed.receipt.Command == "" || len(parsed.receipt.Command) > 2048 ||
 		len(parsed.receipt.Stdout) > 3*4096 || len(parsed.receipt.Stderr) > 3*4096 {
 		return parsed, invalid
@@ -341,6 +377,10 @@ func boardRecordedError(value string, cancelled bool) string {
 	case "板卡串口连接已变化，命令未执行", "USB 调试接线配置已变化，命令未执行", "原 USB 调试连接不可用，命令未执行",
 		"板卡已重新启动，命令未执行", "控制机无法准备 ADB 原生命令通道，命令未执行", "控制机无法启动 ADB，命令未执行",
 		"ADB 未收到退出回执，请从串口核对原命令", "板端身份或启动编号已变化，命令未执行", "ADB 已停止等待，板端结果未知",
+		"控制机无法启动 SSH，命令未执行", "SSH 未收到退出回执，请从串口核对原命令", "SSH 已停止等待，板端结果未知",
+		"无法通过已绑定的 USB 连接核对 SSH 主机公钥", "未读到与本板身份匹配的 SSH 主机公钥",
+		"本板暂无可用的 SSH 地址", "无法建立经主机公钥验证的 SSH 连接", "请先在本板的 SSH 设置保存登录信息",
+		"板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存", "板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略",
 		"板卡串口连接或身份已变化", "串口未收到板端退出回执，请从原串口核对",
 		"等待板子完整响应超时", "板子不在 shell 提示符,且自动登录失败(可能需要手动处理)",
 		"board connection identity changed", "board execution lease no longer matches the accepted task",
@@ -383,6 +423,9 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 	switch req.Event {
 	case "issue":
 		if req.Outcome != "" || parsed.cleanup == nil || *parsed.cleanup || parsed.receipt.State != "running" {
+			return false, invalid
+		}
+		if parsed.kind == sshBoardTask && !sshBoardIdentityProved(parsed.receipt) {
 			return false, invalid
 		}
 	case "update":
@@ -473,10 +516,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			return err == nil, err
 		}
 		value := previous
-		receiptKey := "adb_receipt"
-		if row.Kind == serialBoardTask {
-			receiptKey = "serial_receipt"
-		}
+		receiptKey := boardReceiptKey(row.Kind)
 		if parsed.values != nil {
 			if parsed.receipt.USBPort != binding.USBPort || (parsed.receipt.SerialWindow != nil &&
 				(parsed.receipt.SerialWindow.ConnectionID != connection || parsed.receipt.SerialWindow.StartOff == nil)) {
@@ -497,16 +537,22 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			if binding.Issued && parsed.cleanup == nil {
 				return false, &QueueFailure{409, "board receipt is missing cleanup evidence"}
 			}
+			if row.Kind == sshBoardTask && binding.Issued && !sshBoardIdentityProved(parsed.receipt) {
+				return false, &QueueFailure{409, "SSH receipt identity channel changed"}
+			}
 			if raw := previous[receiptKey]; raw != nil {
 				var savedReceipt adbBoardReceipt
 				if json.Unmarshal(raw, &savedReceipt) != nil || savedReceipt.Command != parsed.receipt.Command {
 					return false, &QueueFailure{409, "board receipt command changed"}
 				}
-				if row.Kind == serialBoardTask && binding.Issued &&
+				if (row.Kind == serialBoardTask || row.Kind == sshBoardTask) && binding.Issued &&
 					(savedReceipt.SerialWindow == nil || savedReceipt.SerialWindow.StartOff == nil ||
 						parsed.receipt.SerialWindow == nil ||
 						*savedReceipt.SerialWindow.StartOff != *parsed.receipt.SerialWindow.StartOff) {
 					return false, &QueueFailure{409, "board receipt serial window changed"}
+				}
+				if row.Kind == sshBoardTask && binding.Issued && !reflect.DeepEqual(savedReceipt.TransportID, parsed.receipt.TransportID) {
+					return false, &QueueFailure{409, "SSH receipt identity channel changed"}
 				}
 			}
 			value = parsed.values
@@ -648,7 +694,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
-			release := row.Kind == adbBoardTask && plan.Hold == "release" && (!binding.Issued || confirmed) ||
+			release := remoteBoardCommand(row.Kind) && plan.Hold == "release" && (!binding.Issued || confirmed) ||
 				row.Kind == serialBoardTask && (confirmed || !binding.Issued && row.Outcome == "not-issued")
 			pending = append(pending, recovery{id, string(encoded), release})
 		}

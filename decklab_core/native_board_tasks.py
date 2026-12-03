@@ -148,11 +148,11 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
-        if kind == 'adb-command':
+        if kind == 'adb-command' or (kind == 'ssh-command' and resources):
             if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
-                raise TaskError('native ADB task requires one verified USB connection')
+                raise TaskError('native board command requires one verified USB connection')
             port = resources[0].removeprefix('board-test-usb:')
-        elif kind != 'serial-command' or resources:
+        elif kind not in ('serial-command', 'ssh-command') or resources:
             raise TaskError('native serial task requires the board resource')
         check_local_attachment(self.ownership.manager, serial, actor, client_id)
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,

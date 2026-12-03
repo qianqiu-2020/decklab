@@ -512,7 +512,7 @@ class NativeRegistryOwner:
         self._call('transfer-activity', dict(serial=serial, actor=actor, action=action, detail=detail), mutates=True)
 
     def board_ssh_login(self, serial):
-        self._require_transfer_runtime()
+        self._require_board_runtime()
         login = self._call('board-ssh-login', {'serial': serial}).get('board_ssh_login')
         if login is not None and (not isinstance(login, dict) or set(login) != {'ssh_user', 'ssh_password', 'revision'}
                                   or not all(isinstance(login[field], str) for field in ('ssh_user', 'ssh_password'))

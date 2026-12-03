@@ -400,8 +400,8 @@ def _start(command_class, manager, device, payload, actor, **options):
     kind = command_class.kind
     native = getattr(manager.tasks, 'registry_owner', None)
     native_board = native is not None and native.supports_board
-    if native_board and (kind != 'adb-command' or 'stdin_artifact' in payload or 'titanx' in payload):
-        raise TaskError('the native board runtime supports ADB commands without staged input', 503)
+    if native_board and ('stdin_artifact' in payload or 'titanx' in payload):
+        raise TaskError('the native board runtime supports ADB and SSH commands without staged input or TitanX association', 503)
     if payload.get('kind') != kind or set(payload).difference(allowed, command_class.extra_fields):
         raise TaskError('invalid board command parameters')
     if device is None or not device.serial or payload.get('serial') != device.serial:

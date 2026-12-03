@@ -43,6 +43,59 @@ func claimBoardJournalTask(t *testing.T, conn *sql.Conn, admission boardAdmissio
 const runningBoardResult = `{"cleanup_confirmed":false,"adb_receipt":{"command":"printf fixture","state":"running","usb_port":"1-2.3","stdout":"","stderr":"","exit_code":null}}`
 const exitedBoardResult = `{"cleanup_confirmed":true,"adb_receipt":{"command":"printf fixture","state":"exited","usb_port":"1-2.3","stdout":"fixture","stderr":"","exit_code":0,"stdout_truncated_bytes":9007199254740993}}`
 
+func TestSSHBoardJournalBindsIdentityAndPreservesOriginalDispatch(t *testing.T) {
+	for _, link := range []struct{ name, port, transport string }{
+		{"adb", "1-2.3", `"42"`}, {"uart", "", `null`},
+	} {
+		t.Run(link.name, func(t *testing.T) {
+			conn, admission := boardJournalFixture(t)
+			admission.Kind, admission.USBPort = sshBoardTask, link.port
+			id := claimBoardJournalTask(t, conn, admission)
+			result := func(state, channel, receiptTransport string, offset int, clean bool) json.RawMessage {
+				exit := "null"
+				if clean {
+					exit = "7"
+				}
+				return json.RawMessage(fmt.Sprintf(`{"cleanup_confirmed":%t,"ssh_receipt":{
+					"command":"printf fixture","state":%q,"usb_port":%q,"identity_channel":%q,
+					"transport_id":%s,"serial_window":{"connection_id":%q,"start_off":%d},
+					"stdout":"fixture","stderr":"stderr","exit_code":%s,"ssh_exit_code":%s}}`,
+					clean, state, link.port, channel, receiptTransport, admission.ConnectionID, offset, exit, exit))
+			}
+			issue := boardTransition{desktopTransition: desktopTransition{TaskID: id, Event: "issue",
+				Result: result("running", "unknown", link.transport, 12, false)}, Proof: admission.Proof}
+			_, err := changeBoard(t.Context(), conn, issue)
+			checkDesktopFailure(t, err, 400)
+			issue.Result = result("running", link.name, link.transport, 12, false)
+			if changed, err := changeBoard(t.Context(), conn, issue); err != nil || !changed {
+				t.Fatalf("verified SSH dispatch was refused: %t %v", changed, err)
+			}
+			_, err = changeBoard(t.Context(), conn, issue)
+			checkDesktopFailure(t, err, 409)
+			update := boardTransition{desktopTransition: desktopTransition{TaskID: id, Event: "update", Outcome: "observed",
+				Result: result("exited", link.name, link.transport, 13, true)}}
+			_, err = changeBoard(t.Context(), conn, update)
+			checkDesktopFailure(t, err, 409)
+			update.Result = result("exited", link.name, link.transport, 12, true)
+			if changed, err := changeBoard(t.Context(), conn, update); err != nil || !changed {
+				t.Fatalf("verified SSH exit was refused: %t %v", changed, err)
+			}
+			update.Event, update.Outcome = "complete", ""
+			if changed, err := changeBoard(t.Context(), conn, update); err != nil || !changed {
+				t.Fatalf("SSH completion was not recorded: %t %v", changed, err)
+			}
+			var state, outcome string
+			var exit, holds int
+			err = conn.QueryRowContext(t.Context(), `SELECT state, json_extract(result,'$._task_outcome'),
+				json_extract(result,'$.ssh_receipt.ssh_exit_code'), (SELECT count(*) FROM flash_resource_holds)
+				FROM tasks WHERE id=?`, id).Scan(&state, &outcome, &exit, &holds)
+			if err != nil || state != "completed" || outcome != "observed" || exit != 7 || holds != 0 {
+				t.Fatalf("wrong persisted SSH receipt: %s %s %d %d %v", state, outcome, exit, holds, err)
+			}
+		})
+	}
+}
+
 func TestBoardJournalAdmitsAndCompletesUnderOriginalLease(t *testing.T) {
 	conn, admission := boardJournalFixture(t)
 	withoutProof := admission

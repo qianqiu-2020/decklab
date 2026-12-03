@@ -57,6 +57,7 @@ class CommandChannelTests(unittest.TestCase):
         port.start()
         self.addCleanup(port.stop)
         self.operation = Mock(serial='FIXTURE', boot_id='boot', ssh_login=None)
+        self.operation.manager.tasks.registry_owner = None
         self.operation.device.probe_info = {'ips': ['eth0 127.0.0.1/8']}
         self.operation.manager.store.get_ssh_credentials.return_value = {
             'ssh_user':'fixture', 'ssh_password':'fixture-password'}

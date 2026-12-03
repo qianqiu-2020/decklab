@@ -4,7 +4,7 @@ from .actions import DeviceActions, validate_identify_request
 from .results import response
 from .api_contract import BASE_TASK_KINDS
 from .board_links import task_handler
-from .tasks import FILE_TRANSFER_TASK_KINDS, TaskCancelled, TaskError
+from .tasks import BOARD_COMMAND_TASK_KINDS, FILE_TRANSFER_TASK_KINDS, TaskCancelled, TaskError
 from .transactions import transactions_for, TransactionError
 from .transfer_tasks import TransferCopy, TransferFile
 from .file_transfer import TransferError
@@ -37,7 +37,7 @@ class TaskActions:
             transfer = kind in FILE_TRANSFER_TASK_KINDS
             if reader is not None:
                 writer = getattr(self.tasks, 'registry_owner', None)
-                board_task = kind in ('adb-command', 'serial-command') and getattr(writer, 'supports_board', False)
+                board_task = kind in BOARD_COMMAND_TASK_KINDS and getattr(writer, 'supports_board', False)
                 if reader is not writer or not (board_task or transfer and getattr(writer, 'supports_transfer', False)):
                     raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:
