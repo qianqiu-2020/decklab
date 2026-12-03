@@ -127,12 +127,17 @@ class _LocalStationWeb:
         from .config import BASE, read_ui_language
         from .windows_web_update import browser_status, launch_browser_update
 
-        if not getattr(sys, 'frozen', False) or not updates.interactive_windows_desktop():
+        if not getattr(sys, 'frozen', False):
+            return
+        interactive = updates.interactive_windows_desktop()
+        if not interactive and self.agent_link is None:
             return
         install_root = Path(sys.executable).resolve().parent
         update_lock = threading.Lock()
 
         def open_installer(version, *, desktop=False, titanx=False, web=False):
+            if not interactive and not web:
+                raise updates.UpdateError('请在控制机的 Windows 桌面运行完整安装器')
             if web and self.agent_link is None:
                 raise updates.UpdateError('当前工位未启用独立 Web 更新')
             if self.agent_link is not None and browser_status(BASE).get('state') in ('downloading', 'installing'):
@@ -183,6 +188,7 @@ class _LocalStationWeb:
                 return 'install-started'
 
         server.open_update_installer = open_installer
+        server.web_update_only = not interactive
         if self.agent_link is not None:
             server.update_install_status = lambda: browser_status(BASE)
 

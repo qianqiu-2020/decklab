@@ -170,13 +170,14 @@ class ConnectionAccessTests(unittest.TestCase):
             self.assertIsNone(access['web_component_version'])
             self.assertEqual(access['update_install_status'], receipt)
 
-    def test_windows_web_only_offer_uses_the_frozen_installation_and_local_origin(self):
+    def test_windows_headless_web_offer_uses_the_frozen_installation_and_local_origin(self):
         with protected_connection() as fixture:
             fixture.control.RequestHandlerClass.web_assets_enabled = True
             fixture.control.RequestHandlerClass.web_runtime_supported = True
             update = {'current': '1.19.117', 'latest': '1.19.118', 'platform': 'windows',
                       'web_package': {}, 'web_metadata': {}}
             pending = {'component': 'web', 'state': 'downloading', 'version': '1.19.118'}
+            fixture.control.web_update_only = True
             fixture.control.update_install_status = mock.Mock(return_value=pending)
             launch = fixture.control.open_update_installer = mock.Mock(return_value='install-started')
             with mock.patch('decklab_core.updates.check_update', side_effect=lambda: update.copy()), \
@@ -184,7 +185,7 @@ class ConnectionAccessTests(unittest.TestCase):
                     mock.patch('decklab_core.web_assets_update.compatible_release', return_value={
                         'version': update['latest'], 'size': 760000}) as binding:
                 offer = api_request(fixture.url, '/api/update-check', fixture.owner_token)[1]
-                self.assertTrue(offer['local_install'])
+                self.assertFalse(offer['local_install'])
                 self.assertEqual(offer['web_component']['version'], update['latest'])
                 binding.assert_called_once()
                 self.assertEqual(binding.call_args.args[1], 'frozen-installation')
@@ -195,12 +196,21 @@ class ConnectionAccessTests(unittest.TestCase):
                 self.assertNotIn('web_component', offsite)
                 self.assertEqual(binding.call_count, 1)
             payload = {'version': update['latest'], 'component': 'web'}
+            for route in ('/api/update-install', '/api/components/desktop/install', '/api/components/titanx/install'):
+                status, _ = api_request(fixture.url, route, fixture.owner_token, {'version': update['latest']},
+                                        headers={'Origin': fixture.url})
+                self.assertEqual(status, 409 if route == '/api/update-install' else 403)
+            launch.assert_not_called()
+            self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.token, payload,
+                                        headers={'Origin': fixture.url})[0], 403)
             self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.owner_token, payload,
                                         headers={'Origin': fixture.url}),
                              (200, {'ok': True, 'state': 'install-started', 'component': 'web'}))
             launch.assert_called_once_with('1.19.118', web=True)
             self.assertEqual(api_request(fixture.url, '/api/access', fixture.owner_token)[1]
                              ['update_install_status'], pending)
+            self.assertNotIn('update_install_status', api_request(fixture.url, '/api/access', fixture.owner_token,
+                             headers={'Host': 'updates.example.test'})[1])
 
     def test_only_the_owner_can_sample_usb_throughput(self):
         with protected_connection() as fixture:

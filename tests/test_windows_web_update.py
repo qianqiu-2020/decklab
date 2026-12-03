@@ -32,6 +32,28 @@ OWNER = 'windows-web-update-fixture'
 
 
 class WindowsWebUpdateTests(unittest.TestCase):
+    def test_noninteractive_split_station_can_update_only_the_web_component(self):
+        server = SimpleNamespace()
+        process = Mock()
+        process.wait.return_value = 0
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch('decklab_core.updates.interactive_windows_desktop', return_value=False),
+              patch('decklab_core.windows_web_update.launch_browser_update', return_value=process) as launch,
+              patch('decklab_core.windows_station._update_lease') as lease,
+              patch('decklab_core.updates.install_windows') as full):
+            _LocalStationWeb(object()).configure_updates(server)
+            self.assertFalse(hasattr(server, 'open_update_installer'))
+            _LocalStationWeb(object(), object()).configure_updates(server)
+            self.assertTrue(server.web_update_only)
+            self.assertTrue(callable(server.update_install_status))
+            for mode in ({}, {'desktop': True}, {'titanx': True}):
+                with self.assertRaises(UpdateError):
+                    server.open_update_installer('1.19.118', **mode)
+            self.assertEqual(server.open_update_installer('1.19.118', web=True), 'install-started')
+            launch.assert_called_once_with('1.19.118')
+            lease.assert_not_called()
+            full.assert_not_called()
+
     def test_browser_starts_a_separate_web_updater_without_a_collector_lease(self):
         server = SimpleNamespace()
         process = Mock()

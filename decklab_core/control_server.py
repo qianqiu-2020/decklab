@@ -517,10 +517,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return None
         return self._direct_loopback_origin()
 
+    def _local_package_install_available(self):
+        return not getattr(self.server, 'web_update_only', False) and self._local_update_origin() is not None
+
     def _open_update_installer(self, *, desktop=False, titanx=False):
         origin = self._local_update_origin()
         installer_body_limit = 128
-        if origin is None or self.headers.get('Origin') != origin:
+        if (origin is None or self.headers.get('Origin') != origin
+                or ((desktop or titanx) and getattr(self.server, 'web_update_only', False))):
             self._discard_denied_body(installer_body_limit)
             return self._json(403, {'error': '请在控制机本机的 DeckLab 网页更新'})
         try:
@@ -537,6 +541,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(400, {'error': '无效的安装器版本'})
         from .updates import UpdateError
         try:
+            if not web and getattr(self.server, 'web_update_only', False):
+                raise UpdateError('请在控制机的 Windows 桌面运行完整安装器')
             if desktop:
                 from .updates import desktop_installed, platform_name, station_profile
                 if (self.collector_link or payload['version'] != __version__ or not station_profile()
@@ -1108,7 +1114,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     runtime = addon_status(installation_root(), BASE)
                 if self.collector_link or not titanx_setup.available(runtime):
                     if action == 'titanx-status' and self._titanx_component_pending():
-                        local = self._local_update_origin() is not None
+                        local = self._local_package_install_available()
                         updater = getattr(self.server, 'linux_update_status', None)
                         status = updater() if local and updater is not None else {}
                         component = {'version': __version__, 'local_install': local}
@@ -1610,7 +1616,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(200, {'needed': True, 'version': __version__})
                 package = desktop_package(__version__, target)
                 return self._json(200, {'needed': True, 'version': __version__, 'platform': target,
-                                        'local_install': self._local_update_origin() is not None, 'package': package})
+                                        'local_install': self._local_package_install_available(), 'package': package})
             except UpdateError as error:
                 return self._json(503, {'error': str(error)})
         if route == '/api/update-check':
@@ -1619,9 +1625,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             from .updates import UpdateError, check_update, installation_root
             try:
                 update = check_update()
-                update['local_install'] = update['platform'] in ('linux', 'windows') and self._local_update_origin() is not None
-                if (update['local_install']
-                        and self.web_assets_enabled and not self.collector_link):
+                local_update = (update['platform'] in ('linux', 'windows')
+                                and self._local_update_origin() is not None)
+                update['local_install'] = local_update and not getattr(self.server, 'web_update_only', False)
+                if local_update and self.web_assets_enabled and not self.collector_link:
                     from .web_assets_update import compatible_release
                     try:
                         root = installation_root() if update['platform'] == 'windows' else self.static_root
@@ -1656,8 +1663,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/access':
             update_failure = getattr(self.server, 'update_install_failure', None)
             update_status = getattr(self.server, 'update_install_status', None)
+            update_origin = (update_status is not None or update_failure) and self._local_update_origin()
             update_progress = None
-            if update_status is not None and self._local_update_origin():
+            if update_status is not None and update_origin:
                 receipt = update_status()
                 if receipt.get('state') == 'failed':
                     update_failure = {key: receipt[key] for key in ('version', 'exit_code', 'error', 'component') if key in receipt}
@@ -1690,8 +1698,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'share_host_allowed': public_mcp_host_allowed(self.server, self.headers.get('Host', '')),
                                     'lan_hosts': lan_hosts(), **self._mcp_status(),
                                     **({'update_install_status': update_progress} if update_progress else {}),
-                                    **({'update_install_failure': update_failure}
-                                       if update_failure and self._local_update_origin() else {})})
+                                    **({'update_install_failure': update_failure} if update_failure and update_origin else {})})
         if route == '/api/agent-grants':
             if not self._agent_share_authorized() or not self.grant_store:
                 return self._json(403, {'error': '需要有效的网页访问凭证才能管理 Agent 授权'})
