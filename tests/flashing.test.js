@@ -10,6 +10,7 @@ const source = ['tasks.js', 'flash-evidence.js', 'flashing.js'].map(name =>
 class Element {
   constructor(tag = 'div', register) {
     this.tagName = tag; this.register = register; this.children = []; this.events = {}; this.dataset = {}; this.style = {};
+    this.title = ''; this.multiple = false; this.accept = '';
     this.value = ''; this.files = []; this.checked = false; this.disabled = false; this.hidden = false; this.onclick = this.ontoggle = null;
   }
   get id() { return this.elementId; }
@@ -56,7 +57,7 @@ class Element {
   focus() { this.focused = true; }
 }
 prepareElements(Element);
-for (const event of ['change', 'input', 'mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
+for (const event of ['change', 'input', 'mouseenter', 'mouseleave', 'focus', 'blur', 'paste', 'keydown']) Element.prototype['on' + event] = null;
 
 function dataKey(name) {
   return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
@@ -66,6 +67,9 @@ function harness(storage, controls = {}, now = Date.now) {
   const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;
   const make = tag => new Element(tag, (id, node) => elements.set(id, node));
   const get = id => { if (!elements.has(id)) elements.set(id, make('div')); return elements.get(id); };
+  const sources = make('div'), summary = make('div');
+  sources.appendChild(get('fl-local')); summary.appendChild(get('fl-source-summary'));
+  get('fl-url-panel').hidden = true;
   const identity = make('div');
   for (const name of ['name', 'identity', 'link']) identity.appendChild(get('fl-board-' + name));
   get('fl-board-context').appendChild(identity);
@@ -1816,7 +1820,7 @@ test('clearing or refreshing a USB target invalidates a previously reviewed writ
 
 test('automatic primary-GPT capacity and missing readback remain explicit capabilities', async () => {
   const h = harness();
-  const required = new Element(); required.value = 'required'; h.get('fl-verify').appendChild(required);
+  const required = h.get('fl-verify').children.find(option => option.value === 'required');
   const target = {target_id: 'gpt-target', target_generation: 'one'};
   h.api.open(target);
   h.take('/api/tasks').resolve({tasks: []}); await drain();
@@ -2070,7 +2074,21 @@ test('lost URL submission reuses its original request and cancellation does not 
   assert.equal(again.payload.request_id, first.payload.request_id);
   again.resolve({task:{id:'download-original', state:'running'}}); await drain();
   h.get('fl-download-cancel').click();
-  assert.equal(h.take('/api/task-cancel').payload.id, 'download-original');
+  const cancel = h.take('/api/task-cancel');
+  assert.equal(cancel.payload.id, 'download-original');
+  assert.equal(h.get('fl-download-cancel').disabled, true);
+  h.get('fl-download-cancel').emit('click');
+  assert.equal(h.requests.some(r => r.url === '/api/task-cancel'), false);
+  h.take('/api/task?id=download-original').resolve({task:{id:'download-original', state:'cancelled'}});
+  await drain();
+  h.api.open({key:'other-board', serial:'SN-2'}, null, false, 'ram');
+  h.take('/api/flash-capabilities').resolve({...capabilities, ram_boot_supported:true});
+  await drain(); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const status = h.get('fl-status').textContent;
+  cancel.reject(new Error('delayed download cancellation'));
+  await drain();
+  assert.equal(h.get('fl-status').textContent, status);
+  assert.equal(h.get('fl-download-cancel').hidden, true);
 });
 
 test('refresh resumes the same backend image download without submitting another import', async () => {

@@ -14,6 +14,11 @@
     var targetView = global.DeckLabFlashEvidence.mountTargets({
       byId:$, select:chooseTarget, discover:discover, bind:function () { if (pageBoard) options.bindControl(pageBoard); }
     });
+    var imageInputs = global.DeckLabFlashEvidence.mountImageInputs({
+      byId:$, upload:upload, directory:function () { openWorkspace(true); }, download:downloadImage,
+      store:function (local) { chooseSource(local ? {source:'local'} : undefined); },
+      cancelDownload:cancelDownload, clear:clearSource, writeOption:changeWriteOption
+    });
     var fastSource = global.DeckLabFlashEvidence.mountStreamSource({
       byId:$, extended:extendedStream, openStore:options.openImageStore, change:updateControls,
       pickScope:function () {
@@ -58,7 +63,7 @@
     var emptyPartitionSelection = {checked:false, artifact:''};
     var eventSequence = 0, pollTimer = null, submissionUnknown = false;
     var pendingDelete = null, sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
-    var downloadTask = null, downloadTimer = null, downloadRequest = null, downloadRetry = false;
+    var downloadTask = null, downloadTimer = null, downloadRequest = null, downloadRetry = false, cancellingDownload = null;
     var renderedBackup = '', automaticDownloadIdentity = '';
     var previewTask = null, previewRequestId = '', pendingCancel = null;
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
@@ -74,7 +79,7 @@
       if (['none','if-supported','required'].includes(savedOptions.verify)) writeOptions.verify = savedOptions.verify;
       if (typeof savedOptions.reset_after === 'boolean') writeOptions.reset_after = savedOptions.reset_after;
     }
-    $('fl-verify').value = writeOptions.verify;
+    imageInputs.applyWrite(writeOptions.verify);
     function rememberImage() {
       var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
       if (!source) return;
@@ -307,9 +312,8 @@
       if (details.preview_source) artifacts = [details.preview_source];
       if(details.preview_firmware)artifacts.push(details.preview_firmware);
       if (intent.mode) $('fl-mode').value = intent.mode;
-      if (intent.verify) $('fl-verify').value = intent.verify;
+      imageInputs.applyWrite(intent.verify || undefined, !!intent.reset_after);
       if (intent.loader_source) $('fl-loader-source').value = intent.loader_source;
-      $('fl-reset-after').checked = !!intent.reset_after;
       if (intent.artifact_id) artifactOptions($('fl-artifact'), intent.artifact_id);
       if (intent.firmware_table) renderFirmwareOptions('table:' + intent.firmware_table);
       if(intent.firmware_artifact_id)renderFirmwareOptions(intent.firmware_artifact_id);
@@ -336,12 +340,6 @@
       if (node.textContent !== message && node.textContent !== translate(message)) node.textContent = message;
     }
     function status(message, failed) { setMessage('fl-status', message); $('fl-status').dataset.error = failed ? 'true' : ''; }
-    function renderSource() {
-      var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
-      $('fl-source-summary').textContent = source ? source.name + ' · ' + format(source.directory_bytes || source.size) : translate('尚未选择镜像');
-      if (source) $('fl-source-summary').dataset.i18nIgnore = '';
-      else delete $('fl-source-summary').dataset.i18nIgnore;
-    }
     function workspaceSelection() { return task && ['queued','running'].includes(task.state) && task.flash && task.flash.operation === 'nor-workspace' && awaitingSelection(task); }
     function changeMode() {
       rememberImage(); invalidatePlan();
@@ -597,7 +595,7 @@
         || candidate && candidate.can_backup_nor && !flash.nor_before && capabilities && capabilities.nor_workspace_supported));
       keep.disabled = busy || submissionUnknown;
       $('fl-review').hidden = stage !== 'review' || !review.available();
-      $('fl-confirm-options').hidden = flow === 'ram' || stage === 'run' || reading || fastPreparationBlocks(task);
+      imageInputs.showConfirmation(flow !== 'ram' && stage !== 'run' && !reading && !fastPreparationBlocks(task));
       if (previewTask && !['queued','running'].includes(previewTask.state) && !task) $('fl-execution').hidden = true;
       if (readEnded && stage === 'setup') $('fl-execution').hidden = true;
       if (stage === 'review' && !$('fl-review').hidden) $('fl-execution').hidden = true;
@@ -643,7 +641,7 @@
       var k1NorOnly = task?.flash?.k1_nor_only === true && !!active;
       if (k1NorOnly) {
         $('fl-mode').value = 'partitions';
-        $('fl-verify').value = 'required';
+        imageInputs.applyWrite('required');
       }
       var partitionSetup = flow === 'normal' && $('fl-mode').value === 'partitions'
         && (!checks.length || nor && !selecting && !active);
@@ -683,7 +681,7 @@
       manualDisks.disabled = $('fl-fast-storage').disabled || !(canResolve || fast);
       manualDisks.setAttribute('aria-expanded', board?.fastManualDisks ? 'true' : 'false');
       setMessage('fl-fast-manual-disks', board?.fastManualDisks ? '收起手动槽位' : '手动指定槽位');
-      renderSource(); renderPreparation();
+      renderPreparation();
       var primary = artifacts.find(function(item){return item.id===$('fl-artifact').value;});
       var chip = (capabilities && capabilities.chip) || (board && board.chip);
       var selectedFirmware = $('fl-mode').value === 'full' && $('fl-firmware').value;
@@ -728,7 +726,6 @@
       $('fl-firmware-only').disabled = firmwareLocked || $('fl-firmware-only').hidden;
       $('fl-workspace').hidden = !$('fl-artifact').value;
       $('fl-workspace').disabled = busy || preparingBoard || uploading || !!active || !options.openImageWorkspace || !(primary && /\.directory$/i.test(primary.name)) && (!capabilities || capabilities.image_preparation_supported) && !(selectedPreparation() && selectedPreparation().state === 'completed');
-      $('fl-directory').disabled = busy || preparingBoard || uploading || !!active && !pickingImage || !options.openImageWorkspace;
       var firmwarePreparation = imagePreparations[$('fl-firmware').value];
       $('fl-firmware-retry').hidden = !firmwarePreparation || ['queued','running','completed'].includes(firmwarePreparation.state);
       $('fl-firmware-retry').disabled = busy || uploading || !!active;
@@ -759,30 +756,29 @@
       $('fl-delete').disabled = busy || preparingBoard || uploading || submissionUnknown || !!active || !!(board && board.observingTask)
         || !board || !artifacts.some(function (item) { return item.id === $('fl-artifact').value; });
       $('fl-delete').hidden = !$('fl-artifact').value;
-      $('fl-source-clear').hidden = $('fl-delete').hidden;
       $('fl-image-tools').hidden = $('fl-delete').hidden;
-      $('fl-source-clear').disabled = $('fl-delete').disabled;
       if (selecting) uploadAvailable = true;
-      ['fl-mode', 'fl-artifact', 'fl-files', 'fl-verify', 'fl-target-storage', 'fl-reset-after'].forEach(function (name) {
+      ['fl-mode', 'fl-artifact', 'fl-target-storage'].forEach(function (name) {
         $(name).disabled = busy || preparingBoard || submissionUnknown || !!active;
       });
       $('fl-mode').disabled = busy || preparingBoard || submissionUnknown || !!active && !workspace || !workspace && !!preparable && !(capabilities.modes || []).includes('full');
-      if (selecting) $('fl-verify').disabled = busy || uploading || submissionUnknown;
-      if (k1NorOnly) $('fl-mode').disabled = $('fl-verify').disabled = true;
+      if (k1NorOnly) $('fl-mode').disabled = true;
       if (workspace) $('fl-target-storage').disabled = busy || uploading || submissionUnknown;
-      $('fl-reset-after').disabled = busy || preparingBoard || uploading || submissionUnknown || !!active && !selecting
-        || (capabilities ? !capabilities.reset_after_supported : !!active);
       if (workspace) Array.from($('fl-mode').children).forEach(function (option) { option.disabled = false; });
       $('fl-mode').title = '';
-      $('fl-local').disabled = busy || preparingBoard || submissionUnknown || !!active && !selecting && !pickingImage || !uploadAvailable;
-      $('fl-files').disabled = $('fl-local').disabled;
-      $('fl-store').disabled = $('fl-local').disabled;
-      $('fl-cache').disabled = $('fl-local').disabled;
-      $('fl-url-toggle').disabled = $('fl-local').disabled;
-      $('fl-download').disabled = $('fl-local').disabled || uploading;
-      $('fl-download').hidden = !downloadRetry;
-      $('fl-url').disabled = $('fl-url-sha256').disabled = $('fl-download').disabled;
-      $('fl-download-cancel').hidden = !downloadTask || !['queued', 'running'].includes(downloadTask.state);
+      var requiredSupported = !capabilities || capabilities.nor_workspace_supported || (capabilities.verification?.required !== false
+        && capabilities.readback_supported !== false && !(capabilities.storages || []).some(function (store) { return store.verify === false; }));
+      imageInputs.show({flow:flow, source:primary ? primary.name + ' · ' + format(primary.directory_bytes || primary.size) : '',
+        sourceLocked:busy || preparingBoard || submissionUnknown || !!active && !selecting && !pickingImage || !uploadAvailable,
+        directoryLocked:busy || preparingBoard || uploading || !!active && !pickingImage || !options.openImageWorkspace,
+        uploading:uploading, retry:downloadRetry, downloading:!!downloadTask && ['queued', 'running'].includes(downloadTask.state),
+        cancelPending:!!cancellingDownload && same(cancellingDownload.board, cancellingDownload.seq) && downloadTask?.id === cancellingDownload.id,
+        clearable:!$('fl-delete').hidden, clearLocked:$('fl-delete').disabled,
+        verifyLocked:!!k1NorOnly || busy || submissionUnknown || (selecting ? uploading : preparingBoard || !!active),
+        resetLocked:busy || preparingBoard || uploading || submissionUnknown || !!active && !selecting
+          || (capabilities ? !capabilities.reset_after_supported : !!active),
+        requiredSupported:!!requiredSupported, verifyTitle:requiredSupported ? '' : capabilities.supported === false || preparable
+          ? '回读支持待确认' : '当前下载环境不支持写后回读校验。'});
       $('fl-image-transfer').hidden = !uploading;
       $('fl-upload-cancel').hidden = !imageUpload || imageUpload.sealing;
       $('fl-upload-cancel').disabled = !!imageUpload?.controller.signal.aborted;
@@ -1147,16 +1143,7 @@
       }
       var storages = capabilities.storages || [];
       renderSystemInventory();
-      var requiredSupported = capabilities.nor_workspace_supported || (!(capabilities.verification && capabilities.verification.required === false)
-        && capabilities.readback_supported !== false
-        && !storages.some(function (storage) { return storage.verify === false; }));
-      Array.from($('fl-verify').children).forEach(function (option) {
-        if (option.value === 'required') option.disabled = !requiredSupported;
-      });
-      $('fl-verify').title = requiredSupported ? '' : translate(capabilities.supported === false || preparationPending()
-        ? '回读支持待确认' : '当前下载环境不支持写后回读校验。');
-      $('fl-verify').value = writeOptions.verify;
-      $('fl-reset-after').checked = capabilities.reset_after_supported === true && writeOptions.reset_after;
+      imageInputs.applyWrite(writeOptions.verify, capabilities.reset_after_supported === true && writeOptions.reset_after);
       var saved = rememberedImage;
       artifacts = (capabilities.artifacts || []).slice();
       artifactOptions($('fl-artifact'), saved && saved.id);
@@ -1522,7 +1509,7 @@
       renderStorages();
       $('fl-task-status').textContent = ''; evidence.clearTask();
       resetEventLog(); renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
-      $('fl-reset-after').checked = writeOptions.reset_after;
+      imageInputs.applyWrite(undefined, writeOptions.reset_after);
       invalidatePlan();
     }
     function canWatchUSB() {
@@ -1701,8 +1688,7 @@
       if (task && task.id !== current.id) { sourceInspection=null; sourceCatalogue=null; sourceAnalysedId=''; $('fl-package-contents').textContent=''; }
       if ((!task || task.id !== current.id) && capabilities) {
         var original = taskWriteOptions(current);
-        $('fl-reset-after').checked = capabilities.reset_after_supported === true && original.reset_after === true;
-        $('fl-verify').value = original.verify || writeOptions.verify;
+        imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
       }
       task = current; $('flash-dialog').dataset.taskState = current.state;
       var p = current.progress || {}, result = current.result || {}, details = current.flash || {};
@@ -1856,8 +1842,7 @@
         capabilities = result.capabilities || result;
         // Restore the original full-plan choice when resuming its confirmation.
         var original = taskWriteOptions(current);
-        $('fl-reset-after').checked = capabilities.reset_after_supported === true && original.reset_after === true;
-        $('fl-verify').value = original.verify || writeOptions.verify;
+        imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
         // Do not renderCapabilities: it resets image, mode and partition choices.
         updateControls();
       } catch (error) {
@@ -2010,7 +1995,7 @@
           || !canReadBoardStorage()) return;
       if (capabilities.chip === 'k1') {
         $('fl-mode').value = 'partitions';
-        $('fl-verify').value = 'required';
+        imageInputs.applyWrite('required');
       }
       var selected = board, seq = sequence;
       if (flow === 'fast' && inventoryOnly === true) {
@@ -2254,7 +2239,7 @@
     }
     async function downloadImage(automatic) {
       if (!board || busy || uploading || $('fl-download').disabled) return;
-      var selected = board, seq = sequence, url = $('fl-url').value.trim(), sha = $('fl-url-sha256').value.trim().toLowerCase();
+      var selected = board, seq = sequence, draft = imageInputs.downloadDraft(), url = draft.url, sha = draft.sha256;
       if (!url) { status('请输入镜像 URL。'); return; }
       var identity = url + '\n' + sha + '\n' + JSON.stringify(scope(selected));
       if (automatic && automaticDownloadIdentity === identity && !downloadRetry) return;
@@ -2391,8 +2376,6 @@
       $('flash-dialog').dataset.flow = next;
       $('fl-title').textContent = translate({ram:'内存启动',fast:'URL 极速刷机',normal:'刷机工作区'}[next]);
       $('fl-image-title').textContent = next === 'ram' ? translate('启动镜像') : translate('待刷镜像');
-      $('fl-files').multiple = next === 'normal';
-      $('fl-files').accept = next === 'ram' ? '.tar.gz,.tgz,.tar,.zip' : '';
     }
     async function open(selected, existing, detect, requestedFlow) {
       var opening = {};
@@ -2419,8 +2402,7 @@
         : existing && (existing.flash || {}).operation === 'stream' ? 'fast' : 'normal'));
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId=''; $('fl-package-contents').textContent='';
       rememberImage();
-      $('fl-verify').value = writeOptions.verify;
-      $('fl-reset-after').checked = writeOptions.reset_after;
+      imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
       // Copy so task-scope restoration never mutates the caller's device row.
       board = Object.assign({}, selected || {}); selected = board; var seq = ++sequence; clearTimeout(pollTimer);
       if (!selected.key || selected.target_id || identity(pageBoard) !== identity(selected)
@@ -2432,12 +2414,10 @@
       busy = false; previewTask = null; previewRequestId = ''; capabilities = null; artifacts = []; task = null; $('flash-dialog').dataset.taskState = ''; $('fl-execution').hidden = true; resetEventLog(); ++eventSequence;
       inspection = null; payloadCandidates = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = '';
       downloadRetry = false; automaticDownloadIdentity = '';
-      $('fl-files').value = ''; $('fl-url').value = ''; $('fl-url-sha256').value = '';
+      imageInputs.reset();
       fastSource.reset(); manualUSBChoices = false; setFastDisks(null);
-      $('fl-other-sources').open = false;
       $('fl-image-tools').open = false;
       $('fl-image-information-details').open = false;
-      $('fl-url-panel').hidden = true; $('fl-url-toggle').setAttribute('aria-expanded', 'false');
       $('fl-target-storage').value = ''; $('fl-recovery-reason').value = '';
       delete $('fl-target-storage').dataset.signature;
       invalidatePlan(); evidence.clearTask(); $('fl-task-status').textContent = '';
@@ -2585,7 +2565,6 @@
         if (firmware) artifact.firmware=firmware; addSource(artifact);
       }, {archiveOnly:flow === 'ram'});
     }
-    $('fl-directory').addEventListener('click',function(){openWorkspace(true);});
     $('fl-workspace').addEventListener('click',function(){openWorkspace(false);});
     $('fl-read-nor').addEventListener('click', function () {
       if ($('fl-read-nor').disabled) return;
@@ -2696,9 +2675,6 @@
       var selected = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
       if (selected) addSource(selected); else { renderPartitions(); invalidatePlan(); }
     });
-    $('fl-source-clear').addEventListener('click', function () {
-      if (!$('fl-source-clear').disabled) clearSource();
-    });
     $('fl-delete').addEventListener('click', beginDelete);
     $('fl-delete-confirm').addEventListener('click', confirmDelete);
     $('fl-delete-cancel').addEventListener('click', function () {
@@ -2714,9 +2690,7 @@
       else if (reviewed && !(task && awaitingSelection(task))) makePlan();
       else if (verify && workspaceSelection()) inspectSource();
     }
-    $('fl-verify').addEventListener('change', function () { changeWriteOption(true); });
     $('fl-loader-source').addEventListener('change', function () { rememberImage(); invalidatePlan(); });
-    $('fl-reset-after').addEventListener('change', function () { changeWriteOption(false); });
     $('fl-target-storage').addEventListener('change', function () { invalidatePlan(); if (workspaceSelection()) inspectSource(); });
     $('fl-upload-cancel').addEventListener('click', function () {
       if (!imageUpload || imageUpload.sealing) return;
@@ -2724,8 +2698,6 @@
       $('fl-upload-cancel').disabled = true;
       $('fl-image-transfer-text').textContent = '正在取消上传…';
     });
-    $('fl-local').addEventListener('click', function () { if (!$('fl-local').disabled) $('fl-files').click(); });
-    $('fl-files').addEventListener('change', function () { upload($('fl-files')); });
     // Disk changes explicitly request inspection. Polls must not replay a failed inspection.
     function sourceIdentity() { return [task && task.id, $('fl-artifact').value, $('fl-firmware').value, $('fl-mode').value, $('fl-verify').value, $('fl-write-ec').checked].join('/'); }
     async function inspectSource() {
@@ -2788,7 +2760,7 @@
               + (part.available === false ? '（' + translate('未附带载荷') + '）' : '') : '');
           }).join(' · '), group).dataset.i18nIgnore = '';
         });
-        $('fl-verify').value = result.plan.verify || $('fl-verify').value;
+        imageInputs.applyWrite(result.plan.verify || undefined);
         status('已按刷机配置识别包内目标分区；整包方式无需逐项勾选，确认前仍需预览。');
       } catch (error) { if (same(selected, seq)) status(error.message, true); }
       finally {
@@ -2824,8 +2796,6 @@
         } else status('已选择控制机缓存中的镜像；请核对写入范围并预览。');
       }, Object.assign({}, configuration, {serial:selected.serial || '', ramBoot:flow === 'ram'}));
     }
-    $('fl-store').addEventListener('click', function () { chooseSource(); });
-    $('fl-cache').addEventListener('click', function () { chooseSource({source:'local'}); });
     async function useStreamBuiltin() {
       if (!canUseStreamBuiltinLayout() || $('fl-stream-use-builtin').disabled || $('fl-reenter-dialog').open) return;
       var original = task, selected = board, seq = sequence;
@@ -2866,19 +2836,9 @@
       await open(original, null, false, 'normal');
       if (!$('flash-dialog').open || epoch !== downloadEpoch || flow !== 'normal'
           || (original.key ? original.key !== pageBoard?.key : original.target_id !== board?.target_id)) return;
-      $('fl-url').value = source.source_url;
-      $('fl-url-sha256').value = source.source_sha256 || '';
-      $('fl-other-sources').open = true;
-      $('fl-url-panel').hidden = false;
-      $('fl-url-toggle').setAttribute('aria-expanded', 'true');
+      imageInputs.restoreDownload(source.source_url, source.source_sha256);
       await downloadImage(true);
     }
-    $('fl-url-toggle').addEventListener('click', function () {
-      var panel = $('fl-url-panel'); panel.hidden = !panel.hidden;
-      $('fl-url-toggle').setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
-      if (!panel.hidden && $('fl-url').focus) $('fl-url').focus();
-    });
-    $('fl-download').addEventListener('click', function () { downloadImage(false); });
     async function fastFlash() {
       if (!board || $('fl-fast-start').disabled) return;
       var draft = fastSource.values(), selectedDisk = $('fl-fast-storage').value;
@@ -2944,20 +2904,20 @@
     });
     $('fl-fast-storage').addEventListener('input', updateControls);
     $('fl-fast-storage').addEventListener('change', updateControls);
-    $('fl-url').addEventListener('paste', function (event) {
-      var value = event.clipboardData && event.clipboardData.getData('text');
-      if (!value || $('fl-url').disabled) return;
-      event.preventDefault(); $('fl-url').value = value.trim(); downloadImage(true);
-    });
-    $('fl-url').addEventListener('change', function () { if ($('fl-url').value.trim()) downloadImage(true); });
-    $('fl-url').addEventListener('keydown', function (event) {
-      if (event.key === 'Enter') { event.preventDefault(); downloadImage(true); }
-    });
-    $('fl-download-cancel').addEventListener('click', async function () {
+    async function cancelDownload() {
       if (!downloadTask) return;
-      try { await client.request('/api/task-cancel', { id: downloadTask.id }); }
-      catch (error) { status(error.message); }
-    });
+      var pending = {id:downloadTask.id, board:board, seq:sequence};
+      cancellingDownload = pending; updateControls();
+      function current() { return same(pending.board, pending.seq) && downloadTask?.id === pending.id; }
+      try { await client.request('/api/task-cancel', {id:pending.id}); }
+      catch (error) { if (current()) status(error.message); }
+      finally {
+        if (cancellingDownload === pending) {
+          cancellingDownload = null;
+          if (current()) updateControls();
+        }
+      }
+    }
     $('fl-recovery-reason').addEventListener('input', updateControls);
     $('fl-release').addEventListener('click', releaseRecovery);
     async function skipVerification() {
