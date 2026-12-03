@@ -64,10 +64,12 @@ type desktopRegistryHandlers struct {
 }
 
 type boardRegistryHandlers struct {
-	accept func(context.Context, boardAdmission) (desktopAdmissionResult, error)
-	change func(context.Context, boardTransition) (bool, error)
-	lease  func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
-	match  func(context.Context, boardRequestMatch) (*string, error)
+	accept  func(context.Context, boardAdmission) (desktopAdmissionResult, error)
+	change  func(context.Context, boardTransition) (bool, error)
+	lease   func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
+	match   func(context.Context, boardRequestMatch) (*string, error)
+	fence   func(context.Context, string) (bool, error)
+	stopped func(context.Context, string) (bool, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -140,6 +142,12 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			match: func(ctx context.Context, request boardRequestMatch) (*string, error) {
 				return matchBoardRequest(ctx, conn, request)
+			},
+			fence: func(ctx context.Context, actor string) (bool, error) {
+				return fenceBoardActor(ctx, conn, actor)
+			},
+			stopped: func(ctx context.Context, actor string) (bool, error) {
+				return actorStopped(ctx, conn, actor)
 			},
 		}
 	}
@@ -284,11 +292,18 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			registryHeader
 			Actor string `json:"actor"`
 		}
-		if desktop == nil || desktop.stopped == nil || decoder.Decode(&req) != nil ||
+		var check func(context.Context, string) (bool, error)
+		if desktop != nil {
+			check = desktop.stopped
+		}
+		if check == nil && board != nil {
+			check = board.stopped
+		}
+		if check == nil || decoder.Decode(&req) != nil ||
 			req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 {
 			return reply, nil
 		}
-		stopped, err := desktop.stopped(ctx, req.Actor)
+		stopped, err := check(ctx, req.Actor)
 		if err != nil {
 			reply.ReceiptReply = readFailure(503, "task registry unavailable")
 			return reply, nil
@@ -386,6 +401,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		lease, err := board.lease(ctx, req.boardLeaseRequest)
 		if err == nil {
 			reply.boardLeaseReply = &lease
+		}
+		return mutationReply(ctx, reply, err)
+	case "fence-board-actor":
+		var req struct {
+			registryHeader
+			Actor string `json:"actor"`
+		}
+		if board == nil || board.fence == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		changed, err := board.fence(ctx, req.Actor)
+		if err == nil {
+			reply.Changed = &changed
 		}
 		return mutationReply(ctx, reply, err)
 	case "match-board-request":

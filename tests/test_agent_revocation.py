@@ -16,7 +16,9 @@ from decklab_core.session_base import SessionBase
 from decklab_core import schema
 from decklab_core import device as device_module
 from decklab_core.devices import Manager
+from decklab_core.native_board_tasks import NativeBoardOwnership
 from decklab_core.storage import Store
+from decklab_core.transactions import TransactionError
 
 
 class ReplyConnection:
@@ -155,6 +157,47 @@ class RevocationTests(unittest.TestCase):
         with self.assertRaises(GrantRevoked):
             with actor_request(manager, actor):
                 self.fail('revoked actor re-entered backend request')
+
+    def test_native_claim_rechecks_authorization_after_attachment_wait(self):
+        backend = self.store()
+        _, grant = backend.issue('device', 'FIXTURE-BOARD')
+        actor = grant['actor']
+        owner = mock.Mock()
+        device = SimpleNamespace(present=True, stop=threading.Event(), connection_id='fixture-connection')
+        manager = SimpleNamespace(boards={'FIXTURE-BOARD': SimpleNamespace(connection=device)},
+                                  agent_grants=backend, tasks=SimpleNamespace(_lock=threading.RLock()))
+        ownership = NativeBoardOwnership(manager, owner)
+        with self.assertRaises(GrantRevoked):
+            with actor_request(manager, actor):
+                with mock.patch('decklab_core.native_board_tasks.check_local_attachment',
+                                side_effect=lambda *_: backend.block_actor(actor, 1)):
+                    ownership.claim('FIXTURE-BOARD', actor)
+        owner.board_lease.assert_not_called()
+
+    def test_native_agent_cannot_claim_or_renew_without_authorization_store(self):
+        ownership = NativeBoardOwnership(SimpleNamespace(), mock.Mock())
+        for action in ('claim', 'renew'):
+            with self.subTest(action=action), self.assertRaises(TransactionError) as error:
+                ownership._lease(action, 'FIXTURE-BOARD', 'shared-agent/' + 'e' * 16, '')
+            self.assertEqual(error.exception.status, 503)
+        ownership.owner.board_lease.assert_not_called()
+
+    def test_native_revoke_uses_local_serial_owner_and_leaves_registry_to_go(self):
+        backend = self.store()
+        actor = 'shared-agent/' + 'e' * 16
+        ownership = SimpleNamespace(fence_actor=mock.Mock())
+        transactions = SimpleNamespace(snapshot=lambda: None, local_ownership=lambda: {'id': 'uart-owner', 'actor': actor},
+            ownership=mock.Mock(side_effect=AssertionError('board lease is not a serial controller')), release=mock.Mock())
+        device = SimpleNamespace(sessions_lock=threading.RLock(), ssh_sessions={}, serial='FIXTURE-BOARD')
+        tasks = SimpleNamespace(registry_owner=SimpleNamespace(runtime='board'),
+                                cancel_actor=mock.Mock(), actor_stopped=lambda _: True)
+        manager = SimpleNamespace(agent_grants=backend, tasks=tasks, store=None, all_devices=lambda: [device])
+        with (mock.patch('decklab_core.board_ownership.ownership_for', return_value=ownership),
+              mock.patch('decklab_core.transactions.transactions_for', return_value=transactions)):
+            self.assertTrue(revoke_backend_actor(manager, actor, 1)['sessions_closed'])
+        ownership.fence_actor.assert_called_once_with(actor)
+        tasks.cancel_actor.assert_called_once_with(actor)
+        transactions.release.assert_called_once_with('uart-owner', actor)
 
     def test_backend_cancels_unowned_transaction_and_retains_unfinished_session_cleanup(self):
         backend = self.store()

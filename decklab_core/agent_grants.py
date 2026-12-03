@@ -233,12 +233,16 @@ def revoke_backend_actor(manager, actor, generation):
         tasks.cancel_actor(actor)
         check = getattr(tasks, 'actor_stopped', None)
         stopped = bool(check and check(actor))
+    native_registry = getattr(tasks, 'registry_owner', None)
+    native_board = getattr(native_registry, 'runtime', None) in ('board', 'station')
+    store = getattr(manager, 'store', None)
     desktop = getattr(manager, 'desktop', None)
     if desktop is not None:
         closed += desktop.close_actor(actor)
     for device in manager.all_devices():
         transactions = transactions_for(device)
-        active, owner = transactions.snapshot(), transactions.ownership()
+        active = transactions.snapshot()
+        owner = transactions.local_ownership() if native_board else transactions.ownership()
         if active and active['actor'] == actor:
             try:
                 transactions.cancel(active['id'], actor)
@@ -271,8 +275,10 @@ def revoke_backend_actor(manager, actor, generation):
         with device.sessions_lock:
             if any(session.actor == actor for session in device.ssh_sessions.values()):
                 stopped = False
-        if (active or owner and owner['actor'] == actor) and device.serial:
-            manager.store.event(device.serial, 'service', 'agent-revoke', actor)
+        # The exclusive Go board owner records its lease fence atomically.
+        if (store is not None and device.serial
+                and ((active and active['actor'] == actor) or (owner and owner['actor'] == actor))):
+            store.event(device.serial, 'service', 'agent-revoke', actor)
     with grants.lock:
         pending = getattr(manager, '_revoking_sessions', {})
         sessions = pending.get(actor, {})

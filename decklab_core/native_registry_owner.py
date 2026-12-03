@@ -271,7 +271,8 @@ class NativeRegistryOwner:
                     if (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
                             or type(reply.get('replayed')) is not bool):
                         self._abort()
-                elif operation in ('claim', 'cancel', 'desktop-state', 'board-state') and type(reply.get('changed')) is not bool:
+                elif (operation in ('claim', 'cancel', 'desktop-state', 'board-state', 'fence-board-actor')
+                      and type(reply.get('changed')) is not bool):
                     self._abort()
                 elif operation == 'actor-stopped' and type(reply.get('stopped')) is not bool:
                     self._abort()
@@ -372,3 +373,7 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         result = self._call('board-lease', dict(document, action=action), mutates=action in ('claim', 'renew', 'release'))
         return {key: result[key] for key in ('input_owner', 'execution_lease') if key in result}
+
+    def fence_board_actor(self, actor):
+        self._require_board_runtime()
+        return self._call('fence-board-actor', {'actor': actor}, mutates=True)['changed']

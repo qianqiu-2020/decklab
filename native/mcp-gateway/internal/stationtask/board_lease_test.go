@@ -139,3 +139,64 @@ func TestBoardLeaseAndClaimAuditRollBackTogether(t *testing.T) {
 		t.Fatalf("failed audit left a lease row: %d, %v", count, err)
 	}
 }
+
+func TestFenceBoardActorKeepsGenerationAndAuditsOnce(t *testing.T) {
+	conn, req := boardLeaseFixture(t)
+	ctx := t.Context()
+	req.Actor = "shared-agent/" + strings.Repeat("a", 16)
+	claim, err := mutateBoardLease(ctx, conn, req)
+	if err != nil || claim.ExecutionLease == nil {
+		t.Fatalf("claim failed: %v", err)
+	}
+	for _, statement := range []string{
+		"INSERT INTO boards VALUES('other-board')",
+		"INSERT INTO connection_identities VALUES('other-connection','other-board')",
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := req
+	other.Serial, other.ConnectionID, other.Actor = "other-board", "other-connection", "web"
+	if _, err := mutateBoardLease(ctx, conn, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, `CREATE TRIGGER fail_fence BEFORE UPDATE ON board_input_owners
+		BEGIN SELECT RAISE(ABORT,'fixture update failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := fenceBoardActor(ctx, conn, req.Actor); err == nil || changed {
+		t.Fatalf("failed lease fence was acknowledged: %v %v", changed, err)
+	}
+	if _, err := conn.ExecContext(ctx, "DROP TRIGGER fail_fence"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = fenceBoardActor(ctx, conn, "web")
+	checkDesktopFailure(t, err, 400)
+	for _, want := range []bool{true, false} {
+		if changed, err := fenceBoardActor(ctx, conn, req.Actor); err != nil || changed != want {
+			t.Fatalf("fence result: %v, want %v, error %v", changed, want, err)
+		}
+	}
+	req.Action, req.Proof = "renew", claim.ExecutionLease
+	_, err = mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 423)
+	req.Action, req.Proof = "status", nil
+	status, err := mutateBoardLease(ctx, conn, req)
+	if err != nil || status.InputOwner == nil || status.InputOwner.State != "recovery" ||
+		status.InputOwner.ID != claim.InputOwner.ID || status.InputOwner.Generation != claim.InputOwner.Generation {
+		t.Fatalf("fence lost original lease: %+v %v", status.InputOwner, err)
+	}
+	other.Action = "status"
+	status, err = mutateBoardLease(ctx, conn, other)
+	if err != nil || status.InputOwner == nil || status.InputOwner.State != "active" {
+		t.Fatalf("fence affected another actor: %+v %v", status.InputOwner, err)
+	}
+	var count int
+	var serial, actor, detail string
+	if err := conn.QueryRowContext(ctx, `SELECT count(*),serial,actor,detail FROM events WHERE action='agent-revoke'`).
+		Scan(&count, &serial, &actor, &detail); err != nil || count != 1 || serial != req.Serial ||
+		actor != "service" || detail != req.Actor {
+		t.Fatalf("expected one original revocation audit: %d %s %s %s %v", count, serial, actor, detail, err)
+	}
+}

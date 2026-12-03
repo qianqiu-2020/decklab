@@ -1,4 +1,5 @@
 """Opt-in board-command access to the exclusive registry owner."""
+from contextlib import nullcontext
 import threading
 
 from .agent_grants import GrantRevoked
@@ -26,9 +27,19 @@ class NativeBoardOwnership(BoardInputOwnership):
         return scope[2] if scope else None
 
     def _lease(self, action, serial, actor, client_id, **fields):
+        grants = None
+        if action in ('claim', 'renew') and actor.startswith('shared-agent/'):
+            grants = getattr(self.manager, 'agent_grants', None)
+            if grants is None:
+                raise self._error('agent authorization store is unavailable', 'lease-worker-unavailable', 503)
         try:
-            return self.owner.board_lease(action, serial=serial, actor=actor,
-                                          client_id=client_id if actor == 'web' else '', **fields)
+            # Requests waiting for the board must recheck authorization.
+            # The collector drops this lock before fencing the native owner.
+            with grants.lock if grants is not None else nullcontext():
+                if grants is not None:
+                    grants.check_actor(actor)
+                return self.owner.board_lease(action, serial=serial, actor=actor,
+                                              client_id=client_id if actor == 'web' else '', **fields)
         except TaskError as error:
             code = ('lease-worker-unavailable' if error.status == 503 else
                     _LEASE_CODES.get(str(error), 'input-owned'))
@@ -83,9 +94,10 @@ class NativeBoardOwnership(BoardInputOwnership):
         raise self._error('native board recovery requires the original owner', 'lease-worker-unavailable', 503)
 
     def fence_actor(self, actor):
-        # The outer revocation flow has already blocked the grant. Do not
-        # certify cleanup of older leases through the Python-store API.
-        raise self._error('native board actor cleanup is unavailable', 'lease-worker-unavailable', 503)
+        try:
+            self.owner.fence_board_actor(actor)
+        except TaskError as error:
+            raise self._error(str(error), 'lease-worker-unavailable', error.status) from error
 
 
 class NativeBoardTaskStore(NativeDesktopTaskStore):

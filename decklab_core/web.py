@@ -666,7 +666,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             try:
                 return self._json(200, revoke_backend_actor(self.manager, payload.get('actor'),
                                                            payload.get('revocation_generation', 1)))
-            except (ValueError, TransactionError) as error:
+            except (ValueError, TransactionError, TaskError) as error:
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
         actor = str(payload.get('actor') or 'web')[:80]
         from .agent_grants import actor_request, GrantRevoked

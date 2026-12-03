@@ -55,6 +55,28 @@ type boardLeaseExpiry struct{ *QueueFailure }
 func (failure *boardLeaseExpiry) Unwrap() error { return failure.QueueFailure }
 
 var boardLeaseID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var boardGrantActor = regexp.MustCompile(`^shared-agent/[0-9a-f]{16}$`)
+
+func fenceBoardActor(ctx context.Context, db *sql.Conn, actor string) (bool, error) {
+	if !boardGrantActor.MatchString(actor) {
+		return false, &QueueFailure{400, "invalid agent revocation"}
+	}
+	return desktopTransaction(ctx, db, func(tx *sql.Tx) (bool, error) {
+		now := desktopJournalTime()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO events (serial,ts,actor,action,detail)
+			SELECT serial,?,'service','agent-revoke',actor
+			FROM board_input_owners WHERE actor=? AND state='active'`, now, actor); err != nil {
+			return false, err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET state='recovery',updated=?
+			WHERE actor=? AND state='active'`, now, actor)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		return count > 0, err
+	})
+}
 
 func validBoardLeaseProof(proof *boardLeaseProof) bool {
 	if proof == nil || !boardLeaseID.MatchString(proof.ID) || proof.Generation < 1 {
