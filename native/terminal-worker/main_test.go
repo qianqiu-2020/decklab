@@ -66,3 +66,37 @@ func TestInterleavedTerminalOrderAndRetirement(t *testing.T) {
 		t.Fatalf("got %d responses and %d idle signals", len(seen), idle)
 	}
 }
+
+func TestSnapshotPreservesBlankBackgroundAndWideWrap(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		prefix string
+	}{
+		{
+			name:   "background gaps",
+			input:  "\x1b[41m\x1b[2K\x1b[3GC\x1b[0m\x1b[13G界e\u0301",
+			prefix: "\x1b[41m\x1b[2X\x1b[2CC\x1b[9X\x1b[9C\x1b[0m界e\u0301\x1b[41m\x1b[5X\r\n\x1b[0m\x1b[1A\x1b[15C",
+		},
+		{
+			name:   "wide wrap",
+			input:  "LLLLLLLLLLLLLLLLLLL界e\u0301",
+			prefix: "LLLLLLLLLLLLLLLLLLL界e\u0301",
+		},
+	}
+	for _, fixture := range cases {
+		t.Run(fixture.name, func(t *testing.T) {
+			terminal, err := newSession(request{Kind: "ssh", geometry: geometry{Cols: 20, Rows: 3}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer terminal.term.Dispose()
+			terminal.push([]byte(fixture.input), false)
+			snapshot := observerSnapshot(terminal.term)
+			screen, _, ok := bytes.Cut(snapshot, []byte("\x1b[?6l"))
+			if !ok || !bytes.Equal(screen, []byte(fixture.prefix)) {
+				t.Fatalf("screen bytes = %q, want %q", screen, fixture.prefix)
+			}
+		})
+	}
+}

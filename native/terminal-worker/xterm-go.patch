@@ -82,7 +82,7 @@
  		// Guard against concurrent resize shrinking the buffer.
  		if row >= h.buffer.Lines.Length() {
  			h.rowEnd(row, row == end)
-@@ -251,15 +253,8 @@
+@@ -251,15 +253,18 @@
  			lineCols = h.cols
  		}
  		for col := range lineCols {
@@ -95,12 +95,22 @@
 -			line.LoadCell(col, c)
 -			h.nextCell(c, oldCell, row, col)
 -			oldCell = c
++			offset := col * cellSize
++			content := line.data[offset+cellContent]
++			// A blank with the cursor's background only increases the pending
++			// gap. Leave cells with combining data or a different background
++			// to the full style and wrap handling.
++			if content&(ContentCodepointMask|ContentIsCombinedMask) == 0 &&
++				line.data[offset+cellBg] == h.cursorStyle.Bg {
++				h.nullCellCount += int(content >> ContentWidthShift)
++				continue
++			}
 +			line.loadCell(col, cell, &h.emptyAttributes)
 +			h.nextCell(cell, row, col)
  		}
  
  		h.rowEnd(row, row == end)
-@@ -282,7 +277,7 @@
+@@ -282,7 +287,7 @@
  			if h.cursorStyleRow < h.buffer.Lines.Length() {
  				bgLine := h.buffer.Lines.Get(h.cursorStyleRow)
  				if bgLine != nil && h.cursorStyleCol < bgLine.Len {
@@ -109,7 +119,7 @@
  				}
  			}
  		}
-@@ -309,13 +304,13 @@
+@@ -309,13 +314,13 @@
  			rowSeparator = ""
  
  			if currentLine.Len > 0 {
@@ -126,7 +136,7 @@
  			}
  
  			isNextRowFirstCharDoubleWidth := h.nextRowFirstChar.GetWidth() > 1
-@@ -498,13 +493,14 @@
+@@ -498,13 +503,14 @@
  	return sgrSeq
  }
  
@@ -143,7 +153,7 @@
  
  	sgrSeq := h.diffStyle(cell, h.cursorStyle)
  
-@@ -540,7 +536,7 @@
+@@ -540,7 +546,7 @@
  		if row < h.buffer.Lines.Length() {
  			line := h.buffer.Lines.Get(row)
  			if line != nil && col < line.Len {
@@ -152,7 +162,7 @@
  				h.cursorStyleRow = row
  				h.cursorStyleCol = col
  			}
-@@ -561,7 +557,7 @@
+@@ -561,7 +567,7 @@
  			h.nullCellCount = 0
  		}
  
@@ -161,7 +171,7 @@
  
  		h.lastContentCursorRow = row
  		h.lastContentCursorCol = col + cell.GetWidth()
-@@ -684,5 +680,8 @@
+@@ -684,5 +690,8 @@
  
  // attributesEquals is the fast-path check that compares all attributes.
  func attributesEquals(a, b *CellData) bool {
