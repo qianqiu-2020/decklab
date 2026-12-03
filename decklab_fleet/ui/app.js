@@ -8,6 +8,7 @@
     released: '已释放', recovery: '待核实', ok: '已确认', sent: '等待回执', failed: '失败', busy: '占用中', unknown: '结果待核实'};
   let token = '', allocationId = '', commandId = '', pollId = 0, busy = false, generation = 0;
   let requestSnapshot = null, pendingCommand = null, latestReceipt = null;
+  let view = null, allocation = null;
   const operationNames = {claim: '工位占用', renew: '续租', release: '释放', 'flash-selection': '刷机分区选择'};
   for (const option of form.elements.operation.options) operationNames[option.value] = option.text;
 
@@ -15,10 +16,10 @@
     el('status').textContent = text;
     el('status').classList.toggle('error', error);
   }
-  async function request(path, body) {
+  async function request(path, body, signal) {
     const headers = {Authorization: 'Bearer ' + token};
     if (body) headers['Content-Type'] = 'application/json';
-    const response = await fetch(api + path, {method: body ? 'POST' : 'GET', headers,
+    const response = await fetch(api + path, {method: body ? 'POST' : 'GET', headers, signal,
       body: body ? JSON.stringify(body) : undefined, cache: 'no-store', credentials: 'omit',
       referrerPolicy: 'no-referrer', redirect: 'error'});
     const data = await response.json();
@@ -50,14 +51,25 @@
       return h('li', {key: n.id}, [n.name, n.pool === 'rack' ? '机房' : '个人工位', state].join(' · '));
     });
   }
+  function outputBytes(encoded) {
+    return Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+  }
   function allocationTitle(a) {
     return [states[a.state] || a.state, a.model || a.serial || '任意板型', a.id.slice(0, 8)].join(' · ');
   }
   function commandTitle(c) {
     return [operationNames[c.kind] || c.kind, states[c.status] || c.status, c.id.slice(0, 8)].join(' · ');
   }
-  function selectCommand(id) {
+  function showCommand(id) {
+    if (commandId !== id) {
+      stopWatching(true);
+      latestReceipt = null;
+      el('watch-terminal').hidden = el('follow').hidden = true;
+    }
     commandId = id;
+  }
+  function selectCommand(id) {
+    showCommand(id);
     refresh();
   }
   function updateFields() {
@@ -70,8 +82,10 @@
   function selectAllocation(id) {
     if (allocationId !== id) {
       generation++;
+      stopWatching(true);
+      allocation = null;
       allocationId = id;
-      commandId = '';
+      showCommand('');
       render(null, el('commands'));
       el('receipt').hidden = el('follow').hidden = true;
       latestReceipt = null;
@@ -81,6 +95,11 @@
     refresh();
   }
   function renderAllocation(a) {
+    allocation = a;
+    if (!canWatch()) {
+      stopWatching(true);
+      el('watch-terminal').hidden = true;
+    }
     const active = a && a.state === 'active';
     const recovery = a && a.state === 'recovery';
     const relinquishable = a && ['active', 'claiming', 'queued', 'recovery'].includes(a.state);
@@ -131,13 +150,15 @@
           const terminal = typeof latestReceipt.data_b64 === 'string';
           let receipt;
           if (terminal) {
-            const bytes = Uint8Array.from(atob(latestReceipt.data_b64), c => c.charCodeAt(0));
+            const bytes = outputBytes(latestReceipt.data_b64);
             receipt = (latestReceipt.gap ? '部分早期输出已归档。\n' : '') + new TextDecoder().decode(bytes);
             if (!receipt) receipt = '当前偏移暂无新输出。';
           } else {
             receipt = JSON.stringify(result.command, null, 2);
           }
           const canFollow = a.state === 'active' || a.state === 'recovery' && (!latestReceipt.session_id || a.expires * 1000 > Date.now());
+          el('watch-terminal').hidden = !canWatch() || result.command.status !== 'ok'
+            || !['terminal-open', 'terminal-read'].includes(result.command.kind) || !latestReceipt.session_id;
           el('follow').hidden = !(latestReceipt.session_id || latestReceipt.task_id) || !canFollow;
           el('follow').textContent = latestReceipt.session_id ? (terminal ? '读取下一段输出' : '读取会话输出') : '查询任务状态';
           if (el('receipt').textContent !== receipt) el('receipt').textContent = receipt;
@@ -153,6 +174,9 @@
   function reset() {
     clearTimeout(pollId);
     generation++;
+    stopWatching(true);
+    allocation = null;
+    el('watch-terminal').hidden = true;
     token = allocationId = commandId = '';
     requestSnapshot = pendingCommand = latestReceipt = null;
     el('dashboard').hidden = el('logout').hidden = true;
@@ -186,7 +210,7 @@
     const data = await request(selectionPath() + '/commands', {request_id: pendingCommand.id, kind, args});
     if (owner === token) pendingCommand = null;
     if (id !== allocationId || owner !== token) return;
-    commandId = data.command.id;
+    showCommand(data.command.id);
     message('已提交，可在操作记录查看回执。');
   }
   el('auth-form').addEventListener('submit', async event => {
@@ -256,6 +280,100 @@
       await command(kind, args);
     });
   });
+  function canWatch() {
+    return allocation?.id === allocationId && allocation.state === 'active' && allocation.expires * 1000 > Date.now();
+  }
+  function stopWatching(clear = false) {
+    if (view) {
+      clearTimeout(view.timer);
+      view.controller?.abort();
+      view.controller = null;
+    }
+    el('watch-terminal').textContent = '持续旁观';
+    el('watch-terminal').setAttribute('aria-pressed', 'false');
+    if (clear) {
+      view = null;
+      el('watch-output').textContent = '';
+      el('watch-output').hidden = true;
+    }
+  }
+  function nextRead(current, signal, delay = 0) {
+    current.timer = setTimeout(async () => {
+      if (signal.aborted || view !== current) return;
+      if (document.hidden || !canWatch()) {
+        stopWatching(!canWatch());
+        return;
+      }
+      try {
+        // A lost POST or pause retains its request key until this read is acknowledged.
+        const path = '/allocations/' + current.allocationId + '/commands';
+        const result = current.commandId
+          ? await request(path + '/' + current.commandId, null, signal)
+          : await request(path, {request_id: current.requestId, kind: 'terminal-read',
+            args: {session_id: current.sid, offset: current.off}}, signal);
+        if (signal.aborted || view !== current) return;
+        if (!canWatch()) { stopWatching(true); return; }
+        const command = result.command;
+        if (command?.allocation_id !== current.allocationId || command.kind !== 'terminal-read'
+            || !/^[0-9a-f]{32}$/.test(command.id)
+            || (current.commandId && command.id !== current.commandId)) throw new Error('读取回执与当前请求不符');
+        current.commandId = command.id;
+        if (command.status === 'queued' || command.status === 'sent') {
+          nextRead(current, signal, 900);
+          return;
+        }
+        const reply = command.result;
+        if (command.status !== 'ok' || reply?.session_id !== current.sid || typeof reply.data_b64 !== 'string') {
+          throw new Error(reply?.error || '工位未确认此次读取');
+        }
+        const bytes = outputBytes(reply.data_b64);
+        const start = reply.off - bytes.length;
+        if (!Number.isSafeInteger(reply.off) || start < current.off || (start > current.off) !== reply.gap) {
+          throw new Error('终端输出偏移与回执不符');
+        }
+        const pre = el('watch-output');
+        const atEnd = pre.scrollHeight - pre.clientHeight - pre.scrollTop < 12;
+        let text = reply.gap ? current.decoder.decode() + '\n[部分输出已超出会话缓冲区]\n' : '';
+        const end = reply.alive === false && bytes.length < 16384;
+        text += current.decoder.decode(bytes, {stream: !end});
+        if (text) {
+          pre.textContent = (pre.textContent + text).slice(-65536);
+          if (atEnd) pre.scrollTop = pre.scrollHeight;
+        }
+        current.off = reply.off;
+        current.commandId = '';
+        current.requestId = randomId();
+        if (end) {
+          stopWatching();
+          message('终端会话已结束。');
+          return;
+        }
+        nextRead(current, signal, bytes.length ? 200 : 2000);
+      } catch (error) {
+        if (!signal.aborted && view === current) {
+          stopWatching();
+          message('持续旁观已暂停 · ' + error.message, true);
+        }
+      }
+    }, delay);
+  }
+  el('watch-terminal').addEventListener('click', () => {
+    if (view?.controller) { stopWatching(); return; }
+    if (!latestReceipt?.session_id || !canWatch() || document.hidden) return;
+    if (!view) {
+      view = {allocationId, sid: latestReceipt.session_id, off: latestReceipt.off || 0,
+        commandId: '', requestId: randomId(), decoder: new TextDecoder()};
+      if (typeof latestReceipt.data_b64 === 'string') {
+        const bytes = outputBytes(latestReceipt.data_b64);
+        el('watch-output').textContent = view.decoder.decode(bytes, {stream: true});
+      }
+    }
+    view.controller = new AbortController();
+    el('watch-output').hidden = false;
+    el('watch-terminal').textContent = '停止旁观';
+    el('watch-terminal').setAttribute('aria-pressed', 'true');
+    nextRead(view, view.controller.signal);
+  });
   el('follow').addEventListener('click', event => {
     if (!latestReceipt) return;
     const r = latestReceipt, f = form.elements;
@@ -274,7 +392,12 @@
   });
   el('refresh').addEventListener('click', refresh);
   el('logout').addEventListener('click', reset);
-  document.addEventListener('visibilitychange', () => document.hidden ? clearTimeout(pollId) : refresh());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearTimeout(pollId);
+      stopWatching();
+    } else refresh();
+  });
   el('mcp').textContent = location.origin + '/mcp';
   updateFields();
 })();
