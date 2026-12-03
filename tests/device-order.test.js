@@ -57,8 +57,9 @@ class Element {
 }
 
 prepareElements(Element);
-for (const event of ['click', 'mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
+for (const event of ['click', 'mouseenter', 'mouseleave', 'focus', 'blur', 'change', 'input', 'pointermove', 'toggle']) Element.prototype['on' + event] = null;
 Element.prototype.title = '';
+Element.prototype.dateTime = '';
 
 function dataKey(name) {
   return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
@@ -76,13 +77,13 @@ function harness(storage = new Map(), clock = Date) {
   const context = { document: doc, location: { hash: '' }, Date:clock, addEventListener() {}, innerWidth:400, innerHeight:600,
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     setTimeout: (run, delay) => { const id = ++seq; timers.set(id, {run,delay}); return id; },
-    clearTimeout: id => timers.delete(id) };
+    clearTimeout: id => timers.delete(id), AbortController, URLSearchParams };
   context.window = context;
-  context.DeckLabDeviceOverview = require('./device-overview-fixture');
   loadPreact(context);
-  for (const name of ['board-links.js', 'device-card.js', 'devices.js']) {
+  for (const name of ['board-links.js', 'device-card.js', 'device-overview.js', 'devices.js']) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static', name), 'utf8'), context);
   }
+  context.DeckLabDeviceOverview.mount = require('./device-overview-fixture').mount;
   const controller = context.DeckLabDevices.create({ byId,
     fetch: url => new Promise(resolve => requests.push(Object.assign(
       payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url}))),
