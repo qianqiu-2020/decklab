@@ -114,7 +114,17 @@ def vnc_frame(executable):
                 worker.stdin.write((json.dumps({'id': 1, 'config': config}) + '\n' +
                                     json.dumps({'id': 2, 'action': 'screenshot'}) + '\n').encode())
                 worker.stdin.flush()
-                with listener.accept()[0] as peer, peer.makefile('rb') as received:
+                try:
+                    peer, _ = listener.accept()
+                except TimeoutError as error:
+                    status = worker.poll()
+                    if status is None:
+                        worker.kill()
+                    output, errors = worker.communicate(timeout=3)
+                    diagnostic = (output[-2000:] + b'\n' + errors[-2000:]).decode(errors='replace').strip()
+                    state = 'still running' if status is None else f'exited with code {status}'
+                    raise AssertionError(f'VNC worker did not reach the loopback test peer ({state}).\n{diagnostic}') from error
+                with peer, peer.makefile('rb') as received:
                     peer.settimeout(10)
                     peer.sendall(b'RFB 003.008\n')
                     assert received.read(12) == b'RFB 003.008\n'
