@@ -1,13 +1,25 @@
 'use strict';
 const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const {prepareElements, loadPreact}=require('./preact-dom');
 class Element {
-  constructor(){this.children=[];this.events={};this.dataset={};this.value='';this.disabled=false;this.open=false;this._text='';}
+  constructor(tag='div'){this.tagName=tag;this.children=[];this.events={};this.dataset={};this.value='';this.disabled=false;this.open=false;this._text='';this.onclick=this.onchange=null;}
+  get options(){return this.children;}
   set textContent(value){this._text=value;this.children=[];} get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
-  appendChild(node){node.parent=this;this.children.push(node);} remove(){this.parent.children=this.parent.children.filter(n=>n!==this);}
+  appendChild(node){return this.insertBefore(node,null);}
+  insertBefore(node, before){
+    if(node===before)return node;
+    node.parentNode?.removeChild(node);
+    const index=this.children.indexOf(before);
+    this.children.splice(index<0?this.children.length:index,0,node);
+    node.parentNode=this;
+    return node;
+  }
   setAttribute(name,value){this[name]=value;}
+  removeAttribute(name){delete this[name];}
   addEventListener(name,fn){this.events[name]=fn;} showModal(){this.open=true;} close(){this.open=false;}
-  fire(name='click'){return this.events[name]&&this.events[name]();}
+  fire(name='click'){return this.events[name]?.call(this,{type:name,currentTarget:this,target:this});}
 }
+prepareElements(Element);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function setup(request, storage=new Map()){
   const ids={};for(const id of ['is-version-caption','is-catalog','is-platform','is-os','is-channel','is-version','is-variants','is-title','image-store-dialog','is-list','is-search','is-path','is-status','is-refresh','is-downloads','is-download-note','is-source','is-close','is-task-history','is-task-list','is-local-filters','is-local-chip','is-local-os','is-local-variant'])ids[id]=new Element();
@@ -15,9 +27,13 @@ function setup(request, storage=new Map()){
   const window={crypto:{randomUUID:()=> 'fixture-request'}, confirm:()=>consent,
     localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
     DeckLabTasks:{createClient:()=>({request,watch:(task,ctx,update)=>new Promise((resolve,reject)=>watches.push({task,update,resolve,reject}))})}};
-  vm.runInNewContext(fs.readFileSync('static/image-store.js','utf8'),{window,document:{createElement:()=>new Element()}});
+  const document={createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)};
+  const sandbox={window,document};
+  loadPreact(sandbox);
+  window.preact=sandbox.preact;
+  vm.runInNewContext(fs.readFileSync('static/image-store.js','utf8'),sandbox);
   const store=window.DeckLabImageStore.create({byId:id=>ids[id],formatBytes:n=>n+' bytes',openTaskDetails:id=>opened.push(id)});
-  function buttons(node=ids['is-list']){return node.children.flatMap(n=>[n,...buttons(n)]).filter(n=>n.events.click);}
+  function buttons(node=ids['is-list']){return (node.children||[]).flatMap(n=>[n,...buttons(n)]).filter(n=>n.events?.click);}
   return {ids,store,buttons,watches,opened,consent:value=>{consent=value;},source:async value=>{ids['is-source'].value=value;ids['is-source'].fire('change');await flush();}};
 }
 (async()=>{
@@ -64,7 +80,11 @@ function setup(request, storage=new Map()){
   const download=setup((url,payload)=>{calls.push({url,payload});return Promise.resolve(url.startsWith('/api/image-catalog')?{entries:[item]}:{task:{id:'existing-task',state:'running'}});});
   download.store.open();await flush();let button=download.buttons().find(n=>n.textContent==='下载到控制机');button.fire();button.fire();await flush();
   assert.equal(calls.filter(c=>c.url==='/api/image-download').length,1);assert.equal(download.watches.length,1);
-  download.ids['is-close'].fire();download.buttons(download.ids['is-downloads']).find(n=>n.textContent==='取消下载').fire();await flush();
+  const cancel=download.buttons(download.ids['is-downloads']).find(n=>n.textContent==='取消下载');
+  download.watches[0].update({progress:{done:20,total:40}});
+  assert.equal(download.buttons(download.ids['is-downloads']).find(n=>n.textContent==='取消下载'),cancel);
+  assert.match(download.ids['is-downloads'].textContent,/20 bytes \/ 40 bytes/);
+  download.ids['is-close'].fire();cancel.fire();await flush();
   assert.equal(calls.find(c=>c.url==='/api/task-cancel').payload.id,'existing-task');
   let submissions=0;
   const unknown=setup(url=>{if(url.startsWith('/api/image-catalog'))return Promise.resolve({entries:[item]});submissions++;return Promise.reject(new Error('lost response'));});
@@ -276,7 +296,7 @@ function setup(request, storage=new Map()){
   assert.ok(reopened.ids['is-list'].textContent.includes('202611170600'));
   browse.store.open();await ready();browse.ids['is-search'].value='';browse.ids['is-search'].fire('input');
   // Back to the selected day's root without changing OS, date or channel.
-  const rootFolder=browse.ids['is-path'].children[0].children[0];
+  const rootFolder=browse.ids['is-path'].children[0].children.find(node=>node.tagName==='select');
   rootFolder.value='';rootFolder.fire('change');await ready();
   assert.equal(browse.ids['is-catalog'].hidden,false);
   assert.equal(browse.ids['is-version'].value,'day:20261117');

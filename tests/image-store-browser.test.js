@@ -30,7 +30,7 @@ const $ = id => document.getElementById(id);
 window.store = DeckLabImageStore.create({byId:$,fetch:window.fetch,formatBytes:DeckLabUI.formatBytes});
 store.open(); window.fixtureReady=true;
 `;
-const scripts = ['static/i18n.js','static/ui-common.js','static/tasks.js','static/image-store.js'];
+const scripts = ['static/i18n.js','static/ui-common.js','vendor/preact/preact.umd.js','static/tasks.js','static/image-store.js'];
 const server = http.createServer((req,res) => {
   const url = new URL(req.url,'http://fixture');
   if (url.pathname === '/') {
@@ -78,8 +78,13 @@ let chrome,ws;
   assert.ok(!visited.includes('k3/daily/20261116/'));
   const screenshots=path.join(root,'build','image-store-browser');fs.mkdirSync(screenshots,{recursive:true});
   fs.writeFileSync(path.join(screenshots,'desktop.png'),Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64'));
-  await click('is-variants','Minimal');
+  await evaluate(`
+    window.chosenVariant = [...document.querySelectorAll('#is-variants button')].find(node => node.textContent === 'Minimal');
+    window.chosenVariant.focus();
+    window.chosenVariant.click();
+  `);
   assert.equal(await evaluate('document.getElementById("is-list").textContent.includes("LXQt")'),false);
+  assert.equal(await evaluate('document.activeElement === window.chosenVariant && window.chosenVariant.getAttribute("aria-pressed") === "true"'),true);
   await click('is-variants','全部变体');
   const output=path.join(root,'build','image-store-ui');fs.mkdirSync(output,{recursive:true});
   async function screenshot(name){const result=await rpc('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name),Buffer.from(result.data,'base64'));}
