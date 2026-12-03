@@ -5,12 +5,20 @@ import tempfile
 
 
 class CollectorLock:
-    def __init__(self, base):
+    def __init__(self, base, *, native_attachment=False):
         self.path = Path(base) / '.collector-owner.lock'
         self.file = None
+        self.native_attachment = native_attachment
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == 'nt' and self.native_attachment:
+            from .native_registry_windows import open_guard
+            try:
+                self.file = open_guard(self.path)
+            except OSError:
+                raise RuntimeError('cannot acquire native collector guard for this runtime data directory') from None
+            return self
         self.file = self._open()
         try:
             if os.name == 'nt':
