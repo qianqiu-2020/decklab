@@ -81,6 +81,8 @@ kubectl --context "$CONTEXT" create --dry-run=client --validate=strict -f prepar
 
 等工位的认证 HTTPS 可达并获得正式域名和入口证书引用，从网关网络运行上一节的完整命令，用 `--prepared-service prepare/service.json` 配合一个新输出目录替代 `--check-upstream`。生成器会匹配 Service 名称、命名空间、IP 地址族和端口，再实际校验上游证书、名称和匿名 401。生成的 `activate.json` 依次包含该工位专用的上游公开 CA Secret、EndpointSlice 和 Ingress。
 
+若网关容器中只有 curl，可以在管理机运行生成器，在完整命令中增加 `--kube-context "$CONTEXT" --gateway-pod "$GATEWAY_NAMESPACE/$READY_CONTROLLER_POD"`。管理机只读取所选 ingress-nginx Pod 的身份与就绪状态，然后通过 `kubectl exec -i` 调用容器内的 curl。需要读取该 Pod 和执行命令的权限，以及支持导出对端证书的 Linux curl（OpenSSL 后端，7.88 或更新版本）。上游公开 CA 通过标准输入传入，探测只发匿名 GET。它将实际连接固定在所选工位 IP/端口，校验证书名称，并核对目标页面发出的 DeckLab 登录挑战。若 Pod 在探测时被替换或退出就绪，生成器会要求重试。回执保留 Pod UID、Pod/节点 IP 和工位证书指纹。部署有多个提供入口流量的控制器时，请为每个 Ready Pod 分别运行并保留回执。
+
 启用前再核对现场 Service 的 UID、类型 ClusterIP、无 selector、IP 地址族和 HTTPS 端口。确认尚无 Endpoints 或 EndpointSlice 向此 Service 提供后端，然后核对其余新对象名称和所选 IngressClass 的域名、路径归属。以 `kubectl --context "$CONTEXT" create -f activate.json` 创建和记录各新对象的 UID。若操作中途报错，先查询现场对象及 UID，确认本次已创建的对象，再处理缺项。
 
 回退时先撤下本次工位 Ingress，再撤下本次 EndpointSlice 和专用上游 CA Secret。预置的空 Service 可留作后续启用。需要全部撤回时再移除该 Service。并发变更环境中，在 Kubernetes DeleteOptions 的 `preconditions.uid` 指定本次记录的 UID，防止删除同名替代对象。例如，下面的输入使用创建工位 Ingress 时留存的 UID，API 会拒绝删除同名的新对象。组织入口的共享证书、中心 Ingress 和原工位服务继续按各自的变更单管理。

@@ -36,6 +36,7 @@ def document_map(platform):
         'examples/station-https-ingress-nginx.yaml.example')
     pairs['tools/check_station_https.py'] = 'examples/check_station_https.py'
     pairs['tools/render_station_ingress.py'] = 'examples/render_station_ingress.py'
+    pairs['tools/ingress_controller_probe.py'] = 'examples/ingress_controller_probe.py'
     if platform == 'windows':
         pairs['README.md'] = 'README-project.md'
     return pairs

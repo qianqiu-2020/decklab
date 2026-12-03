@@ -3,6 +3,8 @@ from pathlib import Path
 import hashlib
 import json
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
@@ -84,6 +86,9 @@ class PackageDocsTests(unittest.TestCase):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'bundle'
                 outputs = publish(root, platform)
+                route_tool = root / 'examples' / 'render_station_ingress.py'
+                help_text = subprocess.check_output([sys.executable, str(route_tool), '--help'], text=True)
+                self.assertIn('--gateway-pod', help_text)
                 count = 0
                 for path in outputs:
                     if path.suffix != '.md':

@@ -1,6 +1,8 @@
 from base64 import b64decode
 import contextlib
 import io
+import hashlib
+import ssl
 import json
 from pathlib import Path
 import subprocess
@@ -107,6 +109,58 @@ class StationIngressTests(unittest.TestCase):
                              json.loads(path.read_text())['metadata']['name'])
             self.assertEqual(json.loads((output / 'routes.json').read_text())['upstream_receipt']['http_status'], 401)
             self.assertFalse((output / 'ingress.json').exists())
+
+    def test_gateway_probe_requires_ready_controller_and_exact_station_challenge(self):
+        record = {'metadata':{'name':'ingress-a','uid':'one',
+            'labels':{'app.kubernetes.io/name':'ingress-nginx','app.kubernetes.io/component':'controller'}},
+            'status':{'phase':'Running','podIP':'192.0.2.7','hostIP':'192.0.2.8',
+                      'conditions':[{'type':'Ready','status':'True'}],
+                      'containerStatuses':[{'name':'controller','ready':True}]}}
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'activate'
+            args = [*arguments(output), '--kube-context','test-cluster','--gateway-pod','gateways/ingress-a']
+            ca = CA.read_bytes()
+            state = {'actions':[], 'case': 'not-ready'}
+            def kube(command, **kwargs):
+                self.assertIn('--context=test-cluster', command)
+                self.assertIn('gateways', command)
+                if 'exec' not in command:
+                    payload = json.loads(json.dumps(record))
+                    if state['case'] == 'not-ready':
+                        payload['status']['conditions'][0]['status'] = 'False'
+                    if state['case'] == 'replaced' and state['actions']:
+                        payload['metadata']['uid'] = 'two'
+                    state['actions'].append('get')
+                    return subprocess.CompletedProcess(command, 0, json.dumps(payload).encode())
+                self.assertEqual(kwargs['input'], ca)
+                self.assertIn('station-node.example.test:8444:192.0.2.22', command)
+                self.assertIn('Host: station.example.test', command)
+                self.assertIn('/dev/stdin', command)
+                self.assertIn('/proc/self/fd', command)
+                self.assertNotIn('--insecure', command)
+                self.assertFalse(any('Authorization' in item for item in command))
+                state['actions'].append('exec')
+                if state['case'] == 'untrusted':
+                    return subprocess.CompletedProcess(command, 60, b'')
+                marker = command[command.index('--write-out') + 1].partition('%{response_code}')[0].encode()
+                challenge = b'Bearer realm="example fleet"' if state['case'] == 'wrong-service' else b'Basic realm="decklab"'
+                payload = b'{"code":"unauthorized"}' + marker + b'401\n' + challenge + b'\n0\n' + ca
+                return subprocess.CompletedProcess(command, 0, payload)
+            with patch('tools.ingress_controller_probe.subprocess.run', side_effect=kube):
+                for case, calls in [('not-ready',['get']),('untrusted',['get','exec']),
+                                    ('wrong-service',['get','exec']),('replaced',['get','exec','get'])]:
+                    state.update(case=case, actions=[])
+                    with self.subTest(case=case), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        render_station_ingress.main(args)
+                    self.assertEqual(state['actions'], calls)
+                    self.assertFalse(output.exists())
+                state.update(case='valid',actions=[])
+                render_station_ingress.main(args)
+            receipt = json.loads((output / 'routes.json').read_text())['upstream_receipt']
+            self.assertEqual(receipt['leaf_sha256'], hashlib.sha256(ssl.PEM_cert_to_DER_cert(ca.decode())).hexdigest())
+            self.assertEqual(receipt['http_status'], 401)
+            self.assertEqual(receipt['controller']['pod_uid'], 'one')
+            self.assertEqual((output / 'station.env').read_text(), f'DECKLAB_PUBLIC_ORIGIN={PUBLIC}\n')
 
     def test_preserves_ipv6_family(self):
         with tempfile.TemporaryDirectory() as folder:

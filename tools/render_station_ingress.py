@@ -12,8 +12,10 @@ import tempfile
 
 if __package__:
     from .check_station_https import CheckError, StationProbe
+    from .ingress_controller_probe import check_controller_upstream
 else:
     from check_station_https import CheckError, StationProbe
+    from ingress_controller_probe import check_controller_upstream
 
 
 DNS_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
@@ -34,6 +36,15 @@ def label(value):
 def subdomain(value):
     if len(value) > 253 or not all(DNS_LABEL.fullmatch(part) for part in value.split('.')):
         raise argparse.ArgumentTypeError('expected a valid DNS name without wildcard, port or path')
+    return value
+
+
+def namespaced_pod(value):
+    parts = value.split('/')
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError('expected controller namespace/pod')
+    label(parts[0])
+    subdomain(parts[1])
     return value
 
 
@@ -153,16 +164,23 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, required=True, help='New local directory for the review files')
     parser.add_argument('--check-upstream', action='store_true',
                         help='From the gateway network, also require a trusted DeckLab authentication challenge')
+    parser.add_argument('--gateway-pod', type=namespaced_pod, metavar='NAMESPACE/POD',
+                        help='Verify upstream using curl inside this existing ready ingress-nginx controller')
+    parser.add_argument('--kube-context', help='Explicit Kubernetes context for --gateway-pod')
+    parser.add_argument('--gateway-container', type=label, help='Ingress container name (default: controller)')
     stages = parser.add_mutually_exclusive_group()
     stages.add_argument('--prepare-service', action='store_true',
                         help='Write only a selectorless Service, without an endpoint, Ingress or certificate')
     stages.add_argument('--prepared-service', type=Path, metavar='SERVICE_JSON',
                         help='Verify the prepared Service and check upstream TLS before rendering activation objects')
     options = parser.parse_args(argv)
+    if bool(options.gateway_pod) != bool(options.kube_context) or options.gateway_container and not options.gateway_pod:
+        parser.error('--gateway-pod and --kube-context must be specified together')
+    options.gateway_container = options.gateway_container or 'controller'
     routing = {'--public-host': options.public_host, '--entry-secret': options.entry_secret,
                '--upstream-name': options.upstream_name, '--upstream-ca': options.upstream_ca}
     if options.prepare_service:
-        if any(routing.values()) or options.ingress_class or options.check_upstream:
+        if any(routing.values()) or options.ingress_class or options.check_upstream or options.gateway_pod:
             parser.error('--prepare-service accepts only Service inputs')
     else:
         missing = [option for option, value in routing.items() if not value]
@@ -183,7 +201,9 @@ def main(argv=None):
                 raise ValueError('Prepared Service differs from requested name, namespace, port or IP family')
         ca = read_public_ca(options.upstream_ca)
         manifest, routes = render(options, ca)
-        if options.check_upstream or options.prepared_service:
+        if options.gateway_pod:
+            routes['upstream_receipt'] = check_controller_upstream(options, ca)
+        elif options.check_upstream or options.prepared_service:
             with tempfile.TemporaryDirectory(prefix='decklab-upstream-ca-') as temporary:
                 verified_ca = Path(temporary) / 'ca.pem'
                 verified_ca.write_bytes(ca)

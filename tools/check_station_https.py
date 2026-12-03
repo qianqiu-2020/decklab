@@ -27,6 +27,17 @@ def require(condition, message):
         raise CheckError(message)
 
 
+def verify_upstream_challenge(status, header, body):
+    require(status == 401, f'Upstream access returned HTTP {status}, expected 401')
+    try:
+        error = json.loads(body)
+    except (UnicodeError, ValueError):
+        error = None
+    require(isinstance(error, dict) and error.get('code') == 'unauthorized'
+            and header.startswith('Basic realm="decklab"'),
+            'Upstream did not return the DeckLab credential challenge')
+
+
 def load_token(path):
     token = path.read_text(encoding='utf-8').strip()
     require(token and all('!' <= char <= '~' for char in token),
@@ -106,10 +117,9 @@ class StationProbe:
     def upstream_access(self):
         with self.request('/api/access', extra_headers={
                 'Host': urlsplit(self.origin).netloc, 'X-Forwarded-Proto': 'https'}) as response:
-            require(response.status == 401, f'Upstream access returned HTTP {response.status}, expected 401')
-            require(read_json(response).get('code') == 'unauthorized'
-                    and response.getheader('WWW-Authenticate', '').startswith('Basic realm="decklab"'),
-                    'Upstream did not return the DeckLab credential challenge')
+            body = response.read(8193)
+            require(len(body) <= 8192, 'Upstream authentication response exceeded the probe limit')
+            verify_upstream_challenge(response.status, response.getheader('WWW-Authenticate', ''), body)
 
     def access(self, owner):
         with self.request('/api/access', owner) as response:
