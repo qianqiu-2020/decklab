@@ -408,21 +408,13 @@ PasswordAuthentication yes</code></pre>
       <button type="button" id="board-tests-visual-tab" aria-pressed="false">图形用例</button>
     </div><button type="button" id="titanx-setup-open" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg>工位接入</button></div>
     <section id="board-tests-visual" hidden>
-      <div class="board-tests-form board-tests-visual-controls">
-        <label class="ft-field">阶段<select id="board-tests-visual-stage"><option value="desktop">已登录桌面</option><option value="setup">首次设置</option><option value="login">登录与锁屏</option><option value="post-setup">登录与桌面整组</option></select></label>
-        <label class="ft-field">图形用例<select id="board-tests-visual-case"></select></label>
-        <button type="button" id="board-tests-visual-run" class="pri" disabled>运行图形用例</button>
-        <button type="button" id="board-tests-visual-archive" hidden>查看会话归档</button>
-      </div>
+      <div id="board-tests-visual-launch"></div>
       <div class="board-tests-sources" role="group" aria-label="管理图形用例">
         <button type="button" id="board-tests-visual-create">新建用例</button>
         <button type="button" id="board-tests-visual-history">执行记录</button>
         <button type="button" id="board-tests-visual-reload">刷新目录</button>
       </div>
-      <details id="board-tests-visual-definition" hidden><summary>用例详情</summary>
-        <p id="board-tests-visual-steps"></p><p id="board-tests-visual-assertion"></p>
-        <button type="button" id="board-tests-visual-edit">修改用例</button>
-      </details>
+      <div id="board-tests-visual-details"></div>
       <form id="board-tests-visual-editor" class="visual-case-editor" hidden>
         <label class="ft-field">测试描述<textarea name="description" rows="2" maxlength="3000" placeholder="例如，打开浏览器到哔哩哔哩，播放《三国演义》，确认播放进度前进"></textarea></label>
         <button type="button" id="board-tests-visual-draft">生成或优化草稿</button>
@@ -437,23 +429,7 @@ PasswordAuthentication yes</code></pre>
         <ul id="board-tests-visual-history-list" class="board-tests-team-list"></ul>
         <button type="button" id="board-tests-visual-history-more" hidden>更早的记录</button>
       </section>
-      <label id="board-tests-visual-camera-field" class="ft-check" hidden><input id="board-tests-visual-camera" type="checkbox">相机已连接且只对准测试卡</label>
-      <details id="board-tests-visual-login" hidden>
-        <summary id="board-tests-visual-login-summary">配置专用登录账号</summary>
-        <p>GNOME 登录页须只列出这个测试账号。运行前退出板上已有的图形用户会话。</p>
-        <form id="board-tests-visual-login-form" class="board-tests-form">
-          <label class="ft-field">测试用户名<input id="board-tests-visual-login-user" autocomplete="off" maxlength="32" required></label>
-          <label class="ft-field">板端口令<input id="board-tests-visual-login-password" type="password" autocomplete="new-password" maxlength="256"></label>
-          <label class="ft-check"><input id="board-tests-visual-login-mcp" type="checkbox">允许设备助手和已授权的 MCP 客户端运行此板的登录用例</label>
-          <div class="visual-login-actions">
-            <button type="submit" id="board-tests-visual-login-save">保存账号</button>
-            <button type="button" id="board-tests-visual-login-remove" hidden>移除账号</button>
-          </div>
-        </form>
-        <p id="board-tests-visual-login-status" role="status"></p>
-      </details>
-      <p id="board-tests-visual-status" role="status"></p>
-      <button type="button" id="board-tests-visual-copy-run" hidden>复制运行编号</button>
+      <div id="board-tests-visual-feedback"></div>
       <ul id="board-tests-visual-results" class="board-tests-team-list"></ul>
     </section>
     <section id="board-tests-team" hidden>

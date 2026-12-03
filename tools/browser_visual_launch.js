@@ -1,0 +1,133 @@
+'use strict';
+const assert = require('node:assert/strict');
+
+// The browser exercises the normal station shell. Only the visual API is substituted.
+module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, serial, connection}) {
+  await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+    localStorage.setItem('decklab-language', 'zh-CN');
+    const fetch = window.fetch.bind(window);
+    const desktop = {id:'SCREEN', title:'检查桌面', session:'desktop', steps:'检查桌面状态', assertion:'桌面正常'};
+    const camera = {id:'CAMERA', title:'检查摄像头', session:'desktop', camera_test_card:true};
+    const login = {id:'LOGIN', title:'测试登录', session:'login', assertion:'已建立会话'};
+    const custom = {id:'CUSTOM', title:'自定义用例', session:'desktop', custom:true};
+    const archive = {run_id:'archived-visual', state:'completed', cases:[desktop],
+      results:[{id:desktop.id, verdict:'PASS', answer:'历史检查结果', turn_id:'stored-turn'}], lease_released:true};
+    const initialAccount = {username:'', password_saved:false, allow_mcp:false};
+    let account = initialAccount;
+    let launched;
+    window.visualFixture = {writes:[], reads:[], failSave:true, complete:false};
+    window.fetch = (input, options) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      const method = options?.method || 'GET';
+      const state = window.visualFixture;
+      if (url.pathname === '/api/visual-case-catalog')
+        return Promise.resolve(Response.json({revision:'visual-fixture', cases:[desktop,camera,login,custom]}));
+      if (url.pathname === '/api/visual-login-account') {
+        if (method === 'GET') {
+          state.reads.push(Object.fromEntries(url.searchParams));
+          return Promise.resolve(Response.json(account));
+        }
+        const body = JSON.parse(options.body);
+        state.writes.push({path:url.pathname, body});
+        return new Promise(resolve => { state.replyAccount = () => {
+          if (state.failSave && body.action === 'save') {
+            state.failSave = false;
+            resolve(Response.json({error:'模拟保存失败'}, {status:409}));
+            return;
+          }
+          account = body.action === 'remove' ? initialAccount :
+            {username:body.username, password_saved:true, allow_mcp:body.allow_mcp};
+          resolve(Response.json(account));
+        }; });
+      }
+      if (url.pathname === '/api/visual-case-run') {
+        if (method === 'POST') {
+          const body = JSON.parse(options.body);
+          state.writes.push({path:url.pathname, body});
+          launched = {run_id:body.run_id, stage:body.stage, cases:[login,desktop], current_case:login.id,
+            state:'running', results:[], lease_released:true};
+          return Promise.resolve(Response.json(launched));
+        }
+        if (url.searchParams.has('serial')) return Promise.resolve(Response.json({runs:[
+          {run_id:archive.run_id,title:'此前桌面检查',state:archive.state,created:12345678,completed:1,total:1,verdicts:{PASS:1}}
+        ],next:''}));
+        if (url.searchParams.get('run_id') === archive.run_id) return Promise.resolve(Response.json(archive));
+        if (state.complete) return Promise.resolve(Response.json({...launched, state:'completed',
+          results:[{id:login.id, verdict:'PASS', answer:'本轮登录成功'}, {id:desktop.id, verdict:'PASS', answer:'本轮桌面正常'}]}));
+        return Promise.resolve(Response.json(launched));
+      }
+      return fetch(input, options);
+    };
+  })()`});
+  await rpc('Page.reload');
+  const board = '[data-key="' + boardKey + '"]';
+  await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
+  await evaluate(`window.visualNode = name => document.getElementById('board-tests-visual-' + name);
+    window.visualChoose = (field, value) => {
+      const picker = visualNode(field); picker.value = value; picker.dispatchEvent(new Event('change', {bubbles:true}));
+    };
+    document.querySelector(${JSON.stringify(board)}).click();
+    document.querySelector('#b-board-tests').click();
+    visualNode('tab').click();`);
+  await until(() => evaluate(`Boolean(visualNode('case').querySelector('option[value="SCREEN"]'))`), 'visual catalog');
+  await evaluate(`visualChoose('case','SCREEN'); visualNode('definition').open = true;`);
+  assert.equal(await evaluate(`visualNode('steps').textContent`), '检查桌面状态');
+  assert.equal(await evaluate(`visualNode('assertion').textContent`), '桌面正常');
+  await evaluate(`visualChoose('case','CAMERA'); visualNode('camera').click(); visualChoose('case','SCREEN');`);
+  assert.ok(await evaluate(`visualNode('camera-field').hidden && !visualNode('camera').checked`));
+  await evaluate(`visualChoose('stage','post-setup');`);
+  await until(() => evaluate(`visualNode('login').open && !visualNode('login-save').disabled`), 'editable account');
+  assert.ok(await evaluate(`!visualNode('login').hidden && visualNode('case').disabled && visualNode('run').disabled`));
+  const writeAccount = `visualNode('login-user').value = 'fixture';
+    visualNode('login-password').value = 'fixture-only-password';
+    visualNode('login-mcp').click();
+    visualNode('login-save').click();`;
+  await evaluate(writeAccount);
+  assert.ok(await evaluate(`visualFixture.writes.length === 1 && visualNode('login-save').disabled &&
+    visualNode('login-remove').disabled && !visualNode('login-password').value`));
+  await evaluate(`visualFixture.replyAccount()`);
+  await until(() => evaluate(`visualNode('login-status').textContent === '模拟保存失败'`), 'account error');
+  await evaluate(writeAccount);
+  await evaluate(`visualFixture.replyAccount()`);
+  await until(() => evaluate(`!visualNode('run').disabled && !visualNode('login').open`), 'saved login enables launch');
+  assert.equal(await evaluate(`visualNode('login-password').value`), '');
+  // Read back saved configuration without returning test credentials.
+  assert.deepEqual(await evaluate(`visualFixture.reads.map(({key,serial,connection_id}) => [key,serial,connection_id])`),
+    [[boardKey, serial, connection]]);
+  const loggedWrites = await evaluate(`visualFixture.writes.map(({body}) =>
+    ({scope:[body.key,body.serial,body.connection_id],action:body.action,user:body.username,permission:body.allow_mcp,
+      passwordMatches:body.password === 'fixture-only-password'}))`);
+  assert.deepEqual(loggedWrites, [true,false].map(permission => ({
+    scope:[boardKey,serial,connection],action:'save',user:'fixture',permission,passwordMatches:true,
+  })));
+  await evaluate(`visualNode('run').click(); visualNode('run').click();`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('0 / 2') &&
+    visualNode('results').textContent.includes('运行中')`), 'live visual run');
+  assert.ok(await evaluate(`visualNode('stage').disabled && visualNode('login-save').disabled`));
+  const writes = await evaluate(`visualFixture.writes.filter(row => row.path === '/api/visual-case-run').map(({body}) => body)`);
+  assert.equal(writes.length, 1);
+  const {run_id, client_id, source, ...request} = writes[0];
+  assert.match(run_id, /^[a-f0-9]{32}$/);
+  assert.deepEqual(request, {key:boardKey,serial,connection_id:connection, revision:'visual-fixture',stage:'post-setup',
+    case_id:null,camera_test_card:false});
+  await evaluate(`visualFixture.complete = true`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('2 / 2') &&
+    visualNode('results').textContent.includes('本轮登录成功') && visualNode('copy-run').value === '${run_id}'`), 'completed visual run');
+  await evaluate(`visualNode('history').click()`);
+  await until(() => evaluate(`Boolean(visualNode('history-list').querySelector('button'))`), 'visual history is accessible');
+  await evaluate(`visualNode('history-list').querySelector('button').click()`);
+  await until(() => evaluate(`!visualNode('archive').hidden && visualNode('results').textContent.includes('历史检查结果')`), 'stored visual run');
+  await evaluate(`visualNode('login').open = true; visualNode('login-password').value = 'draft';
+    document.getElementById('board-tests-local-tab').click();`);
+  assert.equal(await evaluate(`visualNode('login-password').value`), '');
+  await evaluate(`visualNode('tab').click();`);
+  await until(() => evaluate(`!visualNode('login-remove').hidden && !visualNode('login-remove').disabled`), 'saved account is still available');
+  await evaluate(`visualNode('login').open = true; visualNode('login-remove').click(); visualFixture.replyAccount();`);
+  await until(() => evaluate(`visualNode('login-remove').hidden && visualNode('run').disabled`), 'removed account blocks login cases');
+  assert.deepEqual(await evaluate(`(() => {
+    const {key,serial,connection_id,action,password} = visualFixture.writes.at(-1).body;
+    return [key,serial,connection_id,action,password];
+  })()`), [boardKey,serial,connection,'remove','']);
+  return {catalog_and_camera:true, account_error_retry:true, credential_scope:true, account_removal:true,
+    single_launch:true, active_and_stored_runs:true};
+};
