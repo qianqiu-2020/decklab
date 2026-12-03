@@ -54,6 +54,7 @@ BUILTIN_COMMANDS = {
 }
 CUSTOM_CASE = re.compile(r'shell-[0-9a-f]{24}')
 RTC_WAKE_CASE = 'rtc-wake'
+REBOOT_CASE = 'reboot-aging'
 MAX_SERIAL = 8 * 1024 * 1024
 BOOT_ID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 USB_PORT = re.compile(r'[1-9]\d*-[1-9]\d*(?:\.[1-9]\d*)*')
@@ -510,25 +511,86 @@ def verify_boot(facts, expected=None):
 
 
 class SerialEvidence:
-    def __init__(self, device):
+    def __init__(self, device, start=None):
         self.device = device
-        self.offset = device.now_off()
+        self.offset = device.now_off() if start is None else start
+        self.start = self.offset
         self.connection = device.connection_id
         self.data = bytearray()
         self.incomplete = False
 
-    def read(self, current):
-        if current is not self.device or self.connection != self.device.connection_id or not self.device.present:
+    def read(self, current, *, allow_closed=False, limit=MAX_SERIAL):
+        if (current is not self.device or self.connection != self.device.connection_id
+                or not self.device.present and not allow_closed):
             self.incomplete = True
         with self.device.cv:
             end = self.device.base + len(self.device.buf)
             start = max(0, self.offset - self.device.base)
             self.incomplete |= self.offset < self.device.base
-            left = MAX_SERIAL - len(self.data)
+            left = max(0, limit - len(self.data))
             data = self.device.buf[start:start + left]
             self.data.extend(data)
             self.incomplete |= len(data) < end - max(self.offset, self.device.base)
             self.offset = end
+
+
+class RebootSerialEvidence(SerialEvidence):
+    """Keep the original dispatch window and at most one new UART capture."""
+
+    def __init__(self, device, tag):
+        super().__init__(device)
+        self.issue_marker = re.compile(rb'(?m)^' + re.escape((tag + ' ISSUED').encode()) + rb'\r?$')
+        self.nor_marker = re.compile(rb'(?m)^nor m:0x[0-9a-f]+ d:0x[0-9a-f]+')
+        self.reopened = None
+        self.active = None
+
+    def read(self, current):
+        self.active = None
+        if self.device.connection_id != self.connection:
+            self.incomplete = True
+            return
+        budget = MAX_SERIAL - (len(self.reopened.data) if self.reopened is not None else 0)
+        super().read(self.device, allow_closed=True, limit=budget)
+        if current is None or not current.present or current.stop.is_set():
+            return
+        if current is self.device and self.reopened is None:
+            self.active = self
+            return
+        if (self.device.present or not self.device.stop.is_set() or current.board is not self.device.board
+                or current.serial != self.device.serial or not self.device.by_path
+                or current.by_path != self.device.by_path or current.connection_id == self.connection):
+            self.incomplete = True
+            return
+        if self.reopened is None:
+            if self.issue_marker.search(self.data) is None:
+                self.incomplete = True
+                return
+            with current.cv:
+                start = current.base + len(current.buf) - current.bytes
+            self.reopened = SerialEvidence(current, start=start)
+        if current is not self.reopened.device or current.connection_id != self.reopened.connection:
+            self.incomplete = True
+            return
+        self.reopened.read(current, limit=MAX_SERIAL - len(self.data))
+        self.incomplete |= self.reopened.incomplete
+        self.active = self.reopened
+
+    def boot_marker(self):
+        issued = self.issue_marker.search(self.data)
+        if self.incomplete or self.active is None or not issued:
+            return False
+        capture = self.reopened.data if self.reopened is not None else self.data[issued.end():]
+        return self.nor_marker.search(capture) is not None
+
+    def archive(self):
+        captures = [self, self.reopened] if self.reopened is not None else [self]
+        return b''.join(capture.data for capture in captures), [
+            {'connection_id': capture.connection, 'offset': capture.start, 'size': len(capture.data)}
+            for capture in captures]
+
+
+def reboot_media(verified):
+    return dict(zip(('model', 'firmware', 'root_uuid', 'esp', 'entry', 'disk'), verified))
 
 
 class BoardCase:
@@ -638,8 +700,16 @@ class BoardCase:
                     if after['boot_id'] != before['boot_id'] and after.get('multi_user') == 'active':
                         row['boot_after'] = after['boot_id']
                         row['round_finished'] = True
-                        verify_boot(after, baseline)
-                        if row['issued_on_board'] and re.search(rb'(?m)^nor m:0x[0-9a-f]+ d:0x[0-9a-f]+', evidence.data):
+                        verified = verify_boot(after, baseline)
+                        if isinstance(evidence, RebootSerialEvidence):
+                            evidence.read(getattr(self.board, 'connection', None))
+                            if evidence.boot_marker():
+                                row['reboot_observation'] = {
+                                    'serial': self.serial, 'usb_port': self.row['usb_port'], 'boot_id': after['boot_id'],
+                                    'media': reboot_media(verified), 'uart_before': evidence.connection,
+                                    'uart_after': evidence.active.connection, 'issued': True, 'nor': True}
+                                return 'passed', '已核对新启动编号、NOR、UFS 和 Debian'
+                        elif row['issued_on_board'] and re.search(rb'(?m)^nor m:0x[0-9a-f]+ d:0x[0-9a-f]+', evidence.data):
                             return 'passed', '已核对新启动编号、NOR、UFS 和 Debian'
                 except (ConnectionError, OSError, subprocess.TimeoutExpired):
                     pass
@@ -656,6 +726,7 @@ class BoardCase:
         from .native_board_tasks import NativeShellCaseTaskStore
         native = isinstance(context.store, NativeShellCaseTaskStore)
         native_rtc = native and self.case == RTC_WAKE_CASE
+        native_reboot = native and self.case == REBOOT_CASE
         recent, completed = [], 0
         result = {'case': self.case, 'completed_rounds': 0, 'recent_rounds': recent}
         if self.case not in CASES:
@@ -694,7 +765,12 @@ class BoardCase:
                         raise ValueError('轮次之间出现未经本任务确认的启动')
                     if self.case == 'reboot-aging':
                         baseline = verify_boot(before, baseline)
-                    evidence = SerialEvidence(device)
+                    if native_reboot:
+                        if getattr(self.board, 'connection', None) is not device or not device.present or device.stop.is_set():
+                            raise ValueError('重启准备期间串口连接已变化，未触发本轮')
+                        evidence = RebootSerialEvidence(device, f'DECKLAB-CASE {context.id} {number}')
+                    else:
+                        evidence = SerialEvidence(device)
                     steps = self.custom.get('commands', []) if self.case not in CASES else []
                     if steps:
                         row['commands'] = []
@@ -739,6 +815,9 @@ class BoardCase:
                         if native_rtc:
                             result.pop('rtc_observation', None)
                             receipt['rtc_boot'] = before['boot_id']
+                        if native_reboot:
+                            result.pop('reboot_observation', None)
+                            receipt.update(reboot_boot=before['boot_id'], reboot_media=reboot_media(baseline))
                         if native:
                             context.issued(result)
                         else:
@@ -786,6 +865,11 @@ class BoardCase:
                                     result['rtc_observation'] = wake
                                 elif current['status'] == 'passed':
                                     current.update(status='uncertain', reason='RTC 唤醒证据不完整，需确认板端服务和闹钟状态')
+                            if native_reboot:
+                                verified = current.get('reboot_observation')
+                                in_flight = verified is None
+                                if verified is not None:
+                                    result['reboot_observation'] = verified
                         if native and not in_flight:
                             context.store.observed_case_step(context.id, result)
                         if evidence.incomplete and current['status'] == 'passed':
@@ -811,13 +895,16 @@ class BoardCase:
                     row.update(status='cancelled', reason='已停止，剩余命令未执行')
                 if evidence:
                     row['serial_incomplete'] = evidence.incomplete
-                    if evidence.data:
+                    captured = evidence.data
+                    if native_reboot:
+                        captured, row['serial_segments'] = evidence.archive()
+                    if captured:
                         offset = serial_log.tell()
-                        if offset + len(evidence.data) <= self.manager.artifacts.policy.max_file:
+                        if offset + len(captured) <= self.manager.artifacts.policy.max_file:
                             try:
-                                serial_log.write(evidence.data)
-                                row.update(serial_offset=offset, serial_size=len(evidence.data),
-                                           serial_lines=evidence.data.count(b'\n') + int(not evidence.data.endswith(b'\n')))
+                                serial_log.write(captured)
+                                row.update(serial_offset=offset, serial_size=len(captured),
+                                           serial_lines=captured.count(b'\n') + int(not captured.endswith(b'\n')))
                             except OSError as error:
                                 row['serial_artifact_error'] = str(error)
                         else:
@@ -940,7 +1027,7 @@ def start(manager, device, payload, actor):
     if registry_owner is not None:
         if custom_case:
             case_fields['case_run'] = {'id': case, 'revision': revision, 'rounds': rounds, 'seconds': seconds}
-        elif case == RTC_WAKE_CASE:
+        elif case in (RTC_WAKE_CASE, REBOOT_CASE):
             case_fields['case_run'] = {'id': case, 'builtin': True, 'rounds': rounds, 'seconds': seconds}
     return manager.tasks.start_board('board-test', actor, payload.get('client_id', ''), device.serial, operation.run,
         request_id=request_id, input_digest=digest, details={'attempt_id': request_id}, resources=['board-test-usb:' + row['usb_port']],

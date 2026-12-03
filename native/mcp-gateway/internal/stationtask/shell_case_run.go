@@ -25,7 +25,7 @@ type shellCaseAttempt struct {
 }
 
 func (run shellCaseAttempt) valid() bool {
-	return (run.Builtin && run.ID == rtcWakeCaseID && run.Revision == 0 ||
+	return (run.Builtin && (run.ID == rtcWakeCaseID || run.ID == rebootCaseID) && run.Revision == 0 ||
 		!run.Builtin && shellCaseID.MatchString(run.ID) && run.Revision > 0) &&
 		(run.Rounds > 0 && run.Rounds <= 10000 && run.Seconds == 0 ||
 			run.Rounds == 0 && run.Seconds > 0 && run.Seconds <= 7*86400)
@@ -33,20 +33,23 @@ func (run shellCaseAttempt) valid() bool {
 
 type shellCaseRunBinding struct {
 	shellCaseAttempt
-	Steps   int    `json:"steps"`
-	Script  bool   `json:"script"`
-	Round   int    `json:"round,omitempty"`
-	Step    int    `json:"step,omitempty"`
-	Pending bool   `json:"pending,omitempty"`
-	Stopped bool   `json:"stopped,omitempty"`
-	Receipt string `json:"receipt_sha256,omitempty"`
-	RTCBoot string `json:"rtc_boot,omitempty"`
+	Steps   int            `json:"steps"`
+	Script  bool           `json:"script"`
+	Round   int            `json:"round,omitempty"`
+	Step    int            `json:"step,omitempty"`
+	Pending bool           `json:"pending,omitempty"`
+	Stopped bool           `json:"stopped,omitempty"`
+	Receipt string         `json:"receipt_sha256,omitempty"`
+	RTCBoot string         `json:"rtc_boot,omitempty"`
+	Reboot  *rebootBinding `json:"reboot,omitempty"`
 }
 
 func (run shellCaseRunBinding) valid() bool {
 	return run.shellCaseAttempt.valid() && run.Steps > 0 && run.Steps <= 16 && (!run.Script || run.Steps == 1) &&
-		(!run.Builtin && run.RTCBoot == "" || run.Builtin && run.Script &&
+		(run.ID != rtcWakeCaseID && run.RTCBoot == "" || run.ID == rtcWakeCaseID && run.Script &&
 			(run.Round == 0 && run.RTCBoot == "" || rtcBootID.MatchString(run.RTCBoot))) &&
+		(run.ID != rebootCaseID && run.Reboot == nil || run.ID == rebootCaseID && run.Script &&
+			(run.Round == 0 && run.Reboot == nil || run.Round > 0 && run.Reboot != nil && run.Reboot.valid())) &&
 		(run.Round == 0 && run.Step == 0 && !run.Pending && run.Receipt == "" ||
 			run.Round >= 1 && run.Round <= 10000 && run.Step >= 1 && run.Step <= run.Steps && desktopDigest.MatchString(run.Receipt))
 }
@@ -74,20 +77,23 @@ func acceptShellCaseRun(ctx context.Context, tx *sql.Tx, req shellCaseAttempt) (
 }
 
 type shellCaseReceipt struct {
-	Case     string          `json:"case"`
-	Revision int64           `json:"case_revision"`
-	Round    *int            `json:"in_flight"`
-	Step     int             `json:"current_command"`
-	Service  string          `json:"service"`
-	RTC      *rtcObservation `json:"rtc_observation"`
+	Case     string             `json:"case"`
+	Revision int64              `json:"case_revision"`
+	Round    *int               `json:"in_flight"`
+	Step     int                `json:"current_command"`
+	Service  string             `json:"service"`
+	RTC      *rtcObservation    `json:"rtc_observation"`
+	Reboot   *rebootObservation `json:"reboot_observation"`
 	ADB      *struct {
-		Command   string `json:"command"`
-		Port      string `json:"usb_port"`
-		Round     int    `json:"round"`
-		State     string `json:"state"`
-		Transport string `json:"transport_id"`
-		RTCBoot   string `json:"rtc_boot,omitempty"`
-		Window    struct {
+		Command     string       `json:"command"`
+		Port        string       `json:"usb_port"`
+		Round       int          `json:"round"`
+		State       string       `json:"state"`
+		Transport   string       `json:"transport_id"`
+		RTCBoot     string       `json:"rtc_boot,omitempty"`
+		RebootBoot  string       `json:"reboot_boot,omitempty"`
+		RebootMedia *rebootMedia `json:"reboot_media,omitempty"`
+		Window      struct {
 			Connection string `json:"connection_id"`
 			Offset     int64  `json:"start_off"`
 		} `json:"serial_window"`
@@ -160,6 +166,9 @@ func (receipt shellCaseReceipt) dispatchDigest() string {
 	if adb.RTCBoot != "" {
 		fields = append(fields, adb.RTCBoot)
 	}
+	if adb.RebootBoot != "" || adb.RebootMedia != nil {
+		fields = append(fields, adb.RebootBoot, adb.RebootMedia)
+	}
 	data, _ := json.Marshal(fields)
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:])
@@ -196,6 +205,10 @@ func changeShellCaseRun(ctx context.Context, db *sql.Conn, req boardTransition) 
 			return false, changed
 		}
 		run := binding.CaseRun
+		isRTC, isReboot := run.ID == rtcWakeCaseID, run.ID == rebootCaseID
+		if isReboot && run.Reboot != nil {
+			connection = run.Reboot.Connection
+		}
 		result, err := readJournalResult(saved)
 		if err != nil {
 			return false, err
@@ -222,11 +235,22 @@ func changeShellCaseRun(ctx context.Context, db *sql.Conn, req boardTransition) 
 				receipt.ADB.State != "running" || !run.follows(*receipt.Round, step) {
 				return false, changed
 			}
-			if run.Builtin && (!rtcBootID.MatchString(receipt.ADB.RTCBoot) ||
+			if isRTC && (!rtcBootID.MatchString(receipt.ADB.RTCBoot) ||
 				run.RTCBoot != "" && run.RTCBoot != receipt.ADB.RTCBoot || receipt.RTC != nil) {
 				return false, changed
 			}
-			if !run.Builtin && receipt.ADB.RTCBoot != "" {
+			if !isRTC && receipt.ADB.RTCBoot != "" {
+				return false, invalid
+			}
+			if isReboot {
+				if receipt.Reboot != nil || !rtcBootID.MatchString(receipt.ADB.RebootBoot) ||
+					receipt.ADB.RebootMedia == nil || !receipt.ADB.RebootMedia.valid() ||
+					run.Reboot != nil && (run.Reboot.BootID != receipt.ADB.RebootBoot || run.Reboot.Media != *receipt.ADB.RebootMedia) {
+					return false, changed
+				}
+				run.Reboot = &rebootBinding{BootID: receipt.ADB.RebootBoot, Media: *receipt.ADB.RebootMedia,
+					Connection: connection, IssuedAt: now}
+			} else if receipt.ADB.RebootBoot != "" || receipt.ADB.RebootMedia != nil {
 				return false, invalid
 			}
 			if req.Proof == nil && binding.LeaseID != "" || req.Proof != nil &&
@@ -259,11 +283,20 @@ func changeShellCaseRun(ctx context.Context, db *sql.Conn, req boardTransition) 
 				*receipt.Round != run.Round || max(receipt.Step, 1) != run.Step || receipt.ADB.State == "running" {
 				return false, changed
 			}
-			if run.Builtin && receipt.ADB.State != "rejected" && !receipt.RTC.confirmed(serial, run.RTCBoot) {
+			if isRTC && receipt.ADB.State != "rejected" && !receipt.RTC.confirmed(serial, run.RTCBoot) {
 				return false, changed
 			}
+			if isReboot && receipt.ADB.State != "rejected" {
+				confirmed, err := confirmReboot(ctx, tx, run.Reboot, receipt.Reboot, serial, binding.USBPort, now)
+				if err != nil {
+					return false, err
+				}
+				if !confirmed {
+					return false, changed
+				}
+			}
 			run.Pending, outcome = false, "observed"
-			if (receipt.ADB.State == "rejected" || run.Builtin && receipt.RTC.Preflight) && run.Round == 1 && run.Step == 1 {
+			if (receipt.ADB.State == "rejected" || isRTC && receipt.RTC.Preflight) && run.Round == 1 && run.Step == 1 {
 				outcome = "not-issued"
 			}
 		case "update":

@@ -9,7 +9,7 @@ import threading
 import unittest
 from unittest.mock import Mock, mock_open, patch
 
-from decklab_core.board_cases import AdbDiscoveryScans, BoardCase, SerialEvidence, adb_binding, adb_listing, config, find_transport, library, resolve_connection, rtc_wake_observation, save_case, select_transport, verify_boot
+from decklab_core.board_cases import AdbDiscoveryScans, BoardCase, RebootSerialEvidence, SerialEvidence, adb_binding, adb_listing, config, find_transport, library, resolve_connection, rtc_wake_observation, save_case, select_transport, verify_boot
 from decklab_core import board_case_target
 from decklab_core.board_case_target import run_command
 from decklab_core.board_maintenance import maintenance_for
@@ -480,6 +480,37 @@ class BoardCasesTests(unittest.TestCase):
         evidence = SerialEvidence(case.device)
         case.device.buf.extend((tag+' ARMED\n'+tag+' RESULT '+receipt.replace(BOOT1,BOOT2)+'\n').encode())
         self.assertEqual(case.observe(tag, {'boot_id':BOOT1}, None, evidence, {})[0], 'uncertain')
+
+    def test_reboot_handoff_archives_two_uart_windows_without_accepting_unrelated_capture(self):
+        board = object()
+
+        def device(generation, path, base, data):
+            captured = SimpleNamespace(board=board, serial=SERIAL, present=True, by_path=path,
+                                       connection_id=generation, stop=threading.Event(), cv=threading.Condition(),
+                                       base=base, buf=bytearray(data), bytes=len(data))
+            captured.now_off = lambda: captured.base + len(captured.buf)
+            return captured
+
+        old = device('uart-before', '/test/slot-1', 800, b'')
+        evidence = RebootSerialEvidence(old, 'CASE')
+        old.buf.extend(b'nor m:0x1 d:0x2\nCASE ISSUED\n')
+        evidence.read(old)
+        self.assertFalse(evidence.boot_marker())
+        old.present = False
+        old.stop.set()
+
+        new = device('uart-after', '/test/slot-1', 1200, b'nor m:0xa d:0xb\n')
+        evidence.read(new)
+        self.assertTrue(evidence.boot_marker())
+        captured, windows = evidence.archive()
+        self.assertEqual(captured, old.buf + new.buf)
+        self.assertEqual(windows, [
+            {'connection_id': 'uart-before', 'offset': 800, 'size': len(old.buf)},
+            {'connection_id': 'uart-after', 'offset': 1200, 'size': len(new.buf)},
+        ])
+        evidence.read(device('uart-foreign', '/test/slot-9', 1400, b'nor m:0x1 d:0x2\n'))
+        self.assertFalse(evidence.boot_marker())
+        self.assertTrue(evidence.incomplete)
 
     def test_reboot_waits_for_current_transport_and_checks_new_boot_against_nor_and_ufs(self):
         case, context = self.fake_case()
