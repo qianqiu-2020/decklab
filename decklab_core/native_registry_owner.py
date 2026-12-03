@@ -374,6 +374,15 @@ class NativeRegistryOwner:
             raise _unavailable()
         return reply
 
+    def station_activity(self):
+        self._require_board_runtime()
+        result = self._call('station-activity', {}).get('activity')
+        fields = {'active_tasks', 'resource_holds', 'board_input_leases'}
+        if (not isinstance(result, dict) or result.keys() != fields
+                or any(type(value) is not bool for value in result.values())):
+            raise _unavailable()
+        return result
+
     def board_identity(self, action, **params):
         self._require_board_runtime()
         reply = self._call('board-identity', dict(params, action=action), mutates=True).get('identity')

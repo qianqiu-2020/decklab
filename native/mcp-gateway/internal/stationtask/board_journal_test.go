@@ -297,8 +297,20 @@ func TestStationRegistryFencesOverlappingTasksAndRecoversBothKinds(t *testing.T)
 	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks (id,kind,state) VALUES ('foreign-task','flash','queued')"); err != nil {
 		t.Fatal(err)
 	}
+	for _, query := range []string{
+		"CREATE TABLE sessions(sid TEXT PRIMARY KEY,status TEXT,ended REAL,completed INTEGER)",
+		"INSERT INTO sessions VALUES('adb-pending','open',NULL,NULL),('adb-observed','open',NULL,1),('ssh-history','closed',9,0)",
+	} {
+		if _, err := conn.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, err = RecoverStation(ctx, conn)
 	checkDesktopFailure(t, err, 409)
+	var open int
+	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM sessions WHERE ended IS NULL").Scan(&open); err != nil || open != 2 {
+		t.Fatalf("rejected startup changed the previous terminal history: %d %v", open, err)
+	}
 	for _, id := range []string{boardID, running.TaskID} {
 		var state string
 		if err := conn.QueryRowContext(ctx, "SELECT state FROM tasks WHERE id=?", id).Scan(&state); err != nil || state != "running" {
@@ -311,6 +323,17 @@ func TestStationRegistryFencesOverlappingTasksAndRecoversBothKinds(t *testing.T)
 	if n, err := RecoverStation(ctx, conn); err != nil || n != 2 {
 		t.Fatalf("mixed recovery: %d %v", n, err)
 	}
+	for _, row := range []struct {
+		id, status string
+		ended      float64
+	}{{"adb-pending", "interrupted", 0}, {"adb-observed", "completed", 0}, {"ssh-history", "closed", 9}} {
+		var status string
+		var ended float64
+		err := conn.QueryRowContext(ctx, "SELECT status,ended FROM sessions WHERE sid=?", row.id).Scan(&status, &ended)
+		if err != nil || status != row.status || (row.ended > 0 && ended != row.ended) || ended <= 0 {
+			t.Fatalf("wrong terminal recovery for %s: %s %f %v", row.id, status, ended, err)
+		}
+	}
 	for _, id := range []string{boardID, running.TaskID} {
 		var state, outcome string
 		if err := conn.QueryRowContext(ctx, "SELECT state,json_extract(result,'$._task_outcome') FROM tasks WHERE id=?", id).
@@ -322,5 +345,42 @@ func TestStationRegistryFencesOverlappingTasksAndRecoversBothKinds(t *testing.T)
 	if err := conn.QueryRowContext(ctx, "SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='recovery'", boardID).
 		Scan(&holds); err != nil || holds != 2 {
 		t.Fatalf("board recovery holds were lost: %d %v", holds, err)
+	}
+}
+
+func TestStationActivityIncludesDurableWorkWithoutADeviceView(t *testing.T) {
+	conn, _ := boardJournalFixture(t)
+	ctx := t.Context()
+	for _, query := range []string{
+		"INSERT INTO tasks (id,kind,state) VALUES ('detached','flash','interrupted')",
+		"INSERT INTO flash_resource_holds VALUES ('usb:offline','detached','recovery',1)",
+		"UPDATE board_input_owners SET state='recovery'",
+		"INSERT INTO tasks (id,kind,state) VALUES ('pending','desktop-input','queued')",
+	} {
+		if _, err := conn.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var output bytes.Buffer
+	input := strings.NewReader("{\"version\":1,\"sequence\":1,\"operation\":\"station-activity\"}\n")
+	if err := ServeStationRegistry(ctx, input, &output, conn); err != nil {
+		t.Fatal(err)
+	}
+	var reply registryReply
+	if err := json.Unmarshal(output.Bytes(), &reply); err != nil || reply.Status != 200 ||
+		reply.Activity == nil || *reply.Activity != (stationActivity{true, true, true}) {
+		t.Fatalf("registry omitted persisted activity: %s (%v)", output.Bytes(), err)
+	}
+	for _, query := range []string{
+		"UPDATE tasks SET state='interrupted' WHERE id='pending'",
+		"DELETE FROM flash_resource_holds",
+		"UPDATE board_input_owners SET state='released'",
+	} {
+		if _, err := conn.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if activity, err := readStationActivity(ctx, conn); err != nil || activity != (stationActivity{}) {
+		t.Fatalf("history and released leases blocked an idle station: %+v %v", activity, err)
 	}
 }

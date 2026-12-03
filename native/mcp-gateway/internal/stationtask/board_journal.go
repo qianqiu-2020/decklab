@@ -589,6 +589,13 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		if _, err := tx.ExecContext(ctx, "UPDATE board_input_owners SET state='recovery',updated=? WHERE state='active'", now); err != nil {
 			return 0, err
 		}
+		if desktopEnabled {
+			if _, err := tx.ExecContext(ctx, `UPDATE sessions
+				SET status=CASE WHEN completed=1 THEN 'completed' ELSE 'interrupted' END,ended=?
+				WHERE ended IS NULL`, now); err != nil {
+				return 0, err
+			}
+		}
 		return len(pending), nil
 	})
 }

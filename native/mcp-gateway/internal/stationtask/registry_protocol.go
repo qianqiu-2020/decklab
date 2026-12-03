@@ -52,6 +52,7 @@ type registryReply struct {
 	BoardMatch *boardRequestMatchReply `json:"-"`
 	Directory  *boardDirectoryReply    `json:"directory,omitempty"`
 	Identity   *boardIdentityReply     `json:"identity,omitempty"`
+	Activity   *stationActivity        `json:"activity,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -75,6 +76,7 @@ type boardRegistryHandlers struct {
 	stopped   func(context.Context, string) (bool, error)
 	directory func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
 	identity  func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
+	activity  func(context.Context) (stationActivity, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -162,6 +164,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			identity: func(ctx context.Context, request boardIdentityRequest) (boardIdentityReply, error) {
 				return mutateBoardIdentity(ctx, conn, request)
+			},
+			activity: func(ctx context.Context) (stationActivity, error) {
+				return readStationActivity(ctx, conn)
 			},
 		}
 	}
@@ -496,6 +501,16 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		result, err := board.directory(ctx, req.boardDirectoryRequest)
 		if err == nil {
 			reply.Directory = &result
+		}
+		return mutationReply(ctx, reply, err)
+	case "station-activity":
+		var req registryHeader
+		if board == nil || board.activity == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		state, err := board.activity(ctx)
+		if err == nil {
+			reply.Activity = &state
 		}
 		return mutationReply(ctx, reply, err)
 	}

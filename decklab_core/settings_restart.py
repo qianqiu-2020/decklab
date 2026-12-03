@@ -147,10 +147,24 @@ def idle_collector(server, *, allowed_posts=0, task_message='后台任务仍在�
             raise SettingsError('还有 API 操作未完成，请稍后重试', 423)
         if tasks._active or tasks._closing:
             raise SettingsError(task_message, 423)
-        from .board_maintenance import maintenance_for
-        maintenance = maintenance_for(manager)
-        if maintenance is not None and maintenance.holds():
-            raise SettingsError('存在刷机占用或恢复保留，请先处理', 423)
+        native = getattr(tasks, 'registry_owner', None)
+        if native is None:
+            from .board_maintenance import maintenance_for
+            maintenance = maintenance_for(manager)
+            if maintenance is not None and maintenance.holds():
+                raise SettingsError('存在刷机占用或恢复保留，请先处理', 423)
+        else:
+            from .tasks import TaskError
+            try:
+                activity = native.station_activity()
+            except TaskError as error:
+                raise SettingsError('暂时无法核实工位任务及占用状态，请稍后重试', 503) from error
+            if activity['active_tasks']:
+                raise SettingsError(task_message, 423)
+            if activity['resource_holds']:
+                raise SettingsError('存在设备操作占用或恢复保留，请先处理', 423)
+            if activity['board_input_leases']:
+                raise SettingsError('存在板卡输入占用或待恢复租约，请先处理', 423)
         for device in manager.all_devices():
             transactions = getattr(device, 'transactions', None)
             if transactions is not None and (transactions.snapshot() or transactions.ownership()):

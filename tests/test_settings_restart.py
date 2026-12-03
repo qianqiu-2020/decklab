@@ -15,6 +15,7 @@ from unittest import mock
 from types import SimpleNamespace
 
 from decklab_core.settings_restart import SettingsActivation, activation_status, configure_collector, configure_control
+from decklab_core.tasks import RegistryUnavailable
 from decklab_core.web_settings import WebSettings, SettingsError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,6 +100,24 @@ class RestartAdmissionTests(unittest.TestCase):
         self.assertTrue(self.tasks._closing)
         self.assertTrue(self.manager.stopping.is_set())
         thread.return_value.start.assert_called_once()
+
+    def test_native_persistent_activity_prevents_restarting_without_online_devices(self):
+        native = self.tasks.registry_owner = mock.Mock()
+        fields = ('active_tasks', 'resource_holds', 'board_input_leases')
+        for busy in fields:
+            with self.subTest(busy=busy):
+                native.station_activity.return_value = {field: field == busy for field in fields}
+                with self.assertRaises(SettingsError) as raised:
+                    self.server.activate_settings(self.revision)
+                self.assertEqual(raised.exception.status, 423)
+                self.assertFalse(self.server.restart_requested)
+        native.station_activity.side_effect = RegistryUnavailable()
+        with self.assertRaises(SettingsError) as raised:
+            self.server.activate_settings(self.revision)
+        self.assertEqual(raised.exception.status, 503)
+        self.assertFalse(self.server.restart_requested)
+        self.assertFalse(self.tasks._closing)
+        self.server.shutdown.assert_not_called()
 
     def test_stale_revision_is_refused(self):
         with self.assertRaises(SettingsError):
