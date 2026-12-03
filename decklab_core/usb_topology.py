@@ -5,6 +5,8 @@ import sys
 import threading
 import time
 
+from . import uart_native
+
 
 USB_DEVICES = Path('/sys/bus/usb/devices')
 TTY_DEVICES = Path('/sys/class/tty')
@@ -343,28 +345,16 @@ def device_wiring(manager, device, snapshot):
     return rows
 
 
-def usb_tree(manager):
-    """Read host topology and identify online ADB endpoints for the owner view."""
-    empty = {'available': False, 'buses': [], 'recorded': [], 'physical': []}
-    if getattr(manager, 'simulated', False) is True:
-        return dict(empty, reason='演示环境不读取控制机的 USB 拓扑。')
-    if sys.platform == 'win32':
-        from .windows_usb_topology import usb_tree as windows_tree
-        return windows_tree(manager)
-    if sys.platform != 'linux':
-        return dict(empty, reason='当前控制机不提供 Linux USB 拓扑。')
-    try:
-        entries = list(USB_DEVICES.iterdir())
-    except OSError:
-        return dict(empty, reason='无法读取控制机的 USB 拓扑。')
+def _port_position(path):
+    return tuple(map(int, path.replace('-', '.').split('.')))
 
+
+def _source_linux_usb():
     interfaces, network, adb_paths = {}, {}, set()
-    roots, root_counts = {}, {}
-    attachments = []
-    for entry in entries:
+    buses, attachments, devices = [], [], []
+    for entry in USB_DEVICES.iterdir():
         name = entry.name
         if root := USB_ROOT.fullmatch(name):
-            bus = int(root[1])
             try:
                 controller = _driver(entry.resolve(strict=True).parent)
             except (OSError, RuntimeError):
@@ -373,12 +363,11 @@ def usb_tree(manager):
                 speed = float(_sysfs_text(entry / 'speed'))
             except ValueError:
                 speed = None
-            roots[bus] = {'bus': bus, 'driver': controller, 'speed_mbps': speed,
-                          'children': []}
             ports = _sysfs_text(entry / 'maxchild')
-            root_counts[bus] = int(ports) if ports.isdecimal() else 0
+            buses.append({'bus': int(root[1]), 'driver': controller, 'speed_mbps': speed,
+                          'ports': int(ports) if ports.isdecimal() else 0})
         elif USB_PATH.fullmatch(name):
-            attachments.append((tuple(map(int, name.replace('-', '.').split('.'))), entry))
+            attachments.append(entry)
         elif interface := USB_INTERFACE.fullmatch(name):
             driver = _driver(entry)
             if driver:
@@ -390,28 +379,59 @@ def usb_tree(manager):
                      ('bInterfaceClass', 'bInterfaceSubClass', 'bInterfaceProtocol')) == ('ff', '42', '01'):
                 adb_paths.add(interface[1])
 
-    nodes, generations = {}, {}
-    for position, entry in sorted(attachments):
+    for entry in attachments:
         path = entry.name
-        parent = roots.get(position[0]) if len(position) == 2 else nodes.get(path.rsplit('.', 1)[0])
-        if parent is None:
-            continue
         physical = usb_device(path)
         if not physical:
             continue
-        generation = physical['generation']
+        position = _port_position(path)
         ports = _sysfs_text(entry / 'maxchild')
-        node = {'path': path, 'device_number': generation[1], 'instance': usb_instance(generation),
-                'usb_id': '%04x:%04x' % generation[2:],
-                'product': _sysfs_text(entry / 'product'), 'speed_mbps': physical['speed_mbps'],
+        node = {'path': path, **physical, 'product': _sysfs_text(entry / 'product'),
                 'connector': _typec_connector(*position) if len(position) == 2 else '',
                 'hub_ports': int(ports) if ports.isdecimal() else 0,
                 'revision': _sysfs_text(entry / 'bcdDevice'),
                 'network': sorted(network.get(path, ())), 'billboard': _sysfs_text(entry / 'bDeviceClass') == '11',
-                'drivers': sorted(interfaces.get(path, ())), 'bindings': [], 'children': []}
-        if usb_device(path).get('generation') != generation:
+                'drivers': sorted(interfaces.get(path, ())), 'adb': path in adb_paths}
+        if usb_device(path).get('generation') == physical['generation']:
+            devices.append(node)
+    return {'buses': buses, 'devices': devices}
+
+
+def usb_tree(manager):
+    """Read host topology and identify online ADB endpoints for the owner view."""
+    empty = {'available': False, 'buses': [], 'recorded': [], 'physical': []}
+    if getattr(manager, 'simulated', False) is True:
+        return dict(empty, reason='演示环境不读取控制机的 USB 拓扑。')
+    if sys.platform == 'win32':
+        from .windows_usb_topology import usb_tree as windows_tree
+        return windows_tree(manager)
+    if sys.platform != 'linux':
+        return dict(empty, reason='当前控制机不提供 Linux USB 拓扑。')
+    try:
+        observed = uart_native.native_linux_usb(USB_DEVICES)
+        if observed is None:
+            observed = _source_linux_usb()
+    except OSError:
+        return dict(empty, reason='无法读取控制机的 USB 拓扑。')
+
+    roots = {row['bus']: {'bus': row['bus'], 'driver': row['driver'], 'speed_mbps': row['speed_mbps'],
+                         'children': []} for row in observed['buses']}
+    root_counts = {row['bus']: row['ports'] for row in observed['buses']}
+    nodes, generations, adb_paths = {}, {}, set()
+    for row in sorted(observed['devices'], key=lambda row: _port_position(row['path'])):
+        path = row['path']
+        position = _port_position(path)
+        parent = roots.get(position[0]) if len(position) == 2 else nodes.get(path.rsplit('.', 1)[0])
+        if parent is None:
             continue
+        generation = tuple(row['generation'])
+        node = {key: row[key] for key in ('path', 'speed_mbps', 'product', 'connector', 'hub_ports',
+                                          'revision', 'network', 'billboard', 'drivers')}
+        node.update(device_number=generation[1], instance=usb_instance(generation),
+                    usb_id='%04x:%04x' % generation[2:], bindings=[], children=[])
         nodes[path], generations[path] = node, generation
+        if row['adb']:
+            adb_paths.add(path)
         parent['children'].append(node)
 
     manager.refresh_flash_presence()

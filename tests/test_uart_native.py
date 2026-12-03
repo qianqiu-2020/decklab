@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from decklab_core import adb_native, devices, transport, uart_native, windows_manager
+from decklab_core import adb_native, devices, transport, uart_native, usb_topology, windows_manager
 from decklab_core.profiles import SerialSettings
 from decklab_core.tasks import TaskError
 
@@ -64,6 +64,55 @@ class NativeUartTests(unittest.TestCase):
             primary.unlink()
             primary.symlink_to('/dev/zero')
             self.assertFalse(manager._matches(attachment))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'fixture uses Linux USB sysfs')
+    def test_linux_usb_inventory_preserves_tree_and_rejects_reused_attachments(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, attributes in {
+                    'usb3': {'speed': '5000', 'maxchild': '7'},
+                    '3-1': {'devnum': '2', 'idVendor': '1234', 'idProduct': '0123',
+                            'speed': '5000', 'maxchild': '2', 'product': ' USB   hub ', 'bcdDevice': '0100'},
+                    '3-1.2': {'devnum': '3', 'idVendor': '18d1', 'idProduct': 'abcd',
+                              'speed': '480', 'product': 'USB data', 'bDeviceClass': '11'},
+                    '3-1.2:1.0': {'bInterfaceClass': 'FF', 'bInterfaceSubClass': '42',
+                                  'bInterfaceProtocol': '01'}}.items():
+                (root / name).mkdir()
+                for attribute, value in attributes.items():
+                    (root / name / attribute).write_text(value)
+            interface = root / '3-1.2:1.0'
+            (interface / 'driver').symlink_to('/sys/example/cdc_ncm')
+            (interface / 'net' / 'usb0').mkdir(parents=True)
+            connector = root / 'port3'
+            connector.mkdir()
+            hub_port = root / '3-0:1.0' / 'usb3-port1'
+            hub_port.mkdir(parents=True)
+            (hub_port / 'connector').symlink_to(connector)
+            board = SimpleNamespace(key='fixture', present=True, snapshot=lambda: {
+                'key': 'fixture', 'label': 'Board', 'serial': 'BOARD', 'dev': '', 'by_path': '',
+                'alive': True, 'connection_id': 'uart-1'})
+            manager = SimpleNamespace(hardware=SimpleNamespace(board_tests={}), all_devices=lambda: [board],
+                                      adb_usb_paths={'BOARD': '3-1.2'}, refresh_flash_presence=lambda: None)
+            with patch.object(usb_topology, 'USB_DEVICES', root):
+                generation = usb_topology.usb_device('3-1.2')['generation']
+                board.adb_wiring = {'serial': 'BOARD', 'connection_id': 'uart-1',
+                                    'path': '3-1.2', 'generation': generation}
+                with patch.object(uart_native, 'bundled_gateway', return_value=None):
+                    original = usb_topology.usb_tree(manager)
+                with patch.object(usb_topology, '_source_linux_usb', side_effect=AssertionError('Python inventory')):
+                    native = usb_topology.usb_tree(manager)
+                    self.assertEqual(native, original)
+                    child = native['buses'][0]['children'][0]['children'][0]
+                    self.assertEqual(child['bindings'][0]['kind'], 'adb')
+                    self.assertEqual(native['physical'][0]['kind'], 'dock')
+                    self.assertIsNone(self.worker.process, 'USB inventory blocked the UART worker')
+                    (root / '3-1.2' / 'devnum').write_text('4')
+                    replaced = usb_topology.usb_tree(manager)
+                    child = replaced['buses'][0]['children'][0]['children'][0]
+                    self.assertEqual(child['bindings'], [])
+                    self.assertEqual(replaced['recorded'][0]['state'], 'last_verified')
+                    with patch.object(usb_topology, 'USB_DEVICES', root / 'missing'):
+                        self.assertFalse(usb_topology.usb_tree(manager)['available'])
 
     def start_capture(self, directory, target):
         master, slave = os.openpty()

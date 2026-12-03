@@ -148,6 +148,26 @@ def linux_snapshot(directory, preferred):
     return _snapshot(mode='linux-snapshot', directory=os.path.abspath(directory), preferred=list(preferred))
 
 
+def native_linux_usb(directory):
+    binary = station_gateway()
+    if binary is None:
+        return None
+    # The topology reads many sysfs files. Do not hold the UART worker's lock
+    # or keep a second Go process resident between owner requests.
+    worker = UartDiscoveryWorker()
+    try:
+        result = worker.request(binary, {'mode': 'linux-usb', 'directory': os.path.abspath(directory)})
+    finally:
+        worker.close()
+    if 'linux_usb' not in result and result.get('error') == 'UART discovery unavailable':
+        return None  # A Web upgrade may still use a gateway without USB inventory.
+    observed = result.get('linux_usb')
+    if ('error' in result or not isinstance(observed, dict)
+            or not all(isinstance(observed.get(name), list) for name in ('buses', 'devices'))):
+        raise UartDiscoveryError('本机设备发现组件未能读取 USB 拓扑')
+    return observed
+
+
 def linux_matches(directory, key, identity):
     if identity is None:
         return False
