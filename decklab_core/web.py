@@ -876,8 +876,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             try:
                 transactions = transactions_for(d)
                 with transactions.task_scope(threading.Event(), expected, d.stop):
-                    # This UART preflight runs before reserving a maintenance operation.
-                    if route == '/api/session-send' and str(payload.get('sid') or 'serial') == 'serial':
+                    # Explicit Web UART input checks the lease and holds in
+                    # board admission, then rechecks them before writing.
+                    if web_serial_input:
+                        transactions.check_task_attachment()
+                    elif route == '/api/session-send' and str(payload.get('sid') or 'serial') == 'serial':
                         transactions.check_context(registry_wait_outside_maintenance=True)
                     else:
                         transactions.check_context()

@@ -106,7 +106,8 @@ class DeviceActions:
             return response(400, {'error': 'invalid client_id'})
         web_serial_input = actor == 'web' and (
             action == 'send' or action == 'session-send' and payload.get('sid') == 'serial')
-        with transactions_for(device).actor_scope(actor, client_id, web_serial_input=web_serial_input):
+        transactions = transactions_for(device)
+        with transactions.actor_scope(actor, client_id, web_serial_input=web_serial_input):
             opener = session_opener(action)
             if opener or action in ('session-send', 'session-resize', 'switch-mode', 'session-takeover'):
                 try:
@@ -118,6 +119,8 @@ class DeviceActions:
                     with scope:
                         if opener:
                             return opener(self.manager, device, payload, actor, on_stage=on_stage, recovery_boot=recovery_boot)
+                        if web_serial_input:
+                            transactions.check_task_attachment()
                         return self._dispatch(action, payload, device, actor, on_stage)
                 except TransactionError as error:
                     return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})

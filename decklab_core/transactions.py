@@ -251,6 +251,10 @@ class SerialTransactions:
         else:
             self.check_maintenance()
         self._check_actor(self.source_actor)
+        self.check_task_attachment()
+
+    def check_task_attachment(self):
+        """Check the request's captured attachment and cancellation without registry I/O."""
         task = getattr(self._local, 'task', None)
         if task is not None:
             if task[0].is_set():

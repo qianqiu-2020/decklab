@@ -309,7 +309,7 @@ class BoardOwnershipTests(unittest.TestCase):
                 self.assertEqual((status, result['code']), (423, 'lease-recovery'))
                 write.assert_not_called()
             elif reconnect:
-                self.assertEqual((status, result['ok']), (503, False))
+                self.assertEqual((status, result['code']), (409, 'stale'))
                 self.assertIn('连接已变化', result['error'])
                 write.assert_not_called()
             else:
@@ -347,8 +347,8 @@ class BoardOwnershipTests(unittest.TestCase):
             pending = callers.submit(self.send_via_handler, None, expected_connection=expected_connection)
             try:
                 self.assertTrue(entered.wait(2))
-                # The generation-pinned request checks its connection first.
-                self.assertEqual(owner_check.call_count, int(expected_connection))
+                # Initial attachment checks do not read the registry.
+                owner_check.assert_not_called()
                 self.claim(actor='another-controller')
                 write.assert_not_called()
             finally:
