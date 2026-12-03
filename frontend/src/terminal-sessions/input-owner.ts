@@ -1,0 +1,140 @@
+/* Serial input ownership uses the existing collector leases. */
+(function (browser: Window) {
+  'use strict';
+  const {h, render, Fragment} = browser.preact;
+  const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
+
+  interface Owner {
+    id: string; actor: string; client_id?: string; return_controller?: Owner;
+    scope?: string; serial?: string; generation?: number; state?: string;
+  }
+  interface View {
+    key: string; serial?: string; sid: string; connectionId?: string;
+    inputOwner?: Owner | null; ownerPending?: boolean;
+  }
+  interface Receipt {ok?: boolean; error?: string; input_owner?: Owner | null}
+  interface Options {
+    current(): View | null;
+    isCurrent(view: View | null): view is View;
+    canRecover(): boolean;
+    controllerName(owner: Owner): string;
+    owns(owner: Owner | null | undefined): boolean;
+    advance(): void;
+    update(view: View, owner: Owner | null): void;
+  }
+
+  function ButtonContents({label, unlock}: {label: string; unlock: boolean}) {
+    return h(Fragment, null,
+      h('svg', {class:'icon', 'aria-hidden':'true'},
+        h('use', {id:'input-owner-icon', href:'/static/icons.svg#i-' + (unlock ? 'lock-open' : 'lock')})),
+      h('span', {id:'input-owner-label'}, translate(label)));
+  }
+
+  function create(options: Options) {
+    const {byId: $, fetch} = browser.DeckLabUI;
+    const button = $('b-input-owner') as HTMLButtonElement;
+    const notice = (text: string) => { $('d-status').textContent = text; };
+    const post = (route: string, payload: object) => fetch('/api/' + route, {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload),
+    });
+
+    function refresh(view: View) {
+      button.hidden = view.sid !== 'serial';
+      const owner = view.inputOwner;
+      const board = owner?.scope === 'board';
+      const own = options.owns(owner);
+      const allowed = options.canRecover();
+      button.disabled = !!view.ownerPending || (board && !allowed);
+      const label = board ? '恢复执行占用' : !owner ? '占用输入'
+        : !own ? '接管输入' : owner.return_controller ? '交还原操作者' : '释放输入';
+      button.title = board ? translate(allowed ? '板级执行占用；核实原操作已停止后才能人工恢复'
+        : '需要主访问身份恢复执行占用；输出仍可查看')
+        : owner ? translate('串口输入由 ' + options.controllerName(owner) + ' 占用；输出仍可共享查看')
+          : translate('可选占用串口输入，其他人仍可查看输出');
+      render(h(ButtonContents, {label, unlock:board || own}), button);
+    }
+
+    async function recover(view: View, serial: string, expected: Owner, current: () => boolean) {
+      const query = 'key=' + encodeURIComponent(view.key) + '&serial=' + encodeURIComponent(serial);
+      const response = await fetch('/api/input-owner?' + query, {cache:'no-store'});
+      const result: Receipt = await response.json();
+      if (!current()) return;
+      if (!response.ok || !Object.prototype.hasOwnProperty.call(result, 'input_owner')) {
+        throw new Error(result.error || '无法核对当前执行占用；原占用仍保留');
+      }
+      const owner = result.input_owner;
+      const changed = '执行占用已变化，请核对当前状态后再操作';
+      if (owner?.scope !== 'board') {
+        options.update(view, owner || null);
+        notice(changed);
+        return;
+      }
+      const generation = owner.generation;
+      if (owner.serial !== serial || typeof owner.id !== 'string' || !owner.id || typeof owner.actor !== 'string'
+          || typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1
+          || (owner.state !== 'active' && owner.state !== 'recovery')) {
+        throw new Error('执行占用回执无效；原占用仍保留');
+      }
+      options.update(view, owner);
+      if (expected.id !== owner.id || expected.generation !== generation) { notice(changed); return; }
+      const confirmation = translate('仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？')
+        + '\n' + translate('占用者：') + owner.actor + '\n' + translate('状态：')
+        + translate(owner.state === 'recovery' ? '待恢复' : '活动占用') + '\n' + translate('占用代次：') + generation;
+      if (!browser.confirm(confirmation)) { notice('未确认原执行停止，执行占用仍保留'); return; }
+      const reason = browser.prompt(translate('填写已确认原执行停止的核查说明（必填）'), '')?.trim();
+      if (!current()) return;
+      if (!reason) { notice('未填写停止核查说明，执行占用仍保留'); return; }
+      const reply = await post('input-release', {key:view.key, serial, actor:'web', scope:'board',
+        expected_generation:generation, process_stopped_confirmed:true, reason});
+      const receipt: Receipt = await reply.json();
+      if (!current()) return;
+      if (!reply.ok || !receipt.ok || receipt.input_owner !== null) {
+        const detail = reply.status === 403 ? '需要主访问身份恢复执行占用；当前占用仍保留'
+          : (receipt.error || '恢复尚未确认') + '；执行占用仍保留';
+        throw new Error(detail);
+      }
+      options.advance();
+      options.update(view, null);
+      notice('已人工恢复执行占用；原任务结果保持不变');
+    }
+
+    button.addEventListener('click', async () => {
+      const view = options.current();
+      if (!options.isCurrent(view) || view.sid !== 'serial' || view.ownerPending) return;
+      const {inputOwner:owner, connectionId, serial} = view;
+      const boardOwner = owner?.scope === 'board';
+      if (boardOwner && (!options.canRecover() || !serial)) return;
+      const current = () => options.isCurrent(view) && view.sid === 'serial' && view.serial === serial
+        && (boardOwner || view.connectionId === connectionId);
+      view.ownerPending = true;
+      options.advance();
+      refresh(view);
+      try {
+        if (boardOwner && serial) { await recover(view, serial, owner, current); return; }
+        const release = options.owns(owner);
+        const target = {key:view.key, serial, actor:'web', connection_id:connectionId || undefined};
+        const response = await post(release ? 'input-release' : 'input-claim', release ? {...target, id:owner?.id}
+          : {...target, takeover:!!owner, expected_owner:owner?.id});
+        const receipt: Receipt = await response.json();
+        if (!current()) return;
+        if (!response.ok || !receipt.ok) { notice(receipt.error || '输入占用操作失败'); return; }
+        const next = receipt.input_owner || null;
+        options.advance();
+        options.update(view, next);
+        notice(release ? (next ? '已交还串口输入 · ' + options.controllerName(next) : '已恢复共享串口输入')
+          : '已占用串口输入；其他人仍可查看输出');
+      } catch (error) {
+        if (!current()) return;
+        const detail = error instanceof Error ? error.message : String(error);
+        notice(boardOwner ? detail + (detail.includes('占用仍保留') ? '' : '；执行占用仍保留')
+          + '；请先查询原操作，不重复恢复' : detail);
+      } finally {
+        view.ownerPending = false;
+        if (options.isCurrent(view)) refresh(view);
+      }
+    });
+    return {refresh};
+  }
+
+  Object.assign(browser, {DeckLabTerminalInputOwner: {create}});
+})(window);

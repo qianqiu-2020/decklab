@@ -128,6 +128,10 @@ function harness(options = {}) {
       const field = findId(elements.get('ssh-credentials-form'), id);
       if (field) return field;
     }
+    if (id === 'input-owner-label' || id === 'input-owner-icon') {
+      const field = findId(elements.get('b-input-owner'), id);
+      if (field) return field;
+    }
     if (!elements.has(id)) {
       const element = new Element();
       if (id === 'd-slow-paste') element.checked = false;
@@ -752,7 +756,7 @@ test('serial ownership SSE updates without new output and rejects stale metadata
 
 test('serial ownership keeps spectators read-only and human takeover restores input', async () => {
   const h = harness();
-  h.take('/api/devices').resolve({ devices: [{key: 'A', label: 'A', alive: true,
+  h.take('/api/devices').resolve({ devices: [{key: 'A', label: 'A', alive: true, serial:'SN-A', connection_id:'serial-connection',
     input_owner: {id: 'agent-claim', actor: 'claude'}}] });
   await drain();
   const terminal = h.select('A');
@@ -763,6 +767,8 @@ test('serial ownership keeps spectators read-only and human takeover restores in
   h.get('b-input-owner').click();
   const request = h.take('/api/input-claim');
   assert.equal(request.body.takeover, true);
+  assert.equal(request.body.expected_owner, 'agent-claim');
+  assert.equal(request.body.connection_id, 'serial-connection');
   request.resolve({ok: true, input_owner: {id: 'human-claim', actor: 'web', client_id: request.body.client_id}});
   await drain();
   assert.equal(h.get('d-in').disabled, false);
@@ -771,6 +777,7 @@ test('serial ownership keeps spectators read-only and human takeover restores in
   h.get('b-input-owner').click();
   const release = h.take('/api/input-release');
   assert.equal(release.body.id, 'human-claim');
+  assert.equal(release.body.connection_id, 'serial-connection');
   release.resolve({ok: true, input_owner: null});
   await drain();
   assert.equal(h.get('input-owner-label').textContent, '占用输入');
@@ -795,6 +802,7 @@ test('independent human pages cannot mistake another browser reservation for the
   const takeover = two.take('/api/input-claim');
   assert.equal(takeover.body.client_id, two.clientId);
   assert.equal(takeover.body.takeover, true);
+  assert.equal(takeover.body.expected_owner, 'first');
 });
 
 test('late input ownership response cannot affect a newly selected device or leave its button disabled', async () => {

@@ -100,6 +100,16 @@
   });
   window.DeckLabDevices.bindUsbTopology($, fetch, select);
   var isCurrent = terminalView.isCurrent;
+  var serialInputOwner = window.DeckLabTerminalInputOwner.create({
+    current: function () { return terminalView.current; }, isCurrent: isCurrent,
+    canRecover: function () { return boardRecoveryAuthorized; },
+    controllerName: terminalControllerName, owns: ownsInput, advance: deviceDirectory.advanceOwnership,
+    update: function (ctx, owner) {
+      updateInputOwner(ctx, owner);
+      var board = deviceDirectory.find(ctx.key);
+      if (board) board.input_owner = owner;
+    }
+  });
   function createView(key, sid) { archives.closePreview(); return terminalView.create(key, sid); }
   function disposeView() { archives.closePreview(); terminalView.dispose(); }
   var resizeTerm = terminalView.resize, redrawTerminal = terminalView.redraw;
@@ -217,18 +227,7 @@
     $('input-options-trigger').hidden = ctx.sid !== 'serial';
     $('slow-paste-option').hidden = ctx.sid !== 'serial';
     terminalSessions.renderControls(ctx);
-    $('b-input-owner').hidden = ctx.sid !== 'serial';
-    var owner = ctx.inputOwner;
-    var boardOwner = owner && owner.scope === 'board';
-    $('b-input-owner').disabled = !!ctx.ownerPending || !!boardOwner && !boardRecoveryAuthorized;
-    $('input-owner-label').textContent = boardOwner ? '恢复执行占用' : !owner ? '占用输入'
-      : !ownsInput(owner) ? '接管输入' : owner.return_controller ? '交还原操作者' : '释放输入';
-    $('input-owner-icon').setAttribute('href', '/static/icons.svg#i-' + (boardOwner || ownsInput(owner) ? 'lock-open' : 'lock'));
-    var ownerName = owner && terminalControllerName(owner);
-    $('b-input-owner').title = boardOwner ? boardRecoveryAuthorized
-      ? '板级执行占用；核实原操作已停止后才能人工恢复'
-      : '需要主访问身份恢复执行占用；输出仍可查看'
-      : owner ? '串口输入由 ' + ownerName + ' 占用；输出仍可共享查看' : '可选占用串口输入，其他人仍可查看输出';
+    serialInputOwner.refresh(ctx);
   }
 
   function updateInputOwner(ctx, owner) {
@@ -878,112 +877,6 @@
       });
   });
   $('b-rescue').addEventListener('click', function () { doRescue(); });
-
-  function recoverBoardInput(ctx) {
-    if (!boardRecoveryAuthorized || !ctx.serial || ctx.ownerPending) return;
-    var serial = ctx.serial;
-    var expectedOwner = ctx.inputOwner;
-    function current() { return isCurrent(ctx) && ctx.sid === 'serial' && ctx.serial === serial; }
-    function message(text) { return window.DeckLabI18n ? window.DeckLabI18n.translate(text) : text; }
-    ctx.ownerPending = true;
-    deviceDirectory.advanceOwnership();
-    setInputMode(ctx);
-    fetch('/api/input-owner?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(serial), {cache: 'no-store'})
-      .then(function (response) { return response.json().then(function (result) {
-        if (!response.ok || !Object.prototype.hasOwnProperty.call(result, 'input_owner')) {
-          throw new Error(result.error || '无法核对当前执行占用；原占用仍保留');
-        }
-        return result;
-      }); }).then(function (result) {
-        if (!current()) return;
-        var owner = result.input_owner;
-        if (!owner || owner.scope !== 'board') {
-          updateInputOwner(ctx, owner);
-          var board = deviceDirectory.find(ctx.key);
-          if (board) board.input_owner = owner;
-          $('d-status').textContent = '执行占用已变化，请核对当前状态后再操作';
-          return;
-        }
-        if (owner.serial !== serial || typeof owner.id !== 'string' || !owner.id
-            || !Number.isSafeInteger(owner.generation) || owner.generation < 1
-            || ['active', 'recovery'].indexOf(owner.state) < 0) {
-          throw new Error('执行占用回执无效；原占用仍保留');
-        }
-        updateInputOwner(ctx, owner);
-        var board = deviceDirectory.find(ctx.key);
-        if (board) board.input_owner = owner;
-        if (!expectedOwner || expectedOwner.id !== owner.id || expectedOwner.generation !== owner.generation) {
-          $('d-status').textContent = '执行占用已变化，请核对当前状态后再操作';
-          return;
-        }
-        var confirmation = message('仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？')
-          + '\n' + message('占用者：') + owner.actor + '\n' + message('状态：')
-          + message(owner.state === 'recovery' ? '待恢复' : '活动占用') + '\n' + message('占用代次：') + owner.generation;
-        if (!window.confirm(confirmation)) {
-          $('d-status').textContent = '未确认原执行停止，执行占用仍保留';
-          return;
-        }
-        var reason = window.prompt(message('填写已确认原执行停止的核查说明（必填）'), '');
-        if (!current()) return;
-        if (typeof reason !== 'string' || !reason.trim()) {
-          $('d-status').textContent = '未填写停止核查说明，执行占用仍保留';
-          return;
-        }
-        return fetch('/api/input-release', {method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({key: ctx.key, serial: serial, actor: 'web', scope: 'board',
-            expected_generation: owner.generation, process_stopped_confirmed: true, reason: reason.trim()})})
-          .then(function (response) { return response.json().then(function (released) {
-            if (!current()) return;
-            if (!response.ok || !released.ok || released.input_owner !== null) {
-              if (response.status === 403) throw new Error('需要主访问身份恢复执行占用；当前占用仍保留');
-              throw new Error((released.error || '恢复尚未确认') + '；执行占用仍保留');
-            }
-            deviceDirectory.advanceOwnership();
-            updateInputOwner(ctx, null);
-            var board = deviceDirectory.find(ctx.key);
-            if (board) board.input_owner = null;
-            $('d-status').textContent = '已人工恢复执行占用；原任务结果保持不变';
-          }); });
-      }).catch(function (error) {
-        if (current()) $('d-status').textContent = error.message
-          + (error.message.indexOf('占用仍保留') >= 0 ? '' : '；执行占用仍保留') + '；请先查询原操作，不重复恢复';
-      }).finally(function () {
-        ctx.ownerPending = false;
-        if (current()) setInputMode(ctx);
-      });
-  }
-
-  $('b-input-owner').addEventListener('click', function () {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx) || ctx.sid !== 'serial') return;
-    var owner = ctx.inputOwner;
-    if (owner && owner.scope === 'board') { recoverBoardInput(ctx); return; }
-    var release = ownsInput(owner);
-    var payload = { key: ctx.key, serial: ctx.serial, actor: 'web' };
-    if (release) payload.id = owner.id;
-    else payload.takeover = !!owner;
-    ctx.ownerPending = true;
-    deviceDirectory.advanceOwnership();
-    $('b-input-owner').disabled = true;
-    fetch('/api/' + (release ? 'input-release' : 'input-claim'), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
-    }).then(function (r) { return r.json(); }).then(function (result) {
-      if (!isCurrent(ctx)) return;
-      if (!result.ok) { $('d-status').textContent = result.error || '输入占用操作失败'; return; }
-      deviceDirectory.advanceOwnership();
-      updateInputOwner(ctx, result.input_owner);
-      var board = deviceDirectory.items.find(function (entry) { return entry.key === ctx.key; });
-      if (board) board.input_owner = result.input_owner;
-      $('d-status').textContent = release ? (result.input_owner
-        ? '已交还串口输入 · ' + terminalControllerName(result.input_owner) : '已恢复共享串口输入')
-        : '已占用串口输入；其他人仍可查看输出';
-    }).catch(function (error) {
-      if (isCurrent(ctx)) $('d-status').textContent = error.message;
-    }).finally(function () {
-      ctx.ownerPending = false;
-      if (isCurrent(ctx)) $('b-input-owner').disabled = false;
-    });
-  });
 
   /* ---------- 识别设备 / 一键开 SSH ---------- */
   var probeSettings = window.DeckLabProbeSettings.create({
