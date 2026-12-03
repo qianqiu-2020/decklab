@@ -461,12 +461,15 @@ class BoardMaintenance:
             self.store.db.execute("UPDATE flash_resource_holds SET state='recovery',updated=? WHERE task_id=?",
                                   (time.time(), task_id))
 
-    def release(self, task_id, confirmed=False):
+    def release(self, task_id, confirmed=False, *, active_only=False):
         if confirmed is not True:
             self.keep_recovery(task_id)
             return False
         with self._lock, self.store.lock, self.store.db:
-            self.store.db.execute('DELETE FROM flash_resource_holds WHERE task_id=?', (task_id,))
+            statement = 'DELETE FROM flash_resource_holds WHERE task_id=?'
+            if active_only:
+                statement += " AND state='active'"
+            self.store.db.execute(statement, (task_id,))
         return True
 
     def confirm_recovery(self, task_id, actor, expected_attempt_id, reason, confirm_stopped=False,

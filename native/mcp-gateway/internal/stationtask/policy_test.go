@@ -12,10 +12,6 @@ func TestTaskTransitionsAndResourceHolds(t *testing.T) {
 		in   request
 		want decision
 	}{
-		{"generic adapter begins issued", request{Event: "begin", State: "queued", Outcome: "not-issued"},
-			decision{State: "running", Outcome: "issued", Hold: "keep"}},
-		{"physical adapter records its own issuance", request{Event: "begin", State: "queued", Outcome: "not-issued", TracksOutcome: true},
-			decision{State: "running", Outcome: "not-issued", Hold: "keep"}},
 		{"completed is not verified", request{Event: "complete", State: "running", Outcome: "issued"},
 			decision{State: "completed", Outcome: "acknowledged", Hold: "keep"}},
 		{"completed keeps its stronger outcome", request{Event: "complete", State: "running", Outcome: "observed"},
@@ -36,6 +32,8 @@ func TestTaskTransitionsAndResourceHolds(t *testing.T) {
 			decision{Outcome: "not-issued", Hold: "release"}},
 		{"unknown adapter outcome leaves recovery to its adapter", request{Event: "cleanup", Kind: "adb-command", State: "failed", Outcome: "unknown", Entered: true},
 			decision{Outcome: "unknown", Hold: "keep"}},
+		{"an unentered replacement worker cannot release old uncertain resources", request{Event: "cleanup", Kind: "adb-command", State: "failed", Outcome: "not-issued", CleanupConfirmed: &unconfirmed},
+			decision{Outcome: "not-issued", Hold: "keep"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

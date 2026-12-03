@@ -12,11 +12,11 @@ type request struct {
 	Kind             string             `json:"kind"`
 	State            string             `json:"state"`
 	Outcome          string             `json:"outcome"`
-	TracksOutcome    bool               `json:"tracks_outcome"`
 	Cancelled        bool               `json:"cancelled"`
 	CleanupConfirmed *bool              `json:"cleanup_confirmed"`
 	Entered          bool               `json:"entered"`
 	Admission        *admissionSnapshot `json:"admission"`
+	Queue            *queueSnapshot     `json:"queue"`
 }
 
 type decision struct {
@@ -37,7 +37,7 @@ func decide(req request) (decision, error) {
 		return decision{}, errors.New("invalid task outcome")
 	}
 	switch req.Event {
-	case "begin", "complete", "fail":
+	case "complete", "fail":
 		if req.State != "queued" && req.State != "running" {
 			return decision{}, errors.New("task is not active")
 		}
@@ -50,11 +50,6 @@ func decide(req request) (decision, error) {
 		return decision{}, errors.New("unknown task policy event")
 	}
 	switch req.Event {
-	case "begin":
-		result.State = "running"
-		if !req.TracksOutcome {
-			result.Outcome = "issued"
-		}
 	case "complete":
 		result.State = "completed"
 		if req.Outcome == "issued" {
@@ -65,7 +60,8 @@ func decide(req request) (decision, error) {
 		if req.Cancelled {
 			result.State = "cancelled"
 		}
-		if !req.Entered || req.Outcome == "not-issued" {
+		uncertain := (req.CleanupConfirmed != nil && !cleanupConfirmed) || (req.State == "queued" && req.Outcome != "not-issued")
+		if !uncertain && (!req.Entered || req.Outcome == "not-issued") {
 			result.Outcome = "not-issued"
 		} else {
 			result.Outcome = "unknown"
@@ -81,7 +77,8 @@ func decide(req request) (decision, error) {
 			result.Hold = "restore"
 		}
 	case "cleanup":
-		if !req.Entered || (usbOrSSH && req.Outcome == "not-issued") {
+		if req.Outcome == "not-issued" && (!req.Entered || usbOrSSH) &&
+			(req.CleanupConfirmed == nil || cleanupConfirmed) {
 			result.Hold = "release"
 		}
 	}
@@ -100,6 +97,16 @@ func Evaluate(payload json.RawMessage) ([]byte, error) {
 			return nil, errors.New("missing task admission snapshot")
 		}
 		result, err := admit(*req.Admission)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
+	}
+	if req.Event == "queue" {
+		if req.Queue == nil {
+			return nil, errors.New("missing durable task queue snapshot")
+		}
+		result, err := planQueue(*req.Queue)
 		if err != nil {
 			return nil, err
 		}

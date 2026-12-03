@@ -51,21 +51,18 @@ def _task_identifier(value):
     return value
 
 
-def _source_task_decision(event, kind, outcome, cleanup, tracks, cancelled, entered):
+def _source_task_decision(event, kind, previous_state, outcome, cleanup, cancelled, entered):
     """Source-only task policy for development without a built native worker."""
     hold = 'keep'
     remote_command = kind in ('adb-command', 'ssh-command')
-    if event == 'begin':
-        state = 'running'
-        if not tracks:
-            outcome = 'issued'
-    elif event == 'complete':
+    if event == 'complete':
         state = 'completed'
         if outcome == 'issued':
             outcome = 'acknowledged'
     elif event == 'fail':
         state = 'cancelled' if cancelled else 'failed'
-        outcome = 'not-issued' if not entered or outcome == 'not-issued' else 'unknown'
+        uncertain = cleanup is False or previous_state == 'queued' and outcome != 'not-issued'
+        outcome = 'not-issued' if not uncertain and (not entered or outcome == 'not-issued') else 'unknown'
     elif event == 'restart':
         state = 'interrupted'
         if outcome != 'not-issued' and not ((remote_command or kind == 'serial-command') and cleanup is True):
@@ -76,7 +73,7 @@ def _source_task_decision(event, kind, outcome, cleanup, tracks, cancelled, ente
             hold = 'restore'
     elif event == 'cleanup':
         state = ''
-        if not entered or remote_command and outcome == 'not-issued':
+        if outcome == 'not-issued' and (not entered or remote_command) and cleanup is not False:
             hold = 'release'
     else:
         raise TaskError('unknown task policy event')
@@ -104,7 +101,7 @@ def _native_task_policy(payload):
     return decision
 
 
-def _task_decision(event, row, result, *, tracks=False, cancelled=False, entered=False):
+def _task_decision(event, row, result, *, cancelled=False, entered=False):
     result = result if isinstance(result, dict) else {}
     outcome = result.get(_OUTCOME_FIELD)
     if outcome not in OUTCOMES:
@@ -114,11 +111,11 @@ def _task_decision(event, row, result, *, tracks=False, cancelled=False, entered
         cleanup = None
     decision = _native_task_policy({
         'event': event, 'kind': row['kind'], 'state': row['state'], 'outcome': outcome,
-        'cleanup_confirmed': cleanup, 'tracks_outcome': tracks, 'cancelled': cancelled, 'entered': entered,
+        'cleanup_confirmed': cleanup, 'cancelled': cancelled, 'entered': entered,
     })
     if decision is None:
-        return _source_task_decision(event, row['kind'], outcome, cleanup, tracks, cancelled, entered)
-    states = {'begin': ('running',), 'complete': ('completed',), 'fail': ('failed', 'cancelled'),
+        return _source_task_decision(event, row['kind'], row['state'], outcome, cleanup, cancelled, entered)
+    states = {'complete': ('completed',), 'fail': ('failed', 'cancelled'),
               'restart': ('interrupted',), 'cleanup': ('',)}
     holds = {'restart': ('keep', 'release', 'restore'), 'cleanup': ('keep', 'release')}
     if (set(decision) != {'state', 'outcome', 'hold'}
@@ -163,6 +160,60 @@ def _task_admission(active, limit, closing, previous, input_digest):
     if action == 'busy':
         raise TaskError('too many active tasks', 429)
     return action, task_id
+
+
+def _source_queue_plan(operation, row, *, allow_release=True):
+    queued = row['state'] == 'queued'
+    unstarted = queued and row['outcome'] == 'not-issued' and not row['cleanup_uncertain']
+    if operation == 'cancel':
+        if row['requester'] not in ('web', row['actor']):
+            return 'forbidden', '', '', 'keep'
+        if unstarted and allow_release:
+            return 'cancel', 'cancelled', 'not-issued', 'release-active'
+        if queued or row['state'] == 'running':
+            return 'signal', '', '', 'keep'
+    elif queued:
+        if row['cancel_requested']:
+            return ('cancel', 'cancelled', 'not-issued', 'release-active') if unstarted else (
+                'cancel', 'cancelled', 'unknown', 'keep')
+        if not unstarted:
+            raise TaskPolicyUnavailable()
+        return 'start', 'running', 'not-issued' if row['tracks_outcome'] else 'issued', 'keep'
+    return 'unchanged', '', '', 'keep'
+
+
+def _queue_plan(operation, row):
+    try:
+        plan = _native_task_policy({'event': 'queue', 'queue': dict(row, operation=operation)})
+    except TaskPolicyUnavailable:
+        if operation != 'cancel':
+            raise
+        # Stopping is still safe if the native service is unavailable. Record
+        # the request without assuming the adapter is absent or releasing it.
+        return _source_queue_plan(operation, row, allow_release=False)
+    if plan is None:
+        return _source_queue_plan(operation, row)
+    if set(plan) != {'action', 'state', 'outcome', 'hold'}:
+        raise TaskPolicyUnavailable()
+    action, state, outcome, hold = (plan[key] for key in ('action', 'state', 'outcome', 'hold'))
+    queued = row['state'] == 'queued'
+    unstarted = queued and row['outcome'] == 'not-issued' and not row['cleanup_uncertain']
+    if operation == 'cancel' and row['requester'] not in ('web', row['actor']) and action != 'forbidden':
+        raise TaskPolicyUnavailable()
+    if action == 'start':
+        allowed = operation == 'claim' and unstarted and not row['cancel_requested'] and (
+            state == 'running' and outcome in ('not-issued', 'issued') and hold == 'keep')
+    elif action == 'cancel':
+        allowed = queued and (operation == 'cancel' or row['cancel_requested']) and state == 'cancelled' and (
+            (outcome, hold) == ('unknown', 'keep') or (outcome, hold) == ('not-issued', 'release-active')
+            and unstarted)
+    else:
+        allowed = (not state and not outcome and hold == 'keep' and (
+            action == 'unchanged' or operation == 'cancel' and (
+                action == 'forbidden' or action == 'signal' and (queued or row['state'] == 'running'))))
+    if not allowed:
+        raise TaskPolicyUnavailable()
+    return action, state, outcome, hold
 
 
 def _check_result_fields(value):
@@ -607,7 +658,7 @@ class TaskStore:
         return all(target.get('resolved_serial', target['serial']) == serial for target in targets)
 
     def update(self, task_id, state=None, progress=None, result=None, error='', outcome=None, *,
-               _event=None, _tracks=False, _cancelled=False, _entered=False):
+               _event=None, _cancelled=False, _entered=False):
         if state is not None and state not in ('running', 'completed', 'failed', 'cancelled'):
             raise TaskError('invalid task state')
         if progress is not None:
@@ -674,7 +725,7 @@ class TaskStore:
             old = json.loads(row['result']) if row['result'] is not None else {}
             old_outcome = old.get(_OUTCOME_FIELD, 'unknown') if isinstance(old, dict) else 'unknown'
             if _event:
-                transition = _task_decision(_event, row, old, tracks=_tracks, cancelled=_cancelled, entered=_entered)
+                transition = _task_decision(_event, row, old, cancelled=_cancelled, entered=_entered)
                 state, outcome = transition['state'], transition['outcome']
             if outcome is not None or encoded is not None:
                 # Keep physical outcome independent of the adapter's business
@@ -697,15 +748,19 @@ class TaskStore:
                 'UPDATE tasks SET ' + ','.join(assignments) + " WHERE id=? AND state IN ('queued','running')",
                 (*values, task_id)).rowcount)
 
-    def advance(self, task_id, event, *, result=None, error='', tracks=False, cancelled=False, entered=False):
-        return self.update(task_id, result=result, error=error, _event=event, _tracks=tracks,
+    def advance(self, task_id, event, *, result=None, error='', cancelled=False, entered=False):
+        return self.update(task_id, result=result, error=error, _event=event,
                            _cancelled=cancelled, _entered=entered)
 
     def fail_without_policy(self, task_id, error, cancelled, entered):
         with self.store.lock:
-            existing = self.get(task_id)['outcome']
+            record = self.get(task_id)
+            existing = record['outcome']
+            result = record['result'] or {}
+            uncertain = (isinstance(result, dict) and result.get('cleanup_confirmed') is False) or (
+                record['state'] == 'queued' and existing != 'not-issued')
             return self.update(task_id, state='cancelled' if cancelled else 'failed', error=error,
-                               outcome='not-issued' if not entered or existing == 'not-issued' else 'unknown')
+                               outcome='not-issued' if not uncertain and (not entered or existing == 'not-issued') else 'unknown')
 
     def release_after_worker(self, task_id, entered):
         with self.store.lock:
@@ -717,14 +772,54 @@ class TaskStore:
                 return _task_decision('cleanup', row, result, entered=entered)['hold'] == 'release'
             except TaskPolicyUnavailable:
                 # No adapter ran when its wrapper was never entered.
-                return not entered
+                return not entered and isinstance(result, dict) and result.get(_OUTCOME_FIELD) == 'not-issued' and (
+                    result.get('cleanup_confirmed') is not False)
 
-    def request_cancel(self, task_id):
-        self.get(task_id)
+    def _schedule(self, task_id, operation, *, requester='', tracks=False):
+        if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+            raise TaskError('task not found', 404)
         with self.store.lock, self.store.db:
-            return bool(self.store.db.execute(
-                "UPDATE tasks SET cancel_requested=1,updated=? WHERE id=? AND state IN ('queued','running')",
-                (time.time(), task_id)).rowcount)
+            while True:
+                row = self.store.db.execute('SELECT actor,state,result,cancel_requested FROM tasks WHERE id=?',
+                                            (task_id,)).fetchone()
+                if row is None:
+                    raise TaskError('task not found', 404)
+                result = json.loads(row['result']) if row['result'] is not None else {}
+                result = result if isinstance(result, dict) else {}
+                saved_outcome = result.get(_OUTCOME_FIELD)
+                action, state, outcome, hold = _queue_plan(operation, {
+                    'state': row['state'], 'outcome': saved_outcome if saved_outcome in OUTCOMES else 'unknown',
+                    'actor': row['actor'], 'requester': requester, 'cancel_requested': bool(row['cancel_requested']),
+                    'tracks_outcome': tracks, 'cleanup_uncertain': result.get('cleanup_confirmed') is False,
+                })
+                if action == 'forbidden':
+                    raise TaskError('cannot cancel another actor task', 403)
+                if action == 'unchanged':
+                    return False
+                expected = (task_id, row['state'], row['result'], row['cancel_requested'])
+                where = ' WHERE id=? AND state=? AND result IS ? AND cancel_requested=?'
+                now = time.time()
+                if action == 'signal':
+                    changed = self.store.db.execute('UPDATE tasks SET cancel_requested=1,updated=?' + where,
+                                                    (now, *expected)).rowcount
+                else:
+                    result[_OUTCOME_FIELD] = outcome
+                    cancelled = action == 'cancel'
+                    changed = self.store.db.execute(
+                        'UPDATE tasks SET state=?,result=?,error=?,cancel_requested=?,updated=?' + where,
+                        (state, json.dumps(result, allow_nan=False), 'task cancelled' if cancelled else '',
+                         int(cancelled), now, *expected)).rowcount
+                if not changed:
+                    continue
+                if hold == 'release-active':
+                    self.store.db.execute("DELETE FROM flash_resource_holds WHERE task_id=? AND state='active'", (task_id,))
+                return action == 'start' if operation == 'claim' else True
+
+    def claim(self, task_id, tracks=False):
+        return self._schedule(task_id, 'claim', tracks=tracks)
+
+    def request_cancel(self, task_id, actor='web'):
+        return self._schedule(task_id, 'cancel', requester=actor)
 
     def retain_cleanup_failure(self, task_id, serial):
         """Retain the existing board resource when process shutdown is unproven.
@@ -939,7 +1034,7 @@ class TaskManager:
             except Exception:
                 self._active.pop(task_id)
                 self._record_failure(task_id, 'worker could not start', False, False)
-                maintenance.release(task_id, confirmed=True)
+                maintenance.release(task_id, confirmed=True, active_only=True)
                 raise
         return self.store.get(task_id)
 
@@ -957,7 +1052,7 @@ class TaskManager:
             # side effects. Once entered, only the adapter can confirm cleanup.
             try:
                 if self.store.release_after_worker(context.id, entered):
-                    maintenance.release(context.id, confirmed=True)
+                    maintenance.release(context.id, confirmed=True, active_only=not entered)
             finally:
                 with self._lock:
                     self._active.pop(context.id, None)
@@ -966,7 +1061,7 @@ class TaskManager:
         entered = False
         try:
             context.check()
-            if not self.store.advance(context.id, 'begin', tracks=context.tracks_outcome):
+            if not self.store.claim(context.id, tracks=context.tracks_outcome):
                 return
             context.check()
             entered = True
@@ -1004,12 +1099,11 @@ class TaskManager:
                 return held is None and pending_cleanup is None
 
     def cancel(self, task_id, actor):
-        record = self.store.get(task_id)
-        if actor != 'web' and record['actor'] != actor:
-            raise TaskError('cannot cancel another actor task', 403)
         with self._lock:
-            requested = self.store.request_cancel(task_id)
+            requested = self.store.request_cancel(task_id, actor)
             entry = self._active.get(task_id)
+            if requested and entry:
+                entry[0].cancelled.set()
         if requested and entry:
             entry[0].cancel()
         return self.store.get(task_id)

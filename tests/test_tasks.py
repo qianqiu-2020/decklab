@@ -1,4 +1,5 @@
 """Durable tasks use real temporary SQLite and controlled workers, never boards."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
 import json
@@ -144,8 +145,8 @@ class TaskTests(unittest.TestCase):
         def decide(_binary, payload):
             if payload['event'] == 'admit':
                 return {'action': 'create', 'task_id': 'c' * 24}
-            if payload['event'] == 'begin':
-                return {'state': 'running', 'outcome': 'not-issued', 'hold': 'keep'}
+            if payload['event'] == 'queue' and payload['queue']['operation'] == 'claim':
+                return {'action': 'start', 'state': 'running', 'outcome': 'not-issued', 'hold': 'keep'}
             raise ConnectionError('decision worker stopped')
 
         def run(context):
@@ -263,6 +264,106 @@ class TaskTests(unittest.TestCase):
         self.assertIn('Native task policy unavailable', saved['error'])
         self.assertEqual(self.store.db.execute('SELECT state FROM flash_resource_holds WHERE task_id=?',
                                               (task_id,)).fetchone()[0], 'recovery')
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_native_queue_cancel_commits_before_board_worker_can_enter(self):
+        from types import SimpleNamespace
+        from decklab_core.board_maintenance import maintenance_for
+        from decklab_core.models import Board
+
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        board = self.store.bind({'serial': TARGET['serial']}, '', '')
+        maintenance = maintenance_for(SimpleNamespace(store=self.store, boards={TARGET['serial']: Board(board)}))
+        ready, proceed = threading.Event(), threading.Event()
+        executed = []
+        run_board = self.tasks._run_board
+
+        def gated_worker(*args):
+            ready.set()
+            if proceed.wait(5):
+                run_board(*args)
+
+        def submit():
+            return self.tasks.start_board('board-test', 'agent-a', '', TARGET['serial'],
+                lambda current: executed.append(current.id), request_id='queue-test-001',
+                input_digest='c' * 64, maintenance=maintenance)
+
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=gateway), \
+                patch('decklab_core.tasks._source_queue_plan', side_effect=AssertionError('source queue fallback')), \
+                patch.object(self.tasks, '_run_board', side_effect=gated_worker):
+            try:
+                task = submit()
+                self.wait(ready)
+                with self.assertRaises(TaskError) as denied:
+                    self.tasks.cancel(task['id'], 'agent-b')
+                self.assertEqual(denied.exception.status, 403)
+                self.assertEqual(len(maintenance.holds()), 1)
+                stopped = self.tasks.cancel(task['id'], 'agent-a')
+                self.assertEqual((stopped['state'], stopped['outcome'], stopped['cancel_requested']),
+                                 ('cancelled', 'not-issued', True))
+                reopened = Store(self.path)
+                try:
+                    self.assertEqual(TaskStore(reopened).get(task['id'])['state'], 'cancelled')
+                    self.assertIsNone(reopened.db.execute('SELECT 1 FROM flash_resource_holds').fetchone())
+                finally:
+                    reopened.close()
+            finally:
+                proceed.set()
+                self.assertTrue(self.tasks.close())
+            self.assertEqual(submit()['id'], task['id'])
+            self.assertEqual(executed, [])
+            self.assertEqual(self.tasks.store.recover(), 0)
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_native_claim_rechecks_durable_state_after_another_connection_cancels(self):
+        from decklab_core import tasks
+
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        task = self.tasks.store.create('serial-command', 'agent-a', '', [TARGET])
+        second = Store(self.path)
+        self.addCleanup(second.close)
+        selected, commit = threading.Event(), threading.Event()
+        plan = tasks._queue_plan
+
+        def hold_after_decision(operation, row):
+            decision = plan(operation, row)
+            if decision[0] == 'start':
+                selected.set()
+                self.assertTrue(commit.wait(5))
+            return decision
+
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=gateway), \
+                patch('decklab_core.tasks._source_queue_plan', side_effect=AssertionError('source queue fallback')), \
+                patch.object(tasks, '_queue_plan', side_effect=hold_after_decision), ThreadPoolExecutor(1) as worker:
+            pending = worker.submit(self.tasks.store.claim, task)
+            try:
+                self.wait(selected)
+                self.assertTrue(TaskStore(second).request_cancel(task, 'agent-a'))
+            finally:
+                commit.set()
+            self.assertFalse(pending.result(5))
+            self.assertFalse(self.tasks.store.claim(task))
+        self.assertEqual(self.tasks.store.get(task)['outcome'], 'not-issued')
+
+    def test_cancel_when_native_worker_is_unavailable_never_authorizes_claim(self):
+        task = self.tasks.store.create('serial-command', 'agent-a', '', [TARGET])
+        with self.store.lock, self.store.db:
+            self.store.db.execute('INSERT INTO flash_resource_holds VALUES(?,?,?,?)',
+                                  ('board:' + TARGET['serial'], task, 'active', 0))
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=Path('/fixture/gateway')), \
+                patch('decklab_core.adb_native.decide_task_policy', side_effect=ConnectionError('worker stopped')):
+            with self.assertRaises(TaskError) as denied:
+                self.tasks.store.request_cancel(task, 'agent-b')
+            self.assertEqual(denied.exception.status, 403)
+            self.assertTrue(self.tasks.store.request_cancel(task, 'agent-a'))
+            self.assertTrue(self.tasks.store.get(task)['cancel_requested'])
+            self.assertEqual(self.tasks.store.get(task)['state'], 'queued')
+            with self.assertRaisesRegex(TaskError, 'native task policy unavailable'):
+                self.tasks.store.claim(task)
+            self.assertEqual(self.tasks.store.recover(), 1)
+        row = self.store.db.execute('SELECT state FROM flash_resource_holds WHERE task_id=?', (task,)).fetchone()
+        self.assertEqual(row['state'], 'recovery')
+        self.assertEqual(self.tasks.store.get(task)['state'], 'interrupted')
 
     @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
     def test_packaged_task_lifecycle_and_restart_use_the_original_registry(self):
