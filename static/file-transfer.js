@@ -12,7 +12,13 @@
     var activeTask = null, taskStarting = false;
     var taskClient = global.DeckLabTasks.createClient(fetch);
     var taskUI = global.DeckLabTasks;
-    function status(text) { byId('ft-status').textContent = text; }
+    let formVersion = 0, mode = 'upload', destinationKey = '';
+    let percent = 0, feedback = '', downloadLink;
+    function status(text, link) {
+        feedback = text;
+        downloadLink = link;
+        paintTransfer();
+    }
     function routeSuffix(record) {
         var route = global.DeckLabTasks.fileTransferRoute(record);
         return route ? ' · ' + route : '';
@@ -55,14 +61,16 @@
         return number(measured) ? measured * 1024 : averageRate(result.size ?? 0);
     }
     function progress(offset, size, detail) {
-        byId('ft-progress').value = size ? Math.round(offset / size * 100) : 100;
+        percent = size ? Math.round(offset / size * 100) : 100;
         var progressMeter = meter || beginProgress();
         var now = performance.now();
         progressMeter.samples.push({ time: now, offset });
         while (progressMeter.samples.length > 2 && progressMeter.samples[1].time < now - 5000)
             progressMeter.samples.shift();
-        if (now - progressMeter.shown < 500 && offset < size)
+        if (now - progressMeter.shown < 500 && offset < size) {
+            paintTransfer();
             return;
+        }
         var first = progressMeter.samples[0], elapsed = (now - first.time) / 1000;
         var rate = elapsed > 0.05 ? (offset - first.offset) / elapsed : 0;
         var remaining = rate > 0 ? (size - offset) / rate : Infinity;
@@ -88,35 +96,21 @@
         return key && Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : undefined;
     }
     function createReview() {
-        var reviewDialog = byId('ft-review-dialog'), context = { key: '' }, page = 0, pageSize = 8;
-        var historyVersion = 0, recordVersion = 0;
-        var history = byId('ft-review-history'), statusBox = byId('ft-review-status');
-        var record = byId('ft-review-record'), list = byId('ft-review-list');
-        var visibleTasks = new Map();
-        var sizeText = global.DeckLabUI.formatBytes;
-        var phases = { checking: '核对设备和传输通路', staging: '暂存文件', uploading: '写入开发板',
+        const reviewDialog = byId('ft-review-dialog');
+        const pageSize = 8, sizeText = global.DeckLabUI.formatBytes;
+        let context = { key: '' };
+        let page = 0, historyVersion = 0, recordVersion = 0;
+        let history = false, loading = false, hasNext = false;
+        let rows = [], selected = null;
+        let notice = '', literalNotice = false;
+        // Older signed Web slots still contain the static dialog children.
+        reviewDialog.textContent = '';
+        const phases = { checking: '核对设备和传输通路', staging: '暂存文件', uploading: '写入开发板',
             downloading: '从开发板读取', copying: '在板卡之间传输', verifying: '校验文件',
             publishing: '保存文件', completed: '传输完成' };
-        var endpointStates = { waiting: '等待执行', running: '执行中', complete: '已完成',
+        const endpointStates = { waiting: '等待执行', running: '执行中', complete: '已完成',
             interrupted: '已中断', stopped: '已停止', failed: '失败', cancelled: '已取消' };
-        var failedOperations = { preparing: '传输准备', reading: '读取阶段', writing: '写入阶段', verifying: '文件校验' };
-        function node(tag, container, content, literal) {
-            var element = document.createElement(tag);
-            if (literal)
-                element.setAttribute('data-i18n-ignore', '');
-            if (content !== undefined)
-                element.textContent = content;
-            container.appendChild(element);
-            return element;
-        }
-        function message(text, literal) {
-            if (literal)
-                statusBox.setAttribute('data-i18n-ignore', '');
-            else
-                statusBox.removeAttribute('data-i18n-ignore');
-            statusBox.textContent = text || '';
-            statusBox.hidden = !text;
-        }
+        const failedOperations = { preparing: '传输准备', reading: '读取阶段', writing: '写入阶段', verifying: '文件校验' };
         function timestamp(seconds) { return seconds ? new Date(seconds * 1000).toLocaleString() : ''; }
         function query() { return 'key=' + encodeURIComponent(context.key); }
         function title(task) { return taskUI.fileTransferName(task) + ' · ' + taskUI.stateLabel(task.state); }
@@ -138,80 +132,35 @@
             return h('div', { className: 'ft-review-endpoint' }, h('div', { className: 'ft-review-endpoint-head' }, h('span', null, label), link && h('small', null, link)), station ? h('strong', null, '控制机') : name ? h('strong', { 'data-i18n-ignore': '' }, name)
                 : h('strong', null, active ? '等待端点信息' : '旧记录未保存端点'), value?.device && value.serial && h('small', { 'data-i18n-ignore': '' }, 'SN ' + value.serial), (value?.path || value?.name) && h('code', { 'data-i18n-ignore': '' }, value.path || value.name), state && h('small', null, state), showCounts && h('dl', { className: 'ft-review-endpoint-counts' }, number(attempted) && attempted > bytesRead && h(Fragment, null, h('dt', null, '尝试传输'), h('dd', { 'data-i18n-ignore': '' }, sizeText(attempted))), h('dt', null, counterLabel), h('dd', { 'data-i18n-ignore': '' }, sizeText(bytesRead)), number(verified) && h(Fragment, null, h('dt', null, '已校验'), h('dd', { 'data-i18n-ignore': '' }, sizeText(verified)))));
         }
-        function showEndpoints(task, receipt, result) {
-            var copy = task.kind === 'file-copy', upload = task.kind === 'file-upload';
-            var matches = (task.targets || []).filter(function (target) {
+        function endpoints(task, receipt, result) {
+            const copy = task.kind === 'file-copy', upload = task.kind === 'file-upload';
+            const matches = (task.targets || []).filter(function (target) {
                 return context.serial && [target.serial, target.resolved_serial].includes(context.serial)
                     || context.connectionId && target.connection_id === context.connectionId;
             });
-            var original = matches[0] || (task.targets || [])[0];
-            var board = original && { device: context.key, serial: original.resolved_serial || original.serial, path: result.path };
-            var source = receipt.source || (copy ? { device: result.source_device } : upload ? null : board);
-            var destination = receipt.destination || (copy ? { device: result.destination_device, path: result.path } : upload ? board : { name: result.name });
-            var active = taskUI.isActive(task);
-            renderComponent(h(Fragment, null, h(EndpointCard, { label: '来源端', value: source, station: upload, counterLabel: '已读取', active }), h(EndpointCard, { label: '目标端', value: destination, station: task.kind === 'file-download', counterLabel: '已接收', active })), byId('ft-review-endpoints'));
+            const original = matches[0] || (task.targets || [])[0];
+            const board = original && { device: context.key, serial: original.resolved_serial || original.serial, path: result.path };
+            const source = receipt.source || (copy ? { device: result.source_device } : upload ? null : board);
+            const destination = receipt.destination || (copy ? { device: result.destination_device, path: result.path } : upload ? board : { name: result.name });
+            const active = taskUI.isActive(task);
+            return h('div', { id: 'ft-review-endpoints', className: 'ft-review-endpoints' }, h(EndpointCard, { label: '来源端', value: source, station: upload, counterLabel: '已读取', active }), h(EndpointCard, { label: '目标端', value: destination, station: task.kind === 'file-download', counterLabel: '已接收', active }));
         }
-        function render(task) {
-            var progress = task.progress || {}, result = task.result || {};
-            var receipt = progress.transfer || result.transfer || {};
-            var active = taskUI.isActive(task), phase = labelFor(phases, progress.phase) || '等待执行';
-            byId('ft-review-operation').textContent = taskUI.fileTransferName(task);
-            var chip = byId('ft-review-state');
-            chip.textContent = taskUI.stateLabel(task.state);
-            chip.dataset.state = task.state;
-            showEndpoints(task, receipt, result);
-            var details = byId('ft-review-details');
-            details.textContent = '';
-            function field(label, value, literal) {
-                if (!value)
-                    return;
-                var item = node('div', details);
-                node('dt', item, label);
-                node('dd', item, value, literal);
-            }
-            field('传输通路', route(task, receipt));
-            if (task.kind === 'file-copy')
-                field('数据路径', '经控制机中转');
-            if (task.kind === 'file-copy' && !receipt.source)
-                field('关联板卡', (task.targets || []).map(function (target) {
-                    return target.resolved_serial || target.serial;
-                }).filter(Boolean).join(' · '), true);
-            field('任务 ID', task.id, true);
-            field('发起者', task.actor, true);
-            field('提交时间', timestamp(task.created), true);
-            if (!active)
-                field('结束时间', timestamp(task.updated), true);
-            var failure = labelFor(failedOperations, receipt.failed_operation);
-            if (receipt.failed_side && failure) {
-                field(task.state === 'cancelled' ? '取消位置' : '出错位置', (receipt.failed_side === 'source' ? '来源端' : '目标端')
-                    + ' · ' + failure);
-            }
-            var size = result.size ?? receipt.total_bytes ?? progress.total;
-            if (number(size) && (size > 0 || task.state === 'completed'))
-                field('文件大小', sizeText(size));
-            var hash = result.sha256 || receipt.sha256;
-            if (hash && /^[a-f\d]{64}$/i.test(hash))
-                field('SHA-256', hash, true);
-            var rates = result.rate_diagnostics || receipt.rate_diagnostics || {};
+        function receiptFields(task, receipt) {
+            const progress = task.progress || {}, result = task.result || {};
+            const size = result.size ?? receipt.total_bytes ?? progress.total;
+            const hash = result.sha256 || receipt.sha256;
+            const failure = labelFor(failedOperations, receipt.failed_operation);
+            const rates = result.rate_diagnostics || receipt.rate_diagnostics || {};
             const samples = [['平均速率', rates.effective_kib_s], ['源读取速率', rates.source_kib_s],
                 ['目标写入速率', rates.destination_kib_s]];
-            for (const [label, value] of samples)
-                if (number(value) && value > 0)
-                    field(label, rateText(value * 1024));
-            if (number(rates.total_s))
-                field('传输耗时', duration(rates.total_s));
-            const meter = byId('ft-review-meter'), total = progress.total, done = progress.done;
-            byId('ft-review-progress').hidden = !active;
-            byId('ft-review-phase').textContent = phase;
-            const measured = number(total) && total > 0 && number(done);
-            byId('ft-review-progress-amount').textContent = measured ? sizeText(done) + ' / ' + sizeText(total) : '';
-            if (measured) {
-                meter.max = total;
-                meter.value = Math.min(done, total);
+            function field(label, value, literal = false) {
+                return value ? h('div', { key: label }, h('dt', null, label), h('dd', { 'data-i18n-ignore': literal ? '' : undefined }, value)) : null;
             }
-            else
-                meter.removeAttribute('value');
-            var milestones = [];
+            return h('dl', { className: 'ft-review-details', id: 'ft-review-details' }, field('传输通路', route(task, receipt)), task.kind === 'file-copy' && field('数据路径', '经控制机中转'), task.kind === 'file-copy' && !receipt.source && field('关联板卡', (task.targets || [])
+                .map(target => target.resolved_serial || target.serial).filter(Boolean).join(' · '), true), field('任务 ID', task.id, true), field('发起者', task.actor, true), field('提交时间', timestamp(task.created), true), !taskUI.isActive(task) && field('结束时间', timestamp(task.updated), true), receipt.failed_side && failure && field(task.state === 'cancelled' ? '取消位置' : '出错位置', (receipt.failed_side === 'source' ? '来源端' : '目标端') + ' · ' + failure), number(size) && (size > 0 || task.state === 'completed') && field('文件大小', sizeText(size)), hash && /^[a-f\d]{64}$/i.test(hash) && field('SHA-256', hash, true), samples.map(([label, value]) => number(value) && value > 0 && field(label, rateText(value * 1024))), number(rates.total_s) && field('传输耗时', duration(rates.total_s)));
+        }
+        function timeline(receipt) {
+            const milestones = [];
             for (const step of receipt.stages || []) {
                 const label = labelFor(phases, step.phase);
                 if (label)
@@ -226,123 +175,121 @@
             if (receipt.destination?.state === 'complete')
                 appendMilestone('目标文件传输并校验完成', receipt.destination.finished_at);
             milestones.sort((a, b) => (a.at || 0) - (b.at || 0));
-            renderComponent(h(Fragment, null, milestones.map((step, index) => h('li', { key: index }, h('strong', null, step.label), step.at ? h('time', { 'data-i18n-ignore': '' }, timestamp(step.at)) : null))), byId('ft-review-timeline'));
-            byId('ft-review-stages').hidden = !milestones.length;
-            var download = byId('ft-review-download');
-            download.hidden = task.kind !== 'file-download' || task.state !== 'completed' || !result.artifact_id;
-            if (!download.hidden && result.artifact_id) {
-                download.download = result.name || '';
-                download.href = '/api/artifact-download?id=' + encodeURIComponent(result.artifact_id) + '&' + query()
-                    + (context.serial ? '&serial=' + encodeURIComponent(context.serial) : '');
-            }
-            else
-                download.removeAttribute('href');
-            statusBox.dataset.state = task.state;
-            message(task.error || (active && task.cancel_requested ? '已请求取消' : ''), !!task.error);
-            record.hidden = false;
+            return h('section', { id: 'ft-review-stages', 'aria-labelledby': 'ft-review-stages-title', hidden: !milestones.length }, h('h3', { id: 'ft-review-stages-title' }, '传输过程'), h('ol', { id: 'ft-review-timeline', className: 'ft-review-timeline' }, milestones.map((step, index) => h('li', { key: index }, h('strong', null, step.label), step.at ? h('time', { 'data-i18n-ignore': '' }, timestamp(step.at)) : null))));
         }
-        function show(task, button) {
-            var seq = ++recordVersion;
-            var ctx = { key: context.key, serial: task.kind === 'file-copy' ? '' : context.serial };
-            function current() { return seq === recordVersion && reviewDialog.open; }
+        function Receipt({ task }) {
+            const progress = task.progress || {}, result = task.result || {};
+            const receipt = progress.transfer || result.transfer || {};
+            const total = progress.total, done = progress.done;
+            const measured = number(total) && total > 0 && number(done);
+            const artifact = task.kind === 'file-download' && task.state === 'completed' && result.artifact_id;
+            const downloadUrl = artifact ? '/api/artifact-download?id=' + encodeURIComponent(artifact) + '&' + query()
+                + (context.serial ? '&serial=' + encodeURIComponent(context.serial) : '') : undefined;
+            return h(Fragment, null, h('div', { className: 'ft-review-record-head' }, h('strong', { id: 'ft-review-operation' }, taskUI.fileTransferName(task)), h('span', { className: 'ft-review-chip', id: 'ft-review-state', 'data-state': task.state }, taskUI.stateLabel(task.state))), endpoints(task, receipt, result), h('div', { className: 'ft-review-progress', id: 'ft-review-progress', hidden: !taskUI.isActive(task) }, h('span', { id: 'ft-review-phase' }, labelFor(phases, progress.phase) || '等待执行'), h('span', { id: 'ft-review-progress-amount', 'data-i18n-ignore': '' }, measured ? sizeText(done) + ' / ' + sizeText(total) : ''), h('progress', { id: 'ft-review-meter', 'aria-label': '传输进度', max: measured ? total : undefined,
+                value: measured ? Math.min(done, total) : undefined })), receiptFields(task, receipt), timeline(receipt), h('a', { id: 'ft-review-download', className: 'log-download', hidden: !downloadUrl, href: downloadUrl,
+                download: downloadUrl ? result.name || '' : undefined }, '保存到本地'));
+        }
+        function History() {
+            const version = historyVersion;
+            return h('section', { id: 'ft-review-history', 'aria-labelledby': 'ft-review-board', hidden: !history }, h('div', { className: 'ft-review-history-head' }, h('strong', { id: 'ft-review-board', 'data-i18n-ignore': '' }, [context.key, context.serial && 'SN ' + context.serial].filter(Boolean).join(' · ')), h('button', { id: 'ft-review-refresh', type: 'button', disabled: loading, onClick: () => load(page) }, '刷新')), h('div', { id: 'ft-review-list' }, rows.map(task => h('div', { key: task.id }, h('button', { type: 'button', 'aria-pressed': selected?.id === task.id, onClick: () => {
+                    if (historyVersion === version && reviewDialog.open)
+                        show(task);
+                } }, title(task)), h('small', { 'data-i18n-ignore': '' }, timestamp(task.created))))), h('div', { className: 'ft-review-pager', id: 'ft-review-pager', hidden: !page && !hasNext }, h('button', { id: 'ft-review-prev', type: 'button', disabled: loading || page === 0, onClick: () => load(page - 1) }, '上一页'), h('span', { id: 'ft-review-page' }, '第 ' + (page + 1) + ' 页'), h('button', { id: 'ft-review-next', type: 'button', disabled: loading || !hasNext, onClick: () => load(page + 1) }, '下一页')));
+        }
+        function paint() {
+            renderComponent(h(Fragment, null, h('header', { className: 'agent-share-head' }, h('strong', { id: 'ft-review-title' }, '传输记录'), h('button', { type: 'button', id: 'ft-review-close', onClick: () => reviewDialog.close() }, '关闭')), h('div', { className: 'ft-review-body' }, h(History, null), h('section', { id: 'ft-review-record', 'aria-labelledby': 'ft-review-operation', hidden: !selected }, selected && h(Receipt, { task: selected })), h('p', { className: 'log-note', id: 'ft-review-status', role: 'status', hidden: !notice,
+                'data-state': selected?.state, 'data-i18n-ignore': literalNotice ? '' : undefined }, notice))), reviewDialog);
+        }
+        function show(task) {
+            const version = ++recordVersion;
+            const ctx = { key: context.key, serial: task.kind === 'file-copy' ? '' : context.serial };
+            const current = () => version === recordVersion && reviewDialog.open;
             function update(latest) {
-                render(latest);
-                if (button) {
-                    visibleTasks.set(button, latest);
-                    button.textContent = title(latest);
-                }
+                if (!current())
+                    return;
+                selected = latest;
+                rows = rows.map(row => row.id === latest.id ? latest : row);
+                literalNotice = !!latest.error;
+                notice = latest.error || (taskUI.isActive(latest) && latest.cancel_requested ? '已请求取消' : '');
+                paint();
             }
-            for (var item of Array.from(list.children))
-                item.children[0].setAttribute('aria-pressed', String(item.children[0] === button));
             if (taskUI.isActive(task))
-                taskClient.watch(task, ctx, update, current).catch(function (error) {
-                    if (current() && !hasTask(error))
-                        message(errorMessage(error));
+                taskClient.watch(task, ctx, update, current).catch(error => {
+                    if (current() && !hasTask(error)) {
+                        notice = errorMessage(error);
+                        literalNotice = false;
+                        paint();
+                    }
                 });
             else
                 update(task);
         }
-        function load() {
-            var seq = ++historyVersion;
-            var ctx = context, start = page * pageSize;
-            var filter = ctx.serial ? '&target_serial=' + encodeURIComponent(ctx.serial)
-                : ctx.connectionId ? '&connection_id=' + encodeURIComponent(ctx.connectionId) : '';
-            byId('ft-review-refresh').disabled = true;
-            byId('ft-review-prev').disabled = byId('ft-review-next').disabled = true;
-            visibleTasks.clear();
-            list.textContent = '';
-            record.hidden = true;
+        async function load(requestedPage) {
+            const version = ++historyVersion;
             ++recordVersion;
-            delete statusBox.dataset.state;
-            message('正在读取传输记录…');
-            function current() { return seq === historyVersion && reviewDialog.open; }
-            taskClient.request('/api/tasks?category=file-transfer&' + query()
-                + '&limit=' + (pageSize + 1) + '&offset=' + start + filter).then(function (data) {
+            const current = () => version === historyVersion && reviewDialog.open;
+            const filter = context.serial ? '&target_serial=' + encodeURIComponent(context.serial)
+                : context.connectionId ? '&connection_id=' + encodeURIComponent(context.connectionId) : '';
+            page = requestedPage;
+            rows = [];
+            selected = null;
+            loading = true;
+            notice = '正在读取传输记录…';
+            literalNotice = false;
+            paint();
+            try {
+                const data = await taskClient.request('/api/tasks?category=file-transfer&' + query()
+                    + '&limit=' + (pageSize + 1) + '&offset=' + (page * pageSize) + filter);
                 if (!current())
                     return;
-                var transfers = (data.tasks || []).filter(taskUI.fileTransferName);
-                byId('ft-review-pager').hidden = page === 0 && transfers.length <= pageSize;
-                byId('ft-review-prev').disabled = page === 0;
-                byId('ft-review-next').disabled = transfers.length <= pageSize;
-                byId('ft-review-page').textContent = '第 ' + (page + 1) + ' 页';
-                var first;
-                transfers.slice(0, pageSize).forEach(function (task) {
-                    var row = node('div', list), button = node('button', row, title(task));
-                    button.type = 'button';
-                    visibleTasks.set(button, task);
-                    node('small', row, timestamp(task.created), true);
-                    button.addEventListener('click', function () {
-                        const latest = visibleTasks.get(button);
-                        if (current() && latest)
-                            show(latest, button);
-                    });
-                    if (!first)
-                        first = button;
-                });
-                if (first)
-                    show(transfers[0], first);
+                const transfers = (data.tasks || []).filter(taskUI.fileTransferName);
+                hasNext = transfers.length > pageSize;
+                rows = transfers.slice(0, pageSize);
+                if (rows.length)
+                    show(rows[0]);
                 else
-                    message('没有传输记录。');
-            }).catch(function (error) {
+                    notice = '没有传输记录。';
+            }
+            catch (error) {
                 if (!current())
                     return;
-                byId('ft-review-pager').hidden = page === 0;
-                byId('ft-review-prev').disabled = page === 0;
-                message('读取任务失败：' + errorMessage(error));
-            }).finally(function () { if (current())
-                byId('ft-review-refresh').disabled = false; });
+                hasNext = false;
+                notice = '读取任务失败：' + errorMessage(error);
+            }
+            finally {
+                if (current()) {
+                    loading = false;
+                    paint();
+                }
+            }
         }
-        byId('ft-review-close').addEventListener('click', function () { reviewDialog.close(); });
-        reviewDialog.addEventListener('close', function () { if (!reviewDialog.open) {
+        reviewDialog.addEventListener('close', () => { if (!reviewDialog.open) {
             ++historyVersion;
             ++recordVersion;
         } });
-        byId('ft-review-refresh').addEventListener('click', load);
-        byId('ft-review-prev').addEventListener('click', function () { if (page > 0) {
-            --page;
-            load();
-        } });
-        byId('ft-review-next').addEventListener('click', function () { ++page; load(); });
         return function (ctx, task) {
             if (!ctx?.key || (task && !taskUI.fileTransferName(task)))
                 return;
             ++historyVersion;
             ++recordVersion;
-            page = 0;
             context = { key: ctx.key, serial: ctx.serial, connectionId: ctx.connectionId || ctx.connection_id };
-            visibleTasks.clear();
-            list.textContent = '';
-            record.hidden = true;
-            byId('ft-review-pager').hidden = true;
-            history.hidden = !!task;
-            reviewDialog.dataset.view = task ? 'task' : 'history';
-            byId('ft-review-board').textContent = [context.key, context.serial && 'SN ' + context.serial].filter(Boolean).join(' · ');
-            if (!reviewDialog.open)
+            history = !task;
+            page = 0;
+            hasNext = false;
+            loading = false;
+            rows = [];
+            selected = null;
+            notice = '';
+            literalNotice = false;
+            reviewDialog.dataset.view = history ? 'history' : 'task';
+            if (!reviewDialog.open) {
+                paint();
                 reviewDialog.showModal();
+            }
             if (task)
                 show(task);
             else
-                load();
+                load(0);
         };
     }
     var openReview = createReview();
@@ -372,7 +319,7 @@
             submitted = true;
             var done = await runTask({ ...scope(selected), kind: 'file-upload', channel,
                 connection_id: selected.connection_id, path: target, overwrite, artifact_id: artifact.id }, { key: selected.key, serial: selected.serial || '' });
-            byId('ft-progress').value = 100;
+            percent = 100;
             status('上传完成 · 平均 ' + rateText(completedRate(done))
                 + routeSuffix(done) + ' · ' + done.path + ' · SHA-256 ' + done.sha256);
         }
@@ -386,17 +333,13 @@
             connection_id: selected.connection_id, path: source }, { key: selected.key, serial: selected.serial || '' });
         if (!done.artifact_id)
             throw new Error('任务回执未提供下载文件，请查看传输记录。');
-        byId('ft-progress').value = 100;
+        percent = 100;
         status('下载已校验 · ' + global.DeckLabUI.formatBytes(done.size ?? 0) + ' · 平均 '
-            + rateText(completedRate(done)) + routeSuffix(done) + ' · SHA-256 ' + done.sha256 + ' · ');
-        var link = document.createElement('a');
-        link.className = 'log-download';
-        link.textContent = '保存到本地';
-        link.download = done.name || basename(source);
-        link.href = '/api/artifact-download?id=' + encodeURIComponent(done.artifact_id)
-            + '&key=' + encodeURIComponent(selected.key)
-            + (selected.serial ? '&serial=' + encodeURIComponent(selected.serial) : '');
-        byId('ft-status').appendChild(link);
+            + rateText(completedRate(done)) + routeSuffix(done) + ' · SHA-256 ' + done.sha256 + ' · ', {
+            name: done.name || basename(source),
+            href: '/api/artifact-download?id=' + encodeURIComponent(done.artifact_id) + '&key=' + encodeURIComponent(selected.key)
+                + (selected.serial ? '&serial=' + encodeURIComponent(selected.serial) : '')
+        });
     }
     function cancelTask() {
         const entry = activeTask;
@@ -430,11 +373,11 @@
                 var p = task.progress || {};
                 var route = routeSuffix(p) || routeSuffix(payload);
                 if (p.phase === 'checking' || task.state === 'queued') {
-                    byId('ft-progress').removeAttribute('value');
+                    percent = undefined;
                     status('正在准备板端传输 · 任务 ' + task.id + route);
                 }
                 else if (p.phase === 'verifying') {
-                    byId('ft-progress').value = 100;
+                    percent = 100;
                     status('正在校验文件 · 任务 ' + task.id + route);
                 }
                 else if (p.total !== undefined) {
@@ -461,27 +404,34 @@
             connection_id: selected.connection_id, path: source, to_key: destination.key,
             to_serial: destination.serial || '', to_connection_id: destination.connection_id,
             to_path: target, overwrite }, { key: selected.key });
-        byId('ft-progress').value = 100;
+        percent = 100;
         var rates = done.rate_diagnostics || {};
         status('板间复制完成 · 平均 ' + rateText((rates.effective_kib_s || 0) * 1024)
             + ' · 源读取 ' + rateText((rates.source_kib_s || 0) * 1024)
             + ' · 目标写入 ' + rateText((rates.destination_kib_s || 0) * 1024)
             + routeSuffix(done) + ' · ' + destination.key + ':' + target + ' · SHA-256 ' + done.sha256);
     }
-    function updateMode() {
-        var mode = byId('ft-mode').value;
-        byId('ft-mode').disabled = busy;
-        byId('ft-channel-label').textContent = mode === 'copy' ? '源通路' : '传输通路';
-        byId('ft-channel').disabled = busy;
-        byId('ft-local-field').hidden = mode !== 'upload';
-        byId('ft-source-field').hidden = mode === 'upload';
-        byId('ft-target-field').hidden = mode === 'download';
-        byId('ft-target-device-field').hidden = mode !== 'copy';
-        byId('ft-target-device').disabled = busy || mode !== 'copy';
-        byId('ft-destination-channel-field').hidden = mode !== 'copy';
-        byId('ft-destination-channel').disabled = busy || mode !== 'copy';
-        byId('ft-overwrite-field').hidden = mode === 'download';
-        byId('ft-start').disabled = busy || (mode === 'copy' && !byId('ft-target-device').value);
+    function channelOptions() {
+        return [h('option', { value: 'serial' }, '串口'), h('option', { value: 'adb' }, 'USB ADB'), h('option', { value: 'ssh' }, 'SSH')];
+    }
+    function TransferFields() {
+        return h(Fragment, null, h('label', { class: 'ft-field' }, '操作', h('select', { id: 'ft-mode', value: mode, disabled: busy, onChange: (event) => {
+                mode = event.currentTarget.value;
+                paintTransfer();
+            } }, h('option', { value: 'upload' }, '本地上传到板子'), h('option', { value: 'download' }, '从板子下载到本地'), h('option', { value: 'copy' }, '复制到另一块板子'))), h('label', { class: 'ft-field' }, h('span', { id: 'ft-channel-label' }, mode === 'copy' ? '源通路' : '传输通路'), h('select', { id: 'ft-channel', disabled: busy }, channelOptions())), h('label', { id: 'ft-local-field', class: 'ft-field', hidden: mode !== 'upload' }, '本地文件', h('input', { id: 'ft-file', type: 'file', onChange: () => {
+                const file = byId('ft-file').files?.[0], target = byId('ft-target');
+                if (file && !target.value)
+                    target.value = '/tmp/' + file.name;
+            } })), h('label', { id: 'ft-source-field', class: 'ft-field', hidden: mode === 'upload' }, '板端源路径', h('input', { id: 'ft-source', type: 'text', placeholder: '/home/ubuntu/file.bin', spellcheck: false })), h('label', { id: 'ft-target-device-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标开发板', h('select', { id: 'ft-target-device', value: destinationKey, disabled: busy || mode !== 'copy', onChange: (event) => {
+                destinationKey = event.currentTarget.value;
+                paintTransfer();
+            } }, devices.map(item => h('option', { value: item.key, key: item.key }, item.serial ? item.key + ' · SN ' + item.serial : item.key)))), h('label', { id: 'ft-destination-channel-field', class: 'ft-field', hidden: mode !== 'copy' }, '目标通路', h('select', { id: 'ft-destination-channel', disabled: busy || mode !== 'copy' }, channelOptions())), h('label', { id: 'ft-target-field', class: 'ft-field', hidden: mode === 'download' }, '板端目标路径', h('input', { id: 'ft-target', type: 'text', placeholder: '/tmp/file.bin', spellcheck: false })), h('label', { id: 'ft-overwrite-field', class: 'ft-check', hidden: mode === 'download' }, h('input', { id: 'ft-overwrite', type: 'checkbox' }), '允许覆盖已存在的目标文件'));
+    }
+    function paintTransfer() {
+        renderComponent(h(Fragment, null, h('div', { class: 'ft-head', title: '拖动标题可移动窗口', onPointerDown: beginDrag, onPointerMove: moveDrag,
+            onPointerUp: endDrag, onPointerCancel: endDrag }, h('div', null, h('strong', { id: 'ft-title' }, '文件传输'), h('small', { id: 'ft-board' }, board && (board.serial ? board.key + ' · SN ' + board.serial : board.key))), h('div', { class: 'ft-head-actions' }, h('button', { id: 'ft-history', type: 'button', 'aria-haspopup': 'dialog',
+            onClick: () => openReview(board) }, '传输记录'), h('button', { id: 'ft-close', type: 'button', onClick: () => dialog.close() }, '关闭'))), h('p', { class: 'ft-intro' }, '串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。'), h(TransferFields, { key: formVersion }), h('progress', { id: 'ft-progress', max: 100, value: percent }), h('div', { id: 'ft-status', role: 'status' }, feedback, downloadLink && h('a', { class: 'log-download', href: downloadLink.href, download: downloadLink.name }, '保存到本地')), h('div', { class: 'ft-actions' }, h('button', { id: 'ft-cancel', type: 'button', disabled: !busy, onClick: cancel }, '取消传输'), h('button', { id: 'ft-start', type: 'button', class: 'pri', disabled: busy || (mode === 'copy' && !destinationKey),
+            onClick: startTransfer }, '开始传输'))), dialog);
     }
     function open(selected, available) {
         if (busy) {
@@ -489,34 +439,18 @@
             return;
         }
         dialog.removeAttribute('style');
-        board = selected;
-        devices = available;
-        byId('ft-board').textContent = selected.serial ? selected.key + ' · SN ' + selected.serial : selected.key;
-        byId('ft-mode').value = 'upload';
-        byId('ft-channel').value = 'serial';
-        byId('ft-destination-channel').value = 'serial';
-        byId('ft-file').value = '';
-        byId('ft-source').value = '';
-        byId('ft-target').value = '';
-        byId('ft-overwrite').checked = false;
-        byId('ft-progress').value = 0;
+        if (!formVersion)
+            dialog.textContent = ''; // Also accept existing HTML with the original static controls.
+        formVersion++;
+        board = { ...selected };
+        devices = available.filter(item => item.alive && item.key !== selected.key && item.connection_id).map(item => ({ ...item }));
+        mode = 'upload';
+        destinationKey = devices[0]?.key || '';
+        percent = 0;
         status('选择文件或填写绝对路径后开始。');
-        var select = byId('ft-target-device');
-        select.textContent = '';
-        available.filter(function (device) {
-            return device.alive && device.key !== selected.key && device.connection_id;
-        }).forEach(function (device) {
-            var option = document.createElement('option');
-            option.value = device.key;
-            option.textContent = device.serial ? device.key + ' · SN ' + device.serial : device.key;
-            select.appendChild(option);
-        });
-        updateMode();
-        // The transfer runs in the background while the workbench stays usable.
         dialog.show();
     }
-    var handle = dialog.querySelector('.ft-head');
-    handle.addEventListener('pointerdown', function (event) {
+    function beginDrag(event) {
         if (event.button !== 0 || event.target?.closest('button'))
             return;
         var rect = dialog.getBoundingClientRect();
@@ -527,10 +461,10 @@
         dialog.style.margin = '0';
         dialog.style.left = rect.left + 'px';
         dialog.style.top = rect.top + 'px';
-        handle.setPointerCapture(event.pointerId);
+        event.currentTarget.setPointerCapture(event.pointerId);
         event.preventDefault();
-    });
-    handle.addEventListener('pointermove', function (event) {
+    }
+    function moveDrag(event) {
         if (!drag || drag.id !== event.pointerId)
             return;
         var rect = dialog.getBoundingClientRect();
@@ -538,13 +472,11 @@
         var top = Math.max(0, Math.min(window.innerHeight - rect.height, drag.top + event.clientY - drag.y));
         dialog.style.left = left + 'px';
         dialog.style.top = top + 'px';
-    });
+    }
     function endDrag(event) {
         if (drag && drag.id === event.pointerId)
             drag = null;
     }
-    handle.addEventListener('pointerup', endDrag);
-    handle.addEventListener('pointercancel', endDrag);
     window.addEventListener('resize', function () {
         if (!dialog.open || !dialog.style.left)
             return;
@@ -552,18 +484,9 @@
         dialog.style.left = Math.max(0, Math.min(rect.left, window.innerWidth - rect.width)) + 'px';
         dialog.style.top = Math.max(0, Math.min(rect.top, window.innerHeight - rect.height)) + 'px';
     });
-    byId('ft-mode').addEventListener('change', updateMode);
-    byId('ft-target-device').addEventListener('change', updateMode);
-    byId('ft-file').addEventListener('change', function () {
-        var file = byId('ft-file').files?.[0];
-        if (file && !byId('ft-target').value)
-            byId('ft-target').value = '/tmp/' + file.name;
-    });
-    byId('ft-close').addEventListener('click', function () {
-        dialog.close();
-    });
-    byId('ft-history').addEventListener('click', function () { openReview(board); });
-    byId('ft-cancel').addEventListener('click', function () {
+    function cancel() {
+        if (!busy)
+            return;
         cancelled = true;
         if (activeTask || taskStarting) {
             status('正在请求取消后台传输…');
@@ -571,37 +494,35 @@
         }
         else
             status('正在取消，等待当前分块结束…');
-    });
-    byId('ft-start').addEventListener('click', async function () {
+    }
+    async function startTransfer() {
         if (busy || !board)
             return;
         const selected = board;
-        var mode = byId('ft-mode').value;
+        const selectedMode = byId('ft-mode').value;
         var source = byId('ft-source').value.trim(), target = byId('ft-target').value.trim();
         var file = byId('ft-file').files?.[0];
         var overwrite = byId('ft-overwrite').checked;
         var channel = byId('ft-channel').value;
         var destinationChannel = byId('ft-destination-channel').value;
         var destination = devices.filter(function (device) { return device.key === byId('ft-target-device').value; })[0];
-        if ((mode === 'upload' && !file) || (mode !== 'upload' && !source.startsWith('/'))
-            || (mode !== 'download' && !target.startsWith('/')) || (mode === 'copy' && !destination)) {
+        if ((selectedMode === 'upload' && !file) || (selectedMode !== 'upload' && !source.startsWith('/'))
+            || (selectedMode !== 'download' && !target.startsWith('/')) || (selectedMode === 'copy' && !destination)) {
             status('请选择本地文件、在线目标板，并填写板端绝对路径。');
             return;
         }
         busy = true;
         cancelled = false;
-        byId('ft-cancel').disabled = false;
-        updateMode();
-        byId('ft-progress').value = 0;
+        percent = 0;
         status('正在准备传输…');
         try {
-            if (channel !== 'serial' || (mode === 'copy' && destinationChannel !== 'serial'))
-                await checkChannels(mode === 'copy' ? [channel, destinationChannel] : [channel]);
-            if (mode === 'upload' && file)
+            if (channel !== 'serial' || (selectedMode === 'copy' && destinationChannel !== 'serial'))
+                await checkChannels(selectedMode === 'copy' ? [channel, destinationChannel] : [channel]);
+            if (selectedMode === 'upload' && file)
                 await upload(selected, file, target, overwrite, channel);
-            else if (mode === 'download')
+            else if (selectedMode === 'download')
                 await download(selected, source, channel);
-            else if (mode === 'copy' && destination)
+            else if (selectedMode === 'copy' && destination)
                 await copy(selected, source, destination, target, overwrite, channel, destinationChannel);
         }
         catch (error) {
@@ -610,9 +531,8 @@
         finally {
             busy = false;
             cancelled = false;
-            byId('ft-cancel').disabled = true;
-            updateMode();
+            paintTransfer();
         }
-    });
+    }
     Object.assign(global, { DeckLabFileTransfer: { open, review: openReview } });
 })(window);

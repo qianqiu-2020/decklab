@@ -24,6 +24,7 @@ class Element {
     this.dataset = {}; this.style = {setProperty(name,value) { this[name]=value; }}; this.hidden = false;
     this.checked = true; this.disabled = false; this.value = ''; this._text = ''; this.files = []; this.onclick = null;
     this.attributes = {};
+    if (tag === 'input') this.checked = false;
     if (tag === 'details') { this.open = false; this.ontoggle = null; }
     const classes = new Set();
     this.classList = {
@@ -48,6 +49,7 @@ class Element {
   insertBefore(child, before) {
     if (child.parentNode) child.remove();
     const position = before ? this.children.indexOf(before) : this.children.length;
+    if (this.tagName === 'select' && child.tagName === 'option' && !this.children.length) this.value = child.value;
     this.children.splice(position, 0, child);
     child.parentNode = this;
     return child;
@@ -122,6 +124,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id.startsWith('ft-') && id !== 'ft-review-dialog') {
+      const field = findId(elements.get(id.startsWith('ft-review-') ? 'ft-review-dialog' : 'file-transfer-dialog'), id);
+      if (field) return field;
+    }
     if (id.startsWith('update-') && id !== 'update-dialog' || id.startsWith('web-refresh-') && id !== 'web-refresh-notice') {
       const field = findId(elements.get(id.startsWith('update-') ? 'update-dialog' : 'web-refresh-notice'), id);
       if (field) return field;
@@ -4113,7 +4119,7 @@ test('browser downloads over explicit SSH and keeps the resulting link board-sco
   h.take('/api/task').resolve({task}); await drain();
   const status = h.get('ft-status');
   assert.ok(status.textContent.includes('SSH'));
-  assert.equal(new URL(status.children[0].href, 'http://fixture').searchParams.get('serial'), 'SN-A');
+  assert.equal(new URL(status.children.find(child => child.tagName === 'a').href, 'http://fixture').searchParams.get('serial'), 'SN-A');
 });
 
 test('browser rejects a nonserial transfer on an older collector without falling back', async () => {
@@ -4154,7 +4160,7 @@ test('browser download uses a durable task and streams a scoped save link withou
   h.get('ft-close').click();
   h.take('/api/task').resolve({task: {id: 'copy-task', state: 'completed',
     result: {size: 200 * 1024 * 1024, artifact_id: 'opaque', name: 'image.bin', sha256: 'digest'}}}); await drain();
-  const link = h.get('ft-status').children[0];
+  const link = h.get('ft-status').children.find(child => child.tagName === 'a');
   assert.equal(link.download, 'image.bin');
   const query = new URL(link.href, 'http://fixture').searchParams;
   assert.equal(query.get('serial'), 'SN-A'); assert.equal(query.get('id'), 'opaque');

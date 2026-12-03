@@ -25,6 +25,7 @@ const boardControlFixture = process.argv.includes('--board-control-only')
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
 const fastSource = process.argv.includes('--fast-source-only') ? require('./browser_fast_source').fixture() : null;
 const eeprom = process.argv.includes('--flash-eeprom-only') ? require('./browser_flash_eeprom').fixture() : null;
+const fileTransfer = process.argv.includes('--file-transfer-only') ? require('./browser_file_transfer').fixture() : null;
 const caseEditor = process.argv.includes('--board-case-editor-only') ? require('./browser_board_case_editor').fixture() : null;
 const commandHistory = process.argv.includes('--command-history-only') ? require('./browser_command_history').fixture() : null;
 const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
@@ -72,6 +73,7 @@ const server = http.createServer((req, res) => {
     const deferred = probeSettingsReplies[req.method].shift();
     if (deferred) deferred(reply); else reply();
   }
+  if (fileTransfer?.serve(req, res, u, json)) return;
   if (caseEditor?.serve(req, res, u, json)) return;
   if (commandHistory?.serve(req, u, json)) return;
   if (eeprom?.serve(req, res, u, json)) return;
@@ -327,6 +329,11 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (fileTransfer) {
+    await require('./browser_file_transfer').run({evaluate,rpc,out,fixtures,posts,mock:fileTransfer});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (caseEditor) {
     await require('./browser_board_case_editor').run({evaluate, rpc, out, mock:caseEditor, posts});
     assert.deepEqual(errors, []);
@@ -663,7 +670,7 @@ let chrome, ws;
     let phase='upload', taskPolls=0, starts=0;
     const output=document.querySelector('#ft-status');
     const observer=new MutationObserver(()=>values.push(output.textContent));
-    observer.observe(output,{childList:true});
+    observer.observe(output,{childList:true,characterData:true,subtree:true});
     const polls={upload:0,copy:0};
     window.fetch=async (url,options) => {
       if (String(url)==='/api/task-start') {
