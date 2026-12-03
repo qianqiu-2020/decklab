@@ -16,6 +16,7 @@ from decklab_core.devices import Manager
 from decklab_core.schema import (SchemaError, TERMINAL_AUDIT_POLICY_TABLE, board_audit_bootstrapped,
                                  initialize)
 from decklab_core.storage import Store
+from decklab_core.tasks import RegistryUnavailable
 
 
 class TerminalAuditTests(unittest.TestCase):
@@ -236,6 +237,34 @@ class TerminalAuditTests(unittest.TestCase):
         self.assertEqual((result.status, result.payload['code']), (503, 'input-audit-unavailable'))
         write.assert_not_called()
         self.assertFalse(path.exists())
+
+    def test_native_literal_send_uses_serial_audit_and_ignores_session_id(self):
+        store = self.open_store()
+        self.addCleanup(store.close)
+        actions, device, payload = self.action_fixture(store)
+        payload.update(data='uname\r', sid='ssh-do-not-follow')
+        with (mock.patch.multiple(actions.manager, store=None, terminal_registry=store),
+              mock.patch.object(device, '_write', return_value=(True, '')) as write,
+              mock.patch.object(device, 'get_session') as session):
+            result = actions.execute('send', payload, device)
+        self.assertEqual(result.status, 200, result.payload)
+        self.assertEqual(result.payload, {'ok': True, 'error': '', 'dev': device.dev})
+        write.assert_called_once_with('uname\r')
+        session.assert_not_called()
+        self.assertEqual(store.commands('BOARD-A')[0]['use_count'], 5)
+        self.assertEqual(store.events('BOARD-A')[0]['action'], 'session-send')
+
+    def test_native_literal_send_does_not_write_without_audit(self):
+        store = self.open_store()
+        self.addCleanup(store.close)
+        actions, device, payload = self.action_fixture(store)
+        journal = mock.Mock()
+        journal.prepare_session_input.side_effect = RegistryUnavailable()
+        with (mock.patch.multiple(actions.manager, store=None, terminal_registry=journal),
+              mock.patch.object(device, '_write') as write):
+            result = actions.execute('send', payload, device)
+        self.assertEqual((result.status, result.payload['code']), (503, 'input-audit-unavailable'))
+        write.assert_not_called()
 
     def test_error_committing_prepared_audit_preserves_unknown_input_result(self):
         store = self.open_store()

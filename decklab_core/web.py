@@ -683,7 +683,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             terminal = route in ('/api/ssh-connect', '/api/adb-connect', '/api/session-result',
                                  '/api/session-close', '/api/session-takeover', '/api/session-release',
                                  '/api/session-resize', '/api/input-claim', '/api/input-release',
-                                 '/api/operation-cancel', '/api/session-send')
+                                 '/api/operation-cancel', '/api/session-send', '/api/send')
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',

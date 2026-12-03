@@ -1119,6 +1119,15 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(payload['key'], 'board-key')
         self.device.send.assert_called_once_with('x')
 
+    def test_native_registry_admits_direct_serial_input(self):
+        self.manager.tasks = SimpleNamespace(registry_owner=SimpleNamespace(supports_board=True, supports_desktop=False))
+        payload = {'key': 'board-key', 'data': 'uname\r'}
+        handler = self.handler('/api/send', json.dumps(payload).encode())
+        with (mock.patch('decklab_core.board_ownership.ownership_for', return_value=None),
+              mock.patch.object(handler, '_device_post') as dispatch):
+            handler.do_POST()
+        dispatch.assert_called_once_with('/api/send', payload, self.device, 'web')
+
     def test_rescue_step_success_requires_new_capture_bytes_to_confirm_recovery(self):
         self.device.operation_lock = threading.Lock()
         self.device.write_lock = threading.Lock()

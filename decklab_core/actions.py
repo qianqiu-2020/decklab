@@ -73,6 +73,52 @@ class DeviceActions:
                               'code': 'forbidden' if status == 403 else 'session-controlled',
                               'terminal_state': terminal.metadata() if isinstance(terminal, SharedTerminal) else {}})
 
+    def _session_send(self, d, actor, sid, text, *, web_serial_input=False, report_device=False):
+        if not text:
+            return response(400, {'error': 'data required'})
+        audit = None
+        if sid == 'serial':
+            try:
+                transactions_for(d).check_owner(actor, registry_wait_outside_maintenance=web_serial_input)
+            except TransactionError as error:
+                return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
+            try:
+                audit = d.prepare_input_audit()
+            except (OSError, sqlite3.Error, TaskError):
+                return response(503, {'ok': False, 'code': 'input-audit-unavailable',
+                                      'error': '无法打开终端输入审计，命令尚未发送。'})
+            ok, err = d.send(text)
+        else:
+            s = d.get_session(sid)
+            if not s:
+                return response(404, {'error': 'no such session'})
+            if actor != s.actor and actor not in s.takeovers:
+                return self._session_control_conflict(s, 403)
+            if not control_session(s, actor, transactions_for(d).client_id):
+                return self._session_control_conflict(s)
+            if self.manager.store is None:
+                try:
+                    audit = d.prepare_input_audit()
+                except (OSError, sqlite3.Error, TaskError):
+                    return response(503, {'ok': False, 'code': 'input-audit-unavailable',
+                                          'error': '无法打开终端输入审计，命令尚未发送。'})
+            ok = (s.write(text, actor=actor, client_id=transactions_for(d).client_id)
+                  if isinstance(s, SessionBase) else s.write(text))
+            err = ''
+        if ok:
+            try:
+                if audit is None:
+                    d.record_input(sid, actor, text)
+                else:
+                    d.record_input(sid, actor, text, audit=audit)
+            except (OSError, sqlite3.Error, TaskError):
+                return response(503, {'ok': False, 'code': 'input-audit-unconfirmed',
+                                      'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})
+        result = {'ok': ok, 'error': err}
+        if report_device:
+            result['dev'] = d.dev
+        return response(200 if ok else 503, result)
+
     def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None, identify_task=None,
                 registry_wait_outside_maintenance=False):
         from .board_ownership import ownership_for
@@ -260,12 +306,15 @@ class DeviceActions:
             except TransferError as error:
                 return response(error.status, {'ok': False, 'error': str(error)})
 
-        if d.serial and action in ('send', 'rescue', 'identify', 'ssh-enable'):
+        native_send = action == 'send' and d.serial and self.manager.store is None
+        if d.serial and action in ('send', 'rescue', 'identify', 'ssh-enable') and not native_send:
             self.manager.store.event(d.serial, actor, action.rsplit('/', 1)[-1],
                             'request: sid=' + str(payload.get('sid') or 'serial'))
 
         if action == 'send':
             text = str(payload.get('data') or '')
+            if native_send:
+                return self._session_send(d, actor, 'serial', text, report_device=True)
             if not text:
                 return response(400, {'error': 'data required'})
             ok, err = d.send(text)
@@ -312,50 +361,9 @@ class DeviceActions:
                                     'note': note, 'hint': hint, 'mode': mode})
 
         if action == 'session-send':
-            sid = str(payload.get('sid') or 'serial')
-            text = str(payload.get('data') or '')
-            if not text:
-                return response(400, {'error': 'data required'})
-            audit = None
-            if sid == 'serial':
-                web_serial_input = actor == 'web' and payload.get('sid') == 'serial'
-                try:
-                    transactions_for(d).check_owner(actor, registry_wait_outside_maintenance=web_serial_input)
-                except TransactionError as error:
-                    return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
-                try:
-                    audit = d.prepare_input_audit()
-                except (OSError, sqlite3.Error, TaskError):
-                    return response(503, {'ok': False, 'code': 'input-audit-unavailable',
-                                          'error': '无法打开终端输入审计，命令尚未发送。'})
-                ok, err = d.send(text)
-            else:
-                s = d.get_session(sid)
-                if not s:
-                    return response(404, {'error': 'no such session'})
-                if actor != s.actor and actor not in s.takeovers:
-                    return self._session_control_conflict(s, 403)
-                if not control_session(s, actor, transactions_for(d).client_id):
-                    return self._session_control_conflict(s)
-                if self.manager.store is None:
-                    try:
-                        audit = d.prepare_input_audit()
-                    except (OSError, sqlite3.Error, TaskError):
-                        return response(503, {'ok': False, 'code': 'input-audit-unavailable',
-                                              'error': '无法打开终端输入审计，命令尚未发送。'})
-                ok = (s.write(text, actor=actor, client_id=transactions_for(d).client_id)
-                      if isinstance(s, SessionBase) else s.write(text))
-                err = ''
-            if ok:
-                try:
-                    if audit is None:
-                        d.record_input(sid, actor, text)
-                    else:
-                        d.record_input(sid, actor, text, audit=audit)
-                except (OSError, sqlite3.Error, TaskError):
-                    return response(503, {'ok': False, 'code': 'input-audit-unconfirmed',
-                                          'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})
-            return response(200 if ok else 503, {'ok': ok, 'error': err})
+            return self._session_send(
+                d, actor, str(payload.get('sid') or 'serial'), str(payload.get('data') or ''),
+                web_serial_input=actor == 'web' and payload.get('sid') == 'serial')
 
         if action in ('session-takeover', 'session-release'):
             sid = str(payload.get('sid') or '')
