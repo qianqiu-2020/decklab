@@ -1,5 +1,6 @@
-"""Collector client for the station-wide Go terminal and lease service."""
+"""Collector client for the station-wide Go transport and policy service."""
 import atexit
+import errno
 import json
 import re
 import select
@@ -7,6 +8,7 @@ import socket
 import struct
 import subprocess
 import threading
+import time
 
 from .adb_protocol import read_exact
 
@@ -20,6 +22,7 @@ _READY = 6
 _ERROR = 7
 _USB_ENDPOINTS = 8
 _POLICY_DECISION = 9
+_UART_HEALTH = 10
 _MAX_FRAME = 1024 * 1024
 
 
@@ -126,12 +129,12 @@ class NativeAdbTerminal:
             raise ConnectionError('本机 ADB 终端组件返回了无效设备列表') from error
         return [('USB', endpoint) for endpoint in endpoints]
 
-    def _read_frame(self):
+    def _read_frame(self, *, raise_remote_error=True):
         channel, length = _HEADER.unpack(read_exact(self._sock, _HEADER.size))
         if length > _MAX_FRAME:
             raise ConnectionError('本机 ADB 终端数据长度无效')
         data = read_exact(self._sock, length)
-        if channel == _ERROR:
+        if channel == _ERROR and raise_remote_error:
             raise ConnectionError(data.decode(errors='replace'))
         return channel, data
 
@@ -159,6 +162,71 @@ class NativeAdbTerminal:
 
     def close(self):
         self._sock.close()
+
+
+class NativeUartCapture:
+    def __init__(self, transport):
+        self._transport = transport
+        self._released = False
+        self._aligned = True
+
+    @classmethod
+    def open(cls, binary, *, path, identity, settings):
+        parameters = {'path': path, 'identity': identity, 'baud': settings.baud,
+                      'data_bits': settings.data_bits, 'parity': settings.parity,
+                      'stop_bits': settings.stop_bits, 'flow_control': settings.flow_control}
+        transport, channel, data = NativeAdbTerminal._request(binary, 'open-uart', timeout=2, uart=parameters)
+        if channel != _READY or data:
+            transport.close()
+            raise ConnectionError('本机串口组件未确认已打开连接')
+        transport._sock.settimeout(2)
+        return cls(transport)
+
+    def receive(self):
+        try:
+            if not select.select([self._transport._sock], [], [], 0.5)[0]:
+                return None, False
+            channel, data = self._transport._read_frame(raise_remote_error=False)
+        except (OSError, ValueError):
+            self._aligned = False
+            raise
+        if channel == _ERROR:
+            raise ConnectionError(data.decode(errors='replace'))
+        if channel == _EXIT and not data:
+            self._released = True
+            raise OSError(errno.EIO, '串口 EOF')
+        if channel == _UART_HEALTH and not data:
+            return None, True
+        if channel == _OUTPUT[0] and data:
+            return data, True
+        self._aligned = False
+        raise ConnectionError('本机串口组件返回了无效的采集数据')
+
+    def close(self):
+        """Drain received bytes and require proof that the reader released the tty."""
+        chunks = []
+        try:
+            if self._aligned and not self._released:
+                sock = self._transport._sock
+                sock.shutdown(socket.SHUT_WR)
+                deadline = time.monotonic() + 3
+                while not self._released:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    sock.settimeout(left)
+                    channel, data = self._transport._read_frame(raise_remote_error=False)
+                    if channel == _EXIT and not data:
+                        self._released = True
+                    elif channel == _OUTPUT[0] and data:
+                        chunks.append(data)
+                    elif channel != _ERROR and not (channel == _UART_HEALTH and not data):
+                        break
+        except OSError:
+            pass
+        finally:
+            self._transport.close()
+        return self._released, chunks
 
 
 class StationPolicyClient:

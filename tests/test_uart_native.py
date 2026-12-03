@@ -3,16 +3,20 @@ from pathlib import Path
 import itertools
 import json
 import os
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from decklab_core import devices, uart_native, windows_manager
+from decklab_core import adb_native, devices, transport, uart_native, windows_manager
+from decklab_core.profiles import SerialSettings
+from decklab_core.tasks import TaskError
 
 
 @unittest.skipUnless(shutil.which('go'), 'native fixture needs the Go toolchain')
@@ -60,6 +64,124 @@ class NativeUartTests(unittest.TestCase):
             primary.unlink()
             primary.symlink_to('/dev/zero')
             self.assertFalse(manager._matches(attachment))
+
+    def start_capture(self, directory, target):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        port = directory / 'capture-anchor'
+        port.symlink_to(os.ttyname(slave))
+        for name, value in (('decklab_core.devices.BY_PATH', str(directory)),
+                            ('decklab_core.device.BY_PATH', str(directory)),
+                            ('decklab_core.device.LOG_ROOT', str(directory / 'logs'))):
+            override = patch(name, value)
+            override.start()
+            self.addCleanup(override.stop)
+        station = adb_native.StationAdbWorker()
+        self.addCleanup(station.close)
+        override = patch.object(adb_native, '_worker', station)
+        override.start()
+        self.addCleanup(override.stop)
+        # Keep these bytes queued before the packaged path opens the tty.
+        import tty
+        tty.setraw(slave)
+        os.write(master, target)
+        manager = devices.Manager()
+        self.addCleanup(manager.close)
+        with patch.object(devices, 'open_serial', side_effect=AssertionError('Python capture fallback')):
+            manager.scan()
+            device = manager.devices[port.name]
+            self.wait_until(lambda: target in device.read(0)[1])
+        return manager, station, device, port, master, slave
+
+    def wait_until(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, 'native PTY collector did not advance')
+            time.sleep(.01)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires a Linux PTY')
+    def test_go_reader_owns_pty_archives_bytes_and_releases_before_handoff(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        marker = b'queued before attach\r\n'
+        manager, station, device, port, master, slave = self.start_capture(Path(temporary.name), marker)
+        self.assertIsInstance(device.fd, adb_native.NativeUartCapture)
+        self.assertIn('queued before attach', Path(device.logpath).read_text())
+        handle = next(item.name for item in Path('/proc/%d/fd' % station._process.pid).iterdir()
+                      if os.readlink(item) == os.ttyname(slave))
+        flags = Path('/proc/%d/fdinfo/%s' % (station._process.pid, handle)).read_text().split('flags:')[1].split()[0]
+        self.assertEqual(int(flags, 8) & os.O_ACCMODE, os.O_RDONLY)
+        settings = transport.termios.tcgetattr(slave)
+        with self.assertRaisesRegex(OSError, '占用'):
+            uart_native.open_capture(str(port), device.identity, SerialSettings(9600))
+        self.assertEqual(transport.termios.tcgetattr(slave), settings)
+        self.assertTrue(device.send('writer-only marker\r')[0])
+        self.assertTrue(select.select([master], [], [], 1)[0])
+        self.assertEqual(os.read(master, 65536), b'writer-only marker\r')
+
+        connection_id = device.connection_id
+        with manager.exclusive_serial(device, lambda: None):
+            self.assertIsNone(device.fd)
+            reader = transport.open_serial(str(port), identity=device.identity, settings=device.serial_settings)
+            os.close(reader)
+        self.wait_until(lambda: device.fd is not None)
+        self.assertEqual(device.connection_id, connection_id)
+        os.write(master, b'capture resumed\r\n')
+        self.wait_until(lambda: b'capture resumed' in device.read(0)[1])
+        self.assertIn('capture resumed', Path(device.logpath).read_text())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires a Linux PTY')
+    def test_native_reader_rechecks_identity_and_fences_unconfirmed_close(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        manager, _, device, port, _, slave = self.start_capture(Path(temporary.name), b'started\r\n')
+        before = transport.termios.tcgetattr(slave)
+        dev, inode, rdev = device.identity
+        with self.assertRaisesRegex(OSError, '重新枚举'):
+            uart_native.open_capture(str(port), (dev, inode + 1, rdev), SerialSettings(9600))
+        self.assertEqual(transport.termios.tcgetattr(slave), before)
+
+        release = device.fd.close
+
+        def missing_acknowledgement():
+            released, buffered = release()
+            self.assertTrue(released)
+            return False, buffered
+
+        with patch.object(device.fd, 'close', side_effect=missing_acknowledgement):
+            with self.assertRaisesRegex(TaskError, 'serial release'):
+                with manager.exclusive_serial(device, lambda: None):
+                    self.fail('external tool received an unproven reader release')
+        self.assertTrue(device.stop.is_set())
+        self.assertFalse(device.snapshot()['alive'])
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires a Linux PTY')
+    def test_native_capture_retires_old_reader_when_alias_moves(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        manager, station, old, port, _, slave = self.start_capture(Path(temporary.name), b'old port sample\r\n')
+        replacement_input, replacement_tty = os.openpty()
+        self.addCleanup(os.close, replacement_input)
+        self.addCleanup(os.close, replacement_tty)
+        port.unlink()
+        port.symlink_to(os.ttyname(replacement_tty))
+
+        def replacement_ready():
+            manager.scan()
+            current = manager.devices[port.name]
+            return current is not old and current.fd is not None
+
+        self.wait_until(replacement_ready)
+        current = manager.devices[port.name]
+        self.assertIsNone(old.fd)
+        self.assertNotEqual(current.connection_id, old.connection_id)
+        self.assertEqual(current.dev, os.ttyname(replacement_tty))
+        handles = Path('/proc/%d/fd' % station._process.pid)
+        self.assertNotIn(os.ttyname(slave), [os.readlink(item) for item in handles.iterdir()])
+        os.write(replacement_input, b'replacement port sample\r\n')
+        self.wait_until(lambda: b'replacement port sample' in current.read(0)[1])
+        self.assertNotIn(b'replacement port sample', old.read(0)[1])
 
     def test_windows_manager_preserves_legacy_keys_and_fingerprints(self):
         def port(name, usb_location):

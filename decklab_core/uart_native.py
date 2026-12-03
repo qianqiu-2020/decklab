@@ -1,4 +1,4 @@
-"""Private UART discovery worker using the bundled Go executable."""
+"""Collector adapters for bundled UART discovery and capture."""
 import atexit
 import json
 import os
@@ -8,6 +8,7 @@ import sys
 import threading
 
 from .native_binary import bundled_gateway
+from .adb_native import NativeUartCapture
 
 
 MAX_FRAME = 1024 * 1024
@@ -90,6 +91,11 @@ def station_gateway():
     if binary is None and (getattr(sys, 'frozen', False) or (Path(__file__).resolve().parents[1] / 'installation.json').is_file()):
         raise UartDiscoveryError('安装目录缺少本机设备发现组件')
     return binary
+
+
+def open_capture(path, identity, settings):
+    binary = station_gateway() if sys.platform.startswith('linux') else None
+    return None if binary is None else NativeUartCapture.open(binary, path=path, identity=identity, settings=settings)
 
 
 def _exchange(binary, document):

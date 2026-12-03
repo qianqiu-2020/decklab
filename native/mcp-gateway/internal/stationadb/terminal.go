@@ -1,4 +1,4 @@
-// Package stationadb owns the verified USB shell transport for the station.
+// Package stationadb serves the collector's native transports and policies.
 // Its supervisor retains board identity, authorization and the shared session log.
 package stationadb
 
@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationuart"
 )
 
 const (
@@ -32,19 +34,21 @@ const (
 	errorChannel  byte = 7
 	usbChannel    byte = 8
 	policyChannel byte = 9
+	uartHealth    byte = 10
 	frameLimit         = 1 << 20
 	setupTimeout       = 5 * time.Second
 )
 
 type request struct {
-	Key            string `json:"key"`
-	Operation      string `json:"operation"`
-	TransportID    string `json:"transport_id"`
-	Serial         string `json:"serial"`
-	BootID         string `json:"boot_id"`
-	IdentityScript string `json:"identity_script"`
-	Rows           int    `json:"rows"`
-	Cols           int    `json:"cols"`
+	Key            string                      `json:"key"`
+	Operation      string                      `json:"operation"`
+	TransportID    string                      `json:"transport_id"`
+	Serial         string                      `json:"serial"`
+	BootID         string                      `json:"boot_id"`
+	IdentityScript string                      `json:"identity_script"`
+	Rows           int                         `json:"rows"`
+	Cols           int                         `json:"cols"`
+	UART           *stationuart.CaptureRequest `json:"uart"`
 }
 
 type frame struct {
@@ -92,7 +96,8 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 	if subtle.ConstantTimeCompare([]byte(req.Key), []byte(key)) != 1 {
 		return req, errors.New("ADB 终端组件鉴权失败")
 	}
-	if req.Operation == "list-usb" || req.Operation == "station-policy" {
+	if req.Operation == "list-usb" || req.Operation == "station-policy" ||
+		(req.Operation == "open-uart" && req.UART != nil) {
 		return req, nil
 	}
 	if req.Operation != "open-terminal" || !validTransportID(req.TransportID) ||
@@ -197,6 +202,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	authenticated()
 	if req.Operation == "station-policy" {
 		return servePolicies(input, client)
+	}
+	if req.Operation == "open-uart" {
+		return serveUART(input, client, *req.UART)
 	}
 	if req.Operation == "list-usb" {
 		transports, err := listUSB(dial)

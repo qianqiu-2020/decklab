@@ -714,13 +714,26 @@ class Manager:
     @staticmethod
     def _close_reader(d):
         # 写入最多等待 5 秒;关闭不能和写侧交错,更不能占用输出 cv 等待串口。
+        chunks = ()
+        released = True
         with d.write_lock:
-            fd, d.fd = d.fd, None
-            if fd is not None:
+            fd = d.fd
+            if isinstance(fd, uart_native.NativeUartCapture):
+                released, chunks = fd.close()
+                if not released:
+                    # Fence the old connection before allowing the manager to
+                    # rediscover it. An external helper cannot inherit it.
+                    d.stop.set()
+            elif fd is not None:
                 try:
                     os.close(fd)
                 except OSError:
                     pass
+            d.fd = None
+        for data in chunks:
+            d.append(data)
+        if not released:
+            d._say('本机串口组件未确认读者已退出，不能交给外部工具')
         with d.cv:
             d.cv.notify_all()
 
@@ -738,8 +751,12 @@ class Manager:
                                 d.terminal.reset_input()
                                 d.newline = d.profile.line_ending
                             settings = d.profile.serial
-                            d.fd = open_serial(os.path.join(BY_PATH, d.by_path),
-                                               flush=False, identity=d.identity, settings=settings)
+                            path = os.path.join(BY_PATH, d.by_path)
+                            d.fd = uart_native.open_capture(path, d.identity, settings)
+                            if d.fd is None:
+                                d.fd = open_serial(path, flush=False, identity=d.identity, settings=settings)
+                            else:
+                                d.last_health_check = time.time()
                             d.serial_settings = settings
                             # 重连也可能已有启动日志排队,flush 会直接丢掉这些字节。
                         d.fail_count = 0
@@ -757,22 +774,25 @@ class Manager:
                         self._capture_wait(d, delay)
                         continue
                 try:
-                    ready, _, _ = select.select([d.fd], [], [], 0.5)
-                    if not ready:
-                        # A quiet board is normal, but the host-side tty can
-                        # disappear without a readable EOF.  Check the driver
-                        # periodically without sending anything to the board.
-                        if time.time() - d.last_health_check >= 30:
+                    if isinstance(d.fd, uart_native.NativeUartCapture):
+                        data, checked = d.fd.receive()
+                    else:
+                        ready, _, _ = select.select([d.fd], [], [], 0.5)
+                        data, checked = None, False
+                        if ready:
+                            data, checked = os.read(d.fd, 65536), True
+                            if not data:
+                                # EOF 的 fd 会一直 readable;不关闭/退避会空转占满 CPU。
+                                raise OSError(errno.EIO, '串口 EOF')
+                        elif time.time() - d.last_health_check >= 30:
+                            # Verify liveness without writing to a quiet board.
                             termios.tcgetattr(d.fd)
-                            d.last_health_check = time.time()
-                        continue
-                    data = os.read(d.fd, 65536)
-                    if not data:
-                        # EOF 的 fd 会一直 readable;不关闭/退避会空转占满 CPU。
-                        raise OSError(errno.EIO, '串口 EOF')
-                    d.append(data)
-                    d.flush_capture_events()
-                    d.last_health_check = time.time()
+                            checked = True
+                    if data:
+                        d.append(data)
+                        d.flush_capture_events()
+                    if checked:
+                        d.last_health_check = time.time()
                 except (BlockingIOError, InterruptedError):
                     continue
                 except (OSError, ValueError, termios.error) as e:
@@ -825,8 +845,8 @@ class Manager:
                     raise TaskError('collector did not release serial port', 504)
                 thread.join(timeout=0.05)
             check()
-            if device.fd is not None:
-                raise TaskError('collector serial handle is still open', 409)
+            if device.fd is not None or stop.is_set():
+                raise TaskError('collector serial release was not confirmed', 409)
             device._say('decklab 串口交给外部工具；此期间不采集输出')
             yield permit
         finally:
