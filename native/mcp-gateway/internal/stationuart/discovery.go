@@ -39,21 +39,27 @@ type WindowsPort struct {
 }
 
 type request struct {
-	Mode      string         `json:"mode"`
-	Directory string         `json:"directory"`
-	Preferred []string       `json:"preferred"`
-	Key       string         `json:"key"`
-	Identity  [3]uint64      `json:"identity"`
-	Windows   []WindowsPort  `json:"windows"`
-	Evidence  []LinkEvidence `json:"evidence"`
+	Mode             string                  `json:"mode"`
+	Directory        string                  `json:"directory"`
+	Preferred        []string                `json:"preferred"`
+	Key              string                  `json:"key"`
+	Identity         [3]uint64               `json:"identity"`
+	Windows          []WindowsPort           `json:"windows"`
+	Evidence         []LinkEvidence          `json:"evidence"`
+	IdentityEvidence *IdentityEvidence       `json:"identity_evidence"`
+	Attachments      []AttachmentObservation `json:"attachments"`
+	ArchiveEvidence  *ArchiveEvidence        `json:"archive_evidence"`
 }
 
 type response struct {
-	Version int          `json:"version"`
-	Ports   []Port       `json:"ports"`
-	Matches bool         `json:"matches"`
-	Error   string       `json:"error,omitempty"`
-	Links   []BoardLinks `json:"links,omitempty"`
+	Version           int                  `json:"version"`
+	Ports             []Port               `json:"ports"`
+	Matches           bool                 `json:"matches"`
+	Error             string               `json:"error,omitempty"`
+	Links             []BoardLinks         `json:"links,omitempty"`
+	BoardIdentity     *BoardIdentity       `json:"board_identity,omitempty"`
+	AttachmentPlan    []AttachmentDecision `json:"attachment_plan,omitempty"`
+	AttachmentArchive string               `json:"attachment_archive,omitempty"`
 }
 
 var comSuffix = regexp.MustCompile(`(?i)\(COM\p{Nd}+\)`)
@@ -138,6 +144,21 @@ func resolve(req request) (response, error) {
 		result.Ports, err = windowsSnapshot(req.Windows)
 	case "link-snapshots":
 		result.Links = linkSnapshots(req.Evidence)
+	case "choose-identity":
+		if req.IdentityEvidence == nil {
+			err = errors.New("missing board identity evidence")
+			break
+		}
+		identity := chooseIdentity(*req.IdentityEvidence)
+		result.BoardIdentity = &identity
+	case "reconcile-attachments":
+		result.AttachmentPlan = reconcileAttachments(req.Attachments)
+	case "choose-attachment-archive":
+		if req.ArchiveEvidence == nil {
+			err = errors.New("missing attachment archive evidence")
+			break
+		}
+		result.AttachmentArchive = chooseAttachmentArchive(*req.ArchiveEvidence)
 	default:
 		err = errors.New("unsupported UART discovery request")
 	}

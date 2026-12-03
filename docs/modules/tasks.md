@@ -34,6 +34,13 @@ do not occupy a worker. Cancelling an already terminal task returns its existing
 record without changing its outcome. `cancel_requested=true` is a request flag,
 not evidence that execution stopped; inspect `state`.
 
+The packaged station's Go task component decides whether a request can enter the
+queue and allocates its task ID. The collector holds the current worker lock
+through the decision and saves the task, idempotency key and resource holds in
+the existing registry. An exact retry returns its existing task even when all
+workers are occupied. If the decision component is unavailable, new submissions
+fail before they reach an executor. The original task records stay accessible.
+
 ```sh
 python3 decklabctl.py --device riscv-118 task-start identify
 python3 decklabctl.py --device riscv-118 tasks

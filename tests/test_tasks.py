@@ -142,6 +142,8 @@ class TaskTests(unittest.TestCase):
         entered = threading.Event()
 
         def decide(_binary, payload):
+            if payload['event'] == 'admit':
+                return {'action': 'create', 'task_id': 'c' * 24}
             if payload['event'] == 'begin':
                 return {'state': 'running', 'outcome': 'not-issued', 'hold': 'keep'}
             raise ConnectionError('decision worker stopped')
@@ -161,6 +163,89 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(executions, [task['id']])
         self.assertEqual((saved['state'], saved['outcome']), ('failed', 'unknown'))
         self.assertIn('native task policy unavailable', saved['error'])
+
+    def test_native_admission_outage_keeps_original_requests_and_rejects_new_rows(self):
+        original = self.tasks.store.create('identify', 'agent', '', [TARGET], 'known-request', 'a' * 64)
+        from unittest.mock import Mock
+        adapter, maintenance = Mock(), Mock()
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=Path('/fixture/gateway')), \
+                patch('decklab_core.adb_native.decide_task_policy', side_effect=ConnectionError('worker stopped')):
+            for submit in (
+                    lambda: self.tasks.start('identify', 'agent', '', [TARGET], adapter,
+                        request_id='new-request-id', input_digest='b' * 64),
+                    lambda: self.tasks.start_board('flash', 'web', 'page', TARGET['serial'], adapter,
+                        request_id='board-request-id', input_digest='b' * 64, maintenance=maintenance)):
+                with self.assertRaisesRegex(TaskError, 'native task policy unavailable') as error:
+                    submit()
+                self.assertEqual(error.exception.status, 503)
+            self.assertEqual(self.tasks.store.find_request('agent', 'known-request', 'a' * 64), original)
+            self.assertEqual([task['id'] for task in self.tasks.store.list()], [original])
+        adapter.assert_not_called()
+        maintenance.admission.assert_not_called()
+        with self.store.lock:
+            self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM flash_resource_holds').fetchone()[0], 0)
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY'), 'set native gateway under test')
+    def test_native_admission_reserves_one_worker_and_same_task_id_through_replay(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from decklab_core.adb_native import decide_task_policy
+        from decklab_core.board_maintenance import maintenance_for
+        from decklab_core.models import Board
+
+        gateway = Path(os.environ['DECKLAB_TEST_NATIVE_GATEWAY']).resolve()
+        record = self.store.bind({'serial': 'SN-ONE'}, '', '')
+        maintenance = maintenance_for(SimpleNamespace(store=self.store, boards={'SN-ONE': Board(record)}))
+        entered, release = threading.Event(), threading.Event()
+        executions, admissions = [], []
+
+        def run(context):
+            executions.append(context.id)
+            entered.set()
+            release.wait(5)
+            maintenance.release(context.id, confirmed=True)
+            return {'done': True}
+
+        def decide(binary, payload):
+            response = decide_task_policy(binary, payload)
+            if payload['event'] == 'admit':
+                admissions.append(response)
+            return response
+
+        def submit(request='repeat-me', digest='a' * 64):
+            return self.tasks.start_board('flash', 'web', 'page', 'SN-ONE', run,
+                request_id=request, input_digest=digest, maintenance=maintenance)
+
+        with patch('decklab_core.native_binary.bundled_gateway', return_value=gateway), \
+                patch('decklab_core.adb_native.decide_task_policy', side_effect=decide), \
+                patch('decklab_core.tasks._source_task_admission', side_effect=AssertionError('source admission')):
+            try:
+                with ThreadPoolExecutor(max_workers=2) as clients:
+                    first, second = clients.submit(submit), clients.submit(submit)
+                    task = first.result(3)
+                    self.assertEqual(second.result(3)['id'], task['id'])
+                self.wait(entered)
+                self.assertEqual(executions, [task['id']])
+                self.assertEqual(admissions[:2], [{'action': 'create', 'task_id': task['id']},
+                                                {'action': 'replay', 'task_id': task['id']}])
+                with self.assertRaises(TaskError) as capacity:
+                    submit(request='different-request')
+                self.assertEqual(capacity.exception.status, 429)
+                with self.assertRaises(TaskError) as conflict:
+                    submit(digest='b' * 64)
+                self.assertEqual(conflict.exception.status, 409)
+                self.assertEqual(len(self.tasks.store.list()), 1)
+                self.assertEqual(maintenance.holds()[0]['task_id'], task['id'])
+            finally:
+                release.set()
+                self.assertTrue(self.tasks.close())
+            self.assertEqual(submit()['id'], task['id'])
+        reopened = Store(self.path)
+        try:
+            self.assertEqual(TaskStore(reopened).get(task['id'])['request_id'], 'repeat-me')
+            self.assertEqual(TaskStore(reopened).get(task['id'])['state'], 'completed')
+        finally:
+            reopened.close()
 
     def test_native_policy_outage_during_restart_keeps_existing_holds(self):
         task_id = self.tasks.store.create('ssh-command', 'agent', '', [TARGET])

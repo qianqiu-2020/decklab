@@ -8,14 +8,15 @@ import (
 )
 
 type request struct {
-	Event            string `json:"event"`
-	Kind             string `json:"kind"`
-	State            string `json:"state"`
-	Outcome          string `json:"outcome"`
-	TracksOutcome    bool   `json:"tracks_outcome"`
-	Cancelled        bool   `json:"cancelled"`
-	CleanupConfirmed *bool  `json:"cleanup_confirmed"`
-	Entered          bool   `json:"entered"`
+	Event            string             `json:"event"`
+	Kind             string             `json:"kind"`
+	State            string             `json:"state"`
+	Outcome          string             `json:"outcome"`
+	TracksOutcome    bool               `json:"tracks_outcome"`
+	Cancelled        bool               `json:"cancelled"`
+	CleanupConfirmed *bool              `json:"cleanup_confirmed"`
+	Entered          bool               `json:"entered"`
+	Admission        *admissionSnapshot `json:"admission"`
 }
 
 type decision struct {
@@ -93,6 +94,16 @@ func Evaluate(payload json.RawMessage) ([]byte, error) {
 	var req request
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, errors.New("invalid task policy snapshot")
+	}
+	if req.Event == "admit" {
+		if req.Admission == nil {
+			return nil, errors.New("missing task admission snapshot")
+		}
+		result, err := admit(*req.Admission)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
 	}
 	result, err := decide(req)
 	if err != nil {

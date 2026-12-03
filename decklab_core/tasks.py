@@ -22,6 +22,7 @@ from .api_contract import FILE_TRANSFER_CHANNELS, OUTCOMES
 
 _OUTCOME_FIELD = '_task_outcome'
 FILE_TRANSFER_TASK_KINDS = ('file-copy', 'file-upload', 'file-download')
+TASK_ID = re.compile(r'[0-9a-f]{24}')
 DISCRETE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy', 'file-upload',
                        'file-download', 'hardware-reset', 'hardware-power-on',
                        'hardware-power-off', 'hardware-enter-download', 'hardware-flash')
@@ -40,6 +41,14 @@ class TaskCancelled(Exception):
 class TaskPolicyUnavailable(TaskError):
     def __init__(self):
         super().__init__('native task policy unavailable', 503)
+
+
+def _task_identifier(value):
+    if value is None:
+        return secrets.token_hex(12)
+    if not isinstance(value, str) or not TASK_ID.fullmatch(value):
+        raise TaskError('invalid task ID')
+    return value
 
 
 def _source_task_decision(event, kind, outcome, cleanup, tracks, cancelled, entered):
@@ -74,17 +83,10 @@ def _source_task_decision(event, kind, outcome, cleanup, tracks, cancelled, ente
     return {'state': state, 'outcome': outcome, 'hold': hold}
 
 
-def _task_decision(event, row, result, *, tracks=False, cancelled=False, entered=False):
+def _native_task_policy(payload):
     from .adb_native import decide_task_policy
     from .native_binary import bundled_gateway
 
-    result = result if isinstance(result, dict) else {}
-    outcome = result.get(_OUTCOME_FIELD)
-    if outcome not in OUTCOMES:
-        outcome = 'unknown'
-    cleanup = result.get('cleanup_confirmed')
-    if type(cleanup) is not bool:
-        cleanup = None
     try:
         binary = bundled_gateway()
     except RuntimeError as error:
@@ -92,22 +94,75 @@ def _task_decision(event, row, result, *, tracks=False, cancelled=False, entered
     if binary is None:
         if getattr(sys, 'frozen', False) or (Path(__file__).resolve().parents[1] / 'installation.json').is_file():
             raise TaskPolicyUnavailable()
-        return _source_task_decision(event, row['kind'], outcome, cleanup, tracks, cancelled, entered)
+        return None
     try:
-        decision = decide_task_policy(binary, {
-            'event': event, 'kind': row['kind'], 'state': row['state'], 'outcome': outcome,
-            'cleanup_confirmed': cleanup, 'tracks_outcome': tracks, 'cancelled': cancelled, 'entered': entered,
-        })
+        decision = decide_task_policy(binary, payload)
     except (OSError, RuntimeError, ValueError) as error:
         raise TaskPolicyUnavailable() from error
+    if not isinstance(decision, dict):
+        raise TaskPolicyUnavailable()
+    return decision
+
+
+def _task_decision(event, row, result, *, tracks=False, cancelled=False, entered=False):
+    result = result if isinstance(result, dict) else {}
+    outcome = result.get(_OUTCOME_FIELD)
+    if outcome not in OUTCOMES:
+        outcome = 'unknown'
+    cleanup = result.get('cleanup_confirmed')
+    if type(cleanup) is not bool:
+        cleanup = None
+    decision = _native_task_policy({
+        'event': event, 'kind': row['kind'], 'state': row['state'], 'outcome': outcome,
+        'cleanup_confirmed': cleanup, 'tracks_outcome': tracks, 'cancelled': cancelled, 'entered': entered,
+    })
+    if decision is None:
+        return _source_task_decision(event, row['kind'], outcome, cleanup, tracks, cancelled, entered)
     states = {'begin': ('running',), 'complete': ('completed',), 'fail': ('failed', 'cancelled'),
               'restart': ('interrupted',), 'cleanup': ('',)}
     holds = {'restart': ('keep', 'release', 'restore'), 'cleanup': ('keep', 'release')}
-    if (not isinstance(decision, dict) or set(decision) != {'state', 'outcome', 'hold'}
+    if (set(decision) != {'state', 'outcome', 'hold'}
             or decision['state'] not in states[event] or decision['outcome'] not in OUTCOMES
             or decision['hold'] not in holds.get(event, ('keep',))):
         raise TaskPolicyUnavailable()
     return decision
+
+
+def _source_task_admission(active, limit, closing, previous, input_digest):
+    if previous is not None:
+        if hmac.compare_digest(previous['input_digest'], input_digest):
+            return 'replay', previous['task_id']
+        return 'conflict', ''
+    if closing:
+        return 'stopping', ''
+    if active >= limit:
+        return 'busy', ''
+    return 'create', secrets.token_hex(12)
+
+
+def _task_admission(active, limit, closing, previous, input_digest):
+    evidence = {'active': active, 'limit': limit, 'closing': closing,
+                'existing_id': previous['task_id'] if previous is not None else '',
+                'existing_digest': previous['input_digest'] if previous is not None else '',
+                'submitted_digest': input_digest or ''}
+    decision = _native_task_policy({'event': 'admit', 'admission': evidence})
+    if decision is None:
+        action, task_id = _source_task_admission(active, limit, closing, previous, input_digest)
+    else:
+        action, task_id = decision.get('action'), decision.get('task_id')
+        choices = ('conflict', 'replay') if previous is not None else ('create', 'stopping', 'busy')
+        if (set(decision) != {'action', 'task_id'} or action not in choices or not isinstance(task_id, str)
+                or (action in ('replay', 'create') and not TASK_ID.fullmatch(task_id))
+                or (action == 'replay' and task_id != evidence['existing_id'])
+                or (action not in ('replay', 'create') and task_id)):
+            raise TaskPolicyUnavailable()
+    if action == 'conflict':
+        raise TaskError('flash request ID was already used with different input', 409)
+    if action == 'stopping':
+        raise TaskError('collector is stopping', 503)
+    if action == 'busy':
+        raise TaskError('too many active tasks', 429)
+    return action, task_id
 
 
 def _check_result_fields(value):
@@ -253,17 +308,20 @@ class TaskStore:
         except (OSError, ValueError):
             raise TaskError('private task request key is unavailable or not owner-only', 503) from None
 
+    def _saved_request(self, actor, request_id):
+        with self.store.lock:
+            return self.store.db.execute('SELECT input_digest,task_id FROM flash_requests '
+                                         'WHERE actor=? AND request_id=?', (actor, request_id)).fetchone()
+
     def find_request(self, actor, request_id, input_digest=None):
         from .flash_store import validate_request
         validate_request(request_id, input_digest if input_digest is not None else '0' * 64)
-        with self.store.lock:
-            row = self.store.db.execute('SELECT input_digest,task_id FROM flash_requests '
-                                        'WHERE actor=? AND request_id=?', (actor, request_id)).fetchone()
+        row = self._saved_request(actor, request_id)
         if row is not None and input_digest is not None and not hmac.compare_digest(row['input_digest'], input_digest):
             raise TaskError('task request ID was already used with different input', 409)
         return row['task_id'] if row else None
 
-    def create(self, kind, actor, client_id, targets, request_id=None, input_digest=None, flash_target=None):
+    def create(self, kind, actor, client_id, targets, request_id=None, input_digest=None, flash_target=None, *, task_id=None):
         if not all(isinstance(value, str) and value and len(value) <= 80 for value in (kind, actor)):
             raise TaskError('invalid task kind or actor')
         if not isinstance(client_id, str) or len(client_id) > 80:
@@ -279,7 +337,7 @@ class TaskStore:
                     or not isinstance(connection, str) or not connection or len(connection) > 80):
                 raise TaskError('invalid task identity')
             normalized.add((serial, connection))
-        task_id, now = secrets.token_hex(12), time.time()
+        task_id, now = _task_identifier(task_id), time.time()
         with self.store.lock, self.store.db:
             if request_id is not None:
                 from .flash_store import validate_request
@@ -306,7 +364,7 @@ class TaskStore:
 
     def create_board(self, kind, actor, client_id, serial, request_id, input_digest,
                      details, resources, connection_id=None, *, initial_state='queued',
-                     resource_state='active', error='', target_id=None, target_generation=None):
+                     resource_state='active', error='', target_id=None, target_generation=None, task_id=None):
         """Atomically bind one execution, idempotency key and durable resource holds."""
         from .flash_store import encode_document, validate_request
         validate_request(request_id, input_digest)
@@ -331,7 +389,7 @@ class TaskStore:
                 or not isinstance(error, str) or len(error) > 2048):
             raise TaskError('invalid board task initial state')
         encoded = encode_document(details)
-        task_id, now = secrets.token_hex(12), time.time()
+        task_id, now = _task_identifier(task_id), time.time()
         with self.store.lock, self.store.db:
             if serial and self.store.db.execute('SELECT serial FROM boards WHERE serial=?', (serial,)).fetchone() is None:
                 raise TaskError('flash board is not registered', 404)
@@ -360,7 +418,7 @@ class TaskStore:
         return task_id
 
     def get(self, task_id):
-        if not isinstance(task_id, str) or not re.fullmatch(r'[0-9a-f]{24}', task_id):
+        if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
             raise TaskError('task not found', 404)
         with self.store.lock:
             row = self.store.db.execute('SELECT * FROM tasks WHERE id=?', (task_id,)).fetchone()
@@ -818,23 +876,29 @@ class TaskManager:
         hook = getattr(self, 'execution_runner', None)
         return hook(run, actor, client_id) if hook is not None else run
 
+    def _admit(self, actor, request_id, input_digest, *, require_request=False):
+        previous = None
+        if require_request or request_id is not None:
+            from .flash_store import validate_request
+            validate_request(request_id, input_digest)
+            previous = self.store._saved_request(actor, request_id)
+        else:
+            input_digest = None
+        action, task_id = _task_admission(len(self._active), self.max_active, self._closing, previous, input_digest)
+        self._check_actor(actor)
+        return action, task_id
+
     def start(self, kind, actor, client_id, targets, run, *, request_id=None, input_digest=None,
               tracks_outcome=False, flash_target=None):
         if not callable(run):
             raise TaskError('task runner must be callable')
         with self._lock:
             self._check_actor(actor)
-            if request_id is not None:
-                from .flash_store import FlashStore
-                previous = FlashStore(self.store.store).find_request(actor, request_id, input_digest)
-                if previous is not None:
-                    return self.store.get(previous)
-            if self._closing:
-                raise TaskError('collector is stopping', 503)
-            if len(self._active) >= self.max_active:
-                raise TaskError('too many active tasks', 429)
+            action, task_id = self._admit(actor, request_id, input_digest)
+            if action == 'replay':
+                return self.store.get(task_id)
             run = self._execution_runner(run, actor, client_id)
-            task_id = self.store.create(kind, actor, client_id, targets, request_id, input_digest, flash_target)
+            self.store.create(kind, actor, client_id, targets, request_id, input_digest, flash_target, task_id=task_id)
             context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
             worker = threading.Thread(target=self._run, args=(context, run), daemon=True)
             self._active[task_id] = (context, worker)
@@ -849,19 +913,13 @@ class TaskManager:
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False):
-        from .flash_store import FlashStore
         if not callable(run) or maintenance is None:
             raise TaskError('board task requires a runner and maintenance coordinator')
-        flashes = FlashStore(self.store.store)
         with self._lock:
             self._check_actor(actor)
-            previous = flashes.find_request(actor, request_id, input_digest)
-            if previous is not None:
-                return self.store.get(previous)
-            if self._closing:
-                raise TaskError('collector is stopping', 503)
-            if len(self._active) >= self.max_active:
-                raise TaskError('too many active tasks', 429)
+            action, task_id = self._admit(actor, request_id, input_digest, require_request=True)
+            if action == 'replay':
+                return self.store.get(task_id)
             run = self._execution_runner(run, actor, client_id)
             if kind == 'team-plan':
                 admission = maintenance.team_plan_admission(serial, actor, client_id)
@@ -870,9 +928,9 @@ class TaskManager:
             else:
                 admission = maintenance.admission(serial, resources, actor, client_id)
             with admission as selected:
-                task_id = self.store.create_board(kind, actor, client_id, serial, request_id, input_digest,
+                self.store.create_board(kind, actor, client_id, serial, request_id, input_digest,
                     details if details is not None else {}, selected, connection_id,
-                    target_id=target_id, target_generation=target_generation)
+                    target_id=target_id, target_generation=target_generation, task_id=task_id)
             context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
             worker = threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True)
             self._active[task_id] = (context, worker)

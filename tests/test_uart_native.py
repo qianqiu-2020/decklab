@@ -1,11 +1,13 @@
 """Collector integration with a real Go worker and read-only UART fixtures."""
 from pathlib import Path
+import itertools
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -108,3 +110,219 @@ class NativeUartTests(unittest.TestCase):
                     self.assertEqual(result['links'], expected)
                     self.assertEqual(result['connection_id'], fixture.device.connection_id)
                 fixture.probe.assert_not_called()
+
+    def test_projection_matches_existing_capabilities_across_batches_and_roles(self):
+        from decklab_core.board_links import board_links_many
+        from test_board_links import BoardLinksTests
+
+        fixture = BoardLinksTests()
+        fixture.setUp()
+        fixture.manager.store.has_conflict = lambda serial: int(serial.rsplit('-', 1)[-1]) % 7 == 0
+        observations = []
+        states = ('verified', 'registered', 'last_verified', 'ambiguous', '')
+        for number in range(129):
+            serial = 'SAMPLE-' + str(number)
+            if number % 5 == 1:
+                fixture.book.boards[serial] = {}
+            wiring = {'serial': {'path': '1-2'}, 'adb': {'state': states[number % 5], 'path': '2-3'},
+                      'flash': {'state': states[number // 2 % 5], 'path': '3-4'}}
+            snapshot = {'serial': serial if number % 19 else '', 'alive': number % 3 != 1,
+                        'last_dev': 'tty-fixture' if number % 2 else '', 'usb_wiring': wiring,
+                        'identity_error': 'fixture' if number % 11 == 0 else '',
+                        'info': {'ips': ['eth0 192.0.2.2/24'] if number % 2 else [], 'sshd': 'active'},
+                        'ssh_settings': {'saved': number % 4 == 0}}
+            sessions = {'fixture': SimpleNamespace(kind='ssh', closed=False, fd=1)} if number % 13 == 0 else {}
+            observations.append((SimpleNamespace(sessions_lock=threading.RLock(), ssh_sessions=sessions), snapshot))
+        for actor in ('web', 'agent:fixture'):
+            with patch.object(uart_native, 'bundled_gateway', return_value=None):
+                expected = board_links_many(fixture.manager, observations, actor, fixture.book)
+            with patch.object(self.worker, 'request', wraps=self.worker.request) as request:
+                native = board_links_many(fixture.manager, observations, actor, fixture.book)
+            self.assertEqual(native, expected)
+            self.assertEqual([len(call.args[1]['evidence']) for call in request.call_args_list], [64, 64, 1])
+
+    def test_native_board_identity_matches_existing_precedence_and_errors(self):
+        from decklab_core.identity import select_identity
+        from decklab_core.storage import IdentityError
+
+        observed = [
+            {}, {'serial': ' 0123456789ABCDEF ', 'soc_serial': '芯片-01'},
+            {'serial': 'SAMPLE-01', 'uboot_version': 'U-Boot fixture', 'eeprom_serial': 'SAMPLE-EEPROM'},
+            {'serial': 'SAMPLE-01', 'soc_serial': '0061020304050607', 'soc_family': 'spacemit socs', 'soc_id': 'K1-6370'},
+            {'serial': 'Aİ', 'soc_serial': 'ai\u0307'},
+            {'serial': 'SAMPLE-01', 'boot_marker': 'boot-8f0d2391-fc93-4ed2-bc41-6f6d4f2fef66'},
+            {'serial': 'SAMPLE-01', 'eeprom_serial': 'bad\tEEPROM', 'soc_serial': '007FFFFFFFFFFFFF',
+             'soc_family': 'spacemit socs', 'soc_id': 'K1-6370'},
+        ]
+
+        def outcome(fields, flags):
+            try:
+                return select_identity(fields, *flags)
+            except IdentityError as error:
+                return str(error)
+
+        for fields in observed:
+            for flags in itertools.product((False, True), repeat=5):
+                with patch.object(uart_native, 'bundled_gateway', return_value=None):
+                    expected = outcome(fields, flags)
+                self.assertEqual(outcome(fields, flags), expected, (fields, flags))
+
+    def test_native_identification_persists_the_original_archive_and_conflict(self):
+        from decklab_core.storage import IdentityError, Store
+
+        with tempfile.TemporaryDirectory() as root, patch('decklab_core.device.LOG_ROOT', root), \
+                patch.object(devices, 'LOG_ROOT', root), \
+                patch('decklab_core.identity._source_identity', side_effect=AssertionError('used Python identity')):
+            registry = Path(root) / 'registry.sqlite3'
+            store = Store(str(registry))
+            manager = devices.Manager(store)
+            try:
+                one = devices.Device('port-one', '/fixture/tty-one', manager)
+                one.present = True
+                manager.devices[one.by_path] = one
+                one.append(b'fixture console output\n')
+                manager.identify(one, {'serial': 'FIRMWARE', 'eeprom_serial': 'BOARD-FIXTURE', 'hostname': 'fixture'})
+                one.close_log()
+                self.assertEqual(one.serial, 'BOARD-FIXTURE')
+                self.assertEqual(one.record['info']['serial_source'], 'eeprom-onie')
+                self.assertEqual(Path(one.stable_dir()).name, 'BOARD-FIXTURE')
+
+                two = devices.Device('port-two', '/fixture/tty-two', manager)
+                two.present = True
+                manager.devices[two.by_path] = two
+                with patch.object(self.worker, 'request', side_effect=uart_native.UartDiscoveryError('native unavailable')):
+                    with self.assertRaises(uart_native.UartDiscoveryError):
+                        manager.identify(two, {'serial': 'OTHER-BOARD'})
+                self.assertIsNone(store.get('OTHER-BOARD'))
+                self.assertFalse(two.serial)
+                with self.assertRaisesRegex(IdentityError, '另一个串口'):
+                    manager.identify(two, {'eeprom_serial': 'BOARD-FIXTURE'})
+                self.assertFalse(two.serial)
+                self.assertIs(manager.boards['BOARD-FIXTURE'].connection, one)
+            finally:
+                manager.close()
+                store.close()
+
+            restored = Store(str(registry))
+            try:
+                self.assertEqual(restored.get('BOARD-FIXTURE')['info']['identity_status'], 'confirmed')
+                self.assertTrue(restored.has_conflict('BOARD-FIXTURE'))
+                archives = (Path(root) / 'BOARD-FIXTURE').glob('*.log')
+                self.assertTrue(any(b'fixture console output' in path.read_bytes() for path in archives))
+            finally:
+                restored.close()
+
+    def test_native_reconciliation_does_not_replace_a_live_reader(self):
+        from decklab_core.storage import Store
+
+        with tempfile.TemporaryDirectory() as root, patch('decklab_core.device.LOG_ROOT', root), \
+                patch.object(devices, 'LOG_ROOT', root), \
+                patch.object(devices, '_source_attachment_plan', side_effect=AssertionError('used Python plan')), \
+                patch.object(devices, '_source_archive_choice', side_effect=AssertionError('used Python archive')):
+            store = Store(str(Path(root) / 'registry.sqlite3'))
+            manager = devices.Manager(store)
+            finished = threading.Event()
+            reader = threading.Thread(target=finished.wait, daemon=True)
+            try:
+                port = 'fixture-host-port'
+                previous = devices.Device(port, '/fixture/tty-before', manager)
+                previous.identity = (2, 3, 4)
+                previous.present = True
+                manager.devices[port] = previous
+                manager.identify(previous, {'serial': 'BOARD-OLD', 'hostname': 'fixture'})
+                previous.thread = reader
+                reader.start()
+                candidate = {port: ('/fixture/tty-after', (2, 5, 4))}
+                with patch.object(manager, '_discover', return_value=candidate), patch.object(manager, '_capture') as capture:
+                    with patch.object(self.worker, 'request', side_effect=uart_native.UartDiscoveryError('native unavailable')):
+                        with self.assertRaises(uart_native.UartDiscoveryError):
+                            manager.scan()
+                    self.assertTrue(previous.present)
+                    self.assertFalse(previous.stop.is_set())
+                    self.assertIs(manager.devices[port], previous)
+                    manager.scan()
+                    self.assertTrue(previous.stop.is_set())
+                    self.assertIs(manager.devices[port], previous)
+                    capture.assert_not_called()
+                    finished.set()
+                    reader.join(2)
+                    manager.scan()
+                replacement = manager.devices[port]
+                replacement.thread.join(2)
+                capture.assert_called_once_with(replacement)
+                self.assertNotEqual(replacement.connection_id, previous.connection_id)
+                self.assertEqual(replacement.serial, previous.serial)
+                self.assertIs(replacement._sessions, previous._sessions)
+                self.assertEqual(replacement.stable_dir(), previous.stable_dir())
+            finally:
+                finished.set()
+                if reader.is_alive():
+                    reader.join(2)
+                manager.close()
+                store.close()
+
+    def test_native_archive_failure_preserves_handoff_until_attachment_is_created(self):
+        from decklab_core.storage import Store
+
+        with tempfile.TemporaryDirectory() as root, patch('decklab_core.device.LOG_ROOT', root), \
+                patch.object(devices, 'LOG_ROOT', root):
+            store = Store(str(Path(root) / 'registry.sqlite3'))
+            key, dev, serial, identity = 'fixture-path', '/fixture/tty0', 'KNOWN-BOARD', (2, 3, 4)
+            store.bind({'serial': serial}, key, dev)
+            handoff = {'by_path': key, 'dev': dev, 'serial': serial, 'identity': list(identity)}
+            manager = devices.Manager(store, [handoff])
+            exchange = self.worker.request
+
+            def fail_archive(binary, document):
+                if document['mode'] == 'choose-attachment-archive':
+                    raise uart_native.UartDiscoveryError('native archive unavailable')
+                return exchange(binary, document)
+
+            try:
+                with patch.object(manager, '_discover', return_value={key: (dev, identity)}), \
+                        patch.object(manager, '_capture') as capture:
+                    with patch.object(self.worker, 'request', side_effect=fail_archive):
+                        with self.assertRaises(uart_native.UartDiscoveryError):
+                            manager.scan()
+                    self.assertEqual(manager.handoff[key], handoff)
+                    self.assertNotIn(key, manager.devices)
+                    capture.assert_not_called()
+                    manager.scan()
+                self.assertEqual(manager.devices[key].serial, serial)
+                self.assertFalse(manager.handoff)
+            finally:
+                manager.close()
+                store.close()
+
+    def test_installed_gateway_absence_cannot_fall_back_to_python(self):
+        folder = Path(self.directory.name)
+        (folder / 'installation.json').write_text('{}', encoding='utf-8')
+        anchor = folder / 'decklab_core'
+        anchor.mkdir()
+        with patch.object(uart_native, 'bundled_gateway', return_value=None), \
+                patch.object(uart_native, '__file__', str(anchor / 'uart_native.py')):
+            with self.assertRaisesRegex(uart_native.UartDiscoveryError, '安装目录缺少'):
+                uart_native.station_gateway()
+
+    def test_native_scan_discards_a_plan_if_the_previous_reader_stops(self):
+        manager = devices.Manager()
+        self.addCleanup(manager.close)
+        key, dev, identity = 'fixture-path', '/fixture/tty0', (2, 3, 4)
+        previous = devices.Device(key, dev, manager)
+        previous.identity = identity
+        previous.present = True
+        manager.devices[key] = previous
+        exchange = self.worker.request
+
+        def late_stop(binary, document):
+            result = exchange(binary, document)
+            if document['mode'] == 'reconcile-attachments':
+                previous.stop.set()
+            return result
+
+        with patch.object(manager, '_discover', return_value={key: (dev, identity)}), \
+                patch.object(manager, '_capture') as capture, patch.object(self.worker, 'request', side_effect=late_stop):
+            manager.scan()
+        self.assertIs(manager.devices[key], previous)
+        self.assertTrue(previous.stop.is_set())
+        capture.assert_not_called()

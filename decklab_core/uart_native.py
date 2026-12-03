@@ -2,7 +2,9 @@
 import atexit
 import json
 import os
+from pathlib import Path
 import subprocess
+import sys
 import threading
 
 from .native_binary import bundled_gateway
@@ -82,9 +84,12 @@ atexit.register(_worker.close)
 
 def station_gateway():
     try:
-        return bundled_gateway()
+        binary = bundled_gateway()
     except RuntimeError:
         raise UartDiscoveryError('本机设备发现组件不可执行') from None
+    if binary is None and (getattr(sys, 'frozen', False) or (Path(__file__).resolve().parents[1] / 'installation.json').is_file()):
+        raise UartDiscoveryError('安装目录缺少本机设备发现组件')
+    return binary
 
 
 def _exchange(binary, document):
@@ -117,6 +122,43 @@ def linux_matches(directory, key, identity):
         return False
     result = _request(mode='linux-match', directory=os.path.abspath(directory), key=key, identity=identity)
     return None if result is None else result['matches']
+
+
+def choose_board_identity(binary, evidence):
+    result = _exchange(binary, {'mode': 'choose-identity', 'identity_evidence': evidence}).get('board_identity')
+    if not isinstance(result, dict):
+        raise UartDiscoveryError('本机设备组件没有返回板卡身份')
+    return result
+
+
+def reconcile_attachments(binary, observations):
+    decisions = {}
+    for offset in range(0, len(observations), 64):
+        batch = observations[offset:offset + 64]
+        result = _exchange(binary, {'mode': 'reconcile-attachments', 'attachments': batch}).get('attachment_plan')
+        if not isinstance(result, list) or len(result) != len(batch):
+            raise UartDiscoveryError('本机设备组件返回的串口协调记录不完整')
+        for evidence, step in zip(batch, result):
+            if evidence['found'] is None:
+                choices = ('none',)
+            elif evidence['existing'] is None:
+                choices = ('create',)
+            else:
+                choices = ('replace', 'reuse')
+            if (not isinstance(step, dict) or set(step) != {'key', 'retire', 'next'}
+                    or step['key'] != evidence['key'] or type(step['retire']) is not bool
+                    or step['retire'] and (evidence['existing'] is None or step['next'] == 'reuse')
+                    or step['next'] not in choices):
+                raise UartDiscoveryError('本机设备组件返回的串口协调记录无效')
+            decisions[step['key']] = (step['retire'], step['next'])
+    return decisions
+
+
+def choose_attachment_archive(binary, evidence):
+    choice = _exchange(binary, {'mode': 'choose-attachment-archive', 'archive_evidence': evidence}).get('attachment_archive')
+    if choice not in ('previous', 'handoff', 'unidentified'):
+        raise UartDiscoveryError('本机设备组件未确认新连接的档案')
+    return choice
 
 
 def link_snapshots(binary, evidence):

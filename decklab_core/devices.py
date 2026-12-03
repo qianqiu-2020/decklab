@@ -32,6 +32,31 @@ from .hardware import HardwareBook
 from .serial_relay import is_reserved
 from . import uart_native
 
+
+def _source_attachment_plan(observations):
+    plan = {}
+    for row in observations:
+        old, found = row['existing'], row['found']
+        retire = old is not None and old != found
+        if found is None:
+            action = 'none'
+        elif old is None:
+            action = 'create'
+        else:
+            action = 'replace' if retire or row['stopped'] else 'reuse'
+        plan[row['key']] = (retire, action)
+    return plan
+
+
+def _source_archive_choice(evidence):
+    if not evidence['armed']:
+        if evidence['previous_record'] and not evidence['previous_busy'] and not evidence['previous_conflict']:
+            return 'previous'
+        if evidence['registry_available'] and evidence['handoff_matches']:
+            return 'handoff'
+    return 'unidentified'
+
+
 class Manager:
     """设备发现 + 每个实际 tty 一个采集线程;旧线程退出后才转移所有权。"""
 
@@ -529,6 +554,40 @@ class Manager:
         except OSError:
             return False
 
+    @staticmethod
+    def _attachment_plan(existing, found, gateway):
+        candidates = []
+        for key in dict.fromkeys((*existing, *found)):
+            previous, observed = existing.get(key), found.get(key)
+            candidates.append({'key': key, 'stopped': bool(previous and previous.stop.is_set()),
+                'existing': {'device': previous.dev, 'identity': previous.identity} if previous else None,
+                'found': {'device': observed[0], 'identity': observed[1]} if observed else None})
+        if gateway is not None:
+            return uart_native.reconcile_attachments(gateway, candidates)
+        return _source_attachment_plan(candidates)
+
+    def _attachment_archive(self, gateway, key, previous, dev, identity, armed):
+        # Read and apply the archive decision under the manager lock. A new
+        # connection or an explicit swap cannot interleave with this selection.
+        record = previous.record if previous else None
+        board = self.boards.get(previous.serial) if record and previous.serial else None
+        active = board.connection if board else None
+        busy = bool(active is not None and active is not previous and active.present)
+        conflict = bool(record and not armed and not busy and self.store and self.store.has_conflict(previous.serial))
+        entry = self.handoff.get(key)
+        matches = bool(entry and self.store and not armed and self._handoff_matches(entry, dev, identity))
+        evidence = {'armed': armed, 'previous_record': bool(record), 'previous_busy': busy,
+                    'previous_conflict': conflict, 'handoff_matches': matches, 'registry_available': bool(self.store)}
+        choice = (uart_native.choose_attachment_archive(gateway, evidence) if gateway is not None
+                  else _source_archive_choice(evidence))
+        if choice == 'previous':
+            if not record or armed or busy or conflict:
+                raise uart_native.UartDiscoveryError('本机设备组件返回的串口历史档案无效')
+            return record, None
+        if choice == 'handoff' and not matches:
+            raise uart_native.UartDiscoveryError('本机设备组件没有核实串口交接档案')
+        return (self.store.get(entry['serial']) if choice == 'handoff' else None), entry
+
     def scan(self):
         with self.scan_lock:
             if self.stopping.is_set():
@@ -537,26 +596,37 @@ class Manager:
             reserved = self.hardware.control_ports()
             if reserved:
                 found = {key: row for key, row in found.items() if not is_reserved(row[0], reserved)}
+            gateway = uart_native.station_gateway()
             with self.lock:
                 existing = dict(self.devices)
+            plan = self._attachment_plan(existing, found, gateway)
+            if self.stopping.is_set():
+                return {}
             stopping = []
-            for key, d in existing.items():
-                if found.get(key) != (d.dev, d.identity):
-                    d.present = False
-                    d.stop.set()
-                    if d.thread and d.thread.is_alive():
-                        stopping.append(d.thread)
+            with self.lock:
+                for key, d in existing.items():
+                    if plan[key][0] and self.devices.get(key) is d:
+                        d.present = False
+                        d.stop.set()
+                        if d.thread and d.thread.is_alive():
+                            stopping.append(d.thread)
             for thread in stopping:
                 thread.join(timeout=0.1)
             # 不能直接改 d.dev 让旧线程重开被复用的 ttyUSB;必须先等 close/finally 完成。
             if any(thread.is_alive() for thread in stopping):
                 return {key: value[0] for key, value in found.items()}
             for key, (dev, identity) in found.items():
+                if self.stopping.is_set():
+                    return {}
+                _, action = plan[key]
                 with self.lock:
                     d = self.devices.get(key)
-                if d is not None and d.capture_paused.is_set():
+                if d is not existing.get(key) or d is not None and d.capture_paused.is_set():
                     continue
-                if d is not None and (d.stop.is_set() or d.identity != identity):
+                if action == 'reuse' and (d.stop.is_set() or (d.dev, d.identity) != (dev, identity)):
+                    # The old generation changed while the plan was in flight.
+                    continue
+                if action == 'replace':
                     if d.thread and d.thread.is_alive():
                         continue
                     if not d.operation_lock.acquire(blocking=False):
@@ -564,23 +634,11 @@ class Manager:
                     d.operation_lock.release()
                     d.present = False
                     d = None
-                if d is None:
+                if action in ('create', 'replace'):
                     with self.lock:
-                        record = None
-                        entry = None
                         previous = existing.get(key)
                         armed = self.armed_paths.get(key, 0) >= time.monotonic()
-                        board = self.boards.get(previous.serial) if previous and previous.serial else None
-                        active_board = board.connection if board else None
-                        if (previous and previous.record and not armed
-                                and (active_board is previous or active_board is None or not active_board.present)
-                                and not (self.store and self.store.has_conflict(previous.serial))):
-                            record = previous.record
-                        else:
-                            entry = self.handoff.pop(key, None)
-                            if (entry and self._handoff_matches(entry, dev, identity)
-                                    and self.store and not armed):
-                                record = self.store.get(entry['serial'])
+                        record, entry = self._attachment_archive(gateway, key, previous, dev, identity, armed)
                         board = self.boards.get(record['serial']) if record else None
                         d = Device(key, dev, self if self.store else None, record, board=board)
                         snapshot = entry.get('terminal_snapshot') if entry and record else None
@@ -602,11 +660,15 @@ class Manager:
                         else:
                             self.armed_paths.pop(key, None)
                         self.devices[key] = d
+                        if entry is not None:
+                            self.handoff.pop(key, None)
                 if d.thread and d.thread.is_alive():
                     continue
                 if not d.operation_lock.acquire(blocking=False):
                     continue
                 try:
+                    if self.stopping.is_set() or action == 'reuse' and d.stop.is_set():
+                        continue
                     if d.identity != identity:
                         d.probe_info = dict(d.record['info']) if d.record else {}
                         d.hostname = d.probe_info.get('hostname', '')
