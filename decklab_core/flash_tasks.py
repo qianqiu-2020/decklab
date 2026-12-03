@@ -1401,6 +1401,7 @@ class FlashActions:
                 ram_boot = (task.get('flash') or {}).get('native_ram_boot') == 'native-ready-ram-boot-v1'
                 streaming = (task.get('flash') or {}).get('native_stream') == 'native-url-stream-v1'
                 eeprom = (task.get('flash') or {}).get('native_eeprom') == 'native-flash-eeprom-read-v1'
+                priority = (task.get('flash') or {}).get('native_priority') == 'native-boot-priority-v1'
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
                                    attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
@@ -1415,6 +1416,8 @@ class FlashActions:
                         result = registry_owner.flash_prepare(action, **options)
                     elif eeprom:
                         result = registry_owner.flash_eeprom('recover', **options)
+                    elif priority:
+                        result = registry_owner.flash_prepare('priority-recover', **options)
                     else:
                         registry_owner.flash_probe('recover', **options)
                         result = {}
@@ -1565,6 +1568,9 @@ class FlashActions:
             request_id = payload.get('request_id')
             if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{8,100}', request_id):
                 raise TaskError('invalid EEPROM request ID')
+            if getattr(self.manager.tasks, 'registry_owner', None) is not None:
+                from .native_boot_priority import start
+                return start(self, payload, actor)
             task_id = payload.get('id')
             task = self._owned_task(task_id, actor, payload.get('serial'))
             self._device(None, payload, actor, require_present=False)

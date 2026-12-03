@@ -1,4 +1,4 @@
-// EEPROM identity uses a physical USB attachment. Boot order uses the active storage inspection task.
+// EEPROM actions use the selected physical USB attachment and its recorded state.
 (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
@@ -8,14 +8,17 @@
   type Field = 'mac' | 'serial';
   type IdentityAction = 'eeprom-read' | 'eeprom-save';
   interface USB {port_path?: number[]}
-  interface Board {target_id?: string; target_generation?: string; usb?: USB; present?: boolean; serial?: string}
+  interface Board {target_id?: string; target_generation?: string; usb?: USB; present?: boolean; serial?: string;
+    priorityInventory?: Task}
   interface Reading {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
   interface ReadTask {id: string}
   interface PendingIdentity {request: string; target: string; generation: string; port?: string;
     action: IdentityAction; field: Field; value: string}
   interface Priority {state: string; verify_result?: string}
-  interface Task {id: string; state: string; flash?: {resolved_serial?: string; boot_priority_change?: Priority;
-    recovery_required?: boolean; storage_inventory?: {priority_source?: string; boot_priority_editable?: boolean}}}
+  interface Task {id: string; state: string; result?: {target_generation?: string};
+    flash?: {resolved_serial?: string; native_prepare?: string; native_priority?: string; source_inventory_task_id?: string;
+      target_id?: string; boot_priority_change?: Priority; recovery_required?: boolean;
+      storage_inventory?: {priority_source?: string; boot_priority_editable?: boolean}}}
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
     identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; selecting: boolean}
   interface Options {
@@ -31,7 +34,7 @@
     status(message: string, failed?: boolean): void;
     client: {
       request(route: '/api/flash-target', payload: object): Promise<{task: ReadTask}>;
-      request(route: `/api/task?${string}`): Promise<{task: ReadTask}>;
+      request(route: `/api/task?${string}`): Promise<{task: Task; change?: Priority}>;
       request(route: '/api/flash-selection', payload: object): Promise<{task?: Task; change?: Priority}>;
       watch(task: ReadTask, context: {key: string}, update: null, current: () => boolean): Promise<Reading | null>;
     };
@@ -59,13 +62,15 @@
         h('span',{id:'fl-identity-hint',class:'log-note',role:'status',hidden:!p.hint},tr(p.hint))),
       h('p',{id:'fl-identity-status',class:'log-note',role:'status'},p.note));
   }
-  interface BootProps {disabled: boolean; value: string; saved: string; note: string; change(): void; save(): void}
+  interface BootProps {disabled: boolean; value: string; saved: string; note: string; lookup: boolean;
+    change(): void; save(): void}
   function BootEditor(p: BootProps) {
     return h(Fragment,null,h('summary',null,'修改板上启动介质'),
-      h('label',{class:'ft-field'},'EEPROM 优先启动介质',h('select',{id:'fl-boot-priority',value:p.value,disabled:p.disabled,onChange:p.change},
+      h('label',{class:'ft-field'},'EEPROM 优先启动介质',h('select',{id:'fl-boot-priority',value:p.value,disabled:p.disabled || p.lookup,onChange:p.change},
         h('option',{value:''},'请选择'),h('option',{value:'UFS'},'UFS'),h('option',{value:'SSD'},'SSD / NVMe'),
         h('option',{value:'MMC'},'eMMC / SD'),h('option',{value:'USB'},'USB'))),
-      h('button',{type:'button',id:'fl-boot-save',disabled:p.disabled || !p.value || p.saved===p.value,onClick:p.save},'保存到 EEPROM'),
+      h('button',{type:'button',id:'fl-boot-save',disabled:p.disabled || !p.lookup && (!p.value || p.saved===p.value),onClick:p.save},
+        p.lookup ? '查询原修改任务' : '保存到 EEPROM'),
       h('span',{id:'fl-boot-status',class:'log-note',role:'status'},tr(p.note)));
   }
   function mountEEPROM(options: Options) {
@@ -74,7 +79,8 @@
     let attachment: Board | null = null, generation: string | undefined;
     let receipt: {id: string; result: Reading} | undefined, note = '', draft = '', field: Field = 'serial';
     let pending: PendingIdentity | undefined;
-    let bootValue = '', bootRequest: {job: string; value: string; expected: string; request_id: string} | undefined;
+    let bootValue = '', bootSourceId = '';
+    let bootRequest: {job: string; value: string; expected: string; request_id: string; lookup?: boolean} | undefined;
     function showIdentity() {
       const {board,flow,identitySupported,identityWriteSupported,busy,task} = options.context();
       if (attachment !== board || generation !== board?.target_generation) {
@@ -150,40 +156,67 @@
       const source = task?.flash?.storage_inventory?.priority_source || '';
       return source.startsWith('eeprom:') ? source.slice(7) : '';
     }
+    function bootTask({task, board}: Context) {
+      return task || board?.priorityInventory || null;
+    }
+    function nativeBootSource(task: Task | null, board: Board | null) {
+      return task?.state === 'completed' && task.flash?.native_prepare === 'native-storage-inventory-v1'
+        && !!board?.target_id && task.flash.target_id === board.target_id
+        && !!task.result?.target_generation && task.result.target_generation === board.target_generation;
+    }
     function showBoot(resetValue = false) {
-      const {board,flow,task,selecting,busy} = options.context();
+      const context = options.context(), {board,flow,selecting,busy} = context, task = bootTask(context);
       const change = task?.flash?.boot_priority_change, saved = priority(task);
-      if (resetValue) bootValue = saved;
+      if (resetValue || bootSourceId !== (task?.id || '')) {
+        bootValue = saved; bootSourceId = task?.id || '';
+      }
       boot.hidden = flow === 'fast' || !task?.flash?.storage_inventory?.boot_priority_editable;
       const confirmed = change?.state === 'completed' && change.verify_result === 'verified';
-      const disabled = boot.hidden || busy || !selecting || !!change && !confirmed;
-      render(h(BootEditor,{disabled,value:bootValue,saved,note:!change ? '下次启动生效。' : confirmed ? verified : change.state==='running' ? saving : uncertain,
+      const lookup = bootRequest?.job === task?.id && bootRequest?.lookup === true;
+      const disabled = boot.hidden || busy || !(selecting && (!change || confirmed) || nativeBootSource(task, board));
+      const bootNote = lookup ? '请查询原修改任务。' : !change ? '下次启动生效。'
+        : confirmed ? verified : change.state === 'running' ? saving : uncertain;
+      render(h(BootEditor,{disabled,lookup,value:bootValue,saved,note:bootNote,
         change:() => { bootValue = valueOf('fl-boot-priority'); showBoot(); },save:savePriority}),boot);
       const serial = task?.flash?.resolved_serial || board?.serial;
       const label = $('fl-eeprom-identity'); label.hidden = !serial; label.textContent = serial ? 'SN '+serial : ''; label.dataset.i18nIgnore='';
     }
     async function savePriority() {
-      const {board,sequence,task} = options.context();
+      const context = options.context(), {board,sequence} = context, task = bootTask(context);
       if (!board || !task || !($('flash-dialog') as HTMLDialogElement).open || ($('fl-boot-save') as HTMLButtonElement).disabled) return;
-      const expected = priority(task) || '-';
+      const expected = priority(task) || '-', native = nativeBootSource(task, board);
       if (!bootRequest || bootRequest.job !== task.id || bootRequest.value !== bootValue || bootRequest.expected !== expected)
         bootRequest = {job:task.id,value:bootValue,expected,request_id:options.requestId()};
-      const {value,request_id} = bootRequest;
-      const current = () => options.current(board,sequence) && options.context().task?.id === task.id;
+      const original = bootRequest, {value,request_id} = original;
+      const current = () => options.current(board,sequence) && bootTask(options.context())?.id === task.id;
       options.busy(true); options.status(saving);
       try {
-        const result = await options.client.request('/api/flash-selection',Object.assign(options.scope(board),
+        const result = original.lookup && native ? await options.client.request(
+          `/api/task?request_id=${encodeURIComponent(request_id)}&target_id=${encodeURIComponent(board.target_id!)}`
+        ) : await options.client.request('/api/flash-selection',Object.assign(options.scope(board),
           {id:task.id,action:'boot-priority',value,expected,request_id}));
         if (!current()) return;
-        if (result.task?.id !== task.id) throw new Error(tr(uncertain));
+        if (!result.task || (native ? result.task.flash?.native_priority !== 'native-boot-priority-v1'
+            || result.task.flash?.source_inventory_task_id !== task.id
+            || result.task.flash?.target_id !== board.target_id : result.task.id !== task.id))
+          throw new Error(tr(uncertain));
         const change = result.change || result.task.flash?.boot_priority_change;
+        bootRequest = undefined;
         options.observe(result.task,board,sequence);
+        if (native && (result.task.state === 'queued' || result.task.state === 'running')) return;
         if (change?.state !== 'completed' || change.verify_result !== 'verified') throw new Error(tr(uncertain));
-        bootRequest = undefined; options.status(verified);
-      } catch (error) { if (current()) options.status(error instanceof Error ? error.message : String(error),true); }
+        options.status(verified);
+      } catch (error) {
+        if (current()) {
+          const http = (error as {status?: number}).status;
+          if (native && (!http || http >= 500)) original.lookup = true;
+          else if (native) bootRequest = undefined;
+          options.status(error instanceof Error ? error.message : String(error),true);
+        }
+      }
       finally { if (options.current(board,sequence)) options.busy(false); }
     }
-    function resetBoot() { bootRequest = undefined; bootValue = ''; boot.hidden = true; }
+    function resetBoot() { bootRequest = undefined; bootSourceId = bootValue = ''; boot.hidden = true; }
     return {showIdentity,showBoot,resetBoot};
   }
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence,{mountEEPROM});

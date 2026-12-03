@@ -371,7 +371,7 @@ class NativeRegistryOwner:
                                   'invalid shell case transition', 'board task result too large'):
                         raise TaskError(detail, status)
                 if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download', 'team-run')
-                        or operation == 'flash-prepare' and params['action'].startswith('ram-')):
+                        or operation == 'flash-prepare' and params['action'].startswith(('ram-', 'priority-'))):
                     detail = reply.get('detail')
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
                         raise TaskError(detail, status)
@@ -747,7 +747,8 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         return self._call('flash-prepare', dict(params, action=action),
                           mutates=action not in ('match', 'events', 'execute-match', 'execute-plan', 'execute-claims',
-                                                 'ram-match', 'ram-check', 'stream-match', 'stream-check'))['flash_prepare']
+                                                 'ram-match', 'ram-check', 'stream-match', 'stream-check',
+                                                 'priority-match'))['flash_prepare']
 
     def flash_preview(self, action, **params):
         self._require_board_runtime()
@@ -844,9 +845,9 @@ class NativeRegistryOwner:
             return False
         task_id = prepared.get('task_id')
         valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
-        if action in ('match', 'execute-match', 'ram-match', 'stream-match'):
+        if action in ('match', 'execute-match', 'ram-match', 'stream-match', 'priority-match'):
             return prepared.keys() == {'task_id'} and (task_id is None or valid_id)
-        if action in ('accept', 'execute-accept', 'ram-accept', 'stream-accept'):
+        if action in ('accept', 'execute-accept', 'ram-accept', 'stream-accept', 'priority-accept'):
             return prepared.keys() == {'task_id', 'replayed'} and valid_id and type(prepared['replayed']) is bool
         if action == 'execute-plan':
             plan = prepared.get('plan')
@@ -863,6 +864,12 @@ class NativeRegistryOwner:
             return NativeRegistryOwner._flash_events_ack(prepared.get('events'))
         if prepared.get('changed') is not True:
             return False
+        if action == 'priority-issue':
+            generation = prepared.get('generation')
+            return (set(prepared) == {'task_id', 'changed', 'generation', 'expected', 'value'}
+                    and isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))
+                    and prepared['expected'] in ('-', 'SSD', 'UFS', 'MMC', 'USB')
+                    and prepared['value'] in ('SSD', 'UFS', 'MMC', 'USB'))
         if action in ('handoff', 'ram-handoff'):
             generation = prepared.get('generation')
             return isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))

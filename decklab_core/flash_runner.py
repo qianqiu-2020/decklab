@@ -1242,9 +1242,9 @@ class LocalFlashExecutor:
             request.update(field=field, value=value, expected=expected)
         return self._run(binding, 'eeprom-identity', request, on_event=on_event, check=check, timeout=45)
 
-    def set_boot_priority(self, binding, expected, value, check=lambda: None):
+    def set_boot_priority(self, binding, expected, value, check=lambda: None, *, on_event=None):
         request = dict(self._request(binding), boot_priority={'expected': expected, 'value': value})
-        return self._run(binding, 'boot-priority', request, check=check)
+        return self._run(binding, 'boot-priority', request, on_event=on_event, check=check)
 
     def storage_inventory(self, binding, check=lambda: None, on_event=None, geometry_only=False):
         from .storage_metadata import read_inventory

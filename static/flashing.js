@@ -769,7 +769,7 @@
       var storageTask = task && task.flash;
       $('fl-storage-details').hidden = fastRead ? !board?.diskDetails
         : $('fl-read-nor').hidden && $('fl-live-gpt').hidden
-        && !(storageTask && (storageTask.storage_inventory || storageTask.nor_before || storageTask.nor_after
+        && !board?.diskInventory && !(storageTask && (storageTask.storage_inventory || storageTask.nor_before || storageTask.nor_after
           || ['nor-workspace', 'storage-inventory'].includes(storageTask.operation)));
       setMessage('fl-read-nor', fastRead ? '读取设备存储与系统版本'
         : capabilities?.storage_inventory_supported ? '读取设备存储' : '读取并备份 NOR');
@@ -892,7 +892,7 @@
       readout.showNor(before, after);
     }
     function renderSystemInventory() {
-      var inventory = flow === 'fast' ? board?.diskDetails : task?.flash?.storage_inventory;
+      var inventory = flow === 'fast' ? board?.diskDetails : task?.flash?.storage_inventory || board?.diskInventory;
       readout.showLive(inventory ? [] : capabilities?.storages || []);
       var box = $('fl-system');
       box.hidden = !inventory;
@@ -924,7 +924,8 @@
       progressView.setTransfer(translate('下载镜像到控制机'), progress.done, progress.total);
     }
     function setProgress(phase, done, total, active, report) {
-      var title = previewProgress || previewRequestId ? '预览写入范围'
+      var title = task?.flash?.native_priority === 'native-boot-priority-v1' ? '修改板上启动介质'
+        : previewProgress || previewRequestId ? '预览写入范围'
         : isStorageRead(task) || task && task.kind === 'nor-backup' && phase !== 'writing' && !/^verifying/.test(phase || '') && phase !== 'resetting'
           ? '读取设备存储' : flow === 'ram' ? '内存启动' : flow === 'fast' ? 'URL 极速刷机' : '刷写与校验';
       var calculating = previewTask ? ['queued','running'].includes(previewTask.state) && !plan
@@ -1964,8 +1965,9 @@
         updateControls();
       }
       offerReenter(current, selected, seq);
-      if ((current.flash || {}).operation === 'storage-inventory' && current.state === 'completed'
-          && ['normal','fast'].includes(flow) && current.flash.storage_inventory) {
+      if (current.state === 'completed' && current.flash?.storage_inventory
+          && (current.flash.operation === 'storage-inventory' && ['normal','fast'].includes(flow)
+            || current.flash.native_priority === 'native-boot-priority-v1' && flow === 'normal')) {
         reopenInventoryTarget(current, selected, seq);
         return;
       }
@@ -2000,7 +2002,7 @@
         discovered = result.targets;
         if (normal) {
           var attached = Object.assign({}, target, {target_id:selected.target_id, target_generation:generation});
-          var refreshed = current.flash.storage_inventory_only
+          var refreshed = current.flash.storage_inventory_only || current.flash.native_priority === 'native-boot-priority-v1'
             ? {target, capabilities:await client.request('/api/flash-capabilities?' + query(attached).slice(1))}
             : await client.request('/api/flash-target', scope(attached));
           if (!same(selected, seq)) return;
@@ -2010,15 +2012,16 @@
               || pageBoard?.serial && targetView.linkedSerial(resolved) !== pageBoard.serial)
             throw new Error(translate('读取后 USB 连接已变化，请重新检测设备。'));
           Object.assign(selected, resolved, {target_generation:generation, observingTask:false,
-            diskInventory:current.flash.storage_inventory});
+            diskInventory:current.flash.storage_inventory, priorityInventory:current.flash.storage_inventory.boot_priority_editable ? current : null});
           capabilities = caps; task = null; inspection = null;
           $('flash-dialog').dataset.taskState = '';
           $('fl-task-status').textContent = '';
           selectors.restoreDestination('');
           renderTarget(); renderStorages(); renderSystemInventory(); renderPartitions();
           setProgress('', 0, 0, false); updateControls();
-          status(selected.diskInventory.storages.length > 1 ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
-            : selected.diskInventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
+          status(current.flash.native_priority === 'native-boot-priority-v1' ? '已回读校验，下次启动生效。'
+            : selected.diskInventory.storages.length > 1 ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
+              : selected.diskInventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
           return;
         }
         var cached = capabilities?.target_generation === generation && generation === selected.target_generation

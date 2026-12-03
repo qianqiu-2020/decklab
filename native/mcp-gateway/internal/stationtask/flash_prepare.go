@@ -56,6 +56,7 @@ type flashPrepareRequest struct {
 	Field               string `json:"field"`
 	Value               string `json:"value"`
 	LiveSerialAvailable *bool  `json:"live_serial_available"`
+	Expected            string `json:"expected"`
 }
 
 type flashPrepareDetails struct {
@@ -94,6 +95,7 @@ type flashPrepareReply struct {
 	Claims     *[]string        `json:"claims,omitempty"`
 
 	ExpectedDigest string `json:"expected_digest,omitempty"`
+	Expected       string `json:"expected,omitempty"`
 	Field          string `json:"field,omitempty"`
 	Value          string `json:"value,omitempty"`
 }
@@ -186,7 +188,7 @@ func readFlashPrepare(ctx context.Context, tx *sql.Tx, id string) (flashPrepareD
 func validFlashPrepareQueueRow(id, document string) bool {
 	var details flashPrepareDetails
 	return json.Unmarshal([]byte(document), &details) == nil && details.valid(id) ||
-		validFlashExecuteQueueRow(id, document) || validFlashStreamQueueRow(id, document)
+		validFlashExecuteQueueRow(id, document) || validFlashStreamQueueRow(id, document) || validFlashPriorityQueueRow(id, document)
 }
 
 func findFlashPrepareRequest(ctx context.Context, tx *sql.Tx, req flashPrepareRequest) (*string, error) {
@@ -456,22 +458,36 @@ func finishFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	}
 	if state == "completed" {
 		var inventory struct {
-			ReadOnly             bool  `json:"read_only"`
-			FullBackup           *bool `json:"full_backup"`
-			BootPriorityEditable bool  `json:"boot_priority_editable"`
+			ReadOnly             bool   `json:"read_only"`
+			FullBackup           *bool  `json:"full_backup"`
+			BootPriorityEditable bool   `json:"boot_priority_editable"`
+			PrioritySource       string `json:"priority_source"`
 		}
 		if !d.Issued || !req.Cleanup || json.Unmarshal(req.Inventory, &inventory) != nil ||
-			!inventory.ReadOnly || inventory.FullBackup == nil || *inventory.FullBackup || inventory.BootPriorityEditable {
+			!inventory.ReadOnly || inventory.FullBackup == nil || *inventory.FullBackup ||
+			inventory.BootPriorityEditable && !validBootPrioritySource(inventory.PrioritySource) {
 			return flashPrepareInvalid
 		}
 		attachment := d.attachment(nil, req.Actor, "")
-		if _, _, err := probeSelectedTarget(ctx, tx, attachment); err != nil {
+		selected, _, err := probeSelectedTarget(ctx, tx, attachment)
+		if err != nil {
 			if !errors.Is(err, flashProbeStale) {
 				return err
 			}
 			state, req.Error = "failed", flashPrepareStale.Detail
 		} else {
-			d.Inventory, outcome = req.Inventory, "observed"
+			var target flashPreviewTarget
+			if json.Unmarshal(selected.Document, &target) != nil {
+				return flashPrepareInvalid
+			}
+			if inventory.BootPriorityEditable {
+				if _, err := flashPrioritySelector(target.Device); err != nil ||
+					target.Profile.Chip != "k3" || target.Profile.ID != "auto-spacemit-gpt-v1" ||
+					d.FinalGeneration == "" && target.Profile.RAMProtocol != "spacemit-ram-v1" {
+					return flashPrepareInvalid
+				}
+			}
+			d.Device, d.Inventory, outcome = target.Device, req.Inventory, "observed"
 		}
 	}
 	d.Cleanup, d.Recovery = req.Cleanup, !req.Cleanup
@@ -579,6 +595,9 @@ func recoverFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 }
 
 func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
+	if strings.HasPrefix(req.Action, "priority-") {
+		return flashPriorityJournal(ctx, db, req)
+	}
 	if strings.HasPrefix(req.Action, "ram-") {
 		return ramBootJournal(ctx, db, req)
 	}

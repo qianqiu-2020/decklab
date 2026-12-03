@@ -131,7 +131,9 @@ def _read_inventory(discovery, binding, task_id, actor, proof, include_versions,
         check_inventory(force=True)
         if not isinstance(result, dict) or result.get('read_only') is not True or result.get('full_backup') is not False:
             raise TaskError('invalid live system storage inventory', 502)
-        result = dict(result, boot_priority_editable=False)
+        result = dict(result, boot_priority_editable=(result.get('boot_priority_editable') is True
+                      and execution.profile_data.get('ram_loader_protocol') == 'spacemit-ram-v1'
+                      and callable(getattr(executor, 'set_boot_priority', None))))
         encode_document(result, 64 * 1024)
     except RegistryUnavailable:
         # The native owner will recover the original durable receipt. Do not

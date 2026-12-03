@@ -3842,6 +3842,48 @@ test('EEPROM priority edit sends a separate fixed action and retains the flash s
   assert.ok(partitionRows(h).every(row=>!row.checkbox.checked));
 });
 
+test('Go EEPROM boot priority keeps the inventory generation and looks up the original save', async () => {
+  const h=harness(), replacement={...norTarget,target_generation:'prepared-priority-generation'};
+  const readOnly={...capabilities,supported:false,nor_workspace_supported:false,
+    storage_inventory_supported:true,storage_inventory_only:true,modes:[],artifacts:[]};
+  const inventory={default_storage:'scsi:0',priority_source:'eeprom:UFS',boot_priority_editable:true,read_only:true,
+    storages:[{id:'scsi:0',size:200,capacity_verified:true},{id:'nvme:0',size:200,capacity_verified:true}]};
+  h.api.open(norTarget);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:norTarget,capabilities:readOnly}); await drain();
+  h.get('fl-read-nor').click();
+  const parent={id:'priority-source',kind:'flash',state:'completed',result:{target_generation:replacement.target_generation},
+    flash:{operation:'storage-inventory',native_prepare:'native-storage-inventory-v1',storage_inventory_only:true,
+      target_id:norTarget.target_id,storage_inventory:inventory}};
+  h.take('/api/task-start').resolve({task:parent}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[replacement]}); await drain();
+  h.take('/api/flash-capabilities?').resolve(readOnly); await drain();
+  assert.equal(h.get('fl-boot-config').hidden,false);
+  assert.equal(h.get('fl-boot-priority').value,'UFS');
+  h.get('fl-boot-priority').value='SSD';h.get('fl-boot-priority').emit('change');h.get('fl-boot-save').click();
+  const save=h.take('/api/flash-selection');
+  assert.equal(save.payload.id,parent.id); assert.equal(save.payload.target_generation,replacement.target_generation);
+  assert.equal(save.payload.expected,'UFS'); assert.equal(save.payload.value,'SSD');
+  save.resolve({error:'registry outcome unknown'},503); await drain();
+  assert.equal(h.get('fl-boot-save').textContent,'查询原修改任务');
+  h.get('fl-boot-save').click();
+  const original=h.take('/api/task?request_id=');
+  assert.equal(new URL(original.url,'https://decklab.example').searchParams.get('request_id'),save.payload.request_id);
+  const change={state:'completed',verify_result:'verified'};
+  original.resolve({task:{id:'priority-change',kind:'flash',state:'completed',result:parent.result,
+    flash:{operation:'boot-priority',native_priority:'native-boot-priority-v1',source_inventory_task_id:parent.id,
+      target_id:norTarget.target_id,boot_priority_change:change,
+      storage_inventory:{...inventory,priority_source:'eeprom:SSD',default_storage:'nvme:0'}}}}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[replacement]}); await drain();
+  h.take('/api/flash-capabilities?').resolve(readOnly); await drain();
+  assert.match(h.get('fl-boot-status').textContent,/已回读校验.*下次启动/);
+  assert.equal(h.get('fl-boot-save').disabled,true);
+  assert.match(h.get('fl-system-origin').textContent,/EEPROM.*SSD/);
+  assert.equal(h.requests.some(request=>request.url==='/api/flash-selection'),false);
+});
+
 test('uncertain EEPROM write cannot be resubmitted as another change', async () => {
   const h=harness(),inventory={default_storage:'',priority_source:'eeprom:UFS',boot_priority_editable:true,storages:[]};
   h.api.open(norTarget,{...norReady,flash:{...norReady.flash,storage_inventory:inventory,boot_priority_change:{state:'unknown'}}});await drain();

@@ -40,6 +40,9 @@
     'writing-gpt':'写入系统盘分区表', 'image-ready':'镜像已准备', 'ramboot-identify':'核对板型与内存', 'ramboot-prepare':'准备临时内存镜像',
     'ramboot-transfer':'传送并核验内存载荷', 'ramboot-handoff':'交接给临时系统', 'reading-system-layout':'读取系统盘分区表',
     'reading-system-metadata':'读取系统盘版本信息',
+    'boot-priority-pending':'等待核对板卡与启动介质', 'writing-boot-priority':'正在保存 EEPROM…',
+    'boot-priority-completed':'已回读校验，下次启动生效。', 'boot-priority-recovery':'启动介质修改结果待确认',
+    'boot-priority-cancelled':'已取消启动介质修改', 'boot-priority-failed':'启动介质修改失败',
   };
   const stepLabels: Record<string, string> = {
     pending:'等待', running:'进行中', completed:'完成', skipped:'无需执行', failed:'未完成',

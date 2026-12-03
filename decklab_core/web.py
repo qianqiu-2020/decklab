@@ -673,7 +673,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                            or payload.get('action') in ('eeprom-read', 'eeprom-save'))
                            or route == '/api/flash-recovery' and (payload.get('target_id') or payload.get('attempt_id')))
             flash_review = (bool(payload.get('target_id')) and (route in ('/api/flash-plan', '/api/flash-stream')
-                            or route == '/api/flash-selection' and payload.get('action') == 'skip-verification'))
+                            or route == '/api/flash-selection' and payload.get('action') in ('skip-verification', 'boot-priority')))
             host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')
             terminal = route in ('/api/ssh-connect', '/api/adb-connect', '/api/session-result',
                                  '/api/session-close', '/api/session-takeover', '/api/session-release',

@@ -840,7 +840,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		}
 		var pending []recovery
 		var interruptedProbes, interruptedEEPROMReads []string
-		var interruptedPreparations, interruptedExecutions, interruptedStreams []string
+		var interruptedPreparations, interruptedExecutions, interruptedStreams, interruptedPriorities []string
 		var interruptedImages, interruptedRAMBoots []string
 		var interruptedPreviews []string
 		var interruptedTeamRuns []string
@@ -872,6 +872,10 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 			if row.Kind == flashPreviewKind && metadata.Valid && validFlashPreviewQueueRow(id, metadata.String) {
 				interruptedPreviews = append(interruptedPreviews, id)
+				continue
+			}
+			if row.Kind == flashPrepareKind && metadata.Valid && validFlashPriorityQueueRow(id, metadata.String) {
+				interruptedPriorities = append(interruptedPriorities, id)
 				continue
 			}
 			if row.Kind == flashPrepareKind && metadata.Valid && validFlashPrepareQueueRow(id, metadata.String) {
@@ -985,6 +989,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
+		for _, id := range interruptedPriorities {
+			if err := restartFlashPriority(ctx, tx, id, now); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedPreparations {
 			prepared, state, _, _, err := readFlashPrepare(ctx, tx, id)
 			if err != nil {
@@ -1046,6 +1055,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 		}
 		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedExecutions) + len(interruptedImages) +
-			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams) + len(interruptedEEPROMReads) + len(interruptedTeamRuns), nil
+			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams) + len(interruptedEEPROMReads) + len(interruptedTeamRuns) + len(interruptedPriorities), nil
 	})
 }
