@@ -756,7 +756,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		}
 		var pending []recovery
 		var interruptedProbes []string
-		var interruptedPreparations, interruptedExecutions []string
+		var interruptedPreparations, interruptedExecutions, interruptedStreams []string
 		var interruptedImages, interruptedRAMBoots []string
 		var interruptedPreviews []string
 		for rows.Next() {
@@ -775,6 +775,10 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 			if row.Kind == flashPrepareKind && metadata.Valid && validFlashExecuteQueueRow(id, metadata.String) {
 				interruptedExecutions = append(interruptedExecutions, id)
+				continue
+			}
+			if row.Kind == flashPrepareKind && metadata.Valid && validFlashStreamQueueRow(id, metadata.String) {
+				interruptedStreams = append(interruptedStreams, id)
 				continue
 			}
 			if row.Kind == flashPreviewKind && metadata.Valid && validFlashPreviewQueueRow(id, metadata.String) {
@@ -860,6 +864,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
+		for _, id := range interruptedStreams {
+			if err := restartFlashStream(ctx, tx, id, now); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedPreparations {
 			prepared, state, _, _, err := readFlashPrepare(ctx, tx, id)
 			if err != nil {
@@ -915,6 +924,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
-		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedExecutions) + len(interruptedImages) + len(interruptedPreviews) + len(interruptedRAMBoots), nil
+		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedExecutions) + len(interruptedImages) +
+			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams), nil
 	})
 }

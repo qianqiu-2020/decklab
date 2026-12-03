@@ -75,15 +75,16 @@ _FLASH_PROBE_ERRORS = {
     423: ('board or flash endpoint is reserved by another operation', *_BOARD_DENIALS),
 }
 _FLASH_PREPARE_ERRORS = {
-    400: ('invalid USB storage inventory request', 'invalid ordinary flash request'),
-    403: ('USB storage inventory requires the web owner', 'ordinary flash requires the web owner'),
+    400: ('invalid USB storage inventory request', 'invalid ordinary flash request', 'invalid URL flash request or receipt'),
+    403: ('USB storage inventory requires the web owner', 'ordinary flash requires the web owner', 'URL flash requires the web owner'),
     409: ('USB storage inventory task or attachment changed',
           'USB storage inventory requires a verified K3 flashing profile',
           'flash USB target generation or identity changed',
           'conflicting USB board identity; resolve the duplicate before probing',
-          'ordinary flash task, plan or attachment changed', 'ordinary flash source artifacts changed'),
+          'ordinary flash task, plan or attachment changed', 'ordinary flash source artifacts changed',
+          'URL flash task, source or USB attachment changed', 'URL flash requires a verified K1 or K3 loader'),
     413: ('USB storage inventory receipt is too large', 'ordinary flash receipt is too large'),
-    423: ('USB storage inventory endpoint is already reserved', 'board operation or recovery hold is active',
+    423: ('USB storage inventory endpoint is already reserved', 'URL flash USB endpoint is already reserved', 'board operation or recovery hold is active',
           'board task is still active', *_BOARD_DENIALS),
     502: ('flashing discovery returned an invalid USB selector',),
 }
@@ -624,7 +625,7 @@ class NativeRegistryOwner:
         self._require_board_runtime()
         return self._call('flash-prepare', dict(params, action=action),
                           mutates=action not in ('match', 'events', 'execute-match', 'execute-plan', 'execute-claims',
-                                                 'ram-match', 'ram-check'))['flash_prepare']
+                                                 'ram-match', 'ram-check', 'stream-match', 'stream-check'))['flash_prepare']
 
     def flash_preview(self, action, **params):
         self._require_board_runtime()
@@ -689,9 +690,9 @@ class NativeRegistryOwner:
             return False
         task_id = prepared.get('task_id')
         valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
-        if action in ('match', 'execute-match', 'ram-match'):
+        if action in ('match', 'execute-match', 'ram-match', 'stream-match'):
             return prepared.keys() == {'task_id'} and (task_id is None or valid_id)
-        if action in ('accept', 'execute-accept', 'ram-accept'):
+        if action in ('accept', 'execute-accept', 'ram-accept', 'stream-accept'):
             return prepared.keys() == {'task_id', 'replayed'} and valid_id and type(prepared['replayed']) is bool
         if action == 'execute-plan':
             plan = prepared.get('plan')

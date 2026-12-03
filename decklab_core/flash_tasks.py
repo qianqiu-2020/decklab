@@ -935,6 +935,9 @@ class FlashActions:
                     'url', 'sha256', 'system_storage', 'reset_after', 'memory_budget', 'verify_archive', 'media',
                     'builtin_layout_from', 'builtin_layout_sha256'}:
                 raise TaskError('invalid fast flashing request')
+            owner = getattr(self.manager.tasks, 'registry_owner', None)
+            if owner is not None and actor != 'web':
+                raise TaskError('URL flash requires the web owner', 403)
             original_id = payload.get('builtin_layout_from')
             if 'builtin_layout_sha256' in payload and not original_id:
                 raise TaskError('a built-in partition table requires an original fast flashing task')
@@ -1000,7 +1003,11 @@ class FlashActions:
                 identity['builtin_layout_from'] = original_id
             input_digest = _digest(identity)
             with self.manager._flash_plans_lock:
-                previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
+                if owner is not None:
+                    from . import native_flash_stream
+                    previous = native_flash_stream.match(owner, actor, payload.get('request_id'), input_digest)
+                else:
+                    previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
                 if previous:
                     return response(202, {'ok': True, 'task': self.manager.tasks.store.get(previous)})
                 if not payload.get('target_id'):
@@ -1016,7 +1023,10 @@ class FlashActions:
                     raise TaskError('K3 需要选择实际系统盘或自动检测')
                 if original_id and family != 'k3':
                     raise TaskError('内置分区表只可用于匹配的 K3 系统镜像', 409)
-                url, store = payload['url'], self.store
+                if owner is not None and device.row['document'].get('mode') != 'loader':
+                    raise TaskError('URL flash requires a verified local USB loader', 409)
+                native = native_flash_stream.NativeFlashStream(self.manager, actor, binding) if owner is not None else None
+                url, store = payload['url'], native or self.store
                 from .flash_runner import stream_request_for_executor
                 request = {'version': 1, 'device': binding.device, 'chip_family': family, 'source_url': url,
                            'system_storage': storage, 'reset_after': reset_after, 'memory_budget': budget}
@@ -1046,6 +1056,10 @@ class FlashActions:
                     started = {'writing': False}
                     stream_progress = {}
                     write_sample = None
+                    def check():
+                        context.check()
+                        if native:
+                            native.check(context.id)
                     def event(value):
                         nonlocal write_sample
                         store.append_event(context.id, value)
@@ -1072,11 +1086,21 @@ class FlashActions:
                                     elif elapsed >= 0.25 and done > write_sample[1]:
                                         sample['bytes_per_second'] = max(1, round((done - write_sample[1]) / elapsed))
                                 stream_progress[key] = sample
-                            context.progress(done, count, phase, stream=dict(stream_progress), **details)
+                            if native:
+                                native.progress(context.id, done, count, phase, stream=dict(stream_progress), **details)
+                            else:
+                                context.progress(done, count, phase, stream=dict(stream_progress), **details)
                     try:
-                        with _release_when_stopped(self.manager, context.id):
-                            result = executor.stream_flash(binding, request, event, context.check)
+                        if native:
+                            check()
+                            native.issue(context.id)
+                            result = executor.stream_flash(binding, request, event, check)
+                        else:
+                            with _release_when_stopped(self.manager, context.id):
+                                result = executor.stream_flash(binding, request, event, check)
                     except BaseException as error:
+                        if native and isinstance(error, RegistryUnavailable):
+                            raise
                         outcome = {'write_result': 'not-started'}
                         if started['writing']:
                             outcome.update(write_result='partial-or-unknown', system_os='')
@@ -1085,21 +1109,28 @@ class FlashActions:
                             outcome['builtin_layout'] = {'system_disk': error.outcome['system_disk'],
                                 'choices': error.outcome['builtin_layouts'],
                                 'recommended_sha256': error.outcome['recommended_layout']}
+                        if native:
+                            native.fail(context.id, error, started['writing'], outcome.get('builtin_layout'))
+                            return
                         store.update_details(context.id, outcome)
                         raise
+                    if native:
+                        native.complete(context.id, result)
+                        return
                     store.update_details(context.id, {'write_result': result.get('write_result', 'completed'),
                         'verify_result': result.get('verify_result', 'not-requested'),
                         'boot_result': result.get('boot_result', 'not-requested'), 'system_os': ''})
                     return result
+                details = {'source_url': url, 'source_sha256': checksum, 'system_storage': storage, 'media': media,
+                           'reset_after': reset_after, 'memory_budget': budget, 'verify_archive': verify_archive,
+                           **({'builtin_layout_from': original_id} if original_id else {})}
+                if native:
+                    return native.start(self.manager, binding, client, payload['request_id'], input_digest, details, run)
+                details.update(operation='stream', target_id=binding.target_id, target_generation=binding.target_generation,
+                               executor=binding.endpoint, write_result='not-started', verify_result='not-started',
+                               boot_result='not-requested')
                 task = self.manager.tasks.start_board('flash', actor, client, device.serial, run,
-                    request_id=payload.get('request_id'), input_digest=input_digest,
-                    details={'operation': 'stream', 'source_url': url, 'source_sha256': checksum, 'system_storage': storage,
-                        'media': media,
-                        'reset_after': reset_after, 'memory_budget': budget, 'verify_archive': verify_archive,
-                        **({'builtin_layout_from': original_id} if original_id else {}),
-                        'target_id': binding.target_id, 'target_generation': binding.target_generation,
-                        'executor': binding.endpoint, 'write_result': 'not-started',
-                        'verify_result': 'not-started', 'boot_result': 'not-requested'},
+                    request_id=payload.get('request_id'), input_digest=input_digest, details=details,
                     resources=_resources(binding), maintenance=maintenance_for(self.manager),
                     target_id=binding.target_id, target_generation=binding.target_generation)
             return response(202, {'ok': True, 'task': task})
@@ -1313,6 +1344,7 @@ class FlashActions:
                 executing = (task.get('flash') or {}).get('native_execute') == 'native-ready-flash-v1'
                 preview = (task.get('flash') or {}).get('native_preview') == 'native-ready-flash-preview-v1'
                 ram_boot = (task.get('flash') or {}).get('native_ram_boot') == 'native-ready-ram-boot-v1'
+                streaming = (task.get('flash') or {}).get('native_stream') == 'native-url-stream-v1'
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
                                    attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
@@ -1320,10 +1352,11 @@ class FlashActions:
                     if executing or preview:
                         from .native_flash_execution import recover
                         result = recover(self.manager, task['id'], options, preview=preview)
-                    elif prepared or ram_boot:
-                        if ram_boot and payload.get('target_generation'):
+                    elif prepared or ram_boot or streaming:
+                        if (ram_boot or streaming) and payload.get('target_generation'):
                             options['generation'] = payload['target_generation']
-                        result = registry_owner.flash_prepare('ram-recover' if ram_boot else 'recover', **options)
+                        action = 'stream-recover' if streaming else 'ram-recover' if ram_boot else 'recover'
+                        result = registry_owner.flash_prepare(action, **options)
                     else:
                         registry_owner.flash_probe('recover', **options)
                         result = {}

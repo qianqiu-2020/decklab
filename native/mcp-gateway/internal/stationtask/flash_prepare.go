@@ -33,6 +33,7 @@ type flashPrepareRequest struct {
 	Cleanup         bool             `json:"cleanup"`
 	Cancelled       bool             `json:"cancelled"`
 	Error           string           `json:"error"`
+	FailureCode     string           `json:"failure_code"`
 	Workspace       string           `json:"workspace"`
 	After           int64            `json:"after"`
 	Attempt         string           `json:"attempt_id"`
@@ -172,7 +173,8 @@ func readFlashPrepare(ctx context.Context, tx *sql.Tx, id string) (flashPrepareD
 
 func validFlashPrepareQueueRow(id, document string) bool {
 	var details flashPrepareDetails
-	return json.Unmarshal([]byte(document), &details) == nil && details.valid(id) || validFlashExecuteQueueRow(id, document)
+	return json.Unmarshal([]byte(document), &details) == nil && details.valid(id) ||
+		validFlashExecuteQueueRow(id, document) || validFlashStreamQueueRow(id, document)
 }
 
 func findFlashPrepareRequest(ctx context.Context, tx *sql.Tx, req flashPrepareRequest) (*string, error) {
@@ -570,6 +572,9 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 	}
 	if strings.HasPrefix(req.Action, "execute-") {
 		return flashExecuteJournal(ctx, db, req)
+	}
+	if strings.HasPrefix(req.Action, "stream-") {
+		return flashStreamJournal(ctx, db, req)
 	}
 	if req.Actor != "web" {
 		return flashPrepareReply{}, &QueueFailure{403, "USB storage inventory requires the web owner"}

@@ -9,20 +9,18 @@ from .results import response
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 
 
-class NativeFlashExecution:
+class NativeFlashJournal:
+    operation = ''
+
     def __init__(self, manager, actor, binding):
         self.owner = manager.tasks.registry_owner
         self.actor = actor
         self.generation = binding.target_generation
         self.proof = ownership_for(manager).proof()
         self.next_check = 0.0
-        self.next_skip_check = 0.0
-        self.skip_requested = False
-        self.failure = {}
-        self.cleanup = True
 
     def _call(self, action, task_id, **parameters):
-        return self.owner.flash_prepare('execute-' + action, actor=self.actor, task_id=task_id, **parameters)
+        return self.owner.flash_prepare(self.operation + '-' + action, actor=self.actor, task_id=task_id, **parameters)
 
     def check(self, task_id):
         self.owner.flash_probe_checkpoint()
@@ -33,6 +31,24 @@ class NativeFlashExecution:
 
     def issue(self, task_id):
         self._call('issue', task_id, generation=self.generation, proof=self.proof)
+
+    def append_event(self, task_id, event):
+        encode_document(event, 8192)
+        self._call('event', task_id, event=event)
+
+    def progress(self, task_id, done, total, phase, **details):
+        self._call('progress', task_id, progress=dict(details, done=done, total=total, phase=phase))
+
+
+class NativeFlashExecution(NativeFlashJournal):
+    operation = 'execute'
+
+    def __init__(self, manager, actor, binding):
+        super().__init__(manager, actor, binding)
+        self.next_skip_check = 0.0
+        self.skip_requested = False
+        self.failure = {}
+        self.cleanup = True
 
     def details(self, task_id):
         return self.owner.query(task_id=task_id, actor=self.actor)['task']['flash']
@@ -47,13 +63,6 @@ class NativeFlashExecution:
     def update_details(self, task_id, values):
         encode_document(values)
         self._call('details', task_id, details=values)
-
-    def append_event(self, task_id, event):
-        encode_document(event, 8192)
-        self._call('event', task_id, event=event)
-
-    def progress(self, task_id, done, total, phase, **details):
-        self._call('progress', task_id, progress=dict(details, done=done, total=total, phase=phase))
 
     def finish(self, task_id, result=None, error=None):
         if error is None:

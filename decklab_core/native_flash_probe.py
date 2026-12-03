@@ -152,11 +152,17 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
                 result['ram_boot_reason'] = reason
     if (actor == 'web' and bool(row['serial']) and data.get('supported') is True and profile
             and not discovery.manager.board_registry.has_conflict(row['serial'])):
+        from .flash_tasks import _flash_features
         from .image_workspaces import public_directory_info
         from .native_flash_preview import bootrom_preview_supported, ready_loader
         binding = discovery.binding(target_id, generation)
         artifacts = discovery.manager.artifacts
         bootrom = bootrom_preview_supported(binding, data)
+        ready = ready_loader(binding) and data.get('mode') == 'loader'
+        if (ready and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') in ('k1', 'k3')
+                and getattr(discovery.executor, 'supports_stream_flash', False)):
+            result.update(stream_flash_supported=True,
+                          stream_flash_extended=_flash_features(discovery.executor, discovery.argv)['stream_flash_extended'])
         if artifacts is not None and (bootrom or ready_loader(binding) and data.get('mode') != 'bootrom'):
             rows = discovery.registry_owner.transfer_artifact('scan', scan='flash-ready', after='')['rows']
             for value in rows:
