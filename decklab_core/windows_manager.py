@@ -174,5 +174,5 @@ class WindowsManager(Manager):
                 device.dead = True
                 device.present = False
                 device.close_log()
-                if self.store and device.serial:
-                    device.record['last_seen'] = self.store.touch(device.serial)
+                if self.board_registry and device.serial:
+                    device.record['last_seen'] = self.board_registry.touch(device.serial)

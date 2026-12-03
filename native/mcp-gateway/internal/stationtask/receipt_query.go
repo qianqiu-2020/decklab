@@ -1,0 +1,394 @@
+package stationtask
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+type ReceiptQuery struct {
+	Actor               string  `json:"actor"`
+	TaskID              *string `json:"task_id"`
+	RequestID           *string `json:"request_id"`
+	Serial              *string `json:"serial"`
+	ConnectionID        *string `json:"connection_id"`
+	TargetID            *string `json:"target_id"`
+	TargetSerial        *string `json:"target_serial"`
+	Limit               int     `json:"limit"`
+	Offset              int64   `json:"offset"`
+	FlashHistory        bool    `json:"flash_history"`
+	FileTransferHistory bool    `json:"file_transfer_history"`
+	ConnectionScope     bool    `json:"connection_scope"`
+}
+
+type taskTarget struct {
+	Serial         string  `json:"serial"`
+	ConnectionID   string  `json:"connection_id"`
+	ResolvedSerial *string `json:"resolved_serial,omitempty"`
+}
+
+type flashTarget struct {
+	TargetID   string `json:"target_id"`
+	Generation string `json:"generation"`
+}
+
+type TaskReceipt struct {
+	ID              string          `json:"id"`
+	Kind            string          `json:"kind"`
+	Actor           string          `json:"actor"`
+	ClientID        string          `json:"client_id"`
+	State           string          `json:"state"`
+	Progress        json.RawMessage `json:"progress"`
+	Result          json.RawMessage `json:"result"`
+	Error           string          `json:"error"`
+	Created         float64         `json:"created"`
+	Updated         float64         `json:"updated"`
+	CancelRequested bool            `json:"cancel_requested"`
+	RequestID       *string         `json:"request_id"`
+	Outcome         json.RawMessage `json:"outcome"`
+	Targets         []taskTarget    `json:"targets"`
+	BoardTargets    []string        `json:"board_targets,omitempty"`
+	FlashTargets    []flashTarget   `json:"flash_targets,omitempty"`
+	Flash           json.RawMessage `json:"flash,omitempty"`
+}
+
+type ReceiptReply struct {
+	Status int                `json:"status"`
+	Detail string             `json:"detail,omitempty"`
+	Task   *TaskReceipt       `json:"task,omitempty"`
+	Tasks  *[]json.RawMessage `json:"tasks,omitempty"`
+}
+
+const MaxReceiptBytes = 20 << 20
+
+var (
+	taskReceiptID    = regexp.MustCompile(`^[0-9a-f]{24}$`)
+	requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
+)
+
+func readFailure(status int, detail string) ReceiptReply {
+	return ReceiptReply{Status: status, Detail: detail}
+}
+
+func validOptional(value *string, limit int) bool {
+	return value == nil || len(*value) > 0 && len(*value) <= limit
+}
+
+func validConnection(value *string) bool {
+	return value == nil || len(*value) > 0 && utf8.RuneCountInString(*value) <= 80
+}
+
+// ReadReceipt is a typed read on the owner's pinned SQLite connection. The
+// authenticated HTTP caller supplies the actor and scope over its private pipe.
+func ReadReceipt(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptReply {
+	if req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 {
+		return readFailure(400, "invalid task actor")
+	}
+	if req.RequestID != nil {
+		if req.TaskID != nil {
+			return readFailure(400, "select a task ID or request ID, not both")
+		}
+		if !requestIDPattern.MatchString(*req.RequestID) {
+			return readFailure(400, "invalid flash request ID")
+		}
+		var taskID string
+		err := conn.QueryRowContext(ctx,
+			"SELECT task_id FROM flash_requests WHERE actor=? AND request_id=?",
+			req.Actor, *req.RequestID).Scan(&taskID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return readFailure(404, "task not found")
+		}
+		if err != nil {
+			return readFailure(503, "task receipt unavailable")
+		}
+		req.TaskID = &taskID
+	}
+	if req.TaskID != nil {
+		return queryOne(ctx, conn, req)
+	}
+	return queryList(ctx, conn, req)
+}
+
+func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptReply {
+	if !taskReceiptID.MatchString(*req.TaskID) || !validOptional(req.Serial, 100) ||
+		!validConnection(req.ConnectionID) {
+		return readFailure(404, "task not found")
+	}
+	record, err := readTask(ctx, conn, *req.TaskID, req.Actor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return readFailure(404, "task not found")
+	}
+	if err != nil {
+		return readFailure(503, "task receipt unavailable")
+	}
+	if !visibleReceipt(record, req) {
+		return readFailure(404, "task not found")
+	}
+	return ReceiptReply{Status: 200, Task: &record}
+}
+
+func visibleReceipt(record TaskReceipt, req ReceiptQuery) bool {
+	if req.TargetID != nil {
+		found := false
+		for _, target := range record.FlashTargets {
+			found = found || target.TargetID == *req.TargetID
+		}
+		if !found {
+			return false
+		}
+	}
+	if req.ConnectionID != nil {
+		if len(record.Targets) == 0 {
+			return false
+		}
+		for _, target := range record.Targets {
+			if target.ConnectionID != *req.ConnectionID {
+				return false
+			}
+		}
+	}
+	if req.Serial == nil {
+		return true
+	}
+	if len(record.BoardTargets) != 0 {
+		for _, serial := range record.BoardTargets {
+			if serial != *req.Serial {
+				return false
+			}
+		}
+		return true
+	}
+	if len(record.FlashTargets) != 0 || len(record.Targets) == 0 {
+		return false
+	}
+	for _, target := range record.Targets {
+		serial := target.Serial
+		if target.ResolvedSerial != nil {
+			serial = *target.ResolvedSerial
+		} else if len(record.Targets) == 1 && serial == "" && record.Kind == "identify" {
+			var legacy struct {
+				Serial string `json:"serial"`
+			}
+			if json.Unmarshal(record.Result, &legacy) == nil {
+				serial = legacy.Serial
+			}
+		}
+		if serial != *req.Serial {
+			return false
+		}
+	}
+	return true
+}
+
+func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptReply {
+	if req.Limit < 1 || req.Limit > 100 || req.Offset < 0 {
+		return readFailure(400, "invalid task pagination")
+	}
+	if req.TargetID != nil && !taskReceiptID.MatchString(*req.TargetID) {
+		return readFailure(400, "invalid flash target filter")
+	}
+	if !validOptional(req.TargetSerial, 100) || !validOptional(req.Serial, 100) {
+		return readFailure(400, "invalid task target serial")
+	}
+	if !validConnection(req.ConnectionID) {
+		return readFailure(400, "invalid task connection")
+	}
+	var clauses []string
+	var args []any
+	if req.FlashHistory {
+		clauses = append(clauses, "kind IN ('flash','flash-inspect','flash-preview','ram-boot')")
+	}
+	if req.FileTransferHistory {
+		clauses = append(clauses, "kind IN ('file-copy','file-upload','file-download')")
+	}
+	if req.Actor != "web" {
+		clauses = append(clauses, "actor=?")
+		args = append(args, req.Actor)
+	}
+	const effective = "COALESCE((SELECT serial FROM connection_identities c WHERE c.connection_id=t.connection_id)," +
+		"NULLIF(t.serial,''),CASE WHEN tasks.kind='identify' AND " +
+		"(SELECT COUNT(*) FROM task_targets WHERE task_id=tasks.id)=1 THEN json_extract(tasks.result,'$.serial') END,'')"
+	if req.Serial != nil {
+		clauses = append(clauses,
+			"(EXISTS (SELECT 1 FROM task_targets t WHERE t.task_id=tasks.id) "+
+				"OR EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=tasks.id))",
+			"NOT EXISTS (SELECT 1 FROM task_targets t WHERE t.task_id=tasks.id AND "+effective+"<>?)",
+			"NOT EXISTS (SELECT 1 FROM task_flash_targets f WHERE f.task_id=tasks.id "+
+				"AND NOT EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=tasks.id))",
+			"NOT EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=tasks.id AND b.serial<>?)")
+		args = append(args, *req.Serial, *req.Serial)
+	}
+	if req.TargetSerial != nil {
+		clauses = append(clauses, "(EXISTS (SELECT 1 FROM task_targets t WHERE t.task_id=tasks.id AND "+effective+"=?) "+
+			"OR EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=tasks.id AND b.serial=?))")
+		args = append(args, *req.TargetSerial, *req.TargetSerial)
+	}
+	if req.ConnectionID != nil {
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM task_targets WHERE task_id=tasks.id AND connection_id=?)")
+		args = append(args, *req.ConnectionID)
+		if req.ConnectionScope {
+			clauses = append(clauses, "NOT EXISTS (SELECT 1 FROM task_targets WHERE task_id=tasks.id AND connection_id!=?)")
+			args = append(args, *req.ConnectionID)
+		}
+	}
+	if req.TargetID != nil {
+		clauses = append(clauses, "EXISTS (SELECT 1 FROM task_flash_targets f WHERE f.task_id=tasks.id AND target_id=?)")
+		args = append(args, *req.TargetID)
+	}
+	statement := "SELECT id FROM tasks"
+	if len(clauses) != 0 {
+		statement += " WHERE " + strings.Join(clauses, " AND ")
+	}
+	statement += " ORDER BY created DESC,id DESC LIMIT ? OFFSET ?"
+	ids, err := readStrings(ctx, conn, statement, append(args, req.Limit, req.Offset)...)
+	if err != nil {
+		return readFailure(503, "task receipts unavailable")
+	}
+	result := make([]json.RawMessage, 0, len(ids))
+	replyBytes := len(`{"status":200,"tasks":[]}`)
+	for _, id := range ids {
+		record, err := readTask(ctx, conn, id, req.Actor)
+		if err != nil {
+			return readFailure(503, "task receipts unavailable")
+		}
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return readFailure(503, "task receipts unavailable")
+		}
+		if len(result) != 0 {
+			replyBytes++
+		}
+		replyBytes += len(encoded)
+		if replyBytes > MaxReceiptBytes {
+			return readFailure(413, "task query response too large")
+		}
+		result = append(result, encoded)
+	}
+	return ReceiptReply{Status: 200, Tasks: &result}
+}
+
+func readStrings(ctx context.Context, conn *sql.Conn, statement string, args ...any) ([]string, error) {
+	rows, err := conn.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []string
+	for rows.Next() {
+		var value string
+		if err := rows.Scan(&value); err != nil {
+			return nil, err
+		}
+		result = append(result, value)
+	}
+	return result, rows.Err()
+}
+
+func readTask(ctx context.Context, conn *sql.Conn, id, actor string) (TaskReceipt, error) {
+	const detailQuery = "SELECT id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested," +
+		"(SELECT request_id FROM flash_requests r WHERE r.task_id=t.id)," +
+		"(SELECT document FROM flash_details d WHERE d.task_id=t.id) " +
+		"FROM tasks t WHERE id=?"
+	statement := detailQuery
+	args := []any{id}
+	if actor != "web" {
+		statement += " AND actor=?"
+		args = append(args, actor)
+	}
+	var record TaskReceipt
+	var result, flash sql.NullString
+	var progress string
+	err := conn.QueryRowContext(ctx, statement, args...).Scan(&record.ID, &record.Kind, &record.Actor,
+		&record.ClientID, &record.State, &progress, &result, &record.Error, &record.Created,
+		&record.Updated, &record.CancelRequested, &record.RequestID, &flash)
+	if err != nil {
+		return record, err
+	}
+	record.Progress = json.RawMessage(progress)
+	if flash.Valid {
+		record.Flash = json.RawMessage(flash.String)
+	}
+	if err := attachOutcome(&record, result); err != nil {
+		return record, err
+	}
+	if err := readTargets(ctx, conn, &record); err != nil {
+		return record, err
+	}
+	return record, nil
+}
+
+func attachOutcome(record *TaskReceipt, result sql.NullString) error {
+	record.Outcome = json.RawMessage(`"unknown"`)
+	if result.Valid {
+		record.Result = json.RawMessage(result.String)
+	}
+	if !bytes.HasPrefix(bytes.TrimSpace(record.Result), []byte("{")) {
+		if record.State == "queued" {
+			record.Outcome = json.RawMessage(`"not-issued"`)
+		}
+		return nil
+	}
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(record.Result, &values); err != nil {
+		return err
+	}
+	if saved, exists := values["_task_outcome"]; exists {
+		record.Outcome = saved
+		delete(values, "_task_outcome")
+	}
+	record.Result = nil
+	if len(values) != 0 {
+		encoded, err := json.Marshal(values)
+		if err != nil {
+			return err
+		}
+		record.Result = encoded
+	}
+	return nil
+}
+
+func readTargets(ctx context.Context, conn *sql.Conn, record *TaskReceipt) error {
+	rows, err := conn.QueryContext(ctx,
+		"SELECT t.serial,t.connection_id,c.serial FROM task_targets t "+
+			"LEFT JOIN connection_identities c ON c.connection_id=t.connection_id "+
+			"WHERE task_id=? ORDER BY t.serial,t.connection_id", record.ID)
+	if err != nil {
+		return err
+	}
+	record.Targets = make([]taskTarget, 0)
+	for rows.Next() {
+		var target taskTarget
+		if err := rows.Scan(&target.Serial, &target.ConnectionID, &target.ResolvedSerial); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		record.Targets = append(record.Targets, target)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	record.BoardTargets, err = readStrings(ctx, conn,
+		"SELECT serial FROM task_board_targets WHERE task_id=? ORDER BY serial", record.ID)
+	if err != nil {
+		return err
+	}
+	flash, err := conn.QueryContext(ctx,
+		"SELECT target_id,generation FROM task_flash_targets WHERE task_id=? ORDER BY target_id", record.ID)
+	if err != nil {
+		return err
+	}
+	defer flash.Close()
+	for flash.Next() {
+		var target flashTarget
+		if err := flash.Scan(&target.TargetID, &target.Generation); err != nil {
+			return err
+		}
+		record.FlashTargets = append(record.FlashTargets, target)
+	}
+	return flash.Err()
+}

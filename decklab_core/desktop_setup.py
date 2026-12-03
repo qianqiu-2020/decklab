@@ -134,15 +134,20 @@ class DesktopSetup:
         self.cache, self.lock = {}, threading.Lock()
 
     def log_activity(self, serial, actor, action, detail):
+        manager = self.desktop.manager
+        native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
         try:
-            self.desktop.manager.store.event(serial, actor, action, detail)
-        except sqlite3.Error:
+            if native is not None and native.supports_desktop:
+                native.record_desktop_activity(serial, actor, action, detail)
+            else:
+                manager.store.event(serial, actor, action, detail)
+        except (sqlite3.Error, TaskError):
             logging.getLogger(__name__).exception('Cannot persist desktop activity')
 
     def identified(self, device):
         if not device or not device.serial:
             raise TaskError('请先识别设备，再配置远程桌面', 409)
-        if self.desktop.manager.store.has_conflict(device.serial):
+        if self.desktop._identity_conflict(device.serial):
             raise TaskError('请先处理板卡身份冲突', 409)
 
     def public(self, device):

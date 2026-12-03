@@ -17,6 +17,31 @@ _CREATION_LOCK = threading.Lock()
 CACHE_POOL_RESOURCE = 'flash-cache-pool:local'
 
 
+def check_local_attachment(manager, serial, actor, client_id):
+    board = getattr(manager, 'boards', {}).get(serial)
+    if board is None:
+        raise TaskError('flash board is not registered', 404)
+    device = board.connection or getattr(board, 'history', None)
+    if device is None:
+        return
+    transactions = getattr(device, 'transactions', None)
+    if transactions is not None:
+        owner = transactions.ownership()
+        if owner and not transactions._same(owner, actor, client_id):
+            raise TaskError('board input is owned by another client', 423)
+        if transactions.snapshot() is not None:
+            raise TaskError('board has an active console operation', 409)
+    if getattr(getattr(device, 'file_transfer', None), 'active', False):
+        raise TaskError('board has an active file transfer', 409)
+    lock = getattr(device, 'operation_lock', None)
+    if lock is not None:
+        if not lock.acquire(blocking=False):
+            raise TaskError('board has an active operation', 409)
+        lock.release()
+    if getattr(board.sessions, 'pending', 0):
+        raise TaskError('board has an SSH connection in progress', 409)
+
+
 def maintenance_for(manager):
     if manager is None:
         return None
@@ -128,28 +153,7 @@ class BoardMaintenance:
         return decision['resources']
 
     def _check_attachment(self, serial, actor, client_id):
-        board = getattr(self.manager, 'boards', {}).get(serial)
-        if board is None:
-            raise TaskError('flash board is not registered', 404)
-        device = board.connection or getattr(board, 'history', None)
-        if device is None:
-            return
-        transactions = getattr(device, 'transactions', None)
-        if transactions is not None:
-            owner = transactions.ownership()
-            if owner and not transactions._same(owner, actor, client_id):
-                raise TaskError('board input is owned by another client', 423)
-            if transactions.snapshot() is not None:
-                raise TaskError('board has an active console operation', 409)
-        if getattr(getattr(device, 'file_transfer', None), 'active', False):
-            raise TaskError('board has an active file transfer', 409)
-        lock = getattr(device, 'operation_lock', None)
-        if lock is not None:
-            if not lock.acquire(blocking=False):
-                raise TaskError('board has an active operation', 409)
-            lock.release()
-        if getattr(board.sessions, 'pending', 0):
-            raise TaskError('board has an SSH connection in progress', 409)
+        check_local_attachment(self.manager, serial, actor, client_id)
 
     @contextmanager
     def admission(self, serial, resources=(), actor='web', client_id=''):

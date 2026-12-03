@@ -489,8 +489,12 @@ class Store:
             self.db.execute('INSERT OR IGNORE INTO identity_conflicts VALUES(?,?)', (serial, time.time()))
 
     def has_conflict(self, serial):
+        return self.conflict_detected(serial) is not None
+
+    def conflict_detected(self, serial):
         with self.lock:
-            return self.db.execute('SELECT 1 FROM identity_conflicts WHERE serial=?', (serial,)).fetchone() is not None
+            row = self.db.execute('SELECT detected FROM identity_conflicts WHERE serial=?', (serial,)).fetchone()
+            return row[0] if row is not None else None
 
     def resolve_conflict(self, serial, reason):
         """Explicit offline recovery after verifying uniqueness and archive ownership."""
@@ -558,6 +562,14 @@ class Store:
     def event(self, serial, actor, action, detail=''):
         with self.lock, self.db:
             self._insert_event(serial, actor, action, detail)
+
+    def record_identification(self, serial, action, path):
+        if action not in ('identified', 'identified-usb-link'):
+            raise IdentityError('invalid board identification event')
+        self.event(serial, 'service', action, path)
+
+    def record_adb_path(self, serial, path):
+        self.event(serial, 'collector', 'adb-usb-path', path)
 
     def _insert_event(self, serial, actor, action, detail):
         self.db.execute('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',

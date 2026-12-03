@@ -1,0 +1,182 @@
+package stationtask
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+type manualRecoveryRequest struct {
+	TaskID          string   `json:"task_id"`
+	Actor           string   `json:"actor"`
+	ExpectedUpdated *float64 `json:"expected_updated"`
+	Stopped         bool     `json:"stopped"`
+	Reason          string   `json:"reason"`
+	WorkerActive    bool     `json:"worker_active"`
+}
+
+type manualRecoveryConfirmation struct {
+	Stopped         bool    `json:"confirmed_stopped"`
+	Actor           string  `json:"actor"`
+	Reason          string  `json:"reason"`
+	ConfirmedAt     float64 `json:"confirmed_at"`
+	PreviousUpdated float64 `json:"previous_updated"`
+}
+
+// recoverSupportedOperation appends the operator's observation under the sole
+// registry writer. It leaves the original outcome and cleanup evidence intact.
+func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualRecoveryRequest,
+	allowDesktop, allowBoard bool) (bool, error) {
+	if req.Actor != "web" {
+		return false, &QueueFailure{403, "only the human owner may confirm operation recovery"}
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if req.ExpectedUpdated == nil || !req.Stopped || reason == "" || len(req.Reason) > 2048 ||
+		!utf8.ValidString(req.Reason) || strings.ContainsFunc(req.Reason, func(ch rune) bool { return ch < 32 }) {
+		return false, &QueueFailure{400, "recovery requires the observed task revision, stopped confirmation and reason"}
+	}
+	if !taskReceiptID.MatchString(req.TaskID) {
+		return false, &QueueFailure{404, "task not found"}
+	}
+	stale := &QueueFailure{409, "operation changed or its worker has not stopped"}
+	missing := &QueueFailure{409, "task has no operation cleanup recovery"}
+	unready := &QueueFailure{409, "operation recovery resources changed"}
+	return desktopTransaction(ctx, db, func(tx *sql.Tx) (bool, error) {
+		operation := operationRecovery{}
+		if math.Abs(*req.ExpectedUpdated) <= 1<<53 {
+			operation.ExpectedUpdated = req.ExpectedUpdated
+		}
+		snapshot := recoverySnapshot{WorkerActive: req.WorkerActive, Operation: &operation}
+		var saved, metadata, serial sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT t.kind,t.state,t.updated,t.result,d.document,x.serial
+			FROM tasks t LEFT JOIN flash_details d ON d.task_id=t.id LEFT JOIN `+boardSingleTarget+`
+			WHERE t.id=?`, req.TaskID).Scan(&snapshot.Kind, &snapshot.State, &operation.Updated, &saved, &metadata, &serial)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, &QueueFailure{404, "task not found"}
+		}
+		if err != nil {
+			return false, err
+		}
+		var binding boardTaskBinding
+		switch {
+		case snapshot.Kind == adbBoardTask && allowBoard:
+			if !metadata.Valid || !serial.Valid || serial.String == "" ||
+				json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String) {
+				return false, missing
+			}
+		case snapshot.Kind == desktopTaskKind && allowDesktop:
+			// The existing policy does not release holds for desktop inputs.
+			// Pass them through the same revision and stopped checks.
+		default:
+			return false, missing
+		}
+		document, err := readJournalResult(saved)
+		if err != nil {
+			return false, err
+		}
+		operation.NeedsCleanup = bytes.Equal(bytes.TrimSpace(document["cleanup_confirmed"]), []byte("false"))
+		var previous struct {
+			Updated *float64 `json:"previous_updated"`
+			Reason  string   `json:"reason"`
+		}
+		if json.Unmarshal(document["recovery_confirmation"], &previous) == nil &&
+			previous.Updated != nil && math.Abs(*previous.Updated) <= 1<<53 {
+			operation.PreviousUpdated = previous.Updated
+			operation.SameReason = previous.Reason == reason
+		}
+		snapshot.Holds, err = manualRecoveryHolds(ctx, tx, req.TaskID)
+		if err != nil {
+			return false, err
+		}
+		plan := planRecovery(snapshot)
+		switch plan.Action {
+		case "replay":
+			return false, nil
+		case "changed":
+			return false, stale
+		case "missing":
+			return false, missing
+		case "unready":
+			return false, unready
+		case "release":
+			// Native ADB admission retained this exact board/USB pair.
+			expected := boardResources(serial.String, binding.USBPort)
+			if len(plan.Resources) != len(expected) || !slices.Contains(plan.Resources, expected[0]) ||
+				!slices.Contains(plan.Resources, expected[1]) {
+				return false, unready
+			}
+		default:
+			return false, &QueueFailure{503, "task recovery registry unavailable"}
+		}
+		now := desktopJournalTime()
+		confirmation := manualRecoveryConfirmation{Stopped: true, Actor: req.Actor, Reason: reason,
+			ConfirmedAt: now, PreviousUpdated: *operation.ExpectedUpdated}
+		document["recovery_confirmation"], err = json.Marshal(confirmation)
+		if err != nil {
+			return false, err
+		}
+		encoded, err := json.Marshal(document)
+		if err != nil {
+			return false, err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE tasks SET result=?,updated=?
+			WHERE id=? AND updated=? AND result IS ? AND state IN ('failed','cancelled','interrupted','completed')
+			AND json_type(result,'$.cleanup_confirmed')='false'`,
+			string(encoded), now, req.TaskID, *operation.ExpectedUpdated, saved)
+		if err != nil {
+			return false, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		if count != 1 {
+			return false, stale
+		}
+		for _, resource := range plan.Resources {
+			result, err = tx.ExecContext(ctx, `DELETE FROM flash_resource_holds
+				WHERE resource=? AND task_id=? AND state='recovery'`, resource, req.TaskID)
+			if err != nil {
+				return false, err
+			}
+			count, err = result.RowsAffected()
+			if err != nil {
+				return false, err
+			}
+			if count != 1 {
+				return false, &QueueFailure{409, "task recovery resources changed"}
+			}
+		}
+		for _, target := range plan.Audit {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+				VALUES(?,?,?,'operation-recovery-confirmed',?)`, target, now, req.Actor, req.TaskID+": "+reason); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+}
+
+func manualRecoveryHolds(ctx context.Context, tx *sql.Tx, taskID string) ([]recoveryHold, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT resource,state FROM flash_resource_holds
+		WHERE task_id=? ORDER BY resource`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var holds []recoveryHold
+	for rows.Next() {
+		var hold recoveryHold
+		if err := rows.Scan(&hold.Resource, &hold.State); err != nil {
+			return nil, err
+		}
+		holds = append(holds, hold)
+	}
+	return holds, rows.Err()
+}

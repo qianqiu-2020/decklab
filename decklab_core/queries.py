@@ -15,6 +15,7 @@ from .log_archive import read_complete_preview, read_epoch, read_line_context, r
 from .serial_log import SERIAL_ARCHIVE
 from .boot_compare import MAX_BOOT_BYTES, compare_boots
 from .terminal_backend import terminal_payload
+from .tasks import RegistryUnavailable
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,8 @@ class ArchiveQueries:
             return response(404, {'error': 'not found'})
         try:
             return self._query(action, params, device, allow_connection_history, actor)
+        except RegistryUnavailable as error:
+            return response(error.status, {'error': str(error), 'code': 'registry-unavailable'})
         except sqlite3.Error:
             if action != 'commands':
                 raise
@@ -208,7 +211,8 @@ class ArchiveQueries:
             return response(200, {'commands': groups[offset:offset + limit], 'total': len(groups)})
         if action == 'logs':
             archive = os.path.relpath(root, self.log_root)
-            aliases = self.manager.store.log_aliases(d.serial) if d.serial else {}
+            registry = getattr(self.manager, 'board_registry', None) or self.manager.store
+            aliases = registry.log_aliases(d.serial) if d.serial else {}
             files = [dict(file, alias=aliases.get(('file', file['name']), '')) for file in files]
             epochs = []
             for boot in boots():

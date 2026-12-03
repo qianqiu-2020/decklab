@@ -268,7 +268,7 @@ class AdbWiringDiscovery:
                 if device.adb_wiring.get('verified_at', 0) > started:
                     continue
                 paths = matches.get(serial, ())
-                valid = len(paths) == 1 and not manager.store.has_conflict(serial)
+                valid = len(paths) == 1 and not manager.board_registry.has_conflict(serial)
                 if valid and usb_device(paths[0]).get('generation') == generations[paths[0]]:
                     remember_adb_wiring(manager, device, serial, connection, paths[0], generations[paths[0]])
                     if collect_usage:

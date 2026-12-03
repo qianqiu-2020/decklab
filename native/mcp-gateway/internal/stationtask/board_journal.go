@@ -1,0 +1,594 @@
+package stationtask
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"regexp"
+	"strconv"
+	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/strictjson"
+)
+
+const adbBoardTask = "adb-command"
+const maxBoardResultBytes = 65536
+
+var boardUSBPort = regexp.MustCompile(`^(?:[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*|win-[0-9a-f]{32})$`)
+
+type boardAdmission struct {
+	desktopAdmission
+	Kind    string           `json:"kind"`
+	USBPort string           `json:"usb_port"`
+	Proof   *boardLeaseProof `json:"proof"`
+}
+
+type boardRequestMatch struct {
+	Actor       string `json:"actor"`
+	RequestID   string `json:"request_id"`
+	InputDigest string `json:"input_digest"`
+}
+
+type boardTransition struct {
+	desktopTransition
+	Proof *boardLeaseProof `json:"proof"`
+}
+
+type boardTaskBinding struct {
+	Attempt       string `json:"attempt_id"`
+	LeaseID       string `json:"board_lease_id"`
+	LeaseRevision int64  `json:"board_lease_generation"`
+	USBPort       string `json:"usb_port"`
+	Issued        bool   `json:"board_dispatch_issued,omitempty"`
+}
+
+func validBoardUSBPort(port, serial string) bool {
+	if len(port) > 80 || !boardUSBPort.MatchString(port) {
+		return false
+	}
+	if port[0] != 'w' {
+		return true
+	}
+	// The Windows ADB server may omit a bus path. Its discovery adapter uses
+	// a stable serial-derived binding after identifying a single USB device.
+	digest := sha256.Sum256([]byte(serial))
+	return port == "win-"+hex.EncodeToString(digest[:16])
+}
+
+func (binding boardTaskBinding) valid(serial string) bool {
+	return requestIDPattern.MatchString(binding.Attempt) && boardLeaseID.MatchString(binding.LeaseID) &&
+		binding.LeaseRevision > 0 && validBoardUSBPort(binding.USBPort, serial)
+}
+
+func boardResources(serial, port string) []string {
+	return []string{"board:" + serial, "board-test-usb:" + port}
+}
+
+// A lease can expire while checking a request. Its transition to recovery may
+// commit even though the task is denied. Only check it before any task writes.
+func boardTransaction[T any](ctx context.Context, db *sql.Conn, run func(*sql.Tx) (T, error)) (T, error) {
+	var denied *boardLeaseExpiry
+	value, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (T, error) {
+		value, err := run(tx)
+		if errors.As(err, &denied) {
+			return value, nil
+		}
+		return value, err
+	})
+	if err == nil && denied != nil {
+		err = denied
+	}
+	return value, err
+}
+
+const boardSavedRequest = `SELECT r.task_id,r.input_digest,t.kind FROM flash_requests AS r
+	JOIN tasks AS t ON t.id=r.task_id WHERE r.actor=? AND r.request_id=?`
+
+const boardSingleTarget = `task_targets x ON x.task_id=t.id
+	AND (SELECT count(*) FROM task_targets WHERE task_id=t.id)=1`
+
+func boardRequestConflict() error {
+	return &QueueFailure{409, "flash request ID was already used with different input"}
+}
+
+func matchBoardRequest(ctx context.Context, db *sql.Conn, needle boardRequestMatch) (*string, error) {
+	if needle.Actor == "" || utf8.RuneCountInString(needle.Actor) > 80 ||
+		!requestIDPattern.MatchString(needle.RequestID) || !desktopDigest.MatchString(needle.InputDigest) {
+		return nil, &QueueFailure{400, "invalid board task request"}
+	}
+	var id, digest, kind string
+	err := db.QueryRowContext(ctx, boardSavedRequest, needle.Actor, needle.RequestID).Scan(&id, &digest, &kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if kind != adbBoardTask || subtle.ConstantTimeCompare([]byte(digest), []byte(needle.InputDigest)) != 1 {
+		return nil, boardRequestConflict()
+	}
+	return &id, nil
+}
+
+func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection string) error {
+	var attached int
+	err := tx.QueryRowContext(ctx, desktopBoundConnection, connection, serial).Scan(&attached)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &QueueFailure{409, "board connection identity changed"}
+	}
+	return err
+}
+
+func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktopAdmissionResult, error) {
+	if err := validateDesktopAdmission(req.desktopAdmission); err != nil {
+		return desktopAdmissionResult{}, err
+	}
+	if req.Kind != adbBoardTask || !validBoardUSBPort(req.USBPort, req.Serial) {
+		return desktopAdmissionResult{}, &QueueFailure{400, "invalid board task kind or USB port"}
+	}
+	return boardTransaction(ctx, db, func(tx *sql.Tx) (reply desktopAdmissionResult, err error) {
+		snapshot := admissionSnapshot{Active: req.Active, Limit: req.Limit, Closing: req.Closing, SubmittedDigest: req.InputDigest}
+		var savedKind string
+		err = tx.QueryRowContext(ctx, boardSavedRequest, req.Actor, req.RequestID).
+			Scan(&snapshot.ExistingID, &snapshot.ExistingDigest, &savedKind)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return reply, err
+		}
+		plan, err := admit(snapshot)
+		if err != nil {
+			return reply, err
+		}
+		switch plan.Action {
+		case "replay":
+			if savedKind == req.Kind {
+				return desktopAdmissionResult{TaskID: plan.TaskID, Replayed: true}, nil
+			}
+			return reply, boardRequestConflict()
+		case "conflict":
+			return reply, boardRequestConflict()
+		case "stopping":
+			return reply, &QueueFailure{503, "collector is stopping"}
+		case "busy":
+			return reply, &QueueFailure{429, "too many active tasks"}
+		}
+		if err := boardValidateTarget(ctx, tx, req.Serial, req.ConnectionID); err != nil {
+			return reply, err
+		}
+		client := req.ClientID
+		if req.Actor != "web" {
+			client = ""
+		}
+		now := desktopJournalTime()
+		if err := requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now); err != nil {
+			return reply, err
+		}
+		var desktopPending bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM tasks t JOIN task_targets x ON x.task_id=t.id
+			WHERE t.kind=? AND t.state IN ('queued','running') AND x.serial=?)`,
+			desktopTaskKind, req.Serial).Scan(&desktopPending); err != nil {
+			return reply, err
+		}
+		if desktopPending {
+			return reply, &QueueFailure{423, "board task is still active"}
+		}
+		resources := boardResources(req.Serial, req.USBPort)
+		for _, name := range resources {
+			var held int
+			err := tx.QueryRowContext(ctx, "SELECT 1 FROM flash_resource_holds WHERE resource=?", name).Scan(&held)
+			if err == nil {
+				return reply, &QueueFailure{423, "board or USB endpoint is reserved by another task"}
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return reply, err
+			}
+		}
+		binding, err := json.Marshal(boardTaskBinding{Attempt: req.RequestID, LeaseID: req.Proof.ID,
+			LeaseRevision: req.Proof.Generation, USBPort: req.USBPort})
+		if err != nil {
+			return reply, err
+		}
+		writes := []struct {
+			statement string
+			args      []any
+		}{
+			{`INSERT INTO tasks (id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested)
+				VALUES (?,?,?,?,'queued','{}','{"_task_outcome":"not-issued"}','',?,?,0)`,
+				[]any{plan.TaskID, req.Kind, req.Actor, client, now, now}},
+			{"INSERT INTO task_board_targets (task_id,serial) VALUES (?,?)", []any{plan.TaskID, req.Serial}},
+			{"INSERT INTO task_targets (task_id,serial,connection_id) VALUES (?,?,?)", []any{plan.TaskID, req.Serial, req.ConnectionID}},
+			{"INSERT INTO flash_requests (actor,request_id,input_digest,task_id) VALUES (?,?,?,?)",
+				[]any{req.Actor, req.RequestID, req.InputDigest, plan.TaskID}},
+			{"INSERT INTO flash_details (task_id,document,next_event) VALUES (?,?,0)", []any{plan.TaskID, string(binding)}},
+		}
+		for _, item := range writes {
+			if _, err := tx.ExecContext(ctx, item.statement, item.args...); err != nil {
+				return reply, err
+			}
+		}
+		for _, name := range resources {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES (?,?,'active',?)", name, plan.TaskID, now); err != nil {
+				return reply, err
+			}
+		}
+		return desktopAdmissionResult{TaskID: plan.TaskID}, nil
+	})
+}
+
+type adbBoardReceipt struct {
+	Command              string   `json:"command"`
+	State                string   `json:"state"`
+	USBPort              string   `json:"usb_port"`
+	ReservationID        *string  `json:"reservation_id"`
+	Stdout               string   `json:"stdout"`
+	Stderr               string   `json:"stderr"`
+	ExitCode             *uint8   `json:"exit_code"`
+	IdentityChannel      string   `json:"identity_channel"`
+	StartedAt            *float64 `json:"started_at"`
+	FinishedAt           *float64 `json:"finished_at"`
+	TransportID          *string  `json:"transport_id"`
+	TransportEngine      string   `json:"transport_engine"`
+	StdoutTruncatedBytes *uint64  `json:"stdout_truncated_bytes"`
+	StderrTruncatedBytes *uint64  `json:"stderr_truncated_bytes"`
+	ADBExitCode          *int     `json:"adb_exit_code"`
+	SerialWindow         *struct {
+		ConnectionID string  `json:"connection_id"`
+		StartOff     *uint64 `json:"start_off"`
+	} `json:"serial_window"`
+}
+
+type boardResult struct {
+	values  map[string]json.RawMessage
+	receipt adbBoardReceipt
+	cleanup *bool
+}
+
+func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
+	invalid := &QueueFailure{400, "invalid board task result"}
+	if len(raw) == 0 || string(raw) == "null" {
+		return parsed, nil
+	}
+	if len(raw) > maxBoardResultBytes || json.Unmarshal(raw, &parsed.values) != nil || len(parsed.values) == 0 {
+		return parsed, invalid
+	}
+	for key, value := range parsed.values {
+		switch key {
+		case "cleanup_confirmed":
+			var clean bool
+			if string(value) == "null" || json.Unmarshal(value, &clean) != nil {
+				return parsed, invalid
+			}
+			parsed.cleanup = &clean
+		case "adb_receipt", "reservation_id":
+		default:
+			return parsed, invalid
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(parsed.values["adb_receipt"]))
+	decoder.DisallowUnknownFields()
+	if !canonicalBoardReceiptFields(parsed.values["adb_receipt"]) || decoder.Decode(&parsed.receipt) != nil ||
+		parsed.receipt.Command == "" || len(parsed.receipt.Command) > 2048 ||
+		len(parsed.receipt.Stdout) > 3*4096 || len(parsed.receipt.Stderr) > 3*4096 {
+		return parsed, invalid
+	}
+	switch parsed.receipt.State {
+	case "checking", "unavailable", "running", "exited", "rejected", "auth-failed", "disconnected", "cancelled", "timed-out", "unconfirmed":
+	default:
+		return parsed, invalid
+	}
+	return parsed, nil
+}
+
+func canonicalBoardReceiptFields(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return false
+	}
+	for name, field := range fields {
+		if !canonicalRegistryField(name) || (name == "serial_window" && !canonicalBoardReceiptFields(field)) {
+			return false
+		}
+	}
+	return true
+}
+
+func boardRecordedError(value string, cancelled bool) string {
+	switch value {
+	case "板卡串口连接已变化，命令未执行", "USB 调试接线配置已变化，命令未执行", "原 USB 调试连接不可用，命令未执行",
+		"板卡已重新启动，命令未执行", "控制机无法准备 ADB 原生命令通道，命令未执行", "控制机无法启动 ADB，命令未执行",
+		"ADB 未收到退出回执，请从串口核对原命令", "板端身份或启动编号已变化，命令未执行", "ADB 已停止等待，板端结果未知",
+		"board connection identity changed", "board execution lease no longer matches the accepted task",
+		"worker could not start":
+		return value
+	}
+	if cancelled {
+		return "task cancelled"
+	}
+	return "board command failed"
+}
+
+func boardCleanup(value map[string]json.RawMessage) *bool {
+	var confirmed *bool
+	_ = json.Unmarshal(value["cleanup_confirmed"], &confirmed)
+	return confirmed
+}
+
+func sameBoardReceipt(previous, current json.RawMessage) bool {
+	before, err := strictjson.Decode(previous)
+	if err != nil {
+		return false
+	}
+	after, err := strictjson.Decode(current)
+	return err == nil && reflect.DeepEqual(before, after)
+}
+
+func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
+	invalid := &QueueFailure{400, "invalid board task transition"}
+	if !taskReceiptID.MatchString(req.TaskID) || utf8.RuneCountInString(req.Error) > 2048 ||
+		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered)) ||
+		(req.Event != "issue" && req.Proof != nil) {
+		return false, invalid
+	}
+	parsed, err := readBoardResult(req.Result)
+	if err != nil {
+		return false, err
+	}
+	switch req.Event {
+	case "issue":
+		if req.Outcome != "" || parsed.cleanup == nil || *parsed.cleanup || parsed.receipt.State != "running" {
+			return false, invalid
+		}
+	case "update":
+		if parsed.values == nil || (req.Outcome == "" && parsed.cleanup != nil && *parsed.cleanup) ||
+			(req.Outcome != "" && req.Outcome != "not-issued" && req.Outcome != "observed") {
+			return false, invalid
+		}
+	case "complete":
+		if req.Outcome != "" || parsed.cleanup == nil || !*parsed.cleanup ||
+			parsed.receipt.State != "exited" || parsed.receipt.ExitCode == nil {
+			return false, invalid
+		}
+	case "fail":
+		if req.Outcome != "" || parsed.values != nil {
+			return false, invalid
+		}
+	default:
+		return false, invalid
+	}
+	return boardTransaction(ctx, db, func(tx *sql.Tx) (bool, error) {
+		row := request{Kind: adbBoardTask, Event: req.Event, Cancelled: req.Cancelled, Entered: req.Entered}
+		var saved sql.NullString
+		var actor, client, serial, connection, document string
+		var cancelled bool
+		err := tx.QueryRowContext(ctx, `SELECT t.state,t.result,t.cancel_requested,t.actor,t.client_id,x.serial,x.connection_id,d.document
+			FROM tasks t JOIN `+boardSingleTarget+` JOIN flash_details d ON d.task_id=t.id
+			WHERE t.id=? AND t.kind=?`, req.TaskID, adbBoardTask).
+			Scan(&row.State, &saved, &cancelled, &actor, &client, &serial, &connection, &document)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, &QueueFailure{404, "task not found"}
+		}
+		if err != nil {
+			return false, err
+		}
+		var binding boardTaskBinding
+		if json.Unmarshal([]byte(document), &binding) != nil || !binding.valid(serial) {
+			return false, &QueueFailure{409, "board task requires original registry owner"}
+		}
+		previous, err := readJournalResult(saved)
+		if err != nil {
+			return false, err
+		}
+		row.Outcome = journalOutcome(previous)
+		row.CleanupConfirmed = boardCleanup(previous)
+		now := desktopJournalTime()
+		resources := boardResources(serial, binding.USBPort)
+		if req.Event == "issue" {
+			action := planIssue(issueSnapshot{State: row.State, CancelRequested: cancelled})
+			if action == "cancelled" {
+				return false, &QueueFailure{409, "task cancelled"}
+			}
+			if action != "issue" || binding.Issued || row.Outcome != "not-issued" {
+				return false, &QueueFailure{409, "task changed before dispatch"}
+			}
+			if req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision {
+				return false, &QueueFailure{423, "board execution lease no longer matches the accepted task"}
+			}
+			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
+				return false, err
+			}
+			if err := requireBoardLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
+				return false, err
+			}
+			for _, name := range resources {
+				var held int
+				err := tx.QueryRowContext(ctx, `SELECT 1 FROM flash_resource_holds
+					WHERE resource=? AND task_id=? AND state='active'`, name, req.TaskID).Scan(&held)
+				if errors.Is(err, sql.ErrNoRows) {
+					return false, &QueueFailure{423, "board task no longer owns both resources"}
+				}
+				if err != nil {
+					return false, err
+				}
+			}
+		} else if row.State != "queued" && row.State != "running" {
+			return false, nil
+		}
+		value := previous
+		if parsed.values != nil {
+			if parsed.receipt.USBPort != binding.USBPort || (parsed.receipt.SerialWindow != nil &&
+				(parsed.receipt.SerialWindow.ConnectionID != connection || parsed.receipt.SerialWindow.StartOff == nil)) {
+				return false, &QueueFailure{409, "board receipt target changed"}
+			}
+			if parsed.receipt.ReservationID != nil && *parsed.receipt.ReservationID != binding.LeaseID {
+				return false, &QueueFailure{409, "board receipt lease changed"}
+			}
+			if raw := parsed.values["reservation_id"]; raw != nil {
+				var reservation string
+				if json.Unmarshal(raw, &reservation) != nil || reservation != binding.LeaseID {
+					return false, &QueueFailure{409, "board receipt lease changed"}
+				}
+			}
+			if row.CleanupConfirmed != nil && *row.CleanupConfirmed && (parsed.cleanup == nil || !*parsed.cleanup) {
+				return false, &QueueFailure{409, "board cleanup evidence cannot be withdrawn"}
+			}
+			if binding.Issued && parsed.cleanup == nil {
+				return false, &QueueFailure{409, "board receipt is missing cleanup evidence"}
+			}
+			if raw := previous["adb_receipt"]; raw != nil {
+				var savedReceipt adbBoardReceipt
+				if json.Unmarshal(raw, &savedReceipt) != nil || savedReceipt.Command != parsed.receipt.Command {
+					return false, &QueueFailure{409, "board receipt command changed"}
+				}
+			}
+			value = parsed.values
+		}
+		state, outcome := row.State, row.Outcome
+		terminal := req.Event == "complete" || req.Event == "fail"
+		switch req.Event {
+		case "issue":
+			outcome = "issued"
+			if _, err := tx.ExecContext(ctx, `UPDATE flash_details
+				SET document=json_set(document,'$.board_dispatch_issued',json('true')) WHERE task_id=?`, req.TaskID); err != nil {
+				return false, err
+			}
+		case "update":
+			if req.Outcome != "" {
+				observed := req.Outcome == "observed" && parsed.receipt.State == "exited" && parsed.receipt.ExitCode != nil
+				rejected := req.Outcome == "not-issued" && (parsed.receipt.State == "rejected" || parsed.receipt.State == "unavailable")
+				if !binding.Issued || row.State != "running" || row.Outcome != "issued" ||
+					parsed.cleanup == nil || !*parsed.cleanup || !(observed || rejected) {
+					return false, &QueueFailure{409, "board task has no matching dispatch receipt"}
+				}
+				outcome = req.Outcome
+			}
+		case "complete", "fail":
+			if req.Event == "complete" && (row.State != "running" || row.Outcome != "observed" ||
+				row.CleanupConfirmed == nil || !*row.CleanupConfirmed || !sameBoardReceipt(previous["adb_receipt"], value["adb_receipt"])) {
+				return false, &QueueFailure{409, "board task has no confirmed exit receipt"}
+			}
+			plan, err := decide(row)
+			if err != nil {
+				return false, err
+			}
+			state, outcome = plan.State, plan.Outcome
+		}
+		value["reservation_id"] = json.RawMessage(strconv.Quote(binding.LeaseID))
+		value["_task_outcome"] = json.RawMessage(strconv.Quote(outcome))
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return false, err
+		}
+		if len(encoded) > maxBoardResultBytes {
+			return false, &QueueFailure{413, "board task result too large"}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,result=?,updated=?,
+			error=CASE WHEN ?='fail' THEN ? ELSE error END WHERE id=?`, state, string(encoded), now, req.Event,
+			boardRecordedError(req.Error, req.Cancelled), req.TaskID); err != nil {
+			return false, err
+		}
+		if terminal {
+			confirmed := row.CleanupConfirmed != nil && *row.CleanupConfirmed
+			if err := finishBoardHolds(ctx, tx, req.TaskID, now, confirmed || (!binding.Issued && row.Outcome == "not-issued")); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+}
+
+func finishBoardHolds(ctx context.Context, tx *sql.Tx, taskID string, now float64, release bool) error {
+	if release {
+		_, err := tx.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE task_id=? AND state='active'", taskID)
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE flash_resource_holds SET state='recovery',updated=? WHERE task_id=? AND state='active'", now, taskID)
+	return err
+}
+
+// RecoverBoard runs before task intake. The candidate may only repair its own
+// unfinished tasks and must never replay a command or retain a live old lease.
+func RecoverBoard(ctx context.Context, db *sql.Conn) (int, error) {
+	return recoverStationTasks(ctx, db, false)
+}
+
+// RecoverStation recovers both task families before serving either runtime.
+func RecoverStation(ctx context.Context, db *sql.Conn) (int, error) {
+	return recoverStationTasks(ctx, db, true)
+}
+
+func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool) (int, error) {
+	return boardTransaction(ctx, db, func(tx *sql.Tx) (int, error) {
+		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.kind,t.state,t.result,d.document,x.serial
+			FROM tasks t LEFT JOIN flash_details d ON d.task_id=t.id LEFT JOIN `+boardSingleTarget+`
+			WHERE t.state IN ('queued','running')`)
+		if err != nil {
+			return 0, err
+		}
+		defer rows.Close()
+		type recovery struct {
+			id, result string
+			release    bool
+		}
+		var pending []recovery
+		for rows.Next() {
+			var id string
+			row := request{Event: "restart"}
+			var saved, metadata, serial sql.NullString
+			if err := rows.Scan(&id, &row.Kind, &row.State, &saved, &metadata, &serial); err != nil {
+				return 0, err
+			}
+			var binding boardTaskBinding
+			if row.Kind != desktopTaskKind || !desktopEnabled {
+				if row.Kind != adbBoardTask || !metadata.Valid || !serial.Valid || serial.String == "" ||
+					json.Unmarshal([]byte(metadata.String), &binding) != nil || !binding.valid(serial.String) {
+					return 0, &QueueFailure{409, "other unfinished tasks require the original registry owner"}
+				}
+			}
+			value, err := readJournalResult(saved)
+			if err != nil {
+				return 0, err
+			}
+			row.Outcome = journalOutcome(value)
+			if row.Kind == adbBoardTask {
+				row.CleanupConfirmed = boardCleanup(value)
+			}
+			plan, err := decide(row)
+			if err != nil {
+				return 0, err
+			}
+			value["_task_outcome"] = json.RawMessage(strconv.Quote(plan.Outcome))
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return 0, err
+			}
+			pending = append(pending, recovery{id, string(encoded), row.Kind == adbBoardTask && plan.Hold == "release" &&
+				(!binding.Issued || (row.CleanupConfirmed != nil && *row.CleanupConfirmed))})
+		}
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		if err := rows.Close(); err != nil {
+			return 0, err
+		}
+		now := desktopJournalTime()
+		for _, row := range pending {
+			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET state='interrupted',result=?,updated=?,error=? WHERE id=?",
+				row.result, now, interruptedReason, row.id); err != nil {
+				return 0, err
+			}
+			if err := finishBoardHolds(ctx, tx, row.id, now, row.release); err != nil {
+				return 0, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE board_input_owners SET state='recovery',updated=? WHERE state='active'", now); err != nil {
+			return 0, err
+		}
+		return len(pending), nil
+	})
+}

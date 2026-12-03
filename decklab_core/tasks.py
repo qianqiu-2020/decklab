@@ -44,6 +44,18 @@ class TaskPolicyUnavailable(TaskError):
         super().__init__('native task policy unavailable', 503)
 
 
+class RegistryUnavailable(TaskError):
+    def __init__(self, message='task registry owner unavailable'):
+        super().__init__(message, 503)
+
+
+class RegistryOutcomeUnknown(RegistryUnavailable):
+    def __init__(self, task_id, operation, request_id=None):
+        self.task_id, self.operation = task_id, operation
+        self.request_id = request_id
+        super().__init__('task transition outcome unknown; read the original task before acting')
+
+
 def _task_identifier(value):
     if value is None:
         return secrets.token_hex(12)
@@ -309,6 +321,32 @@ def _check_transfer_progress(transfer):
             raise invalid
 
 
+def _encode_request_document(document):
+    try:
+        raw = json.dumps(document, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
+    except (ValueError, TypeError, UnicodeError):
+        raise TaskError('invalid task request input') from None
+    if len(raw) > 65536:
+        raise TaskError('task request input too large', 413)
+    return raw
+
+
+def _read_private_request_key(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+        with os.fdopen(fd, 'rb') as source:
+            info = os.fstat(source.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_size != 32
+                    or os.name == 'posix' and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
+                raise ValueError()
+            key = source.read(33)
+        if len(key) != 32:
+            raise ValueError()
+        return key
+    except (OSError, ValueError):
+        raise TaskError('private task request key is unavailable or not owner-only', 503) from None
+
+
 class TaskStore:
     def __init__(self, store):
         self.store = store
@@ -319,12 +357,7 @@ class TaskStore:
         The random HMAC key is separate from SQLite and must accompany a private
         runtime backup. Losing it with existing discrete requests fails closed.
         """
-        try:
-            raw = json.dumps(document, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
-        except (ValueError, TypeError, UnicodeError):
-            raise TaskError('invalid task request input') from None
-        if len(raw) > 65536:
-            raise TaskError('task request input too large', 413)
+        raw = _encode_request_document(document)
         with self.store.lock:
             key = getattr(self.store, '_task_request_hmac_key', None)
             if key is None:
@@ -369,19 +402,7 @@ class TaskStore:
                         os.unlink(temporary)
                     except FileNotFoundError:
                         pass
-        try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
-            with os.fdopen(fd, 'rb') as source:
-                info = os.fstat(source.fileno())
-                if (not stat.S_ISREG(info.st_mode) or info.st_size != 32
-                        or os.name == 'posix' and (info.st_uid != os.geteuid() or info.st_mode & 0o077)):
-                    raise ValueError()
-                key = source.read(33)
-                if len(key) != 32:
-                    raise ValueError()
-                return key
-        except (OSError, ValueError):
-            raise TaskError('private task request key is unavailable or not owner-only', 503) from None
+        return _read_private_request_key(path)
 
     def _saved_request(self, actor, request_id):
         with self.store.lock:
@@ -1000,14 +1021,31 @@ class TaskContext:
 
 
 class TaskManager:
-    def __init__(self, store, max_active=4):
+    def __init__(self, store, max_active=4, *, registry_owner=None):
         if type(max_active) is not int or max_active < 1:
             raise TaskError('invalid worker limit')
-        self.store, self.max_active = TaskStore(store), max_active
+        self.registry_owner = registry_owner
+        if registry_owner is None:
+            self.store = self._desktop_store = TaskStore(store)
+        else:
+            if store is not None:
+                raise ValueError('native task runtime cannot attach a Python registry')
+            registry_owner.claim_task_runtime()
+            self._desktop_store = None
+            if registry_owner.supports_desktop:
+                from .native_desktop_tasks import NativeDesktopTaskStore
+                self._desktop_store = NativeDesktopTaskStore(registry_owner)
+            if registry_owner.supports_board:
+                from .native_board_tasks import NativeBoardTaskStore
+                self.store = NativeBoardTaskStore(registry_owner)
+            else:
+                self.store = self._desktop_store
+        self.max_active = max_active
         self._lock, self._active = threading.RLock(), {}
         self._closing = False
         self.agent_grants = None
-        self.store.recover()
+        if registry_owner is None:
+            self.store.recover()
 
     def _check_actor(self, actor):
         if self.agent_grants is not None:
@@ -1036,52 +1074,79 @@ class TaskManager:
             raise TaskError('task runner must be callable')
         with self._lock:
             self._check_actor(actor)
-            action, task_id = self._admit(actor, request_id, input_digest)
-            if action == 'replay':
-                return self.store.get(task_id)
-            run = self._execution_runner(run, actor, client_id)
-            self.store.create(kind, actor, client_id, targets, request_id, input_digest, flash_target, task_id=task_id)
-            context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
+            if self.registry_owner is None:
+                action, task_id = self._admit(actor, request_id, input_digest)
+                if action == 'replay':
+                    return self.store.get(task_id)
+                run = self._execution_runner(run, actor, client_id)
+                self.store.create(kind, actor, client_id, targets, request_id, input_digest, flash_target, task_id=task_id)
+            else:
+                if (not self.registry_owner.supports_desktop or kind != 'desktop-input'
+                        or flash_target is not None or not tracks_outcome):
+                    raise TaskError('task kind is not supported by the native registry runtime', 503)
+                task_id, replayed = self._desktop_store.accept(actor, client_id, targets, request_id, input_digest,
+                                                              len(self._active), self.max_active, self._closing)
+                if replayed:
+                    return self.store.get(task_id)
+                try:
+                    run = self._execution_runner(run, actor, client_id)
+                except Exception:
+                    self._record_failure(task_id, 'worker could not start', False, False, store=self._desktop_store)
+                    raise
+            context = TaskContext(task_id, self._desktop_store, lambda: self._check_actor(actor), tracks_outcome)
             worker = threading.Thread(target=self._run, args=(context, run), daemon=True)
             self._active[task_id] = (context, worker)
             try:
                 worker.start()
             except Exception:
                 self._active.pop(task_id)
-                self._record_failure(task_id, 'worker could not start', False, False)
+                self._record_failure(task_id, 'worker could not start', False, False, store=context.store)
                 raise
         return self.store.get(task_id)
 
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False):
-        if not callable(run) or maintenance is None:
+        native = self.registry_owner is not None
+        if native and (not self.registry_owner.supports_board or kind != 'adb-command'
+                       or target_id is not None or target_generation is not None or not tracks_outcome):
+            raise TaskError('board task kind is not supported by the native registry runtime', 503)
+        if not callable(run) or (not native and maintenance is None):
             raise TaskError('board task requires a runner and maintenance coordinator')
         with self._lock:
             self._check_actor(actor)
-            action, task_id = self._admit(actor, request_id, input_digest, require_request=True)
-            if action == 'replay':
-                return self.store.get(task_id)
-            run = self._execution_runner(run, actor, client_id)
-            if kind == 'team-plan':
-                admission = maintenance.team_plan_admission(serial, actor, client_id)
-            elif target_id is not None:
-                admission = maintenance.target_admission(target_id, target_generation, serial, resources, actor, client_id)
+            if native:
+                run = self._execution_runner(run, actor, client_id)
+                task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
+                    request_id, input_digest, len(self._active), self.max_active, self._closing)
+                if replayed:
+                    return self.store.get(task_id)
             else:
-                admission = maintenance.admission(serial, resources, actor, client_id)
-            with admission as selected:
-                self.store.create_board(kind, actor, client_id, serial, request_id, input_digest,
-                    details if details is not None else {}, selected, connection_id,
-                    target_id=target_id, target_generation=target_generation, task_id=task_id)
+                action, task_id = self._admit(actor, request_id, input_digest, require_request=True)
+                if action == 'replay':
+                    return self.store.get(task_id)
+                run = self._execution_runner(run, actor, client_id)
+                if kind == 'team-plan':
+                    admission = maintenance.team_plan_admission(serial, actor, client_id)
+                elif target_id is not None:
+                    admission = maintenance.target_admission(target_id, target_generation, serial, resources, actor, client_id)
+                else:
+                    admission = maintenance.admission(serial, resources, actor, client_id)
+                with admission as selected:
+                    self.store.create_board(kind, actor, client_id, serial, request_id, input_digest,
+                        details if details is not None else {}, selected, connection_id,
+                        target_id=target_id, target_generation=target_generation, task_id=task_id)
             context = TaskContext(task_id, self.store, lambda: self._check_actor(actor), tracks_outcome)
-            worker = threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True)
+            worker = (threading.Thread(target=self._run, args=(context, run), daemon=True) if native else
+                      threading.Thread(target=self._run_board, args=(context, run, maintenance), daemon=True))
             self._active[task_id] = (context, worker)
             try:
                 worker.start()
             except Exception:
                 self._active.pop(task_id)
                 self._record_failure(task_id, 'worker could not start', False, False)
-                maintenance.release(task_id, confirmed=True, active_only=True)
+                if not native:
+                    maintenance.release(task_id, confirmed=True, active_only=True)
                 raise
         return self.store.get(task_id)
 
@@ -1108,33 +1173,43 @@ class TaskManager:
         entered = False
         try:
             context.check()
-            if not self.store.claim(context.id, tracks=context.tracks_outcome):
+            if not context.store.claim(context.id, tracks=context.tracks_outcome):
                 return
             context.check()
             entered = True
             result = run(context)
             # Cancellation is a request, not rollback. A completed command can win a race.
-            self.store.advance(context.id, 'complete', result=result)
+            context.store.advance(context.id, 'complete', result=result)
+        except RegistryUnavailable:
+            logging.getLogger(__name__).warning('Task %s lost its native registry receipt', context.id)
         except Exception as error:
             cancelled = isinstance(error, TaskCancelled) or getattr(error, 'code', '') in ('cancelled', 'authorization-revoked')
-            self._record_failure(context.id, str(error), cancelled, entered)
+            if context.store is self.store:
+                self._record_failure(context.id, str(error), cancelled, entered)
+            else:
+                self._record_failure(context.id, str(error), cancelled, entered, store=context.store)
         finally:
             if not getattr(context, 'defer_active_release', False):
                 with self._lock:
                     self._active.pop(context.id, None)
 
-    def _record_failure(self, task_id, error, cancelled, entered):
+    def _record_failure(self, task_id, error, cancelled, entered, *, store=None):
+        store = self.store if store is None else store
         try:
-            self.store.advance(task_id, 'fail', error=error, cancelled=cancelled, entered=entered)
+            store.advance(task_id, 'fail', error=error, cancelled=cancelled, entered=entered)
         except TaskPolicyUnavailable as unavailable:
             message = error if error == str(unavailable) else f'{error}. {unavailable}'
-            self.store.fail_without_policy(task_id, message, cancelled, entered)
+            store.fail_without_policy(task_id, message, cancelled, entered)
+        except RegistryUnavailable:
+            logging.getLogger(__name__).warning('Task %s lost its native failure receipt', task_id)
 
     def actor_stopped(self, actor):
         """Do not acknowledge revoke while any actor worker/cleanup remains active."""
         with self._lock:
             if any(self.store.get(task_id)['actor'] == actor for task_id in self._active):
                 return False
+            if self.registry_owner is not None:
+                return self.registry_owner.actor_stopped(actor)
             with self.store.store.lock:
                 held = self.store.store.db.execute(
                     'SELECT 1 FROM flash_resource_holds h JOIN tasks t ON t.id=h.task_id '
@@ -1145,14 +1220,33 @@ class TaskManager:
                     (actor,)).fetchone()
                 return held is None and pending_cleanup is None
 
-    def cancel(self, task_id, actor):
+    def recover_native_operation(self, task_id, actor, expected_updated, stopped, reason):
+        if actor != 'web':
+            raise TaskError('only the human owner may confirm operation recovery', 403)
+        if (type(expected_updated) not in (int, float) or stopped is not True or not isinstance(reason, str)
+                or not reason.strip() or len(reason.encode()) > 2048 or any(ord(char) < 32 for char in reason)):
+            raise TaskError('recovery requires the observed task revision, stopped confirmation and reason')
+        if not isinstance(task_id, str):
+            raise TaskError('task not found', 404)
         with self._lock:
-            requested = self.store.request_cancel(task_id, actor)
+            self.registry_owner.recover_operation(task_id=task_id, actor=actor, expected_updated=expected_updated,
+                                                  stopped=stopped, reason=reason, worker_active=task_id in self._active)
+            return self.store.get(task_id)
+
+    def cancel(self, task_id, actor, *, registry_owner=None):
+        # A native transition is acknowledged after commit. Do not hold the
+        # local worker lock across IPC or signal a worker with an unknown ACK.
+        requested = None if registry_owner is None else registry_owner.transition('cancel', task_id, actor)
+        with self._lock:
+            if registry_owner is None:
+                requested = self.store.request_cancel(task_id, actor)
             entry = self._active.get(task_id)
             if requested and entry:
                 entry[0].cancelled.set()
         if requested and entry:
             entry[0].cancel()
+        if registry_owner is not None:
+            return registry_owner.query(task_id=task_id, actor=actor)['task']
         return self.store.get(task_id)
 
     def cancel_actor(self, actor):

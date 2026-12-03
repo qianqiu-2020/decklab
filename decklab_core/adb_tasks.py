@@ -83,13 +83,15 @@ class BoardCommand:
         self.command, self.timeout = command, timeout
         self.serial_host_keys = facts.get('host_keys')
         self.actor, self.stdin, self.titanx = actor, stdin, titanx
-        self.maintenance = maintenance_for(manager)
+        owner = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+        self.native_registry = owner is not None and owner.supports_board
+        self.maintenance = None if self.native_registry else maintenance_for(manager)
 
     def check_board(self):
         if (self.device.stop is not self.stop or self.stop.is_set() or not self.device.present
                 or self.device.serial != self.serial or self.device.connection_id != self.connection
                 or getattr(self.device.board, 'connection', None) is not self.device
-                or self.manager.store.has_conflict(self.serial)):
+                or not self.native_registry and self.manager.store.has_conflict(self.serial)):
             raise TaskError('板卡串口连接已变化，命令未执行', 409)
         if self.manager.hardware.board_tests.get(self.serial) != self.registered:
             raise TaskError('USB 调试接线配置已变化，命令未执行', 409)
@@ -166,8 +168,12 @@ class BoardCommand:
                 result['cleanup_confirmed'] = False
                 confirmed = False
                 try:
+                    if self.native_registry:
+                        # The durable issue also checked the lease in the
+                        # owner transaction. Observe cancellation before I/O.
+                        context.check()
                     self.check_board()
-                except TaskError:
+                except (TaskError, TaskCancelled, TransactionError, GrantRevoked):
                     receipt.update(state='rejected', finished_at=time.time())
                     result['cleanup_confirmed'] = True
                     save('not-issued')
@@ -195,7 +201,8 @@ class BoardCommand:
                     self.manager.artifacts.finish_claim(self.stdin['id'], context.id,
                         consumed=receipt['state'] == 'exited' and receipt['exit_code'] == 0)
             finally:
-                self.maintenance.release(context.id, confirmed=confirmed or result.get('cleanup_confirmed') is True)
+                if not self.native_registry:
+                    self.maintenance.release(context.id, confirmed=confirmed or result.get('cleanup_confirmed') is True)
 
     def wait(self, process, context, receipt, result, frame, save):
         out, err = Output(), Output()
@@ -391,6 +398,10 @@ def _start(command_class, manager, device, payload, actor, **options):
     allowed = {'kind', 'key', 'serial', 'connection_id', 'actor', 'client_id',
                'request_id', 'command', 'timeout', 'execution_lease', 'stdin_artifact', 'titanx'}
     kind = command_class.kind
+    native = getattr(manager.tasks, 'registry_owner', None)
+    native_board = native is not None and native.supports_board
+    if native_board and (kind != 'adb-command' or 'stdin_artifact' in payload or 'titanx' in payload):
+        raise TaskError('the native board runtime supports ADB commands without staged input', 503)
     if payload.get('kind') != kind or set(payload).difference(allowed, command_class.extra_fields):
         raise TaskError('invalid board command parameters')
     if device is None or not device.serial or payload.get('serial') != device.serial:
@@ -418,7 +429,7 @@ def _start(command_class, manager, device, payload, actor, **options):
         return manager.tasks.store.get(previous)
     ownership = ownership_for(manager)
     owner = ownership.current(device.serial) if ownership else None
-    if command_class.requires_lease or titanx is not None or timeout > 3600:
+    if native_board or command_class.requires_lease or titanx is not None or timeout > 3600:
         if not owner or owner['actor'] != actor or owner['state'] != 'active':
             raise TaskError('此命令需要当前板卡执行占用', 423)
         ownership.check(device.serial, actor, payload.get('client_id', '') if actor == 'web' else '')
@@ -426,7 +437,7 @@ def _start(command_class, manager, device, payload, actor, **options):
         raise TaskError(f'{command_class.transport} 输入文件未就绪', 409)
     if not device.present or device.stop.is_set() or payload.get('connection_id') != device.connection_id:
         raise TaskError('板卡串口连接已变化', 409)
-    if manager.store.has_conflict(device.serial):
+    if not native_board and manager.store.has_conflict(device.serial):
         raise TaskError(f'板卡身份存在冲突，无法执行 {command_class.transport} 命令', 409)
     client = payload.get('client_id', '') if actor == 'web' else ''
     if not isinstance(client, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client):

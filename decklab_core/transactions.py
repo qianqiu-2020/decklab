@@ -77,6 +77,10 @@ class SerialTransactions:
             current = board_owner.current(self.device.serial)
             if current is not None:
                 return current
+        return self.local_ownership()
+
+    def local_ownership(self):
+        """Return the serial controller that SerialTransactions.release can stop."""
         with self._state_lock:
             owner = self._owner_locked()
             return dict(owner) if owner else None

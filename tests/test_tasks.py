@@ -853,6 +853,49 @@ class TaskTests(unittest.TestCase):
         self.assertTrue(record['cancel_requested'])
         self.assertTrue(record['result']['ok'])
 
+    def test_native_cancel_wakes_worker_only_after_durable_ack(self):
+        from decklab_core.native_registry_owner import RegistryOutcomeUnknown
+
+        for acknowledged in (True, False):
+            with self.subTest(acknowledged=acknowledged):
+                manager = TaskManager(self.store)
+                ready, wake, release = (threading.Event() for _ in range(3))
+
+                def run(context):
+                    context.on_cancel(wake.set)
+                    ready.set()
+                    release.wait(2)
+                    context.check()
+
+                task = manager.start('identify', 'agent', '', [TARGET], run)
+                self.wait(ready)
+                owner = Mock()
+                expected = {'id': task['id'], 'cancel_requested': True}
+                owner.query.return_value = {'task': expected}
+
+                def transition(*_):
+                    self.assertFalse(wake.is_set())
+                    if acknowledged:
+                        return True
+                    raise RegistryOutcomeUnknown(task['id'], 'cancel')
+
+                owner.transition.side_effect = transition
+                try:
+                    if acknowledged:
+                        self.assertEqual(manager.cancel(task['id'], 'agent', registry_owner=owner), expected)
+                        self.wait(wake)
+                        owner.query.assert_called_once_with(task_id=task['id'], actor='agent')
+                    else:
+                        with self.assertRaises(RegistryOutcomeUnknown):
+                            manager.cancel(task['id'], 'agent', registry_owner=owner)
+                        self.assertFalse(wake.is_set())
+                        owner.query.assert_not_called()
+                    owner.transition.assert_called_once_with('cancel', task['id'], 'agent')
+                    self.assertFalse(manager.store.get(task['id'])['cancel_requested'])
+                finally:
+                    release.set()
+                    self.assertTrue(manager.close())
+
     def test_worker_limit_and_close_refuse_new_commands(self):
         ready, wake = threading.Event(), threading.Event()
         def run(context):
