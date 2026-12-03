@@ -16,6 +16,7 @@ import (
 const imagePrepareKind = "image-prepare"
 const imagePrepareTarget = "image-prepare:"
 const imageCacheResource = "flash-image:"
+const imageWorkspaceTarget = "image-workspace:"
 
 var (
 	badImagePrepare   = &QueueFailure{400, "invalid image preparation request"}
@@ -52,6 +53,7 @@ type imagePrepareDetails struct {
 	AttemptID            string                    `json:"attempt_id"`
 	Operation            string                    `json:"operation"`
 	ArtifactID           string                    `json:"artifact_id"`
+	OutputArtifactID     string                    `json:"output_artifact_id,omitempty"`
 	ImageSHA256          string                    `json:"image_sha256"`
 	Workspace            string                    `json:"workspace,omitempty"`
 	Dispatched           bool                      `json:"dispatched,omitempty"`
@@ -77,7 +79,9 @@ func (d imagePrepareDetails) valid(id string) bool {
 		return !d.Dispatched && d.CleanupConfirmed && !d.RecoveryRequired && d.Workspace == "" &&
 			d.ImageSHA256 == "" && (d.ArtifactID == "" || taskReceiptID.MatchString(d.ArtifactID))
 	}
-	return d.Operation == "image-preparation" && taskReceiptID.MatchString(d.ArtifactID) && desktopDigest.MatchString(d.ImageSHA256)
+	return taskReceiptID.MatchString(d.ArtifactID) && desktopDigest.MatchString(d.ImageSHA256) &&
+		(d.Operation == "image-preparation" && d.OutputArtifactID == "" ||
+			d.Operation == "image-workspace" && (d.OutputArtifactID == "" || taskReceiptID.MatchString(d.OutputArtifactID)))
 }
 
 func nativeImagePrepareBinding(ctx context.Context, db artifactQueryer, id string) (imagePrepareDetails, error) {
@@ -85,7 +89,8 @@ func nativeImagePrepareBinding(ctx context.Context, db artifactQueryer, id strin
 	var details imagePrepareDetails
 	err := db.QueryRowContext(ctx, `SELECT d.document FROM flash_details d JOIN tasks t ON t.id=d.task_id
 		JOIN task_targets s ON s.task_id=t.id AND s.connection_id=CASE json_extract(d.document,'$.operation')
-		WHEN 'image-import' THEN 'image-import' ELSE 'image-prepare:' || json_extract(d.document,'$.artifact_id') END
+		WHEN 'image-import' THEN 'image-import' WHEN 'image-workspace' THEN 'image-workspace:' || json_extract(d.document,'$.artifact_id')
+		ELSE 'image-prepare:' || json_extract(d.document,'$.artifact_id') END
 		WHERE t.id=? AND t.kind='image-prepare'`, id).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return details, err
@@ -146,8 +151,15 @@ func acceptImagePreparation(ctx context.Context, db *sql.Conn, req imagePrepareR
 		(req.ClientID != "" && (!desktopToken.MatchString(req.ClientID) || len(req.ClientID) > 80)) || req.Active < 0 || req.Limit < 1 {
 		return imagePrepareReply{}, badImagePrepare
 	}
+	operation, target := "image-preparation", imagePrepareTarget
+	if req.Action == "accept-workspace" {
+		if req.Actor != "web" || req.Serial != "" {
+			return imagePrepareReply{}, badImagePrepare
+		}
+		operation, target = "image-workspace", imageWorkspaceTarget
+	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (reply imagePrepareReply, err error) {
-		prior, err := lookupImagePreparation(ctx, tx, req.Actor, req.RequestID, req.InputDigest, imagePrepareTarget+req.ArtifactID)
+		prior, err := lookupImagePreparation(ctx, tx, req.Actor, req.RequestID, req.InputDigest, target+req.ArtifactID)
 		if prior != nil || err != nil {
 			return imagePrepareReply{TaskID: prior, Replayed: prior != nil}, err
 		}
@@ -182,14 +194,14 @@ func acceptImagePreparation(ctx context.Context, db *sql.Conn, req imagePrepareR
 			return reply, err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO task_targets(task_id,serial,connection_id) VALUES(?,?,?)`,
-			plan.TaskID, req.Serial, imagePrepareTarget+req.ArtifactID); err != nil {
+			plan.TaskID, req.Serial, target+req.ArtifactID); err != nil {
 			return reply, err
 		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO flash_requests(actor,request_id,input_digest,task_id) VALUES(?,?,?,?)`,
 			req.Actor, req.RequestID, req.InputDigest, plan.TaskID); err != nil {
 			return reply, err
 		}
-		details := imagePrepareDetails{NativeImagePrepare: true, AttemptID: plan.TaskID, Operation: "image-preparation",
+		details := imagePrepareDetails{NativeImagePrepare: true, AttemptID: plan.TaskID, Operation: operation,
 			ArtifactID: row.ID, ImageSHA256: row.SHA256, WriteResult: "not-started", CleanupConfirmed: true}
 		if err = saveImagePreparation(ctx, tx, plan.TaskID, details, true); err != nil {
 			return reply, err
@@ -206,22 +218,25 @@ func imagePrepareJournal(ctx context.Context, db *sql.Conn, req imagePrepareRequ
 	case "cache":
 		snapshot, err := readImageCache(ctx, db, req.CacheDigest, req.Workspace)
 		return imagePrepareReply{Cache: &snapshot}, err
-	case "accept":
+	case "accept", "accept-workspace":
 		return acceptImagePreparation(ctx, db, req)
 	case "accept-import":
 		return acceptControllerImageImport(ctx, db, req)
-	case "match", "match-import":
-		if !requestIDPattern.MatchString(req.RequestID) || !desktopDigest.MatchString(req.InputDigest) {
+	case "match", "match-import", "match-workspace":
+		if !requestIDPattern.MatchString(req.RequestID) || !desktopDigest.MatchString(req.InputDigest) ||
+			(req.Action != "match" && req.Actor != "web") {
 			return imagePrepareReply{}, badImagePrepare
 		}
 		connection := controllerImageImport
-		if req.Action == "match" {
+		if req.Action != "match-import" {
 			if !taskReceiptID.MatchString(req.ArtifactID) {
 				return imagePrepareReply{}, badImagePrepare
 			}
-			connection = imagePrepareTarget + req.ArtifactID
-		} else if req.Actor != "web" {
-			return imagePrepareReply{}, badImagePrepare
+			prefix := imagePrepareTarget
+			if req.Action == "match-workspace" {
+				prefix = imageWorkspaceTarget
+			}
+			connection = prefix + req.ArtifactID
 		}
 		id, err := lookupImagePreparation(ctx, db, req.Actor, req.RequestID, req.InputDigest, connection)
 		return imagePrepareReply{TaskID: id}, err
@@ -284,6 +299,11 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 	}
 	outcome := journalOutcome(value)
 	switch req.Event {
+	case "bind-workspace-output", "discard-workspace-output":
+		if d.Operation != "image-workspace" || !d.Dispatched || d.CleanupConfirmed {
+			return false, staleImagePrepare
+		}
+		return changeWorkspaceOutput(ctx, tx, req, d, now)
 	case "update":
 		if len(req.Progress) > 0 && req.Result == nil && json.Valid(req.Progress) && len(req.Progress) < 8192 && req.Progress[0] == '{' {
 			_, err = tx.ExecContext(ctx, `UPDATE tasks SET progress=?,updated=? WHERE id=?`, string(req.Progress), now, req.TaskID)
@@ -331,6 +351,15 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 		if held {
 			return false, &QueueFailure{423, "flash image cache is waiting for recovery"}
 		}
+		if d.Operation == "image-workspace" {
+			if row.State != "ready" || row.TaskID != nil {
+				return false, staleImagePrepare
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE transfer_artifacts SET state='claimed',task_id=?,updated=? WHERE id=?`,
+				req.TaskID, now, d.ArtifactID); err != nil {
+				return false, err
+			}
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO flash_resource_holds VALUES(?,?,'active',?)`, imageCacheResource+d.ImageSHA256, req.TaskID, now); err != nil {
 			return false, err
 		}
@@ -340,7 +369,7 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 			return false, err
 		}
 	case "release", "retain":
-		if !d.Dispatched || d.CleanupConfirmed || d.RecoveryRequired {
+		if d.Operation == "image-workspace" || !d.Dispatched || d.CleanupConfirmed || d.RecoveryRequired {
 			return false, staleImagePrepare
 		}
 		if req.Event == "retain" && req.Workspace != "" {
@@ -354,7 +383,18 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 		}
 	case "complete":
 		var result map[string]json.RawMessage
-		if !d.Dispatched || !d.CleanupConfirmed || !validImagePrepareResult(req.Result, d, serial, &result) {
+		if d.Operation == "image-workspace" {
+			if !d.Dispatched || d.CleanupConfirmed || d.RecoveryRequired || d.OutputArtifactID == "" {
+				return false, staleImagePrepare
+			}
+			result, err = controllerImageResult(ctx, tx, req.Result, d.OutputArtifactID)
+			if err != nil {
+				return false, err
+			}
+			if err = finalizeWorkspaceEdit(ctx, tx, req.TaskID, d, now); err != nil {
+				return false, err
+			}
+		} else if !d.Dispatched || !d.CleanupConfirmed || !validImagePrepareResult(req.Result, d, serial, &result) {
 			return false, staleImagePrepare
 		}
 		value = result
@@ -362,8 +402,16 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 		outcome = "acknowledged"
 	case "fail":
 		if d.Dispatched && !d.CleanupConfirmed && !d.RecoveryRequired {
-			// Even failures inside the cleanup RPC must leave a recoverable task.
-			if err = finalizeImagePrepareHold(ctx, tx, req.TaskID, d, false, now); err != nil {
+			if d.Operation == "image-workspace" && !req.Stopped {
+				// An unconfirmed edit still owns its source after an interrupted worker.
+				err = finalizeImagePrepareHold(ctx, tx, req.TaskID, d, false, now)
+			} else if d.Operation == "image-workspace" {
+				err = finalizeWorkspaceEdit(ctx, tx, req.TaskID, d, now)
+				d.CleanupConfirmed = err == nil
+			} else {
+				err = finalizeImagePrepareHold(ctx, tx, req.TaskID, d, false, now)
+			}
+			if err != nil {
 				return false, err
 			}
 		}
@@ -475,8 +523,13 @@ func recoverImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareRe
 	if count != 1 {
 		return false, staleImagePrepare
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE transfer_artifacts SET state='ready',task_id=NULL,updated=?
-		WHERE id=? AND task_id=? AND state='claimed' AND sha256=?`, now, d.ArtifactID, req.TaskID, d.ImageSHA256); err != nil {
+	if d.Operation == "image-workspace" {
+		err = releaseWorkspaceArtifacts(ctx, tx, req.TaskID, d, now)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE transfer_artifacts SET state='ready',task_id=NULL,updated=?
+			WHERE id=? AND task_id=? AND state='claimed' AND sha256=?`, now, d.ArtifactID, req.TaskID, d.ImageSHA256)
+	}
+	if err != nil {
 		return false, err
 	}
 	d.RecoveryRequired, d.CleanupConfirmed = false, true

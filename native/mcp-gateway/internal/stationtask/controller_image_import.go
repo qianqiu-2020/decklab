@@ -68,39 +68,10 @@ func changeControllerImageImport(ctx context.Context, tx *sql.Tx, req imagePrepa
 		err = saveImagePreparation(ctx, tx, req.TaskID, details, false)
 		return err == nil, err
 	case "complete":
-		var result struct {
-			Artifact cachedImage     `json:"artifact"`
-			Prepare  json.RawMessage `json:"preparation_task"`
-		}
-		if _, err := strictjson.Decode(req.Result); err != nil || json.Unmarshal(req.Result, &result) != nil ||
-			json.Unmarshal(req.Result, &value) != nil || len(value) != 2 || result.Artifact.ID == "" ||
-			result.Artifact.ID != details.ArtifactID || len(result.Prepare) == 0 {
-			return false, badImagePrepare
-		}
-		row, err := readArtifact(ctx, tx, details.ArtifactID)
+		var err error
+		value, err = controllerImageResult(ctx, tx, req.Result, details.ArtifactID)
 		if err != nil {
 			return false, err
-		}
-		if row.Actor != "web" || row.Serial != "" || result.Artifact.Serial != "" || row.Direction != "upload" ||
-			(row.State != "ready" && row.State != "claimed") || !desktopDigest.MatchString(row.SHA256) ||
-			row.SHA256 != result.Artifact.SHA256 || row.Size != result.Artifact.Size || row.Name != result.Artifact.Name {
-			return false, staleImagePrepare
-		}
-		if string(result.Prepare) != "null" {
-			var follow struct {
-				ID   string `json:"id"`
-				Kind string `json:"kind"`
-			}
-			if json.Unmarshal(result.Prepare, &follow) != nil || follow.Kind != imagePrepareKind || !taskReceiptID.MatchString(follow.ID) {
-				return false, badImagePrepare
-			}
-			binding, err := nativeImagePrepareBinding(ctx, tx, follow.ID)
-			if err != nil {
-				return false, err
-			}
-			if binding.Operation != "image-preparation" || binding.ArtifactID != row.ID || binding.ImageSHA256 != row.SHA256 {
-				return false, staleImagePrepare
-			}
 		}
 		state, outcome = "completed", "acknowledged"
 	case "fail":
@@ -116,4 +87,44 @@ func changeControllerImageImport(ctx context.Context, tx *sql.Tx, req imagePrepa
 	}
 	err := updateImagePreparationTask(ctx, tx, req.TaskID, state, outcome, req.Error, value, now)
 	return err == nil, err
+}
+
+// Accept only a published upload and the preparation receipt associated with it.
+func controllerImageResult(ctx context.Context, tx *sql.Tx, raw json.RawMessage, artifactID string) (map[string]json.RawMessage, error) {
+	var value map[string]json.RawMessage
+	var result struct {
+		Artifact cachedImage     `json:"artifact"`
+		Prepare  json.RawMessage `json:"preparation_task"`
+	}
+	if _, err := strictjson.Decode(raw); err != nil || json.Unmarshal(raw, &result) != nil ||
+		json.Unmarshal(raw, &value) != nil || len(value) != 2 || result.Artifact.ID == "" ||
+		result.Artifact.ID != artifactID || len(result.Prepare) == 0 {
+		return nil, badImagePrepare
+	}
+	row, err := readArtifact(ctx, tx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	if row.Actor != "web" || row.Serial != "" || result.Artifact.Serial != "" || row.Direction != "upload" ||
+		(row.State != "ready" && row.State != "claimed") || !desktopDigest.MatchString(row.SHA256) ||
+		row.SHA256 != result.Artifact.SHA256 || row.Size != result.Artifact.Size || row.Name != result.Artifact.Name {
+		return nil, staleImagePrepare
+	}
+	if string(result.Prepare) != "null" {
+		var follow struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(result.Prepare, &follow) != nil || follow.Kind != imagePrepareKind || !taskReceiptID.MatchString(follow.ID) {
+			return nil, badImagePrepare
+		}
+		binding, err := nativeImagePrepareBinding(ctx, tx, follow.ID)
+		if err != nil {
+			return nil, err
+		}
+		if binding.Operation != "image-preparation" || binding.ArtifactID != row.ID || binding.ImageSHA256 != row.SHA256 {
+			return nil, staleImagePrepare
+		}
+	}
+	return value, nil
 }

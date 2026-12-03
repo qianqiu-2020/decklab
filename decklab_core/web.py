@@ -668,9 +668,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                            or route == '/api/flash-recovery' and bool(payload.get('target_id')))
             flash_review = (bool(payload.get('target_id')) and (route == '/api/flash-plan'
                             or route == '/api/flash-selection' and payload.get('action') == 'skip-verification'))
-            host_image = (route in ('/api/image-download', '/api/image-prepare')
-                          or route == '/api/image-workspace' and payload.get('action', 'list') in
-                          ('directories', 'stage', 'import', 'import-archive', 'list', 'read'))
+            host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias'):

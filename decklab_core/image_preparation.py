@@ -240,14 +240,32 @@ class ImagePreparations:
             if not details.get('native_image_prepare') or details.get('attempt_id') != payload.get('attempt_id'):
                 raise TaskError('image preparation recovery attempt changed', 409)
             artifact_id = details['artifact_id']
-            with self.manager.artifacts.recovery_claim_locks((artifact_id,)):
+            output_id = details.get('output_artifact_id')
+            artifacts = self.manager.artifacts
+            ids = (artifact_id, output_id) if output_id else (artifact_id,)
+            with artifacts.recovery_claim_locks(ids):
                 pin = getattr(self.manager, '_flash_recovery_pins', {}).pop(task_id, None)
                 if pin is not None:
                     pin.close()
-                self.manager.artifacts.require_no_recovery_readers((artifact_id,))
+                artifacts.require_no_recovery_readers(ids)
                 image_preparation(owner, 'recover', 'web', task_id=task_id, attempt_id=payload['attempt_id'],
                                   reason=payload['reason'], stopped=True)
-                return runtime.store.get(task_id)
+                task = runtime.store.get(task_id)
+                if details.get('operation') != 'image-workspace':
+                    return task
+                output = artifacts.get(output_id) if output_id else None
+                if output and output['state'] == 'failed':
+                    artifacts._unlink(output_id)
+        if not output or output['state'] == 'failed':
+            # This name is allocated by the worker from its own task id. Never
+            # remove an existing import directory or a published derivative.
+            import shutil
+            from .flash_tasks import _services
+            _, executor = _services(self.manager)
+            target = executor.root / 'workdirs' / ('image-' + task_id)
+            if target.is_dir() and target.resolve() == target:
+                shutil.rmtree(target)
+        return task
 
     def after_upload(self, row, actor='web', client_id=''):
         """Seal/import succeeds independently; a preparation error remains a task."""

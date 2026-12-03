@@ -1,4 +1,5 @@
 """Controller-side image inputs and editable copies for the web owner."""
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -98,12 +99,12 @@ class ImageWorkspaces:
     def __init__(self, manager):
         self.manager = manager
 
-    def register(self, directory, name=None, table_choice=None):
+    def register(self, directory, name=None, table_choice=None, *, context=None):
         from .flash_tasks import _services
         from .image_preparation import for_manager
         _services(self.manager)
         with self.manager._flash_plans_lock:
-            artifact = self._seal_directory(directory, name, table_choice)
+            artifact = self._seal_directory(directory, name, table_choice, context)
         try:
             task = for_manager(self.manager).after_upload(artifact)
             return {'artifact': artifact, 'preparation_task': task}
@@ -111,11 +112,11 @@ class ImageWorkspaces:
             raise
         except BaseException:
             # Keep any started job's source; otherwise remove incomplete input.
-            if self.manager.artifacts.get(artifact['id'])['state'] != 'claimed':
+            if context is None and self.manager.artifacts.get(artifact['id'])['state'] != 'claimed':
                 self.manager.artifacts.remove(artifact['id'])
             raise
 
-    def _seal_directory(self, directory, name, table_choice):
+    def _seal_directory(self, directory, name, table_choice, context=None):
         root, files = members(directory)
         if not any(Path(item['name']).name == 'fastboot.yaml' for item in files):
             raise TaskError('镜像目录缺少 fastboot.yaml', 409)
@@ -129,21 +130,30 @@ class ImageWorkspaces:
         data = json.dumps(document, sort_keys=True, separators=(',', ':')).encode()
         if len(data) > 8 * 1024 ** 2:
             raise TaskError('目录清单过大', 413)
-        artifact = self.manager.artifacts.create('upload', (name or root.name)[:220] + '.directory', len(data), 'web', '')
+        artifacts = self.manager.artifacts
+        task_id = context.id if context else None
+        artifact = artifacts.create('upload', (name or root.name)[:220] + '.directory', len(data), 'web', '', task_id)
         artifact_id = artifact['id']
         try:
-            self.manager.artifacts.append(artifact_id, 0, data)
-            sidecar = origin_path(self.manager.artifacts._path(artifact_id, '.bin'))
+            if context is not None:
+                context.store.bind_workspace_output(task_id, artifact_id)
+            for offset in range(0, len(data), 1024 ** 2):
+                artifacts.append(artifact_id, offset, data[offset:offset + 1024 ** 2], task_id=task_id)
+            sidecar = origin_path(artifacts._path(artifact_id, '.bin'))
             fd = os.open(sidecar, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'w') as stream:
                 json.dump(document, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
-            artifact = self.manager.artifacts.seal(artifact_id)
+            artifact = artifacts.seal(artifact_id, task_id=task_id)
         except RegistryUnavailable:
             raise
         except BaseException:
-            self.manager.artifacts.remove(artifact_id)
+            if context is None:
+                artifacts.remove(artifact_id)
+            else:
+                context.store.discard_workspace_output(task_id, artifact_id)
+                artifacts._unlink(artifact_id)
             raise
         artifact['directory'] = True
         artifact['directory_bytes'] = sum(item['size'] for item in files)
@@ -256,15 +266,27 @@ class ImageWorkspaces:
             if not isinstance(payload, dict) or set(payload) - {'action','id','directory','name','size','path','text','replacement_id','table_id','table','revision','actor','client_id','request_id'}:
                 raise TaskError('invalid image workspace request')
             action = payload.get('action', 'list')
-            digest = None
             if not isinstance(payload.get('text', ''), str):
                 raise TaskError('无效的文本文件内容', 400)
-            if action in ('save','replace','fork','select-table') and payload.get('request_id'):
-                digest = self.manager.tasks.store.request_digest({**{key:value for key,value in payload.items() if key!='text'},
-                    'text_sha256':hashlib.sha256(payload.get('text','').encode()).hexdigest()})
-                previous = self.manager.tasks.store.find_request('web', payload['request_id'], digest)
-                if previous:
-                    return response(202, {'ok':True,'task':self.manager.tasks.store.get(previous)})
+            runtime = self.manager.tasks
+            owner = runtime.registry_owner
+            request_id = payload.get('request_id')
+            digest = None
+            if action in ('save', 'replace', 'fork', 'select-table'):
+                if owner is not None or request_id:
+                    digest = runtime.store.request_digest({**{key: value for key, value in payload.items() if key != 'text'},
+                        'text_sha256': hashlib.sha256(payload.get('text', '').encode()).hexdigest()})
+                if request_id:
+                    if owner is None:
+                        previous = runtime.store.find_request('web', request_id, digest)
+                    else:
+                        from .native_image_preparation import image_preparation
+                        previous = image_preparation(owner, 'match-workspace', 'web', artifact_id=payload.get('id'),
+                                                     request_id=request_id, input_digest=digest).get('task_id')
+                    if previous:
+                        return response(202, {'ok': True, 'task': runtime.store.get(previous)})
+                elif owner is not None:
+                    request_id = 'image-workspace-' + secrets.token_hex(12)
             if action == 'directories':
                 value = payload.get('directory') or str(Path(self.manager.artifacts.root).parent)
                 root = Path(value)
@@ -366,14 +388,22 @@ class ImageWorkspaces:
                 raise TaskError('镜像正在准备或等待恢复，请先完成原任务', 423)
             from .board_maintenance import maintenance_for
             maintenance = maintenance_for(self.manager)
-            maintenance.check_preparation()
+            if maintenance:
+                maintenance.check_preparation()
             def modify(context):
                 # Even prepared cache files are never edited in place. A new
                 # directory revision becomes a new sealed input and preview.
                 target = root
                 created = False
                 try:
-                    with executor.image_guard(row, context.check):
+                    # An imported directory may have several sealed revisions.
+                    # Serialize editing that path as well as working on a sealed digest.
+                    directory_guard = (executor.image_guard({'sha256': hashlib.sha256(
+                        os.fsencode(os.path.normcase(str(root)))).hexdigest()}, context.check)
+                        if owner is not None and editable else nullcontext())
+                    with directory_guard, executor.image_guard(row, context.check):
+                        if owner is not None:
+                            context.store.begin_image(context.id, str(executor.image_workspace(row)))
                         if members(root)[1] != files:
                             raise TaskError('目录已变化，请刷新后重试', 409)
                         if not editable or action in ('fork', 'select-table'):
@@ -382,7 +412,11 @@ class ImageWorkspaces:
                             if (shutil.disk_usage(base).free < budget + 256 * 1024 ** 2
                                     or executor._cache_size(executor.root) + budget > 64 * 1024 ** 3):
                                 raise TaskError('控制机空间不足，无法建立镜像工作副本', 503)
-                            target = Path(tempfile.mkdtemp(prefix='image-', dir=base))
+                            if owner is None:
+                                target = Path(tempfile.mkdtemp(prefix='image-', dir=base))
+                            else:
+                                target = base / ('image-' + context.id)
+                                target.mkdir(mode=0o770)
                             created = True
                             if os.name == 'posix': os.chmod(target, 0o770)
                             copied, last = 0, [0.0]
@@ -401,8 +435,10 @@ class ImageWorkspaces:
                                     for parent in member.parents:
                                         if parent == target: break
                                         os.chmod(parent, 0o770)
+                        context.check()
+                        native_context = context if owner is not None else None
                         if action == 'fork':
-                            result = self.register(str(target), root.name + '-work')
+                            result = self.register(str(target), root.name + '-work', context=native_context)
                             created = False
                             return result
                         destination = target / path.relative_to(root)
@@ -426,6 +462,7 @@ class ImageWorkspaces:
                                     checksum = checksum.hexdigest()
                                 if checksum != replacement['sha256']:
                                     raise TaskError('替换文件 SHA-256 已变化', 409)
+                            context.check()
                             os.replace(temporary, destination)
                             if os.name == 'posix' and target.is_relative_to(executor.root / 'workdirs'): os.chmod(destination, 0o660)
                         finally:
@@ -437,16 +474,18 @@ class ImageWorkspaces:
                             lines = [checksum + line[64:] if len(line) >= 66 and line[64:].strip().lstrip('*').removeprefix('./') == relative else line for line in lines]
                             sums.write_text('\n'.join(lines) + '\n')
                         name = row['name'].removesuffix('.directory')[:155] + ' [' + candidate + ']' if action == 'select-table' else root.name + '-edited'
-                        result = self.register(str(target), name, table_choice)
+                        result = self.register(str(target), name, table_choice, context=native_context)
                         created = False
                         return result
+                except RegistryUnavailable:
+                    raise
                 except BaseException:
                     if created:
                         shutil.rmtree(target, ignore_errors=True)
                     raise
-            task = self.manager.tasks.start('image-prepare', 'web', payload.get('client_id',''),
+            task = runtime.start('image-prepare', 'web', payload.get('client_id',''),
                 [{'serial':'','connection_id':'image-workspace:'+row['id']}], modify,
-                request_id=payload.get('request_id'), input_digest=digest)
+                request_id=request_id, input_digest=digest, tracks_outcome=owner is not None)
             return response(202, {'ok':True,'task':task})
         except (TaskError, ValueError, OSError, TypeError) as error:
             return response(getattr(error,'status',400), {'ok':False,'error':str(error)})

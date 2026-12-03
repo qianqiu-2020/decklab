@@ -36,7 +36,7 @@ func readImageCache(ctx context.Context, db *sql.Conn, digest, workspace string)
 		OR (resource LIKE 'flash-image:%' AND state='recovery')
 	UNION ALL SELECT 'digest',substr(resource,length('flash-image:')+1) FROM flash_resource_holds WHERE resource LIKE 'flash-image:%'
 	UNION ALL SELECT 'digest',a.sha256 FROM tasks t JOIN task_targets s ON s.task_id=t.id
-		JOIN transfer_artifacts a ON s.connection_id='image-prepare:' || a.id
+		JOIN transfer_artifacts a ON s.connection_id IN ('image-prepare:' || a.id, 'image-workspace:' || a.id)
 		WHERE t.kind='image-prepare' AND t.state IN ('queued','running')
 	UNION ALL SELECT 'workspace',json_extract(document,'$.workspace') FROM keep_documents
 		WHERE json_type(document,'$.workspace')='text'
