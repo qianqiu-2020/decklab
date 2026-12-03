@@ -22,6 +22,7 @@ import (
 	"decklab/mcp-gateway/internal/logscan"
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationdriver"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/visualframe"
 
@@ -190,6 +191,9 @@ func run() error {
 	}
 	if len(os.Args) == 2 && os.Args[1] == "station-adb-terminal" {
 		return stationadb.Run(os.Stdin, os.Stdout)
+	}
+	if len(os.Args) == 3 && os.Args[1] == "station-registry-owner" {
+		return stationowner.Run(os.Stdin, os.Stdout, os.Args[2])
 	}
 	if len(os.Args) > 1 && os.Args[1] == "station-board-driver" {
 		return stationdriver.Run(os.Stdin, os.Stdout, os.Args[2:])
