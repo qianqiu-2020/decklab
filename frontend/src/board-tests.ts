@@ -1,0 +1,1279 @@
+// Board test controls observe durable collector-side tasks.
+(function (browser: Window) {
+  'use strict';
+
+  interface BoardSelection {key: string; serial: string; label?: string; connectionId?: string}
+  interface UIOptions {
+    byId(id: string): HTMLElement;
+    fetch: typeof fetch;
+    getView(): BoardSelection | null;
+    copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
+    openAdbReceipt?(task: BoardTask): void;
+  }
+  interface RequestClient {request<T extends object>(endpoint: string, body?: object): Promise<T>}
+  interface CaseCommand {command?: string; expected?: string}
+  interface LocalCaseDraft {id?: string; revision?: string; name?: string; timeout?: number; script?: string; commands?: CaseCommand[]}
+  interface LocalCase extends LocalCaseDraft {id: string; name: string; kind: string; description?: string; steps?: string[]; mechanisms?: string[]}
+  interface Round {
+    round: number;
+    status: string;
+    reason?: string;
+    serial_artifact_id?: string;
+    serial_artifact_error?: string;
+    serial_offset?: number;
+    serial_size?: number;
+    serial_lines?: number;
+    serial_incomplete?: boolean;
+    failed_expected?: string;
+    command_results?: {index: number; status: string; expected_matched?: boolean}[];
+  }
+  interface RetryTarget {plan_id: string; job_id: string; record_id: string}
+  interface BoardResult {
+    case?: string;
+    case_name?: string;
+    source?: string;
+    platform_device?: string;
+    platform_task_id?: number;
+    platform_plan?: string;
+    retry_of?: RetryTarget & {round: number};
+    completed_rounds?: number;
+    in_flight?: number;
+    current_command?: number;
+    total_commands?: number;
+    service?: string;
+    first_issue?: Round;
+    recent_rounds?: Round[];
+    report_artifact_id?: string;
+    report_artifact_error?: string;
+    serial_artifact_id?: string;
+    serial_artifact_error?: string;
+  }
+  interface BoardTask {
+    id: string;
+    kind: string;
+    state: string;
+    cancel_requested?: boolean;
+    error?: string;
+    created?: number;
+    progress?: {total?: number};
+    flash?: {recovery_required?: boolean; attempt_id?: string};
+    result?: BoardResult;
+  }
+  interface TaskReply {task: BoardTask}
+  interface HardwareReply {
+    test_cases?: string[];
+    test_cases_reason?: string;
+    test_case_connection?: {usb_port: string; uart: string};
+  }
+  type ReceiptKind = 'serial-command' | 'ssh-command' | 'adb-command';
+  interface TeamEntry {id: number; name: string; code?: string; automated?: boolean; review_status?: number | null; order?: number; times?: number}
+  interface TeamReceipt {id: string; round?: number; exit_code?: number; state: string; command_id?: string}
+  interface TeamDetails {
+    case: TeamEntry & {runnable?: boolean; prerequisite?: string; steps: CaseCommand[]};
+    mapped?: boolean;
+    retry_of?: RetryTarget & {round: number};
+    adb_receipts?: TeamReceipt[];
+    ssh_receipts?: TeamReceipt[];
+    serial_receipts?: TeamReceipt[];
+  }
+  interface TeamCases {configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]; members?: TeamEntry[]}
+  interface TeamCommand extends TeamReceipt {
+    scope?: string;
+    phase?: string;
+    kind: ReceiptKind;
+    identity_channel?: string;
+    command: string;
+    stdout?: string;
+    stderr?: string;
+    stdout_truncated_bytes?: number;
+    stderr_truncated_bytes?: number;
+    error?: string;
+  }
+  interface TeamRound {
+    error?: string;
+    round: {started_at?: string; ended_at?: string};
+    commands?: TeamCommand[];
+    logs?: string[];
+    script?: {stdin_size?: number; script_preview?: string; matched_digest?: boolean; stdin_sha256?: string};
+    script_url?: string;
+    serial?: {data?: string; limited?: boolean};
+    warnings?: string[];
+  }
+  interface VisualCase {
+    id: string;
+    title: string;
+    steps: string;
+    assertion: string;
+    requirement?: string;
+    custom?: boolean;
+    version?: string;
+    session?: string;
+    camera_test_card?: boolean;
+  }
+  interface VisualCatalog {cases: VisualCase[]; revision: string}
+  interface LoginAccount {username: string; password_saved: boolean; allow_mcp: boolean}
+  interface VisualResult {
+    id: string;
+    verdict: string;
+    answer?: string;
+    turn_id?: string;
+    screenshot?: object;
+    input_observations?: object[];
+    desktop_connection?: {provider: string; transport?: string};
+  }
+  interface VisualRun {
+    run_id: string;
+    state: string;
+    cases: VisualCase[];
+    results: VisualResult[];
+    stage?: string;
+    login?: {desktop_handoff?: boolean};
+    media?: {state?: string};
+    error?: string;
+    release_identity?: {error?: string};
+    lease_released?: boolean;
+    current_case?: string;
+    stopped_at?: string;
+  }
+  interface VisualHistory {
+    run_id: string;
+    state: string;
+    title: string;
+    created: number;
+    completed: number;
+    total: number;
+    verdicts: Record<string, number>;
+  }
+  interface OptionEntry {id: string | number; title: string}
+  type ButtonClick = import('preact').TargetedMouseEvent<HTMLButtonElement>;
+  type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
+  const global = browser as Window & {
+    DeckLabBoardTests: {create: typeof create};
+    DeckLabTasks: {createClient(fetch: typeof browser.fetch): RequestClient};
+    DeckLabTitanX: {openBoard(board: BoardSelection): void};
+    DeckLabDeviceAgent?: {
+      openCaseReplay(id: string, caseId: string, active: () => boolean): Promise<void>;
+      openArchive(id: string): void;
+    };
+  };
+  const {h, render: mount, Fragment} = global.preact;
+  const names: Record<string, string> = {'reboot-aging':'软件重启老化（NOR → UFS → Debian）','rtc-wake':'深度挂起与 RTC 唤醒'};
+  const states: Record<string, string> = {queued:'排队',running:'运行中',completed:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断'};
+  const roundStates: Record<string, string> = {passed:'通过',failed:'失败',uncertain:'无结果',cancelled:'已停止'};
+  const verdicts: Record<string, string> = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
+
+  function failure(cause: unknown) {
+    if (!(cause instanceof Error)) return {message: String(cause), status: 0, result: false};
+    const status = 'status' in cause && typeof cause.status === 'number' ? cause.status : 0;
+    return {message: cause.message, status, result: 'result' in cause && Boolean(cause.result)};
+  }
+  function options(host: HTMLSelectElement, entries: OptionEntry[]) {
+    // Keep the existing select and native change behavior while updating its options.
+    mount(h(Fragment, null, entries.map(entry => h('option', {key: entry.id, value: entry.id}, entry.title))), host);
+  }
+  function text<K extends keyof HTMLElementTagNameMap>(tag: K, value: string, parent: HTMLElement): HTMLElementTagNameMap[K] {
+    const node = document.createElement(tag);
+    node.textContent = value;
+    parent.appendChild(node);
+    return node;
+  }
+
+  interface Elements {
+    (id: 'b-board-tests' | 'board-tests-close' | 'board-tests-local-tab'
+      | 'board-tests-team-tab' | 'board-tests-visual-tab' | 'titanx-setup-open'
+      | 'board-tests-visual-run' | 'board-tests-visual-archive' | 'board-tests-visual-create'
+      | 'board-tests-visual-history' | 'board-tests-visual-reload' | 'board-tests-visual-edit'
+      | 'board-tests-visual-draft' | 'board-tests-visual-cancel' | 'board-tests-visual-history-more'
+      | 'board-tests-visual-login-save' | 'board-tests-visual-login-remove' | 'board-tests-visual-copy-run'
+      | 'board-tests-team-prev' | 'board-tests-team-next' | 'board-tests-run'
+      | 'board-tests-view-case' | 'board-tests-new-case' | 'board-tests-retry-connection'
+      | 'board-tests-cancel' | 'board-tests-lookup' | 'board-tests-release'
+      | 'board-tests-edit-case' | 'board-tests-hide-case' | 'board-tests-add-command'
+      | 'board-tests-save-case' | 'board-tests-copy'): HTMLButtonElement;
+    (id: 'board-tests-dialog'): HTMLDialogElement;
+    (id: 'board-tests-visual-stage' | 'board-tests-visual-case' | 'board-tests-team-group'
+      | 'board-tests-case' | 'board-tests-unit' | 'board-tests-history'): HTMLSelectElement;
+    (id: 'board-tests-visual-definition' | 'board-tests-visual-login' | 'board-tests-mechanisms'): HTMLDetailsElement;
+    (id: 'board-tests-visual-editor' | 'board-tests-visual-login-form' | 'board-tests-team-search'
+      | 'board-tests-case-form' | 'board-tests-jump'): HTMLFormElement;
+    (id: 'board-tests-visual-camera' | 'board-tests-visual-login-user' | 'board-tests-visual-login-password'
+      | 'board-tests-visual-login-mcp' | 'board-tests-team-name' | 'board-tests-count'
+      | 'board-tests-case-name' | 'board-tests-case-timeout' | 'board-tests-round-number'): HTMLInputElement;
+    (id: 'board-tests-log-download'): HTMLAnchorElement;
+    (id: string): HTMLElement;
+  }
+  function create({byId,fetch,getView,copyText,openAdbReceipt}: UIOptions) {
+    const $ = byId as Elements;
+    const client = global.DeckLabTasks.createClient(fetch);
+    const dialog = $('board-tests-dialog');
+    // Selection is set before a dialog starts requests or accepts action events.
+    let selected: BoardSelection;
+    let task: BoardTask | null = null;
+    let timer: number | undefined;
+    let sequence = 0, followSequence = 0, pending = false;
+    let requestId: string | null = null, runningId: string | null | undefined;
+    let round: Round | null | undefined;
+    let inspected = '', rawSerial = '';
+    let logRequest: AbortController | null = null;
+    let cases: LocalCase[] = [], allowedBuiltins: string[] = [];
+    let canCreate = false, draft: LocalCaseDraft | null = null, savingCase = false, formSequence = 0;
+    const active = () => !!task && ['queued','running'].includes(task.state);
+    let teamPage = 1, teamQuery = '', teamRequest = 0, detailRequest = 0;
+    const groupSelect = $('board-tests-team-group');
+    const teamDetail = $('board-tests-team-detail');
+    const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
+    function linkedRetry(serial: string): RetryTarget | null {
+      const params = new URLSearchParams((global.location?.hash || '').slice(1));
+      const plan = params.get('plan'), job = params.get('job'), record = params.get('record');
+      if (params.get('device') !== serial || !/^[1-9][0-9]{0,17}$/.test(plan || '')
+          || !/^[A-Za-z0-9_-]{1,100}$/.test(job || '') || !/^[1-9][0-9]{0,17}$/.test(record || '')) return null;
+      return plan && job && record ? {plan_id:plan, job_id:job, record_id:record} : null;
+    }
+    async function openOriginalReceipt(entry: TeamReceipt, kind: ReceiptKind, button: HTMLButtonElement,
+        gen: number, request: number) {
+      if (!openAdbReceipt) return;
+      button.disabled = true;
+      try {
+        const result = await client.request<TaskReply>('/api/task?id=' + encodeURIComponent(entry.id) + query());
+        if (!current(gen) || request !== detailRequest) return;
+        if (result.task?.id !== entry.id || result.task?.kind !== kind) {
+          throw new Error('回执与选择的任务不符');
+        }
+        dialog.close();
+        openAdbReceipt(result.task);
+      } catch (error) {
+        if (current(gen) && request === detailRequest) message(failure(error).message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+    function originalReceipts(rows: TeamReceipt[] | undefined, gen: number, request: number, kind: ReceiptKind) {
+      if (!openAdbReceipt || !Array.isArray(rows) || !rows.length) return null;
+      const channel = {'serial-command':'串口','ssh-command':' SSH ','adb-command':' ADB '}[kind];
+      return h('details', null, h('summary', null, '原作业的' + channel + '命令回执'),
+        h('ul', null, rows.map(entry => {
+          const title = entry.round ? '第 ' + entry.round + ' 轮' : '作业共用步骤';
+          const status = Number.isInteger(entry.exit_code) ? '退出码 ' + entry.exit_code : states[entry.state] || entry.state;
+          return h('li', {key:entry.id},
+            h('button', {type:'button', onClick:(event: ButtonClick) => openOriginalReceipt(entry, kind, event.currentTarget, gen, request)},
+              title + ' · ' + status + ' · ' + entry.command_id));
+        })));
+    }
+    async function startTeamCase(item: TeamDetails['case'], form: HTMLFormElement, gen: number, retry?: RetryTarget) {
+      if (active() || pending || requestId) return;
+      const count = form.elements.namedItem('rounds') as HTMLInputElement;
+      if (!count.reportValidity() || !Number.isInteger(count.valueAsNumber)) return;
+      const rounds = count.valueAsNumber;
+      const action = retry ? '复测' : '执行';
+      if (!global.confirm('在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
+      const rid = global.crypto.randomUUID?.() || Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+        n => n.toString(16).padStart(2,'0')).join('');
+      pending = true;
+      trackRequest(rid);
+      selectSource(false);
+      try {
+        const receipt = await client.request<TaskReply>('/api/task-start',
+          {...scope(), kind:'board-test', source:'titanx', case:item.id, rounds, request_id:rid, ...(retry && {retry})});
+        if (current(gen)) { rememberRun(receipt.task); await follow(receipt.task.id); }
+      } catch (cause) {
+        if (!current(gen)) return;
+        const error = failure(cause);
+        if (error.result && error.status < 500) trackRequest(null);
+        message(requestId ? '未收到提交回执，请查询原任务。' : error.message);
+      } finally {
+        if (current(gen)) { pending = false; render(); }
+      }
+    }
+    function teamExecution(data: TeamDetails, gen: number, retry?: RetryTarget) {
+      if (!data.mapped) {
+        return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
+          h('button', {type:'button', onClick:() => global.DeckLabTitanX.openBoard(selected)}, '接入当前板卡'));
+      }
+      if (!data.case.runnable) {
+        return h('p', null, !data.case.automated ? '此用例尚未自动化。'
+          : data.case.review_status === 3 ? '此用例评审未通过。' : '无法确认用例的评审状态。');
+      }
+      return h('form', {class:'team-run-actions', onSubmit:(event: FormSubmit) => {
+        event.preventDefault();
+        startTeamCase(data.case, event.currentTarget, gen, retry);
+      }},
+      h('label', {class:'ft-field'}, '轮数',
+        h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
+      h('button', {class:'pri', type:'submit', disabled:active() || pending || !!requestId},
+        retry ? '在当前板上复测' : '在当前板上执行'));
+    }
+    async function showTeamCase(id: number | null, retry?: RetryTarget) {
+      const gen = sequence, request = ++detailRequest;
+      $('team-detail-prompt').hidden = true;
+      teamDetail.hidden = false;
+      mount(h(Fragment, null, '正在读取用例…'), teamDetail);
+      try {
+        const query = retry ? {...scope(), view:'retry', ...retry} : {...scope(), view:'detail', id:id === null ? '' : String(id)};
+        const data = await client.request<TeamDetails>('/api/team-test-cases?' + new URLSearchParams(query));
+        if (!current(gen) || request !== detailRequest) return;
+        const item = data.case;
+        mount(h(Fragment, null,
+          h('h3', {'data-i18n-ignore':''}, item.name),
+          h('small', null, reviewStates[item.review_status ?? -1] || '评审状态未知'),
+          data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
+          item.prerequisite && h(Fragment, null, h('h4', null, '执行条件'),
+            h('p', {'data-i18n-ignore':''}, item.prerequisite)),
+          item.steps.length ? h('h4', null, '执行步骤') : null,
+          h('ol', null, item.steps.map((step, index) => h('li', {key:index},
+            h('span', {'data-i18n-ignore':''}, step.command || ''),
+            step.expected && h('p', null, '预期结果 · ', h('span', {'data-i18n-ignore':''}, step.expected))))),
+          !item.steps.length && h('p', null, '该用例尚未填写步骤。'),
+          h('div', {class:'team-execution'}, h('small', null, '执行板卡'),
+            h('strong', {'data-i18n-ignore':''}, selected.label || selected.key || selected.serial),
+            teamExecution(data, gen, retry)),
+          originalReceipts(data.adb_receipts, gen, request, 'adb-command'),
+          originalReceipts(data.ssh_receipts, gen, request, 'ssh-command'),
+          originalReceipts(data.serial_receipts, gen, request, 'serial-command')), teamDetail);
+      } catch (error) {
+        if (current(gen) && request === detailRequest) mount(h(Fragment, null, failure(error).message), teamDetail);
+      }
+    }
+    let visualCatalog: VisualCatalog | null = null;
+    let visualTimer: number | undefined;
+    let visualId = '', visualArchive = '', visualBusy = false, visualView = false;
+    let historyRuns: VisualHistory[] = [];
+    const visualStage = $('board-tests-visual-stage'), visualCase = $('board-tests-visual-case');
+    const visualRun = $('board-tests-visual-run'), visualStatus = $('board-tests-visual-status');
+    const visualCamera = $('board-tests-visual-camera'), visualCameraField = $('board-tests-visual-camera-field');
+    const visualResults = $('board-tests-visual-results'), visualArchiveButton = $('board-tests-visual-archive');
+    const visualCopyRun = $('board-tests-visual-copy-run');
+    const definition = $('board-tests-visual-definition'), visualEdit = $('board-tests-visual-edit');
+    const editor = $('board-tests-visual-editor'), editorStatus = $('board-tests-visual-editor-status');
+    const draftButton = $('board-tests-visual-draft');
+    const visualHistory = $('board-tests-visual-history-panel'), historyList = $('board-tests-visual-history-list');
+    const historyStatus = $('board-tests-visual-history-status'), historyMore = $('board-tests-visual-history-more');
+    let editCase: VisualCase | null = null, editorPending = false, editorVersion = 0, historyRequest = 0, catalogRequest = 0;
+    const loginSettings = $('board-tests-visual-login'), loginSummary = $('board-tests-visual-login-summary');
+    const loginForm = $('board-tests-visual-login-form'), loginStatus = $('board-tests-visual-login-status');
+    const loginUser = $('board-tests-visual-login-user'), loginPassword = $('board-tests-visual-login-password');
+    const loginMcp = $('board-tests-visual-login-mcp'), loginRemove = $('board-tests-visual-login-remove');
+    const loginSave = $('board-tests-visual-login-save');
+    let loginAccount: LoginAccount | undefined, loginPending = false, loginRequest = 0;
+
+    function selectSource(source: boolean | 'visual') {
+      const team = source === true;
+      visualView = source === 'visual';
+      window.clearTimeout(visualTimer);
+      $('board-tests-team').hidden = !team;
+      $('titanx-setup-open').hidden = !team;
+      $('board-tests-local').hidden = team || visualView;
+      $('board-tests-visual').hidden = !visualView;
+      $('board-tests-team-tab').setAttribute('aria-pressed', String(team));
+      $('board-tests-local-tab').setAttribute('aria-pressed', String(!team && !visualView));
+      $('board-tests-visual-tab').setAttribute('aria-pressed', String(visualView));
+      detailRequest++;
+      if (!visualView) loginPassword.value = '';
+      if (!visualView) closeVisualEditor();
+      teamDetail.hidden = true;
+      if (team) loadTeam(teamPage);
+      else teamRequest++;
+      if (visualView) loadVisual();
+    }
+
+    const combinedVisual = () => visualStage.value === 'post-setup';
+    const usesLogin = () => visualStage.value === 'login' || combinedVisual();
+    function visualSelection() {
+      const cases = visualCatalog?.cases || [];
+      if (!combinedVisual()) return cases.filter(item => item.session === visualStage.value);
+      const login = cases.filter(item => item.session === 'login');
+      const desktop = cases.filter(item => item.session === 'desktop' && !item.custom);
+      return login.length && desktop.length ? [...login, ...desktop] : [];
+    }
+    const selectedCase = () => visualSelection().find(item => item.id === visualCase.value);
+    function visualControls() {
+      const login = usesLogin();
+      visualStage.disabled = visualBusy;
+      visualCase.disabled = visualBusy || combinedVisual();
+      visualRun.disabled = visualBusy || !selected?.connectionId || !(visualCase.value || visualSelection().some(item => !item.custom))
+        || login && (!loginAccount?.password_saved || loginPending);
+      loginSettings.hidden = !login;
+      loginSave.disabled = loginRemove.disabled = loginMcp.disabled =
+        loginUser.disabled = loginPassword.disabled = loginPending || visualBusy || !selected?.connectionId;
+      const usesCamera = visualSelection().some(row => row.camera_test_card
+        && (!visualCase.value || row.id === visualCase.value));
+      visualCameraField.hidden = !usesCamera;
+      visualCamera.disabled = visualBusy;
+      if (!usesCamera) visualCamera.checked = false;
+      const item = selectedCase();
+      definition.hidden = !item;
+      if (item) {
+        $('board-tests-visual-steps').textContent = item.steps;
+        $('board-tests-visual-assertion').textContent = item.assertion;
+        visualEdit.textContent = item.custom ? '修改用例' : '复制为自定义用例';
+      }
+    }
+    function populateVisual(preferred?: string) {
+      const previous = preferred ?? visualCase.value;
+      const cases = visualSelection();
+      const combined = combinedVisual();
+      const entries = combined ? [] : cases.map(({id, title}) => ({id, title}));
+      if (combined || cases.some(item => !item.custom) || !cases.length) {
+        entries.unshift({id:'', title:combined ? '全部登录与桌面用例' : '本阶段全部内置用例'});
+      }
+      options(visualCase, entries);
+      if (!combined && cases.some(item => item.id === previous)) visualCase.value = previous;
+      else visualCase.selectedIndex = entries.length ? 0 : -1;
+      visualControls();
+    }
+    function paintLoginAccount(account: LoginAccount) {
+      loginAccount = account;
+      loginUser.value = account.username;
+      loginPassword.value = '';
+      loginPassword.placeholder = account.password_saved ? '已保存，留空沿用' : '';
+      loginPassword.required = !account.password_saved;
+      loginMcp.checked = account.allow_mcp;
+      loginRemove.hidden = !account.password_saved;
+      loginSummary.textContent = account.password_saved ? '专用登录账号已保存' : '配置专用登录账号';
+      loginSettings.open = !account.password_saved;
+    }
+    async function updateLoginAccount(action = '') {
+      if (!usesLogin() || !selected?.connectionId || action && (loginPending || visualBusy)) return;
+      const gen = sequence, request = ++loginRequest;
+      const path = '/api/visual-login-account';
+      const isCurrent = () => current(gen) && request === loginRequest;
+      const data = action ? {...scope(), action, username:loginUser.value.trim(),
+        password:action === 'save' ? loginPassword.value : '', allow_mcp:loginMcp.checked} : null;
+      loginPassword.value = '';
+      loginPending = true;
+      loginStatus.textContent = '';
+      visualControls();
+      try {
+        const account = data ? await client.request<LoginAccount>(path, data)
+          : await client.request<LoginAccount>(path + '?' + new URLSearchParams(scope()));
+        if (isCurrent()) paintLoginAccount(account);
+      } catch (error) {
+        if (isCurrent()) {
+          loginSettings.open = true;
+          loginStatus.textContent = failure(error).message;
+        }
+      } finally {
+        if (isCurrent()) {
+          loginPending = false;
+          visualControls();
+        }
+      }
+    }
+    async function loadVisual(preferred?: string, refreshRun = true) {
+      const gen = sequence, request = ++catalogRequest;
+      try {
+        const data = await client.request<VisualCatalog>('/api/visual-case-catalog');
+        if (!current(gen) || !visualView || request !== catalogRequest) return;
+        visualCatalog = data;
+        populateVisual(preferred);
+        if (!visualId) visualStatus.textContent = data.cases.length ? '' : '工位尚未载入图形用例目录';
+        if (usesLogin() && !loginPending) await updateLoginAccount();
+        if (visualId && refreshRun) { window.clearTimeout(visualTimer); await followVisual(); }
+      } catch (error) {
+        if (current(gen) && visualView && request === catalogRequest) visualStatus.textContent = failure(error).message;
+      }
+    }
+    const editorFields = ['title', 'steps', 'assertion'] as const;
+    const editorField = (name: typeof editorFields[number] | 'description') =>
+      editor.elements.namedItem(name) as HTMLTextAreaElement | HTMLInputElement;
+    function closeVisualEditor() {
+      editorVersion++;
+      editCase = null;
+      editor.reset();
+      editor.hidden = true;
+      editorStatus.textContent = '';
+    }
+    function openVisualEditor(item?: VisualCase) {
+      closeVisualEditor();
+      editCase = item?.custom ? item : null;
+      for (const name of editorFields) editorField(name).value = item?.[name] || '';
+      editor.hidden = false;
+      editorField('description').focus();
+    }
+    async function writeVisualCase(action: 'draft' | 'save') {
+      if (editorPending) return;
+      const gen = sequence, activeEditor = editCase, version = editorVersion;
+      const active = () => current(gen) && visualView && !editor.hidden && version === editorVersion;
+      const fields = Object.fromEntries(editorFields.map(name => [name, editorField(name).value.trim()]));
+      const request = action === 'draft'
+        ? {action, description:editorField('description').value.trim(), current:fields}
+        : {action, ...fields, ...(activeEditor && {case_id:activeEditor.id, version:activeEditor.version})};
+      editorPending = true;
+      const controls = Array.from(editor.elements) as (HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement)[];
+      controls.forEach(element => { element.disabled = true; });
+      editorStatus.textContent = action === 'draft' ? '正在生成草稿…' : '正在保存用例…';
+      try {
+        const entry = await client.request<VisualCase>('/api/visual-case-definition', request);
+        if (!active()) return;
+        if (action === 'draft') {
+          for (const name of editorFields) editorField(name).value = entry[name];
+          editorStatus.textContent = '草稿已填入，请核对后保存。';
+        } else {
+          closeVisualEditor();
+          if (!visualBusy) visualStage.value = 'desktop';
+          await loadVisual(visualBusy ? undefined : entry.id, false);
+          if (!visualBusy && visualCase.value === entry.id) definition.open = true;
+        }
+      } catch (error) {
+        if (active()) editorStatus.textContent = failure(error).message;
+      } finally {
+        editorPending = false;
+        controls.forEach(element => { element.disabled = false; });
+      }
+    }
+    function pickVisualRun(id: string) {
+      window.clearTimeout(visualTimer);
+      visualId = id;
+      followVisual();
+    }
+    function paintVisualHistory() {
+      const date = new Intl.DateTimeFormat(undefined, {dateStyle:'short', timeStyle:'short'});
+      mount(h(Fragment, null, historyRuns.map(run => h('li', {key:run.run_id},
+        h('button', {type:'button', onClick:() => pickVisualRun(run.run_id)}, run.title),
+        h('p', null, [date.format(run.created * 1000), states[run.state], run.completed + ' / ' + run.total,
+          ...Object.entries(verdicts).filter(([key]) => run.verdicts[key])
+            .map(([key, label]) => label + ' ' + run.verdicts[key])].filter(Boolean).join(' · '))))), historyList);
+    }
+    async function loadVisualHistory(before = '') {
+      const gen = sequence, request = ++historyRequest;
+      if (!before) {
+        historyRuns = [];
+        paintVisualHistory();
+      }
+      historyMore.disabled = true;
+      historyStatus.textContent = '正在读取执行记录…';
+      const active = () => current(gen) && visualView && !visualHistory.hidden && request === historyRequest;
+      try {
+        const data = await client.request<{runs: VisualHistory[]; next: string}>('/api/visual-case-run?' +
+          new URLSearchParams({serial:selected.serial, before}));
+        if (!active()) return;
+        historyStatus.textContent = data.runs.length ? '' : '这块板还没有图形用例执行记录。';
+        historyRuns = historyRuns.concat(data.runs);
+        paintVisualHistory();
+        historyMore.hidden = !data.next;
+        historyMore.value = data.next;
+      } catch (error) {
+        if (active()) historyStatus.textContent = failure(error).message;
+      } finally {
+        if (active()) historyMore.disabled = false;
+      }
+    }
+    async function replayVisual(runId: string, caseId: string) {
+      const gen = sequence;
+      const active = () => current(gen) && visualView && runId === visualId;
+      try {
+        const agent = global.DeckLabDeviceAgent;
+        if (!agent) throw new Error('图形回放未加载。');
+        await agent.openCaseReplay(runId, caseId, active);
+      }
+      catch (error) { if (active()) visualStatus.textContent = failure(error).message; }
+    }
+    function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
+      const images = (result?.input_observations || []).map((_, index) =>
+        ({label:'输入前截图 ' + (index + 1), before:String(index + 1)}));
+      if (result?.screenshot) images.unshift({label:'最终截图', before:''});
+      return images.length ? h('p', null, images.map(({label, before}, index) => {
+        const params = new URLSearchParams({run_id:runId, case_id:caseId});
+        if (before) params.set('before', before);
+        return h(Fragment, {key:before}, index ? ' · ' : null,
+          h('a', {href:'/api/visual-case-screenshot?' + params, target:'_blank', rel:'noopener'}, label));
+      })) : null;
+    }
+    function paintVisual(run: VisualRun) {
+      visualBusy = run.state === 'running';
+      visualControls();
+      visualArchive = run.results.some(row => row.turn_id) ? run.run_id : '';
+      visualArchiveButton.hidden = !visualArchive;
+      visualCopyRun.hidden = !run.run_id;
+      if (visualCopyRun.value !== run.run_id) visualCopyRun.textContent = '复制运行编号';
+      visualCopyRun.value = run.run_id;
+      const stage = visualBusy && run.stage === 'post-setup'
+        ? run.login?.desktop_handoff ? '桌面用例' : '登录与锁屏' : '';
+      visualStatus.textContent = [states[run.state], stage, run.media?.state === 'preparing' ? '正在准备媒体样例' : '',
+        run.results.length + ' / ' + run.cases.length,
+        run.error, run.release_identity?.error, run.lease_released === false ? '请核对原板卡占用' : '']
+        .filter(Boolean).join(' · ');
+      const rows = new Map(run.results.map(row => [row.id, row]));
+      // An update for the same run keeps the user's expanded result and focus.
+      mount(h(Fragment, null, run.cases.map(item => {
+        const row = rows.get(item.id);
+        const state = row ? verdicts[row.verdict] : run.current_case === item.id ? '运行中'
+          : run.stopped_at === item.id ? '执行中断' : visualBusy ? '等待执行' : '未执行';
+        const {provider, transport} = row?.desktop_connection || {};
+        return h('li', {key:run.run_id + '/' + item.id}, h('details', null,
+          h('summary', null, item.title + ' · ' + state),
+          h('p', null, row?.answer || item.requirement || item.assertion),
+          provider && h('p', null, [provider.toUpperCase(),
+            transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
+          (row?.turn_id || row?.screenshot || row?.input_observations?.length) ?
+            h('button', {type:'button', onClick:() => replayVisual(run.run_id, item.id)}, '查看执行回放') : null,
+          caseScreenshots(run.run_id, item.id, row)));
+      })), visualResults);
+    }
+    async function followVisual() {
+      const gen = sequence, id = visualId;
+      try {
+        const run = await client.request<VisualRun>('/api/visual-case-run?' + new URLSearchParams({run_id:id}));
+        if (!current(gen) || !visualView || id !== visualId) return;
+        paintVisual(run);
+        if (visualBusy) visualTimer = global.setTimeout(followVisual, 1500);
+      } catch (error) {
+        if (!current(gen) || !visualView || id !== visualId) return;
+        visualStatus.textContent = failure(error).message;
+        if (visualBusy && ![401,403,404].includes(failure(error).status)) visualTimer = global.setTimeout(followVisual, 2000);
+      }
+    }
+    visualStage.addEventListener('change', () => {
+      populateVisual();
+      if (usesLogin() && !loginPending) updateLoginAccount();
+      else loginPassword.value = '';
+    });
+    loginForm.addEventListener('submit', event => {
+      event.preventDefault();
+      updateLoginAccount('save');
+    });
+    loginRemove.addEventListener('click', () => updateLoginAccount('remove'));
+    visualCopyRun.addEventListener('click', () => {
+      visualCopyRun.textContent = copyText && copyText(visualCopyRun.value, true, dialog)
+        ? '已复制运行编号' : visualCopyRun.value;
+    });
+    visualCase.addEventListener('change', visualControls);
+    $('board-tests-visual-reload').onclick = () => loadVisual(undefined, false);
+    $('board-tests-visual-create').onclick = () => openVisualEditor();
+    visualEdit.onclick = () => openVisualEditor(selectedCase());
+    $('board-tests-visual-cancel').onclick = closeVisualEditor;
+    draftButton.onclick = () => writeVisualCase('draft');
+    editor.onsubmit = event => { event.preventDefault(); writeVisualCase('save'); };
+    $('board-tests-visual-history').onclick = () => {
+      visualHistory.hidden = !visualHistory.hidden;
+      if (!visualHistory.hidden) loadVisualHistory();
+    };
+    historyMore.onclick = () => loadVisualHistory(historyMore.value);
+    visualArchiveButton.addEventListener('click', () => {
+      if (!visualArchive) return;
+      dialog.close();
+      global.DeckLabDeviceAgent?.openArchive(visualArchive);
+    });
+    visualRun.addEventListener('click', async () => {
+      if (visualBusy || !visualCatalog) return;
+      const gen = sequence;
+      const id = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+      visualId = id; visualBusy = true; visualControls();
+      visualCopyRun.hidden = true;
+      try { global.sessionStorage.setItem('decklab-visual-run:' + selected.serial, id); } catch (_) {}
+      try {
+        const run = await client.request<VisualRun>('/api/visual-case-run', {
+          ...scope(), run_id:id, revision:visualCatalog.revision, stage:visualStage.value,
+          case_id:visualCase.value || null, camera_test_card:visualCamera.checked
+        });
+        if (!current(gen) || !visualView || id !== visualId) return;
+        paintVisual(run);
+      } catch (cause) {
+        if (!current(gen) || !visualView || id !== visualId) return;
+        const error = failure(cause);
+        visualStatus.textContent = error.message;
+        if (error.status >= 400 && error.status < 500) {
+          if (error.status === 409) loadVisual(undefined, false);
+          visualBusy = false; visualControls(); return;
+        }
+      }
+      await followVisual();
+    });
+    async function loadTeam(page: number) {
+      const gen = sequence, request = ++teamRequest;
+      const status = $('board-tests-team-status'), list = $('board-tests-team-list');
+      const prev = $('board-tests-team-prev'), next = $('board-tests-team-next');
+      prev.disabled = next.disabled = true;
+      detailRequest++;
+      teamDetail.hidden = true;
+      mount(null, list);
+      $('team-detail-prompt').hidden = false;
+      status.textContent = '正在读取团队用例…';
+      try {
+        const params = new URLSearchParams({page: String(page), name: teamQuery});
+        const group = groupSelect.value;
+        if (groupSelect.options.length === 1) {
+          const groups = await client.request<{groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
+          if (!current(gen) || request !== teamRequest) return;
+          options(groupSelect, [{id:'',title:'全部用例'}, ...(groups.groups || []).map(({id, name}) => ({id,title:name}))]);
+          groupSelect.value = group;
+        }
+        const data = await client.request<TeamCases>('/api/team-test-cases?' +
+          (group ? new URLSearchParams({view:'members', id:group}) : params));
+        if (!current(gen) || request !== teamRequest) return;
+        if (!data.configured) {
+          status.textContent = '请在系统设置中配置团队用例平台地址和令牌。';
+          return;
+        }
+        if (group) {
+          const members = (data.members || []).filter(item => item.name.toLowerCase().includes(teamQuery.toLowerCase()));
+          Object.assign(data, {page, page_size:20, total:members.length, cases:members.slice((page-1)*20, page*20)});
+        }
+        teamPage = data.page;
+        const pages = Math.ceil(data.total / data.page_size);
+        status.textContent = data.total ? '第 ' + teamPage + ' / ' + pages + ' 页 · ' + data.total + ' 项用例' : '没有匹配的团队用例';
+        mount(h(Fragment, null, data.cases.map(item => {
+          const subtitle = group ? item.code + ' · 顺序 ' + item.order + ' · ' + item.times + ' 次'
+            : [item.code, item.automated ? '已自动化' : '待自动化',
+              reviewStates[item.review_status ?? -1] || '评审状态未知'].filter(Boolean).join(' · ');
+          return h('li', {key:item.id}, h('button', {type:'button', onClick:(event: ButtonClick) => {
+            list.querySelector('[aria-current]')?.removeAttribute('aria-current');
+            event.currentTarget.setAttribute('aria-current', 'true');
+            showTeamCase(item.id);
+            if (global.matchMedia('(max-width: 700px)').matches) teamDetail.scrollIntoView({block:'nearest'});
+          }}, h('strong', {'data-i18n-ignore':''}, item.name), h('small', null, subtitle)));
+        })), list);
+        prev.disabled = page <= 1;
+        next.disabled = page >= pages;
+      } catch (error) {
+        if (current(gen) && request === teamRequest) status.textContent = failure(error).message;
+      }
+    }
+    $('board-tests-team-tab').addEventListener('click', () => selectSource(true));
+    $('board-tests-local-tab').addEventListener('click', () => selectSource(false));
+    $('board-tests-visual-tab').addEventListener('click', () => selectSource('visual'));
+    groupSelect.addEventListener('change', () => loadTeam(1));
+    $('board-tests-team-search').addEventListener('submit', event => {
+      event.preventDefault();
+      teamQuery = $('board-tests-team-name').value.trim();
+      loadTeam(1);
+    });
+    $('board-tests-team-prev').addEventListener('click', () => loadTeam(teamPage - 1));
+    $('board-tests-team-next').addEventListener('click', () => loadTeam(teamPage + 1));
+    function scope() {
+      return {key:selected.key,serial:selected.serial,connection_id:selected.connectionId || ''};
+    }
+    function query() {
+      return '&key='+encodeURIComponent(selected.key)+'&serial='+encodeURIComponent(selected.serial);
+    }
+    function current(gen: number) { return dialog.open && gen === sequence; }
+    function message(value: string) { $('board-tests-status').textContent = value; }
+    function chosen() { return cases.find(item=>item.id === $('board-tests-case').value); }
+    function usable(item?: LocalCase) { return item && (item.kind === 'shell' ? allowedBuiltins.length : allowedBuiltins.includes(item.id)); }
+    function populateCases(selectedId?: string) {
+      const select = $('board-tests-case');
+      options(select, cases.map(({id, name}) => ({id, title:name})));
+      const first = cases.find(usable);
+      if (selectedId && cases.some(item => item.id === selectedId)) select.value = selectedId;
+      else if (first) select.value = first.id;
+      else select.selectedIndex = cases.length ? 0 : -1;
+      render();
+    }
+    function showDefinition(item?: LocalCase) {
+      if (!item) return;
+      formSequence++;
+      draft = null; savingCase = false;
+      $('board-tests-definition').hidden = $('board-tests-definition-view').hidden = false;
+      $('board-tests-case-form').hidden = true;
+      $('board-tests-edit-case').hidden = item.kind !== 'shell';
+      $('board-tests-definition-title').textContent = item.name;
+      const steps = $('board-tests-case-steps');
+      steps.replaceChildren();
+      const rules = $('board-tests-case-rules');
+      rules.hidden = item.kind !== 'shell';
+      steps.hidden = item.kind === 'shell' && !item.commands?.length;
+      if (item.kind === 'shell') {
+        rules.textContent = '以 root 依次执行，每轮超时 '+item.timeout+' 秒。退出码须为 0，并核对已配置的串口输出。';
+        for (const step of item.commands || []) {
+          const row = text('li','',steps);
+          text('pre',step.command || '',row).dataset.i18nIgnore = '';
+          if (step.expected) text('p','预期串口输出 · '+step.expected,row).dataset.i18nIgnore = '';
+        }
+      } else for (const step of (item.steps || [])) text('li',step,steps);
+      $('board-tests-trigger-title').hidden = $('board-tests-case-script').hidden = !item.script;
+      $('board-tests-trigger-title').textContent = item.kind === 'builtin' ? '主要触发命令' : 'Shell 脚本';
+      $('board-tests-case-script').textContent = item.script || '';
+      const mechanisms = $('board-tests-case-mechanisms');
+      mechanisms.replaceChildren();
+      $('board-tests-mechanisms').hidden = !item.mechanisms?.length;
+      $('board-tests-mechanisms').open = false;
+      for (const detail of item.mechanisms || []) text('li',detail,mechanisms);
+      render();
+    }
+    function commandControls() {
+      const rows = Array.from($('board-tests-commands').children);
+      rows.forEach((row, index)=>{
+        row.querySelector('strong')!.textContent = '命令 '+(index+1);
+        row.querySelector('button')!.hidden = rows.length < 2;
+      });
+      $('board-tests-add-command').disabled = rows.length >= 16;
+    }
+    function addCommand(step: CaseCommand = {}) {
+      const list = $('board-tests-commands');
+      if (list.children.length >= 16) return;
+      const row = text('section','',list);
+      row.className = 'board-tests-command';
+      const head = text('div','',row);
+      head.className = 'board-tests-log-head';
+      text('strong','',head);
+      const remove = text('button','移除此命令',head);
+      remove.type = 'button';
+      remove.addEventListener('click',()=>{row.remove();commandControls();});
+      const code = text('label','Shell 命令',row);
+      code.className = 'ft-field';
+      const command = text('textarea','',code);
+      command.rows = step.command?.includes('\n') ? 5 : 2;
+      command.spellcheck = false;
+      command.required = true;
+      command.value = step.command || '';
+      const check = text('label','预期串口输出（可选）',row);
+      check.className = 'ft-field';
+      const expected = text('input','',check);
+      expected.maxLength = 256;
+      expected.spellcheck = false;
+      expected.value = step.expected || '';
+      commandControls();
+      return command;
+    }
+    function editDefinition(item: LocalCaseDraft = {}) {
+      formSequence++;
+      draft = item; savingCase = false;
+      $('board-tests-definition').hidden = $('board-tests-case-form').hidden = false;
+      $('board-tests-definition-view').hidden = $('board-tests-edit-case').hidden = true;
+      $('board-tests-definition-title').textContent = item.id ? '编辑 Shell 用例' : '新建 Shell 用例';
+      $('board-tests-case-name').value = item.name || '';
+      $('board-tests-case-timeout').value = String(item.timeout || 60);
+      $('board-tests-commands').replaceChildren();
+      for (const step of item.commands?.length ? item.commands : [{command:item.script}]) addCommand(step);
+      $('board-tests-edit-status').textContent = '';
+      $('board-tests-save-case').disabled = false;
+      $('board-tests-case-name').focus();
+      render();
+    }
+    function hideDefinition() {
+      formSequence++;
+      draft = null; savingCase = false;
+      $('board-tests-definition').hidden = true;
+      $('board-tests-commands').replaceChildren();
+      render();
+    }
+    function trackRequest(id: string | null) {
+      requestId=id;
+      try {
+        const key='decklab-board-test:'+selected.serial;
+        if (id) global.sessionStorage.setItem(key,id);
+        else global.sessionStorage.removeItem(key);
+      } catch (_) { /* The task remains in controller history. */ }
+    }
+    function artifactURL(id: string) {
+      return '/api/artifact-download?id=' + encodeURIComponent(id) + query();
+    }
+    const runHistory = new Map<string, string>();
+    function rememberRun(run: BoardTask) {
+      const picker = $('board-tests-history');
+      const time = run.created ? new Date(run.created * 1000).toLocaleString(document.documentElement.lang || undefined) + ' · ' : '';
+      runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + states[run.state]);
+      options(picker, [...runHistory].map(([id, title]) => ({id, title})));
+    }
+    function resetInspector() {
+      logRequest?.abort();
+      logRequest = null;
+      inspected = '';
+      rawSerial = '';
+      $('board-tests-log').hidden = $('board-tests-copy').hidden = $('board-tests-log-download').hidden = true;
+      $('board-tests-log').textContent = '';
+      mount(null, $('board-tests-command-results'));
+    }
+    function paintRounds(taskId: string, rows: Round[]) {
+      mount(h(Fragment, null, rows.map(row => h('li', {key:taskId + '/' + row.round},
+        h('button', {type:'button', 'data-round':String(row.round), title:row.reason || '',
+          'aria-pressed':String(row.round === round?.round), onClick:() => inspectRound(row)},
+        h('span', {class:'board-tests-round-label'}, '第 ' + row.round + ' 轮'),
+        h('span', {'data-state':row.status}, roundStates[row.status] || row.status))))), $('board-tests-rounds'));
+    }
+    async function inspectTeamRound(row: Round, summary: string, note: HTMLElement) {
+      const request = logRequest = new AbortController();
+      const params = new URLSearchParams({...scope(), view:'round', task_id:task?.id || '', round:String(row.round)});
+      note.textContent = '正在读取本轮回执…';
+      try {
+        const response = await fetch('/api/team-test-cases?' + params, {signal:request.signal});
+        const data: TeamRound = await response.json();
+        if (request !== logRequest) return;
+        if (!response.ok) throw new Error(data.error || '读取本轮回执失败');
+        const box = $('board-tests-command-results');
+        const commands = data.commands || [];
+        const channels = [...new Set(commands.filter(step => step.round === row.round)
+          .map(step => ({'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'}[step.kind])))];
+        note.textContent = [summary, '计划 ' + task?.result?.platform_task_id,
+          channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
+          data.round.started_at, data.round.ended_at].filter(Boolean).join(' · ');
+        const logSection = (key: string, label: string, content: string, expanded = false, source?: string) =>
+          h('details', {key, ...(expanded ? {open:true} : {})},
+            h('summary', null, label), h('pre', null, content),
+            source && h('a', {href:source, target:'_blank', rel:'noopener noreferrer'}, '打开用例库中的脚本来源'));
+        const phases: Record<string, string> = {network:'网络准备与检查', probe:'探测执行通道', prepare:'创建目录', upload:'上传并校验脚本', syntax:'检查脚本语法',
+          execute:'执行脚本', cleanup:'清理脚本', command:'板端命令'};
+        const channelNames: Record<ReceiptKind, string> = {'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'};
+        const identityChannels: Record<string, string> = {uart:'UART 串口',adb:'ADB'};
+        const label = (step: TeamCommand) => (step.scope === 'reservation' ? '同次占用 · ' : step.round ? '' : '作业共用 · ') +
+          (phases[step.phase || ''] || '板端命令') + ' · ' + (channelNames[step.kind] || '通道未知') + ' · ' +
+          (Number.isInteger(step.exit_code) ? '退出码 ' + step.exit_code : states[step.state] || step.state);
+        const script = data.script || {};
+        let source: string | undefined;
+        if (data.script_url) {
+          try {
+            const url = new URL(data.script_url);
+            if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) source = url.href;
+          } catch (_) { /* An invalid script source does not affect the archived transcript. */ }
+        }
+        mount(h(Fragment, null,
+          commands.length ? logSection('process', '本轮执行过程', commands.map(label).join('\n') +
+            (commands.some(step => step.phase === 'upload') ? '' : '\n上传脚本 · 无匹配回执'), true) : null,
+          ...commands.map(step => logSection(step.id, label(step), [
+            step.identity_channel && '板号核对通道 · ' + (identityChannels[step.identity_channel] || step.identity_channel),
+            '命令\n' + step.command,
+            (step.kind === 'serial-command' ? '串口合并输出' : '标准输出') + '\n' + (step.stdout || '（空）'),
+            step.kind !== 'serial-command' && '标准错误\n' + (step.stderr || '（空）'),
+            step.stdout_truncated_bytes && '输出省略 ' + step.stdout_truncated_bytes + ' 字节',
+            step.stderr_truncated_bytes && '标准错误省略 ' + step.stderr_truncated_bytes + ' 字节',
+            step.error, 'DeckLab 任务 ' + step.id].filter(Boolean).join('\n\n'))),
+          data.logs?.length ? logSection('platform', '用例执行输出（' + data.logs.length + ' 条平台日志）', data.logs.join('\n')) : null,
+          logSection('script', '用例脚本' + (script.stdin_size ? '（' + script.stdin_size + ' 字节）' : ''),
+            [script.script_preview || '此执行记录未保存脚本正文。', (script.stdin_size || 0) > 65536 && '仅显示前 64 KiB。',
+              script.matched_digest && '正文来自本板另一份上传回执，已核对本轮上传的 SHA-256。',
+              script.stdin_sha256 && '上传时的 SHA-256 · ' + script.stdin_sha256].filter(Boolean).join('\n'), false, source),
+          logSection('serial', '同期板卡串口日志', data.serial?.data || '该时段未找到串口归档行。'),
+          data.serial?.limited && h('p', null, '串口归档预览已截断。'),
+          ...(data.warnings || []).map((warning, index) => h('p', {key:index}, warning))), box);
+      } catch (error) {
+        if (request === logRequest && !request.signal.aborted) {
+          note.textContent = failure(error).message;
+          mount(h('button', {type:'button', onClick:() => { inspected = ''; inspectRound(row); }}, '重新读取本轮'),
+            $('board-tests-command-results'));
+        }
+      }
+    }
+    async function inspectRound(row?: Round | null) {
+      round = row;
+      for (const button of Array.from($('board-tests-rounds').querySelectorAll<HTMLButtonElement>('button[data-round]'))) {
+        button.setAttribute('aria-pressed', String(Number(button.dataset.round) === round?.round));
+      }
+      const result = task?.result || {};
+      const archive = result.serial_artifact_id;
+      const id = row?.serial_artifact_id || (row?.serial_size ? archive : '');
+      const signature = [task?.id, row?.round, id, active()].join('/');
+      if (inspected === signature) return;
+      resetInspector();
+      inspected = signature;
+      $('board-tests-log-title').textContent = row ? '第 ' + row.round + ' 轮串口日志' : '本轮串口日志';
+      const note = $('board-tests-log-note');
+      if (!row) { note.textContent = active() ? '等待首轮结果' : '暂无可查看的轮次'; return; }
+      const commands = (row.command_results || []).map(step =>
+        '命令 ' + step.index + ' ' + (roundStates[step.status] || '未执行')
+        + (step.expected_matched === true ? '（匹配串口）' : ''));
+      if (row.failed_expected) commands.push('预期串口输出 · ' + row.failed_expected);
+      mount(h(Fragment, null, commands.join(' · ')), $('board-tests-command-results'));
+      const summary = [roundStates[row.status], row.reason].filter(Boolean).join(' · ');
+      if (result.source === 'titanx') {
+        $('board-tests-log-title').textContent = '第 ' + row.round + ' 轮执行详情';
+        return inspectTeamRound(row, summary, note);
+      }
+      if (!id) {
+        const missing = row.serial_artifact_error || result.serial_artifact_error
+          || (active() && row.serial_size ? '本次任务结束后可查看串口归档。' : '这轮没有保存串口日志。');
+        note.textContent = [summary, missing].filter(Boolean).join(' · ');
+        return;
+      }
+      const download = $('board-tests-log-download');
+      download.href = artifactURL(id);
+      download.textContent = row.serial_artifact_id ? '下载本轮串口' : '下载本次串口';
+      download.hidden = false;
+      note.textContent = '正在读取本轮串口…';
+      const request = logRequest = new AbortController();
+      const options: RequestInit = {signal:request.signal};
+      if (!row.serial_artifact_id) options.headers = {Range:'bytes=' + row.serial_offset + '-' + ((row.serial_offset ?? 0) + (row.serial_size ?? 0) - 1)};
+      try {
+        const response = await fetch(artifactURL(id), options);
+        if (!response.ok || options.headers && response.status !== 206) throw new Error('串口日志暂不可用或已过期。');
+        const raw = await response.text();
+        if (request !== logRequest) return;
+        rawSerial = raw;
+        const prefix = 'DECKLAB-CASE ' + task?.id + ' ' + row.round + ' ';
+        $('board-tests-log').textContent = raw.replace(/\r\n/g,'\n').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
+          .split('\n').map(line => line.startsWith(prefix) ? line.slice(prefix.length) : line).join('\n').trimStart();
+        $('board-tests-log').hidden = false;
+        $('board-tests-log').scrollTop = 0;
+        $('board-tests-copy').hidden = !copyText;
+        note.textContent = [summary, row.serial_lines ? row.serial_lines + ' 行' : '',
+          row.serial_incomplete ? '串口记录有缺口' : ''].filter(Boolean).join(' · ');
+      } catch (error) {
+        if (request === logRequest && !request.signal.aborted) note.textContent = failure(error).message;
+      }
+    }
+    async function findRound(number: number, signal: AbortSignal) {
+      const id = task?.result?.report_artifact_id;
+      if (!id) return null;
+      const response = await fetch(artifactURL(id), {signal});
+      if (!response.ok || !response.body) throw new Error('轮次记录暂不可用或已过期。');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let tail = '';
+      try {
+        while (true) {
+          const {value, done} = await reader.read();
+          const lines = (tail + decoder.decode(value,{stream:!done})).split('\n');
+          tail = done ? '' : (lines.pop() || '');
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            const row: Round = JSON.parse(line);
+            if (row.round === number) return row;
+            if (row.round > number) return null;
+          }
+          if (done) return null;
+        }
+      } finally { await reader.cancel().catch(()=>{}); }
+    }
+    function render() {
+      const item = chosen();
+      $('board-tests-run').disabled = !selected || pending || !!requestId || !!runningId
+        || !usable(item) || !!draft || !!task?.flash?.recovery_required;
+      $('board-tests-view-case').disabled = !item;
+      $('board-tests-new-case').disabled = !canCreate;
+      $('board-tests-retry-connection').hidden = !canCreate || !!allowedBuiltins.length;
+      $('board-tests-description').textContent = item ? (item.description || '在当前板卡运行 Shell 脚本，按退出码判定。')
+        + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
+      $('board-tests-cancel').hidden = !active();
+      $('board-tests-cancel').disabled = pending || !!task?.cancel_requested;
+      $('board-tests-lookup').hidden = !requestId;
+      $('board-tests-release').hidden = !task?.flash?.recovery_required;
+      $('board-tests-runs').hidden = !$('board-tests-history').options.length;
+      const box = $('board-tests-result');
+      if (!task) { mount(null, box); return; }
+      const result = task.result || {};
+      const total = task.progress?.total;
+      const issue = result.first_issue;
+      mount(h(Fragment, null,
+        h('div', {class:'board-tests-summary'},
+          h('strong', null, result.case_name || names[result.case || ''] || '板卡用例'),
+          h('span', {'data-state':task.state}, states[task.state] || task.state)),
+        result.source === 'titanx' && h('p', null, 'TitanX · ' + result.platform_device + ' · ' +
+          (result.platform_task_id ? '任务 ' + result.platform_task_id : result.platform_plan)),
+        result.retry_of && h('p', null, '复测 TitanX 原计划 ' + result.retry_of.plan_id +
+          ' · 第 ' + result.retry_of.round + ' 轮 · 失败记录 ' + result.retry_of.record_id),
+        h('p', null, '通过 ' + (result.completed_rounds || 0) + ' 轮' + (total ? ' / ' + total : '')
+          + (result.in_flight ? ' · 正在观察第 ' + result.in_flight + ' 轮' : '')
+          + (result.current_command ? ' · 命令 ' + result.current_command + ' / ' + result.total_commands : '')),
+        task.cancel_requested && active() && h('p', null, result.current_command
+          ? '等待当前命令的串口结果，随后停止。' : '等待本轮观察结束，随后停止。'),
+        task.flash?.recovery_required && (task.kind === 'team-plan'
+          ? h('p', null, '先在 TitanX 核对原计划及板端操作是否结束，再解除复测限制。')
+          : result.service && h('p', null, '板卡仍保留给本任务。确认板端服务 ' + result.service + ' 已结束后释放。')),
+        issue ? h('p', null, '第 ' + issue.round + ' 轮 · ' + roundStates[issue.status] + ' · ' + issue.reason)
+          : task.error && h('p', null, task.error),
+        result.report_artifact_id && h('a', {href:artifactURL(result.report_artifact_id), class:'log-download'}, '下载全部轮次与原始回读'),
+        result.report_artifact_error && h('p', null, result.report_artifact_error)), box);
+      const rows = [...(result.recent_rounds || [])].reverse();
+      if (issue) {
+        const index = rows.findIndex(row => row.round === issue.round);
+        if (index >= 0) rows.splice(index,1);
+        rows.unshift(issue);
+      }
+      paintRounds(task.id, rows);
+      $('board-tests-jump').hidden = !result.report_artifact_id || (result.completed_rounds || 0) <= 20;
+      if (!logRequest || !round) inspectRound(rows.find(row => row.round === round?.round) || round || rows[0]);
+    }
+    async function follow(id: string, byRequest=false) {
+      window.clearTimeout(timer);
+      const gen=sequence;
+      const request = ++followSequence;
+      try {
+        const result=await client.request<TaskReply>('/api/task?'+(byRequest?'request_id=':'id=')+encodeURIComponent(id)+query());
+        if (!current(gen) || request !== followSequence) return;
+        if (task?.id !== result.task.id) { round = null; resetInspector(); }
+        task=result.task;
+        rememberRun(task);
+        if (active()) runningId = task.id;
+        else if (runningId === task.id) runningId = null;
+        $('board-tests-history').value = task.id;
+        trackRequest(null);
+        message('');
+        render();
+        if(active()) timer=global.setTimeout(()=>follow(result.task.id),1000);
+      } catch(error) {
+        if (!current(gen) || request !== followSequence) return;
+        message(failure(error).message);
+        if (!byRequest && ![401,403,404].includes(failure(error).status)) timer=global.setTimeout(()=>follow(id),2000);
+      }
+    }
+    async function open(existing?: {id: string}) {
+      const board = getView();
+      if (!board?.serial) return;
+      selected = board;
+      const gen=++sequence;
+      visualId = ''; visualArchive = ''; visualBusy = false; visualCatalog = null;
+      visualHistory.hidden = true; historyMore.hidden = true; historyRuns = []; paintVisualHistory();
+      closeVisualEditor();
+      visualCopyRun.hidden = true;
+      visualCopyRun.textContent = '复制运行编号';
+      loginPending = false;
+      paintLoginAccount({username:'',password_saved:false,allow_mcp:false});
+      visualCamera.checked = false;
+      visualArchiveButton.hidden = true; mount(null, visualResults);
+      try { visualId = global.sessionStorage.getItem('decklab-visual-run:' + selected.serial) || ''; } catch (_) {}
+      const retry = existing ? null : linkedRetry(selected.serial);
+      selectSource(!!retry);
+      window.clearTimeout(timer);
+      task=null; pending=false; requestId=null; runningId=null; round=null;
+      cases=[];allowedBuiltins=[];canCreate=false;
+      hideDefinition();
+      resetInspector();
+      try { requestId=global.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
+      const name = selected.label || selected.key;
+      $('board-tests-board').textContent=name+' · SN '+selected.serial;
+      options($('board-tests-case'), []);
+      runHistory.clear();
+      options($('board-tests-history'), []);
+      mount(null, $('board-tests-rounds'));
+      if (!dialog.open) dialog.showModal();
+      if (retry) showTeamCase(null, retry);
+      message('正在读取用例…');
+      render();
+      try {
+        const [hardware, history, definitions]=await Promise.all([
+          client.request<HardwareReply>('/api/hardware?'+query().slice(1)+'&test_cases=1&connection_id='+encodeURIComponent(selected.connectionId || '')),
+          client.request<{tasks: BoardTask[]}>('/api/tasks?limit=100&target_serial='+encodeURIComponent(selected.serial)),
+          client.request<{cases: LocalCase[]}>('/api/board-test-cases')
+        ]);
+        if (!current(gen)) return;
+        allowedBuiltins = hardware.test_cases || [];
+        cases = definitions.cases;
+        canCreate = true;
+        populateCases();
+        const runs=history.tasks.filter(t => t.kind === 'board-test' || t.kind === 'team-plan');
+        const running = runs.find(run=>['queued','running'].includes(run.state));
+        runningId = running?.id;
+        for(const run of runs) rememberRun(run);
+        if (requestId) await follow(requestId,true);
+        else if (existing || runs.length) await follow((existing || running || runs[0]).id);
+        if (current(gen) && !allowedBuiltins.length) message(hardware.test_cases_reason || '当前板卡的测试连接暂不可用。');
+        else if (current(gen) && !task && !requestId) {
+          const link = hardware.test_case_connection;
+          message(link ? '已核对 USB 调试连接 '+link.usb_port+' · 板端串口 '+link.uart : '');
+        }
+        if (current(gen)) render();
+      } catch(error) { if(current(gen)) message(failure(error).message); }
+    }
+    $('titanx-setup-open').addEventListener('click', () => global.DeckLabTitanX.openBoard(selected));
+    $('b-board-tests').addEventListener('click',()=>open());
+    $('board-tests-retry-connection').addEventListener('click',()=>open());
+    $('board-tests-close').addEventListener('click',()=>dialog.close());
+    dialog.addEventListener('close',()=>{
+      if (!dialog.open) {sequence++;window.clearTimeout(timer);window.clearTimeout(visualTimer);resetInspector();}
+    });
+    $('board-tests-history').addEventListener('change',()=>follow($('board-tests-history').value));
+    $('board-tests-case').addEventListener('change',()=>{
+      if (!$('board-tests-definition').hidden && !draft) showDefinition(chosen());
+      else render();
+    });
+    $('board-tests-view-case').addEventListener('click',()=>showDefinition(chosen()));
+    $('board-tests-new-case').addEventListener('click',()=>editDefinition());
+    $('board-tests-edit-case').addEventListener('click',()=>editDefinition(chosen()));
+    $('board-tests-hide-case').addEventListener('click',hideDefinition);
+    $('board-tests-add-command').addEventListener('click',()=>addCommand()?.focus());
+    $('board-tests-case-form').addEventListener('submit',async event=>{
+      event.preventDefault();
+      if (!draft || savingCase) return;
+      const gen=sequence, edit=formSequence;
+      const commands = Array.from($('board-tests-commands').children, row=>({
+        command:row.querySelector('textarea')?.value || '', expected:row.querySelector('input')?.value || ''
+      }));
+      const payload={name:$('board-tests-case-name').value,commands,timeout:Number($('board-tests-case-timeout').value)};
+      if (draft.id) Object.assign(payload,{id:draft.id,revision:draft.revision});
+      savingCase=true;
+      $('board-tests-save-case').disabled=true;
+      $('board-tests-edit-status').textContent='正在保存用例…';
+      try {
+        const result=await client.request<{case: LocalCase}>('/api/board-test-cases',payload);
+        if (!current(gen)) return;
+        cases=cases.filter(item=>item.id!==result.case.id).concat(result.case);
+        populateCases(edit===formSequence ? result.case.id : $('board-tests-case').value);
+        if (edit===formSequence) showDefinition(result.case);
+      } catch(error) {
+        if (current(gen) && edit===formSequence) $('board-tests-edit-status').textContent=failure(error).message;
+      } finally {
+        if (current(gen) && edit===formSequence) {
+          savingCase=false;
+          $('board-tests-save-case').disabled=false;
+        }
+      }
+    });
+    $('board-tests-copy').addEventListener('click',()=>{
+      if (copyText && copyText(rawSerial, true)) message('已复制串口日志');
+    });
+    $('board-tests-jump').addEventListener('submit',async event=>{
+      event.preventDefault();
+      const number=Number($('board-tests-round-number').value);
+      if (!Number.isSafeInteger(number) || number < 1 || !task) return;
+      const recent = (task.result?.recent_rounds || []).find(row => row.round === number);
+      if (recent) { inspectRound(recent); return; }
+      resetInspector();
+      const request = logRequest = new AbortController();
+      const note = $('board-tests-log-note');
+      note.textContent = '正在查找轮次…';
+      try {
+        const row = await findRound(number, request.signal);
+        if (request !== logRequest) return;
+        if (row) inspectRound(row);
+        else note.textContent = '没有找到这一轮。';
+      } catch(error) {
+        if (request === logRequest && !request.signal.aborted) note.textContent = failure(error).message;
+      }
+    });
+    $('board-tests-run').addEventListener('click',async()=>{
+      if ($('board-tests-run').disabled || !dialog.open) return;
+      const amount=Number($('board-tests-count').value);
+      const minutes=$('board-tests-unit').value==='minutes';
+      if (!Number.isInteger(amount) || amount<1 || amount>10000) { message('请填写 1 到 10000 的整数。'); return; }
+      const item=chosen();
+      if (!item) return;
+      const action=item.kind==='shell'?'以 root 执行 Shell 脚本。':item.id==='rtc-wake'?'挂起。':'重启。';
+      if (!global.confirm('开始 '+item.name+'？板卡将'+action)) return;
+      const gen=sequence, id=global.crypto.randomUUID?.() || Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
+        n=>n.toString(16).padStart(2,'0')).join('');
+      trackRequest(id);
+      pending=true;
+      render();
+      try {
+        const response=await client.request<TaskReply>('/api/task-start',{...scope(),kind:'board-test',case:item.id,request_id:id,
+          ...(item.kind==='shell'?{case_revision:item.revision}:{}),
+          ...(minutes?{seconds:amount*60}:{rounds:amount})});
+        if (!current(gen)) return;
+        rememberRun(response.task);
+        $('board-tests-history').value=response.task.id;
+        await follow(response.task.id);
+      } catch(cause) {
+        if (!current(gen)) return;
+        const error = failure(cause);
+        if (error.result && error.status < 500) trackRequest(null);
+        message(requestId ? '未收到提交回执，请查询原任务。' : error.message);
+      } finally {
+        if(current(gen)) {pending=false;render();}
+      }
+    });
+    $('board-tests-lookup').addEventListener('click',()=>{if(requestId) follow(requestId,true);});
+    $('board-tests-cancel').addEventListener('click',async()=>{
+      if (!task || !active() || pending) return;
+      const gen=sequence, id=task.id;
+      pending=true;render();
+      try { await client.request('/api/task-cancel',{...scope(),id}); if(current(gen)) await follow(id); }
+      catch(error) { if(current(gen)) message(failure(error).message); }
+      finally { if(current(gen)) {pending=false;render();} }
+    });
+    $('board-tests-release').addEventListener('click',async()=>{
+      if (!task?.flash?.recovery_required || pending) return;
+      const reason = global.prompt(task.kind === 'team-plan'
+        ? '核实 TitanX 原计划及板端操作已结束后，填写解除复测限制的依据。'
+        : '核实原用例已结束后，填写释放板卡的依据。');
+      if (!reason?.trim()) return;
+      const gen=sequence, id=task.id;
+      pending=true;
+      try {
+        await client.request('/api/flash-recovery',{key:selected.key,serial:selected.serial,id,attempt_id:task.flash.attempt_id,
+          confirm_stopped:true,reason:reason.trim()});
+        if(current(gen)) await follow(id);
+      } catch(error) { if(current(gen)) message(failure(error).message); }
+      finally { if(current(gen)) {pending=false;render();} }
+    });
+    return {open};
+  }
+  global.DeckLabBoardTests={create};
+})(window);
