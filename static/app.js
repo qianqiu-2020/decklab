@@ -56,7 +56,7 @@
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
-    open: select, renderInfo: function (info, board) { checkIdentityAssociation(); checkProbeSettings(); ssh.check(); renderInfo(info, board); },
+    open: select, renderInfo: function (info, board) { checkIdentityAssociation(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner: updateInputOwner, showUsage: function (key) {
       select(key); recordsTab = 'usage'; setRecordsOpen(true);
@@ -71,7 +71,7 @@
     takenOver: terminalSessions.takenOver,
     onSelect: function (key, sid) {
       if (diagnostics) diagnostics.selectionChanged();
-      closeIdentityAssociation(); closeProbeSettings(); ssh.close(); deviceDirectory.selectionChanged(key); curSid = sid;
+      closeIdentityAssociation(); probeSettings.close(); ssh.close(); deviceDirectory.selectionChanged(key); curSid = sid;
       if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     },
     clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
@@ -1116,120 +1116,14 @@
   });
 
   /* ---------- 识别设备 / 一键开 SSH ---------- */
-  var probeEditor = null;
-  function closeProbeSettings() {
-    probeEditor = null;
-    if ($('probe-settings-dialog').open) $('probe-settings-dialog').close();
-  }
-  function probeSettingsCurrent(state) {
-    if (!state || !isCurrent(state.ctx) || state.ctx.connectionId !== state.connectionId) return false;
-    var board = deviceDirectory.find(state.ctx.key);
-    return !!board && board.alive && board.connection_id === state.connectionId;
-  }
-  function checkProbeSettings() {
-    if (probeEditor && !probeSettingsCurrent(probeEditor)) closeProbeSettings();
-  }
-  function updateProbeCommand() {
-    if (!probeEditor) return;
-    var mode = $('probe-settings-mode').value;
-    var command = $('probe-settings-command');
-    var builtin = mode === 'linux';
-    $('probe-settings-login').hidden = mode === 'manual';
-    $('probe-settings-default').hidden = !builtin;
-    $('probe-settings-command-field').hidden = mode !== 'custom';
-    $('probe-settings-custom-help').hidden = mode !== 'custom';
-    var families = {debian:'Debian', bianbu:'Bianbu', buildroot:'Buildroot'};
-    var family = families[probeEditor.loginFamily];
-    var labels = {Debian:'自动登录按 Debian 的默认账号处理。', Bianbu:'自动登录按 Bianbu 的默认账号处理。',
-                  Buildroot:'自动登录按 Buildroot 的默认账号处理。'};
-    $('probe-settings-os').textContent = ({Debian:'当前识别为 Debian', Bianbu:'当前识别为 Bianbu',
-      Buildroot:'当前识别为 Buildroot'})[family] || '当前系统类型待识别';
-    $('probe-settings-login-policy').textContent = probeEditor.loginOverride
-      ? '自动登录使用已配置的串口凭据。'
-      : labels[family] || '自动登录会先根据启动输出判断系统。';
-    $('probe-settings-default-command').textContent = probeEditor.defaultCommand;
-    command.readOnly = mode !== 'custom';
-    command.disabled = mode === 'manual';
-    command.value = mode === 'linux' ? probeEditor.defaultCommand
-      : mode === 'custom' ? probeEditor.customCommand : '';
-    $('probe-settings-save').disabled = !probeSettingsCurrent(probeEditor) || probeEditor.saving
-      || (mode === 'custom' && !command.value.trim());
-  }
-  $('b-probe-settings').addEventListener('click', function () {
-    var ctx = terminalView.current, board = ctx && deviceDirectory.find(ctx.key);
-    if (!isCurrent(ctx) || !board || !board.alive || !board.connection_id) {
-      $('d-status').textContent = ' 当前连接不可用，请刷新设备列表后重试'; return;
-    }
-    var state = probeEditor = { ctx: ctx, connectionId: board.connection_id,
-      defaultCommand: '', customCommand: '', saving: false };
-    $('probe-settings-target').textContent = board.dev || board.by_path || board.key;
-    $('probe-settings-mode').disabled = true;
-    $('probe-settings-command').value = '';
-    $('probe-settings-command').readOnly = true;
-    $('probe-settings-login').hidden = true;
-    $('probe-settings-default').hidden = true;
-    $('probe-settings-command-field').hidden = true;
-    $('probe-settings-custom-help').hidden = true;
-    $('probe-settings-save').disabled = true;
-    $('probe-settings-status').textContent = '正在读取探测设置…';
-    $('probe-settings-dialog').showModal();
-    fetch('/api/probe-settings?key=' + encodeURIComponent(ctx.key) + '&connection_id='
-      + encodeURIComponent(state.connectionId), { cache: 'no-store' })
-      .then(function (response) { return response.json().then(function (result) {
-        if (!response.ok) throw new Error(result.error || '读取探测设置失败');
-        return result;
-      }); })
-      .then(function (result) {
-        if (probeEditor !== state || !probeSettingsCurrent(state)) return;
-        state.defaultCommand = result.default_command || '';
-        state.customCommand = result.command || '';
-        state.loginFamily = result.login_os_family;
-        state.loginOverride = result.console_login_override === true;
-        $('probe-settings-mode').value = result.mode || 'linux';
-        $('probe-settings-mode').disabled = false;
-        $('probe-settings-status').textContent = '';
-        updateProbeCommand();
-      }).catch(function (error) {
-        if (probeEditor === state && probeSettingsCurrent(state)) $('probe-settings-status').textContent = error.message;
-      });
-  });
-  $('probe-settings-mode').addEventListener('change', updateProbeCommand);
-  $('probe-settings-command').addEventListener('input', function () {
-    if (!probeEditor || $('probe-settings-mode').value !== 'custom') return;
-    probeEditor.customCommand = $('probe-settings-command').value;
-    $('probe-settings-save').disabled = !probeSettingsCurrent(probeEditor) || probeEditor.saving
-      || !probeEditor.customCommand.trim();
-  });
-  $('probe-settings-close').addEventListener('click', closeProbeSettings);
-  $('probe-settings-dialog').addEventListener('close', function () { probeEditor = null; });
-  $('probe-settings-save').addEventListener('click', function () {
-    var state = probeEditor;
-    if (!probeSettingsCurrent(state) || state.saving || $('probe-settings-save').disabled) return;
-    var mode = $('probe-settings-mode').value;
-    var command = mode === 'custom' ? $('probe-settings-command').value : '';
-    state.saving = true;
-    $('probe-settings-save').disabled = true;
-    $('probe-settings-mode').disabled = true;
-    $('probe-settings-command').disabled = true;
-    $('probe-settings-status').textContent = '正在保存探测设置…';
-    fetch('/api/probe-settings', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: state.ctx.key, connection_id: state.connectionId, mode: mode, command: command }) })
-      .then(function (response) { return response.json().then(function (result) {
-        if (!response.ok || result.ok === false) throw new Error(result.error || '保存探测设置失败');
-        return result;
-      }); })
-      .then(function () {
-        if (probeEditor !== state || !probeSettingsCurrent(state)) return;
-        $('probe-settings-status').textContent = '已保存；识别设备时使用此设置';
-        pollDevices();
-      }).catch(function (error) {
-        if (probeEditor === state && probeSettingsCurrent(state)) $('probe-settings-status').textContent = error.message;
-      }).finally(function () {
-        state.saving = false;
-        if (probeEditor !== state || !probeSettingsCurrent(state)) return;
-        $('probe-settings-mode').disabled = false;
-        updateProbeCommand();
-      });
+  var probeSettings = window.DeckLabProbeSettings.create({
+    current: function () { return terminalView.current; },
+    currentConnection: connectionCurrent,
+    portLabel: function (key) {
+      var board = deviceDirectory.find(key);
+      return board.dev || board.by_path || key;
+    },
+    refreshDevices: pollDevices
   });
   function renderInfo(info, board) {
     if (boardControl) boardControl.refresh(terminalView.current);
@@ -1357,7 +1251,7 @@
     diagnostics.selectionChanged();
     if (boardControl) boardControl.close();
     if (desktop) desktop.close();
-    closeIdentityAssociation(); ssh.close();
+    closeIdentityAssociation(); probeSettings.close(); ssh.close();
     disposeView(); deviceDirectory.selectionChanged(null); $('detail').hidden = true;
     if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     $('workspace').classList.toggle('selected', false);

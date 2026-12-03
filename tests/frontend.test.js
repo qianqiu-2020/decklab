@@ -62,7 +62,7 @@ class Element {
     if (this.tagName === 'a' && (name === 'href' || name === 'download')) this[name] = String(value);
   }
   getAttribute(name) { return this.attributes[name] ?? null; }
-  emit(name, event = {}) {
+  emit(name, event = {type:name, target:this, currentTarget:this}) {
     for (const fn of this.events[name] || []) fn.call(this, event);
   }
   click() { if (!this.disabled) this.emit('click', { type: 'click', stopPropagation() {} }); }
@@ -94,6 +94,8 @@ function dataKey(name) {
 prepareElements(Element);
 Element.prototype.title = '';
 Element.prototype.onchange = null;
+Element.prototype.oninput = null;
+Element.prototype.readOnly = false;
 
 function harness(options = {}) {
   const elements = new Map();
@@ -105,6 +107,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id.startsWith('probe-settings-')) {
+      const field = findId(elements.get('probe-settings-dialog'), id);
+      if (field) return field;
+    }
     if (id.startsWith('ssh-credentials-')) {
       const field = findId(elements.get('ssh-credentials-form'), id);
       if (field) return field;
@@ -3991,6 +3997,46 @@ test('stale probe settings cannot alter another connection and saved commands re
   h.get('probe-settings-save').click(); const saving = h.take('/api/probe-settings', r => r.options.method === 'POST');
   h.select('pending'); saving.resolve({ok: false, error: 'stale B failure'}, 409); await drain();
   assert.equal(h.get('d-status').textContent, '');
+});
+
+test('reopening probe settings ignores a queued close and a previous request for the same port', async () => {
+  const h = await associationFixture();
+  h.get('b-probe-settings').click();
+  const first = h.take('/api/probe-settings');
+  h.get('probe-settings-close').click();
+  h.get('b-probe-settings').click();
+  const second = h.take('/api/probe-settings');
+  h.get('probe-settings-dialog').emit('close');
+  second.resolve({mode:'custom', command:'echo CURRENT'}); await drain();
+  const draft = h.get('probe-settings-command');
+  draft.value = 'echo NEW';
+  draft.emit('input');
+  first.resolve({mode:'manual', command:'echo OLD'}); await drain();
+  assert.equal(h.get('probe-settings-dialog').open, true);
+  assert.equal(h.get('probe-settings-mode').value, 'custom');
+  assert.equal(h.get('probe-settings-command'), draft);
+  assert.equal(draft.value, 'echo NEW');
+  h.get('b-home').click();
+  assert.equal(h.get('probe-settings-dialog').open, false);
+  assert.equal(h.get('probe-settings-dialog').textContent, '');
+  assert.equal(h.requests.filter(req => req.options.method === 'POST' && req.url === '/api/probe-settings').length, 0);
+});
+
+test('an obsolete probe editor cannot submit the new port’s command', async () => {
+  const h = await associationFixture();
+  h.get('b-probe-settings').click();
+  h.take('/api/probe-settings').resolve({mode:'custom', command:'echo A'}); await drain();
+  const oldSave = h.get('probe-settings-save');
+  h.select('B');
+  h.get('b-probe-settings').click();
+  h.take('/api/probe-settings').resolve({mode:'custom', command:'echo B'}); await drain();
+  oldSave.click();
+  assert.equal(h.requests.filter(req => req.options.method === 'POST' && req.url === '/api/probe-settings').length, 0);
+  assert.equal(h.get('probe-settings-command').value, 'echo B');
+  h.get('probe-settings-save').click();
+  const save = h.take('/api/probe-settings', req => req.options.method === 'POST');
+  assert.equal(save.body.key, 'B');
+  assert.equal(save.body.command, 'echo B');
 });
 
 test('custom probe output stays visible without claiming a bound identity', async () => {
