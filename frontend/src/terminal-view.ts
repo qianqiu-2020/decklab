@@ -207,7 +207,7 @@
     setInputMode(ctx: View): void;
     onControlChange?(ctx: View): void;
     clearCommandDecorations(ctx: View): void;
-    clearCommandNav(): void;
+    clearCommandNav?(): void;
     scheduleCommandNav(ctx: View): void;
     renderCommandNav(ctx: View): void;
     clearTerminalSearch(focus: boolean): void;
@@ -224,6 +224,10 @@
     copyText: Options['copyText'];
     copySelection: Options['copySel'];
   }
+  interface Composer {
+    setReadonly(value: boolean): void;
+    clear(): void;
+  }
   const global = browser as typeof browser & {
     Terminal: new(options: TerminalOptions) => Xterm;
     FitAddon: {FitAddon: new() => Fit};
@@ -231,6 +235,7 @@
     DeckLabSerialProgress?: {create(options: {canonical: boolean; rows(): number; sourceRows(): number}): Progress};
     DeckLabUI: {clientId: string};
     DeckLabTerminalView: {create: typeof create};
+    DeckLabTerminalComposer: {mount(host: HTMLElement, send: (text: string) => void): Composer};
   };
   const {h, render: mount, Fragment} = global.preact;
 
@@ -243,6 +248,36 @@
     var $ = options.byId, fetch = options.fetch;
     const host = $('d-term'), sizeNotice = $('d-size-status');
     let view: View | null = null;
+    let composer: Composer | undefined;
+
+    function mountInput(host: HTMLElement) {
+      composer = global.DeckLabTerminalComposer.mount(host, text => {
+        if (view) send(text, view);
+      });
+    }
+    function attachLegacyComposer() {
+      const controls = ['d-in', 'b-send', 'b-cr', 'b-ctrlc'].map(id => $(id));
+      if (!controls[0]?.parentNode) return;
+      const slot = document.createElement('span');
+      slot.id = 'terminal-composer';
+      slot.style.display = 'contents';
+      // Install on the first opened session, after the installed shell has bound
+      // its original controls. Their obsolete send handlers leave with those nodes.
+      controls[0].parentNode.insertBefore(slot, controls[0]);
+      controls.forEach(control => control.remove());
+      mountInput(slot);
+    }
+    const inputHost = $('terminal-composer');
+    if (inputHost) mountInput(inputHost);
+
+    function setComposerReadonly(ctx: View) {
+      if (isCurrent(ctx)) composer?.setReadonly(ctx.readonly);
+    }
+    function setInputMode(ctx: View) {
+      setComposerReadonly(ctx);
+      options.setInputMode(ctx);
+    }
+
     let loopGen = 0;
     var DEFAULT_TERMINAL_FONT_SIZE = 14.5;
     var fontSizes = [10, 12, 14.5, 16, 18, 20, 22, 24];
@@ -424,11 +459,17 @@
                   lastSel: '', searchQuery: '', searchMatch: -1,
                   renderQueue: [], renderBusy: false, renderEpoch: 0, geometryGen: 0, serialRows: 24, serialMode: 'text', bootScanTail: '', phaseScanTail: '', linuxConsole: false };
       view = ctx;
+      if (!composer) attachLegacyComposer();
+      composer?.clear();
       resetProgress(ctx);
-      options.setInputMode(ctx);
+      setInputMode(ctx);
       $('b-serial-size').hidden = sid !== 'serial';
       ctx.term.loadAddon(ctx.fit);
-      options.clearCommandNav();
+      if (options.clearCommandNav) options.clearCommandNav();
+      else {
+        $('d-command-nav').textContent = '';
+        $('command-nav-count').textContent = '0 条';
+      }
       mount(h(TerminalSurface, {key:ctx.gen, attach(element: HTMLDivElement | null) {
         if (element && isCurrent(ctx)) ctx.term.open(element);
       }}), host);
@@ -668,7 +709,7 @@
           clearTimeout(ctx.sizeTimer); ctx.sizeTimer = 0;
         }
         ctx.term.options.cursorBlink = !ctx.readonly;
-        options.setInputMode(ctx);
+        setInputMode(ctx);
         if (controlChanged && options.onControlChange) options.onControlChange(ctx);
       }
       if (state.error) $('d-status').textContent = ' 终端状态不可用：' + state.error;
@@ -1214,7 +1255,7 @@
                 updateTerminalState(ctx, {...d, terminal_writable:false});
               } else {
                 ctx.readonly = true; ctx.canTakeover = true; ctx.inputQueue = [];
-                options.setInputMode(ctx);
+                setInputMode(ctx);
               }
             }
           }
@@ -1262,7 +1303,8 @@
       get fontSize() { return autoFontSize ? 'auto' : preferredFontSize; },
       isCurrent: isCurrent, create: createView, dispose: disposeView,
       resize: resizeTerm, redraw: redrawTerminal, syncSerialSize: syncSerialSize, setFontSize: setFontSize,
-      write: writeTerminalPayload, start: startStream, send: send, updateState: updateTerminalState
+      write: writeTerminalPayload, start: startStream, send: send, updateState: updateTerminalState,
+      setComposerReadonly
     };
   }
   global.DeckLabTerminalView = { create: create };

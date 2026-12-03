@@ -161,6 +161,10 @@ function harness(options = {}) {
       const field = findId(elements.get('ssh-credentials-form'), id);
       if (field) return field;
     }
+    if (['d-in', 'b-send', 'b-cr', 'b-ctrlc'].includes(id)) {
+      const field = findId(elements.get('terminal-composer'), id);
+      if (field) return field;
+    }
     if (id === 'input-owner-label' || id === 'input-owner-icon') {
       const field = findId(elements.get('b-input-owner'), id);
       if (field) return field;

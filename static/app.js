@@ -240,7 +240,8 @@
   };
 
   function setInputMode(ctx) {
-    ['b-serial-size', 'd-in', 'd-kbd', 'd-slow-paste', 'b-send', 'b-cr', 'b-ctrlc', 'b-paste'].forEach(function (id) {
+    terminalView.setComposerReadonly(ctx);
+    ['b-serial-size', 'd-kbd', 'd-slow-paste', 'b-paste'].forEach(function (id) {
       $(id).disabled = ctx.readonly;
     });
     $('input-options-trigger').hidden = ctx.sid !== 'serial';
@@ -298,7 +299,6 @@
     $('b-switch').hidden = !(d && d.serial && d.alive);
     $('d-status').textContent = '';
     $('d-hint').hidden = true;
-    $('d-in').value = '';
     if (archives.clearCatalog) archives.clearCatalog();
     else $('d-logs').textContent = '';
     // Let the shared log reach the browser before loading the auxiliary panels.
@@ -329,7 +329,6 @@
     }
     var ctx = createView(deviceDirectory.selected, sid);
     $('d-status').textContent = '';
-    $('d-in').value = '';
     resizeTerm();
     renderTabs();
     loadSessions();
@@ -501,15 +500,6 @@
     if (selected) DeckLabBootCompare.open(selected, deviceDirectory.items);
   });
   /* ---------- 动作 ---------- */
-  $('b-send').addEventListener('click', function () {
-    var v = $('d-in').value; if (!v || !deviceDirectory.selected) return;
-    send(v + '\r'); $('d-in').value = '';
-  });
-  $('d-in').addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); $('b-send').click(); }
-  });
-  $('b-cr').addEventListener('click', function () { if (deviceDirectory.selected) send('\r'); });
-  $('b-ctrlc').addEventListener('click', function () { if (deviceDirectory.selected) send('\x03'); });
   window.DeckLabBoardActions.bind({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     board: deviceDirectory.find, adopt: adoptKey, select: select, refreshDevices: pollDevices

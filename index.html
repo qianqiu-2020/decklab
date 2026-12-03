@@ -191,10 +191,7 @@
       <input id="archive-copy-fallback" readonly hidden aria-label="日志定位链接" data-i18n-ignore>
       <div class="sendrow">
         <label class="chk"><input type="checkbox" id="d-kbd" checked> 键盘直通</label>
-        <input type="text" id="d-in" aria-label="终端整行输入" placeholder="或在此整行输入后回车" autocomplete="off" spellcheck="false">
-        <button class="pri" id="b-send" type="button">发送</button>
-        <button id="b-cr" type="button" title="只发一个回车（唤醒板子 / 看是否还活着）">↵</button>
-        <button id="b-ctrlc" type="button" title="发送 Ctrl-C">Ctrl-C</button>
+        <span id="terminal-composer" style="display:contents"></span>
         <button id="b-paste" type="button" title="粘贴剪贴板内容到会话"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-clipboard-text"/></svg>粘贴</button>
         <button id="b-input-owner" type="button"></button>
         <button type="button" id="input-options-trigger" class="menu-trigger" popovertarget="input-options-menu" aria-controls="input-options-menu">输入选项</button>

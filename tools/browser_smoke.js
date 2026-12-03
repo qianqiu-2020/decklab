@@ -367,6 +367,20 @@ let chrome, ws;
     console.log('Flash recovery browser checks passed for original task binding, evidence entry and single release.');
     return;
   }
+  if (process.argv.includes('--terminal-composer-only')) {
+    const until = async (test, label) => {
+      for (let step = 0; step < 100; step++) {
+        if (await test()) return;
+        await delay(100);
+      }
+      throw new Error('Timed out: ' + label);
+    };
+    const result = await require('./browser_terminal_composer')(
+      {evaluate, rpc, until, boardKey:fixtures[0].key, boardSerial:fixtures[0].serial, otherKey:fixtures[2].key});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   const visualEditorOnly = process.argv.includes('--visual-editor-only');
   if (visualEditorOnly || process.argv.includes('--visual-launch-only')) {
     const until = async (test, label) => {

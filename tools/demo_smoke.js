@@ -125,6 +125,16 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
+  if (process.argv.includes('--terminal-composer-only')) {
+    const {devices} = await (await fetch(address + 'api/devices')).json();
+    const {key, serial} = devices.find(device => device.key === 'demo-k3');
+    const other = devices.find(device => device.key !== key && device.alive);
+    const result = await require('./browser_terminal_composer')(
+      {evaluate, rpc, until, boardKey:key, boardSerial:serial, otherKey:other.key});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   if (process.argv.includes('--terminal-controls-only')) {
     const evidence = await require('./browser_terminal_controls')({evaluate, rpc, until,
       boardKey:'demo-k1', boardSerial:'DEMO-001'});

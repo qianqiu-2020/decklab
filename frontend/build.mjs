@@ -17,7 +17,7 @@ const companionModules = new Map([
   ['desktop-ui.js', ['desktop-ui/input-tools.js']],
   ['flash-evidence.js', ['flash-evidence/progress.js', 'flash-evidence/catalogue.js', 'flash-evidence/stream-source.js', 'flash-evidence/eeprom.js', 'flash-evidence/workspace.js', 'flash-evidence/targets.js', 'flash-evidence/image-inputs.js', 'flash-evidence/firmware-inputs.js', 'flash-evidence/image-preparation.js']],
   ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
-  ['terminal-view.js', ['terminal-view/clipboard.js']],
+  ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js', 'terminal-navigation/workspace.js']],
   ['terminal-sessions.js', ['terminal-sessions/input-owner.js', 'terminal-sessions/activity.js', 'terminal-sessions/task-status.js']],
 ]);
