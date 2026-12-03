@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 
+from .adb_native import decide_terminal_control
 from .config import SCROLLBACK, STATIC
 
 PROCESS_FACTORY = subprocess.Popen
@@ -239,29 +240,54 @@ class SharedTerminal:
                 return dict(deepcopy(result), controller=self.controller, control_revision=self.control_revision)
             return None
 
+    def _control_plan(self, action, target, revision, *, takeover=False):
+        try:
+            decision = decide_terminal_control({
+                'action': action, 'target': target, 'revision': self.control_revision,
+                'expected_revision': revision, 'controller': self.controller,
+                'return_controller': self.return_controller, 'closed': self.closed, 'takeover': takeover,
+            })
+        except (OSError, RuntimeError, ValueError):
+            return 'denied'
+        if decision is not None:
+            return decision
+        if action == 'release':
+            return 'release'
+        if takeover:
+            if target == self.return_controller:
+                return 'clear-return'
+            current = self.controller
+            if self.return_controller is None and current and (current['actor'] != 'web' or current['client_id']):
+                return 'remember-current'
+        return 'change'
+
     def control(self, actor, client_id='', takeover=False, revision=None):
         with self.lock:
             if revision is not None and revision != self.control_revision:
                 return False
             target = {'actor': actor, 'client_id': client_id}
-            if self.controller is None or self.controller == target or takeover:
-                if self.controller != target:
-                    if takeover:
-                        if target == self.return_controller:
-                            self.return_controller = None
-                        elif self.return_controller is None:
-                            current = self.controller
-                            if current and (current['actor'] != 'web' or current['client_id']):
-                                self.return_controller = current
-                    self.control_revision += 1
-                self.controller = target
+            # Writes and resizes by the current controller do not change ownership.
+            if self.controller == target:
                 return True
-            return False
+            if self.controller is not None and not takeover:
+                return False
+            plan = self._control_plan('control', target, revision, takeover=takeover)
+            if plan == 'clear-return':
+                self.return_controller = None
+            elif plan == 'remember-current':
+                self.return_controller = self.controller
+            elif plan != 'change':
+                return False
+            self.controller = target
+            self.control_revision += 1
+            return True
 
     def release_control(self, actor, client_id, revision):
         with self.lock:
-            if (self.closed or self.controller != {'actor': actor, 'client_id': client_id}
-                    or revision != self.control_revision):
+            target = {'actor': actor, 'client_id': client_id}
+            if self.closed or self.controller != target or revision != self.control_revision:
+                return False
+            if self._control_plan('release', target, revision) != 'release':
                 return False
             self.controller, self.return_controller = self.return_controller, None
             self.control_revision += 1

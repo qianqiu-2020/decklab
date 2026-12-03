@@ -178,6 +178,8 @@ func TestStationDecisionsReuseConnectionWithoutDialingADB(t *testing.T) {
 	}
 	for _, tc := range []struct{ request, expected string }{
 		{`{"operation":"board-lease","payload":{"action":"check"}}`, `{"code":"allow"}`},
+		{`{"operation":"terminal-control","payload":{"action":"control","target":{"actor":"web","client_id":"page-a"},"controller":{"actor":"device-agent/fixture"},"takeover":true}}`,
+			`{"code":"remember-current"}`},
 		{`{"operation":"task-policy","payload":{"event":"complete","state":"running","outcome":"issued"}}`,
 			`{"state":"completed","outcome":"acknowledged","hold":"keep"}`},
 	} {

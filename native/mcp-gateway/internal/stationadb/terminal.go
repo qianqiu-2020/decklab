@@ -321,10 +321,11 @@ func Run(reader io.Reader, writer io.Writer) error {
 	key := hex.EncodeToString(secret[:])
 	if err := json.NewEncoder(writer).Encode(map[string]any{
 		"version": 1, "port": listener.Addr().(*net.TCPAddr).Port, "key": key,
-		"com_capture":  stationuart.COMAvailable,
-		"ssh_terminal": true,
-		"adb_command":  true,
-		"ssh_command":  true,
+		"com_capture":      stationuart.COMAvailable,
+		"ssh_terminal":     true,
+		"adb_command":      true,
+		"ssh_command":      true,
+		"terminal_control": true,
 	}); err != nil {
 		return err
 	}

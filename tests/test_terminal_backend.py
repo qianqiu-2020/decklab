@@ -321,6 +321,39 @@ class SharedTerminalTests(unittest.TestCase):
         self.assertTrue(terminal.control('web', 'page-b', takeover=True))
         self.assertFalse(terminal.control('web', 'page-a'))
 
+    def test_native_terminal_policy_changes_control_without_routing_each_write(self):
+        terminal = self.terminal()
+        with mock.patch('decklab_core.terminal_backend.decide_terminal_control',
+                        side_effect=['change', 'remember-current', 'release']) as policy:
+            self.assertTrue(terminal.control('device-agent/fixture'))
+            for _ in range(32):
+                self.assertTrue(terminal.control('device-agent/fixture'))
+                self.assertFalse(terminal.control('web', 'observer'))
+            self.assertEqual(policy.call_count, 1)
+            self.assertFalse(terminal.control('web', 'operator', takeover=True, revision=0))
+            self.assertTrue(terminal.control('web', 'operator', takeover=True, revision=1))
+            self.assertEqual(terminal.return_controller, {'actor': 'device-agent/fixture', 'client_id': ''})
+            self.assertFalse(terminal.release_control('web', 'observer', 2))
+            self.assertFalse(terminal.release_control('web', 'operator', 1))
+            self.assertTrue(terminal.release_control('web', 'operator', 2))
+        self.assertEqual(terminal.controller, {'actor': 'device-agent/fixture', 'client_id': ''})
+        self.assertEqual(terminal.control_revision, 3)
+        self.assertIsNone(terminal.return_controller)
+        self.assertEqual([call.args[0]['action'] for call in policy.call_args_list],
+                         ['control', 'control', 'release'])
+
+    def test_terminal_policy_failure_keeps_the_existing_controller(self):
+        terminal = self.terminal()
+        with mock.patch('decklab_core.terminal_backend.decide_terminal_control', return_value=None):
+            self.assertTrue(terminal.control('web', 'owner'))
+        with mock.patch('decklab_core.terminal_backend.decide_terminal_control', side_effect=OSError):
+            self.assertFalse(terminal.control('web', 'observer', takeover=True))
+            self.assertFalse(terminal.release_control('web', 'owner', 1))
+            self.assertTrue(terminal.control('web', 'owner'))
+        self.assertEqual(terminal.controller, {'actor': 'web', 'client_id': 'owner'})
+        self.assertEqual(terminal.control_revision, 1)
+        self.assertIsNone(terminal.return_controller)
+
     def test_takeover_is_serialized_with_pending_writes_and_resizes(self):
         session = self.session()
         session.fd = object()

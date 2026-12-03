@@ -41,6 +41,7 @@ class StationAdbWorker:
         self._ssh_supported = False
         self._adb_command_supported = False
         self._ssh_command_supported = False
+        self._terminal_control_supported = False
 
     def _stop(self):
         process, self._process, self._bootstrap = self._process, None, None
@@ -49,6 +50,7 @@ class StationAdbWorker:
         self._ssh_supported = False
         self._adb_command_supported = False
         self._ssh_command_supported = False
+        self._terminal_control_supported = False
         if process is None:
             return
         process.stdin.close()
@@ -90,6 +92,7 @@ class StationAdbWorker:
                 self._ssh_supported = info.get('ssh_terminal') is True
                 self._adb_command_supported = info.get('adb_command') is True
                 self._ssh_command_supported = info.get('ssh_command') is True
+                self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
                 return self._bootstrap
             except (ValueError, TypeError, KeyError, OSError) as error:
@@ -113,6 +116,10 @@ class StationAdbWorker:
     def supports_ssh_command(self, binary):
         self.bootstrap(binary)
         return self._ssh_command_supported
+
+    def supports_terminal_control(self, binary):
+        self.bootstrap(binary)
+        return self._terminal_control_supported
 
 
 _worker = StationAdbWorker()
@@ -496,6 +503,14 @@ atexit.register(_policy.close)
 
 def decide_board_lease(binary, payload):
     return _policy.evaluate(binary, 'board-lease', payload)
+
+
+def decide_terminal_control(payload):
+    from .native_binary import bundled_gateway
+    binary = bundled_gateway()
+    if binary is None or not _worker.supports_terminal_control(binary):
+        return None
+    return _policy.evaluate(binary, 'terminal-control', payload).get('code', 'denied')
 
 
 def decide_task_policy(binary, payload):
