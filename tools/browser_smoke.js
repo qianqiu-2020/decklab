@@ -9,6 +9,7 @@ const {launchBrowser, stopBrowser} = require('./browser_launch');
 const root = path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-browser-'));
 const posts = [], errors = [];
+const identifyPosts = [], identifyReplies = [];
 const probeSettingsReplies = {GET:[], POST:[]};
 const probeSettingsPosts = [], grantPosts = [], sshConnectPosts = [];
 // This private fixture store survives page reloads. Only username/status metadata
@@ -150,6 +151,13 @@ const server = http.createServer((req, res) => {
           return sendProbeSettings(() => { probeSettings = {...probeSettings, ...payload}; return {ok:true, ...probeSettings}; });
         }
         if (u.pathname === '/api/task-start') {
+          if (payload.kind === 'identify') {
+            identifyPosts.push(payload);
+            const respond = identifyReplies.shift();
+            if (respond) respond(task => json({ok:true, task}));
+            else json({ok:false, error:'Unexpected identification in browser fixture'});
+            return;
+          }
           if (payload.kind === 'hardware-reset') {
             hardwarePosts.push(payload);
             return json({ok:true, task:{id:'hardware-fixture-' + hardwarePosts.length,
@@ -297,6 +305,15 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  const runIdentityAssociation = () => require('./browser_identity_association')({
+    evaluate, rpc, out, fixtures, identifyPosts, identifyReplies
+  });
+  if (process.argv.includes('--identity-association-only')) {
+    await runIdentityAssociation();
+    assert.deepEqual(errors, []);
+    console.log('Identity association browser checks passed: explicit consent, scoped task submissions, rejected and stale offers, replacement hardware and ignored late completions.');
+    return;
+  }
   const runProbeSettings = () => require('./browser_probe_settings')({
     evaluate, rpc, out, posts, fixtures, probeSettingsPosts, probeSettingsReplies
   });
@@ -1171,8 +1188,10 @@ let chrome, ws;
   await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   await evaluate('document.querySelector("#b-board-control").click()');
   assert.ok(await evaluate('(()=>{const d=document.querySelector("#board-control-dialog"),r=d.getBoundingClientRect();return d.open&&r.left>=0&&r.right<=innerWidth&&d.scrollWidth<=d.clientWidth+1;})()'));
+  await evaluate('document.getElementById("board-control-close").click()');
+  await runIdentityAssociation();
   assert.deepEqual(errors,[]);
-  console.log('Browser smoke passed: real xterm, desktop/mobile layout, unidentified probe settings, MCP sharing, server-remembered SSH credentials and offline-board flash preview/task recovery (isolated simulated fixtures).');
+  console.log('Browser smoke passed: real xterm, desktop/mobile layout, identity association, unidentified probe settings, MCP sharing, server-remembered SSH credentials and offline-board flash preview/task recovery (isolated simulated fixtures).');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
   if(ws)ws.close(); await stopBrowser(chrome);server.close();
   await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});
