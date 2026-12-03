@@ -861,7 +861,25 @@ let chrome, ws;
   assert.ok(await evaluate('document.querySelector("#fl-board").textContent.includes("riscv-118")'));
   assert.ok(await evaluate('document.querySelector("#fl-reset-after").disabled'));
   assert.equal(flashSubmissions.length,0,'opening capabilities must not start flashing');
-  await evaluate('document.querySelector("#fl-artifact").value="aaaaaaaaaaaaaaaaaaaaaaaa";document.querySelector("#fl-artifact").dispatchEvent(new Event("change"));document.querySelector("#fl-mode").value="partitions";document.querySelector("#fl-mode").dispatchEvent(new Event("change"));document.querySelector("#fl-partitions input").checked=true;document.querySelector("#fl-partitions input").dispatchEvent(new Event("change"));document.querySelector("#fl-partitions select").value="aaaaaaaaaaaaaaaaaaaaaaaa";document.querySelector("#fl-plan").click()');
+  async function chooseFlashPartition(action) {
+    await evaluate(`(() => {
+      const checkbox = document.querySelector('#fl-partitions input');
+      if (!checkbox.checked) checkbox.click();
+      const image = document.querySelector('#fl-partitions select');
+      image.value = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+      image.dispatchEvent(new Event('change', {bubbles: true}));
+      document.querySelector(${JSON.stringify(action)}).click();
+    })()`);
+  }
+  await evaluate(`(() => {
+    const image = document.querySelector('#fl-artifact');
+    image.value = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+    image.dispatchEvent(new Event('change'));
+    const mode = document.querySelector('#fl-mode');
+    mode.value = 'partitions';
+    mode.dispatchEvent(new Event('change'));
+  })()`);
+  await chooseFlashPartition('#fl-plan');
   for(let n=0;n<40 && await evaluate('document.querySelector("#fl-start").disabled');n++)await delay(50);
   assert.equal(flashPlans.length,1);
   assert.deepEqual(flashPlans[0].selections,[{storage:'emmc',partition:'rootfs',artifact_id:flashArtifact.id}]);
@@ -1040,7 +1058,7 @@ let chrome, ws;
   await evaluate('document.querySelector("#fl-device").value="fixture-usb-3";document.querySelector("#fl-device").dispatchEvent(new Event("change"))');
   for(let n=0;n<40 && !await evaluate('document.querySelector("#fl-task-id").textContent.includes("awaiting-selection")');n++)await delay(50);
   assert.equal(flashTargetReads.length,readsBeforeTaskRefresh,'a refreshed active task must not probe its owned endpoint');
-  await evaluate('document.querySelector("#fl-partitions input").checked=true;document.querySelector("#fl-partitions select").value="aaaaaaaaaaaaaaaaaaaaaaaa";document.querySelector("#fl-select").click()');
+  await chooseFlashPartition('#fl-select');
   for(let n=0;n<40 && !await evaluate('document.querySelector("#fl-select").textContent.includes("确认分区并继续")');n++)await delay(50);
   assert.equal(flashSubmissions.length,2,'refresh must recover the original preparation rather than start again');
   assert.ok(await evaluate('document.querySelector("#fl-preview table").textContent.includes("rootfs")'));
