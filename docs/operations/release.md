@@ -60,11 +60,11 @@ python3 tools/check_release_editions.py --version "$VERSION" \
 
 该命令从公共提交直接读取源码，逐文件对照两渠道完整包、工位包内的 Linux 应用和浏览器文件。Windows 安装回执保存安装器摘要和逐文件摘要。Python 摘要来自安装后的源档案及其逐模块 PYZ 核验，浏览器摘要来自安装目录的实测文件。核对报告列出公共提交期望的逐文件摘要和两个平台各完整包、工位包的实际摘要。Linux 的逐文件证据来自解包校验后的 Debian 载荷。桌面组件和中心包沿用各自的发行验收。原生组件、驱动、组织配置及更新地址沿用所属渠道的构建输入与发行验收。代码有差异或关键回执缺失时，命令以非零状态退出并报告差异。本地记录说明候选包与公共提交的对应关系；各渠道发布后的版本和附件仍须从 GitHub Release 和 Nexus 版本清单分别回读。
 
-在内部工位执行以下只读命令，核对两边的默认更新版本、指定版本的发布记录以及附件名称、大小和 SHA-256。内部更新目录和 CA 取自已安装发行版。`--candidates` 可省略，提供时还会将两边的发布元数据分别与七件本地候选成品核对。
+在内部工位执行以下只读命令，核对两边的默认更新版本、指定版本的发布记录以及附件名称、大小和 SHA-256。内部更新目录和 CA 取自已安装发行版。提供 `--candidates` 时，与两个频道已验收的本地包分别核对。`--verify-downloads` 从两个渠道流式读回安装包和已声明的组件，计算实际大小与 SHA-256，将每项结果写入回执。只查询元数据时可以省略该参数。
 
 ```sh
 python3 tools/check_published_editions.py --version "$VERSION" \
-  --internal-config /usr/lib/decklab --candidates paired-release.json
+  --internal-config /usr/lib/decklab --candidates paired-release.json --verify-downloads
 ```
 
 `both_current` 表示两个渠道都将指定版本作为当前正式更新，且已提供的候选摘要全部匹配。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出与候选或同版清单不符的附件。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。

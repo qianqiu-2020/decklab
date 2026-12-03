@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -34,6 +35,47 @@ class PublishedEditionTests(unittest.TestCase):
         self.assertEqual(read_release('url', lambda _: self.response(data))['missing_installers'], ['linux'])
         data['draft'] = True
         self.assertEqual(read_release('url', lambda _: self.response(data))['status'], 'not_formal')
+
+    def test_readback_uses_versioned_urls_and_rejects_different_binary_bytes(self):
+        data = self.metadata()
+        package_bytes = {'linux': b'apk fixture', 'windows': b'exe fixture', 'linux-station': b'station fixture'}
+        data['components'] = {'linux-station': {'name': updates.component_name('linux-station', self.version)}}
+        assets = {**data['packages'], **data['components']}
+        for kind, asset in assets.items():
+            raw = package_bytes[kind]
+            asset.update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+        public = {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': [
+            {'name': asset['name'], 'size': asset['size'], 'state': 'uploaded', 'digest': 'sha256:' + asset['sha256'],
+             'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + asset['name']}
+            for asset in assets.values()]}
+        metadata = {'community': public, 'internal': data}
+        channels = {}
+        for edition, descriptor in metadata.items():
+            base = self.base if edition == 'internal' else None
+            prefix = (f'{self.base}/v{self.version}/' if base else
+                      f'{updates.PROJECT}/releases/download/v{self.version}/')
+            payloads = {prefix + asset['name']: package_bytes[kind] for kind, asset in assets.items()}
+            if edition == 'internal':
+                payloads[prefix + assets['linux-station']['name']] = b'x' * assets['linux-station']['size']
+            opener = Mock(side_effect=lambda url: self.response(descriptor)
+                          if url in ('latest', 'tag') else io.BytesIO(payloads[url]))
+            channels[edition] = audit_channel('latest', 'tag', opener, base, self.version, assets, downloads=True)
+            self.assertEqual([call.args[0] for call in opener.call_args_list], ['latest', 'tag', *payloads])
+            self.assertEqual(channels[edition]['candidate_asset_differences'], [])
+            self.assertEqual(channels[edition]['downloads']['windows'], {**assets['windows'], 'status': 'verified'})
+        self.assertEqual(channels['internal']['downloads']['linux-station']['status'], 'verification_failed')
+        self.assertEqual(summarize(channels, self.version)['result'], 'download_verification_failed')
+
+    def test_missing_download_fails_even_when_release_and_candidate_match(self):
+        data = self.metadata()
+        missing = HTTPError(self.base + '/missing', 404, 'not found', {}, io.BytesIO())
+        opener = Mock(side_effect=[self.response(data), self.response(data), missing,
+                                   io.BytesIO(b'overpublished' * 1024)])
+        result = audit_channel('latest', 'tag', opener, self.base, self.version, data['packages'], downloads=True)
+        self.assertEqual(result['downloads']['linux']['http_status'], 404)
+        self.assertEqual(result['downloads']['windows']['status'], 'verification_failed')
+        self.assertNotIn(self.base, json.dumps(result))
+        self.assertEqual(summarize({'internal': result}, self.version)['result'], 'download_verification_failed')
 
     def test_reading_latest_and_version_independently_detects_asset_mismatch(self):
         old = self.metadata()

@@ -381,9 +381,25 @@ def check_update(current=__version__, target=None):
     return result
 
 
-def download_package(package, destination):
+def verify_package_stream(response, package, *, output=None, deadline=None):
     digest = hashlib.sha256()
     size = 0
+    if deadline is None:
+        deadline = time.monotonic() + 900
+    while block := response.read(1024 * 1024):
+        size += len(block)
+        if size > package['size'] or time.monotonic() > deadline:
+            raise UpdateError('安装包超过公布的大小或下载超时')
+        digest.update(block)
+        if output is not None:
+            output.write(block)
+    sha256 = digest.hexdigest()
+    if size != package['size'] or sha256 != package['sha256']:
+        raise UpdateError('安装包 SHA-256 或大小与发布记录不一致')
+    return {'size': size, 'sha256': sha256}
+
+
+def download_package(package, destination):
     deadline = time.monotonic() + 900
     base = packaged_update_base()
     url = package['url']
@@ -393,14 +409,7 @@ def download_package(package, destination):
         raise UpdateError('安装包不在 GitHub 正式发布目录下')
     stream = open_nexus(url, base) if base else open_github(url)
     with stream as response, destination.open('xb') as output:
-        while block := response.read(1024 * 1024):
-            size += len(block)
-            if size > package['size'] or time.monotonic() > deadline:
-                raise UpdateError('安装包超过公布的大小或下载超时')
-            digest.update(block)
-            output.write(block)
-    if size != package['size'] or digest.hexdigest() != package['sha256']:
-        raise UpdateError('安装包 SHA-256 或大小与发布记录不一致')
+        verify_package_stream(response, package, output=output, deadline=deadline)
 
 
 def install_linux(package, version, *, install_context=nullcontext(), desktop_only=False, titanx_only=False):

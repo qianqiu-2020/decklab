@@ -1,7 +1,8 @@
-"""Read GitHub and Nexus release metadata and compare it to the local candidate hashes."""
+"""Read both official release channels and optionally verify the downloaded bytes."""
 import argparse
 from datetime import datetime, timezone
 from functools import partial
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
@@ -79,13 +80,34 @@ def read_release(url, opener, base=None, requested=None):
     except HTTPError as exc:
         exc.close()
         return {'status': 'not_found' if exc.code == 404 else 'request_error', 'http_status': exc.code}
-    except OSError as exc:
+    except (OSError, HTTPException) as exc:
         return {'status': 'request_error', 'error': type(exc).__name__}
     except (AttributeError, KeyError, TypeError, ValueError) as exc:
         return {'status': 'invalid_metadata', 'error': type(exc).__name__}
 
 
-def audit_channel(latest_url, target_url, opener, base, version, expected):
+def verify_downloads(target, opener, base):
+    version = target['version']
+    prefix = f'{base}/v{version}/' if base else f'{updates.PROJECT}/releases/download/v{version}/'
+    results = {}
+    for kind, asset in target['assets'].items():
+        row = {'name': asset['name']}
+        try:
+            with opener(prefix + asset['name']) as response:
+                row.update(updates.verify_package_stream(response, asset))
+            row['status'] = 'verified'
+        except HTTPError as exc:
+            exc.close()
+            row.update(status='request_error', http_status=exc.code)
+        except (OSError, HTTPException) as exc:
+            row.update(status='request_error', error=type(exc).__name__)
+        except updates.UpdateError:
+            row['status'] = 'verification_failed'
+        results[kind] = row
+    return results
+
+
+def audit_channel(latest_url, target_url, opener, base, version, expected, *, downloads=False):
     latest = read_release(latest_url, opener, base)
     target = read_release(target_url, opener, base, version)
     result = {'latest': latest, 'requested': target}
@@ -95,6 +117,8 @@ def audit_channel(latest_url, target_url, opener, base, version, expected):
     if latest['status'] == target['status'] == 'published' and latest['version'] == target['version']:
         result['latest_matches_versioned_assets'] = (latest['assets'] == target['assets']
                                                     and latest.get('default_installers') == target.get('default_installers'))
+    if downloads and target['status'] == 'published':
+        result['downloads'] = verify_downloads(target, opener, base)
     return result
 
 
@@ -102,12 +126,15 @@ def summarize(channels, version):
     status = {edition: state['requested']['status'] for edition, state in channels.items()}
     count = sum(value == 'published' for value in status.values())
     latest = {edition: state['latest'].get('version') for edition, state in channels.items()}
+    payload_status = {asset['status'] for channel in channels.values() for asset in channel.get('downloads', {}).values()}
     error = {'request_error', 'invalid_metadata', 'wrong_version'}
     if any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested')):
         outcome = 'check_failed'
     elif any(state.get('candidate_asset_differences') or state.get('latest_matches_versioned_assets') is False
              for state in channels.values()):
         outcome = 'artifact_mismatch'
+    elif payload_status - {'verified'}:
+        outcome = 'download_verification_failed'
     elif 'incomplete' in status.values():
         outcome = 'incomplete_release'
     elif count == 1:
@@ -147,6 +174,8 @@ def main():
     parser.add_argument('--internal-config', required=True, type=Path,
                         help='internal installation resources containing the packaged update channel and CA')
     parser.add_argument('--candidates', type=Path, help='JSON output from check_release_editions.py')
+    parser.add_argument('--verify-downloads', action='store_true',
+                        help='stream the exact versioned attachments and verify their size and SHA-256')
     args = parser.parse_args()
     try:
         updates.version_key(args.version)
@@ -155,7 +184,7 @@ def main():
         parser.exit(2, f'Invalid input: {exc}\n')
     github_tag = updates.LATEST.rsplit('/', 1)[0] + '/tags/v' + args.version
     channels = {'community': audit_channel(updates.LATEST, github_tag, updates.open_github, None,
-                                           args.version, candidates['community'])}
+                                           args.version, candidates['community'], downloads=args.verify_downloads)}
     try:
         channel = updates.packaged_update_channel(args.internal_config)
         if not channel:
@@ -163,12 +192,14 @@ def main():
         base = channel['nexus_base']
         opener = partial(updates.open_nexus, base=base, config_root=args.internal_config)
         channels['internal'] = audit_channel(base + '/latest.json', f'{base}/v{args.version}/release.json',
-                                             opener, base, args.version, candidates['internal'])
+                                             opener, base, args.version, candidates['internal'],
+                                             downloads=args.verify_downloads)
     except (OSError, ValueError) as exc:
         failure = {'status': 'request_error', 'error': type(exc).__name__, 'stage': 'installed_config'}
         channels['internal'] = {'latest': failure, 'requested': failure}
     report = summarize(channels, args.version)
     report['compared_to_local_assets'] = args.candidates is not None
+    report['download_verification_requested'] = args.verify_downloads
     print(json.dumps(report, indent=2))
     return 0 if report['result'] == 'both_current' else 1
 
