@@ -1,5 +1,6 @@
 """Run identity-pinned ADB and SSH shell commands as durable board tasks."""
 from contextlib import closing, contextmanager, nullcontext
+import hashlib
 import os
 import re
 import secrets
@@ -142,6 +143,12 @@ class BoardCommand:
                     raise TaskError('ADB 输入文件已变化', 409)
                 source = self.manager.artifacts.open(artifact['id'], self.actor, self.serial, context.id)
             with source as input_stream, self.channel(endpoint, context) as channel:
+                if claimed and self.native_registry:
+                    # The sealed metadata and the stream must describe the same
+                    # bytes before recording a dispatch against this upload.
+                    if hashlib.sha256(input_stream.read(ADB_STDIN_MAX_BYTES + 1)).hexdigest() != self.stdin['sha256']:
+                        raise TaskError('命令输入文件校验失败', 409)
+                    input_stream.seek(0)
                 # Keep the uploaded source alongside the verified digest for case inspection.
                 if claimed and (receipt.get('stdin_role') == 'command' or
                         (self.stdin.get('name') == 'titanx-case-script'
@@ -400,8 +407,6 @@ def _start(command_class, manager, device, payload, actor, **options):
     kind = command_class.kind
     native = getattr(manager.tasks, 'registry_owner', None)
     native_board = native is not None and native.supports_board
-    if native_board and ('stdin_artifact' in payload or 'titanx' in payload):
-        raise TaskError('the native board runtime supports ADB and SSH commands without staged input or TitanX association', 503)
     if payload.get('kind') != kind or set(payload).difference(allowed, command_class.extra_fields):
         raise TaskError('invalid board command parameters')
     if device is None or not device.serial or payload.get('serial') != device.serial:
@@ -451,7 +456,12 @@ def _start(command_class, manager, device, payload, actor, **options):
     if payload['connection_id'] != operation.connection:
         raise TaskError('板卡串口连接已变化', 409)
     operation.check_board()
+    remote = None
+    if native_board and (stdin is not None or titanx is not None):
+        remote = {'titanx': titanx}
+        if stdin is not None:
+            remote['input'] = {key: stdin[key] for key in ('id', 'size', 'sha256')}
     return manager.tasks.start_board(kind, actor, client, device.serial, operation.run,
         request_id=request_id, input_digest=digest, details={'attempt_id': request_id},
         resources=['board-test-usb:' + port] if port else [], maintenance=operation.maintenance,
-        connection_id=operation.connection, tracks_outcome=True)
+        connection_id=operation.connection, tracks_outcome=True, remote=remote)

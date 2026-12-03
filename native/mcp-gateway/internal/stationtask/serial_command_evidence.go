@@ -36,6 +36,13 @@ type serialCaseContext struct {
 
 var serialCaseIdentifier = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,100}$`)
 
+func (test *serialCaseContext) valid() bool {
+	return test == nil || serialCaseIdentifier.MatchString(test.JobID) &&
+		serialCaseIdentifier.MatchString(test.CommandID) &&
+		(test.CaseCode == "" || serialCaseIdentifier.MatchString(test.CaseCode)) &&
+		(test.Round == nil || *test.Round >= 1 && *test.Round <= 1000000)
+}
+
 var serialInputPath = regexp.MustCompile(`^/tmp/\.decklab-stdin-[a-f0-9]{24}$`)
 
 const maxSerialInputBytes = 1 << 20
@@ -126,10 +133,7 @@ func parseSerialBoardReceipt(raw json.RawMessage) (adbBoardReceipt, *serialBoard
 		len(value.Stdout) > 3*4096 || !value.validInput() {
 		return adbBoardReceipt{}, nil, false
 	}
-	if test := value.TitanX; test != nil && (!serialCaseIdentifier.MatchString(test.JobID) ||
-		!serialCaseIdentifier.MatchString(test.CommandID) ||
-		(test.CaseCode != "" && !serialCaseIdentifier.MatchString(test.CaseCode)) ||
-		(test.Round != nil && (*test.Round < 1 || *test.Round > 1000000))) {
+	if !value.TitanX.valid() {
 		return adbBoardReceipt{}, nil, false
 	}
 	window := value.SerialWindow

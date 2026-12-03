@@ -52,10 +52,11 @@ var boardUSBPort = regexp.MustCompile(`^(?:[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9
 
 type boardAdmission struct {
 	desktopAdmission
-	Kind    string           `json:"kind"`
-	USBPort string           `json:"usb_port"`
-	Proof   *boardLeaseProof `json:"proof"`
-	Offline bool             `json:"offline,omitempty"`
+	Kind    string                `json:"kind"`
+	USBPort string                `json:"usb_port"`
+	Proof   *boardLeaseProof      `json:"proof"`
+	Offline bool                  `json:"offline,omitempty"`
+	Remote  *remoteBoardAdmission `json:"remote,omitempty"`
 }
 
 type boardRequestMatch struct {
@@ -73,14 +74,15 @@ type boardTransition struct {
 }
 
 type boardTaskBinding struct {
-	Attempt              string `json:"attempt_id"`
-	LeaseID              string `json:"board_lease_id"`
-	LeaseRevision        int64  `json:"board_lease_generation"`
-	USBPort              string `json:"usb_port"`
-	Issued               bool   `json:"board_dispatch_issued,omitempty"`
-	InputArtifact        string `json:"board_input_artifact,omitempty"`
-	Offline              bool   `json:"offline,omitempty"`
-	ControlCleanupFailed bool   `json:"control_cleanup_failed,omitempty"`
+	Attempt              string                `json:"attempt_id"`
+	LeaseID              string                `json:"board_lease_id"`
+	LeaseRevision        int64                 `json:"board_lease_generation"`
+	USBPort              string                `json:"usb_port"`
+	Issued               bool                  `json:"board_dispatch_issued,omitempty"`
+	InputArtifact        string                `json:"board_input_artifact,omitempty"`
+	Offline              bool                  `json:"offline,omitempty"`
+	ControlCleanupFailed bool                  `json:"control_cleanup_failed,omitempty"`
+	Remote               *remoteBoardAdmission `json:"board_remote,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -107,7 +109,8 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 	return requestIDPattern.MatchString(binding.Attempt) &&
 		(leaseBound || control && binding.LeaseID == "" && binding.LeaseRevision == 0) &&
 		(control || !binding.Offline && !binding.ControlCleanupFailed) && validBoardCommandPort(kind, binding.USBPort, serial) &&
-		(binding.InputArtifact == "" || kind == serialBoardTask && artifactID.MatchString(binding.InputArtifact))
+		(binding.InputArtifact == "" || kind == serialBoardTask && artifactID.MatchString(binding.InputArtifact)) &&
+		validRemoteBoardAdmission(kind, binding.Remote)
 }
 
 func boardResources(serial, port string) []string {
@@ -178,7 +181,8 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		return desktopAdmissionResult{}, err
 	}
 	control := controlTaskKind(req.Kind)
-	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !control {
+	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !control ||
+		!validRemoteBoardAdmission(req.Kind, req.Remote) {
 		return desktopAdmissionResult{}, &QueueFailure{400, "invalid board task kind or USB port"}
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (reply desktopAdmissionResult, err error) {
@@ -245,7 +249,12 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 				return reply, err
 			}
 		}
-		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline}
+		if req.Remote != nil && req.Remote.Input != nil {
+			if _, err := readRemoteBoardInput(ctx, tx, *req.Remote.Input, req.Actor, req.Serial, ""); err != nil {
+				return reply, err
+			}
+		}
+		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote}
 		if req.Proof != nil {
 			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
 		}
@@ -281,6 +290,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 }
 
 type adbBoardReceipt struct {
+	remoteBoardEvidence
 	Command              string             `json:"command"`
 	State                string             `json:"state"`
 	USBPort              string             `json:"usb_port"`
@@ -367,7 +377,8 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 	remote := parsed.values[boardReceiptKey(parsed.kind)]
 	decoder := json.NewDecoder(bytes.NewReader(remote))
 	decoder.DisallowUnknownFields()
-	if len(raw) > maxBoardResultBytes || !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
+	if !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
+		!parsed.receipt.remoteBoardEvidence.valid() || len(raw) > maxBoardResultBytes && parsed.receipt.InputSize == nil ||
 		parsed.kind == sshBoardTask && parsed.receipt.ADBExitCode != nil ||
 		parsed.kind == adbBoardTask && parsed.receipt.SSHExitCode != nil ||
 		parsed.receipt.Command == "" || len(parsed.receipt.Command) > 2048 ||
@@ -403,6 +414,7 @@ func boardRecordedError(value string, cancelled bool) string {
 		"控制机无法启动 SSH，命令未执行", "SSH 未收到退出回执，请从串口核对原命令", "SSH 已停止等待，板端结果未知",
 		"无法通过已绑定的 USB 连接核对 SSH 主机公钥", "未读到与本板身份匹配的 SSH 主机公钥",
 		"本板暂无可用的 SSH 地址", "无法建立经主机公钥验证的 SSH 连接", "请先在本板的 SSH 设置保存登录信息",
+		"命令输入文件校验失败",
 		"板卡拒绝了 DeckLab 已保存的 SSH 账号，请在本板的 SSH 设置中重新连接并保存", "板卡拒绝了本次 SSH 登录，请检查账号及 sshd 的登录策略",
 		"板卡串口连接或身份已变化", "串口未收到板端退出回执，请从原串口核对",
 		"等待板子完整响应超时", "板子不在 shell 提示符,且自动登录失败(可能需要手动处理)",
@@ -608,6 +620,11 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 					return false, err
 				}
 			}
+			if remoteBoardCommand(row.Kind) {
+				if err := checkRemoteBoardEvidence(ctx, tx, req, parsed.receipt, previous[receiptKey], binding, actor, serial); err != nil {
+					return false, err
+				}
+			}
 			value = parsed.values
 		}
 		state, outcome := row.State, row.Outcome
@@ -665,7 +682,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			return false, err
 		}
 		limit := maxBoardResultBytes
-		if row.Kind == serialBoardTask {
+		if row.Kind == serialBoardTask || binding.Remote != nil && binding.Remote.Input != nil {
 			limit = maxSerialResultBytes
 		}
 		if len(encoded) > limit {

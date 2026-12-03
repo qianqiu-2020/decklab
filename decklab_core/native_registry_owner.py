@@ -343,6 +343,7 @@ class NativeRegistryOwner:
                         'task cancelled', 'task request ID was already used with different input',
                         'flash request ID was already used with different input', 'board connection identity changed',
                         'task changed before dispatch', 'serial command input evidence changed',
+                        'remote command input evidence changed',
                         'operation changed or its worker has not stopped',
                         'task has no operation cleanup recovery', 'operation recovery resources changed',
                         'task recovery resources changed', 'fleet allocation deadline passed')
