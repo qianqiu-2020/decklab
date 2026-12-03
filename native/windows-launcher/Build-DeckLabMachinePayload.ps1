@@ -10,6 +10,7 @@ param(
     [uri]$TimestampServer
 )
 $ErrorActionPreference = 'Stop'
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 Set-StrictMode -Version 3
 
 $application = (Resolve-Path -LiteralPath $Application).ProviderPath
