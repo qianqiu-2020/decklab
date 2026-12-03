@@ -36,7 +36,7 @@ func TestImageCacheProtectsQueuedSourcesAndReferencedLegacyPlans(t *testing.T) {
 			t.Fatalf("setup %s: %v", statement.query, err)
 		}
 	}
-	frame := fmt.Sprintf(`{"version":1,"sequence":1,"operation":"image-prepare","action":"cache","actor":"system","cache_digest":%q}`+"\n", sha)
+	frame := fmt.Sprintf(`{"version":1,"sequence":1,"operation":"image-prepare","action":"cache","actor":"system","cache_digest":%q,"workspace":"expired-workspace"}`+"\n", sha)
 	var output bytes.Buffer
 	if err := ServeStationRegistry(ctx, strings.NewReader(frame), &output, db); err != nil {
 		t.Fatal(err)
@@ -48,15 +48,20 @@ func TestImageCacheProtectsQueuedSourcesAndReferencedLegacyPlans(t *testing.T) {
 	snapshot := *reply.ImagePrepare.Cache
 	slices.Sort(snapshot.Digests)
 	slices.Sort(snapshot.Workspaces)
-	if snapshot.Blocked || !snapshot.Referenced || !reflect.DeepEqual(snapshot.Directories, []string{image}) ||
+	if snapshot.Blocked || !snapshot.PlanExpired || !snapshot.Referenced || !reflect.DeepEqual(snapshot.Directories, []string{image}) ||
 		!reflect.DeepEqual(snapshot.Digests, []string{sha, hold}) ||
 		!reflect.DeepEqual(snapshot.Workspaces, []string{"active-workspace", "fresh-workspace", "older-source"}) {
 		t.Fatalf("wrong protection set: %+v", snapshot)
 	}
+	for _, path := range []string{"fresh-workspace", "unknown-workspace", ""} {
+		if fresh, err := readImageCache(ctx, db, "", path); err != nil || fresh.PlanExpired {
+			t.Fatalf("non-expired workspace %q: %+v, %v", path, fresh, err)
+		}
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE flash_resource_holds SET state='recovery'`); err != nil {
 		t.Fatal(err)
 	}
-	if blocked, err := readImageCache(ctx, db, ""); err != nil || !blocked.Blocked || blocked.Referenced {
+	if blocked, err := readImageCache(ctx, db, "", "expired-workspace"); err != nil || !blocked.Blocked || blocked.Referenced || !blocked.PlanExpired {
 		t.Fatalf("recovery hold: %+v, %v", blocked, err)
 	}
 }

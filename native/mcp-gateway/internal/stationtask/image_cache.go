@@ -9,6 +9,7 @@ import (
 type imageCacheSnapshot struct {
 	Blocked     bool     `json:"blocked"`
 	Referenced  bool     `json:"referenced"`
+	PlanExpired bool     `json:"plan_expired"`
 	Digests     []string `json:"digests"`
 	Workspaces  []string `json:"workspaces"`
 	Directories []string `json:"directories"`
@@ -16,11 +17,12 @@ type imageCacheSnapshot struct {
 
 // The inherited registry pipe is the only writer. The caller uses the snapshot
 // to detach one inactive cache directory before allowing another request.
-func readImageCache(ctx context.Context, db *sql.Conn, digest string) (imageCacheSnapshot, error) {
+func readImageCache(ctx context.Context, db *sql.Conn, digest, workspace string) (imageCacheSnapshot, error) {
 	snapshot := imageCacheSnapshot{Digests: []string{}, Workspaces: []string{}, Directories: []string{}}
-	if digest != "" && !desktopDigest.MatchString(digest) {
+	if (digest != "" && !desktopDigest.MatchString(digest)) || len(workspace) > 4096 || strings.ContainsRune(workspace, 0) {
 		return snapshot, badImagePrepare
 	}
+	planCutoff := desktopJournalTime() - 3600
 	rows, err := db.QueryContext(ctx, `WITH active_tasks AS (
 		SELECT d.task_id,d.document FROM flash_details d JOIN tasks t ON t.id=d.task_id
 		WHERE t.state IN ('queued','running') OR EXISTS (SELECT 1 FROM flash_resource_holds h WHERE h.task_id=d.task_id)
@@ -40,8 +42,10 @@ func readImageCache(ctx context.Context, db *sql.Conn, digest string) (imageCach
 		WHERE json_type(document,'$.workspace')='text'
 	UNION ALL SELECT 'workspace',v.value FROM keep_documents d, json_each(d.document,'$.source_workspaces') v WHERE v.type='text'
 	UNION ALL SELECT 'directory',id FROM transfer_artifacts WHERE name LIKE '%.directory' AND state IN ('ready','claimed')
-	UNION ALL SELECT 'reference',sha256 FROM transfer_artifacts WHERE sha256=? AND state IN ('ready','claimed')`,
-		desktopJournalTime()-3600, digest)
+	UNION ALL SELECT 'reference',sha256 FROM transfer_artifacts WHERE sha256=? AND state IN ('ready','claimed')
+	UNION ALL SELECT 'expired-plan','' WHERE EXISTS (
+		SELECT 1 FROM flash_plans WHERE created<? AND json_extract(document,'$.workspace')=NULLIF(?,''))`,
+		planCutoff, digest, planCutoff, workspace)
 	if err != nil {
 		return snapshot, err
 	}
@@ -56,6 +60,8 @@ func readImageCache(ctx context.Context, db *sql.Conn, digest string) (imageCach
 			snapshot.Blocked = true
 		case "reference":
 			snapshot.Referenced = true
+		case "expired-plan":
+			snapshot.PlanExpired = true
 		case "digest":
 			if desktopDigest.MatchString(value) {
 				snapshot.Digests = append(snapshot.Digests, value)

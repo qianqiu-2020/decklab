@@ -200,7 +200,7 @@ func imagePrepareJournal(ctx context.Context, db *sql.Conn, req imagePrepareRequ
 	}
 	switch req.Action {
 	case "cache":
-		snapshot, err := readImageCache(ctx, db, req.CacheDigest)
+		snapshot, err := readImageCache(ctx, db, req.CacheDigest, req.Workspace)
 		return imagePrepareReply{Cache: &snapshot}, err
 	case "accept":
 		return acceptImagePreparation(ctx, db, req)

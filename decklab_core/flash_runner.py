@@ -464,13 +464,14 @@ class LocalFlashExecutor:
                     info = os.lstat(os.path.join(current, name))
                 except FileNotFoundError:
                     continue
-                if stat.S_ISLNK(info.st_mode):
+                if (stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0)
+                        & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                     raise FlashRunnerError('flash cache contains an unexpected link', 503)
                 if stat.S_ISREG(info.st_mode):
                     size += info.st_size
         return size
 
-    def cleanup_plan(self, plan_or_workspace):
+    def cleanup_plan(self, plan_or_workspace, *, detach=None):
         """Remove an expired, unreferenced workspace selected by the task store.
 
         The caller must first exclude all active tasks and recovery holds. This
@@ -481,20 +482,28 @@ class LocalFlashExecutor:
         if not isinstance(workspace, (str, os.PathLike)):
             return False
         target = Path(workspace).absolute()
-        cache = (self.root / 'cache').resolve()
-        if target.parent.resolve() == (self.root / 'images').resolve() and re.fullmatch(r'[0-9a-f]{64}', target.name):
+        cache = self.root / 'cache'
+        if target.parent == self.root / 'images' and re.fullmatch(r'[0-9a-f]{64}', target.name):
             return False
-        if target.parent.resolve() != cache or not re.fullmatch(r'plan-[A-Za-z0-9_-]{8}', target.name):
+        if (target.parent != cache or cache.resolve() != cache
+                or not re.fullmatch(r'plan-[A-Za-z0-9_-]{8}', target.name)):
             raise TaskError('flash workspace is outside managed cache', 409)
         with self._cache_lock:
-            if str(target.resolve()) in self._active_workspaces:
-                raise TaskError('flash workspace is still being prepared', 409)
             try:
-                mode = os.lstat(target).st_mode
+                info = target.lstat()
             except FileNotFoundError:
                 return False
-            if not stat.S_ISDIR(mode) or stat.S_ISLNK(mode):
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                 raise TaskError('flash workspace is not a regular managed directory', 409)
+            resolved = target.resolve()
+            if target != resolved:
+                raise TaskError('flash workspace is not a regular managed directory', 409)
+            if str(resolved) in self._active_workspaces:
+                if detach is not None:
+                    return False
+                raise TaskError('flash workspace is still being prepared', 409)
+            if detach is not None:
+                return detach(target)
             shutil.rmtree(target)
             return True
 

@@ -1359,8 +1359,8 @@ class FlashActions:
         removed = reclaimed = 0
         with self.manager._flash_plans_lock, self.manager.store.lock:
             if hasattr(executor, 'cleanup_image'):
-                from .native_image_cache import purge_detached_images
-                removed, reclaimed = purge_detached_images(executor, reclaim_bytes)
+                from .native_image_cache import purge_detached_cache
+                removed, reclaimed = purge_detached_cache(executor, reclaim_bytes)
                 if reclaim_bytes and reclaimed >= reclaim_bytes:
                     return reclaimed
             rows = self.manager.store.db.execute('SELECT id,document FROM flash_plans WHERE created<?',
