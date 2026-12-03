@@ -47,11 +47,18 @@ def rack():
                 return self.send_error(404)
             self.send_response(200)
             self.end_headers()
-            self.wfile.write(json.dumps(body).encode())
+            self.wfile.write(body if isinstance(body, bytes) else json.dumps(body).encode())
 
         def do_POST(self):
             requests.append((self.command, self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+            if self.server.after_post is not None:
+                self.server.after_post()
             if self.server.drop_ack:
+                return
+            if self.server.redirect:
+                self.send_response(307)
+                self.send_header('Location', self.server.redirect)
+                self.end_headers()
                 return
             self.send_response(202)
             self.end_headers()
@@ -61,6 +68,8 @@ def rack():
         tls.load_cert_chain(TLS / 'certificate.pem', TLS / 'public-test-key.pem')
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         server.drop_ack = False
+        server.redirect = ''
+        server.after_post = None
         listener = threading.Thread(target=server.serve_forever, daemon=True)
         listener.start()
         try:

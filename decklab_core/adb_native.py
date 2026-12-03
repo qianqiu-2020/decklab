@@ -42,6 +42,7 @@ class StationAdbWorker:
         self._adb_command_supported = False
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
+        self._redfish_supported = False
         self._terminal_control_supported = False
 
     def _stop(self):
@@ -52,6 +53,7 @@ class StationAdbWorker:
         self._adb_command_supported = False
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
+        self._redfish_supported = False
         self._terminal_control_supported = False
         if process is None:
             return
@@ -82,7 +84,7 @@ class StationAdbWorker:
             timer.daemon = True
             timer.start()
             try:
-                info = json.loads(process.stdout.readline(256))
+                info = json.loads(process.stdout.readline(512))
                 port, key = info['port'], info['key']
                 if (info['version'] != 1 or type(port) is not int or not 1 <= port <= 65535
                         or not re.fullmatch('[0-9a-f]{64}', key)):
@@ -95,6 +97,7 @@ class StationAdbWorker:
                 self._adb_command_supported = info.get('adb_command') is True
                 self._adb_transfer_supported = info.get('adb_transfer') is True
                 self._ssh_command_supported = info.get('ssh_command') is True
+                self._redfish_supported = info.get('redfish_control') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
                 return self._bootstrap
@@ -129,6 +132,11 @@ class StationAdbWorker:
         return self._terminal_control_supported
 
 
+    def supports_redfish(self, binary):
+        self.bootstrap(binary)
+        return self._redfish_supported
+
+
 _worker = StationAdbWorker()
 atexit.register(_worker.close)
 
@@ -138,15 +146,24 @@ class NativeAdbTerminal:
         self._sock = sock
 
     @classmethod
-    def _request(cls, binary, operation, *, timeout=11, **parameters):
+    def _connect(cls, binary, operation, *, timeout, **parameters):
         port, key = _worker.bootstrap(binary)
         request = json.dumps({'key': key, 'operation': operation, **parameters})
         sock = socket.create_connection(('127.0.0.1', port), timeout=timeout)
         terminal = cls(sock)
         try:
             sock.sendall(request.encode() + b'\n')
+            return terminal
+        except BaseException:
+            terminal.close()
+            raise
+
+    @classmethod
+    def _request(cls, binary, operation, *, timeout=11, **parameters):
+        terminal = cls._connect(binary, operation, timeout=timeout, **parameters)
+        try:
             channel, data = terminal._read_frame()
-            sock.settimeout(5)
+            terminal._sock.settimeout(5)
             return terminal, channel, data
         except BaseException:
             terminal.close()
@@ -177,11 +194,14 @@ class NativeAdbTerminal:
             raise ConnectionError('本机 ADB 终端组件返回了无效设备列表') from error
         return [('USB', endpoint) for endpoint in endpoints]
 
-    def _read_frame(self, *, raise_remote_error=True):
-        channel, length = _HEADER.unpack(read_exact(self._sock, _HEADER.size))
+    def _read_frame(self, *, raise_remote_error=True, read=None):
+        if read is None:
+            def read(size):
+                return read_exact(self._sock, size)
+        channel, length = _HEADER.unpack(read(_HEADER.size))
         if length > _MAX_FRAME:
             raise ConnectionError('本机 ADB 终端数据长度无效')
-        data = read_exact(self._sock, length)
+        data = read(length)
         if channel == _ERROR and raise_remote_error:
             raise ConnectionError(data.decode(errors='replace'))
         return channel, data

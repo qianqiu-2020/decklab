@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"decklab/mcp-gateway/internal/redfish"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -58,6 +59,7 @@ type request struct {
 	SSHHostKeys    [][]string                  `json:"ssh_host_keys"`
 	SSHConnection  string                      `json:"ssh_connection"`
 	ADBFileToken   string                      `json:"adb_file_token"`
+	Redfish        *redfish.Target             `json:"redfish"`
 }
 
 type frame struct {
@@ -113,6 +115,9 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 		return req, nil
 	}
 	if req.Operation == "stop-adb-transfer" && len(req.ADBFileToken) == 64 {
+		return req, nil
+	}
+	if req.Operation == "redfish-control" && req.Redfish != nil && req.Redfish.Valid() {
 		return req, nil
 	}
 	if req.Operation == "open-ssh" {
@@ -241,6 +246,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "write-com" {
 		return com.write(input, client, req.COMSession)
 	}
+	if req.Operation == "redfish-control" {
+		return serveRedfish(input, client, *req.Redfish)
+	}
 	if req.Operation == "open-ssh" {
 		return serveSSH(input, client, *req.SSH)
 	}
@@ -339,6 +347,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"adb_transfer":     true,
 		"ssh_command":      true,
 		"terminal_control": true,
+		"redfish_control":  true,
 	}); err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ from urllib.request import build_opener, HTTPSHandler, ProxyHandler, Request
 from uuid import UUID
 
 from .profiles import _unique_object
+from .redfish_native import redfish_session
 from .tasks import TaskCancelled, TaskError
 from .transactions import TransactionError
 
@@ -149,7 +150,10 @@ class RedfishTarget:
 
     def inspect(self, check):
         try:
-            return self._read(self._requester(check))[0]
+            with redfish_session(self, check) as native:
+                if native is not None:
+                    return native.inspect(self)
+                return self._read(self._requester(check))[0]
         except (TaskCancelled, TransactionError, TaskError):
             raise
         except Exception:
@@ -183,11 +187,17 @@ class RedfishAction:
                 outcome('issued')
             sent = True
         try:
-            request = self.target._requester(check)
-            info, path = self.target._read(request)
-            if self.action not in info['actions']:
-                raise TaskError('Redfish system does not advertise the requested reset type', 409)
-            status = request(path, {'ResetType': RESET_TYPES[self.action]}, issued)
+            with redfish_session(self.target, check, self.action) as native:
+                if native is not None:
+                    native.inspect(self.target)
+                    issued()
+                    status = native.power()
+                else:
+                    request = self.target._requester(check)
+                    info, path = self.target._read(request)
+                    if self.action not in info['actions']:
+                        raise TaskError('Redfish system does not advertise the requested reset type', 409)
+                    status = request(path, {'ResetType': RESET_TYPES[self.action]}, issued)
             check()
             if outcome is not None:
                 outcome('acknowledged')
