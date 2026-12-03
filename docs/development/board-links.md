@@ -35,6 +35,10 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 1. **只读能力清单已接入设备信息和工位 MCP。** 打开网页“设备 → 设备信息”，或用已有工位授权调用 `list_devices`。两者读取 `GET /api/devices` 中每块板的 `links` 字段。`decklab_core/board_links.py` 汇总串口、ADB、Fastboot、SSH 会话和板控的已有观测。刷新时会核对本机 USB 位置与枚举代次，可以复用已经完成的 ADB 发现、SSH 服务识别和板控探测。板卡沿用原来的 `serial`，串口挂接沿用原来的 `connection_id`。
 2. **串口继电器和 Redfish 已接入板卡控制接口。** 两种驱动都实现 `board_control.ControlAction`，与现有 HTTP 控制器共用板卡绑定、占用、任务和回执。串口继电器按槽位发 Modbus RTU 帧，同一物理串口串行收发。Redfish 从管理控制器读取目标服务器的身份、电源状态和支持的动作。网页和 MCP 按同一份能力清单显示可用操作。驱动已分别用伪终端和两个模拟的 Redfish 目标验证。[控制器配置](../modules/hardware-control.md)
 3. **命令、建连、文件传输和刷写由组件分派。** `BOARD_LINK_ADAPTERS` 为串口、ADB 和 SSH 登记持久命令和文件传输，为 ADB 和 SSH 登记共享终端建连，为 Fastboot 登记刷写预览、刷写、内存启动和 NOR 备份。网页、HTTP MCP 和工位收到的调度任务沿用原有的授权、占用和执行记录。组件在执行时核对板号与连接。请求重试按原编号回读。上传和下载可选择一条通路，板间复制可分别选择两端。刷写预览在工位计算镜像的写入范围，需要读取板上介质时使用刷机 USB。内存启动使用指定的 USB 下载目标，核对当前枚举代次和绑定版本。[文件传输](../modules/file-transfer.md)
+4. **工位串口发现接入 Go。** Linux 由同一个常驻组件枚举物理路径、保留已使用的串口路径并核对设备号。Windows 读取系统 SetupAPI 枚举字段，由 Go 计算接线标识和指纹。两者沿用既有标识，无法用拓扑区分的 Windows 端口继续按 COM 号区分。现有采集进程独占串口读取，发现组件只返回连接证据。发现组件异常时，工位保留当前连接，并在打开读句柄前再次核实实际端口。
+5. **连接能力按现有观测一次生成。** 网页、命令行和 MCP 的设备列表使用同一工位接口。采集器按来访者权限收集应展示的观测，随包 Go 组件分批生成状态和可用操作。已登记的 ADB 位置仍显示「已配置」，核实在线连接后才提供 ADB 操作。串口连接授权只提交串口观测。下发操作时，原执行组件仍核对板卡、连接编号和占用。
+
+在实物工位从候选源码运行 `python3 tools/check_station_uart.py --gateway <候选包内的 Go 程序>`。该工具按同一平台交替比较新旧发现路径，核对每个端口的设备名、接线标识和身份指纹。报告包含候选程序摘要、已匹配的实际端口数、进程复用和快照耗时。可用 `--minimum-ports` 声明确认接线后应能发现的端口数。工具只做枚举与身份核查，现有采集可继续运行。
 
 `links` 给出每条链路的状态和能力。例如，USB 从 ADB 切换到 Fastboot 后，同一物理口的 ADB 记录可以是 `last_seen`，Fastboot 在核实新枚举后显示 `connected`。SSH 的 `observed` 表示在线板卡最近一次识别发现 sshd 已运行且有可用地址，`connected` 表示工位有活动的 SSH 会话。固定刷机绑定和板控动作遵循原有的 Agent 授权设置。仅获串口连接授权的令牌只能看到该连接的串口能力。实际执行继续核对目标、代次与占用。
 
@@ -48,7 +52,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 设备信息中的链路清单也在 `frontend/src/board-links.ts`。开发时运行 `npm --prefix frontend ci --ignore-scripts` 安装锁定的编译依赖，再运行 `npm --prefix frontend run build` 更新 `static/` 中的同名 JavaScript。提交源码和生成文件，CI 用 `npm --prefix frontend run check` 核对它们。Linux 和 Windows 安装包使用同一份生成资源，工位运行无需 TypeScript 或 npm。
 
-实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的分页、跟随和分享由 `frontend/src/archives.ts` 管理，其中跨启动搜索结果使用 Preact 渲染。`frontend/src/device-agent.ts` 管理设备助手和图形用例回放，聊天和回放共用 Preact 执行步骤列表。终端会话管理和刷机工作区仍使用原有前端。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
+实时终端的搜索和输入导航由 `frontend/src/terminal-navigation.ts` 管理，终端与历史日志共用 `frontend/src/shell-highlight.ts`。历史日志的分页、跟随和分享由 `frontend/src/archives.ts` 管理，其中跨启动搜索结果使用 Preact 渲染。`frontend/src/terminal-sessions.ts` 用 Preact 渲染会话标签，并通过原有 API 处理共享 ADB 和 SSH 的接管、释放、交还及关闭。`frontend/src/device-agent.ts` 管理设备助手和图形用例回放，聊天和回放共用 Preact 执行步骤列表。`frontend/src/file-transfer.ts` 处理文件传输与回执，来源端、目标端和时间线由 Preact 渲染。后台任务抽屉在 `frontend/src/tasks.ts` 渲染 Preact 任务卡片，复用同一任务客户端、设备过滤、分页、取消和回执。刷机工作区仍使用原有前端。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
 
 1.19.112 的工位将下列操作交给编译后的程序。安装包内的 HTTP MCP 网关、日志扫描和画面检查共用一个 Go 可执行文件，各子命令独立运行。
 

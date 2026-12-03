@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT))
 from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, read_legacy_components
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key
+from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, archive_manifest,
+                                     release_binding, validate_manifest)
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
 from tools.install_components import executor_metadata, tree_inventory
@@ -305,6 +307,36 @@ def inspect_center(path, version):
     return item
 
 
+def inspect_linux_web_assets(path, version, edition):
+    from decklab_core.control_server import ControlHandler
+
+    required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
+    item = release_file(path)
+    if item['size'] > MAX_WEB_BYTES:
+        raise ValueError('Web component is outside update limits')
+    with zipfile.ZipFile(path) as bundle:
+        manifest = archive_manifest(bundle, required)
+        if not isinstance(manifest, dict) or manifest.get('version') != version:
+            raise ValueError('Web component does not match the release version')
+        base = {name: manifest.get(name) for name in ('station_version', 'collector_build_id', 'agent_build_id')}
+        validate_manifest(manifest, required, dict(base, edition=edition))
+        for name, digest in manifest['files'].items():
+            with bundle.open(name) as payload, (ROOT / name).open('rb') as reviewed:
+                archived, source = fingerprint(payload), fingerprint(reviewed)
+            if archived != source or archived['sha256'] != digest:
+                raise ValueError('Web component asset differs from the release checkout: ' + name)
+    metadata = path.with_suffix('.json')
+    if metadata.is_file():
+        expected = release_binding(version, manifest, item, runtime=WEB_ENTRY in manifest['files'])
+        with metadata.open('rb') as source:
+            data = source.read(MAX_DESCRIPTOR + 1)
+        binding = json.loads(data) if len(data) <= MAX_DESCRIPTOR else None
+        if (not isinstance(binding, dict) or type(binding.get('schema')) is not int
+                or type(binding.get('runtime')) is not bool or binding != expected):
+            raise ValueError('Web component metadata differs from the verified archive')
+    return item
+
+
 def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
                        native_sources=None):
     components = {}
@@ -322,6 +354,14 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
             else:
                 station_sources.update(inspect_linux_packages(station, version, edition, desktop,
                                                               collect_sources=True, native_sources=native_sources))
+            web_assets = Path(directory) / component_name('linux-web-assets', version)
+            if web_assets.is_file():
+                files['linux-web-assets'] = inspect_linux_web_assets(web_assets, version, edition)
+            web_metadata = web_assets.with_suffix('.json')
+            if web_metadata.is_file():
+                if 'linux-web-assets' not in files:
+                    raise ValueError('Web component metadata needs its matching archive')
+                files['linux-web-assets-metadata'] = release_file(web_metadata)
         else:
             report = check_windows_receipt(station.with_name(STATION_RECEIPT), version,
                                            files['windows-station']['sha256'], edition)
@@ -364,6 +404,11 @@ def inspect_release(directory, version, require_components=False, require_center
         names = [component_name(platform + '-' + role, version) for role in ('station', 'desktop')]
         if platform == 'windows':
             names.append(STATION_RECEIPT)
+        else:
+            for kind in ('linux-web-assets', 'linux-web-assets-metadata'):
+                web_asset = component_name(kind, version)
+                if (directory / web_asset).is_file():
+                    names.append(web_asset)
         if require_components or any((directory / name).exists() for name in names):
             component_dirs[platform + '_dir'] = directory
             extra_files.extend(names)

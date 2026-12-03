@@ -61,6 +61,14 @@ python3 tools/build_deb.py --runtime build/linux-mcp/amd64/runtime --output dist
 
 私有工位包可通过 `--visual-cases <目录文件>` 和 `--visual-fixtures <素材目录>` 附带图形用例和媒体样例。素材目录使用发版自测脚本 `gui --prepare-fixtures` 生成的四个 `release-*` 文件。用例目录的 `media_test_user` 指明板上的专用账号。
 
+独立交付 HTML、样式和浏览器脚本时，用已核对摘要的目标工位包作为兼容基线。将它解包到构建临时目录，将其中的 `usr/lib/decklab` 传给构建器。
+
+```sh
+python3 tools/build_web_assets.py --installation /path/to/unpacked/usr/lib/decklab --version 1.19.117
+```
+
+构建器在 `dist/` 生成带版本的 ZIP 并输出 SHA-256。需要同时更新 HTTP 服务代码时，指定 `--include-runtime`，并选择已经安装 `decklab-web` 启动入口的工位包作为兼容基线。组件须保持与目标工位的资源路径、采集器 API 和 Agent 通信协议兼容。交付前验证安装和回滚期间的采集连接、在途任务及日志，并记录 ZIP 摘要。[Linux 独立更新网页资源与服务](../operations/install-linux.md#独立更新网页资源与服务)
+
 若工位管理员已批准使用系统 Docker 服务，构建合并部署的私有工位包时可加 `--device-agent-docker-group`，为 Web 服务装入 `SupplementaryGroups=docker`。准备和升级这类包都使用该选项。使用 rootless Docker 的工位沿用管理员设置的 `DOCKER_HOST`。
 
 ## Windows x64

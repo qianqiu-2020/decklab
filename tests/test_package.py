@@ -21,6 +21,7 @@ from decklab_core import __version__
 from tools.build_deb import ROOT, WEB_AGENT_MODULES, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
 from tools import build_linux_mcp as mcp_builder
 from tools.build_deb import stage_desktop_runtime
+from tools.build_native_gateway import build as build_native_gateway
 from tools.verify_release import verify_frontend_components
 from test_linux_mcp_runtime import prepare_desktop_runtime_fixture
 from test_native_gateway import package_gateway_fixture
@@ -261,6 +262,10 @@ class PackageTests(unittest.TestCase):
                 (root / 'decklab_core' / name).write_text(name)
             unit = root / 'packaging/decklab-collector.service'
             unit.write_text('collector unit')
+            station_adb = root / 'native/mcp-gateway/internal/stationadb'
+            station_adb.mkdir(parents=True)
+            native = station_adb / 'terminal.go'
+            native.write_text('collector-owned Go transport')
             original = collector_build_id(root)
             for name in ('fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py'):
                 (root / 'decklab_core' / name).write_text('new Web-side dispatcher')
@@ -271,7 +276,11 @@ class PackageTests(unittest.TestCase):
             (root / 'decklab_core/desktop_proxy.py').write_text('new control-owned desktop proxy')
             for name in WEB_AGENT_MODULES:
                 (root / 'decklab_core' / name).write_text('new Web Agent code')
+            (station_adb / 'terminal_test.go').write_text('new Go tests')
             self.assertEqual(collector_build_id(root), original)
+            native.write_text('new native collector behavior')
+            self.assertNotEqual(collector_build_id(root), original)
+            native.write_text('collector-owned Go transport')
             for name in ('desktop.py', 'board_cases.py'):
                 module = root / 'decklab_core' / name
                 module.write_text('new collector behavior')
@@ -338,6 +347,7 @@ service_action() {
                     continue
                 self.assertFalse(agent_modules.intersection(modules), f'{path.name}:{node.lineno} imports Web Agent code')
 
+    @unittest.skipUnless(shutil.which('go'), 'requires a real native station gateway')
     def test_extracted_package_runs_and_preserves_offline_registry(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -348,7 +358,12 @@ service_action() {
             for option in ('visual_cases', 'visual_fixtures'):
                 with self.subTest(option=option), self.assertRaisesRegex(ValueError, 'internal release channel'):
                     build(root / 'dist', __version__, runtime=runtime, **{option: catalogue})
-            with mock.patch.object(mcp_builder, 'notice_module') as notices:
+            # The inert gateway used by layout tests cannot discover serial
+            # ports or start MCP when the extracted package is actually run.
+            with mock.patch.object(mcp_builder, 'notice_module') as notices, \
+                    mock.patch('tools.build_deb.build_gateway',
+                               side_effect=lambda platform, output, licenses, **_: build_native_gateway(
+                                   platform, output, licenses)):
                 package = build(root / 'dist', __version__, runtime=runtime, visual_cases=catalogue,
                                 nexus_update_base='https://packages.example.test/repository/example/releases')
                 notices.return_value.verify.assert_called_once_with(runtime / 'third-party', bundle=runtime)
@@ -467,6 +482,9 @@ service_action() {
             self.assertIn('UMask=0007', collector_unit)
             self.assertIn('UMask=0007', control_unit)
             self.assertIn('Wants=decklab-agent-runner.service', control_unit)
+            self.assertIn('ExecStart=/usr/bin/decklab-web ', control_unit)
+            self.assertIn('ExecStart=/usr/bin/decklab-web ', (extracted / 'lib/systemd/system/decklab-web.service').read_text())
+            self.assertIn('ExecStart=/usr/bin/decklab-control ', agent_unit)
             self.assertIn('--agent-socket /run/decklab-agent-runner/control.sock', control_unit)
             self.assertIn('--serve-agent /run/decklab-agent-runner/control.sock', agent_unit)
             self.assertIn('RuntimeDirectoryMode=0700', agent_unit)
@@ -487,14 +505,14 @@ service_action() {
             env = dict(os.environ, PYTHONPATH=str(code), DECKLAB_BASE=str(state),
                        DECKLAB_STATIC=str(code), DECKLAB_SOCKET=str(collector_socket),
                        DECKLAB_BY_PATH=str(ports), DECKLAB_PORT=str(port), DECKLAB_BIND='127.0.0.1',
-                       DECKLAB_DEVICE_AGENT_KEY='')
-            collector = subprocess.Popen(['python3', '-m', 'decklab_core.collector_server'], env=env,
+                       DECKLAB_DEVICE_AGENT_KEY='', DECKLAB_MCP_ENABLED='1', DECKLAB_HTTPS_PORT='0')
+            collector = subprocess.Popen(['python3', '-m', 'decklab_core.collector_server'], cwd=code, env=env,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             control = runner = None
 
             def start_control():
-                return subprocess.Popen(['python3', '-m', 'decklab_core.control_server',
-                                         '--agent-socket', str(agent_socket)], env=env,
+                return subprocess.Popen(['python3', '-m', 'decklab_core.web_runtime',
+                                         '--agent-socket', str(agent_socket)], cwd=code, env=env,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
             def stop(process):
@@ -518,13 +536,13 @@ service_action() {
                     self.fail('collector socket did not start')
                 collector_pid = collector.pid
                 duplicate = subprocess.run(
-                    ['python3', '-m', 'decklab_core.collector_server'], env=env,
+                    ['python3', '-m', 'decklab_core.collector_server'], cwd=code, env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
                 self.assertNotEqual(duplicate.returncode, 0)
                 self.assertIn('already active', duplicate.stdout)
                 self.assertIsNone(collector.poll(), 'duplicate launch must not disturb the live collector')
                 runner = subprocess.Popen(['python3', '-m', 'decklab_core.control_server',
-                                           '--serve-agent', str(agent_socket)], env=env,
+                                           '--serve-agent', str(agent_socket)], cwd=code, env=env,
                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                 for _ in range(50):
                     if agent_socket.exists():
@@ -536,19 +554,34 @@ service_action() {
                     self.fail('Agent execution socket did not start')
                 control = start_control()
                 url = 'http://127.0.0.1:%d' % port
+                failed_request = ''
                 for _ in range(50):
                     try:
                         with urlopen(url + '/api/devices', timeout=.5) as response:
                             devices = json.load(response)['devices']
                         break
-                    except (URLError, TimeoutError):
+                    except (URLError, TimeoutError) as error:
+                        failed_request = str(error)
+                        if isinstance(error, HTTPError):
+                            with error:
+                                failed_request += ': ' + error.read(4096).decode(errors='replace')
                         if control.poll() is not None:
                             self.fail(control.stdout.read().decode())
                         time.sleep(.05)
                 else:
-                    self.fail('isolated service did not start')
+                    stop(control)
+                    stop(collector)
+                    self.fail('isolated service did not start\n' + failed_request + '\n'
+                              + control.stdout.read().decode(errors='replace')
+                              + collector.stdout.read().decode(errors='replace'))
                 with urlopen(url + '/api/device-agent') as response:
                     self.assertFalse(json.load(response)['configured'])
+                with urlopen(url + '/healthz') as response:
+                    web_health = json.load(response)
+                    self.assertTrue(web_health['web_runtime_supported'])
+                    self.assertIsNone(web_health['web_runtime'])
+                with urlopen(url + '/api/access') as response:
+                    self.assertTrue(json.load(response)['mcp_enabled'])
                 self.assertEqual([(d['key'], d['serial'], d['state']) for d in devices],
                                  [('test-board', 'TEST-SERIAL', 'offline')])
                 with urlopen(url + '/decklabctl.py') as response:

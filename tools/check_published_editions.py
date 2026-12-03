@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core import updates
 
 COMPONENTS = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
+OPTIONAL_COMPONENTS = ('linux-web-assets', 'linux-web-assets-metadata')
 
 
 def read_release(url, opener, base=None, requested=None):
@@ -35,12 +36,19 @@ def read_release(url, opener, base=None, requested=None):
         if requested is not None and version != requested:
             return {'status': 'wrong_version', 'version': version}
         assets = {}
-        for kind in ('linux', 'windows', *COMPONENTS):
+        component_set = (*COMPONENTS, *OPTIONAL_COMPONENTS)
+        for kind in ('linux', 'windows', *component_set):
             platform = kind.partition('-')[0]
-            component = kind if kind in COMPONENTS else None
+            component = kind if kind in component_set else None
             item = updates.release_package(data, version, base, platform, component)
             if item:
                 assets[kind] = {key: item[key] for key in ('name', 'size', 'sha256')}
+        defaults = None
+        if base and 'default_installers' in data:
+            defaults = {platform: assets.get(platform + '-station', assets.get(platform))
+                        for platform in ('linux', 'windows')}
+            if data['default_installers'] != defaults or not all(defaults.values()):
+                raise ValueError('default installers do not match the published package profiles')
         center_name = f'decklab-center-{version}.pyz'
         if base:
             center = data.get('center', {})
@@ -62,7 +70,10 @@ def read_release(url, opener, base=None, requested=None):
         missing = sorted({'linux', 'windows'} - assets.keys())
         if missing:
             return {'status': 'incomplete', 'version': version, 'assets': assets, 'missing_installers': missing}
-        return {'status': 'published', 'version': version, 'assets': assets}
+        result = {'status': 'published', 'version': version, 'assets': assets}
+        if defaults is not None:
+            result['default_installers'] = defaults
+        return result
     except HTTPError as exc:
         exc.close()
         return {'status': 'not_found' if exc.code == 404 else 'request_error', 'http_status': exc.code}
@@ -80,7 +91,8 @@ def audit_channel(latest_url, target_url, opener, base, version, expected):
         result['candidate_asset_differences'] = sorted(kind for kind, item in expected.items()
                                                        if target['assets'].get(kind) != item)
     if latest['status'] == target['status'] == 'published' and latest['version'] == target['version']:
-        result['latest_matches_versioned_assets'] = latest['assets'] == target['assets']
+        result['latest_matches_versioned_assets'] = (latest['assets'] == target['assets']
+                                                    and latest.get('default_installers') == target.get('default_installers'))
     return result
 
 
@@ -118,7 +130,9 @@ def candidate_assets(path, version):
         raise ValueError('Candidate report does not match the requested version')
     required = {'linux', 'windows', 'center', *COMPONENTS}
     for edition in ('community', 'internal'):
-        if report['assets'][edition].keys() != required:
+        names = set(report['assets'][edition])
+        names.difference_update(OPTIONAL_COMPONENTS)
+        if names != required:
             raise ValueError('Candidate report must contain both complete distributions')
     return report['assets']
 

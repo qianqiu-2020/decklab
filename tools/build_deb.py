@@ -47,6 +47,7 @@ def collector_build_id(root=ROOT):
     # review storage, and visual case orchestration run outside the collector.
     excluded = WEB_AGENT_MODULES | {
         'admin.py', 'control_server.py', 'static_assets.py', 'web_tls.py', 'desktop_proxy.py', 'mcp_host.py', 'version.py', 'updates.py',
+        'web_assets.py', 'web_assets_update.py', 'web_runtime.py',
         'fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py',
     }
     sources = [path for path in (root / 'decklab_core').glob('*.py')
@@ -59,10 +60,11 @@ def collector_build_id(root=ROOT):
     sources.extend((root / 'vendor/terminal').glob('*.js'))
     # The collector imports these pinned pure-Python protocol implementations.
     sources.extend((root / 'vendor/python').glob('*.whl'))
-    # The collector holds the native station workers across Web-only upgrades.
+    # The station worker owns hardware operations and board-lease decisions.
+    # Web/MCP-only Go changes do not require replacing the collector.
     for component in ('stationadb', 'stationlease', 'stationtask', 'stationuart'):
-        sources.extend(path for path in (root / 'native/mcp-gateway/internal' / component).rglob('*.go')
-                       if not path.name.endswith('_test.go'))
+        directory = root / 'native/mcp-gateway/internal' / component
+        sources.extend(path for path in directory.rglob('*.go') if not path.name.endswith('_test.go'))
     digest = hashlib.sha256()
     for path in sorted(sources):
         relative = path.relative_to(root).as_posix().encode('utf-8')
@@ -314,11 +316,15 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                                     ('decklab-admin', '-m decklab_core.admin'),
                                     ('decklab-collector', '-m decklab_core.collector_server'),
                                     ('decklab-control', '-m decklab_core.control_server'),
+                                    ('decklab-web', '-m decklab_core.web_runtime'),
                                     ('decklab-backend', '-m decklab_core.backend_server')]:
             write('usr/bin/' + command, '#!/bin/sh\nexport PYTHONPATH=/usr/lib/decklab\nexec /usr/bin/python3 ' + invocation + ' "$@"\n', 0o755)
         put('rescue.sh', 'usr/libexec/decklab/rescue.sh', 0o755)
         write('usr/bin/decklab-update',
               '#!/bin/sh\nexec /usr/bin/python3 -I -c \'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.updates import main; sys.exit(main())\' "$@"\n',
+              0o755)
+        write('usr/bin/decklab-web-update',
+              '#!/bin/sh\nexec /usr/bin/python3 -I -c \'import sys; sys.path.insert(0, "/usr/lib/decklab"); from decklab_core.web_assets_update import main; sys.exit(main())\' "$@"\n',
               0o755)
         put('packaging/decklab.service', 'lib/systemd/system/decklab.service')
         put('packaging/decklab-agent-runner.service', 'lib/systemd/system/decklab-agent-runner.service')

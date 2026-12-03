@@ -11,7 +11,7 @@ Group=decklab
 EnvironmentFile=/etc/decklab/decklab.env
 Environment=HOME=/data/decklab-data
 WorkingDirectory=/usr/lib/decklab
-ExecStart=/usr/bin/decklab-control --require-backend --agent-socket /run/decklab-agent-runner/control.sock
+ExecStart=/usr/bin/decklab-web --require-backend --agent-socket /run/decklab-agent-runner/control.sock
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=10

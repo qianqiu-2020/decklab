@@ -44,14 +44,15 @@ def _record(version, state, **fields):
     _atomic(STATUS_PATH, _bytes({'version': version, 'state': state, **fields}), mode=0o644)
 
 
-def request_install(version, *, desktop=False):
+def request_install(version, *, desktop=False, web=False):
     version_key(version)
     if status().get('state') in ('downloading', 'installing'):
         raise UpdateError('已有更新正在下载或安装')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(5)
         connection.connect(INSTALLER_SOCKET)
-        connection.sendall((b'desktop ' if desktop else b'') + version.encode('ascii') + b'\n')
+        component = 'desktop ' if desktop else 'web ' if web else ''
+        connection.sendall((component + version + '\n').encode('ascii'))
         with connection.makefile('rb') as reply:
             if reply.readline(32) != b'accepted\n':
                 raise UpdateError('已有更新正在下载或安装')
@@ -118,24 +119,32 @@ def serve():
                 if not raw.endswith(b'\n'):
                     return
                 command = raw[:-1].decode('ascii')
-                desktop = command.startswith('desktop ')
-                version = command.removeprefix('desktop ')
+                if ' ' in command:
+                    component, version = command.split(' ', 1)
+                    if component not in ('desktop', 'web'):
+                        raise ValueError('unknown component')
+                else:
+                    component, version = '', command
                 version_key(version)
             except (OSError, ValueError):
                 return
         # Persist the accepted version before replying. The installer is in
         # its own service and can outlive the Web and collector processes.
-        _record(version, 'downloading')
+        fields = {'component': component} if component else {}
+        _record(version, 'downloading', **fields)
         try:
             connection.sendall(b'accepted\n')
         except OSError:
             pass
     try:
-        if desktop:
+        if component == 'desktop':
             if desktop_installed('linux'):
                 raise UpdateError('此工位已安装桌面组件')
             package = desktop_package(version, 'linux')
             install_linux(package, version, desktop_only=True)
+        elif component == 'web':
+            from .web_assets_update import install_web_version
+            install_web_version(version, lambda: _record(version, 'installing', **fields))
         else:
             result = check_update()
             if result['platform'] != 'linux':
@@ -144,15 +153,16 @@ def serve():
             install_linux(package, version, install_context=_install_context(version))
     except UpdateError as error:
         LOGGER.error('DeckLab %s update failed: %s', version, error)
-        _record(version, 'failed', exit_code=1, error=str(error))
+        _record(version, 'failed', exit_code=1, error=str(error), **fields)
     except (OSError, subprocess.SubprocessError, http.client.HTTPException):
         LOGGER.exception('DeckLab %s update failed', version)
-        _record(version, 'failed', exit_code=1, error='无法完成更新，请查看系统更新日志')
+        _record(version, 'failed', exit_code=1, error='无法完成更新，请查看系统更新日志', **fields)
     else:
-        _record(version, 'installed')
+        _record(version, 'installed', **fields)
 
 
 def record_interruption():
     result = status()
     if result.get('state') in ('downloading', 'installing'):
-        _record(result['version'], 'failed', exit_code=1, error='更新过程意外中断')
+        fields = {'component': result['component']} if result.get('component') else {}
+        _record(result['version'], 'failed', exit_code=1, error='更新过程意外中断', **fields)

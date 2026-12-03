@@ -32,7 +32,7 @@
     <button class="conn" id="b-system-diagnostics" type="button" title="运行状态" aria-haspopup="dialog"><span class="dot" id="conn-dot"></span><span id="conn-txt">连接中…</span></button>
   </div>
   <div id="web-refresh-notice" class="web-refresh-notice" hidden>
-    <span role="status"><span>DeckLab 服务端已更新</span> <span id="web-refresh-version" data-i18n-ignore></span></span>
+    <span role="status"><span id="web-refresh-label">DeckLab 服务端已更新</span> <span id="web-refresh-version" data-i18n-ignore></span></span>
     <button id="web-refresh-page" type="button">刷新页面</button>
   </div>
   <div class="directory-heading">
@@ -1155,6 +1155,11 @@ PasswordAuthentication yes</code></pre>
     <h3 id="update-notes-title">发布说明</h3>
     <div id="update-notes-body" class="device-agent-markdown" data-i18n-ignore></div>
   </section>
+  <section id="update-web" class="update-web" aria-label="网页组件更新" hidden>
+    <div id="update-web-summary"></div>
+    <p>网页更新期间，板卡任务继续运行。</p>
+    <div class="agent-share-actions"><button id="update-open-web" class="pri" type="button" hidden>仅更新网页</button></div>
+  </section>
   <section id="update-install" hidden>
     <p>请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。</p>
     <p id="update-instructions"></p>
@@ -1162,8 +1167,8 @@ PasswordAuthentication yes</code></pre>
     <div class="agent-share-actions"><button id="update-open-installer" class="pri" type="button" hidden>立即更新</button>
       <button id="update-copy" type="button" hidden>复制安装命令</button>
       <a id="update-download" rel="noopener noreferrer">下载安装包</a></div>
-    <p id="update-install-status" role="status" hidden></p>
   </section>
+  <p id="update-install-status" role="status" hidden></p>
   <div class="agent-share-actions"><button id="update-check" type="button">检查更新</button></div>
 </dialog>
 <dialog id="probe-settings-dialog" class="probe-settings-dialog" aria-labelledby="probe-settings-title">
@@ -1230,6 +1235,7 @@ PasswordAuthentication yes</code></pre>
 <script src="/static/shell-highlight.js"></script>
 <script src="/static/terminal-navigation.js"></script>
 <script src="/static/terminal-view.js"></script>
+<script src="/static/terminal-sessions.js"></script>
 <script src="/static/archives.js"></script>
 <script src="/static/board-links.js"></script>
 <script src="/static/device-overview.js"></script>
@@ -1247,6 +1253,7 @@ PasswordAuthentication yes</code></pre>
 <script src="/static/flashing.js"></script>
 <script src="/static/boot-compare.js"></script>
 <script src="/static/share.js"></script>
+<script src="/static/web-update.js"></script>
 <script src="/static/app.js"></script>
 <script src="/vendor/markdown-it/markdown-it.min.js"></script>
 <script src="/static/device-agent.js"></script>

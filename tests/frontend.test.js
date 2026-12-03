@@ -14,7 +14,7 @@ const {prepareElements, loadPreact} = require('./preact-dom');
 require('./i18n.test.js');
 const { TextDecoder } = require('node:util');
 
-const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'archives.js', 'board-links.js', 'device-card.js', 'devices.js', 'tasks.js', 'diagnostics.js'].map(name =>
+const script = ['ui-common.js', 'terminal-policy.js', 'serial-progress.js', 'shell-highlight.js', 'terminal-navigation.js', 'terminal-view.js', 'terminal-sessions.js', 'archives.js', 'board-links.js', 'device-card.js', 'devices.js', 'tasks.js', 'diagnostics.js', 'web-update.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 const appScript = fs.readFileSync(path.join(__dirname, '..', 'static', 'app.js'), 'utf8');
 
@@ -22,7 +22,7 @@ class Element {
   constructor(tag = 'div') {
     this.tagName = tag; this.children = []; this.events = {};
     this.dataset = {}; this.style = {setProperty(name,value) { this[name]=value; }}; this.hidden = false;
-    this.checked = true; this.value = ''; this._text = ''; this.files = []; this.onclick = null;
+    this.checked = true; this.disabled = false; this.value = ''; this._text = ''; this.files = []; this.onclick = null;
     this.attributes = {};
     const classes = new Set();
     this.classList = {
@@ -54,7 +54,11 @@ class Element {
   removeEventListener(name, fn) {
     this.events[name] = (this.events[name] || []).filter(listener => listener !== fn);
   }
-  setAttribute(name, value) { this.attributes[name] = String(value); }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+    if (name === 'data-kind') this.dataset.kind = String(value);
+    if (this.tagName === 'a' && (name === 'href' || name === 'download')) this[name] = String(value);
+  }
   getAttribute(name) { return this.attributes[name] ?? null; }
   emit(name, event = {}) {
     for (const fn of this.events[name] || []) fn.call(this, event);
@@ -455,6 +459,79 @@ test('local Ubuntu update starts the system installer and reports a busy station
   await drain();
   assert.match(h.get('update-install-status').textContent, /采集器仍在使用/);
   assert.equal(h.get('update-open-installer').disabled, false);
+});
+
+test('Ubuntu web-only update waits for its component activation and prompts reload without changing the package', async () => {
+  let reloads = 0;
+  const h = harness({reload: () => { reloads++; }});
+  const poll = h.intervals.find(item => item.delay === 20000).fn;
+  const baseline = {version:'1.19.116', package_version:'1.19.116', web_component_version:null};
+  h.take('/api/access').resolve(baseline);
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({current:'1.19.116',latest:'1.20.0',available:false,platform:'linux',
+    web_component:{version:'1.20.0',size:120000,can_install:true}});
+  await drain();
+  assert.equal(h.get('update-install').hidden, true);
+  assert.equal(h.get('update-web').hidden, false);
+  assert.match(h.get('update-web-summary').textContent, /v1\.20\.0 · /);
+  h.get('update-open-web').click();
+  const start = h.take('/api/update-install');
+  assert.deepEqual(start.body, {version:'1.20.0', component:'web'});
+  assert.equal(h.get('update-check').disabled, true);
+  assert.equal(h.get('update-open-installer').disabled, true);
+  start.resolve({ok:true,state:'install-started',component:'web'});
+  await drain();
+  assert.match(h.get('update-install-status').textContent, /正在下载并校验网页组件/);
+  poll();
+  h.take('/api/access').resolve({...baseline, update_install_failure:{version:'1.20.0',error:'整包更新失败'}});
+  await drain();
+  assert.equal(h.get('update-open-web').disabled, true, 'an old package receipt cannot finish web installation');
+  poll();
+  h.take('/api/access').resolve({...baseline, update_install_status:{version:'1.20.0',component:'web',state:'installing'}});
+  await drain();
+  assert.match(h.get('update-install-status').textContent, /正在安装网页组件/);
+  poll();
+  h.take('/api/access').resolve({...baseline, update_install_status:{version:'1.20.0',component:'web',state:'installed'}});
+  await drain();
+  assert.equal(h.get('update-open-web').disabled, true, 'a receipt alone cannot claim active web assets');
+  assert.equal(h.get('web-refresh-notice').hidden, true);
+  poll();
+  h.take('/api/access').resolve({...baseline, web_component_version:'1.20.0',
+    update_install_status:{version:'1.20.0',component:'web',state:'installed'}});
+  await drain();
+  assert.equal(h.get('update-open-web').hidden, true);
+  assert.equal(h.get('update-open-installer').disabled, false);
+  assert.equal(h.get('decklab-version').textContent, 'v1.19.116');
+  assert.match(h.get('update-install-status').textContent, /网页已更新/);
+  assert.equal(h.get('web-refresh-label').textContent, 'DeckLab 网页已更新');
+  assert.equal(h.get('web-refresh-version').textContent, 'v1.20.0');
+  h.get('web-refresh-page').click();
+  assert.equal(reloads, 1);
+});
+
+test('web-only updates use separate failure receipts and do not hide the package option', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({version:'1.19.116',web_component_version:null});
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({current:'1.19.116',latest:'1.20.0',available:true,platform:'linux',local_install:true,
+    package:{url:'https://updates.example.test/decklab.deb'}, web_component:{version:'1.20.0',size:120000,can_install:true}});
+  await drain();
+  assert.equal(h.get('update-install').hidden, false);
+  h.get('update-open-web').click();
+  h.take('/api/update-install').resolve({ok:true,state:'install-started',component:'web'});
+  await drain();
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({version:'1.19.116',update_install_failure:{version:'1.20.0',component:'web',error:'网页签名校验失败'}});
+  await drain();
+  assert.equal(h.get('update-open-web').disabled, false);
+  assert.equal(h.get('update-open-installer').hidden, false);
+  assert.equal(h.get('update-install-status').textContent, '网页签名校验失败');
+  h.get('update-check').click();
+  h.take('/api/update-check').resolve({current:'1.19.116',latest:'1.20.0',available:false,platform:'linux',
+    web_component:{version:'1.20.0',size:120000,can_install:false}});
+  await drain();
+  assert.equal(h.get('update-web').hidden, true);
+  assert.equal(h.get('update-open-web').hidden, true);
 });
 
 test('low log-disk space is visible without disabling terminal access', async () => {
@@ -2654,7 +2731,8 @@ test('passive serial size probes do not move the cursor but firmware positions s
 test('managed shared SSH suppresses all protocol replies and updates quiet takeover state', async () => {
   const h = await setup({sse:true}); h.select('A');
   h.take('/api/sessions').resolve({key:'A',sessions:[{sid:'serial',kind:'serial'}, {sid:'ssh1',kind:'ssh',actor:'web'}]}); await drain();
-  h.get('d-tabs').children.find(b=>b.dataset.kind==='ssh').click();
+  const tab = h.get('d-tabs').children.find(b=>b.dataset.kind==='ssh');
+  tab.click();
   const terminal=h.terminals.at(-1), stream=h.streams.at(-1);
   const packet=readResponse('A','\x1b[6n\x1b[?12$p',20,'ssh1');
   packet.terminal_state={managed:true,revision:1,geometry:{cols:160,rows:50},phase:'application',control_revision:2};
@@ -2670,6 +2748,8 @@ test('managed shared SSH suppresses all protocol replies and updates quiet takeo
   stream.emit({...packet,data_b64:'',terminal_writable:true,
     terminal_state:{...packet.terminal_state,control_revision:3}});
   assert.equal(h.get('d-in').disabled,false,'same-offset metadata grants input immediately');
+  assert.equal(h.get('d-tabs').children.find(b=>b.dataset.kind==='ssh'), tab,
+    'read-only and takeover updates keep the existing focusable tab button');
   stream.emit({...packet,data_b64:''});
   assert.equal(h.get('d-in').disabled,false,'stale controller metadata cannot undo takeover');
   terminal.data('live input'); await drain();
@@ -2703,6 +2783,11 @@ test('controlled ADB labels the browser and hands the same session back to its A
   h.take('/api/session-takeover').resolve({ok:true,sid,terminal_writable:true,terminal_state:{...state,control_revision:4}});
   await drain();
   assert.match(h.get('d-status').textContent,/已接管 ADB 输入/);
+  h.get('d-status').textContent = '正在查看任务记录';
+  h.streams.at(-1).emit({...readResponse('A','',0,sid),terminal_writable:false,
+    terminal_state:{...state,control_revision:5,controller:{actor,client_id:''}}});
+  assert.equal(h.get('d-in').disabled,true);
+  assert.equal(h.get('d-status').textContent,'正在查看任务记录','a change of controller leaves other notices visible');
 });
 
 test('managed snapshots preserve fragmented bytes and wait behind queued screen output', async () => {
@@ -3056,14 +3141,23 @@ test('task history recovers progress on a fresh page and cancels only the select
   await drain(); h.select('A');
   const history = h.take('/api/tasks');
   assert.equal(new URL(history.url, 'http://fixture').searchParams.get('connection_id'), 'connection-A');
-  history.resolve({tasks: [{id: 'existing', kind: 'identify', state: 'running', actor: 'agent',
-    created: 1, progress: {done: 1, total: 3, phase: 'probing'}, targets: []}]});
+  const running = {tasks: [{id: 'existing', kind: 'identify', state: 'running', actor: 'agent',
+    created: 1, progress: {done: 1, total: 3, phase: 'probing'}, targets: []}]};
+  history.resolve(running);
   await drain();
   const row = h.get('d-tasks').children[0];
   assert.ok(row.children[0].children[0].textContent.includes('执行中'));
   assert.equal(row.children[0].children[2].value, 1);
-  row.children[1].children[0].click();
+  const cancel = row.children[1].children[0];
+  cancel.click();
   assert.equal(h.take('/api/task-cancel').body.id, 'existing');
+  h.get('task-refresh').click();
+  h.take('/api/tasks').resolve(running);
+  await drain();
+  assert.equal(h.get('d-tasks').children[0].children[1].children[0], cancel);
+  assert.equal(cancel.disabled, true, 'refresh keeps cancellation disabled while its request is in flight');
+  cancel.click();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-cancel').length, 1);
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
 });
 
@@ -3443,7 +3537,7 @@ test('completed background downloads offer a scoped file link after fresh-page h
   assert.equal(query.get('serial'), 'SN-A');
   assert.equal(link.download, '固件.bin');
   h.select('B'); let blocked = false;
-  link.emit('click', {preventDefault() { blocked = true; }});
+  link.emit('click', {type:'click', preventDefault() { blocked = true; }});
   assert.equal(blocked, true);
 });
 

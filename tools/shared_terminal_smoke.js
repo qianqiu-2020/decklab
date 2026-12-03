@@ -85,6 +85,9 @@ const screen = `(() => {const b=testTerm.buffer.active;return {cols:testTerm.col
   await wait(()=>a.evaluate('Array.from(document.querySelectorAll("#d-tabs button")).some(b=>b.dataset.kind==="ssh")'),'SSH tab');
   await a.evaluate('Array.from(document.querySelectorAll("#d-tabs button")).find(b=>b.dataset.kind==="ssh").click()');
   await wait(()=>a.evaluate('testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().includes("root@fixture")'),'SSH root prompt');
+  // This SSH session was created by the fixture before either browser joined.
+  await a.evaluate('if (document.querySelector("#d-in").disabled) document.querySelector("#b-takeover").click()');
+  await wait(()=>a.evaluate('!document.querySelector("#d-in").disabled'),'first browser controls the shared SSH session');
   await delay(500);
   await input(a, 'vim -Nu NONE -n -c \'autocmd VimResized * call writefile([&columns."x".&lines],"vim-geometry.txt")\' sample.txt\r');
   await wait(()=>a.evaluate('testTerm.buffer.active.type==="alternate"'),'SSH Vim alternate screen');

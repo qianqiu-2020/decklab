@@ -138,6 +138,38 @@ class ConnectionAccessTests(unittest.TestCase):
                 {'version': '1.19.110'}, headers=local), (200, {'ok': True, 'state': 'install-started'}))
             launch.assert_called_once_with('1.19.110')
 
+    def test_web_only_update_requires_local_owner_and_reports_its_own_receipt(self):
+        with protected_connection() as fixture:
+            fixture.control.RequestHandlerClass.web_assets_enabled = True
+            fixture.control.linux_update_status = mock.Mock(return_value={})
+            launch = fixture.control.open_update_installer = mock.Mock(return_value='install-started')
+            local = {'Origin': fixture.url}
+            payload = {'version': '1.19.117', 'component': 'web'}
+            update = {'current': '1.19.116', 'platform': 'linux', 'web_package': {}, 'web_metadata': {}}
+            with mock.patch('decklab_core.updates.check_update', side_effect=lambda: update.copy()), \
+                    mock.patch('decklab_core.web_assets_update.compatible_release', return_value={
+                        'version': payload['version'], 'size': 760000}) as binding:
+                status, offer = api_request(fixture.url, '/api/update-check', fixture.owner_token)
+                self.assertEqual(status, 200)
+                self.assertEqual(offer['web_component'], {'version': payload['version'], 'size': 760000,
+                                                         'can_install': True})
+                self.assertNotIn('web_metadata', offer)
+                self.assertNotIn('web_component', api_request(fixture.url, '/api/update-check', fixture.owner_token,
+                                                            headers={'Host': 'updates.example.test'})[1])
+                self.assertEqual(binding.call_count, 1)
+            for token, headers in ((fixture.token, local), (fixture.owner_token, {}),
+                                   (fixture.owner_token, {**local, 'X-Forwarded-For': '192.0.2.20'})):
+                self.assertEqual(api_request(fixture.url, '/api/update-install', token, payload, headers=headers)[0], 403)
+            launch.assert_not_called()
+            self.assertEqual(api_request(fixture.url, '/api/update-install', fixture.owner_token, payload, headers=local),
+                             (200, {'ok': True, 'state': 'install-started', 'component': 'web'}))
+            launch.assert_called_once_with(payload['version'], web=True)
+            receipt = {'version': payload['version'], 'state': 'installing', 'component': 'web'}
+            fixture.control.linux_update_status.return_value = receipt
+            access = api_request(fixture.url, '/api/access', fixture.owner_token)[1]
+            self.assertIsNone(access['web_component_version'])
+            self.assertEqual(access['update_install_status'], receipt)
+
     def test_only_the_owner_can_sample_usb_throughput(self):
         with protected_connection() as fixture:
             result = {'available': True, 'dropped': 0, 'devices': {}}

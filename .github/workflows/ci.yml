@@ -4,6 +4,19 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      web_base_version:
+        description: Published Ubuntu station version to target with a Web resource component
+        type: string
+        required: false
+      web_base_sha256:
+        description: Reviewed SHA-256 of the target station installer
+        type: string
+        required: false
+      web_include_runtime:
+        description: Include Web service code with the browser assets
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -95,10 +108,36 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || result=1; done
           for log in build/install-*.log; do cat "$log"; done
           exit "$result"
+      - name: Build an optional Ubuntu Web resource component
+        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB_BASE_VERSION: ${{ inputs.web_base_version }}
+          WEB_BASE_SHA256: ${{ inputs.web_base_sha256 }}
+          WEB_INCLUDE_RUNTIME: ${{ inputs.web_include_runtime }}
+        run: |
+          set -euo pipefail
+          [[ "$WEB_BASE_VERSION" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ && "$WEB_BASE_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          base_dir=$(mktemp -d)
+          installer="decklab-station_${WEB_BASE_VERSION}_amd64.deb"
+          gh release download "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$installer" --dir "$base_dir"
+          sha256sum --check <<< "$WEB_BASE_SHA256  $base_dir/$installer"
+          dpkg-deb --extract "$base_dir/$installer" "$base_dir/unpacked"
+          test -x "$base_dir/unpacked/usr/bin/decklab-web-update"
+          version=$(python3 -c 'from decklab_core import __version__; print(__version__)')
+          args=()
+          if [[ "$WEB_INCLUDE_RUNTIME" == true ]]; then
+            test -x "$base_dir/unpacked/usr/bin/decklab-web"
+            args+=(--include-runtime)
+          fi
+          python3 tools/build_web_assets.py --installation "$base_dir/unpacked/usr/lib/decklab" --version "$version" "${args[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-linux-${{ matrix.arch }}
-          path: dist/*.deb
+          path: |
+            dist/*.deb
+            dist/decklab-web-assets_*.zip
+            dist/decklab-web-assets_*.json
           compression-level: 0
   test:
     runs-on: ubuntu-latest
@@ -181,6 +220,8 @@ jobs:
       - run: git diff --check
       - name: Real browser with hardware-free fixtures
         run: node tools/browser_smoke.js
+      - name: Verify independent Web component update
+        run: node tests/web-component-update-browser.test.js
       - name: Image-store categories in desktop and mobile browsers without hardware
         run: node tests/image-store-browser.test.js
       - name: Native mouse dragging previews device positions without hardware

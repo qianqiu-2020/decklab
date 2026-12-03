@@ -5,9 +5,12 @@ import unittest
 from unittest import mock
 
 from decklab_core.devices import Manager
+from decklab_core.actions import DeviceActions
+from decklab_core.board_maintenance import maintenance_for
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.results import response
+from decklab_core.transactions import transactions_for
 
 
 class DiscreteTaskContractTests(unittest.TestCase):
@@ -82,6 +85,54 @@ class DiscreteTaskContractTests(unittest.TestCase):
                 operation.run.assert_called_once()
                 self.assertEqual(first['outcome'], 'verified')
                 self.assertEqual(self.actions.start(dict(payload, path='/tmp/changed'), self.device, 'web').status, 409)
+
+    def test_file_task_uses_only_selected_endpoints_uart_ownership(self):
+        destination = self.manager.resolve('other')
+        destination.fd, destination.present = 98764, True
+        for device in (self.device, destination):
+            transactions = transactions_for(device)
+            with transactions.actor_scope('web', 'uart-page'):
+                transactions.claim('web')
+
+        with mock.patch('decklab_core.task_actions.TransferFile') as files, \
+                mock.patch('decklab_core.task_actions.TransferCopy') as copies:
+            for channel in ('adb', 'ssh'):
+                payload = self.payload('file-download', 'download-' + channel,
+                                       path='/tmp/source', channel=channel)
+                self.finish(self.actions.start(payload, self.device, 'web'))
+            self.assertEqual(files.call_count, 2)
+            denial = self.actions.start(dict(payload, request_id='download-serial', channel='serial'),
+                                        self.device, 'web')
+            self.assertEqual(denial.status, 423)
+            self.assertIn('串口输入', denial.payload['error'])
+
+            copies.return_value.snapshots = {destination: (destination.connection_id, destination.stop)}
+            copies.return_value.serials = {}
+            payload = self.payload('file-copy', 'copy-mixed', path='/tmp/source', to_key='other',
+                                   to_serial='SN2', to_connection_id=destination.connection_id,
+                                   to_path='/tmp/destination', source_channel='adb', destination_channel='ssh')
+            self.finish(self.actions.start(payload, self.device, 'web'))
+            denial = self.actions.start(dict(payload, request_id='copy-to-uart', destination_channel='serial'),
+                                        self.device, 'web')
+            self.assertEqual(denial.status, 423)
+            self.assertIn('串口输入', denial.payload['error'])
+            copies.assert_called_once()
+
+    def test_serial_session_send_preserves_uart_on_independent_transfer(self):
+        coordinator = maintenance_for(self.manager)
+        dispatch = DeviceActions(self.manager)
+        with coordinator.operation('SN1', independent=True), \
+                self.device.file_transfer.reserve_external(), \
+                mock.patch.object(self.device, '_write', return_value=(True, '')) as write:
+            self.assertFalse(self.device.file_transfer.active, 'the other file link does not busy the UART')
+            request = {'sid': 'serial', 'client_id': 'uart-page', 'data': 'x'}
+            reply = dispatch.execute('session-send', request, self.device, 'web')
+            self.assertEqual(reply.status, 200, reply.payload)
+            write.assert_called_once_with('x')
+            reply = dispatch.execute('switch-mode', request, self.device, 'web')
+            self.assertEqual(reply.status, 409, reply.payload)
+            reply = dispatch.execute('rescue', request, self.device, 'web')
+            self.assertEqual(reply.status, 409, reply.payload)
 
     def test_replay_after_connection_change_returns_original_without_reentering_adapter(self):
         payload = self.payload('identify', 'stale-original-request')

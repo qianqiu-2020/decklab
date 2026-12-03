@@ -436,6 +436,62 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#input-owner-label").textContent === "释放输入"'), 'serial input returned to the first page');
   await evaluate('document.querySelector("#b-input-owner").click()');
   await until(() => evaluate('document.querySelector("#input-owner-label").textContent === "占用输入"'), 'shared input restored');
+
+  // The demo SSH transport shares one shell and one input owner across both pages.
+  assert.ok(await evaluate(`typeof DeckLabTerminalSessions?.create === 'function'
+    && performance.getEntriesByType('resource').some(entry =>
+      new URL(entry.name).pathname === '/static/terminal-sessions.js')`));
+  await evaluate(`Array.from(document.querySelectorAll('#d-tabs button'))
+    .find(button => button.textContent.includes('+ SSH 会话')).click()`);
+  await until(() => evaluate('!!document.querySelector(`#d-tabs .on[data-kind="ssh"]`) && '
+    + contents + '.includes("DeckLab simulated SSH session")'), 'SSH session opened from the terminal tabs');
+  if (await evaluate('!document.querySelector("#b-takeover").hidden')) {
+    await evaluate('document.querySelector("#b-takeover").click()');
+  }
+  await until(() => evaluate('!document.querySelector("#d-in").disabled'), 'first page controls SSH');
+  const ssh = (await (await fetch(address + 'api/sessions?key=demo-k1')).json()).sessions.find(s => s.kind === 'ssh');
+  assert.ok(ssh?.sid);
+  await evaluate(`{
+    const peer = peerPage.contentWindow;
+    const Base = peer.Terminal;
+    peer.Terminal = class extends Base {
+      constructor(...args) { super(...args); peer.demoTerm = this; }
+    };
+  }`);
+  await until(() => evaluate('!!peerPage.contentDocument.querySelector(`#d-tabs [data-kind="ssh"]`)'), 'peer discovers same SSH session');
+  await evaluate('peerPage.contentDocument.querySelector(`#d-tabs [data-kind="ssh"]`).click()');
+  const peerContents = contents.replaceAll('demoTerm', 'peerPage.contentWindow.demoTerm');
+  await until(() => evaluate('!!peerPage.contentWindow.demoTerm && '
+    + peerContents + '.includes("DeckLab simulated SSH session")'
+    + ' && peerPage.contentDocument.querySelector("#d-in").disabled'
+    + ' && peerPage.contentDocument.querySelector("#terminal-controller").textContent.endsWith(DeckLabUI.clientId.slice(-6))'),
+    'peer watches live SSH output and sees the original controller');
+  const rejectedSSH = await evaluate(`peerPage.contentWindow.DeckLabUI.fetch('/api/session-send', {
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({key:'demo-k1',serial:'DEMO-001',sid:${JSON.stringify(ssh.sid)},data:'echo blocked-ssh\\r',actor:'web'})
+  }).then(async response=>({status:response.status, body:await response.json()}))`);
+  assert.equal(rejectedSSH.status, 409, JSON.stringify(rejectedSSH.body));
+  assert.match(rejectedSSH.body.error, /SSH/);
+  await evaluate('peerPage.contentDocument.querySelector("#b-takeover").click()');
+  await until(() => evaluate('!peerPage.contentDocument.querySelector("#d-in").disabled'
+    + ' && document.querySelector("#d-in").disabled'
+    + ' && document.querySelector("#terminal-controller").textContent.endsWith(peerPage.contentWindow.DeckLabUI.clientId.slice(-6))'),
+    'peer takes over and the original page becomes a spectator');
+  await evaluate(`peerPage.contentDocument.querySelector('#d-in').value='echo shared-ssh-output';
+    peerPage.contentDocument.querySelector('#b-send').click()`);
+  await until(() => evaluate(contents + '.split("\\n").some(line => line.trim() === "shared-ssh-output")'),
+    'original page sees the peer command result');
+  const takeover = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(root, 'dist', 'demo-session-takeover.png'), Buffer.from(takeover.data, 'base64'));
+  await evaluate('document.querySelector("#b-takeover").click()');
+  await until(() => evaluate('!document.querySelector("#d-in").disabled'
+    + ' && peerPage.contentDocument.querySelector("#d-in").disabled'
+    + ' && !peerPage.contentDocument.querySelector("#d-status").textContent.includes("已接管 SSH 输入")'),
+    'first page takes back SSH and the peer no longer sees its earlier takeover message');
+  await evaluate(`document.querySelector('#d-tabs .on[data-kind="ssh"] + button.x').click()`);
+  await until(() => evaluate('!!document.querySelector(`#d-tabs .on[data-kind="serial"]`)'
+    + ' && !document.querySelector(`#d-tabs [data-kind="ssh"]`)'), 'closing SSH returns to serial');
+  console.log('ok - shared SSH tabs, live spectator output, read-only enforcement, and two-way control');
   await evaluate('peerPage.remove()');
   // Use the production copy task API through the actual file-transfer dialog.
   await evaluate('document.querySelector("#b-file-transfer").click()');
@@ -469,6 +525,12 @@ async function until(check, description) {
   await until(() => evaluate(`document.querySelector('#ft-review-record').textContent.includes(${JSON.stringify(copied.result.sha256)})`),
     'copy receipt retains the verified digest');
   assert.equal(await evaluate(`document.querySelector('#ft-review-record').textContent.includes('mmc0: initialized')`), false);
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#ft-review-endpoints .ft-review-endpoint'), endpoint =>
+    [endpoint.querySelector('code')?.textContent,
+     [...endpoint.querySelectorAll('dt')].some(label => label.textContent === '已校验')])`),
+    [['/root/log.txt', true], ['/tmp/browser-copy.log', true]], 'receipt links both original paths to independently verified bytes');
+  const transferReceipt = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(root, 'dist', 'demo-transfer-receipt.png'), Buffer.from(transferReceipt.data, 'base64'));
   await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.equal(await evaluate(`(() => {
     const receipt = document.querySelector('#ft-review-dialog');
@@ -492,6 +554,8 @@ async function until(check, description) {
     }]})) : originalTasksFetch(url,init);
     document.querySelector('#task-refresh').click();`);
   await until(() => evaluate('document.querySelectorAll("#d-tasks .task-card-actions button").length === 4'), 'task card has four actions');
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#d-tasks .task-card-actions button'),
+    button => button.textContent.trim())`), ['查看轮次', 'ADB 回执', '取消', '任务详情']);
   for (const width of [1440,390,320]) {
     await rpc('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:width<500});
     assert.ok(await evaluate(`(() => {
@@ -503,6 +567,10 @@ async function until(check, description) {
           getComputedStyle(button).whiteSpace === 'nowrap' && button.getBoundingClientRect().right <= row.getBoundingClientRect().right);
     })()`), 'task text remains readable above wrapping actions at ' + width + 'px');
   }
+  await rpc('Emulation.setDeviceMetricsOverride', {width:320,height:1200,deviceScaleFactor:1,mobile:true});
+  await evaluate('document.querySelector("#d-tasks .task-card").scrollIntoView({block:"center",inline:"nearest"})');
+  const narrowTasks = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(root, 'dist', 'demo-task-drawer-narrow.png'), Buffer.from(narrowTasks.data, 'base64'));
   await evaluate('window.fetch=window.originalTasksFetch; delete window.originalTasksFetch;');
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   const previousClient = await evaluate('DeckLabUI.clientId');
@@ -512,12 +580,47 @@ async function until(check, description) {
   await evaluate('document.querySelector(\'[data-key="demo-k1"]\').click(); document.querySelector("#b-tasks").click()');
   await until(() => evaluate('document.querySelector("#d-tasks").textContent.includes("已完成")'), 'task history after reload');
   await until(() => evaluate('document.querySelector("#d-tasks").textContent.includes("/tmp/browser-copy.log")'), 'copy history after reload');
+  // Hold one genuine history response from the source board until the destination drawer has rendered.
+  await evaluate(`(() => {
+    const original = window.fetch;
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const gate = window.taskDrawerGate = {release: () => { window.fetch = original; release(); }};
+    window.fetch = async (url, options) => {
+      const request = new URL(url, location.href);
+      if (request.pathname !== '/api/tasks' || request.searchParams.get('key') !== 'demo-k1' || gate.requested) {
+        return original(url, options);
+      }
+      gate.requested = true;
+      const response = await original(url, options);
+      gate.sourceHasIdentify = (await response.clone().json()).tasks.some(task => task.kind === 'identify');
+      await pending;
+      const read = response.json.bind(response);
+      response.json = async () => {
+        const payload = await read();
+        gate.consumed = true;
+        return payload;
+      };
+      return response;
+    };
+    document.querySelector('#task-refresh').click();
+  })()`);
+  await until(() => evaluate('taskDrawerGate.sourceHasIdentify === true'), 'held source history includes its identification task');
   await evaluate('document.querySelector(\'[data-key="demo-k3"]\').click()');
   await until(() => evaluate('document.querySelector("#d-tasks").textContent.includes("/tmp/browser-copy.log")'), 'copy visible under destination board');
+  const taskTitles = `Array.from(document.querySelectorAll('#d-tasks .task-card strong'), title => title.textContent)`;
+  const destinationTitles = await evaluate(taskTitles);
+  assert.ok(destinationTitles.every(title => !title.includes('识别设备')), 'source-only identification is absent on destination');
+  await evaluate('taskDrawerGate.release()');
+  await until(() => evaluate('taskDrawerGate.consumed === true'), 'late source history reached the task drawer');
+  assert.deepEqual(await evaluate(taskTitles), destinationTitles, 'late source history cannot replace the destination drawer');
+  await evaluate('delete window.taskDrawerGate');
   await evaluate(`Array.from(document.querySelectorAll('#d-tasks button'))
     .find(button => button.textContent.trim() === '查看传输记录').click()`);
   await until(() => evaluate(`document.querySelector('#ft-review-record').textContent.includes(${JSON.stringify(copied.result.sha256)}) &&
     document.querySelector('#ft-review-timeline').childElementCount > 1`), 'copy receipt recovered under the destination board');
+  assert.match(await evaluate('document.querySelector("#ft-review-board").textContent'), /demo-k3.*DEMO-002/);
+  console.log('ok - task drawer stays on the selected board after a delayed response and opens the shared copy receipt');
   await evaluate('document.querySelector("#ft-review-dialog").close()');
   await evaluate('document.querySelector("#b-records-close").click()');
   let requestedSizeSync = false;

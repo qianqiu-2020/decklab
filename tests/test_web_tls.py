@@ -1,5 +1,6 @@
 import http.client
 from http.server import BaseHTTPRequestHandler
+import json
 import os
 from pathlib import Path
 import socket
@@ -8,8 +9,9 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from decklab_core.control_server import ControlHandler
 from decklab_core.httpd import BoundedThreadingTCPServer, WebTCPServer
 from decklab_core.web_tls import https_listener
 
@@ -102,3 +104,55 @@ class WebTLSTests(unittest.TestCase):
                 with patch.dict(os.environ, DECKLAB_HTTPS_PORT=str(port)):
                     with https_listener(server, folder):
                         self.assertEqual(server.https_status, {'state': 'failed', 'phase': 'bind', 'port': port})
+
+    def test_remote_installer_denial_arrives_complete_with_a_small_tls_request_body(self):
+        origin_checked = threading.Event()
+        denied = threading.Event()
+
+        class Control(ControlHandler):
+            auth_token = 'fixture-web-owner'
+            trust_loopback = False
+
+            def _local_update_origin(self):
+                origin = super()._local_update_origin()
+                origin_checked.set()
+                return origin
+
+            def _json(self, code, payload):
+                if code == 403:
+                    denied.set()
+                return super()._json(code, payload)
+
+        with tempfile.TemporaryDirectory() as folder, WebTCPServer(('127.0.0.1', 0), Control) as server:
+            server.open_update_installer = Mock()
+            with socket.socket() as free:
+                free.bind(('127.0.0.1', 0))
+                port = free.getsockname()[1]
+            with patch.dict(os.environ, DECKLAB_HTTPS_PORT=str(port), DECKLAB_HTTPS_CERT='', DECKLAB_HTTPS_KEY=''):
+                with https_listener(server, folder):
+                    context = ssl.create_default_context(cadata=server.https_ca)
+                    authority = f'station.example.test:{port}'
+                    body = b'{"version":"1.19.117"}'
+                    for length, send_body in ((len(body), True), (len(body), False), (129, False)):
+                        with self.subTest(length=length, send_body=send_body):
+                            origin_checked.clear()
+                            denied.clear()
+                            connection = http.client.HTTPSConnection('127.0.0.1', port, context=context, timeout=2)
+                            try:
+                                connection.putrequest('POST', '/api/update-install', skip_host=True)
+                                connection.putheader('Host', authority)
+                                connection.putheader('Origin', f'https://{authority}')
+                                connection.putheader('Authorization', 'Bearer ' + Control.auth_token)
+                                connection.putheader('Content-Type', 'application/json')
+                                connection.putheader('Content-Length', str(length))
+                                connection.endheaders()
+                                if send_body:
+                                    self.assertTrue(origin_checked.wait(1))
+                                    self.assertFalse(denied.wait(0.05), 'the small body is still arriving')
+                                    connection.send(body)
+                                response = connection.getresponse()
+                                self.assertEqual(response.status, 403)
+                                self.assertEqual(json.load(response)['code'], 'forbidden')
+                            finally:
+                                connection.close()
+            server.open_update_installer.assert_not_called()

@@ -185,6 +185,15 @@ class SplitNodeTests(unittest.TestCase):
             self.assertEqual(web_settings['configuration']['environment']['BACKEND_TOKEN'], {'$redacted': True})
             self.assertNotIn(TOKEN, json.dumps(web_settings))
 
+    def test_web_reports_failed_backend_certificate_verification(self):
+        with split_nodes(self.certificate, self.key) as f:
+            with mock.patch.object(f.control.RequestHandlerClass, 'collector_link', BackendLink(f.backend_url, TOKEN)):
+                code, error = api_request(f.url, '/api/devices', f.token)
+                self.assertEqual(code, 503, error)
+                self.assertEqual(error['code'], 'backend-unavailable')
+                self.assertEqual(error['detail'], 'backend TLS certificate verification failed')
+            self.assertEqual(api_request(f.url, '/api/devices', f.token)[0], 200)
+
     def test_settings_are_stored_on_the_selected_node_and_web_restart_never_restarts_backend(self):
         with split_nodes(self.certificate, self.key) as f:
             code, current = api_request(f.url, '/api/settings?target=backend', f.token)

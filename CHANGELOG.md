@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [1.19.117] - 2026-12-03
+
+### Changed
+
+- Ubuntu 工位可以单独更新网页资源和 Web 服务，继续执行原有板卡任务。更新失败会恢复上一组件。
+- 工位使用 Go 核实设备身份、串口接入和任务能否开始，沿用已有板卡档案与后台任务记录。
+- 后台任务、文件传输和共享终端使用类型检查的界面模块。恢复终端旁观后会显示当前操作者和实际权限。
+
+### Added
+
+- 工位可以退出资源中心，保存原分配和操作回执。重新接入需要新的注册码。
+
+### Fixed
+
+- GNOME 图形用例按板卡连接查找输入任务的回执，保留桌面会话编号供回放使用。
+
 ## [1.19.113] - 2026-12-03
 
 ### Changed
@@ -505,7 +521,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.113...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.117...HEAD
+[1.19.117]: https://github.com/qianqiu-2020/decklab/compare/v1.19.113...v1.19.117
 [1.19.113]: https://github.com/qianqiu-2020/decklab/compare/v1.19.112...v1.19.113
 [1.19.112]: https://github.com/qianqiu-2020/decklab/compare/v1.19.111...v1.19.112
 [1.19.111]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.111

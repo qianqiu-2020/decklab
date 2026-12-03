@@ -57,6 +57,10 @@ jobs:
                   "$linux_station" decklab-station_latest_amd64.deb "decklab-desktop_${version}_amd64.deb"
                   "$windows_station" decklab-station-windows-x64-setup.exe "decklab-${version}-desktop-windows-amd64.zip"
                   windows-station-install-verification.json "decklab-center-${version}.pyz")
+          web_assets="decklab-web-assets_${version}_amd64.zip"
+          if [[ -f "$web_assets" ]]; then assets+=("$web_assets"); fi
+          web_metadata="${web_assets%.zip}.json"
+          if [[ -f "$web_metadata" ]]; then assets+=("$web_metadata"); fi
           sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --require-components --require-center

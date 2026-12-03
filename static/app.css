@@ -156,6 +156,7 @@
   .agent-share-launcher input{width:100%;padding:8px 10px;border:1px solid var(--line-strong);border-radius:8px;
     background:var(--surface-2);color:var(--ink);font:12px var(--font-mono)}
   .agent-share-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0}
+  .update-web{margin:12px 0;padding:4px 12px;border:1px solid var(--line);border-radius:8px}
   #agent-share-status{color:var(--ink-3);font-size:12px}
   #agent-share-text{display:block;width:100%;height:min(32vh,300px);resize:vertical;padding:12px;
     border:1px solid var(--line-strong);border-radius:9px;background:var(--surface-2);color:var(--ink);

@@ -11,9 +11,16 @@ options. API version and optional features come from `GET /api/capabilities`.
 On a workstation, `GET /api/fleet-node` shows registration and the local sharing
 selection to its administrator. A same-origin JSON `POST /api/fleet-node`
 enrolls the station with a one-time code or saves a new selection against the
-observed revision. Registration credentials are never returned. The separate
-center accepts `POST /api/fleet/enroll` and `POST /api/fleet/sync` from stations.
-Projects use the center's `/mcp` or `/api/fleet/resources` and
+observed revision. With `action: "unenroll"` and the observed `revision`, the
+station retires its registration and clears local sharing only after the center
+confirms. Registration credentials are never returned.
+
+The separate center accepts `POST /api/fleet/enroll`, `POST /api/fleet/sync` and
+`POST /api/fleet/unenroll` from stations. To retire, send `{"node_id": "…"}` with
+that node's station credential. An unsettled allocation returns HTTP 409. On
+success the center returns `{"node_id": "…", "retired": true}`. The same node
+credential can repeat the retirement request after a lost reply to recover that
+confirmation. Projects use the center's `/mcp` or `/api/fleet/resources` and
 `/api/fleet/allocations`. [Center deployment and usage](../modules/fleet.md)
 
 ## ADB discovery rounds
@@ -201,7 +208,7 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. In a split deployment, use the collector workstation. |
 | POST `/api/components/desktop/install` | Same-origin loopback and primary credential. Accepts only `{ "version": "…" }`. Linux installs the matching Debian add-on. Windows installs the matching desktop ZIP or opens the verified full installer when needed. |
 | GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, exact installer metadata, and whether this browser can open the installer locally. |
-| POST `/api/update-install` | Requires primary Web access and a same-origin page on the host's loopback interface. Takes only `{ "version": "…" }`. An interactive Windows host returns `installer-opened`. A packaged Linux station with the local update service returns `install-started`. The local `/api/access` response reports the running version, any update failure and, on Linux, the installation state for the requested version. |
+| POST `/api/update-install` | Requires primary Web access and a same-origin page on the host's loopback interface. Takes `{ "version": "…" }` for the full update. Packaged Ubuntu can also submit `{ "version": "…", "component": "web" }` for the compatible component offered by `/api/update-check`. An interactive Windows host returns `installer-opened`. An Ubuntu station with the local update service returns `install-started`. Local `/api/access` reports update progress and failure receipts, including `component` for a component update. `web_component_version` reports the version actually loaded in the Web service. |
 
 The Linux updater holds a short-lived installation lease over the private collector socket via `GET /api/local-update-lease`. Only a local root process can acquire it.
 | GET `/api/health` | Collector uptime, version, device counts, disk and logging status; unavailable to single-board grants |

@@ -46,6 +46,12 @@ Ubuntu 单机安装使用默认采集器套接字时，从控制机本机打开 
 
 远程访问、分离部署或自定义采集器套接字时，网页提供安装包下载和命令。控制机运行 `sudo decklab-update <版本号>` 即可升级。网页和命令都使用安装包配置的更新源，核对 SHA-256、包名、版本和架构。仅检查更新可运行 `decklab-update`，无需 sudo。网页安装失败时可用 `journalctl -u 'decklab-update@*.service' -b` 查看系统日志。
 
+### 独立更新网页资源与服务
+
+在控制机本机网页点击顶部版本号。发布渠道提供与当前工位匹配的组件时，选择「仅更新网页」。网页恢复后可刷新。也可以在控制机运行 `sudo decklab-web-update --version <组件版本>`。使用离线文件时运行 `sudo decklab-web-update --archive <ZIP 路径> --sha256 <发布摘要>`。工具核对工位版本、发布渠道、采集器和 Agent 的构建指纹及每份文件的摘要。
+
+组件可包含 HTML、样式、浏览器脚本及 Web 服务代码。代码组件需要已安装支持独立更新的 `decklab-web`。工具重启网页服务，并通过 `/healthz` 和实际首页核对生效的代码及资源摘要。采集器和 Agent 服务继续执行任务。浏览器重新连接后可查看原任务进度与日志。启用失败时工具恢复上一组件，也可运行 `sudo decklab-web-update --rollback` 手动恢复。`decklab-web-update --status` 显示已选和上一组件的摘要。整站升级后，网页只加载与该站版本匹配的组件。
+
 从旧包更名升级时，apt 用 `decklab` 替换旧包。安装脚本沿用原服务账户的数字标识，将已有环境变量转换成 `DECKLAB_*`。默认数据目录迁移后留有旧路径别名供历史任务引用，自定义数据位置按原配置使用。Web 和硬件后端分离的部署应在各自节点上升级，随后核对 HTTPS 后端状态。
 
 升级后依次检查服务状态、`decklab-access` 的 URL、已知板卡和一份历史归档。若服务启动失败，查看 `journalctl -u decklab -u decklab-collector -b`，确认端口占用、数据目录权限和配置是否匹配。安装或卸载不会自动清理操作员的运行数据。[存储升级与恢复](storage-upgrades.md)

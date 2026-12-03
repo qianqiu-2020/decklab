@@ -18,6 +18,7 @@ import socket
 import ssl
 import sqlite3
 import stat
+import sys
 import threading
 import time
 from http.cookies import SimpleCookie
@@ -242,6 +243,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     collector_link = None
     agent_socket = None
     static_root = STATIC
+    web_assets = None
+    web_assets_enabled = False
+    web_runtime = None
+    web_runtime_supported = False
     auth_token = AUTH_TOKEN
     agent_tokens = {}
     grant_store = None
@@ -250,7 +255,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     default_language = ''
     settings = None
     allowed_static = frozenset(('/static/i18n.js', '/static/app.js', '/static/settings.js', '/static/titanx-setup.js', '/static/file-transfer.js', '/static/flashing.js', '/static/image-store.js', '/static/image-workspaces.js', '/static/boot-compare.js', '/static/share.js', '/static/ui-common.js', '/static/terminal-policy.js', '/static/serial-progress.js', '/static/shell-highlight.js', '/static/terminal-navigation.js', '/static/terminal-view.js', '/static/archives.js', '/static/board-links.js', '/static/devices.js', '/static/tasks.js', '/static/diagnostics.js', '/static/control-slots.js', '/static/board-control.js', '/static/board-tests.js', '/static/desktop.js',
-                                '/static/device-agent.js', '/vendor/markdown-it/markdown-it.min.js',
+                                '/static/device-agent.js', '/static/terminal-sessions.js', '/static/web-update.js', '/vendor/markdown-it/markdown-it.min.js',
                                 '/static/fleet-sharing.js', '/static/device-overview.js', '/static/device-card.js',
                                 '/vendor/preact/preact.umd.js',
                                 '/static/root-ssh-policy.sh', '/static/app.css', '/static/decklab.svg', '/static/decklab.png', '/static/icons.svg', '/static/icons-LICENSE.txt', '/vendor/xterm.js',
@@ -414,16 +419,43 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             self.wfile.write(body)
         return True
 
-    def _small_json_body(self, limit=4096):
+    def _small_body_length(self, limit):
         if self.headers.get('Transfer-Encoding'):
             raise ValueError('transfer encoding unsupported')
         length = int(self.headers.get('Content-Length') or 0)
         if length < 0 or length > limit:
             raise ValueError('request body exceeds limit')
+        return length
+
+    def _small_json_body(self, limit=4096):
+        length = self._small_body_length(limit)
         body = self.rfile.read(length)
         if len(body) != length:
             raise ValueError('incomplete body')
         return load_object(body)
+
+    def _discard_denied_update_body(self, limit):
+        # A small body can still be in flight after authorization fails. Closing
+        # TLS over unread bytes can reset the connection before the denial arrives.
+        if not isinstance(self.connection, ssl.SSLSocket):
+            return
+        timeout = self.connection.gettimeout()
+        deadline = time.monotonic() + (min(timeout, 0.25) if timeout is not None else 0.25)
+        try:
+            length = self._small_body_length(limit)
+            while length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(length)
+                if not chunk:
+                    return
+                length -= len(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.connection.settimeout(timeout)
 
     def _direct_loopback_origin(self):
         if (self.headers.get('Sec-Fetch-Site') == 'cross-site'
@@ -458,13 +490,17 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
 
     def _open_update_installer(self, *, desktop=False):
         origin = self._local_update_origin()
+        installer_body_limit = 128
         if origin is None or self.headers.get('Origin') != origin:
+            self._discard_denied_update_body(installer_body_limit)
             return self._json(403, {'error': '请在控制机本机的 DeckLab 网页更新'})
         try:
             if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
                 raise ValueError('expected JSON')
-            payload = self._small_json_body(limit=128)
-            if payload.keys() != {'version'}:
+            payload = self._small_json_body(limit=installer_body_limit)
+            web = (not desktop and payload.keys() == {'version', 'component'}
+                   and payload['component'] == 'web')
+            if not web and payload.keys() != {'version'}:
                 raise ValueError('expected exact version')
             from .updates import version_key
             version_key(payload['version'])
@@ -478,6 +514,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         or desktop_installed(platform_name())):
                     raise UpdateError('当前工位无需安装此桌面组件')
                 state = self.server.open_update_installer(payload['version'], desktop=True)
+            elif web:
+                if not self.web_assets_enabled or self.collector_link:
+                    raise UpdateError('当前工位未启用独立 Web 更新')
+                state = self.server.open_update_installer(payload['version'], web=True)
             else:
                 state = self.server.open_update_installer(payload['version'])
         except SettingsError as error:
@@ -486,7 +526,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(409, {'error': str(error)})
         except OSError:
             return self._json(503, {'error': '无法下载或启动自动更新，请下载安装包手动安装'})
-        return self._json(200, {'ok': True, 'state': state if isinstance(state, str) else 'installer-opened'})
+        result = {'ok': True, 'state': state if isinstance(state, str) else 'installer-opened'}
+        if web:
+            result['component'] = 'web'
+        return self._json(200, result)
 
     def _private_web_authorized(self):
         if not self._owner_authorized():
@@ -1428,6 +1471,10 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     self.close_connection = True
                     break
                 self.wfile.write(chunk)
+        except ssl.SSLCertVerificationError:
+            if not headers_sent:
+                self._json(503, {'error': 'collector unavailable', 'code': 'backend-unavailable',
+                                 'detail': 'backend TLS certificate verification failed'})
         except ValueError:
             if not headers_sent:
                 self._json(400, {'error': 'bad content length'})
@@ -1499,6 +1546,19 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             try:
                 update = check_update()
                 update['local_install'] = update['platform'] in ('linux', 'windows') and self._local_update_origin() is not None
+                if (update['platform'] == 'linux' and update['local_install']
+                        and self.web_assets_enabled and not self.collector_link):
+                    from .web_assets_update import compatible_release
+                    try:
+                        binding = compatible_release(update, self.static_root,
+                            active_version=self.web_assets.version if self.web_assets else None,
+                            runtime_supported=self.web_runtime_supported)
+                    except (OSError, ValueError, http.client.HTTPException):
+                        binding = None
+                    if binding:
+                        update['web_component'] = {'version': binding['version'], 'size': binding['size'], 'can_install': True}
+                update.pop('web_package', None)
+                update.pop('web_metadata', None)
                 return self._json(200, update)
             except UpdateError as error:
                 return self._json(503, {'error': str(error)})
@@ -1525,9 +1585,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if update_status is not None and self._local_update_origin():
                 receipt = update_status()
                 if receipt.get('state') == 'failed':
-                    update_failure = {key: receipt[key] for key in ('version', 'exit_code', 'error') if key in receipt}
+                    update_failure = {key: receipt[key] for key in ('version', 'exit_code', 'error', 'component') if key in receipt}
                 elif receipt:
-                    update_progress = {key: receipt[key] for key in ('version', 'state') if key in receipt}
+                    update_progress = {key: receipt[key] for key in ('version', 'state', 'component') if key in receipt}
             tls = isinstance(getattr(self, 'connection', None), ssl.SSLSocket)
             scheme = 'https' if tls else 'http'
             listener_port = getattr(self.server, 'server_address', ('', 8898))[1]
@@ -1535,6 +1595,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 listener_port = getattr(self.server, 'https_port', listener_port)
             return self._json(200, {'version': __version__,
                                     'package_version': installation_version(self.static_root),
+                                    'web_component_version': self.web_assets.version if self.web_assets else None,
                                     'share_enabled': bool(self.auth_token and self._owner_authorized()),
                                     'board_recovery_authorized': self._owner_authorized(),
                                     'usb_topology_enabled': self._owner_authorized(),
@@ -1559,8 +1620,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             server = getattr(self, 'server', None)
             address = getattr(server, 'server_address', None)
             remote_transport = self.collector_link or getattr(server, 'local_station_link', None)
+            assets = self.web_assets
             return self._json(200, {'ok': True, 'role': 'control', 'pid': os.getpid(),
                                     'version': __version__,
+                                    'web_assets_supported': self.web_assets_enabled,
+                                    'web_assets': {'version': assets.version, 'sha256': assets.digest} if assets else None,
+                                    'web_runtime_supported': self.web_runtime_supported,
+                                    'web_runtime': self.web_runtime,
                                     'collector_socket': self.collector_socket if not remote_transport else None,
                                     'backend_transport': 'https' if remote_transport else 'local',
                                     'listeners': {'http_port': address[1] if isinstance(address, tuple) else None,
@@ -1590,7 +1656,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return fleet_settings(self, write=True)
         if route in AGENT_POST_ROUTES:
             update_status = getattr(self.server, 'linux_update_status', None)
-            if update_status is not None and update_status().get('state') == 'installing':
+            receipt = update_status() if update_status else {}
+            if receipt.get('state') == 'installing' and receipt.get('component') != 'web':
                 return self._json(423, {'error': 'DeckLab 正在安装更新'})
             return self._agent_route(route, write=True)
         if route == '/api/visual-login-account':
@@ -1720,8 +1787,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 source.close()
 
     def translate_path(self, path):
-        route = urlparse(path).path.lstrip('/')
-        return os.path.join(self.static_root, *route.split('/'))
+        route = urlparse(path).path
+        if self.web_assets and (route in ('/', '/index.html') or route in self.allowed_static):
+            root = self.web_assets.root
+        else:
+            root = self.static_root
+        return os.path.join(root, *route.lstrip('/').split('/'))
 
     def end_headers(self):
         if self._web_asset(urlparse(self.path).path):
@@ -1795,7 +1866,7 @@ def serve_agent_execution(path):
             address.unlink(missing_ok=True)
 
 
-def main(*, restart=None, ready=None, local_station=None):
+def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_runtime_supported=False):
     if SETTINGS.path.exists():
         SETTINGS.validate(SETTINGS.effective())
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1823,6 +1894,22 @@ def main(*, restart=None, ready=None, local_station=None):
     ControlHandler.collector_link = BackendLink(backend_url, os.environ.get('DECKLAB_BACKEND_TOKEN', ''),
         os.environ.get('DECKLAB_BACKEND_CA', '')) if backend_url and local_station is None else None
     ControlHandler.static_root = STATIC
+    ControlHandler.web_assets = boot_assets
+    ControlHandler.web_runtime_supported = web_runtime_supported
+    ControlHandler.web_runtime = None
+    if boot_assets and boot_assets.runtime_sha256:
+        ControlHandler.web_runtime = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        if ControlHandler.web_runtime != boot_assets.runtime_sha256:
+            parser.error('the running Web server does not match the selected component')
+    ControlHandler.web_assets_enabled = web_runtime_supported or (sys.platform.startswith('linux')
+                                         and Path(STATIC) == Path(__file__).resolve().parents[1]
+                                         and Path(STATIC, 'installation.json').is_file())
+    if ControlHandler.web_assets_enabled and not web_runtime_supported and not args.serve_agent:
+        from .web_assets import current_web_assets
+        assets = current_web_assets(STATIC, {'index.html'} | {
+            path[1:] for path in ControlHandler.allowed_static})
+        if assets and not assets.runtime_sha256:
+            ControlHandler.web_assets = assets
     ControlHandler.auth_token = AUTH_TOKEN
     ControlHandler.settings = SETTINGS
     ControlHandler.default_language = read_ui_language(BASE)

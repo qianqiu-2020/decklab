@@ -187,6 +187,8 @@ def component_name(kind, version):
     version_key(version)
     return {
         'linux-station': f'decklab-station_{version}_amd64.deb',
+        'linux-web-assets': f'decklab-web-assets_{version}_amd64.zip',
+        'linux-web-assets-metadata': f'decklab-web-assets_{version}_amd64.json',
         'linux-desktop': f'decklab-desktop_{version}_amd64.deb',
         'windows-station': f'decklab-{version}-station-windows-x64-setup.exe',
         'windows-desktop': f'decklab-{version}-desktop-windows-amd64.zip',
@@ -261,12 +263,7 @@ def upgrade_package(data, version, base, target):
     return package
 
 
-def desktop_package(version, target):
-    """Resolve only the installed station's version on its own release channel."""
-    version_key(version)
-    if target not in ('linux', 'windows') or version != __version__ or not station_profile():
-        raise UpdateError('请在已安装的精简工位上选择当前版本的桌面组件')
-    base = packaged_update_base()
+def component_release(version, base):
     try:
         with (open_nexus(f'{base}/v{version}/release.json', base) if base else
               open_github(LATEST.rsplit('/', 1)[0] + '/tags/v' + version)) as response:
@@ -280,6 +277,16 @@ def desktop_package(version, target):
             raise UpdateError('组件清单的版本或渠道与当前工位不一致')
     elif data.get('tag_name') != 'v' + version or data.get('draft') is not False or data.get('prerelease') is not False:
         raise UpdateError('组件清单与当前开源版本不一致')
+    return data
+
+
+def desktop_package(version, target):
+    """Resolve only the installed station's version on its own release channel."""
+    version_key(version)
+    if target not in ('linux', 'windows') or version != __version__ or not station_profile():
+        raise UpdateError('请在已安装的精简工位上选择当前版本的桌面组件')
+    base = packaged_update_base()
+    data = component_release(version, base)
     package = release_package(data, version, base, target, target + '-desktop')
     # Setup is the elevation path for read-only installations and the offline
     # fallback for releases shipping only the complete Windows installer.
@@ -292,6 +299,14 @@ def desktop_package(version, target):
 
 def release_notes(value):
     return value.strip()[:MAX_RELEASE_NOTES] if isinstance(value, str) else ''
+
+
+def _web_release_files(data, version, base, target):
+    if target != 'linux':
+        return {}
+    package = release_package(data, version, base, target, 'linux-web-assets')
+    metadata = release_package(data, version, base, target, 'linux-web-assets-metadata')
+    return {'web_package': package, 'web_metadata': metadata} if package and metadata else {}
 
 
 def check_nexus(current, target, base):
@@ -310,6 +325,7 @@ def check_nexus(current, target, base):
               'channel': 'nexus', 'release_url': release + 'release.json',
               'notes': release_notes(data.get('notes')), 'package': None}
     result['package'] = upgrade_package(data, latest, base, target)
+    result.update(_web_release_files(data, latest, base, target))
     return result
 
 
@@ -334,6 +350,7 @@ def check_update(current=__version__, target=None):
               'channel': 'github', 'release_url': PROJECT + '/releases/tag/' + tag,
               'notes': release_notes(release.get('body')), 'package': None}
     result['package'] = upgrade_package(release, latest, None, target)
+    result.update(_web_release_files(release, latest, None, target))
     return result
 
 
