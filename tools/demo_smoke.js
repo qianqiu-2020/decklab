@@ -690,28 +690,88 @@ async function until(check, description) {
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
     const fallback = window.fetch.bind(window);
     const visual = '00000000000000000000000000000001';
+    const olderVisual = '00000000000000000000000000000002';
     const loginCase = {id:'SIGN-IN', title:'从 GNOME 登录页进入桌面', session:'login', login_action:'sign-in', assertion:'建立用户会话'};
     const desktopCase = {id:'DESKTOP-SCREEN', title:'读取桌面画面', session:'desktop', assertion:'显示 GNOME 桌面'};
     let loginAccount = {username:'', password_saved:false, allow_mcp:false};
     let loginRun = null;
+    const liveLoginRun = () => ({...loginRun, state:'running', current_case:desktopCase.id,
+      login:{desktop_handoff:true}, results:loginRun.results.slice(0,1)});
+    const teamId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const teamCase = {id:7, name:'验证桌面服务', code:'FIXTURE-7', automated:true, review_status:2, runnable:true,
+      prerequisite:'可读取系统服务', steps:[{command:'true', expected:'退出码为 0'}]};
+    const teamTask = {id:teamId, kind:'team-plan', state:'completed', progress:{total:2}, result:{source:'titanx',
+      case_name:teamCase.name, platform_device:'fixture-board', platform_task_id:19, completed_rounds:2,
+      recent_rounds:[{round:1,status:'passed'}, {round:2,status:'passed'}]}};
     const sessions = JSON.parse(sessionStorage.getItem('demo-agent-chats') || '{}');
     const time = Date.now();
+    const originalFrame = {id:'fixture-frame',width:1280,height:800};
+    const nextFrame = {...originalFrame,id:'fixture-next-frame'};
+    const caseTrace = [
+      {step:0, phase:'tool-end', tool:'capture_desktop', ok:true, duration_ms:98,
+        frame:originalFrame, replay_frame:originalFrame.id},
+      {step:1, phase:'tool-end', tool:'click_desktop', ok:true, outcome:'acknowledged', duration_ms:120,
+        frame_id:originalFrame.id, input:{action:'click',x:640,y:240}, id:'fixture-click', decision:'点开网络设置'},
+      {step:2, phase:'tool-end', tool:'click_desktop', ok:false, outcome:'unknown',
+        frame_id:'missing-frame', input:{action:'click',x:80,y:90}, error:'缺少回执'},
+      {step:3, phase:'tool-end', tool:'capture_desktop', ok:true, duration_ms:95,
+        frame:nextFrame, replay_frame:nextFrame.id, decision:'查看操作后的桌面'}
+    ];
+    const archivedRun = {run_id:visual, state:'completed', stage:'desktop', cases:[desktopCase],
+      results:[{id:desktopCase.id, verdict:'PASS', answer:'桌面显示正常。', turn_id:'fixture-visual',
+        desktop_connection:{provider:'vnc', transport:'usb'}, screenshot:nextFrame,
+        input_observations:[{frame:originalFrame}]}], lease_released:true};
+    const history = (run_id, title, created) =>
+      ({run_id, title, state:'completed', completed:1, total:1, created, verdicts:{PASS:1}});
     sessions[visual] = {
       chat: {id:visual, source:'visual', target:'Pico-ITX', title:'检查已登录的 GNOME 桌面', updated:time, board:'DEMO-SN'},
       turns: [{id:'fixture-visual', message:'验证桌面进入后可读取画面。', started:time, state:'completed',
         answer:'桌面显示正常。', verdict:'PASS',
-        events:[{step:0, phase:'tool-end', tool:'capture_desktop', ok:true, duration_ms:98,
-          frame:{id:'fixture-frame',width:1280,height:800}, replay_frame:'fixture-frame'},
-          {step:1, phase:'tool-end', tool:'click_desktop', ok:true, outcome:'acknowledged', duration_ms:120,
-            frame_id:'fixture-frame', input:{action:'click',x:640,y:240}, id:'fixture-click', decision:'点开网络设置'},
-          {step:2, phase:'tool-end', tool:'click_desktop', ok:false, outcome:'unknown',
-            frame_id:'missing-frame', input:{action:'click',x:80,y:90}, error:'缺少回执'},
-          {step:3, phase:'tool-end', tool:'capture_desktop', ok:true, duration_ms:95,
-            frame:{id:'fixture-next-frame',width:1280,height:800}, replay_frame:'fixture-next-frame',
-            decision:'查看操作后的桌面'}]}]
+        events:caseTrace}]
     };
+    function frameResponse(frame) {
+      if (![originalFrame.id, nextFrame.id].includes(frame)) return Promise.resolve(new Response(null,{status:404}));
+      const screen = document.createElement('canvas'); screen.width = 1280; screen.height = 800;
+      const ctx = screen.getContext('2d');
+      ctx.fillStyle = frame === originalFrame.id ? '#28486c' : '#306045'; ctx.fillRect(0,0,1280,800);
+      if (frame === originalFrame.id) {
+        ctx.fillStyle = '#e4edf5'; ctx.fillRect(535,196,210,88);
+        ctx.fillStyle = '#263c54'; ctx.font = '28px sans-serif'; ctx.fillText('Network settings',545,250);
+      }
+      return new Promise(resolve => screen.toBlob(blob => resolve(new Response(blob)), 'image/png'));
+    }
     window.fetch = (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
+      if (url.pathname === '/api/team-test-cases') {
+        const view = url.searchParams.get('view');
+        if (view === 'groups')
+          return Promise.resolve(Response.json({configured:true, groups:[{id:3, name:'桌面验证'}]}));
+        if (view === 'members' && url.searchParams.get('id') === '3')
+          return Promise.resolve(Response.json({configured:true, members:[{...teamCase, order:1, times:2}]}));
+        if (view === 'detail' && url.searchParams.get('id') === '7' &&
+            url.searchParams.get('serial') === 'DEMO-002' && url.searchParams.get('connection_id'))
+          return Promise.resolve(Response.json({configured:true, case:teamCase, mapped:true}));
+        if (view === 'round' && url.searchParams.get('task_id') === teamId && url.searchParams.get('serial') === 'DEMO-002') {
+          const round = Number(url.searchParams.get('round'));
+          return Promise.resolve(Response.json({round:{}, commands:[{id:'fixture-step-' + round, round, kind:'ssh-command',
+            phase:'execute', exit_code:0, command:'true', stdout:'fixture-stdout-' + round, stderr:'fixture-stderr-' + round}],
+            logs:['fixture-platform-log-' + round], serial:{data:'fixture-UART-' + round}}));
+        }
+        if (!view) return Promise.resolve(Response.json({configured:true, page:1, page_size:20, total:1, cases:[teamCase]}));
+        return Promise.resolve(Response.json({error:'TitanX 读取参数不匹配'}, {status:400}));
+      }
+      if (url.pathname === '/api/task-start' && options?.method === 'POST') {
+        const body = JSON.parse(options.body);
+        if (body.source === 'titanx') {
+          window.boardTestsTeamRequest = body;
+          if (body.kind !== 'board-test' || body.case !== 7 || body.rounds !== 2 ||
+              body.serial !== 'DEMO-002' || !body.connection_id || !body.request_id)
+            return Promise.resolve(Response.json({error:'TitanX 执行参数不匹配'}, {status:400}));
+          return Promise.resolve(Response.json({task:teamTask}));
+        }
+      }
+      if (url.pathname === '/api/task' && url.searchParams.get('id') === teamId)
+        return Promise.resolve(Response.json({task:teamTask}));
       if (url.pathname === '/api/visual-case-catalog')
         return Promise.resolve(Response.json({revision:'browser-fixture', cases:[loginCase, desktopCase]}));
       if (url.pathname === '/api/visual-login-account') {
@@ -725,7 +785,20 @@ async function until(check, description) {
       }
       if (url.pathname === '/api/visual-case-run') {
         if (options?.method !== 'POST') {
-          return Promise.resolve(loginRun?.run_id === url.searchParams.get('run_id') ? Response.json(loginRun)
+          if (url.searchParams.has('serial')) {
+            const before = url.searchParams.get('before');
+            const created = Math.floor(time / 1000);
+            const next = created + ':' + visual;
+            if (url.searchParams.get('serial') !== 'DEMO-002' || !['', next].includes(before))
+              return Promise.resolve(Response.json({error:'历史查询不完整'}, {status:400}));
+            if (before === next)
+              return Promise.resolve(Response.json({runs:[history(olderVisual,'上一次 GNOME 检查',created - 60)],next:''}));
+            return Promise.resolve(Response.json({runs:[history(visual,'历史 GNOME 桌面检查',created)],next}));
+          }
+          const id = url.searchParams.get('run_id');
+          if (id === visual) return Promise.resolve(Response.json(archivedRun));
+          return Promise.resolve(loginRun?.run_id === id
+            ? Response.json(window.completeVisualFixture ? loginRun : liveLoginRun())
             : Response.json({error:'运行不存在'}, {status:404}));
         }
         const body = JSON.parse(options.body);
@@ -735,7 +808,17 @@ async function until(check, description) {
           results:[{id:loginCase.id, verdict:'PASS', answer:'GNOME 用户会话已建立',
             screenshot:{id:'final'}, input_observations:[{frame:{id:'initial'}}]},
             {id:desktopCase.id, verdict:'PASS', answer:'沿用本轮登录桌面'}], lease_released:true};
-        return Promise.resolve(Response.json(loginRun));
+        return Promise.resolve(Response.json(liveLoginRun()));
+      }
+      if (['/api/visual-case-replay', '/api/visual-case-screenshot'].includes(url.pathname)) {
+        if (url.searchParams.get('run_id') !== visual || url.searchParams.get('case_id') !== desktopCase.id)
+          return Promise.resolve(Response.json({error:'记录不存在'}, {status:404}));
+        if (url.pathname === '/api/visual-case-screenshot')
+          return frameResponse(url.searchParams.get('before') === '1' ? originalFrame.id : nextFrame.id);
+        if (url.searchParams.get('format') === 'png') return frameResponse(url.searchParams.get('frame_id'));
+        return Promise.resolve(Response.json({run_id:visual, case_id:desktopCase.id, run_state:archivedRun.state,
+          steps:[...caseTrace, {step:4, phase:'tool-end', tool:'run_board_command', ok:true, channel:'ssh', exit_code:0,
+            id:'fixture-shell', decision:'记录桌面服务状态'}], frames:{[originalFrame.id]:originalFrame,[nextFrame.id]:nextFrame}}));
       }
       if (sessionStorage.getItem('demo-agent-restricted') && url.pathname.startsWith('/api/device-agent')) {
         if (url.pathname === '/api/device-agent/chats') sessionStorage.setItem('demo-agent-unexpected-chat', '1');
@@ -753,16 +836,9 @@ async function until(check, description) {
       }
       if (url.pathname === '/api/device-agent/frame') {
         const frame = url.searchParams.get('frame_id');
-        if (url.searchParams.get('chat_id') !== visual || url.searchParams.get('turn_id') !== 'fixture-visual' ||
-            !['fixture-frame', 'fixture-next-frame'].includes(frame)) return Promise.resolve(new Response(null,{status:404}));
-        const screen = document.createElement('canvas'); screen.width = 1280; screen.height = 800;
-        const ctx = screen.getContext('2d');
-        ctx.fillStyle = frame === 'fixture-frame' ? '#28486c' : '#306045'; ctx.fillRect(0,0,1280,800);
-        if (frame === 'fixture-frame') {
-          ctx.fillStyle = '#e4edf5'; ctx.fillRect(535,196,210,88);
-          ctx.fillStyle = '#263c54'; ctx.font = '28px sans-serif'; ctx.fillText('Network settings',545,250);
-        }
-        return new Promise(resolve => screen.toBlob(blob => resolve(new Response(blob)), 'image/png'));
+        if (url.searchParams.get('chat_id') !== visual || url.searchParams.get('turn_id') !== 'fixture-visual')
+          return Promise.resolve(new Response(null,{status:404}));
+        return frameResponse(frame);
       }
       if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
         const req = JSON.parse(options.body);
@@ -791,7 +867,14 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'device assistant loaded');
   await until(() => evaluate('!!document.querySelector(\'[data-key="demo-k3"]\')'), 'board list for login checks');
   await evaluate(`document.querySelector('[data-key="demo-k3"]').click();
-    document.querySelector('#b-board-tests').click(); document.querySelector('#board-tests-visual-tab').click();
+    document.querySelector('#b-board-tests').click(); document.querySelector('#board-tests-visual-tab').click();`);
+  await until(() => evaluate(`!!document.querySelector('#board-tests-visual-case option[value="DESKTOP-SCREEN"]')`),
+    'case library shows the desktop case');
+  await evaluate(`const picker = document.querySelector('#board-tests-visual-case');
+    picker.value = 'DESKTOP-SCREEN'; picker.dispatchEvent(new Event('change'));`);
+  assert.ok(await evaluate(`document.querySelector('#board-tests-visual-definition').checkVisibility() &&
+    document.querySelector('#board-tests-visual-assertion').textContent === '显示 GNOME 桌面'`));
+  await evaluate(`
     const stage = document.querySelector('#board-tests-visual-stage');
     stage.value = 'post-setup'; stage.dispatchEvent(new Event('change'));`);
   await until(() => evaluate(`document.querySelector('#board-tests-visual-login').checkVisibility()
@@ -804,10 +887,16 @@ async function until(check, description) {
   await until(() => evaluate("!document.querySelector('#board-tests-visual-run').disabled"), 'saved account enables login');
   assert.equal(await evaluate("document.querySelector('#board-tests-visual-login-password').value"), '');
   await evaluate("document.querySelector('#board-tests-visual-run').click()");
+  await until(() => evaluate(`document.querySelector('#board-tests-visual-status').textContent.includes('1 / 2') &&
+    document.querySelector('#board-tests-visual-results li:nth-child(2) summary').textContent.includes('运行中')`),
+    'live run shows one completed and one current case');
+  await evaluate(`window.expandedLiveCase = document.querySelector('#board-tests-visual-results details');
+    expandedLiveCase.open = true; window.completeVisualFixture = true;`);
   await until(() => evaluate(`document.querySelector('#board-tests-visual-results').textContent.includes('GNOME 用户会话已建立')
     && document.querySelector('#board-tests-visual-results').textContent.includes('沿用本轮登录桌面')
     && document.querySelector('#board-tests-visual-status').textContent.includes('2 / 2')`),
     'login and desktop results returned together');
+  assert.ok(await evaluate(`expandedLiveCase === document.querySelector('#board-tests-visual-results details') && expandedLiveCase.open`));
   const reference = await evaluate(`(() => {
     const copy = document.querySelector('#board-tests-visual-copy-run');
     const before = document.querySelector('#board-tests-visual-results a[href*="before=1"]');
@@ -815,6 +904,100 @@ async function until(check, description) {
   })()`);
   assert.ok(reference.visible && /^[0-9a-f]{32}$/.test(reference.id));
   assert.equal(new URL(reference.image).searchParams.get('run_id'), reference.id);
+  await evaluate(`document.querySelector('#board-tests-visual-history').click()`);
+  await until(() => evaluate(`document.querySelector('#board-tests-visual-history-list li')?.textContent.includes('历史 GNOME 桌面检查') &&
+    !document.querySelector('#board-tests-visual-history-more').disabled`), 'case library run history');
+  assert.match(await evaluate(`document.querySelector('#board-tests-visual-history-list li p').textContent`),
+    /已完成.*1 \/ 1.*通过 1/);
+  await evaluate(`document.querySelector('#board-tests-visual-history-more').click()`);
+  await until(() => evaluate(`document.querySelectorAll('#board-tests-visual-history-list li').length === 2 &&
+    document.querySelector('#board-tests-visual-history-more').hidden`), 'case library appends earlier runs');
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#board-tests-visual-history-list button'),
+    button => button.textContent)`), ['历史 GNOME 桌面检查', '上一次 GNOME 检查']);
+  await evaluate(`document.querySelector('#board-tests-visual-history-list button').click()`);
+  await until(() => evaluate(`document.querySelector('#board-tests-visual-results summary')?.textContent === '读取桌面画面 · 通过' &&
+    document.querySelector('#board-tests-visual-results').textContent.includes('VNC · USB')`), 'history opens the recorded run');
+  assert.ok(await evaluate(`document.querySelector('#board-tests-visual-results').textContent.includes('桌面显示正常。') &&
+    document.querySelector('#board-tests-visual-archive').checkVisibility()`));
+  await evaluate(`document.querySelector('#board-tests-visual-results details').open = true`);
+  assert.deepEqual(await evaluate(`(async () => {
+    const links = [...document.querySelectorAll('#board-tests-visual-results a')];
+    return Promise.all(links.map(async link => {
+      const response = await fetch(link.href);
+      const image = await createImageBitmap(await response.blob());
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width; canvas.height = image.height;
+      const context = canvas.getContext('2d');
+      context.drawImage(image,0,0);
+      const dimensions = [image.width,image.height];
+      image.close();
+      return [link.textContent,...dimensions,...context.getImageData(0,0,1,1).data];
+    }));
+  })()`), [['最终截图',1280,800,48,96,69,255],['输入前截图 1',1280,800,40,72,108,255]]);
+  await evaluate(`document.querySelector('#board-tests-visual-results button').click()`);
+  await until(() => evaluate(`document.querySelector('#device-agent-replay').open &&
+    !document.querySelector('#device-agent-replay-image').hidden`), 'case replay opens its original screenshot');
+  assert.deepEqual(await evaluate(`(() => {
+    const canvas = document.querySelector('#device-agent-replay-image');
+    const context = canvas.getContext('2d');
+    return [canvas.width,canvas.height,...context.getImageData(0,0,1,1).data,...context.getImageData(640,240,1,1).data];
+  })()`), [1280,800,40,72,108,255,255,176,0,255]);
+  assert.ok(await evaluate(`document.querySelector('#device-agent-replay-decision').textContent === '点开网络设置' &&
+    document.querySelector('#device-agent-replay-facts').textContent.includes('(640, 240)') &&
+    document.querySelector('#device-agent-replay-facts').textContent.includes('fixture-click')`));
+  const caseReplayShot = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(root, 'dist', 'demo-board-test-replay.png'), Buffer.from(caseReplayShot.data, 'base64'));
+  await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+  assert.ok(await evaluate(`(() => {
+    const replay = document.querySelector('#device-agent-replay');
+    const frame = document.querySelector('#device-agent-replay-image');
+    return replay.getBoundingClientRect().right <= 390 && frame.getBoundingClientRect().right <= 390 &&
+      frame.width === 1280 && frame.height === 800;
+  })()`));
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  await evaluate(`document.querySelector('#device-agent-replay-next').click()`);
+  await until(() => evaluate(`document.querySelector('#device-agent-replay-position').textContent === '2 / 2'`),
+    'case replay groups the command under the second screenshot');
+  assert.ok(await evaluate(`(() => {
+    const rows = document.querySelector('#device-agent-replay-event-list');
+    document.querySelector('#device-agent-replay-events').open = true;
+    return rows.children.length === 2 && rows.lastElementChild.checkVisibility() &&
+      rows.lastElementChild.textContent.includes('记录桌面服务状态') &&
+      rows.lastElementChild.textContent.includes('SSH · 退出码 0 · 回执 fixture-shell');
+  })()`));
+  await evaluate(`document.querySelector('#device-agent-replay button[type=submit]').click()`);
+  await evaluate(`document.querySelector('#board-tests-team-tab').click()`);
+  await until(() => evaluate(`!!document.querySelector('#board-tests-team-group option[value="3"]') &&
+    !!document.querySelector('#board-tests-team-list button')`), 'TitanX team cases and groups loaded');
+  await evaluate(`const group = document.querySelector('#board-tests-team-group');
+    group.value = '3'; group.dispatchEvent(new Event('change'));`);
+  await until(() => evaluate(`document.querySelector('#board-tests-team-list button small')?.textContent.includes('顺序 1 · 2 次')`),
+    'TitanX group member is listed in execution order');
+  await evaluate(`document.querySelector('#board-tests-team-list button').click()`);
+  await until(() => evaluate(`document.querySelector('#board-tests-team-detail h3')?.textContent === '验证桌面服务' &&
+    document.querySelector('#board-tests-team-detail').textContent.includes('退出码为 0')`), 'TitanX prerequisites and steps');
+  await evaluate(`(() => {
+    document.querySelector('.team-run-actions input').value = '2';
+    const restore = window.confirm;
+    window.confirm = message => { window.boardTestsConfirmation = message; return true; };
+    try { document.querySelector('.team-run-actions button').click(); } finally { window.confirm = restore; }
+  })()`);
+  await until(() => evaluate(`document.querySelector('#board-tests-result').textContent.includes('任务 19') &&
+    document.querySelector('#board-tests-command-results').textContent.includes('fixture-stdout-2')`),
+    'TitanX plan executes once and follows into the durable local run views');
+  assert.match(await evaluate('window.boardTestsConfirmation'), /demo-k3.*验证桌面服务.*2 轮/);
+  const planRequest = await evaluate('window.boardTestsTeamRequest');
+  assert.equal(planRequest.case, 7);
+  assert.ok(planRequest.request_id && planRequest.connection_id);
+  await evaluate(`document.querySelector('#board-tests-rounds button[data-round="1"]').click()`);
+  await until(() => evaluate(`document.querySelector('#board-tests-command-results').textContent.includes('fixture-stdout-1') &&
+    document.querySelector('#board-tests-rounds button[data-round="1"]').getAttribute('aria-pressed') === 'true'`),
+    'selecting another round replaces the transcript and updates selection');
+  assert.ok(await evaluate(`(() => {
+    const result = document.querySelector('#board-tests-command-results');
+    return result.textContent.includes('fixture-stderr-1') && result.textContent.includes('fixture-platform-log-1') &&
+      result.textContent.includes('fixture-UART-1') && !result.textContent.includes('fixture-stdout-2');
+  })()`));
   await evaluate("document.querySelector('#board-tests-close').click()");
   await evaluate('document.querySelector("#b-device-agent").click()');
   await evaluate(`document.querySelector('#device-agent-config').open = true;
