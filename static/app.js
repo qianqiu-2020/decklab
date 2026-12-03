@@ -34,10 +34,18 @@
   var curSid = 'serial';              // serial、sshN 或本地只读 log:* 标签
   var sessions = [{ sid: 'serial', kind: 'serial' }];
   var sessionPage = 0, eventPage = 0;
-  var recordsTab = 'logs';
-  var historyTabs = ['logs', 'sessions', 'events'];
-  var toolPanels = {inputs: '输入导航', commands: '常用命令', tasks: '后台任务', usage: '性能历史'};
-  var panelTriggers = {history: 'b-records', inputs: 'b-command-nav', commands: 'b-commands', tasks: 'b-tasks', usage: 'b-usage'};
+  var records = window.DeckLabTerminalRecords.create({
+    logs: function () { loadLogs(); },
+    sessions: loadActivity, events: loadActivity,
+    tasks: function () { taskUI.refresh(); },
+    usage: function () { updateUsageHistory(deviceDirectory.find(deviceDirectory.selected)); },
+    inputs: function () {
+      if (!terminalView.current) return;
+      renderCommandNav(terminalView.current);
+      loadCommandHistory(0);
+    },
+    commands: function () { loadCommands(true); }
+  });
   var ACTIVITY_PAGE_SIZE = 10;
   var terminalSessions = window.DeckLabTerminalSessions.create({
     current: function () { return terminalView.current; },
@@ -60,7 +68,7 @@
     renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner: updateInputOwner, showUsage: function (key) {
-      select(key); recordsTab = 'usage'; setRecordsOpen(true);
+      select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
   });
   var pollDevices = deviceDirectory.poll, markSelected = deviceDirectory.markSelected, adoptKey = deviceDirectory.adopt;
@@ -99,7 +107,7 @@
   var terminalNavigation = window.DeckLabTerminalNavigation.create({
     byId: $, isCurrent: isCurrent,
     getView: function () { return terminalView.current; },
-    navigationVisible: function () { return recordsTab === 'inputs' && !$('d-records').hidden; }
+    navigationVisible: function () { return records.visible('inputs'); }
   });
   var clearTerminalSearch = terminalNavigation.clearSearch;
   var clearCommandDecorations = terminalNavigation.clearDecorations;
@@ -109,8 +117,8 @@
   var archives = window.DeckLabArchives.create({
     byId: $, formatBytes: fmt, fetch: fetch, isCurrent: isCurrent,
     getView: function () { return terminalView.current; },
-    logsVisible: function () { return !$('d-records').hidden && recordsTab === 'logs'; },
-    openLogs: function () { recordsTab = 'logs'; setRecordsOpen(true); },
+    logsVisible: function () { return records.visible('logs'); },
+    openLogs: function () { records.open('logs'); },
     openArchive: openArchivedLog,
     canEdit: function () { return boardRecoveryAuthorized; }
   });
@@ -125,7 +133,7 @@
   var taskUI = window.DeckLabTasks.create({
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
-    visible: function () { return !$('d-records').hidden && recordsTab === 'tasks'; },
+    visible: function () { return records.visible('tasks'); },
     openSession: function (task) {
       var result = task.result;
       if (!sessions.some(function (session) { return session.sid === result.sid; })) {
@@ -158,7 +166,7 @@
     boardLabel: function (ctx) { return deviceDirectory.find(ctx.key)?.label || ctx.key; },
     notice: function (message) { $('d-status').textContent = message; },
     refresh: function () { taskUI.refresh(); },
-    openLogs: function () { recordsTab = 'logs'; setRecordsOpen(true); },
+    openLogs: function () { records.open('logs'); },
     canRecover: function () { return boardRecoveryAuthorized; }
   });
   var boardTests = window.DeckLabBoardTests && window.DeckLabBoardTests.create({
@@ -407,7 +415,7 @@
     loadActivity();
     taskUI.refresh();
     loadCommands();
-    if (recordsTab === 'inputs' && !$('d-records').hidden) loadCommandHistory(0);
+    if (records.visible('inputs')) loadCommandHistory(0);
     deviceDirectory.rememberInfo(d);
     resizeTerm();
     loadLogs();
@@ -434,7 +442,7 @@
     loadSessions();
     loadLogs();
     loadCommands();
-    if (!$('d-records').hidden && (recordsTab === 'sessions' || recordsTab === 'events')) loadActivity();
+    if (records.visible('sessions') || records.visible('events')) loadActivity();
     var selected = sessions.filter(function (s) { return s.sid === sid; })[0];
     if (selected && selected.kind === 'log') loadArchivedLog(ctx, selected);
     else startStream(ctx);
@@ -583,7 +591,7 @@
   function commandArchiveConnection(ctx) {
     return !ctx.serial && ctx.archiveConnection ? '&archive_connection=' + encodeURIComponent(ctx.archiveConnection) : '';
   }
-  function loadCommands(includeArchive = !$('d-records').hidden && recordsTab === 'commands') {
+  function loadCommands(includeArchive = records.visible('commands')) {
     var ctx = terminalView.current;
     if (!isCurrent(ctx)) return;
     var seq = ctx.commandsSeq = (ctx.commandsSeq || 0) + 1;
@@ -619,7 +627,7 @@
     var status = $('command-history-status');
     function currentHistory() {
       var view = terminalView.current;
-      return seq === commandHistorySeq && recordsTab === 'inputs' && !$('d-records').hidden
+      return seq === commandHistorySeq && records.visible('inputs')
         && view?.key === ctx.key && view.serial === ctx.serial && commandArchiveConnection(view) === scope;
     }
     commandHistoryOffset = offset;
@@ -768,142 +776,10 @@
     $('terminal-search').focus();
     if ($('terminal-search').select) $('terminal-search').select();
   });
-  function recordsGroup() {
-    return historyTabs.includes(recordsTab) ? 'history' : recordsTab;
-  }
-  function syncPanelTriggers() {
-    Object.keys(panelTriggers).forEach(function (group) {
-      var expanded = !$('d-records').hidden && recordsGroup() === group;
-      var trigger = $(panelTriggers[group]);
-      trigger.setAttribute('aria-expanded', String(expanded));
-      trigger.setAttribute('aria-pressed', String(expanded));
-    });
-  }
-  function setRecordsTab(name) {
-    recordsTab = name;
-    var history = recordsGroup() === 'history';
-    $('history-tabs').hidden = !history;
-    $('records-heading').hidden = history;
-    $('records-heading').textContent = toolPanels[name] || '';
-    $('task-refresh').hidden = name !== 'tasks';
-    historyTabs.forEach(function (tab) {
-      var selected = tab === name, button = $('record-tab-' + tab);
-      button.classList.toggle('on', selected);
-      button.setAttribute('aria-selected', String(selected));
-      button.tabIndex = selected ? 0 : -1;
-    });
-    historyTabs.concat(Object.keys(toolPanels)).forEach(function (tab) {
-      $('record-panel-' + tab).hidden = tab !== name;
-    });
-    $('d-records').scrollTop = 0;
-    syncPanelTriggers();
-    if (name === 'logs') loadLogs();
-    if (name === 'sessions' || name === 'events') loadActivity();
-    if (name === 'tasks') taskUI.refresh();
-    if (name === 'usage') updateUsageHistory(deviceDirectory.find(deviceDirectory.selected));
-    if (name === 'inputs' && terminalView.current) {
-      renderCommandNav(terminalView.current);
-      loadCommandHistory(0);
-    }
-    if (name === 'commands') loadCommands(true);
-  }
-  function setRecordsOpen(open) {
-    if (open && $('d-records').hidden) document.dispatchEvent(new Event('decklab:before-sidebar-open'));
-    $('d-records').hidden = !open;
-    $('console-layout').classList.toggle('records-open', open);
-    if (open) setRecordsTab(recordsTab);
-    else syncPanelTriggers();
-  }
-  var recordsResize = $('records-resize'), recordsLayout = $('console-layout');
-  var recordsWidthKey = 'decklab-records-width', recordsDrag = null;
-  function recordsWidthLimit() {
-    return Math.max(300, Math.floor(recordsLayout.clientWidth - 260));
-  }
-  function setRecordsWidth(width) {
-    var limit = recordsWidthLimit();
-    width = Math.round(Math.max(300, Math.min(limit, width)));
-    recordsLayout.style.setProperty('--records-width', width + 'px');
-    recordsResize.setAttribute('aria-valuemin', '300');
-    recordsResize.setAttribute('aria-valuemax', String(limit));
-    recordsResize.setAttribute('aria-valuenow', String(width));
-    return width;
-  }
-  function saveRecordsWidth(width) {
-    try { localStorage.setItem(recordsWidthKey, String(width)); } catch (_) {}
-  }
-  try {
-    var savedRecordsWidth = Number(localStorage.getItem(recordsWidthKey));
-    if (savedRecordsWidth >= 300 && Number.isFinite(savedRecordsWidth)) {
-      recordsLayout.style.setProperty('--records-width', savedRecordsWidth + 'px');
-    }
-  } catch (_) {}
-  recordsResize.addEventListener('focus', function () {
-    recordsResize.setAttribute('aria-valuemin', '300');
-    recordsResize.setAttribute('aria-valuemax', String(recordsWidthLimit()));
-    recordsResize.setAttribute('aria-valuenow', String($('d-records').offsetWidth));
-  });
-  recordsResize.addEventListener('pointerdown', function (event) {
-    if (event.button !== 0 || recordsDrag) return;
-    recordsDrag = {id:event.pointerId, x:event.clientX, width:$('d-records').offsetWidth};
-    recordsResize.setPointerCapture(event.pointerId);
-    recordsResize.classList.toggle('dragging', true);
-    event.preventDefault();
-  });
-  recordsResize.addEventListener('pointermove', function (event) {
-    if (recordsDrag?.id !== event.pointerId) return;
-    recordsDrag.lastWidth = setRecordsWidth(recordsDrag.width + recordsDrag.x - event.clientX);
-  });
-  function endRecordsResize(event) {
-    if (recordsDrag?.id !== event.pointerId) return;
-    if (event.type === 'pointerup' && recordsDrag.lastWidth) saveRecordsWidth(recordsDrag.lastWidth);
-    recordsDrag = null;
-    recordsResize.classList.toggle('dragging', false);
-  }
-  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (type) {
-    recordsResize.addEventListener(type, endRecordsResize);
-  });
-  recordsResize.addEventListener('keydown', function (event) {
-    var width = $('d-records').offsetWidth;
-    if (event.key === 'ArrowLeft') width += 32;
-    else if (event.key === 'ArrowRight') width -= 32;
-    else if (event.key === 'Home') width = 300;
-    else if (event.key === 'End') width = recordsWidthLimit();
-    else return;
-    event.preventDefault();
-    saveRecordsWidth(setRecordsWidth(width));
-  });
-  function toggleRecordsTab(name) {
-    if (!$('d-records').hidden && (recordsTab === name || (name === 'logs' && recordsGroup() === 'history'))) {
-      setRecordsOpen(false);
-    } else {
-      recordsTab = name;
-      setRecordsOpen(true);
-    }
-  }
   function updateUsageHistory(board) {
-    if ($('d-records').hidden || recordsTab !== 'usage') return;
+    if (!records.visible('usage')) return;
     deviceDirectory.renderUsageHistory(board);
   }
-  historyTabs.forEach(function (tab, index) {
-    var button = $('record-tab-' + tab);
-    button.addEventListener('click', function () { setRecordsTab(tab); });
-    button.addEventListener('keydown', function (event) {
-      var next;
-      if (event.key === 'Home') next = historyTabs[0];
-      else if (event.key === 'End') next = historyTabs[historyTabs.length - 1];
-      else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-        var offset = event.key === 'ArrowRight' ? 1 : -1;
-        next = historyTabs[(index + offset + historyTabs.length) % historyTabs.length];
-      } else return;
-      event.preventDefault();
-      setRecordsTab(next);
-      $('record-tab-' + next).focus();
-    });
-  });
-  $('b-commands').addEventListener('click', function () { toggleRecordsTab('commands'); });
-  $('b-command-nav').addEventListener('click', function () {
-    toggleRecordsTab('inputs');
-  });
   $('b-file-transfer').addEventListener('click', function () {
     if (!deviceDirectory.selected) return;
     var selected = deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0];
@@ -943,14 +819,6 @@
       }
       jumpToCommand(ctx, Math.max(0, Math.min(ctx.navEntries.length - 1, current + step)));
     });
-  });
-  $('b-tasks').addEventListener('click', function () { toggleRecordsTab('tasks'); });
-  $('b-usage').addEventListener('click', function () { toggleRecordsTab('usage'); });
-  $('b-records').addEventListener('click', function () { toggleRecordsTab('logs'); });
-  $('b-records-close').addEventListener('click', function () {
-    var group = recordsGroup();
-    setRecordsOpen(false);
-    $(['inputs', 'commands', 'usage'].includes(group) ? 'terminal-tools-trigger' : panelTriggers[group]).focus();
   });
   /* ---------- 动作 ---------- */
   $('b-send').addEventListener('click', function () {

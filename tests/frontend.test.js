@@ -94,11 +94,16 @@ function dataKey(name) {
 prepareElements(Element);
 Element.prototype.title = '';
 Element.prototype.onchange = null;
+Element.prototype.onkeydown = null;
 Element.prototype.oninput = null;
 Element.prototype.readOnly = false;
 
 function harness(options = {}) {
   const elements = new Map();
+  const recordsHeader = new Element('div'), historyTabs = new Element('div');
+  historyTabs.setAttribute('id', 'history-tabs');
+  historyTabs.parentElement = recordsHeader;
+  recordsHeader.appendChild(historyTabs);
   function findId(node, id) {
     if (node?.getAttribute?.('id') === id) return node;
     for (const child of node?.children || []) {
@@ -107,6 +112,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id.startsWith('record-tab-') || ['history-tabs', 'records-heading', 'b-records-close', 'task-refresh'].includes(id)) {
+      const field = findId(recordsHeader, id);
+      if (field) return field;
+    }
     if (id.startsWith('ia-')) {
       const field = findId(elements.get('identity-association-dialog'), id);
       if (field) return field;
@@ -206,6 +215,7 @@ function harness(options = {}) {
     createElementNS: (_, tag) => new Element(tag), querySelectorAll: () => [],
     documentElement: new Element('html'), head: new Element('head'), body: new Element('body'), events: {}, activeElement: null,
     addEventListener(name, fn) { (this.events[name] ||= []).push(fn); },
+    removeEventListener(name, fn) { this.events[name] = (this.events[name] || []).filter(listener => listener !== fn); },
     emit(name, event = {}) { for (const fn of this.events[name] || []) fn(event); },
     dispatchEvent(event) { this.emit(event.type, event); },
     visibilityState: 'visible',
@@ -2226,6 +2236,36 @@ test('log and input shortcuts open their own panel and can close it', async () =
   assert.equal(h.get('b-records').attributes['aria-pressed'], 'false');
 });
 
+test('record tabs keep their nodes across panels and keyboard focus returns to the opener', async () => {
+  const h = await setup(), term = h.select('A');
+  const logs = h.get('record-tab-logs'), events = h.get('record-tab-events'), refresh = h.get('task-refresh');
+  let focused = '', openings = 0;
+  for (const id of ['record-tab-events', 'record-tab-logs', 'b-tasks', 'terminal-tools-trigger']) {
+    h.get(id).focus = () => { focused = id; };
+  }
+  h.document.addEventListener('decklab:before-sidebar-open', () => { openings++; });
+  h.get('b-records').click();
+  logs.emit('keydown', {type:'keydown', key:'ArrowLeft', preventDefault() {}});
+  assert.equal(focused, 'record-tab-events');
+  assert.equal(events.getAttribute('aria-selected'), 'true');
+  events.emit('keydown', {type:'keydown', key:'Home', preventDefault() {}});
+  assert.equal(focused, 'record-tab-logs');
+  assert.equal(logs.getAttribute('aria-selected'), 'true');
+  h.get('b-command-nav').click();
+  h.get('b-records-close').click();
+  assert.equal(focused, 'terminal-tools-trigger');
+  h.get('b-tasks').click();
+  assert.equal(openings, 2, 'switching panels in the same open sidebar is not a second opening');
+  assert.equal(h.get('task-refresh'), refresh);
+  const before = h.requests.filter(r => r.url.startsWith('/api/tasks?')).length;
+  refresh.click();
+  assert.equal(h.requests.filter(r => r.url.startsWith('/api/tasks?')).length, before + 1);
+  h.get('b-records-close').click();
+  assert.equal(focused, 'b-tasks');
+  assert.equal(h.terminals.length, 1);
+  assert.equal(h.terminals[0], term);
+});
+
 test('pending ports precede online boards and historical boards sort last', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [
@@ -2525,15 +2565,32 @@ test('record sidebar responds to pointer drag and keyboard and saves its width',
   layout.style.setProperty = (name, value) => { layout.style[name] = value; };
   resize.setPointerCapture = pointerId => assert.equal(pointerId, 7);
   resize.emit('pointerdown', {button:0,pointerId:7,clientX:600,preventDefault() {}});
-  resize.emit('pointermove', {pointerId:8,clientX:540});
+  h.document.emit('pointermove', {pointerId:8,clientX:540});
   assert.equal(layout.style['--records-width'], undefined);
-  resize.emit('pointermove', {pointerId:7,clientX:540});
+  h.document.emit('pointermove', {pointerId:7,clientX:540});
   assert.equal(layout.style['--records-width'], '460px');
-  resize.emit('pointerup', {type:'pointerup',pointerId:7});
+  h.document.emit('pointerup', {type:'pointerup',pointerId:7});
   assert.equal(storage.get('decklab-records-width'), '460');
   resize.emit('keydown', {key:'End',preventDefault() {}});
   assert.equal(resize.getAttribute('aria-valuenow'), '740');
   assert.equal(storage.get('decklab-records-width'), '740');
+});
+
+test('cancelling a sidebar resize preserves the saved width and ignores the abandoned pointer', async () => {
+  const storage = new Map([['decklab-records-width', '420']]);
+  const h = await setup({storage}), separator = h.get('records-resize'), layout = h.get('console-layout');
+  assert.equal(layout.style['--records-width'], '420px');
+  layout.clientWidth = 1100;
+  h.get('d-records').offsetWidth = 420;
+  separator.setPointerCapture = () => {};
+  separator.emit('pointerdown', {button:0, pointerId:2, clientX:600, preventDefault() {}});
+  h.document.emit('pointermove', {pointerId:2, clientX:530});
+  h.document.emit('pointercancel', {type:'pointercancel', pointerId:2});
+  h.document.emit('pointermove', {pointerId:2, clientX:510});
+  h.document.emit('pointerup', {type:'pointerup', pointerId:2});
+  assert.equal(layout.style['--records-width'], '490px');
+  assert.equal(storage.get('decklab-records-width'), '420');
+  assert.equal(separator.classList.contains('dragging'), false);
 });
 
 test('detached archive controls cannot change another board selection', async () => {
