@@ -1774,7 +1774,7 @@ test('daily logs are downloadable and detected boot epochs open in terminal tabs
   assert.equal(h.terminals.at(-1).parsed, 'one boot');
 });
 
-test('a log link opens the intended board archive at its original byte position', async () => {
+test('a log link opens the intended board archive before secondary requests or live I/O', async () => {
   const file = 'serial-20260921.log';
   const copyAttempts = [];
   const h = harness({hash:'#device=SN-B&log='+file+'&at=57',execCommand: command => {
@@ -1786,6 +1786,13 @@ test('a log link opens the intended board archive at its original byte position'
   ]});
   await drain();
   const request = h.take('/api/log');
+  const paths = h.requests.map(item => item.url.split('?')[0]);
+  assert.equal(h.terminals.length, 1, 'the linked view does not mount a temporary live terminal');
+  assert.equal(h.get('d-in').disabled, true);
+  assert.equal(paths.includes('/api/session'), false);
+  for (const path of ['/api/logs', '/api/commands', '/api/sessions']) {
+    assert.ok(paths.indexOf(path) > h.requests.indexOf(request), path + ' should follow the requested log');
+  }
   const query = new URL(request.url, 'https://example.test').searchParams;
   assert.equal(query.get('key'), 'B');
   assert.equal(query.get('serial'), 'SN-B');

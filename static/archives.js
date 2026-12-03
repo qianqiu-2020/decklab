@@ -52,21 +52,26 @@
             button.addEventListener('click', callback);
             return button;
         }
-        function openLink(ctx) {
+        function linkedArchive(board) {
             var params = new URLSearchParams((global.location?.hash || '').slice(1));
             var target = params.get('device'), file = params.get('log'), offset = params.get('at');
-            if (!target || ![ctx.serial, ctx.key].includes(target) || !file ||
+            if (!target || ![board.serial, board.key].includes(target) || !file ||
                 !/^\d+$/.test(offset || '') || !Number.isSafeInteger(Number(offset)))
                 return;
-            var connection = ctx.serial ? '' : params.get('connection') || '', boot = params.get('boot');
-            var query = new URLSearchParams({ key: ctx.key, serial: ctx.serial || '' });
+            var connection = board.serial ? '' : params.get('connection') || '', boot = params.get('boot');
+            var query = new URLSearchParams({ key: board.key, serial: board.serial || '' });
             if (boot)
                 query.set('id', boot);
             else
                 query.set('file', file);
             if (connection)
                 query.set('archive_connection', connection);
-            options.openArchive(ctx, (connection ? connection + ':' : '') + (boot || file), boot ? '启动日志 · ' + file : '串口日志 · ' + file, '/api/' + (boot ? 'boot-log?' : 'log?') + query, { file: file, off: Number(offset) });
+            return {
+                name: (connection ? connection + ':' : '') + (boot || file),
+                label: boot ? '启动日志 · ' + file : '串口日志 · ' + file,
+                url: '/api/' + (boot ? 'boot-log?' : 'log?') + query,
+                anchor: { file: file, off: Number(offset) }
+            };
         }
         function chooseLine(view, file, off, row) {
             if (view.following)
@@ -981,7 +986,8 @@
         aliasDialog.addEventListener('close', function () { if (!aliasDialog.open)
             aliasTarget = null; });
         return {
-            load: loadLogs, search: searchBootLogs, searchAll: searchAllBootLogs, clearSearch: clearBootSearch, openLink: openLink, openCommand: openCommand,
+            load: loadLogs, search: searchBootLogs, searchAll: searchAllBootLogs, clearSearch: clearBootSearch,
+            linkedArchive: linkedArchive, openCommand: openCommand,
             openPreview: openPreview, closePreview: closePreview, searchPreview: searchPreview, refreshPreview: refreshPreview,
             startRefresh: function () {
                 return setInterval(function () {

@@ -41,6 +41,7 @@
     current_serial_log?: string;
   }
   interface LogAnchor {file: string; off: number}
+  interface LinkedArchive {name: string; label: string; url: string; anchor: LogAnchor}
   interface ArchiveCursor {file?: string; off?: number; before?: number; after?: number; seek?: number; tail?: number}
   interface ArchiveRange {start: number; end: number; size: number}
   interface ArchiveRow extends LogAnchor {row: HTMLElement}
@@ -195,18 +196,21 @@
       button.addEventListener('click', callback);
       return button;
     }
-    function openLink(ctx: ArchiveContext) {
+    function linkedArchive(board: Pick<ArchiveContext, 'key' | 'serial'>): LinkedArchive | undefined {
       var params = new URLSearchParams((global.location?.hash || '').slice(1));
       var target = params.get('device'), file = params.get('log'), offset = params.get('at');
-      if (!target || ![ctx.serial, ctx.key].includes(target) || !file ||
+      if (!target || ![board.serial, board.key].includes(target) || !file ||
           !/^\d+$/.test(offset || '') || !Number.isSafeInteger(Number(offset))) return;
-      var connection = ctx.serial ? '' : params.get('connection') || '', boot = params.get('boot');
-      var query = new URLSearchParams({key:ctx.key, serial:ctx.serial || ''});
+      var connection = board.serial ? '' : params.get('connection') || '', boot = params.get('boot');
+      var query = new URLSearchParams({key:board.key, serial:board.serial || ''});
       if (boot) query.set('id', boot); else query.set('file', file);
       if (connection) query.set('archive_connection', connection);
-      options.openArchive(ctx, (connection ? connection + ':' : '') + (boot || file),
-        boot ? '启动日志 · ' + file : '串口日志 · ' + file,
-        '/api/' + (boot ? 'boot-log?' : 'log?') + query, {file:file, off:Number(offset)});
+      return {
+        name: (connection ? connection + ':' : '') + (boot || file),
+        label: boot ? '启动日志 · ' + file : '串口日志 · ' + file,
+        url: '/api/' + (boot ? 'boot-log?' : 'log?') + query,
+        anchor: {file:file, off:Number(offset)}
+      };
     }
     function chooseLine(view: PreviewState, file: string, off: number, row: HTMLElement) {
       if (view.following) followArchive(view, false);
@@ -988,7 +992,8 @@
     aliasDialog.addEventListener('close', function () { if (!aliasDialog.open) aliasTarget = null; });
 
     return {
-      load: loadLogs, search: searchBootLogs, searchAll: searchAllBootLogs, clearSearch: clearBootSearch, openLink: openLink, openCommand: openCommand,
+      load: loadLogs, search: searchBootLogs, searchAll: searchAllBootLogs, clearSearch: clearBootSearch,
+      linkedArchive: linkedArchive, openCommand: openCommand,
       openPreview: openPreview, closePreview: closePreview, searchPreview: searchPreview, refreshPreview: refreshPreview,
       startRefresh: function () {
         return setInterval(function () {

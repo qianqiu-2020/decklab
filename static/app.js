@@ -375,10 +375,12 @@
     // default.  Keep it only while staying on the same selected board.
     if (key !== deviceDirectory.selected) { $('d-slow-paste').checked = false; clearBootSearch(); }
     clipboardNotice('');
-    var ctx = createView(key, 'serial');
     // 切设备时立即清掉旧会话标签；迟到的列表/动作响应不能借用新 deviceDirectory.selected。
     sessions = [{ sid: 'serial', kind: 'serial' }];
     var d = (deviceDirectory.items || []).filter(function (x) { return x.key === key; })[0];
+    var target = followLink && archives.linkedArchive(d || {key: key});
+    var archived = target && archiveSession(target.name, target.label, target.url, target.anchor);
+    var ctx = createView(key, archived ? archived.sid : 'serial');
     $('detail').hidden = false;
     $('detail').classList.remove('info-open');
     $('b-info').setAttribute('aria-expanded', 'false');
@@ -395,6 +397,8 @@
     $('d-logs').textContent = '';
     sessionPage = 0; eventPage = 0;
     $('event-pager').hidden = $('activity-pager').hidden = true;
+    // Let the shared log reach the browser before loading the auxiliary panels.
+    if (archived) loadArchivedLog(ctx, archived);
     renderActivity();
     terminalNavigation.renderFrequent('');
     loadActivity();
@@ -408,11 +412,9 @@
     markSelected();                    // 高亮立刻跟上,不等轮询
     renderTabs();
     loadSessions();
-    // 关键:作废在途请求并立刻开新轮询。否则旧请求还挂在上一台设备上长轮询(最多 15s),
-    // 切过去就得干等它返回 —— 这正是"切设备很慢"的原因。
-    startStream(ctx);
+    // 终端切换时直接打开新连接，旧连接的等待由 createView 取消。
+    if (!archived) startStream(ctx);
     updateUsageHistory(d);
-    if (followLink) archives.openLink(ctx);
   }
 
   function switchSession(sid) {
@@ -672,6 +674,12 @@
 
   function openArchivedLog(ctx, name, label, url, anchor, searchQuery = '') {
     if (!isCurrent(ctx)) return;
+    var archived = archiveSession(name, label, url, anchor, searchQuery);
+    if (curSid === archived.sid && (anchor || searchQuery)) loadArchivedLog(ctx, archived);
+    else switchSession(archived.sid);
+  }
+
+  function archiveSession(name, label, url, anchor, searchQuery = '') {
     var sid = 'log:' + name;
     var archived = sessions.filter(function (s) { return s.sid === sid; })[0];
     if (!archived) {
@@ -681,8 +689,7 @@
     }
     archived.anchor = anchor || null;
     archived.searchQuery = searchQuery;
-    if (curSid === sid && (anchor || searchQuery)) loadArchivedLog(ctx, archived);
-    else switchSession(sid);
+    return archived;
   }
 
   function loadArchivedLog(ctx, archived) {
