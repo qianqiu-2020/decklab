@@ -60,6 +60,7 @@ type registryReply struct {
 	BoardMatch       *boardRequestMatchReply  `json:"-"`
 	Directory        *boardDirectoryReply     `json:"directory,omitempty"`
 	CaseLibrary      *boardCaseLibraryReply   `json:"board_case_library,omitempty"`
+	TeamRun          *teamRunReply            `json:"team_run,omitempty"`
 	Preferences      *devicePreferencesReply  `json:"device_preferences,omitempty"`
 	Identity         *boardIdentityReply      `json:"identity,omitempty"`
 	Activity         *stationActivity         `json:"activity,omitempty"`
@@ -100,6 +101,7 @@ type boardRegistryHandlers struct {
 	stopped         func(context.Context, string) (bool, error)
 	directory       func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
 	caseLibrary     func(context.Context, boardCaseLibraryRequest) (boardCaseLibraryReply, error)
+	teamRun         func(context.Context, teamRunRequest) (teamRunReply, error)
 	checkWiring     func(context.Context, map[string]bool, []string) error
 	preferences     func(context.Context, devicePreferencesRequest) (devicePreferencesReply, error)
 	identity        func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
@@ -222,6 +224,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			caseLibrary: func(ctx context.Context, request boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
 				return handleBoardCaseLibrary(ctx, conn, request)
 			},
+			teamRun: func(ctx context.Context, request teamRunRequest) (teamRunReply, error) {
+				return teamRunJournal(ctx, conn, request)
+			},
 			checkWiring: func(ctx context.Context, targets map[string]bool, slots []string) error {
 				return checkControlWiring(ctx, conn, targets, slots)
 			},
@@ -307,6 +312,20 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 				return false, err
 			}
 		case transferTaskKind(kind) && desktopEnabled && boardEnabled:
+		case teamRunKind(kind) && boardEnabled:
+			isTeam, err := teamRunQueueRow(ctx, conn, request.TaskID)
+			if err != nil {
+				return false, err
+			}
+			if isTeam && request.Operation == "cancel" {
+				return Schedule(ctx, conn, request)
+			}
+			if isTeam || kind != shellBoardTask {
+				return false, &QueueFailure{404, "task not found"}
+			}
+			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
+				return false, err
+			}
 		case boundBoardTaskKind(kind) && boardEnabled:
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
 				return false, err
@@ -394,7 +413,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = maxImageTaskRequestBytes
 			case "flash-preview":
 				requestLimit = maxFlashPreviewRequestBytes
-			case "board-identity", "transfer-state", "flash-prepare", "flash-eeprom", "board-case-library":
+			case "board-identity", "transfer-state", "flash-prepare", "flash-eeprom", "board-case-library", "team-run":
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
@@ -480,6 +499,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	switch header.Operation {
+	case "team-run":
+		var req struct {
+			registryHeader
+			teamRunRequest
+		}
+		if board == nil || board.teamRun == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.teamRun(ctx, req.teamRunRequest)
+		if err == nil {
+			reply.TeamRun = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "image-download":
 		var req struct {
 			registryHeader

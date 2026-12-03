@@ -843,6 +843,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		var interruptedPreparations, interruptedExecutions, interruptedStreams []string
 		var interruptedImages, interruptedRAMBoots []string
 		var interruptedPreviews []string
+		var interruptedTeamRuns []string
 		for rows.Next() {
 			var id string
 			row := request{Event: "restart"}
@@ -885,6 +886,12 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				var preparation imagePrepareDetails
 				if json.Unmarshal([]byte(metadata.String), &preparation) == nil && preparation.valid(id) {
 					interruptedImages = append(interruptedImages, id)
+					continue
+				}
+			}
+			if metadata.Valid && serial.Valid && teamRunKind(row.Kind) {
+				if _, ok := decodeTeamDetails(metadata.String, row.Kind, serial.String); ok {
+					interruptedTeamRuns = append(interruptedTeamRuns, id)
 					continue
 				}
 			}
@@ -948,6 +955,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			return 0, err
 		}
 		now := desktopJournalTime()
+		for _, id := range interruptedTeamRuns {
+			if err := restartTeamRun(ctx, tx, id, now); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedRAMBoots {
 			if err := restartRamBoot(ctx, tx, id, now); err != nil {
 				return 0, err
@@ -1034,6 +1046,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 		}
 		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedExecutions) + len(interruptedImages) +
-			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams) + len(interruptedEEPROMReads), nil
+			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams) + len(interruptedEEPROMReads) + len(interruptedTeamRuns), nil
 	})
 }

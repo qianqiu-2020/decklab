@@ -63,6 +63,11 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		if err != nil {
 			return false, err
 		}
+		if metadata.Valid && serial.Valid && teamRunKind(snapshot.Kind) {
+			if _, ok := decodeTeamDetails(metadata.String, snapshot.Kind, serial.String); ok {
+				return false, missing
+			}
+		}
 		var binding boardTaskBinding
 		switch {
 		case boundBoardTaskKind(snapshot.Kind) && allowBoard:
