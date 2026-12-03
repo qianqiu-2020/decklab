@@ -782,9 +782,13 @@ async function until(check, description) {
         return original(url, options);
       }
       gate.requested = true;
-      const response = await original(url, options);
-      gate.sourceHasIdentify = (await response.clone().json()).tasks.some(task => task.kind === 'identify');
+      const originalResponse = await original(url, options);
+      const payload = await originalResponse.json();
+      gate.sourceHasIdentify = payload.tasks.some(task => task.kind === 'identify');
+      gate.signal = options.signal;
       await pending;
+      // Simulate a buffered response that reaches the page even after the network read was cancelled.
+      const response = Response.json(payload, {status:originalResponse.status});
       const read = response.json.bind(response);
       response.json = async () => {
         const payload = await read();
@@ -801,8 +805,9 @@ async function until(check, description) {
   const taskTitles = `Array.from(document.querySelectorAll('#d-tasks .task-card strong'), title => title.textContent)`;
   const destinationTitles = await evaluate(taskTitles);
   assert.ok(destinationTitles.every(title => !title.includes('识别设备')), 'source-only identification is absent on destination');
+  assert.equal(await evaluate('taskDrawerGate.signal?.aborted'), true, 'switching boards aborts the outstanding source history');
   await evaluate('taskDrawerGate.release()');
-  await until(() => evaluate('taskDrawerGate.consumed === true'), 'late source history reached the task drawer');
+  await until(() => evaluate('taskDrawerGate.consumed === true'), 'the deliberately buffered source history reached the task drawer');
   assert.deepEqual(await evaluate(taskTitles), destinationTitles, 'late source history cannot replace the destination drawer');
   await evaluate('delete window.taskDrawerGate');
   await evaluate(`Array.from(document.querySelectorAll('#d-tasks button'))
