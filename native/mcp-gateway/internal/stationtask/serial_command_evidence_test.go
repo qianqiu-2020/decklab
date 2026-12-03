@@ -103,6 +103,9 @@ func TestSerialStagedInputMustBelongToOriginalTask(t *testing.T) {
 	conn, admission := boardJournalFixture(t)
 	admission.Kind, admission.USBPort = serialBoardTask, ""
 	id := claimBoardJournalTask(t, conn, admission)
+	if _, err := conn.ExecContext(t.Context(), testArtifactSchema); err != nil {
+		t.Fatal(err)
+	}
 	artifact := strings.Repeat("a", 24)
 	digest := strings.Repeat("b", 64)
 	if _, err := conn.ExecContext(t.Context(), `INSERT INTO transfer_artifacts

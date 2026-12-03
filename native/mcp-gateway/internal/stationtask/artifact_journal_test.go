@@ -10,6 +10,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const testArtifactSchema = `CREATE TABLE transfer_artifacts(id TEXT PRIMARY KEY, actor TEXT NOT NULL, serial TEXT NOT NULL,
+			direction TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL,
+			sha256 TEXT NOT NULL, state TEXT NOT NULL, task_id TEXT REFERENCES tasks(id),
+			created REAL NOT NULL, updated REAL NOT NULL)`
+
 func artifactFixture(t *testing.T) *sql.Conn {
 	t.Helper()
 	db, err := sql.Open("sqlite", ":memory:")
@@ -27,10 +32,7 @@ func artifactFixture(t *testing.T) *sql.Conn {
 		"CREATE TABLE tasks(id TEXT PRIMARY KEY, state TEXT)",
 		"CREATE TABLE flash_details(task_id TEXT REFERENCES tasks(id), document TEXT)",
 		"CREATE TABLE flash_resource_holds(task_id TEXT REFERENCES tasks(id))",
-		`CREATE TABLE transfer_artifacts(id TEXT PRIMARY KEY, actor TEXT NOT NULL, serial TEXT NOT NULL,
-			direction TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, received INTEGER NOT NULL,
-			sha256 TEXT NOT NULL, state TEXT NOT NULL, task_id TEXT REFERENCES tasks(id),
-			created REAL NOT NULL, updated REAL NOT NULL)`,
+		testArtifactSchema,
 	} {
 		if _, err := conn.ExecContext(t.Context(), statement); err != nil {
 			t.Fatal(err)
