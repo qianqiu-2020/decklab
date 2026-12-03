@@ -48,6 +48,15 @@ class NativeBoardCatalogue:
             raise RegistryUnavailable()
         return record
 
+    def latest_flash_os(self, serial):
+        if not serial:
+            return '', 0
+        result = self.owner.board_directory('latest-flash-os', serial=serial).get('flash_os')
+        if not (isinstance(result, dict) and set(result) == {'family', 'updated'}
+                and isinstance(result['family'], str) and type(result['updated']) in (int, float)):
+            raise RegistryUnavailable()
+        return result['family'], result['updated']
+
     def conflict_detected(self, serial):
         if not serial:
             return None

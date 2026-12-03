@@ -42,6 +42,11 @@ type boardArchiveAlias struct {
 	Alias string `json:"alias"`
 }
 
+type boardFlashOS struct {
+	Family  string  `json:"family"`
+	Updated float64 `json:"updated"`
+}
+
 type boardDirectoryReply struct {
 	SwitchPending *float64                `json:"switch_pending,omitempty"`
 	Snapshot      *boardDirectorySnapshot `json:"snapshot,omitempty"`
@@ -49,6 +54,7 @@ type boardDirectoryReply struct {
 	Label         *string                 `json:"label,omitempty"`
 	Aliases       *[]boardArchiveAlias    `json:"aliases,omitempty"`
 	Probe         json.RawMessage         `json:"probe,omitempty"`
+	FlashOS       *boardFlashOS           `json:"flash_os,omitempty"`
 }
 
 const directoryColumns = "b.serial,b.label,b.info,b.first_seen,b.last_seen,b.last_path,b.last_dev"
@@ -118,6 +124,24 @@ func validDirectoryKey(key *string) bool {
 	return key != nil && len(*key) > 0 && len(*key) <= 2048 && !strings.ContainsRune(*key, 0)
 }
 
+func lookupLatestFlashOS(ctx context.Context, conn *sql.Conn, serial string) (*boardFlashOS, error) {
+	var result boardFlashOS
+	// Match Store.latest_flash_os, including an empty family from a partial write.
+	err := conn.QueryRowContext(ctx, `
+		SELECT json_extract(f.document,'$.system_os'), t.updated
+		FROM task_board_targets AS b
+		JOIN tasks AS t ON t.id=b.task_id
+		JOIN flash_details AS f ON f.task_id=t.id
+		WHERE b.serial=? AND t.kind='flash' AND t.state NOT IN ('queued','running')
+		  AND json_type(f.document,'$.system_os')='text'
+		  AND json_extract(f.document,'$.write_result') <> 'not-started'
+		ORDER BY t.created DESC, t.id DESC LIMIT 1`, serial).Scan(&result.Family, &result.Updated)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	return &result, nil
+}
+
 func lookupArchiveAliases(ctx context.Context, conn *sql.Conn, serial string) (*[]boardArchiveAlias, error) {
 	rows, err := conn.QueryContext(ctx, "SELECT kind,name,alias FROM log_aliases WHERE serial=?", serial)
 	if err != nil {
@@ -171,6 +195,9 @@ func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirect
 	case request.Action == "archive-aliases" && validDirectoryKey(request.Serial) && request.Port == nil:
 		aliases, err := lookupArchiveAliases(ctx, conn, *request.Serial)
 		return boardDirectoryReply{Aliases: aliases}, err
+	case request.Action == "latest-flash-os" && validDirectoryKey(request.Serial) && request.Port == nil:
+		result, err := lookupLatestFlashOS(ctx, conn, *request.Serial)
+		return boardDirectoryReply{FlashOS: result}, err
 	case request.Action == "switch-pending" && request.Serial == nil && validDirectoryKey(request.Port):
 		when, err := readPendingBoardSwitch(ctx, conn, *request.Port)
 		return boardDirectoryReply{SwitchPending: when}, err

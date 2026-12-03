@@ -216,9 +216,11 @@ class Device:
         return result
 
     def login_os_family(self):
-        """Prefer current boot evidence to a successfully written image hint."""
-        load = getattr(getattr(self.manager, 'store', None), 'latest_flash_os', None)
-        learned, written = load(self.serial) if self.serial and callable(load) else ('', 0)
+        """Use boot evidence only when it is at least as recent as the last system write."""
+        catalogue = getattr(self.manager, 'board_registry', None) or getattr(self.manager, 'store', None)
+        load = getattr(catalogue, 'latest_flash_os', None)
+        serial = self.serial
+        learned, written = load(serial) if serial and callable(load) else ('', 0)
         info = self.probe_info
         profiles = getattr(self.manager, 'profiles', None)
         configured = profiles.login_defaults if isinstance(profiles, ProfileBook) else {}

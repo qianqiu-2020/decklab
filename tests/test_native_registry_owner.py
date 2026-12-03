@@ -128,6 +128,60 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b'0')
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_login_reads_legacy_flash_evidence_from_native_board_catalogue(self):
+        from decklab_core.device import Device
+        from decklab_core.native_board_catalogue import NativeBoardCatalogue
+        from decklab_core.native_registry_owner import NativeRegistryOwner
+        from decklab_core.profiles import BoardProfile, ProfileBook
+
+        serial, other, empty = 'FIXTURE-OS', 'FIXTURE-PARTIAL', 'FIXTURE-UNWRITTEN'
+        rows = [
+            (serial, 'flash', 'completed', 10, 42, {'system_os': 'bianbu', 'write_result': 'completed'}),
+            (serial, 'flash', 'completed', 10, 40.5, {'system_os': 'debian', 'write_result': 'completed'}),
+            (serial, 'flash', 'failed', 13, 45, {'system_os': 'bianbu', 'write_result': 'not-started'}),
+            (serial, 'flash', 'completed', 14, 46, {'system_os': 'bianbu'}),
+            (serial, 'flash', 'completed', 15, 47, {'system_os': 3, 'write_result': 'completed'}),
+            (serial, 'flash-stream', 'completed', 16, 48, {'system_os': 'bianbu', 'write_result': 'completed'}),
+            (other, 'flash', 'completed', 17, 49, {'system_os': 'bianbu', 'write_result': 'completed'}),
+            (other, 'flash', 'failed', 18, 50, {'system_os': '', 'write_result': 'unknown-or-partial'}),
+        ]
+        for schema in (16, 17):
+            with self.subTest(schema=schema), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with patch.dict(os.environ, DECKLAB_TERMINAL_AUDIT_PER_BOARD='1' if schema == 17 else '0'):
+                    store = Store(root / 'registry.sqlite3')
+                    try:
+                        self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], schema)
+                        records = {key: store.bind({'serial': key}, '', '') for key in (serial, other, empty)}
+                        with store.db:
+                            for num, (board, kind, state, created, updated, details) in enumerate(rows, 1):
+                                task_id = f'{num:024x}'
+                                store.db.execute(
+                                    'INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                    (task_id, kind, 'web', '', state, '{}', '{}', '', created, updated, 0))
+                                store.db.execute('INSERT INTO task_board_targets VALUES(?,?)', (task_id, board))
+                                store.db.execute('INSERT INTO flash_details VALUES(?,?,0)', (task_id, json.dumps(details)))
+                        expected = [store.latest_flash_os(key) for key in records]
+                        self.assertEqual(expected, [('debian', 40.5), ('', 50), ('', 0)])
+                    finally:
+                        store.close()
+                (root / '.single-writer.fixture').write_text('decklab-native-registry-single-writer-v1\n')
+                with CollectorLock(root, native_attachment=True) as guard, \
+                        NativeRegistryOwner(self.native, guard, schema, runtime='station') as native:
+                    native.claim_task_runtime()
+                    catalogue = NativeBoardCatalogue(native)
+                    self.assertEqual([catalogue.latest_flash_os(key) for key in records], expected)
+                    manager = SimpleNamespace(store=None, board_registry=catalogue,
+                                              profiles=ProfileBook(base=BoardProfile()))
+                    device = Device('', '', manager, record=records[serial])
+                    device.probe_info.update(os_id='bianbu', ts=40)
+                    self.assertEqual(device.login_os_family(), 'debian')
+                    device.probe_info['ts'] = 40.5
+                    self.assertEqual(device.login_os_family(), 'bianbu')
+                    self.assertEqual(Device('', '', manager, record=records[other]).login_os_family(), '')
+                    self.assertEqual(Device('', '', manager).login_os_family(), '')
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_physical_scan_registers_the_live_serial_generation_and_keeps_native_ownership(self):
         from decklab_core import devices, uart_native, windows_manager
         from decklab_core.board_ownership import ownership_for

@@ -312,3 +312,29 @@ func TestBoardIdentityWireWritesThroughPinnedBoardRuntime(t *testing.T) {
 		t.Fatalf("generic registry unexpectedly exposed identity writes: %q %v", output.String(), err)
 	}
 }
+
+func TestBoardCatalogueIgnoresActiveFlashOSEvidence(t *testing.T) {
+	conn, board := boardLeaseFixture(t)
+	for _, query := range []string{
+		"CREATE TABLE flash_details(task_id PRIMARY KEY REFERENCES tasks(id),document)",
+		"INSERT INTO tasks(id,kind,state,created,updated) VALUES" +
+			"('previous','flash','completed',1,2.5),('queued','flash','queued',2,3),('working','flash','running',3,4)",
+		"INSERT INTO task_board_targets SELECT id,'mock-board' FROM tasks",
+		`INSERT INTO flash_details VALUES
+			('previous','{"system_os":"debian","write_result":"completed"}'),
+			('queued','{"system_os":"buildroot","write_result":"completed"}'),
+			('working','{"system_os":"bianbu","write_result":"running"}')`,
+	} {
+		if _, err := conn.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := boardDirectoryRequest{Action: "latest-flash-os", Serial: &board.Serial}
+	reply, err := readBoardDirectory(t.Context(), conn, req)
+	if err != nil || reply.FlashOS == nil || *reply.FlashOS != (boardFlashOS{Family: "debian", Updated: 2.5}) {
+		t.Fatalf("unexpected latest flash OS evidence: %+v %v", reply.FlashOS, err)
+	}
+	req.Port = &board.ConnectionID
+	_, err = readBoardDirectory(t.Context(), conn, req)
+	checkDesktopFailure(t, err, 400)
+}
