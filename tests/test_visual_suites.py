@@ -300,6 +300,13 @@ class VisualSuiteTests(unittest.TestCase):
             config = ('docker', 'image', 'model', 'url', 'key') if combined else None
             sample = '/home/fixture/Music/DeckLabReleaseSelftest/release-image.png'
             model_sessions = []
+            finished = threading.Event()
+            write = VisualSuites._write
+
+            def observe_write(service, run_directory, record):
+                write(service, run_directory, record)
+                if record['state'] != 'running':
+                    finished.set()
 
             def run_model(config, message, tools, assertion, *, on_event, on_frame):
                 self.assertIsNone(tools.desktop.frame)
@@ -315,6 +322,7 @@ class VisualSuiteTests(unittest.TestCase):
                 patch.object(device, 'fd', port.fileno()),
                 patch('decklab_core.control_server.BASE', directory),
                 patch('decklab_core.device_agent.configuration', return_value=config),
+                patch.object(VisualSuites, '_write', observe_write),
                 patch('decklab_core.visual_suites.runtime_state', return_value='ready') as runtime,
                 patch('decklab_core.visual_suites.check_visual_model'),
                 patch('decklab_core.visual_suites.prepare_samples',
@@ -344,14 +352,11 @@ class VisualSuiteTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertTrue(saved['allow_mcp'])
                 self.assertEqual(api_request(f.url, path, token, request)[0], 202)
-                deadline = time.monotonic() + 10
-                while True:
-                    status, result = api_request(f.url, path, token, query={'run_id': run_id})
-                    self.assertEqual(status, 200, result)
-                    if result['state'] != 'running':
-                        break
-                    self.assertLess(time.monotonic(), deadline, result)
-                    time.sleep(.02)
+                # Wait for the final archive write before closing the HTTP fixture.
+                completed = finished.wait(30)
+                status, result = api_request(f.url, path, token, query={'run_id': run_id})
+                self.assertEqual(status, 200, result)
+                self.assertTrue(completed, result)
                 self.assertEqual(result['state'], 'failed' if unknown_input else 'completed', result)
                 outcomes = [('AUTH-FAIL', 'PASS'), ('OPEN-DESKTOP', 'PASS'), ('LOCK-SCREEN', 'PASS'), ('END-SESSION', 'PASS')]
                 if combined:
