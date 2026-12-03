@@ -12,7 +12,7 @@ Linux 使用 Ubuntu 22.04 容器冻结 RDP/VNC 桌面运行库。构建时校验
 
 把组件放在 `build/install-components/<平台>/`，本地 Debian 包和 Windows 安装器都输出到 `dist/`。运行目录与构建目录独立。
 
-隔离验证 Go 工位注册库时，使用 `python3 tools/build_native_gateway.py --station-registry --platform linux-amd64 --output build/registry-test/decklab-mcp-gateway`。交叉编译 Windows 验证程序时，将平台改为 `windows-amd64`，并使用带 `.exe` 后缀的输出路径。构建清单记录 `registry-slice.mod` 和 `registry-slice.sum` 的摘要，并用可执行文件内的 Go 构建信息核对注册库标签及实际链接的模块。正式安装包继续使用默认网关。
+完整包和轻装工位包都内置带 Go 工位注册库的网关。构建清单记录 `registry-slice.mod` 和 `registry-slice.sum` 的摘要，验收核对可执行文件内的注册库标签、链接的模块和随包许可证。为 Windows 安装器交叉编译此网关时，使用 `python3 tools/build_native_gateway.py --station-registry --platform windows-amd64 --output build/registry-test/decklab-mcp-gateway.exe`，再用 `-NativeGateway` 指向同一程序。需要离线构建时，先在 `native/mcp-gateway` 下运行 `go mod download -modfile=registry-slice.mod` 准备 Go 模块缓存，再使用同一份清单打包。
 
 ### Linux 工位包与独立桌面组件
 

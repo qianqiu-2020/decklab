@@ -22,6 +22,7 @@ from tools.build_deb import ROOT, WEB_AGENT_MODULES, agent_build_id, build, coll
 from tools import build_linux_mcp as mcp_builder
 from tools.build_deb import stage_desktop_runtime
 from tools.build_native_gateway import build as build_native_gateway
+from tools.build_native_gateway import verify_gateway
 from tools.verify_release import verify_frontend_components
 from test_linux_mcp_runtime import prepare_desktop_runtime_fixture
 from test_native_gateway import package_gateway_fixture
@@ -212,6 +213,7 @@ class PackageTests(unittest.TestCase):
                            stdout=subprocess.DEVNULL)
             installed = extracted / 'usr/lib/decklab'
             self.assertEqual(json.loads((installed / 'installation.json').read_text())['profile'], 'complete')
+            self.assertIs(gateway_inventory(extracted)['station_registry'], True)
             self.assertEqual(validate(installed / 'mcp-runtime' / mcp_builder.DESKTOP_RUNTIME, 'linux-amd64'),
                 validate(runtime / mcp_builder.DESKTOP_RUNTIME, 'linux-amd64'))
             mcp_builder.check_target_scripts(installed / 'mcp-runtime', installed / 'decklab_core')
@@ -225,6 +227,7 @@ class PackageTests(unittest.TestCase):
             code = base / 'usr/lib/decklab'
             self.assertFalse((code / 'mcp-runtime').exists())
             self.assertTrue((code / 'decklab-mcp-gateway').is_file())
+            self.assertIs(gateway_inventory(base)['station_registry'], True)
             self.assertTrue((base / 'usr/libexec/decklab/decklab-flash').is_file())
             self.assertTrue((code / 'flash-loaders/manifest.json').is_file())
             self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', station, 'Package'], text=True).strip(),
@@ -519,8 +522,8 @@ service_action() {
             # ports or start MCP when the extracted package is actually run.
             with mock.patch.object(mcp_builder, 'notice_module') as notices, \
                     mock.patch('tools.build_deb.build_gateway',
-                               side_effect=lambda platform, output, licenses, **_: build_native_gateway(
-                                   platform, output, licenses)):
+                               side_effect=lambda platform, output, licenses, station_registry, **_: build_native_gateway(
+                                   platform, output, licenses, station_registry=station_registry)):
                 package = build(root / 'dist', __version__, runtime=runtime, visual_cases=catalogue,
                                 nexus_update_base='https://packages.example.test/repository/example/releases')
                 notices.return_value.verify.assert_called_once_with(runtime / 'third-party', bundle=runtime)
@@ -528,6 +531,10 @@ service_action() {
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True,
                            stdout=subprocess.DEVNULL)
+            installed = extracted / 'usr/lib/decklab'
+            self.assertIs(verify_gateway(installed / 'decklab-mcp-gateway', 'linux-amd64',
+                                         extracted / 'usr/share/doc/decklab/mcp-gateway',
+                                         require_current_source=True, station_registry=True)['station_registry'], True)
             subprocess.run(['dpkg-deb', '--control', str(package), str(root / 'control')], check=True)
             catalogue_path = 'etc/decklab/visual-cases.json'
             self.assertIn('/' + catalogue_path, (root / 'control/conffiles').read_text().splitlines())

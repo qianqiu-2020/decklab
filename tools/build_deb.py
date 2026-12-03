@@ -22,7 +22,7 @@ from decklab_core.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, MACHINES, validate_runtime
-from tools.build_native_gateway import REGISTRY_MODULE_FILES, build as build_gateway
+from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, REGISTRY_MODULE_FILES, build as build_gateway
 from tools.build_terminal_worker import stage_worker
 from tools.stage_platform_tools import stage as stage_platform_tools
 
@@ -288,7 +288,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             stage_worker(terminal_worker, installed_worker, 'linux-' + architecture)
             worker_manifest = installed_worker / 'source.json'
         gateway_notices = stage / 'usr/share/doc/decklab/mcp-gateway'
-        build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway', gateway_notices, ubuntu=True)
+        build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway', gateway_notices,
+                      ubuntu=True, station_registry=PACKAGE_STATION_REGISTRY)
         gateway_inventory = json.loads((gateway_notices / 'inventory.json').read_text(encoding='utf-8'))
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)

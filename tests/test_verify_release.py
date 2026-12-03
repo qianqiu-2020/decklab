@@ -116,6 +116,7 @@ class ReleaseVerificationTests(unittest.TestCase):
         (self.root / self.receipt).write_text(json.dumps({
             'schema': 1, 'version': '1.19.0', 'sha256': digest, 'edition': 'community',
             'bundle_files': 26, 'distribution_notice_sets': 4,
+            'native_gateway_station_registry': True, 'native_gateway_sources_sha256': '0' * 64,
         }))
         for alias, canonical in self.aliases.items():
             (self.root / alias).write_bytes((self.root / canonical).read_bytes())
@@ -197,6 +198,18 @@ class ReleaseVerificationTests(unittest.TestCase):
             path.write_text(json.dumps(dict(old, version='1.19.111', **hashes)))
             with self.assertRaisesRegex(ValueError, 'Markdown browser bundle and notices'):
                 check_windows_receipt(path, '1.19.111', old['sha256'], 'community')
+
+    def test_current_windows_release_requires_the_packaged_registry_receipt(self):
+        self.fixture()
+        path = self.root / self.receipt
+        report = json.loads(path.read_text())
+        self.assertEqual(check_windows_receipt(path, report['version'], report['sha256'], 'community',
+                                               station_registry=True), report)
+        del report['native_gateway_station_registry']
+        path.write_text(json.dumps(report))
+        check_windows_receipt(path, report['version'], report['sha256'], 'community')
+        with self.assertRaisesRegex(ValueError, 'lacks the Go station registry build'):
+            check_windows_receipt(path, report['version'], report['sha256'], 'community', station_registry=True)
 
     def test_windows_desktop_sdk_matches_profile_receipts_and_archive(self):
         content = b'fixture installed runtime manifest'
@@ -406,12 +419,17 @@ class ReleaseVerificationTests(unittest.TestCase):
              patch('tools.verify_release.inspect_complete_install', return_value={'profile': 'complete'}), \
              patch('tools.verify_release.inspect_desktop_runtime'), \
              patch('tools.verify_release.inspect_platform_tools') as platform_tools:
-            result = inspect_release(self.root, '1.19.0')
+            with self.assertRaisesRegex(ValueError, 'Native gateway build mode differs from inventory'):
+                inspect_release(self.root, '1.19.0')
+            platform_tools.reset_mock()
+            with patch('tools.verify_release.verify_gateway', return_value={}):
+                result = inspect_release(self.root, '1.19.0')
         platform_tools.assert_called_once()
         self.assertEqual(result['debian_architectures'], ['amd64'])
         self.assertEqual(result['bundle_files'], 26)
         with patch('tools.verify_release.inspect_complete_install', return_value={'profile': 'complete'}), \
              patch('tools.verify_release.inspect_desktop_runtime'), \
+             patch('tools.verify_release.verify_gateway', return_value={}), \
              patch('tools.verify_release.inspect_platform_tools'):
             for name in TARGET_SCRIPTS:
                 for relative in ('decklab_core', 'mcp-runtime/_internal/decklab_core'):

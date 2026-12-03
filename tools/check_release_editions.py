@@ -64,19 +64,20 @@ def build_public_center(repository, commit, version):
         return release_file(center)
 
 
-def public_native_gateway(repository, commit):
+def public_native_gateway(repository, commit, *, with_build_mode=False):
     """An archived public checkout may predate the Go source inventory."""
     git = ['git', '-C', str(repository)]
     recipe = 'tools/build_native_gateway.py'
     files = subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', commit, '--', recipe])
     if not files:
-        return None
+        return (None, False) if with_build_mode else None
     source = subprocess.check_output([*git, 'show', f'{commit}:{recipe}'], text=True)
     schema = re.search(r'^GATEWAY_SOURCE_SCHEMA\s*=\s*(\d+)\s*$', source, re.MULTILINE)
     if not schema:
-        return None
+        return (None, False) if with_build_mode else None
     if int(schema[1]) != GATEWAY_SOURCE_SCHEMA:
         raise ValueError('Unsupported native gateway inventory schema in the pinned public checkout')
+    station_registry = bool(re.search(r'^PACKAGE_STATION_REGISTRY\s*=\s*True\s*$', source, re.MULTILINE))
     with TemporaryDirectory() as folder:
         root = Path(folder)
         archive = root / 'native.zip'
@@ -84,7 +85,8 @@ def public_native_gateway(repository, commit):
                         'native/mcp-gateway', 'packaging/visual-static-linux-amd64.json'], check=True)
         with ZipFile(archive) as files:
             files.extractall(root)
-        return gateway_source_inputs(root)['sha256']
+        digest = gateway_source_inputs(root, station_registry=station_registry)['sha256']
+        return (digest, station_registry) if with_build_mode else digest
 
 
 def public_terminal_sources(repository, commit):
@@ -119,7 +121,7 @@ def public_windows_rows(repository, commit, reference):
 
 
 def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False,
-                      terminal_sources=None, windows_terminal_manifest=None):
+                      terminal_sources=None, windows_terminal_manifest=None, station_registry=False):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
@@ -127,20 +129,23 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
     linux_workers = {}
     windows_workers = {}
     complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native,
-                                      terminal_sources=terminal_sources, terminal_manifests=linux_workers)
+                                      terminal_sources=terminal_sources, terminal_manifests=linux_workers,
+                                      station_registry=station_registry)
     station = {}
     complete_name = 'windows-install-verification.json'
-    complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'], edition)
+    complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'],
+                                             edition, station_registry=station_registry)
     assets.update(inspect_components(version, edition, directory, directory, station_sources=station,
                                     native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK),
                                     terminal_sources=terminal_sources, terminal_manifests=linux_workers,
-                                    windows_terminal_manifest=windows_terminal_manifest))
+                                    windows_terminal_manifest=windows_terminal_manifest, station_registry=station_registry))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
     receipts = {}
     rows = {}
-    station_receipt = check_windows_receipt(directory / STATION_RECEIPT, version, assets['windows-station']['sha256'], edition)
+    station_receipt = check_windows_receipt(directory / STATION_RECEIPT, version, assets['windows-station']['sha256'],
+                                            edition, station_registry=station_registry)
     for profile, name, receipt in (('complete', complete_name, complete_receipt),
                                    ('station', STATION_RECEIPT, station_receipt)):
         if receipt.get('profile') != profile or receipt.get('platform') != 'windows-amd64':
@@ -313,12 +318,13 @@ def main():
             raise ValueError('Use a separate candidate directory for each edition')
         commit, reference, python = public_sources(args.public_source, args.public_commit)
         center = build_public_center(args.public_source, commit, args.version)
-        native = public_native_gateway(args.public_source, commit)
+        native, station_registry = public_native_gateway(args.public_source, commit, with_build_mode=True)
         rows = public_windows_rows(args.public_source, commit, reference)
         terminal = public_terminal_sources(args.public_source, commit) if args.require_go_terminal else None
         candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center,
                                                 collect_native=native is not None, collect_rows=rows is not None,
-                                                terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest)
+                                                terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest,
+                                                station_registry=station_registry)
                       for edition in ('community', 'internal')}
         driver_assets = inspect_shared_modbus({name: getattr(args, name) for name in candidates}, args.version,
                                             required=args.require_modbus_driver)

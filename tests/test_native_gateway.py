@@ -7,7 +7,7 @@ from unittest.mock import ANY, patch
 from tools.build_native_gateway import SOURCE, collector_go_inputs, gateway_source_inputs, verify_gateway, sha256
 
 
-def package_gateway_fixture(platform, output, notices, *, ubuntu=False):
+def package_gateway_fixture(platform, output, notices, *, ubuntu=False, station_registry=False):
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(b'\x7fELF\x02\x01' + bytes(12) + b'\x3e\x00' + bytes(64))
     output.chmod(0o755)
@@ -18,6 +18,7 @@ def package_gateway_fixture(platform, output, notices, *, ubuntu=False):
         path.write_text('Test fixture\n')
         files[path.relative_to(notices).as_posix()] = sha256(path)
     (notices / 'inventory.json').write_text(json.dumps({'platform': platform, 'sha256': sha256(output),
+        'station_registry': station_registry,
         'go_version': 'go1.25.0', 'modules': {'example.test/sdk': 'v1.0.0'}, 'notices': files,
         'collector': {'arguments': ['-mod=readonly'], 'environment': {'GOVERSION': 'go1.25.0'},
                       'modules': {}, 'checksums': {}}}))

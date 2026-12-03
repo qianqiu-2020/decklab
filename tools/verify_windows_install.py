@@ -16,7 +16,7 @@ from tools.build_third_party_notices import verify_installed_markdown
 from tools.collect_windows_notices import verify as verify_notices
 from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, inspect_desktop_runtime, inspect_edition, verify_frontend_components
 from tools.verify_release import browser_source_files, source_digest
-from tools.build_native_gateway import verify_gateway
+from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway
 from tools.installed_desktop_check import check_pixel_executable
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST
 from tools.windows_desktop_component import verify as verify_desktop_component
@@ -52,7 +52,8 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
             or separate_titanx and (profile, edition) != ('station', 'internal')):
         raise ValueError('Expected the TitanX archive declared by the internal station installer')
     gateway = verify_gateway(installation / 'decklab-mcp-gateway.exe', 'windows-amd64',
-                             installation / 'third-party/mcp-gateway', require_current_source=True)
+                             installation / 'third-party/mcp-gateway', require_current_source=True,
+                             station_registry=PACKAGE_STATION_REGISTRY)
     component = installation / 'desktop-component'
     notices = verify_notices(installation / 'third-party')
     terminal_worker = notices.get('terminal_worker')
@@ -72,6 +73,7 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
               'installed_source_rows_schema': INSTALLED_SOURCE_ROWS_SCHEMA,
               'native_gateway_sources_sha256': gateway['source']['sha256'],
+              'native_gateway_station_registry': gateway.get('station_registry', False),
               'browser_sources_sha256': source_digest(browser), 'browser_source_files': browser,
               **markdown, **frozen, 'native_source_archive': notices['native_source_archive'],
               'version': __version__, 'edition': edition,

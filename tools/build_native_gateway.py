@@ -14,6 +14,7 @@ import tempfile
 SOURCE = Path(__file__).resolve().parents[1] / 'native/mcp-gateway'
 TARGETS = {'linux-amd64': 62, 'linux-arm64': 183, 'linux-riscv64': 243, 'windows-amd64': 0x8664}
 GATEWAY_SOURCE_SCHEMA = 1
+PACKAGE_STATION_REGISTRY = True
 REGISTRY_TAG = 'decklab_registry_slice'
 REGISTRY_MODULE_FILES = ('registry-slice.mod', 'registry-slice.sum')
 REGISTRY_SQLITE = 'modernc.org/sqlite'
@@ -269,6 +270,6 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--notices', type=Path)
     parser.add_argument('--station-registry', action='store_true',
-                        help='build the experimental station registry service for isolated verification')
+                        help='include the Go station registry as in the installation packages')
     options = parser.parse_args()
     print(build(options.platform, options.output, options.notices, station_registry=options.station_registry))

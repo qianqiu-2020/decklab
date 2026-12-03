@@ -31,7 +31,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: native/mcp-gateway/go.mod
-          cache-dependency-path: native/mcp-gateway/go.sum
+          cache-dependency-path: native/mcp-gateway/registry-slice.sum
       - name: Check out the pinned terminal dependency
         uses: actions/checkout@v4
         with:

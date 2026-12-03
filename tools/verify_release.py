@@ -23,7 +23,7 @@ from tools.collect_linux_mcp_notices import verify as verify_linux_notices
 from tools.install_components import executor_metadata, tree_inventory
 from tools.package_flash_loaders import publish as inspect_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, SOURCES, check_target_scripts
-from tools.build_native_gateway import verify_gateway
+from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway
 from tools.build_terminal_worker import (check_windows_worker_source, check_worker_provenance,
                                          terminal_source_digests, verify_worker)
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, validate as inspect_desktop_runtime
@@ -181,13 +181,17 @@ def inspect_edition(resources):
     return 'community'
 
 
-def check_windows_receipt(path, version, digest, edition, *, terminal_sources=None, windows_terminal_manifest=None):
+def check_windows_receipt(path, version, digest, edition, *, terminal_sources=None, windows_terminal_manifest=None,
+                          station_registry=False):
     report = json.loads(Path(path).read_text(encoding='utf-8'))
     if (not isinstance(report, dict) or report.get('schema') != 1 or report.get('version') != version
             or report.get('sha256') != digest or report.get('edition') != edition
             or not all(type(report.get(key)) is int and report[key] > 0
                        for key in ('bundle_files', 'distribution_notice_sets'))):
         raise ValueError('Windows installed-file verification does not match the exact installer and edition')
+    if station_registry and (report.get('native_gateway_station_registry') is not True
+                             or not re.fullmatch(r'[0-9a-f]{64}', str(report.get('native_gateway_sources_sha256')))):
+        raise ValueError('Windows installed-file verification lacks the Go station registry build')
     if version_key(version) >= (1, 19, 111):
         if any(report.get(key) != expected for key, expected in markdown_receipt(VENDOR).items()):
             raise ValueError('Windows installed-file verification lacks matching Markdown browser bundle and notices')
@@ -280,7 +284,7 @@ def check_linux_go_payload(root, packages):
 
 
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
-                           terminal_sources=None, terminal_manifests=None):
+                           terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -336,7 +340,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         if terminal_sources is not None:
             check_linux_go_payload(root, (package, addon) if addon else (package,))
         inspect_platform_tools(code / 'platform-tools')
-        gateway = verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway')
+        gateway = verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway',
+                                 station_registry=station_registry)
         if native_sources is not None:
             native_sources[profile] = (gateway.get('source') or {}).get('sha256')
         inspect_desktop_runtime(code / 'mcp-runtime' / DESKTOP_RUNTIME, 'linux-amd64')
@@ -471,7 +476,8 @@ def check_windows_sdk(archive, station_manifest, complete_manifest):
 
 def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
                        native_sources=None, windows_sdk_manifest=None, terminal_sources=None,
-                       windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None):
+                       windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None,
+                       station_registry=PACKAGE_STATION_REGISTRY):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -484,13 +490,14 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         if platform == 'linux':
             result = inspect_linux_packages(station, version, edition, desktop, collect_sources=station_sources is not None,
                                             native_sources=native_sources, terminal_sources=terminal_sources,
-                                            terminal_manifests=terminal_manifests)
+                                            terminal_manifests=terminal_manifests, station_registry=station_registry)
             if station_sources is not None:
                 station_sources.update(result)
         else:
             report = check_windows_receipt(station.with_name(STATION_RECEIPT), version,
                                            files['windows-station']['sha256'], edition, terminal_sources=terminal_sources,
-                                           windows_terminal_manifest=windows_terminal_manifest)
+                                           windows_terminal_manifest=windows_terminal_manifest,
+                                           station_registry=station_registry)
             if (windows_terminal_files is not None
                     and report.get('terminal_worker', {}).get('files') != windows_terminal_files):
                 raise ValueError('Windows complete and station packages use different terminal worker files')
@@ -587,7 +594,8 @@ def inspect_release(directory, version, require_components=False, require_center
         if installer.read(2) != b'MZ':
             raise ValueError('installer is not a Windows executable')
     report = check_windows_receipt(directory / windows_receipt, version, digest, 'community',
-                                   terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest)
+                                   terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
+                                   station_registry=PACKAGE_STATION_REGISTRY)
     if report.get('profile', 'complete') != 'complete':
         raise ValueError('Expected Windows complete installer receipt')
 

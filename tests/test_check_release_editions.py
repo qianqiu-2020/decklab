@@ -172,11 +172,20 @@ class ReleaseEditionTests(unittest.TestCase):
             pinned = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
             expected = gateway_source_inputs(root)['sha256']
             recipe = root / 'tools/build_native_gateway.py'
+            recipe.write_text(recipe.read_text() + 'PACKAGE_STATION_REGISTRY = True\n')
+            (root / 'native/mcp-gateway/registry-slice.mod').write_text('module example.test/station\n')
+            (root / 'native/mcp-gateway/registry-slice.sum').write_text('')
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*commit, 'packaged registry fixture'], check=True)
+            tagged = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            expected_tagged = gateway_source_inputs(root, station_registry=True)['sha256']
             recipe.write_text('old build recipe without source inventory\n')
             subprocess.run([*git, 'add', '.'], check=True)
             subprocess.run([*commit, 'legacy recipe fixture'], check=True)
             self.assertNotEqual(gateway_source_inputs(root)['sha256'], expected)
             self.assertEqual(public_native_gateway(root, pinned), expected)
+            self.assertEqual(public_native_gateway(root, pinned, with_build_mode=True), (expected, False))
+            self.assertEqual(public_native_gateway(root, tagged, with_build_mode=True), (expected_tagged, True))
             self.assertIsNone(public_native_gateway(root, 'HEAD'))
 
     def test_exact_installed_source_rows_reject_a_missing_windows_file_even_when_aggregates_match(self):

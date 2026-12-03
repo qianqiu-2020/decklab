@@ -12,6 +12,7 @@ COMPONENTS = {
                     'decklab_fleet/ui/index.html', 'decklab_fleet/ui/style.css', 'decklab_fleet/ui/app.js',
                     'tools/build_fleet_center.py', 'LICENSE', 'NOTICE'),
     'mcp-gateway': ('native/mcp-gateway/go.mod', 'native/mcp-gateway/go.sum',
+                   'native/mcp-gateway/registry-slice.mod', 'native/mcp-gateway/registry-slice.sum',
                    'native/mcp-gateway/main.go', 'native/mcp-gateway/main_test.go',
                    'tools/build_native_gateway.py'),
 }

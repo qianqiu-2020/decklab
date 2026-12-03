@@ -288,12 +288,12 @@ if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
     $gatewayNotices = Join-Path $bundle 'third-party\mcp-gateway'
     if ($NativeGateway) {
         $preparedNotices = Join-Path (Split-Path -Parent $NativeGateway) 'third-party\mcp-gateway'
-        & $python -c 'import sys; from tools.build_native_gateway import verify_gateway; verify_gateway(sys.argv[1], sys.argv[2], sys.argv[3], require_current_source=True)' $NativeGateway windows-amd64 $preparedNotices
+        & $python -c 'import sys; from tools.build_native_gateway import PACKAGE_STATION_REGISTRY, verify_gateway; verify_gateway(sys.argv[1], sys.argv[2], sys.argv[3], require_current_source=True, station_registry=PACKAGE_STATION_REGISTRY)' $NativeGateway windows-amd64 $preparedNotices
         if ($LASTEXITCODE -ne 0) { throw 'Cross-built MCP gateway validation failed.' }
         Copy-Item -LiteralPath $NativeGateway -Destination $gateway
         Copy-Item -Recurse -LiteralPath $preparedNotices -Destination $gatewayNotices
     } else {
-        & $python tools/build_native_gateway.py --platform windows-amd64 --output $gateway
+        & $python tools/build_native_gateway.py --platform windows-amd64 --output $gateway --station-registry
         if ($LASTEXITCODE -ne 0) { throw 'MCP gateway build failed.' }
     }
     if (-not $CoreOnly) {

@@ -12,6 +12,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache: false
       - name: Validate version tag
         run: python3 tools/check_release_tag.py "$GITHUB_REF_NAME"
       - name: Download the exact commit's accepted packages
