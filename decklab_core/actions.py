@@ -67,7 +67,8 @@ class DeviceActions:
                               'code': 'forbidden' if status == 403 else 'session-controlled',
                               'terminal_state': terminal.metadata() if isinstance(terminal, SharedTerminal) else {}})
 
-    def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None):
+    def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None,
+                registry_wait_outside_maintenance=False):
         from .board_ownership import ownership_for
         ownership = ownership_for(self.manager)
         if ownership is None or not isinstance(payload, dict):
@@ -76,7 +77,10 @@ class DeviceActions:
         try:
             with ownership.scope(actor, client, payload.get('execution_lease')):
                 if action not in ('operation-cancel', 'session-close', 'input-release'):
-                    ownership.check(device.serial, actor, client)
+                    if registry_wait_outside_maintenance:
+                        ownership.check(device.serial, actor, client, registry_wait_outside_maintenance=True)
+                    else:
+                        ownership.check(device.serial, actor, client)
                 return self._execute(action, payload, device, actor, on_stage, recovery_boot)
         except TransactionError as error:
             return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})

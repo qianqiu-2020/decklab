@@ -75,12 +75,14 @@ class BoardOwnershipTests(unittest.TestCase):
         with self.store.lock, self.store.db:
             self.store.db.execute('UPDATE board_input_owners SET expires=0')
 
-    def send_via_handler(self, registry, proof=None):
+    def send_via_handler(self, registry, proof=None, *, expected_connection=True):
         registry.thread = threading.get_ident()
         http = MemoryHTTP(self.manager)
         http.actor = 'web'
-        payload = {'key': self.device.key, 'connection_id': self.device.connection_id,
+        payload = {'key': self.device.key, 'serial': self.device.serial,
                    'sid': 'serial', 'client_id': 'terminal-fixture', 'data': 'echo fixture\r'}
+        if expected_connection:
+            payload['connection_id'] = self.device.connection_id
         if proof is not None:
             payload['execution_lease'] = proof
         request = Request('http://fixture.invalid/api/session-send', json.dumps(payload).encode(), method='POST')
@@ -91,6 +93,12 @@ class BoardOwnershipTests(unittest.TestCase):
         return 200, json.load(result)
 
     def test_uart_preflight_waiting_for_registry_lets_another_board_finish(self):
+        self.assert_uart_preflight_waiting_for_registry_lets_another_board_finish(expected_connection=True)
+
+    def test_browser_uart_preflight_waiting_for_registry_lets_another_board_finish(self):
+        self.assert_uart_preflight_waiting_for_registry_lets_another_board_finish(expected_connection=False)
+
+    def assert_uart_preflight_waiting_for_registry_lets_another_board_finish(self, *, expected_connection):
         maintenance = self.owner.maintenance
         committed, finish = threading.Event(), threading.Event()
         registry = ObservedRegistry(self.store.lock, maintenance._lock)
@@ -107,7 +115,7 @@ class BoardOwnershipTests(unittest.TestCase):
             try:
                 self.assertTrue(committed.wait(2))
                 with self.store.lock:
-                    pending = callers.submit(self.send_via_handler, registry)
+                    pending = callers.submit(self.send_via_handler, registry, expected_connection=expected_connection)
                     self.assertTrue(registry.waiting.wait(2))
                     self.assertFalse(registry.wait_owned_maintenance)
                     finish.set()
@@ -119,6 +127,41 @@ class BoardOwnershipTests(unittest.TestCase):
         write.assert_called_once_with('echo fixture\r')
         for serial in ('BOARD-A', 'BOARD-B'):
             self.assertEqual([row['action'] for row in self.store.events(serial)], ['session-send'])
+
+    def test_browser_uart_preflight_observes_lease_claimed_during_registry_wait(self):
+        registry = ObservedRegistry(self.store.lock, self.owner.maintenance._lock)
+        with (ThreadPoolExecutor(max_workers=1) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch.object(self.device, '_write') as write):
+            with self.store.lock:
+                pending = callers.submit(self.send_via_handler, registry, expected_connection=False)
+                self.assertTrue(registry.waiting.wait(2))
+                self.assertFalse(registry.wait_owned_maintenance)
+                self.claim()
+            status, denied = pending.result(2)
+        self.assertEqual((status, denied['code']), (423, 'input-owned'))
+        write.assert_not_called()
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events('BOARD-A')])
+
+    def test_other_terminal_inputs_use_regular_ownership_check(self):
+        for sid, actor, status in (('ssh-fixture', 'web', 404), ('adb-fixture', 'web', 404),
+                                   ('serial', 'agent-fixture', 200)):
+            with self.subTest(sid=sid, actor=actor), \
+                    mock.patch.object(self.owner, 'check', wraps=self.owner.check) as check, \
+                    mock.patch.object(self.device, '_write', return_value=(True, '')):
+                http = MemoryHTTP(self.manager)
+                http.actor = actor
+                request = Request('http://fixture.invalid/api/session-send',
+                                  json.dumps({'key': self.device.key, 'serial': self.device.serial, 'sid': sid,
+                                              'actor': actor, 'client_id': 'terminal-fixture', 'data': 'echo fixture\r'
+                                              }).encode(), method='POST')
+                if status == 200:
+                    self.assertTrue(json.load(http(request))['ok'])
+                else:
+                    with self.assertRaises(HTTPError) as denied:
+                        http(request)
+                    self.assertEqual(denied.exception.code, status)
+                client = 'terminal-fixture' if actor == 'web' else ''
+                self.assertEqual(check.call_args_list[0], mock.call(self.device.serial, actor, client))
 
     def test_uart_preflight_rechecks_expired_owner_after_registry_wait(self):
         proof = self.owner.claim('BOARD-A', 'web', 'terminal-fixture')['execution_lease']

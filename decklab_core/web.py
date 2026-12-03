@@ -878,6 +878,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     result = actions.execute(route.removeprefix('/api/'), payload, d, actor)
             except TransactionError as error:
                 return self._json(error.status, {'error': str(error), 'code': error.code})
+        elif actor == 'web' and route == '/api/session-send' and payload.get('sid') == 'serial':
+            # Ordinary browser UART input has no explicit attachment generation.
+            result = actions.execute('session-send', payload, d, actor, registry_wait_outside_maintenance=True)
         else:
             result = actions.execute(route.removeprefix('/api/'), payload, d, actor)
         return self._json(result.status, result.payload)
