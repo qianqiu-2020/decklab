@@ -183,9 +183,10 @@
                 renderTeamCase();
         }
         let visualCatalog = null;
-        let visualTimer;
-        let visualId = '', visualArchive = '', visualBusy = false, visualView = false;
-        let historyRuns = [];
+        let visualArchive = '', visualView = false;
+        let visualFocus = null, visualLatest = null;
+        const visualHistory = { open: false, busy: false, rows: [], next: '', status: '' };
+        const visualRunBusy = () => !!(visualLatest?.busy || visualFocus?.busy || visualFocus?.reading);
         // Older shells already render these sections. Adopt their position without needing new asset routes.
         function viewMount(id, legacy, section = $('board-tests-visual')) {
             const existing = section.querySelector('#' + id);
@@ -203,6 +204,7 @@
         const visualEditorHost = viewMount('board-tests-visual-editor-host', '#board-tests-visual-editor');
         const visualDefinitionHost = viewMount('board-tests-visual-details', '#board-tests-visual-definition');
         const loginHost = viewMount('board-tests-visual-feedback', '#board-tests-visual-camera-field, #board-tests-visual-login, #board-tests-visual-status, #board-tests-visual-copy-run');
+        const visualHistoryHost = viewMount('board-tests-visual-history-host', '#board-tests-visual-history-panel');
         const visualResults = $('board-tests-visual-results');
         const teamSection = $('board-tests-team');
         const teamControlsHost = viewMount('board-tests-team-controls', '#board-tests-team-search', teamSection);
@@ -217,14 +219,16 @@
         let loginUser = '', loginMcp = false, loginOpen = false, loginStatus = '';
         let loginPassword = null;
         let visualEditor = null, visualSavePending = false;
-        const visualHistory = $('board-tests-visual-history-panel'), historyList = $('board-tests-visual-history-list');
-        const historyStatus = $('board-tests-visual-history-status'), historyMore = $('board-tests-visual-history-more');
         let historyRequest = 0, catalogRequest = 0;
         let loginAccount, loginPending = false, loginRequest = 0;
         function selectSource(source) {
             teamView = source === true;
             visualView = source === 'visual';
-            window.clearTimeout(visualTimer);
+            if (!visualView) {
+                stopVisualReads();
+                historyRequest++;
+                visualHistory.busy = false;
+            }
             teamSection.hidden = !teamView;
             $('titanx-setup-open').hidden = !teamView;
             $('board-tests-local').hidden = teamView || visualView;
@@ -242,8 +246,11 @@
                 loadTeam(team.page);
             else
                 teamRequest++;
-            if (visualView)
+            if (visualView) {
                 loadVisual();
+                if (visualHistory.open)
+                    loadVisualHistory();
+            }
         }
         const combinedVisual = () => visualStage === 'post-setup';
         const usesLogin = () => visualStage === 'login' || combinedVisual();
@@ -288,6 +295,12 @@
             else
                 clearLoginPassword();
         }
+        function canLaunchVisual() {
+            const cases = visualSelection();
+            return !!(!visualRunBusy() && selected?.connectionId &&
+                (cases.some(entry => entry.id === visualCaseId) || cases.some(entry => !entry.custom)) &&
+                (!usesLogin() || (loginAccount?.password_saved && !loginPending)));
+        }
         function renderVisualControls() {
             const cases = visualSelection();
             const item = cases.find(entry => entry.id === visualCaseId);
@@ -296,8 +309,7 @@
                 visualCamera = false;
             const login = usesLogin();
             const connected = Boolean(selected?.connectionId);
-            const canRun = !visualBusy && connected && Boolean(item || cases.some(entry => !entry.custom)) &&
-                (!login || Boolean(loginAccount?.password_saved && !loginPending));
+            const visualBusy = visualRunBusy();
             const loginLocked = loginPending || visualBusy || !connected;
             const savedPassword = Boolean(loginAccount?.password_saved);
             mount(h('div', { class: 'board-tests-form board-tests-visual-controls' }, h('label', { class: 'ft-field' }, '阶段', h('select', { id: 'board-tests-visual-stage', value: visualStage,
@@ -305,9 +317,10 @@
                 disabled: visualBusy || combinedVisual(), onChange: (event) => {
                     visualCaseId = event.currentTarget.value;
                     renderVisualControls();
-                } }, visualOptions(cases).map(({ id, title }) => h('option', { key: id, value: id }, title)))), h('button', { type: 'button', id: 'board-tests-visual-run', class: 'pri', disabled: !canRun, onClick: launchVisual }, '运行图形用例'), h('button', { type: 'button', id: 'board-tests-visual-archive', hidden: !visualArchive, onClick: openVisualArchive }, '查看会话归档')), launchHost);
+                } }, visualOptions(cases).map(({ id, title }) => h('option', { key: id, value: id }, title)))), h('button', { type: 'button', id: 'board-tests-visual-run', class: 'pri', disabled: !canLaunchVisual(), onClick: launchVisual }, '运行图形用例'), h('button', { type: 'button', id: 'board-tests-visual-archive', hidden: !visualArchive, onClick: openVisualArchive }, '查看会话归档')), launchHost);
             mount(h('div', { class: 'board-tests-sources', role: 'group', 'aria-label': '管理图形用例' }, h('button', { type: 'button', id: 'board-tests-visual-create', disabled: visualSavePending,
-                onClick: () => openVisualEditor() }, '新建用例'), h('button', { type: 'button', id: 'board-tests-visual-history', onClick: toggleVisualHistory }, '执行记录'), h('button', { type: 'button', id: 'board-tests-visual-reload', onClick: () => loadVisual(undefined, false) }, '刷新目录')), visualManagementHost);
+                onClick: () => openVisualEditor() }, '新建用例'), h('button', { type: 'button', id: 'board-tests-visual-history', 'aria-expanded': visualHistory.open,
+                'aria-controls': 'board-tests-visual-history-panel', onClick: toggleVisualHistory }, '执行记录'), h('button', { type: 'button', id: 'board-tests-visual-reload', onClick: () => loadVisual(undefined, false) }, '刷新目录')), visualManagementHost);
             mount(h('details', { id: 'board-tests-visual-definition', hidden: !item, open: definitionOpen,
                 onToggle: (event) => { definitionOpen = event.currentTarget.open; } }, h('summary', null, '用例详情'), h('p', { id: 'board-tests-visual-steps' }, item?.steps), h('p', { id: 'board-tests-visual-assertion' }, item?.assertion), h('button', { type: 'button', id: 'board-tests-visual-edit', disabled: visualSavePending, onClick: () => openVisualEditor(item) }, item?.custom ? '修改用例' : '复制为自定义用例')), visualDefinitionHost);
             mount(h(Fragment, null, h('label', { id: 'board-tests-visual-camera-field', class: 'ft-check', hidden: !usesCamera }, h('input', { id: 'board-tests-visual-camera', type: 'checkbox', checked: visualCamera, disabled: visualBusy,
@@ -339,7 +352,7 @@
             clearLoginPassword();
         }
         async function updateLoginAccount(action, username = loginUser.trim(), password = '', allowMcp = loginMcp) {
-            if (!usesLogin() || !selected?.connectionId || loginPending || action && visualBusy)
+            if (!usesLogin() || !selected?.connectionId || loginPending || action && visualRunBusy())
                 return;
             const gen = sequence, request = ++loginRequest;
             const path = '/api/visual-login-account';
@@ -375,14 +388,16 @@
                 if (!current(gen) || !visualView || request !== catalogRequest)
                     return;
                 visualCatalog = data;
-                if (!visualId)
+                if (!visualFocus)
                     visualStatus = data.cases.length ? '' : '工位尚未载入图形用例目录';
                 populateVisual(preferred);
                 if (usesLogin() && !loginPending)
                     await updateLoginAccount();
-                if (visualId && refreshRun) {
-                    window.clearTimeout(visualTimer);
-                    await followVisual();
+                if (refreshRun) {
+                    if (visualFocus)
+                        void followVisual(visualFocus);
+                    if (visualLatest && visualLatest !== visualFocus && visualLatest.busy)
+                        void followVisual(visualLatest);
                 }
             }
             catch (error) {
@@ -463,10 +478,10 @@
                 }
                 else {
                     closeVisualEditor();
-                    if (!visualBusy)
+                    if (!visualRunBusy())
                         visualStage = 'desktop';
-                    await loadVisual(visualBusy ? undefined : entry.id, false);
-                    if (current(gen) && visualView && !visualBusy && visualCaseId === entry.id) {
+                    await loadVisual(visualRunBusy() ? undefined : entry.id, false);
+                    if (current(gen) && visualView && !visualRunBusy() && visualCaseId === entry.id) {
                         definitionOpen = true;
                         renderVisualControls();
                     }
@@ -487,48 +502,63 @@
             }
         }
         function pickVisualRun(id) {
-            window.clearTimeout(visualTimer);
-            visualId = id;
-            followVisual();
+            if (visualFocus?.id === id) {
+                void followVisual(visualFocus);
+                return;
+            }
+            if (visualFocus && visualFocus !== visualLatest)
+                window.clearTimeout(visualFocus.timer);
+            visualFocus = visualLatest?.id === id ? visualLatest : { id, busy: false };
+            paintVisual();
+            void followVisual(visualFocus);
         }
         function paintVisualHistory() {
             const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' });
-            mount(h(Fragment, null, historyRuns.map(run => h('li', { key: run.run_id }, h('button', { type: 'button', onClick: () => pickVisualRun(run.run_id) }, run.title), h('p', null, [date.format(run.created * 1000), states[run.state], run.completed + ' / ' + run.total,
+            mount(h('section', { id: 'board-tests-visual-history-panel', 'aria-label': '图形用例执行记录', hidden: !visualHistory.open,
+                'aria-busy': visualHistory.busy }, h('p', { id: 'board-tests-visual-history-status', role: 'status' }, visualHistory.status), visualLatest && visualFocus !== visualLatest && h('button', { id: 'board-tests-visual-history-live', type: 'button',
+                onClick: () => { if (visualLatest)
+                    pickVisualRun(visualLatest.id); } }, '查看本次运行'), h('ul', { id: 'board-tests-visual-history-list', class: 'board-tests-team-list' }, visualHistory.rows.map(run => h('li', { key: run.run_id }, h('button', { type: 'button', 'aria-current': visualFocus?.id === run.run_id ? 'true' : undefined,
+                onClick: () => pickVisualRun(run.run_id) }, run.title), h('p', null, [date.format(run.created * 1000), states[run.state], run.completed + ' / ' + run.total,
                 ...Object.entries(verdicts).filter(([key]) => run.verdicts[key])
-                    .map(([key, label]) => label + ' ' + run.verdicts[key])].filter(Boolean).join(' · '))))), historyList);
+                    .map(([key, label]) => label + ' ' + run.verdicts[key])].filter(Boolean).join(' · '))))), h('button', { id: 'board-tests-visual-history-more', type: 'button', value: visualHistory.next,
+                hidden: !visualHistory.next, disabled: visualHistory.busy, onClick: () => loadVisualHistory(visualHistory.next) }, '更早的记录')), visualHistoryHost);
         }
         async function loadVisualHistory(before = '') {
             const gen = sequence, request = ++historyRequest;
             if (!before) {
-                historyRuns = [];
-                paintVisualHistory();
+                visualHistory.rows = [];
+                visualHistory.next = '';
             }
-            historyMore.disabled = true;
-            historyStatus.textContent = '正在读取执行记录…';
-            const active = () => current(gen) && visualView && !visualHistory.hidden && request === historyRequest;
+            visualHistory.busy = true;
+            visualHistory.status = '正在读取执行记录…';
+            paintVisualHistory();
+            const active = () => current(gen) && visualView && visualHistory.open && request === historyRequest;
             try {
                 const data = await client.request('/api/visual-case-run?' +
                     new URLSearchParams({ serial: selected.serial, before }));
                 if (!active())
                     return;
-                historyStatus.textContent = data.runs.length ? '' : '这块板还没有图形用例执行记录。';
-                historyRuns = historyRuns.concat(data.runs);
-                paintVisualHistory();
-                historyMore.hidden = !data.next;
-                historyMore.value = data.next;
+                const seen = new Map(visualHistory.rows.map(run => [run.run_id, run]));
+                for (const run of data.runs)
+                    seen.set(run.run_id, run);
+                visualHistory.rows = [...seen.values()];
+                visualHistory.status = visualHistory.rows.length ? '' : '这块板还没有图形用例执行记录。';
+                visualHistory.next = data.next === before ? '' : data.next;
             }
             catch (error) {
                 if (active())
-                    historyStatus.textContent = failure(error).message;
+                    visualHistory.status = failure(error).message;
             }
             finally {
-                if (active())
-                    historyMore.disabled = false;
+                if (active()) {
+                    visualHistory.busy = false;
+                    paintVisualHistory();
+                }
             }
         }
         async function replayVisual(runId, caseId) {
             const gen = sequence;
-            const active = () => current(gen) && visualView && runId === visualId;
+            const active = () => current(gen) && visualView && runId === visualFocus?.id;
             try {
                 const agent = global.DeckLabDeviceAgent;
                 if (!agent)
@@ -537,8 +567,9 @@
             }
             catch (error) {
                 if (active()) {
-                    visualStatus = failure(error).message;
-                    renderVisualControls();
+                    if (visualFocus)
+                        visualFocus.problem = failure(error).message;
+                    paintVisual();
                 }
             }
         }
@@ -553,93 +584,140 @@
                 return h(Fragment, { key: before }, index ? ' · ' : null, h('a', { href: '/api/visual-case-screenshot?' + params, target: '_blank', rel: 'noopener' }, label));
             })) : null;
         }
-        function paintVisual(run) {
-            visualBusy = run.state === 'running';
-            visualArchive = run.results.some(row => row.turn_id) ? run.run_id : '';
-            if (visualCopyId !== run.run_id)
+        function stopVisualReads() {
+            window.clearTimeout(visualFocus?.timer);
+            window.clearTimeout(visualLatest?.timer);
+        }
+        function paintVisual() {
+            const run = visualFocus?.data;
+            const running = run?.state === 'running' || run?.state === 'queued';
+            visualArchive = run?.results.some(row => row.turn_id) ? run.run_id : '';
+            const runId = run?.run_id || '';
+            if (visualCopyId !== runId)
                 visualCopyLabel = '复制运行编号';
-            visualCopyId = run.run_id;
-            const stage = visualBusy && run.stage === 'post-setup'
-                ? run.login?.desktop_handoff ? '桌面用例' : '登录与锁屏' : '';
-            visualStatus = [states[run.state], stage, run.media?.state === 'preparing' ? '正在准备媒体样例' : '',
-                run.results.length + ' / ' + run.cases.length,
-                run.error, run.release_identity?.error, run.lease_released === false ? '请核对原板卡占用' : '']
-                .filter(Boolean).join(' · ');
+            visualCopyId = runId;
+            if (visualFocus) {
+                const stage = running && run.stage === 'post-setup' ? run.login?.desktop_handoff ? '桌面用例' : '登录与锁屏' : '';
+                visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
+                    run.media?.state === 'preparing' ? '正在准备媒体样例' : '', run.results.length + ' / ' + run.cases.length,
+                    run.error, run.release_identity?.error, run.lease_released === false ? '请核对原板卡占用' : '']
+                    .filter(Boolean).join(' · ') : '正在读取执行记录…');
+            }
             renderVisualControls();
+            paintVisualHistory();
+            if (!run) {
+                mount(null, visualResults);
+                return;
+            }
             const rows = new Map(run.results.map(row => [row.id, row]));
             // An update for the same run keeps the user's expanded result and focus.
             mount(h(Fragment, null, run.cases.map(item => {
                 const row = rows.get(item.id);
                 const state = row ? verdicts[row.verdict] : run.current_case === item.id ? '运行中'
-                    : run.stopped_at === item.id ? '执行中断' : visualBusy ? '等待执行' : '未执行';
+                    : run.stopped_at === item.id ? '执行中断' : running ? '等待执行' : '未执行';
                 const { provider, transport } = row?.desktop_connection || {};
                 return h('li', { key: run.run_id + '/' + item.id }, h('details', null, h('summary', null, item.title + ' · ' + state), h('p', null, row?.answer || item.requirement || item.assertion), provider && h('p', null, [provider.toUpperCase(),
                     transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')), (row?.turn_id || row?.screenshot || row?.input_observations?.length) ?
                     h('button', { type: 'button', onClick: () => replayVisual(run.run_id, item.id) }, '查看执行回放') : null, caseScreenshots(run.run_id, item.id, row)));
             })), visualResults);
         }
-        async function followVisual() {
-            const gen = sequence, id = visualId;
+        function watching(observation, gen) {
+            return current(gen) && visualView && (observation === visualFocus || observation === visualLatest);
+        }
+        function updateVisualRun(observation, run) {
+            if (run.run_id !== observation.id)
+                throw new Error('任务响应与请求不匹配');
+            observation.data = run;
+            observation.problem = '';
+            observation.uncertain = false;
+            observation.busy = run.state === 'running' || run.state === 'queued';
+        }
+        async function followVisual(observation) {
+            const gen = sequence;
+            if (!watching(observation, gen) || observation.starting || observation.reading)
+                return;
+            window.clearTimeout(observation.timer);
+            observation.reading = true;
+            paintVisual();
+            let delay = 1500;
             try {
-                const run = await client.request('/api/visual-case-run?' + new URLSearchParams({ run_id: id }));
-                if (!current(gen) || !visualView || id !== visualId)
-                    return;
-                paintVisual(run);
-                if (visualBusy)
-                    visualTimer = global.setTimeout(followVisual, 1500);
+                const run = await client.request('/api/visual-case-run?' + new URLSearchParams({ run_id: observation.id }));
+                if (watching(observation, gen))
+                    updateVisualRun(observation, run);
             }
             catch (error) {
-                if (!current(gen) || !visualView || id !== visualId)
-                    return;
-                visualStatus = failure(error).message;
-                renderVisualControls();
-                if (visualBusy && ![401, 403, 404].includes(failure(error).status))
-                    visualTimer = global.setTimeout(followVisual, 2000);
+                if (watching(observation, gen)) {
+                    const result = failure(error);
+                    observation.problem = result.message;
+                    if ([401, 403, 404].includes(result.status)) {
+                        if (!observation.uncertain && !observation.data)
+                            observation.busy = false;
+                        delay = 0;
+                    }
+                    else
+                        delay = 2000;
+                }
+            }
+            finally {
+                observation.reading = false;
+                if (watching(observation, gen)) {
+                    paintVisual();
+                    if (observation.busy && delay)
+                        observation.timer = global.setTimeout(() => followVisual(observation), delay);
+                }
             }
         }
         function toggleVisualHistory() {
-            visualHistory.hidden = !visualHistory.hidden;
-            if (!visualHistory.hidden)
+            visualHistory.open = !visualHistory.open;
+            if (visualHistory.open)
                 loadVisualHistory();
+            else {
+                historyRequest++;
+                visualHistory.busy = false;
+                paintVisualHistory();
+            }
+            renderVisualControls();
         }
-        historyMore.onclick = () => loadVisualHistory(historyMore.value);
         async function launchVisual() {
-            if (visualBusy || !visualCatalog)
+            if (!canLaunchVisual() || !visualCatalog)
                 return;
             const gen = sequence;
             const id = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
             const request = { ...scope(), run_id: id, revision: visualCatalog.revision, stage: visualStage,
                 case_id: visualCaseId || null, camera_test_card: visualCamera };
-            visualId = id;
-            visualBusy = true;
-            visualCopyId = '';
-            visualCopyLabel = '复制运行编号';
-            renderVisualControls();
+            stopVisualReads();
+            const observation = { id, busy: true, starting: true };
+            visualLatest = visualFocus = observation;
+            paintVisual();
             try {
                 global.sessionStorage.setItem('decklab-visual-run:' + selected.serial, id);
             }
             catch (_) { }
             try {
                 const run = await client.request('/api/visual-case-run', request);
-                if (!current(gen) || !visualView || id !== visualId)
-                    return;
-                paintVisual(run);
+                if (current(gen) && visualLatest === observation)
+                    updateVisualRun(observation, run);
             }
             catch (cause) {
-                if (!current(gen) || !visualView || id !== visualId)
+                if (!current(gen) || visualLatest !== observation)
                     return;
                 const error = failure(cause);
-                visualStatus = error.message;
+                observation.problem = error.message;
                 if (error.status >= 400 && error.status < 500) {
-                    if (error.status === 409)
+                    observation.busy = false;
+                    if (error.status === 409 && visualView)
                         loadVisual(undefined, false);
-                    visualBusy = false;
-                    renderVisualControls();
                     return;
                 }
-                renderVisualControls();
+                observation.uncertain = true;
             }
-            await followVisual();
+            finally {
+                observation.starting = false;
+                if (watching(observation, gen))
+                    paintVisual();
+            }
+            if (observation.busy)
+                await followVisual(observation);
         }
         function renderTeamBrowser() {
             mount(h('form', { id: 'board-tests-team-search', class: 'team-search', onSubmit: (event) => {
@@ -1129,13 +1207,11 @@
                 return;
             selected = board;
             const gen = ++sequence;
-            visualId = '';
+            stopVisualReads();
+            visualFocus = visualLatest = null;
             visualArchive = '';
-            visualBusy = false;
             visualCatalog = null;
-            visualHistory.hidden = true;
-            historyMore.hidden = true;
-            historyRuns = [];
+            Object.assign(visualHistory, { open: false, busy: false, rows: [], next: '', status: '' });
             paintVisualHistory();
             closeVisualEditor();
             visualCopyId = '';
@@ -1147,7 +1223,9 @@
             renderVisualControls();
             mount(null, visualResults);
             try {
-                visualId = global.sessionStorage.getItem('decklab-visual-run:' + selected.serial) || '';
+                const id = global.sessionStorage.getItem('decklab-visual-run:' + selected.serial);
+                if (id)
+                    visualLatest = visualFocus = { id, busy: true };
             }
             catch (_) { }
             const retry = existing ? null : linkedRetry(selected.serial);
@@ -1224,7 +1302,7 @@
             if (!dialog.open) {
                 sequence++;
                 window.clearTimeout(timer);
-                window.clearTimeout(visualTimer);
+                stopVisualReads();
                 clearLoginPassword();
                 closeVisualEditor();
                 resetInspector();

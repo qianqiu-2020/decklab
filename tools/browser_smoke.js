@@ -414,7 +414,8 @@ let chrome, ws;
     return;
   }
   const visualEditorOnly = process.argv.includes('--visual-editor-only');
-  if (visualEditorOnly || process.argv.includes('--visual-launch-only')) {
+  const visualHistoryOnly = process.argv.includes('--visual-history-only');
+  if (visualEditorOnly || visualHistoryOnly || process.argv.includes('--visual-launch-only')) {
     const until = async (test, label) => {
       for (let step = 0; step < 100; step++) {
         if (await test()) return;
@@ -423,7 +424,8 @@ let chrome, ws;
       throw new Error('Timed out: ' + label);
     };
     const {key, serial, connection_id:connection} = fixtures[0];
-    const test = visualEditorOnly ? require('./browser_visual_editor') : require('./browser_visual_launch');
+    const test = visualEditorOnly ? require('./browser_visual_editor') : visualHistoryOnly
+      ? require('./browser_visual_history') : require('./browser_visual_launch');
     const result = await test({evaluate, rpc, until, boardKey:key, serial, connection});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));

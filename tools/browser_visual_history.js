@@ -1,0 +1,107 @@
+'use strict';
+const assert = require('node:assert/strict');
+
+module.exports = async function visualHistory({evaluate, rpc, until, boardKey, serial, connection}) {
+  await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+    const fetch = window.fetch.bind(window);
+    const now = Math.floor(Date.now() / 1000);
+    const screen = {id:'SCREEN',title:'图形画面检查',session:'desktop',steps:'采集截图',assertion:'桌面正常'};
+    const sample = (run_id,title) => ({run_id,title,state:'completed',created:now,completed:1,total:1,verdicts:{PASS:1}});
+    const latestArchive = sample('archive-one','已归档的一组用例');
+    const olderArchive = sample('archive-two','更早的一组用例');
+    const result = {id:screen.id, answer:'该轮已归档', verdict:'PASS', turn_id:'saved-agent-turn',
+      screenshot:{id:'original-final'}, input_observations:[{frame:{id:'original-input'}}],
+      desktop_connection:{provider:'vnc',transport:'usb'}};
+    const fixture = window.visualHistoryFixture = {starts:[], history:[], liveReads:0, complete:false};
+    let liveID;
+    const observed = () => ({run_id:liveID, state:fixture.complete ? 'completed' : 'running',
+      stage:'desktop', cases:[screen], current_case:fixture.complete ? undefined : screen.id,
+      results:fixture.complete ? [{id:screen.id,answer:'本次图形执行已结束',verdict:'PASS'}] : []});
+    window.fetch = (input, options) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      if (url.pathname === '/api/visual-case-catalog')
+        return Promise.resolve(Response.json({revision:'fixture-catalogue',cases:[screen]}));
+      if (url.pathname !== '/api/visual-case-run') return fetch(input, options);
+      if (options?.method === 'POST') {
+        const body = JSON.parse(options.body);
+        fixture.starts.push(body);
+        liveID = body.run_id;
+        return Promise.resolve(Response.json(observed()));
+      }
+      if (url.searchParams.has('serial')) {
+        const query = Object.fromEntries(url.searchParams);
+        fixture.history.push(query);
+        if (!query.before) return Promise.resolve(Response.json({runs:[latestArchive],next:'page-2'}));
+        if (query.before === 'page-2') return new Promise(resolve => {
+          fixture.finishPage = (stale = false) => resolve(Response.json(stale
+            ? {runs:[sample('stale','不应出现的旧页')],next:''}
+            : {runs:[latestArchive,olderArchive],next:'page-3'}));
+        });
+        return Promise.resolve(Response.json({runs:[],next:''}));
+      }
+      const id = url.searchParams.get('run_id');
+      if (id === liveID) { fixture.liveReads++; return Promise.resolve(Response.json(observed())); }
+      if (id === 'archive-one' && !fixture.archiveAttempted) {
+        fixture.archiveAttempted = true;
+        return Promise.resolve(Response.json({error:'模拟读取失败'},{status:503}));
+      }
+      return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[screen],results:[result],lease_released:true}));
+    };
+  })()`});
+  await rpc('Page.reload');
+  const board = '[data-key="' + boardKey + '"]';
+  await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
+  await evaluate(`window.visualNode = name => document.getElementById('board-tests-visual-' + name);
+    document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click(); visualNode('tab').click();`);
+  await until(() => evaluate(`visualNode('run') && !visualNode('run').disabled`), 'ready for visual run');
+  await evaluate(`visualNode('run').click(); visualNode('run').click(); visualNode('history').click();`);
+  await until(() => evaluate(`visualNode('results').textContent.includes('运行中') &&
+    visualNode('history-list').textContent.includes('已归档的一组用例')`), 'live run plus existing archives');
+  const starts = await evaluate(`visualHistoryFixture.starts.map(({key,serial,connection_id,revision,stage,run_id}) =>
+    [key,serial,connection_id,revision,stage,run_id])`);
+  assert.equal(starts.length, 1);
+  assert.deepEqual(starts[0].slice(0,-1), [boardKey,serial,connection,'fixture-catalogue','desktop']);
+  const liveID = starts[0].at(-1);
+
+  await evaluate(`visualNode('history-list').querySelector('button').click();`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('模拟读取失败')`), 'failed history receipt');
+  await evaluate(`visualNode('history-list').querySelector('button').click();`);
+  await until(() => evaluate(`visualNode('results').textContent.includes('该轮已归档')`), 'retried archive selected');
+  assert.equal(await evaluate(`visualNode('run').disabled`), true, 'examining an archive cannot enable a second board run');
+  assert.ok(await evaluate(`visualNode('history-list').querySelector('[aria-current="true"]') &&
+    visualNode('history-live').checkVisibility()`));
+  const screenshots = await evaluate(`[...visualNode('results').querySelectorAll('a')].map(a =>
+    [a.textContent,...new URL(a.href).searchParams.values()])`);
+  assert.deepEqual(screenshots, [['最终截图','archive-one','SCREEN'],['输入前截图 1','archive-one','SCREEN','1']]);
+  await evaluate(`window.archivedCase = visualNode('results').querySelector('details'); archivedCase.open = true;
+    window.readsBefore = visualHistoryFixture.liveReads;`);
+  await until(() => evaluate(`visualHistoryFixture.liveReads > readsBefore`), 'latest run remains observed while an archive is displayed');
+  assert.ok(await evaluate(`archivedCase === visualNode('results').querySelector('details') && archivedCase.open &&
+    visualNode('copy-run').value === 'archive-one'`));
+
+  await evaluate(`visualNode('history-more').click(); visualNode('history-more').click();`);
+  assert.equal(await evaluate(`visualHistoryFixture.history.filter(item=>item.before === 'page-2').length`), 1);
+  await evaluate(`visualNode('history').click(); visualNode('history').click(); visualHistoryFixture.finishPage(true);`);
+  await until(() => evaluate(`visualNode('history-list').querySelectorAll('li').length === 1 && !visualNode('history-more').disabled`),
+    'reopened history ignores previous request');
+  assert.ok(await evaluate(`!visualNode('history-list').textContent.includes('不应出现的旧页')`));
+  await evaluate(`visualNode('history-more').click(); visualHistoryFixture.finishPage();`);
+  await until(() => evaluate(`visualNode('history-list').querySelectorAll('li').length === 2`), 'append older unique history entries');
+  await evaluate(`visualNode('history-more').click();`);
+  await until(() => evaluate(`visualNode('history-more').hidden`), 'pagination reached the end');
+  assert.deepEqual(await evaluate(`[...visualNode('history-list').querySelectorAll('button')].map(button=>button.textContent)`),
+    ['已归档的一组用例','更早的一组用例']);
+  assert.ok(await evaluate(`!visualNode('history-status').textContent.includes('没有图形用例执行记录')`));
+
+  await evaluate(`visualHistoryFixture.complete = true;`);
+  await until(() => evaluate(`!visualNode('run').disabled`), 'active run completes in the background');
+  assert.equal(await evaluate(`visualNode('copy-run').value`), 'archive-one');
+  await evaluate(`visualNode('history-live').click();`);
+  await until(() => evaluate(`visualNode('copy-run').value === '${liveID}' &&
+    visualNode('results').textContent.includes('本次图形执行已结束')`), 'jump back to latest run');
+  assert.equal(await evaluate(`visualHistoryFixture.starts.length`), 1);
+  const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
+  assert.deepEqual(queriedSerials,[serial]);
+  return {archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
+    blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true, return_to_latest:true};
+};
