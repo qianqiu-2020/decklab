@@ -137,6 +137,32 @@ def proxy(base, port, station_port, entry_cert, upstream_ca, upstream_name='stat
 
 
 class StationUpstreamTests(unittest.TestCase):
+    def test_external_fleet_origin_receives_no_owner_credential(self):
+        requests = []
+
+        class Fleet(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                requests.append((self.path, self.headers.get('Authorization'),
+                                 self.headers.get('X-Forwarded-Proto')))
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Bearer realm="DeckLab Fleet"')
+                self.end_headers()
+                self.wfile.write(b'{"error":"bearer-required"}')
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            cert, ca = local_certificate(base / 'entry', ['localhost'])
+            trust = base / 'ca.pem'
+            trust.write_text(ssl.DER_cert_to_PEM_cert(ca))
+            with listening(Fleet, cert) as endpoint:
+                origin = f'https://localhost:{endpoint.server_address[1]}'
+                with self.assertRaisesRegex(CheckError, 'credential challenge'):
+                    StationProbe(origin, trust).access(OWNER)
+            self.assertEqual(requests, [('/api/access', None, None)])
+
     def test_uses_gateway_certificate_name_and_public_host_without_credentials(self):
         requests = []
 

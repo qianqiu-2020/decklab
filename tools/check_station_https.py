@@ -114,14 +114,18 @@ class StationProbe:
         finally:
             conn.close()
 
-    def upstream_access(self):
-        with self.request('/api/access', extra_headers={
-                'Host': urlsplit(self.origin).netloc, 'X-Forwarded-Proto': 'https'}) as response:
+    def credential_challenge(self, extra_headers=()):
+        with self.request('/api/access', extra_headers=extra_headers) as response:
             body = response.read(8193)
             require(len(body) <= 8192, 'Upstream authentication response exceeded the probe limit')
             verify_upstream_challenge(response.status, response.getheader('WWW-Authenticate', ''), body)
 
+    def upstream_access(self):
+        self.credential_challenge({'Host': urlsplit(self.origin).netloc, 'X-Forwarded-Proto': 'https'})
+
     def access(self, owner):
+        # A valid organization certificate also covers an origin routed to Fleet.
+        self.credential_challenge()
         with self.request('/api/access', owner) as response:
             require(response.status == 200, f'Station access API returned HTTP {response.status}')
             access = read_json(response)
