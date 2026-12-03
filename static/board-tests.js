@@ -19,15 +19,24 @@
         // Keep the existing select and native change behavior while updating its options.
         mount(h(Fragment, null, entries.map(entry => h('option', { key: entry.id, value: entry.id }, entry.title))), host);
     }
-    function text(tag, value, parent) {
-        const node = document.createElement(tag);
-        node.textContent = value;
-        parent.appendChild(node);
-        return node;
+    function DefinitionView({ item }) {
+        const shell = item.kind === 'shell';
+        return h('div', { id: 'board-tests-definition-view' }, h('p', { id: 'board-tests-case-rules', class: 'log-note', hidden: !shell }, shell && '以 root 依次执行，每轮超时 ' + item.timeout + ' 秒。退出码须为 0，并核对已配置的串口输出。'), h('ol', { id: 'board-tests-case-steps', hidden: shell && !item.commands?.length }, shell ? item.commands?.map((step, index) => h('li', { key: index }, h('pre', { 'data-i18n-ignore': '' }, step.command || ''), step.expected && h('p', null, '预期串口输出 · ', h('span', { 'data-i18n-ignore': '' }, step.expected))))
+            : item.steps?.map((step, index) => h('li', { key: index }, step))), h('h4', { id: 'board-tests-trigger-title', hidden: !item.script }, shell ? 'Shell 脚本' : '主要触发命令'), h('pre', { id: 'board-tests-case-script', hidden: !item.script, 'data-i18n-ignore': '' }, item.script), h('details', { id: 'board-tests-mechanisms', hidden: !item.mechanisms?.length }, h('summary', null, '运行与通过判定'), h('ul', { id: 'board-tests-case-mechanisms' }, item.mechanisms?.map((detail, index) => h('li', { key: index }, detail)))));
+    }
+    function CaseForm({ editor, add, remove, submit }) {
+        const { item, commands } = editor;
+        return h('form', { id: 'board-tests-case-form', onInput: () => { editor.changes++; },
+            onSubmit: (event) => { event.preventDefault(); submit(event.currentTarget); } }, h('div', { class: 'board-tests-editor-fields' }, h('label', { class: 'ft-field' }, '名称', h('input', { id: 'board-tests-case-name', name: 'name', defaultValue: item.name || '', maxLength: 80, required: true })), h('label', { class: 'ft-field' }, '每轮超时（秒）', h('input', { id: 'board-tests-case-timeout', name: 'timeout', type: 'number', min: 1, max: 180,
+            defaultValue: String(item.timeout || 60), required: true }))), h('p', { class: 'log-note' }, '命令在所选板卡上以 root 依次执行。预期输出按原文查找，可留空。需要共用变量或工作目录时，把命令放在同一条中。'), h('div', { id: 'board-tests-commands' }, commands.map((step, index) => h('section', { key: step.key, class: 'board-tests-command' }, h('div', { class: 'board-tests-log-head' }, h('strong', null, '命令 ' + (index + 1)), h('button', { type: 'button', hidden: commands.length < 2, onClick: () => remove(step) }, '移除此命令')), h('label', { class: 'ft-field' }, 'Shell 命令', h('textarea', { name: 'command', rows: step.command?.includes('\n') ? 5 : 2,
+            spellcheck: false, required: true, defaultValue: step.command || '' })), h('label', { class: 'ft-field' }, '预期串口输出（可选）', h('input', { name: 'expected', maxLength: 256, spellcheck: false,
+            defaultValue: step.expected || '' }))))), h('button', { id: 'board-tests-add-command', type: 'button', disabled: commands.length >= 16, onClick: add }, '添加命令'), h('button', { id: 'board-tests-save-case', class: 'pri', type: 'submit', disabled: editor.saving }, '保存用例'), h('span', { id: 'board-tests-edit-status', role: 'status' }, editor.status));
     }
     function create({ byId, fetch, getView, copyText, openAdbReceipt }) {
         const $ = byId;
         const client = global.DeckLabTasks.createClient(fetch);
+        // The owner-only catalogue accepts definition fields. The terminal client also adds its input-lease identity.
+        const catalog = global.DeckLabTasks.createClient((url, options) => browser.fetch(url, options));
         const dialog = $('board-tests-dialog');
         // Selection is set before a dialog starts requests or accepts action events.
         let selected;
@@ -39,7 +48,11 @@
         let inspected = '', rawSerial = '';
         let logRequest = null;
         let cases = [], allowedBuiltins = [];
-        let canCreate = false, draft = null, savingCase = false, formSequence = 0;
+        const definitionHost = $('board-tests-definition');
+        // Older installed HTML includes the former static editor inside this same section.
+        definitionHost.replaceChildren();
+        let canCreate = false, nextCommandKey = 0, definitionKey = 0;
+        let viewedCase = null, draft = null;
         const active = () => !!task && ['queued', 'running'].includes(task.state);
         let teamPage = 1, teamQuery = '', teamRequest = 0, detailRequest = 0;
         const groupSelect = $('board-tests-team-group');
@@ -637,104 +650,105 @@
                 select.selectedIndex = cases.length ? 0 : -1;
             render();
         }
+        function editorBoardCurrent() {
+            const view = getView();
+            return dialog.open && view?.serial === selected.serial && view.key === selected.key
+                && (view.connectionId || '') === (selected.connectionId || '');
+        }
+        function paintDefinition() {
+            definitionHost.hidden = !viewedCase && !draft;
+            if (definitionHost.hidden) {
+                mount(null, definitionHost);
+                return;
+            }
+            const editor = draft;
+            mount(h(Fragment, null, h('div', { class: 'board-tests-log-head' }, h('strong', { id: 'board-tests-definition-title' }, editor
+                ? (editor.item.id ? '编辑 Shell 用例' : '新建 Shell 用例') : viewedCase?.name), h('div', { class: 'board-tests-log-actions' }, h('button', { id: 'board-tests-edit-case', type: 'button', hidden: !!editor || viewedCase?.kind !== 'shell',
+                onClick: () => { if (viewedCase)
+                    editDefinition(viewedCase); } }, '编辑用例'), h('button', { id: 'board-tests-hide-case', type: 'button', onClick: hideDefinition }, '关闭内容'))), editor ? h(CaseForm, { key: definitionKey, editor,
+                add: () => {
+                    if (editor !== draft || editor.commands.length >= 16)
+                        return;
+                    editor.commands.push({ key: ++nextCommandKey });
+                    editor.changes++;
+                    paintDefinition();
+                    definitionHost.querySelector('.board-tests-command:last-child textarea')?.focus();
+                },
+                remove: command => {
+                    if (editor !== draft || editor.commands.length <= 1)
+                        return;
+                    editor.commands = editor.commands.filter(step => step !== command);
+                    editor.changes++;
+                    paintDefinition();
+                },
+                submit: form => saveDefinition(editor, form) })
+                : viewedCase && h(DefinitionView, { key: definitionKey, item: viewedCase })), definitionHost);
+        }
         function showDefinition(item) {
             if (!item)
                 return;
-            formSequence++;
             draft = null;
-            savingCase = false;
-            $('board-tests-definition').hidden = $('board-tests-definition-view').hidden = false;
-            $('board-tests-case-form').hidden = true;
-            $('board-tests-edit-case').hidden = item.kind !== 'shell';
-            $('board-tests-definition-title').textContent = item.name;
-            const steps = $('board-tests-case-steps');
-            steps.replaceChildren();
-            const rules = $('board-tests-case-rules');
-            rules.hidden = item.kind !== 'shell';
-            steps.hidden = item.kind === 'shell' && !item.commands?.length;
-            if (item.kind === 'shell') {
-                rules.textContent = '以 root 依次执行，每轮超时 ' + item.timeout + ' 秒。退出码须为 0，并核对已配置的串口输出。';
-                for (const step of item.commands || []) {
-                    const row = text('li', '', steps);
-                    text('pre', step.command || '', row).dataset.i18nIgnore = '';
-                    if (step.expected)
-                        text('p', '预期串口输出 · ' + step.expected, row).dataset.i18nIgnore = '';
-                }
-            }
-            else
-                for (const step of (item.steps || []))
-                    text('li', step, steps);
-            $('board-tests-trigger-title').hidden = $('board-tests-case-script').hidden = !item.script;
-            $('board-tests-trigger-title').textContent = item.kind === 'builtin' ? '主要触发命令' : 'Shell 脚本';
-            $('board-tests-case-script').textContent = item.script || '';
-            const mechanisms = $('board-tests-case-mechanisms');
-            mechanisms.replaceChildren();
-            $('board-tests-mechanisms').hidden = !item.mechanisms?.length;
-            $('board-tests-mechanisms').open = false;
-            for (const detail of item.mechanisms || [])
-                text('li', detail, mechanisms);
+            viewedCase = item;
+            definitionKey++;
+            paintDefinition();
             render();
         }
-        function commandControls() {
-            const rows = Array.from($('board-tests-commands').children);
-            rows.forEach((row, index) => {
-                row.querySelector('strong').textContent = '命令 ' + (index + 1);
-                row.querySelector('button').hidden = rows.length < 2;
-            });
-            $('board-tests-add-command').disabled = rows.length >= 16;
-        }
-        function addCommand(step = {}) {
-            const list = $('board-tests-commands');
-            if (list.children.length >= 16)
-                return;
-            const row = text('section', '', list);
-            row.className = 'board-tests-command';
-            const head = text('div', '', row);
-            head.className = 'board-tests-log-head';
-            text('strong', '', head);
-            const remove = text('button', '移除此命令', head);
-            remove.type = 'button';
-            remove.addEventListener('click', () => { row.remove(); commandControls(); });
-            const code = text('label', 'Shell 命令', row);
-            code.className = 'ft-field';
-            const command = text('textarea', '', code);
-            command.rows = step.command?.includes('\n') ? 5 : 2;
-            command.spellcheck = false;
-            command.required = true;
-            command.value = step.command || '';
-            const check = text('label', '预期串口输出（可选）', row);
-            check.className = 'ft-field';
-            const expected = text('input', '', check);
-            expected.maxLength = 256;
-            expected.spellcheck = false;
-            expected.value = step.expected || '';
-            commandControls();
-            return command;
-        }
         function editDefinition(item = {}) {
-            formSequence++;
-            draft = item;
-            savingCase = false;
-            $('board-tests-definition').hidden = $('board-tests-case-form').hidden = false;
-            $('board-tests-definition-view').hidden = $('board-tests-edit-case').hidden = true;
-            $('board-tests-definition-title').textContent = item.id ? '编辑 Shell 用例' : '新建 Shell 用例';
-            $('board-tests-case-name').value = item.name || '';
-            $('board-tests-case-timeout').value = String(item.timeout || 60);
-            $('board-tests-commands').replaceChildren();
-            for (const step of item.commands?.length ? item.commands : [{ command: item.script }])
-                addCommand(step);
-            $('board-tests-edit-status').textContent = '';
-            $('board-tests-save-case').disabled = false;
+            if (!canCreate || !editorBoardCurrent())
+                return;
+            definitionKey++;
+            viewedCase = null;
+            const steps = item.commands?.length ? item.commands : [{ command: item.script }];
+            draft = { item, commands: steps.map(step => ({ ...step, key: ++nextCommandKey })), changes: 0, saving: false, status: '' };
+            paintDefinition();
             $('board-tests-case-name').focus();
             render();
         }
         function hideDefinition() {
-            formSequence++;
+            viewedCase = null;
             draft = null;
-            savingCase = false;
-            $('board-tests-definition').hidden = true;
-            $('board-tests-commands').replaceChildren();
+            paintDefinition();
             render();
+        }
+        async function saveDefinition(editor, form) {
+            if (editor !== draft || editor.saving || !canCreate || !editorBoardCurrent() || !form.reportValidity())
+                return;
+            const gen = sequence, changes = editor.changes;
+            const data = new FormData(form);
+            const expected = data.getAll('expected');
+            const commands = data.getAll('command').map((command, index) => ({ command: String(command), expected: String(expected[index] || '') }));
+            const { id, revision } = editor.item;
+            const payload = { name: String(data.get('name')), timeout: Number(data.get('timeout')), commands, ...(id && { id, revision }) };
+            editor.saving = true;
+            editor.status = '正在保存用例…';
+            paintDefinition();
+            try {
+                const result = await catalog.request('/api/board-test-cases', payload);
+                if (!current(gen) || !editorBoardCurrent())
+                    return;
+                const known = cases.find(item => item.id === result.case.id);
+                if (!known || known.revision === revision) {
+                    cases = cases.filter(item => item.id !== result.case.id).concat(result.case);
+                    populateCases(editor === draft ? result.case.id : $('board-tests-case').value);
+                }
+                if (editor !== draft)
+                    return;
+                if (changes === editor.changes) {
+                    showDefinition(result.case);
+                    return;
+                }
+                // Edits typed during the save belong to the next revision, including a newly created case's ID.
+                editor.item = { ...editor.item, id: result.case.id, revision: result.case.revision };
+                editor.status = '';
+            }
+            catch (cause) {
+                editor.status = failure(cause).message;
+            }
+            finally {
+                editor.saving = false;
+                if (current(gen) && editor === draft && editorBoardCurrent())
+                    paintDefinition();
+            }
         }
         function trackRequest(id) {
             requestId = id;
@@ -1059,7 +1073,7 @@
                 const [hardware, history, definitions] = await Promise.all([
                     client.request('/api/hardware?' + query().slice(1) + '&test_cases=1&connection_id=' + encodeURIComponent(selected.connectionId || '')),
                     client.request('/api/tasks?limit=100&target_serial=' + encodeURIComponent(selected.serial)),
-                    client.request('/api/board-test-cases')
+                    catalog.request('/api/board-test-cases')
                 ]);
                 if (!current(gen))
                     return;
@@ -1111,43 +1125,6 @@
         });
         $('board-tests-view-case').addEventListener('click', () => showDefinition(chosen()));
         $('board-tests-new-case').addEventListener('click', () => editDefinition());
-        $('board-tests-edit-case').addEventListener('click', () => editDefinition(chosen()));
-        $('board-tests-hide-case').addEventListener('click', hideDefinition);
-        $('board-tests-add-command').addEventListener('click', () => addCommand()?.focus());
-        $('board-tests-case-form').addEventListener('submit', async (event) => {
-            event.preventDefault();
-            if (!draft || savingCase)
-                return;
-            const gen = sequence, edit = formSequence;
-            const commands = Array.from($('board-tests-commands').children, row => ({
-                command: row.querySelector('textarea')?.value || '', expected: row.querySelector('input')?.value || ''
-            }));
-            const payload = { name: $('board-tests-case-name').value, commands, timeout: Number($('board-tests-case-timeout').value) };
-            if (draft.id)
-                Object.assign(payload, { id: draft.id, revision: draft.revision });
-            savingCase = true;
-            $('board-tests-save-case').disabled = true;
-            $('board-tests-edit-status').textContent = '正在保存用例…';
-            try {
-                const result = await client.request('/api/board-test-cases', payload);
-                if (!current(gen))
-                    return;
-                cases = cases.filter(item => item.id !== result.case.id).concat(result.case);
-                populateCases(edit === formSequence ? result.case.id : $('board-tests-case').value);
-                if (edit === formSequence)
-                    showDefinition(result.case);
-            }
-            catch (error) {
-                if (current(gen) && edit === formSequence)
-                    $('board-tests-edit-status').textContent = failure(error).message;
-            }
-            finally {
-                if (current(gen) && edit === formSequence) {
-                    savingCase = false;
-                    $('board-tests-save-case').disabled = false;
-                }
-            }
-        });
         $('board-tests-copy').addEventListener('click', () => {
             if (copyText && copyText(rawSerial, true))
                 message('已复制串口日志');

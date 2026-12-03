@@ -109,6 +109,36 @@ async function until(check, description) {
   }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  if (process.argv.includes('--board-case-editor-only')) {
+    await evaluate(`document.querySelector('#grid [data-key="demo-k3"]').click(); document.querySelector('#b-board-tests').click()`);
+    await until(() => evaluate('!document.querySelector("#board-tests-new-case").disabled'), 'local case catalogue');
+    await evaluate(`(() => {
+      const el = id => document.getElementById('board-tests-' + id);
+      el('new-case').click();
+      el('case-name').value = 'Shell editor round trip';
+      el('commands').querySelector('textarea').value = 'printf ready';
+      el('commands').querySelector('input').value = 'ready';
+      el('add-command').click();
+      el('commands').querySelector('section:last-child textarea').value = 'printf done';
+      el('save-case').click();
+    })()`);
+    await until(() => evaluate('document.querySelector("#board-tests-definition-view")?.checkVisibility()'), 'saved case in SQLite');
+    const id = await evaluate('document.querySelector("#board-tests-case").value');
+    const readCase = async () => (await (await fetch(address + 'api/board-test-cases')).json()).cases.find(item => item.id === id);
+    const created = await readCase();
+    assert.equal(created.revision, 1);
+    assert.deepEqual(created.commands, [{command:'printf ready', expected:'ready'}, {command:'printf done', expected:''}]);
+    await evaluate(`document.querySelector('#board-tests-edit-case').click();
+      document.querySelector('#board-tests-case-timeout').value = '45'; document.querySelector('#board-tests-save-case').click()`);
+    await until(() => evaluate('!!document.querySelector("#board-tests-case-rules")?.textContent.includes("45")'), 'revision update');
+    const updated = await readCase();
+    assert.equal(updated.revision, 2);
+    assert.equal(updated.timeout, 45);
+    assert.deepEqual(updated.commands, created.commands);
+    assert.deepEqual(errors, []);
+    console.log('Browser saved two Shell commands through the station API and read back revisions 1 and 2.');
+    return;
+  }
   if (process.argv.includes('--share-only')) {
     await require('./browser_share')({evaluate, rpc, until});
     assert.deepEqual(errors, []);

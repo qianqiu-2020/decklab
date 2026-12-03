@@ -25,6 +25,7 @@ const boardControlFixture = process.argv.includes('--board-control-only')
 const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./browser_flash_catalogue').fixture() : null;
 const fastSource = process.argv.includes('--fast-source-only') ? require('./browser_fast_source').fixture() : null;
 const eeprom = process.argv.includes('--flash-eeprom-only') ? require('./browser_flash_eeprom').fixture() : null;
+const caseEditor = process.argv.includes('--board-case-editor-only') ? require('./browser_board_case_editor').fixture() : null;
 const commandHistory = process.argv.includes('--command-history-only') ? require('./browser_command_history').fixture() : null;
 const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
@@ -71,6 +72,7 @@ const server = http.createServer((req, res) => {
     const deferred = probeSettingsReplies[req.method].shift();
     if (deferred) deferred(reply); else reply();
   }
+  if (caseEditor?.serve(req, res, u, json)) return;
   if (commandHistory?.serve(req, u, json)) return;
   if (eeprom?.serve(req, res, u, json)) return;
   if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
@@ -325,6 +327,11 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (caseEditor) {
+    await require('./browser_board_case_editor').run({evaluate, rpc, out, mock:caseEditor, posts});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (clipboardWrites) {
     serialPayload = 'clipboard-fixture\r\n\x1b[?2004h';
     await require('./browser_terminal_clipboard')({evaluate,rpc,out,posts,writes:clipboardWrites});

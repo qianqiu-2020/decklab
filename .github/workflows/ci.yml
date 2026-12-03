@@ -243,6 +243,10 @@ jobs:
       - run: git diff --check
       - name: Real browser with hardware-free fixtures
         run: node tools/browser_smoke.js
+      - name: Shell case editor and catalogue round trip on simulated boards
+        run: |
+          node tools/browser_smoke.js --board-case-editor-only
+          node tools/demo_smoke.js --board-case-editor-only
       - name: Verify independent Web component update
         run: node tests/web-component-update-browser.test.js
       - name: Image-store categories in desktop and mobile browsers without hardware
