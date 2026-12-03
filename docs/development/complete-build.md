@@ -101,6 +101,8 @@ Windows 完整安装提供勾选安装 USB 驱动和稍后安装入口。优先�
 
 在 Linux 构建机下载公开输入时，将工作流里的固定 URL 与 SHA-256 分别设为 `DECKLAB_COMPONENTS_URL` 和 `DECKLAB_COMPONENTS_SHA256`，运行 `python3 tools/fetch_install_components.py --platform linux-amd64`。然后执行 `python3 tools/build_linux_mcp.py --arch amd64 --desktop-runtime build/install-components/linux-amd64/desktop-runtime --output build/linux-mcp/amd64/runtime`，再按上文组装。Windows 同理使用 `--platform windows-amd64`，构建时传 `-DesktopRuntime .\build\install-components\windows-amd64\desktop-runtime`。
 
+Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESKTOP_SDK_URL`、`WINDOWS_DESKTOP_SDK_SHA256` 和 `WINDOWS_DESKTOP_SDK_MANIFEST_SHA256` 引用同一份带版本的公开 HTTPS 附件。三项一并配置。ZIP 根目录须包含 `runtime-manifest.json`，工作流核对归档、运行时清单和每个文件的摘要，再把同一目录用于完整安装器与工位的桌面组件。随后从安装目录读取两种安装方式实际使用的 SDK 清单摘要，与审核输入核对。USB 驱动和刷机材料继续使用基础组件设置。
+
 ## 干净构建与依赖许可
 
 公开构建使用本标签提供的执行器和平台清单。若更换执行器，需查明新二进制的再分发许可，更新同平台清单，并对新包重新执行实板回归。查看当前工件的扩展能力可执行 `decklab-flash --capabilities`。适用范围见[刷机工作区](../modules/flashing.md)。

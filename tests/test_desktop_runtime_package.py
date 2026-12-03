@@ -1,5 +1,6 @@
 """Native SDK package checks use synthetic binaries, never load a library."""
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import struct
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 from tools import package_desktop_runtime as runtime
 
@@ -82,6 +84,27 @@ class DesktopRuntimePackageTests(unittest.TestCase):
                         self.assertEqual((destination / 'third-party/freerdp').stat().st_mode & 0o777, 0o755)
                     with self.assertRaisesRegex(ValueError, 'already exists'):
                         runtime.publish(source, destination, platform)
+
+    def test_standalone_windows_sdk_pins_manifest_and_preserves_other_inputs(self):
+        from tools.fetch_install_components import BASE_ARCHIVES, extract
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repository, source, _ = self.fixture(root, 'windows-amd64')
+            destination = root / 'reviewed-runtime'
+            archive = io.BytesIO()
+            with zipfile.ZipFile(archive, 'w') as bundle:
+                for path in sorted(source.rglob('*')):
+                    if path.is_file():
+                        bundle.write(path, path.relative_to(source).as_posix())
+            with mock.patch.object(runtime, 'ROOT', repository):
+                with self.assertRaisesRegex(ValueError, 'SDK manifest checksum'):
+                    extract(archive, destination, 'windows-amd64', desktop_manifest_sha256='0' * 64)
+                self.assertFalse(destination.exists())
+                # Standalone SDK selection is independent of the components overlay.
+                extract(archive, destination, 'windows-amd64', BASE_ARCHIVES['windows-amd64'],
+                        desktop_manifest_sha256=runtime.digest(source / runtime.MANIFEST))
+            self.assertEqual(runtime.tree_inventory(source), runtime.tree_inventory(destination))
 
     def test_manifest_rejects_wrong_platform_abi_wrapper_and_schema(self):
         with tempfile.TemporaryDirectory() as directory:

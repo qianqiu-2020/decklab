@@ -18,6 +18,7 @@ from tools.verify_release import inspect_complete_install, DESKTOP_RUNTIME, insp
 from tools.verify_release import browser_source_files, source_digest
 from tools.build_native_gateway import verify_gateway
 from tools.installed_desktop_check import check_pixel_executable
+from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST
 from tools.windows_desktop_component import verify as verify_desktop_component
 from decklab_core.titanx_component import DIRECTORY as TITANX_ADDON, installed as installed_titanx
 from decklab_core.version import __version__
@@ -86,7 +87,9 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         report['desktop_sha256'] = digest
     try:
         verify_desktop_component(component, edition)
-        inspect_desktop_runtime(component / DESKTOP_RUNTIME, 'windows-amd64')
+        runtime = component / DESKTOP_RUNTIME
+        inspect_desktop_runtime(runtime, 'windows-amd64')
+        report['desktop_runtime_manifest_sha256'] = hashlib.sha256((runtime / DESKTOP_MANIFEST).read_bytes()).hexdigest()
         for test in ('test_windows_mcp.py', 'test_desktop_security.py'):
             subprocess.run([sys.executable, str(Path(__file__).with_name(test)),
                             '--executable', str(installation / 'decklab.exe')], check=True, timeout=120)
