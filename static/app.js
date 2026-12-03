@@ -75,6 +75,7 @@
     },
     clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
     clearCommandDecorations: function (ctx) { clearCommandDecorations(ctx); },
+    clearCommandNav: function () { terminalNavigation.clearNavigation(); },
     renderCommandNav: function (ctx) { renderCommandNav(ctx); },
     scheduleCommandNav: function (ctx) { scheduleCommandNav(ctx); },
     searchTerminal: searchTerminal, loadCommands: loadCommands,
@@ -395,7 +396,7 @@
     $('event-pager').hidden = $('activity-pager').hidden = true;
     $('d-activity').textContent = '';
     $('d-events').textContent = '';
-    $('d-commands').textContent = '';
+    terminalNavigation.renderFrequent('');
     loadActivity();
     taskUI.refresh();
     loadCommands();
@@ -722,35 +723,20 @@
       .then(function (data) {
         if (!isCurrent(ctx) || seq !== ctx.commandsSeq || (data.key && data.key !== ctx.key)) return;
         if (data.error) throw new Error(data.error);
-        var box = $('d-commands'); box.textContent = '';
-        var commands = data.commands || [];
-        if (!commands.length) { box.textContent = '（还没有可复用的命令）'; return; }
-        commands.forEach(function (entry) {
-          var button = document.createElement('button'); button.type = 'button';
-          button.className = 'command-chip';
-          var command = document.createElement('code'); command.className = 'command-text';
-          command.setAttribute('data-i18n-ignore', ''); command.textContent = entry.command;
-          button.appendChild(command);
-          if (entry.use_count > 1) {
-            var count = document.createElement('span'); count.className = 'command-use-count';
-            count.textContent = '×' + entry.use_count; button.appendChild(count);
+        terminalNavigation.renderFrequent(data.commands || [], function (command) {
+          // Commands remain available when switching terminal tabs on this board.
+          if (!isCurrent(terminalView.current) || terminalView.current.key !== ctx.key
+              || (terminalView.current.serial || '') !== (ctx.serial || '')) return;
+          if (terminalView.current.readonly) {
+            $('d-status').textContent = '当前会话只读；请切换可输入的终端会话，或先介入该会话';
+            return;
           }
-          button.title = '填入命令输入框';
-          button.addEventListener('click', function () {
-            // Commands belong to the board, not the terminalView.current that loaded them.
-            // Switching serial/SSH tabs must not invalidate these buttons.
-            if (!isCurrent(terminalView.current) || terminalView.current.key !== ctx.key
-                || (terminalView.current.serial || '') !== (ctx.serial || '')) return;
-            if (terminalView.current.readonly) {
-              $('d-status').textContent = '当前会话只读；请切换可输入的终端会话，或先介入该会话';
-              return;
-            }
-            $('d-in').value = entry.command; $('d-in').focus();
-          });
-          box.appendChild(button);
+          $('d-in').value = command; $('d-in').focus();
         });
       }).catch(function (error) {
-        if (isCurrent(ctx) && seq === ctx.commandsSeq) $('d-commands').textContent = '读取命令历史失败：' + error.message;
+        if (isCurrent(ctx) && seq === ctx.commandsSeq) {
+          terminalNavigation.renderFrequent('读取命令历史失败：' + error.message);
+        }
       });
   }
 
@@ -759,14 +745,14 @@
     var ctx = terminalView.current;
     if (!isCurrent(ctx)) return;
     var seq = ++commandHistorySeq, scope = commandArchiveConnection(ctx);
-    var list = $('d-command-history'), status = $('command-history-status');
+    var status = $('command-history-status');
     function currentHistory() {
       var view = terminalView.current;
       return seq === commandHistorySeq && recordsTab === 'inputs' && !$('d-records').hidden
         && view?.key === ctx.key && view.serial === ctx.serial && commandArchiveConnection(view) === scope;
     }
     commandHistoryOffset = offset;
-    list.textContent = '';
+    terminalNavigation.renderArchived([]);
     status.textContent = '正在读取归档命令…';
     $('command-history-pager').hidden = true;
     try {
@@ -784,25 +770,8 @@
       $('command-history-position').textContent = (offset + 1) + '–' + (offset + data.commands.length) + ' / ' + data.total;
       $('command-history-prev').disabled = offset === 0;
       $('command-history-next').disabled = offset + data.commands.length >= data.total;
-      data.commands.forEach(function (entry) {
-        var button = document.createElement('button'); button.type = 'button';
-        button.className = 'command-nav-item command-history-item';
-        var command = document.createElement('code'); command.className = 'command-text';
-        command.setAttribute('data-i18n-ignore', ''); command.textContent = entry.command;
-        var meta = document.createElement('small'); meta.className = 'command-history-meta';
-        var source = document.createElement('span'); source.className = 'command-history-source';
-        source.textContent = {serial:'串口',ssh:'SSH',adb:'ADB'}[entry.kind] || '';
-        if (entry.repeat_count > 1) {
-          var repeats = document.createElement('span'); repeats.className = 'command-use-count';
-          repeats.textContent = '×' + entry.repeat_count; meta.appendChild(repeats);
-        }
-        var time = document.createElement('time'); time.textContent = entry.at || '';
-        meta.appendChild(source); meta.appendChild(time);
-        button.appendChild(command); button.appendChild(meta);
-        button.addEventListener('click', function () {
-          if (currentHistory()) archives.openCommand(terminalView.current, entry);
-        });
-        list.appendChild(button);
+      terminalNavigation.renderArchived(data.commands, function (entry) {
+        if (currentHistory()) archives.openCommand(terminalView.current, entry);
       });
     } catch (error) {
       if (currentHistory()) status.textContent = '读取命令历史失败：' + error.message;

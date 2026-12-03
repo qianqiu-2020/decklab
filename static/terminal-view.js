@@ -224,8 +224,7 @@
             options.setInputMode(ctx);
             $('b-serial-size').hidden = sid !== 'serial';
             ctx.term.loadAddon(ctx.fit);
-            $('d-command-nav').textContent = '';
-            $('command-nav-count').textContent = '0 条';
+            options.clearCommandNav();
             mount(h(TerminalSurface, { key: ctx.gen, attach(element) {
                     if (element && isCurrent(ctx))
                         ctx.term.open(element);

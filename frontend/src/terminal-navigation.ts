@@ -1,9 +1,18 @@
-// Terminal-buffer search and echoed-command navigation. No device/API state.
+// Terminal buffer search and command lists. The app controls device and request state.
 (function (global: Window) {
   'use strict';
 
   interface SearchMatch {row: number; col: number}
   interface CommandEntry {row: number; column: number; prompt: string; command: string}
+  interface FrequentCommand {command: string; use_count?: number}
+  interface ArchivedCommand {
+    command: string;
+    kind?: string;
+    repeat_count?: number;
+    at?: string;
+    file?: string;
+    off?: number;
+  }
 
   interface TerminalBuffer {
     length: number;
@@ -48,10 +57,47 @@
 
   interface NavigationOptions {
     byId(id: 'terminal-search'): HTMLInputElement;
-    byId(id: 'terminal-search-status' | 'd-command-nav' | 'command-nav-count'): HTMLElement;
+    byId(id: 'terminal-search-status' | 'd-command-nav' | 'command-nav-count' | 'd-commands' | 'd-command-history'): HTMLElement;
     getView(): NavigationView | null;
     isCurrent(view: NavigationView | null): view is NavigationView;
     navigationVisible(): boolean;
+  }
+
+  function FrequentCommands({entries, onUse}: {entries: FrequentCommand[]; onUse?: (command: string) => void}) {
+    const {h, Fragment} = global.preact;
+    if (!entries.length) return '（还没有可复用的命令）';
+    return h(Fragment, null, entries.map(({command, use_count}) =>
+      h('button', {type:'button', className:'command-chip', key:command, title:'填入命令输入框',
+        onClick:() => onUse?.(command)},
+        h('code', {className:'command-text', 'data-i18n-ignore':''}, command),
+        (use_count ?? 0) > 1 ? h('span', {className:'command-use-count'}, '×' + use_count) : null)));
+  }
+
+  const commandSources = new Map([['serial','串口'], ['ssh','SSH'], ['adb','ADB']]);
+  function ArchivedCommands({entries, onOpen}: {entries: ArchivedCommand[]; onOpen?: (entry: ArchivedCommand) => void}) {
+    const {h, Fragment} = global.preact;
+    return h(Fragment, null, entries.map((entry, index) => h('button', {
+      type:'button', className:'command-nav-item command-history-item', key:index, onClick:() => onOpen?.(entry),
+    },
+    h('code', {className:'command-text', 'data-i18n-ignore':''}, entry.command),
+    h('small', {className:'command-history-meta'},
+      (entry.repeat_count ?? 0) > 1 ? h('span', {className:'command-use-count'}, '×' + entry.repeat_count) : null,
+      h('span', {className:'command-history-source'}, commandSources.get(entry.kind ?? '') || ''),
+      h('time', null, entry.at || '')))));
+  }
+
+  function BufferedCommands({entries, selected, onJump}: {
+    entries: CommandEntry[]; selected: number; onJump: (index: number) => void;
+  }) {
+    const {h, Fragment} = global.preact;
+    if (!entries.length) return '当前终端缓冲没有可识别的 shell 命令。固件菜单和全屏程序不按命令切分。';
+    return h(Fragment, null, entries.map((entry, index) => h('button', {
+      type:'button', className:'command-nav-item' + (index === selected ? ' on' : ''),
+      key:entry.row, onClick:() => onJump(index),
+    },
+    h('span', {className:'command-nav-number'}, String(index + 1).padStart(2, '0')),
+    h('span', {className:'command-nav-body', 'data-i18n-ignore':''},
+      h('strong', null, entry.command), h('small', null, entry.prompt)))));
   }
 
   function create(options: NavigationOptions) {
@@ -175,16 +221,27 @@
       var entry = ctx.navEntries[index];
       ctx.term.scrollToLine(entry.row);
       ctx.term.select(entry.column, entry.row, Math.min(entry.command.length, ctx.term.cols - entry.column));
-      Array.prototype.forEach.call($('d-command-nav').children, function (button: Element, position: number) {
-        button.classList.toggle('on', position === index);
-      });
+      paintNavigation(ctx);
+    }
+
+    function paintNavigation(ctx: NavigationView) {
+      const {h, render} = global.preact;
+      render(h(BufferedCommands, {entries:ctx.navEntries, selected:ctx.navSelected,
+        onJump:index => jumpToCommand(ctx, index)}), $('d-command-nav'));
+    }
+
+    function clearNavigation() {
+      global.preact.render(null, $('d-command-nav'));
+      $('command-nav-count').textContent = '0 条';
     }
 
     function renderCommandNav(ctx: NavigationView) {
       if (!isCurrent(ctx) || !options.navigationVisible()) return;
       var updated = terminalCommands(ctx);
       if (ctx.navRendered && updated.length === ctx.navEntries.length && updated.every(function (entry, index) {
-        return entry.row === ctx.navEntries[index].row && entry.command === ctx.navEntries[index].command;
+        const previous = ctx.navEntries[index];
+        return entry.row === previous.row && entry.command === previous.command &&
+          entry.column === previous.column && entry.prompt === previous.prompt;
       })) return;
       var selected = ctx.navEntries[ctx.navSelected];
       ctx.navEntries = updated;
@@ -192,26 +249,18 @@
       ctx.navSelected = selected ? ctx.navEntries.findIndex(function (entry) {
         return entry.row === selected.row && entry.command === selected.command;
       }) : -1;
-      var list = $('d-command-nav'); list.textContent = '';
       $('command-nav-count').textContent = ctx.navEntries.length + ' 条';
-      if (!ctx.navEntries.length) {
-        list.textContent = '当前终端缓冲没有可识别的 shell 命令。固件菜单和全屏程序不按命令切分。';
-        return;
-      }
-      ctx.navEntries.forEach(function (entry, index) {
-        var button = document.createElement('button');
-        button.type = 'button'; button.className = 'command-nav-item';
-        button.classList.toggle('on', index === ctx.navSelected);
-        var number = document.createElement('span'); number.className = 'command-nav-number';
-        number.textContent = String(index + 1).padStart(2, '0');
-        var body = document.createElement('span'); body.className = 'command-nav-body';
-        var command = document.createElement('strong'); command.textContent = entry.command;
-        var prompt = document.createElement('small'); prompt.textContent = entry.prompt;
-        body.appendChild(command); body.appendChild(prompt);
-        button.appendChild(number); button.appendChild(body);
-        button.addEventListener('click', function () { jumpToCommand(ctx, index); });
-        list.appendChild(button);
-      });
+      paintNavigation(ctx);
+    }
+
+    function renderFrequent(entries: FrequentCommand[] | string, onUse?: (command: string) => void) {
+      const {h, render} = global.preact;
+      render(typeof entries === 'string' ? entries || null : h(FrequentCommands, {entries, onUse}), $('d-commands'));
+    }
+
+    function renderArchived(entries: ArchivedCommand[], onOpen?: (entry: ArchivedCommand) => void) {
+      const {h, render} = global.preact;
+      render(h(ArchivedCommands, {entries, onOpen}), $('d-command-history'));
     }
 
     function scheduleCommandNav(ctx: NavigationView) {
@@ -225,8 +274,8 @@
 
     return {
       search: searchTerminal, clearSearch: clearTerminalSearch,
-      clearDecorations: clearCommandDecorations, renderNavigation: renderCommandNav,
-      scheduleNavigation: scheduleCommandNav, jump: jumpToCommand
+      clearDecorations: clearCommandDecorations, clearNavigation, renderNavigation: renderCommandNav,
+      scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, renderArchived
     };
   }
   Object.assign(global, {DeckLabTerminalNavigation: {create}});

@@ -2064,10 +2064,15 @@ test('input navigator jumps to echoed commands without sending input', async () 
   const entries = h.get('d-command-nav').children;
   assert.equal(entries[0].children[1].children[0].textContent, 'uname -a');
   assert.equal(entries[1].children[1].children[0].textContent, 'sudo dmesg');
+  const secondCommand = entries[1];
   entries[1].click();
   assert.equal(terminal.scrolledToLine, 2);
+  assert.equal(h.get('d-command-nav').children[1], secondCommand);
+  assert.equal(secondCommand.className, 'command-nav-item on');
   h.get('command-nav-prev').click();
   assert.equal(terminal.scrolledToLine, 0);
+  assert.equal(secondCommand.className, 'command-nav-item');
+  assert.equal(h.get('d-command-nav').children[0].className, 'command-nav-item on');
   assert.equal(h.sends().length, 0);
 });
 

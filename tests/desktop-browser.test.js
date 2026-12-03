@@ -116,7 +116,7 @@ window.EventSource = class {
 const controller = window.DeckLabTerminalView.create({byId: $, fetch: window.fetch,
   board: () => ({serial: 'FIXTURE-SN', connection_id: 'fixture-board-link'}), session: sid => ({kind: sid === 'serial' ? 'serial' : 'ssh', actor: 'web'}),
   onSelect: noop, takenOver: () => false, ownsInput: () => true, setInputMode: noop,
-  clearCommandDecorations: noop, clearTerminalSearch: noop, renderCommandNav: noop,
+  clearCommandDecorations: noop, clearCommandNav: noop, clearTerminalSearch: noop, renderCommandNav: noop,
   scheduleCommandNav: noop, copyText: noop, copySel: noop, searchTerminal: noop, loadCommands: noop});
 window.fixture.controller = controller;
 fixture.select = sid => { const ctx = controller.create('fixture', sid); controller.resize(); controller.start(ctx); return ctx; };
