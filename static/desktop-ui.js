@@ -255,7 +255,8 @@
         };
     }
     function mount(byId, actions) {
-        const entry = byId('desktop-entry'), controls = byId('desktop-controls'), guide = byId('desktop-login-guide');
+        const entry = byId('desktop-entry'), guide = byId('desktop-login-guide');
+        const controls = byId('desktop-controls') || byId('desktop-control-bar').querySelector('.desktop-actions');
         const componentRoot = byId('desktop-component'), errorRoot = byId('desktop-error');
         const connection = editor(byId, actions);
         const entryState = { available: false, identified: false, previewAllowed: false, active: false, observing: false };
@@ -325,7 +326,7 @@
     function mountPresentation(byId, options) {
         const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
         const windowActions = byId('desktop-float').parentElement;
-        const preview = byId('desktop-preview'), liveStatus = byId('desktop-status'), liveOverlay = byId('desktop-overlay');
+        const preview = byId('desktop-preview'), liveStatus = options.inputStatus ? null : byId('desktop-status'), liveOverlay = byId('desktop-overlay');
         const controls = byId('desktop-control-bar'), screen = byId('desktop-screen'), input = byId('desktop-input-tools');
         let live = false, floating = false, liveScreen = true, inputTools = true;
         let observer = null, position = null, drag = null;
@@ -342,7 +343,12 @@
             preview.hidden = !observer;
             render(h(DesktopPreview, { state: previewState }), preview);
         }
-        function drawStatus() { render(h(Fragment, null, translate(status)), liveStatus); }
+        function drawStatus() {
+            if (options.inputStatus)
+                options.inputStatus(status);
+            else if (liveStatus)
+                render(h(Fragment, null, translate(status)), liveStatus);
+        }
         function drawOverlay() {
             liveOverlay.hidden = !overlay;
             render(h(Fragment, null, translate(overlay)), liveOverlay);
@@ -498,4 +504,159 @@
         };
     }
     Object.assign(global, { DeckLabDesktopUI: { mount, mountPresentation, transportLabel } });
+})(window);
+
+"use strict";
+/* Input controls for the live desktop. The transport still orders inputs against observed frames. */
+(function (browser) {
+    'use strict';
+    const { h, Fragment, render } = browser.preact;
+    const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
+    const keys = [['ControlLeft AltLeft Delete', 'Ctrl+Alt+Del'], ['AltLeft Tab', 'Alt+Tab'],
+        ['ControlLeft Escape', 'Ctrl+Esc'], ['Escape', 'Esc']];
+    function Toolbar({ state, tools, commands }) {
+        return h(Fragment, null, h('span', { id: 'desktop-status', role: 'status', 'aria-live': 'polite' }, translate(state.status)), h('span', { id: 'desktop-system-key-hint', hidden: !state.hint }, translate(state.hint)), h('button', { id: 'desktop-super', type: 'button', title: translate('向远端发送 Windows 或 Super 键'),
+            onClick: () => tools.combination(['MetaLeft']) }, 'Win / Super'), h('details', { class: 'desktop-key-tools' }, h('summary', null, translate('键盘操作')), h('div', null, h('label', null, h('input', { id: 'desktop-f8-super', type: 'checkbox', checked: state.useF8,
+            onChange: (event) => { state.useF8 = event.currentTarget.checked; } }), ' ' + translate('用 F8 发送 Win 键')), h('button', { id: 'desktop-release', type: 'button', onClick: tools.release }, translate('释放按键')), h('select', { id: 'desktop-keys', 'aria-label': translate('远程组合键'), value: state.chord,
+            onChange: (event) => { state.chord = event.currentTarget.value; } }, keys.map(([value, label]) => h('option', { key: value, value }, label))), h('button', { id: 'desktop-key', type: 'button', onClick: () => tools.combination(state.chord.split(' ')) }, translate('发送组合键')))), h('button', { id: 'desktop-clipboard-toggle', type: 'button', 'aria-expanded': String(state.open),
+            'aria-controls': 'desktop-clipboard', onClick: commands.toggle }, translate('剪贴板')));
+    }
+    function Clipboard({ state, commands }) {
+        return h(Fragment, null, h('label', null, h('input', { id: 'desktop-drag-copy', type: 'checkbox', checked: state.dragCopy,
+            onChange: (event) => { state.dragCopy = event.currentTarget.checked; } }), ' ' + translate('GNOME 终端拖选后复制（Ctrl+Shift+C）')), h('label', { for: 'desktop-text' }, translate('远端剪贴板')), h('textarea', { id: 'desktop-text', rows: 2, readOnly: true, spellcheck: false, value: state.remote, 'data-i18n-ignore': '' }), h('button', { id: 'desktop-copy-local', type: 'button', disabled: !state.remote, onClick: commands.copy }, translate('复制到本机')), h('label', { for: 'desktop-paste-text' }, translate('本机文本')), h('textarea', { id: 'desktop-paste-text', rows: 2, spellcheck: false, value: state.draft, 'data-i18n-ignore': '',
+            onInput: (event) => commands.edit(event.currentTarget.value) }), h('button', { id: 'desktop-paste-submit', type: 'button', disabled: !state.canPaste, onClick: commands.paste }, translate('粘贴到远端')));
+    }
+    function mount(byId, tools) {
+        const toolbar = byId('desktop-input-tools'), panel = byId('desktop-clipboard');
+        const state = { status: '点击画面后控制桌面', hint: '', open: false, canRead: false, canPaste: false,
+            remote: '', draft: '', dragCopy: false, useF8: false, chord: keys[0][0] };
+        let generation = 0, reading = null;
+        function drawToolbar() { render(h(Toolbar, { state, tools, commands }), toolbar); }
+        function drawClipboard() {
+            panel.hidden = !state.open;
+            render(h(Clipboard, { state, commands }), panel);
+        }
+        function draw() { drawToolbar(); drawClipboard(); }
+        function status(text) {
+            if (state.status !== text) {
+                state.status = text;
+                drawToolbar();
+            }
+        }
+        function close(detaching = false) {
+            generation++;
+            reading = null;
+            state.open = false;
+            state.remote = '';
+            state.draft = '';
+            if (detaching) {
+                state.dragCopy = false;
+                state.hint = '';
+                state.canRead = false;
+                state.canPaste = false;
+            }
+            draw();
+        }
+        function reveal(select) {
+            state.open = true;
+            draw();
+            tools.resize();
+            if (select) {
+                const field = byId('desktop-text');
+                field.focus();
+                field.select();
+            }
+        }
+        async function copy(text) {
+            const current = tools.guard(), original = generation;
+            if (!text || !current?.())
+                return;
+            try {
+                if (browser.navigator.clipboard?.writeText) {
+                    await browser.navigator.clipboard.writeText(text);
+                    if (current() && original === generation)
+                        status('文本已复制到本机剪贴板');
+                    return;
+                }
+            }
+            catch (_) { /* Some HTTP and embedded views only support manual copying. */ }
+            if (!current() || original !== generation)
+                return;
+            if (tools.copyText(text)) {
+                tools.focus();
+                status('文本已复制到本机剪贴板');
+            }
+            else {
+                reveal(true);
+                status('请按 Ctrl+C 复制远端文本');
+            }
+        }
+        async function paste() {
+            const current = tools.guard();
+            if (!state.open || !state.canPaste || !current?.())
+                return;
+            let text = state.draft;
+            if (!text) {
+                if (reading)
+                    return;
+                const request = reading = {};
+                try {
+                    text = await browser.navigator.clipboard?.readText() || '';
+                }
+                catch (_) { /* Use the text field on HTTP. */ }
+                if (reading !== request)
+                    return;
+                reading = null;
+                if (!current() || !state.open || !state.canPaste)
+                    return;
+                if (!text) {
+                    byId('desktop-paste-text').focus();
+                    status('请在文本框粘贴，再点「粘贴到远端」');
+                    return;
+                }
+            }
+            tools.paste(text);
+        }
+        const commands = {
+            toggle() {
+                if (state.open) {
+                    close();
+                    tools.resize();
+                    tools.focus();
+                }
+                else {
+                    reveal(false);
+                    if (state.canRead)
+                        tools.readRemote(generation);
+                }
+            },
+            copy: () => { void copy(state.remote); }, paste,
+            edit(text) { state.draft = text; reading = null; },
+        };
+        draw();
+        return { draw, close, status, canCopyDrag: () => state.dragCopy && state.canRead, useF8: () => state.useF8,
+            hint(show, insecure) {
+                const hint = !show ? '' : insecure ? 'HTTP 无法锁定实体 Win 键，可点 Win / Super。' : '当前无法独占 Win 键。可点 Win / Super 发送到远端。';
+                if (state.hint !== hint) {
+                    state.hint = hint;
+                    drawToolbar();
+                }
+            },
+            capabilities(value) {
+                state.canRead = !!value.clipboard?.read;
+                state.canPaste = !!(value.clipboard?.write || value.text);
+                drawClipboard();
+            },
+            remote(text, copyLocal, requested) {
+                if (!copyLocal && (requested !== generation || !state.open))
+                    return false;
+                state.remote = text;
+                drawClipboard();
+                if (copyLocal && text)
+                    void copy(text);
+                return true;
+            },
+        };
+    }
+    Object.assign(browser, { DeckLabDesktopInput: { mount } });
 })(window);

@@ -13,6 +13,7 @@ const errors = [], requests = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const bootstrap = `
 window.fixture = {sent: [], posts: [], streams: [], sockets: [], previews: [], previewHolds: [],
+  board:{key:'fixture', serial:'FIXTURE-SN', connection_id:'fixture-board-link'}, sessionId:'fixture-session',
   configured:true, connection:{}, discovered:[
  {id:'rdp-found',provider:'rdp',host:'10.0.0.88',port:3389,certificate_sha256:'a'.repeat(64)},
  {id:'vnc-found',provider:'vnc',host:'10.0.0.88',port:5901}]};
@@ -23,7 +24,7 @@ $('detail').hidden = false; $('d-name').textContent = 'Desktop fixture';
 $('d-dev').textContent = 'Synthetic session · no hardware'; $('d-key').textContent = 'FIXTURE';
 $('grid').innerHTML = '<article class="dev sel"><strong>Desktop fixture</strong><p>VNC / RDP viewer fixture</p></article>';
 $('d-tabs').innerHTML = '<button class="on" type="button">SSH</button><button type="button">串口</button>';
-window.DeckLabShareSelection = () => ({key:'fixture', serial:'FIXTURE-SN', connection_id:'fixture-board-link'});
+window.DeckLabShareSelection = () => fixture.board;
 const nativeDecode = HTMLImageElement.prototype.decode;
 HTMLImageElement.prototype.decode = function () {
   const decoded = nativeDecode.call(this);
@@ -47,7 +48,7 @@ window.fetch = async (url, options) => {
   if (url === '/api/components/desktop/install') return {ok:true,json:async()=>({state:'installed'})};
   const setup = () => ({revision:'fixture-revision',connection:fixture.connection,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
   let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured, sessions: [],setup:setup()} :
-    url === '/api/desktop/open' ? {session: {id: 'fixture-session', serial: 'FIXTURE-SN'}} : {ok: true};
+    url === '/api/desktop/open' ? {session: {id:fixture.sessionId, serial:fixture.board.serial}} : {ok: true};
   if(url==='/api/desktop/discover')data={candidates:fixture.discovered,reason:fixture.discovered.length?'':'未发现 VNC／RDP 服务，可填写地址手工连接'};
   if(url.startsWith('/api/desktop/preview?')) {
     fixture.previews.push(Object.fromEntries(new URL(url, location.href).searchParams));
@@ -115,12 +116,12 @@ window.EventSource = class {
     off: (controller.current.off || 0) + text.length + 1, data_b64: btoa(text), alive: true}, extra))}); }
 };
 const controller = window.DeckLabTerminalView.create({byId: $, fetch: window.fetch,
-  board: () => ({serial: 'FIXTURE-SN', connection_id: 'fixture-board-link'}), session: sid => ({kind: sid === 'serial' ? 'serial' : 'ssh', actor: 'web'}),
+  board: () => fixture.board, session: sid => ({kind: sid === 'serial' ? 'serial' : 'ssh', actor: 'web'}),
   onSelect: noop, takenOver: () => false, ownsInput: () => true, setInputMode: noop,
   clearCommandDecorations: noop, clearCommandNav: noop, clearTerminalSearch: noop, renderCommandNav: noop,
   scheduleCommandNav: noop, copyText: noop, copySel: noop, searchTerminal: noop, loadCommands: noop});
 window.fixture.controller = controller;
-fixture.select = sid => { const ctx = controller.create('fixture', sid); controller.resize(); controller.start(ctx); return ctx; };
+fixture.select = sid => { const ctx = controller.create(fixture.board.key, sid); controller.resize(); controller.start(ctx); return ctx; };
 fixture.select('ssh-fixture');
 function picture(width, height, color, text) {
   const source = document.createElement('canvas'); source.width = width; source.height = height;
@@ -131,9 +132,10 @@ function picture(width, height, color, text) {
 }
 class Stream {
   constructor(url, protocol) {
-    this.url = url; this.protocol = protocol; this.readyState = 0; this.sequence = 0; fixture.sockets.push(this);
+    this.url = url; this.protocol = protocol; this.readyState = 0; this.sequence = 0; this.inputs = [];
+    this.serial = fixture.board.serial; this.sid = new URL(url, location.href).searchParams.get('sid'); fixture.sockets.push(this);
     setTimeout(() => { this.readyState = 1; this.onopen(); this.server({type: 'ready',
-      session: {id: 'fixture-session', serial: 'FIXTURE-SN', provider:fixture.connection.provider,
+      session: {id:this.sid, serial:this.serial, provider:fixture.connection.provider,
         transport:fixture.connection.transport || 'network'}, capabilities: {text:true,clipboard:{read:true,write:true,encoding:'utf-8'}}});
       this.frame(true); this.timer = setInterval(() => this.frame(false), 80); }, 10);
   }
@@ -148,13 +150,23 @@ class Stream {
   }
   send(value) {
     const message = JSON.parse(value); fixture.sent.push(message);
+    if (message.event) this.inputs.push(message.event);
     if (message.type === 'input' && message.frame_id !== 'fixture-mode-' + this.mode) {
       this.server({type:'error',error:'fixture rejected stale observation',needs_observation:true}); return;
     }
     if (message.type === 'observed') setTimeout(() => this.server({type:'observed',ok:true,frame_id:message.frame_id,sequence:message.sequence}), 1);
     if (message.type === 'heartbeat') setTimeout(() => this.server({type:'heartbeat',ok:true}), 1);
     if (message.type === 'input' || message.type === 'release_all') setTimeout(() => {
-      if (message.event && message.event.type === 'clipboard-read') this.server({type: 'clipboard', text: 'Remote fixture text', encoding: 'utf-8'});
+      if (message.event && message.event.type === 'clipboard-read') {
+        if (fixture.holdRemoteClipboard) {
+          const deliver = this.onmessage;
+          this.finishClipboard = text => {
+            deliver({data:JSON.stringify({type:'clipboard',text,encoding:'utf-8'})});
+            deliver({data:JSON.stringify({type:'ack',seq:message.seq,ok:true})});
+          };
+          return;
+        } else this.server({type:'clipboard',text:'Remote fixture text',encoding:'utf-8'});
+      }
       this.server({type: 'ack', seq: message.seq, ok: true});
       if (message.type === 'release_all') this.frame(true);
     }, 5);
@@ -171,11 +183,12 @@ const markdownRoute = '/vendor/markdown-it/markdown-it.min.js';
 const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/preact/preact.umd.js',
   'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
   'static/terminal-policy.js', 'static/terminal-view.js', 'static/desktop-ui.js', 'static/desktop.js'];
+const htmlSource = fs.readFileSync(process.env.DECKLAB_DESKTOP_TEST_HTML || path.join(root, 'index.html'), 'utf8');
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://fixture').pathname; requests.push(route);
   if (route === '/') {
-    const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8').replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
-      .replace('</body>', scripts.map(file => '<script src="/' + file + '"></script>').join('') +
+    const html = htmlSource.replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '')
+      .replace('</body>', scripts.filter(file => htmlSource.includes('src="/' + file + '"') || htmlSource.includes('src="' + file + '"')).map(file => '<script src="/' + file + '"></script>').join('') +
         '<script src="/fixture.js"></script><script src="/static/device-agent.js"></script></body>');
     res.setHeader('Content-Type', 'text/html'); res.end(html); return;
   }
@@ -213,10 +226,15 @@ let chrome, ws;
     throw new Error('Timed out: ' + label + '\n' + await evaluate('document.getElementById("desktop-status").textContent'));
   };
   await rpc('Runtime.enable'); await rpc('Page.enable');
-  const output = path.join(root, 'dist', 'desktop-stream-frontend'); fs.mkdirSync(output, {recursive: true});
+  const output = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root, 'dist', 'desktop-stream-frontend'); fs.mkdirSync(output, {recursive: true});
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await until('window.fixture && fixture.ready && !document.getElementById("b-desktop").hidden', 'fixture startup');
   assert.equal(requests.includes(markdownRoute), false, 'startup does not download the assistant renderer');
+  if (process.argv.includes('--input-only')) {
+    await require('./desktop-browser-input')({rpc, evaluate, until, output});
+    assert.deepEqual(errors, []);
+    return;
+  }
   await evaluate(`fixture.openError='desktop-connection-refused'; $('b-desktop').click()`);
   await until("!$('desktop-error').hidden", 'ordinary connection failure');
   assert.ok(await evaluate("!fixture.componentReads && $('desktop-component').hidden"));
@@ -387,7 +405,7 @@ let chrome, ws;
   assert.equal(await evaluate('nativeClipboard.readText()'), 'Remote fixture text');
   await evaluate('document.getElementById("desktop-paste-submit").click()');
   await until('document.activeElement.id==="desktop-paste-text"', 'focus native paste field on HTTP fallback');
-  await evaluate('document.getElementById("desktop-paste-text").value="面板文本"; document.getElementById("desktop-paste-submit").click()');
+  await evaluate('document.getElementById("desktop-paste-text").value="面板文本"; document.getElementById("desktop-paste-text").dispatchEvent(new Event("input",{bubbles:true})); document.getElementById("desktop-paste-submit").click()');
   await until('fixture.sent.some(m=>m.event?.type==="clipboard" && m.event.text==="面板文本")', 'paste edited panel text');
   await evaluate('document.getElementById("desktop-clipboard-toggle").click()');
   await evaluate('delete navigator.clipboard');
@@ -623,10 +641,10 @@ let chrome, ws;
   await until('fixture.sent.some(m=>m.type==="observed")', 'plain HTTP desktop');
   await evaluate('document.getElementById("desktop-fullscreen").click()');
   await until('document.fullscreenElement && !document.getElementById("desktop-system-key-hint").hidden && document.getElementById("desktop-system-key-hint").textContent.includes("HTTP")','plain HTTP fullscreen explains the system key limitation');
-  await evaluate('document.getElementById("desktop-f8-super").checked=true; document.getElementById("desktop-image").focus()');
+  await evaluate('document.getElementById("desktop-f8-super").click(); document.getElementById("desktop-image").focus()');
   for (const type of ['keyDown','keyUp']) await rpc('Input.dispatchKeyEvent',{type,key:'F8',code:'F8',windowsVirtualKeyCode:119});
   await until('fixture.sent.filter(m=>m.event?.code==="MetaLeft").length===2','F8 reaches remote as one Win press and release on HTTP');
-  await evaluate('document.getElementById("desktop-drag-copy").checked=true');
+  await evaluate('document.getElementById("desktop-drag-copy").click()');
   const plainBox = await evaluate('document.getElementById("desktop-image").getBoundingClientRect().toJSON()');
   await mouse('mousePressed',plainBox.x+22,plainBox.y+50,{button:'left',buttons:1,clickCount:1});
   await mouse('mouseMoved',plainBox.x+130,plainBox.y+50,{button:'left',buttons:1});

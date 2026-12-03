@@ -126,27 +126,8 @@
         <img id="desktop-preview-image" alt="正在旁观的远程桌面画面" hidden>
         <span id="desktop-preview-status" role="status">等待此设备的桌面会话…</span>
       </div>
-      <div id="desktop-input-tools" class="desktop-input-tools">
-        <span id="desktop-status" role="status" aria-live="polite">点击画面后控制桌面</span>
-        <span id="desktop-system-key-hint" hidden>当前无法独占 Win 键。可点 Win / Super 发送到远端。</span>
-        <button id="desktop-super" type="button" title="向远端发送 Windows 或 Super 键">Win / Super</button>
-        <details class="desktop-key-tools"><summary>键盘操作</summary><div>
-        <label><input id="desktop-f8-super" type="checkbox"> 用 F8 发送 Win 键</label>
-        <button id="desktop-release" type="button">释放按键</button>
-        <select id="desktop-keys" aria-label="远程组合键"><option value="ControlLeft AltLeft Delete">Ctrl+Alt+Del</option><option value="AltLeft Tab">Alt+Tab</option><option value="ControlLeft Escape">Ctrl+Esc</option><option value="Escape">Esc</option></select>
-        <button id="desktop-key" type="button">发送组合键</button>
-        </div></details>
-        <button id="desktop-clipboard-toggle" type="button" aria-expanded="false" aria-controls="desktop-clipboard">剪贴板</button>
-      </div>
-      <div id="desktop-clipboard" class="desktop-clipboard" hidden>
-        <label><input id="desktop-drag-copy" type="checkbox"> GNOME 终端拖选后复制（Ctrl+Shift+C）</label>
-        <label for="desktop-text">远端剪贴板</label>
-        <textarea id="desktop-text" rows="2" readonly spellcheck="false"></textarea>
-        <button id="desktop-copy-local" type="button" disabled>复制到本机</button>
-        <label for="desktop-paste-text">本机文本</label>
-        <textarea id="desktop-paste-text" rows="2" spellcheck="false"></textarea>
-        <button id="desktop-paste-submit" type="button">粘贴到远端</button>
-      </div>
+      <div id="desktop-input-tools" class="desktop-input-tools"></div>
+      <div id="desktop-clipboard" class="desktop-clipboard" hidden></div>
     </section>
     <div class="terminal-tools">
       <div class="terminal-search-tools" role="search" aria-label="终端内容搜索">

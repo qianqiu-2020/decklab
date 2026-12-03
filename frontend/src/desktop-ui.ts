@@ -397,7 +397,8 @@
   }
 
   function mount(byId: (id: string) => HTMLElement, actions: Actions) {
-    const entry = byId('desktop-entry'), controls = byId('desktop-controls'), guide = byId('desktop-login-guide');
+    const entry = byId('desktop-entry'), guide = byId('desktop-login-guide');
+    const controls = byId('desktop-controls') || byId('desktop-control-bar').querySelector<HTMLElement>('.desktop-actions')!;
     const componentRoot = byId('desktop-component'), errorRoot = byId('desktop-error') as HTMLDetailsElement;
     const connection = editor(byId, actions);
     const entryState: Entry = {available:false, identified:false, previewAllowed:false, active:false, observing:false};
@@ -452,6 +453,7 @@
     canPreview(): boolean;
     close(): void;
     onLayout(active: boolean, observing: boolean): void;
+    inputStatus?(text: string): void;
   }
   interface ScreenState {
     src?: string;
@@ -491,7 +493,7 @@
   function mountPresentation(byId: (id: string) => HTMLElement, options: PresentationOptions) {
     const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
     const windowActions = byId('desktop-float').parentElement!;
-    const preview = byId('desktop-preview'), liveStatus = byId('desktop-status'), liveOverlay = byId('desktop-overlay');
+    const preview = byId('desktop-preview'), liveStatus = options.inputStatus ? null : byId('desktop-status'), liveOverlay = byId('desktop-overlay');
     const controls = byId('desktop-control-bar'), screen = byId('desktop-screen'), input = byId('desktop-input-tools');
     let live = false, floating = false, liveScreen = true, inputTools = true;
     let observer: Observation | null = null, position: Position | null = null, drag: Drag | null = null;
@@ -509,7 +511,10 @@
       preview.hidden = !observer;
       render(h(DesktopPreview, {state:previewState}), preview);
     }
-    function drawStatus() { render(h(Fragment, null, translate(status)), liveStatus); }
+    function drawStatus() {
+      if (options.inputStatus) options.inputStatus(status);
+      else if (liveStatus) render(h(Fragment, null, translate(status)), liveStatus);
+    }
     function drawOverlay() {
       liveOverlay.hidden = !overlay;
       render(h(Fragment, null, translate(overlay)), liveOverlay);

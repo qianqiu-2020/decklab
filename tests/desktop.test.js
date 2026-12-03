@@ -59,7 +59,6 @@ function fixture(configuration = {}) {
   const desktopActions = new Element('div');
   desktopActions.appendChild(new Element('button', 'desktop-float'));
   desktopActions.appendChild(new Element('button', 'desktop-close'));
-  $('desktop-keys').value = 'ControlLeft AltLeft Delete';
   class Display {
     constructor(canvas) { this.canvas = canvas; this.rectangles = []; displays.push(this); }
     resize(w, h) { this.canvas.width = w; this.canvas.height = h; }
@@ -294,7 +293,7 @@ function fixture(configuration = {}) {
   f.fireGlobal('fullscreenchange'); assert.strictEqual($('desktop-fullscreen').textContent, '退出全屏');
   assert.deepEqual(locks, [['MetaLeft', 'MetaRight', 'Tab']]);
   const beforeF8 = ws.inputs().length;
-  $('desktop-f8-super').checked = true;
+  $('desktop-f8-super').checked = true; $('desktop-f8-super').fire('change');
   canvas.fire('keydown',{code:'F8'});
   canvas.fire('keydown',{code:'F8',repeat:true});
   f.keyboards.at(-1).press(0x65,'KeyE',true);
@@ -303,7 +302,7 @@ function fixture(configuration = {}) {
   ws.ackAll();
   assert.deepEqual(ws.inputs().slice(beforeF8).map(m=>[m.event.code,m.event.down]), [
     ['MetaLeft',true],['KeyE',true],['KeyE',false],['MetaLeft',false]]);
-  $('desktop-f8-super').checked = false;
+  $('desktop-f8-super').checked = false; $('desktop-f8-super').fire('change');
   const metaCount = () => ws.inputs().filter(m => m.event.code === 'MetaRight').length;
   const originalMeta = metaCount();
   const metaPress = () => { for (const type of ['keydown','keyup']) canvas.fire(type,{code:'MetaRight'}); ws.ackAll(); };
@@ -343,10 +342,10 @@ function fixture(configuration = {}) {
   paste('中文'); ws.ackAll();
   assert.strictEqual(ws.inputs().at(-1).event.type,'text','Unicode VNC input falls back to typing');
   assert.strictEqual(ws.inputs().at(-1).event.text,'中文');
-  $('desktop-paste-text').value = '手动粘贴';
+  f.edit('desktop-paste-text', '手动粘贴');
   $('desktop-paste-submit').fire('click'); ws.ackAll();
   assert.strictEqual(ws.inputs().at(-1).event.text,'手动粘贴');
-  $('desktop-paste-text').value = '';
+  f.edit('desktop-paste-text', '');
   $('desktop-paste-submit').fire('click'); await tick(); ws.ackAll();
   assert(ws.inputs().some(m=>m.event.type==='clipboard' && m.event.text==='LOCAL'));
   const beforeRepeat = ws.inputs().length;

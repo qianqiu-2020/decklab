@@ -254,7 +254,7 @@
     var socket = null, surface = null, ready = false, inputAllowed = false, frame = null;
     var queue = [], inflight = null, sequence = 0, ackTimer = null, heartbeat = null;
     var renderPromise = Promise.resolve(), renderPending = 0, lastSequence = 0, mode = '', renderEpoch = 0;
-    var clipboardTimer = null, localClipboardRead = null;
+    var clipboardTimer = null;
     var capabilities = {}, needFullFrame = true, hasObserved = false;
     var releaseBarrier = '', pendingIntent = null;
     var availability = null, setupValue = null, detecting = false, savingSetup = false;
@@ -276,12 +276,28 @@
       copyCommand: function (command) { return !!options.copyText && options.copyText(command, true); }
     });
     function scope(ctx) { return ctx && ctx.serial || ''; }
-    function current(ctx, generation) { return version === generation && scope(options.getView()) === scope(ctx); }
+    function attachment(ctx) { return ctx && ctx.serial ? JSON.stringify([ctx.key, ctx.serial, ctx.connectionId || '']) : ''; }
+    function current(ctx, generation) { return version === generation && selected === attachment(ctx) && selected === attachment(options.getView()); }
     function panelVisible() { return visible && !(global.document && global.document.hidden); }
     function translate(text) { return global.DeckLabI18n ? global.DeckLabI18n.translate(text) : text; }
+    var inputs = global.DeckLabDesktopInput.mount($, {
+      guard: function () {
+        var ctx = target, generation = version, connection = socket;
+        return ctx && connection && function () {
+          return current(ctx, generation) && socket === connection && panelVisible();
+        };
+      },
+      combination: function (codes) { toolbarIntent({codes:codes}); },
+      release: function () { if (surface) surface.release('manual'); },
+      readRemote: function (generation) { toolbarIntent({event:{type:'clipboard-read'}, clipboardGeneration:generation}); },
+      paste: function (text) { toolbarIntent({paste:text}); },
+      focus: function () { if (surface) surface.focus(); },
+      resize: function () { if (surface) surface.resize(); },
+      copyText: function (text) { return !!options.copyText && options.copyText(text, true, $('desktop-panel')); }
+    });
     var presentation = global.DeckLabDesktopUI.mountPresentation($, {
       request:client.request, getView:options.getView, canPreview:options.canPreview, close:hidePanel,
-      onLayout:function (active, observing) { chrome.entry({active:active, observing:observing}); }
+      inputStatus:inputs.status, onLayout:function (active, observing) { chrome.entry({active:active, observing:observing}); }
     });
     var connectionLabel = global.DeckLabDesktopUI.transportLabel;
     var desktopMeta = presentation.setMetadata, status = presentation.status, overlay = presentation.overlay;
@@ -429,12 +445,11 @@
       sessionConnection = '';
       sessionDimensions = '';
       if (!presentation.observing()) desktopMeta(scope(options.getView()));
-      $('desktop-drag-copy').checked = false;
       if (surface) { surface.dispose(); surface = null; }
       var old = socket; socket = null; ready = false; inputAllowed = false; frame = null;
       clearTimers(); queue = []; inflight = null;
       releaseBarrier = ''; pendingIntent = null;
-      closeClipboard();
+      inputs.close(true);
       if (old && old.readyState < 2) old.close(1000, 'viewer-detached');
     }
     function stop(message) {
@@ -454,14 +469,14 @@
       var next = queue.shift(), seq = ++sequence;
       var message = next.release ? {type: 'release_all', seq: seq} :
         {type: 'input', seq: seq, frame_id: next.frame_id, event: next.event};
-      inflight = {seq: seq, event: next.event, release: next.release, copyLocal:next.copyLocal};
+      inflight = {seq: seq, event: next.event, release: next.release, copyLocal:next.copyLocal, clipboardGeneration:next.clipboardGeneration};
       if (next.release) releaseBarrier = 'sent';
       if (!send(message)) { stop('输入连接已断开，请重新观察后操作，不要重复输入。'); return; }
       ackTimer = setTimeout(function () {
         stop('输入结果未确认，连接已停止。请重新连接画面核对，不要重复输入。');
       }, ackTimeout);
     }
-    function enqueue(event, motion, copyLocal) {
+    function enqueue(event, motion, copyLocal, clipboardGeneration) {
       if (event.type === 'release') {
         // Drop unsent input on focus loss. Release the server-held state after
         // the one in-flight operation; a closed socket also releases server-side.
@@ -476,7 +491,7 @@
       else if (event.type === 'clipboard' || event.type === 'text') status('正在操作…');
       else if (event.type === 'wheel' || event.type === 'key' && event.down ||
           event.type === 'pointer' && event.buttons && !motion) status('已连接 · 点击画面后控制桌面');
-      var next = {event: event, frame_id: frame.id, motion: motion, copyLocal:copyLocal};
+      var next = {event: event, frame_id: frame.id, motion: motion, copyLocal:copyLocal, clipboardGeneration:clipboardGeneration};
       var tail = queue[queue.length - 1];
       if (motion && tail && tail.motion && tail.event.buttons === event.buttons && tail.frame_id === next.frame_id) queue[queue.length - 1] = next;
       else {
@@ -488,7 +503,7 @@
     function dispatchIntent(intent) {
       if (typeof intent.paste === 'string') pasteFromBrowser(intent.paste, ['ControlLeft','KeyV']);
       else if (intent.codes) { if (surface) surface.combination(intent.codes); }
-      else enqueue(intent.event);
+      else enqueue(intent.event, false, false, intent.clipboardGeneration);
     }
     function pasteFromBrowser(text, codes) {
       if (!text) return;
@@ -509,38 +524,8 @@
       }
       if (enqueue({type:'clipboard', text:text}) && surface) surface.combination(codes, true);
     }
-    function revealClipboard(focus) {
-      $('desktop-clipboard').hidden = false;
-      $('desktop-clipboard-toggle').setAttribute('aria-expanded', 'true');
-      if (surface) surface.resize();
-      if (focus) { $('desktop-text').focus(); $('desktop-text').select(); }
-    }
-    function closeClipboard() {
-      localClipboardRead = null;
-      $('desktop-clipboard').hidden = true;
-      $('desktop-clipboard-toggle').setAttribute('aria-expanded', 'false');
-      $('desktop-text').value = ''; $('desktop-paste-text').value = '';
-      $('desktop-copy-local').disabled = true;
-    }
-    function copyToBrowser(text, ctx, generation, connection) {
-      function stillCurrent() { return current(ctx, generation) && socket === connection && panelVisible(); }
-      function fallback() {
-        if (!stillCurrent()) return;
-        if (options.copyText && options.copyText(text, true, $('desktop-panel'))) {
-          if (surface) surface.focus();
-          status('文本已复制到本机剪贴板');
-        } else {
-          revealClipboard(true); status('请按 Ctrl+C 复制远端文本');
-        }
-      }
-      var clipboard = global.navigator && global.navigator.clipboard;
-      if (!clipboard || !clipboard.writeText) { fallback(); return; }
-      clipboard.writeText(text).then(function () {
-        if (stillCurrent()) status('文本已复制到本机剪贴板');
-      }).catch(fallback);
-    }
     function toolbarIntent(intent) {
-      if (!panelVisible() || !ready || !socket || socket.readyState !== 1) return;
+      if (!target || !current(target, version) || !panelVisible() || !ready || !socket || socket.readyState !== 1) return;
       if (inputAllowed && frame && !releaseBarrier) { dispatchIntent(intent); return; }
       // Only a new, explicit toolbar action may wait for observation. Physical
       // key/pointer events and previously issued input are never retained here.
@@ -568,7 +553,7 @@
       if (presentation.stopObservation()) loginGuide('');
       visible = false; pendingIntent = null;
       if (clipboardTimer) clearTimeout(clipboardTimer); clipboardTimer = null;
-      closeClipboard();
+      inputs.close();
       if (wasVisible && surface) surface.release('view-hidden');
       inputAllowed = false;
       presentation.live(false);
@@ -586,9 +571,9 @@
       var canPreview = !!(scope(ctx) && ctx.connectionId && options.canPreview());
       chrome.entry({available:!!ctx, identified:!!scope(ctx), previewAllowed:canPreview});
       if (presentation.observing() && (!presentation.matches(ctx) || !canPreview)) hidePanel();
-      if (scope(ctx) === selected) return;
+      if (attachment(ctx) === selected) return;
       chrome.error(null);
-      selected = scope(ctx); sessionStage = ''; seatRetried = false; reconnecting = false; loginGuide(''); closePanel(); target = null; sid = ''; previousSession = null;
+      selected = attachment(ctx); sessionStage = ''; seatRetried = false; reconnecting = false; loginGuide(''); closePanel(); target = null; sid = ''; previousSession = null;
       availability = null; setupValue = null;
       detecting = false; savingSetup = false;
       chrome.controls({settings:false, replace:false});
@@ -669,7 +654,7 @@
         if (!message.session || message.session.id !== sid || message.session.serial !== ctx.serial) throw new Error('桌面会话身份不一致');
         sessionConnection = connectionLabel(message.session);
         desktopMeta(ctx.serial, sessionConnection);
-        capabilities = message.capabilities || {};
+        capabilities = message.capabilities || {}; inputs.capabilities(capabilities);
         ready = true; status('正在等待桌面画面…');
       } else if (message.type === 'frame') receiveFrame(message, ctx, generation, connection);
       else if (message.type === 'observed' || message.type === 'heartbeat' || message.type === 'bound') {
@@ -687,14 +672,12 @@
         pump();
       } else if (message.type === 'clipboard') {
         if (!panelVisible() || !inflight || !inflight.event || inflight.event.type !== 'clipboard-read') return;
-        $('desktop-copy-local').disabled = !message.text || message.available === false;
-        if (message.available === false) {
-          $('desktop-text').value = ''; status('暂无可读的远端文本剪贴板'); return;
+        if (message.available !== false && typeof message.text !== 'string') throw new Error('远端剪贴板响应无效');
+        var text = message.available === false ? '' : message.text;
+        if (inputs.remote(text, !!inflight.copyLocal, inflight.clipboardGeneration)) {
+          if (message.available === false) status('暂无可读的远端文本剪贴板');
+          else if (!inflight.copyLocal || !text) status('已读取远端剪贴板');
         }
-        if (typeof message.text !== 'string') throw new Error('远端剪贴板响应无效');
-        $('desktop-text').value = message.text;
-        if (inflight.copyLocal && message.text) copyToBrowser(message.text, ctx, generation, connection);
-        else status('已读取远端剪贴板');
       } else if (message.type === 'error') {
         if (message.code === 'desktop-stream-stopped') streamEnded(message.error);
         else stop(message.error || '桌面操作结果未确认，请重新连接后观察。');
@@ -713,13 +696,10 @@
         old.replaceWith(canvas);
         surface = createSurface({canvas: canvas, viewport: $('desktop-screen'), Display: lib.Display, Keyboard: lib.Keyboard,
           onKeyLockUnavailable: function (value) {
-            var hint = $('desktop-system-key-hint');
             var insecure = global.isSecureContext === false;
-            hint.textContent = translate(insecure ? 'HTTP 无法锁定实体 Win 键，可点 Win / Super。' : '当前无法独占 Win 键。可点 Win / Super 发送到远端。');
-            hint.hidden = !(value || insecure && global.document.fullscreenElement === $('desktop-panel'));
+            inputs.hint(value || insecure && global.document.fullscreenElement === $('desktop-panel'), insecure);
           },
-          useF8: function () { return $('desktop-f8-super').checked; },
-          copyDragEnabled: function () { return $('desktop-drag-copy').checked && (capabilities.clipboard || {}).read; },
+          useF8:inputs.useF8, copyDragEnabled:inputs.canCopyDrag,
           paste:pasteFromBrowser, copy:function () {
             if ((capabilities.clipboard || {}).read) enqueue({type:'clipboard-read'}, false, true);
           },
@@ -762,7 +742,6 @@
       chrome.connection.show(!!sid); syncSetupBusy();
       presentation.screen(false); presentation.inputTools(false);
       $('desktop-panel').scrollTop = 0; desktopMeta(scope(options.getView()));
-      $('desktop-clipboard').hidden = true;
       chrome.controls({actions:false, settings:true});
       if (automatic && setupValue.os_family !== 'buildroot') detectServices();
     }
@@ -807,6 +786,7 @@
     }
     function open(force, manual) {
       var ctx = options.getView(); if (!scope(ctx)) return;
+      if (attachment(ctx) !== selected) refresh(ctx);
       if (!availability) {
         showPanel(); overlay('正在读取桌面连接设置…');
         if (settingsRead) return;
@@ -833,13 +813,13 @@
       hideSettings(); presentation.screen(true); presentation.inputTools(true);
       chrome.controls({actions:true, settings:!!setupValue});
       if (opening === version) return;
-      if (force !== true && visible && ready && surface && target && target.serial === ctx.serial) { surface.focus(); return; }
-      if (force !== true && target && target.serial === ctx.serial && socket && socket.readyState < 2) {
+      if (force !== true && visible && ready && surface && target && attachment(target) === selected) { surface.focus(); return; }
+      if (force !== true && target && attachment(target) === selected && socket && socket.readyState < 2) {
         showPanel(); resumePanel(target, version, socket); return;
       }
       showPanel(); version++; var generation = version;
       clearComponent();
-      target = {key: ctx.key, serial: ctx.serial}; previousSession = null; chrome.controls({replace:false});
+      target = {key:ctx.key, serial:ctx.serial, connectionId:ctx.connectionId}; previousSession = null; chrome.controls({replace:false});
       if (sid && force !== true) { connect(target, generation); return; }
       overlay('正在连接远程桌面…'); status('正在连接…');
       chrome.error(null);
@@ -920,7 +900,7 @@
           if (!current(ctx, generation) || sid !== closing) return;
           sid = ''; if (panelVisible()) open(true);
         }).catch(function (error) { if (current(ctx, generation)) stop(error.message); })
-        .finally(function () { if (selected === ctx.serial) reconnecting = false; });
+        .finally(function () { if (selected === attachment(ctx)) reconnecting = false; });
     }
     function wizardStage() { return sessionStage === 'initial' || sessionStage === 'finishing'; }
     function watchWizard(ctx, generation, connection) {
@@ -992,9 +972,6 @@
           sid = ''; hidePanel(); open();
         }).catch(function (error) { if (current(ctx, generation)) status(error.message); });
     }
-    $('desktop-release').addEventListener('click', function () { if (surface) surface.release('manual'); });
-    $('desktop-super').addEventListener('click', function () { toolbarIntent({codes: ['MetaLeft']}); });
-    $('desktop-key').addEventListener('click', function () { toolbarIntent({codes: $('desktop-keys').value.split(' ')}); });
     function toggleFullscreen() {
       var panel = $('desktop-panel'), document = global.document;
       if (!panel.requestFullscreen || !document) { status('当前浏览器不支持全屏'); return; }
@@ -1013,37 +990,8 @@
     }
     if (global.addEventListener) {
       global.addEventListener('blur', function () { if (surface) surface.release('window-blur'); });
-      global.addEventListener('decklab-language-change', function () { chrome.draw(); fullscreenLabel(); presentation.redraw(); });
+      global.addEventListener('decklab-language-change', function () { chrome.draw(); inputs.draw(); fullscreenLabel(); presentation.redraw(); });
     }
-    $('desktop-clipboard-toggle').addEventListener('click', function () {
-      if (!$('desktop-clipboard').hidden) {
-        closeClipboard();
-        if (surface) { surface.resize(); surface.focus(); }
-        return;
-      }
-      revealClipboard(false);
-      $('desktop-paste-submit').disabled = !((capabilities.clipboard || {}).write || capabilities.text);
-      if ((capabilities.clipboard || {}).read) toolbarIntent({event: {type: 'clipboard-read'}});
-    });
-    $('desktop-copy-local').addEventListener('click', function () {
-      var text = $('desktop-text').value;
-      if (text && target && socket) copyToBrowser(text, target, version, socket);
-    });
-    $('desktop-paste-submit').addEventListener('click', async function () {
-      if (!panelVisible() || !socket || !target) return;
-      var ctx = target, generation = version, connection = socket, field = $('desktop-paste-text');
-      var text = field.value;
-      if (!text) {
-        if (localClipboardRead) return;
-        var reading = {}; localClipboardRead = reading;
-        try { text = await global.navigator.clipboard.readText(); } catch (_) { /* Native paste works on HTTP. */ }
-        if (localClipboardRead !== reading) return;
-        localClipboardRead = null;
-        if (!current(ctx, generation) || socket !== connection || !panelVisible() || $('desktop-clipboard').hidden) return;
-        if (!text) { field.focus(); status('请在文本框粘贴，再点「粘贴到远端」'); return; }
-      }
-      toolbarIntent({paste:text});
-    });
     return {refresh: refresh, close: closePanel, showTerminal: function () {
       dismissSetup(); if (presentation.windowOpen() && !presentation.isFloating()) hidePanel();
     }};
