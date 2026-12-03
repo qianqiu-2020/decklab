@@ -49,6 +49,14 @@ loses its exit reply after dispatch, its outcome remains unknown and the board
 stays reserved for recovery. The original request ID can retrieve the task
 without running the action again.
 
+When the operator confirms that a command or flasher has stopped, the Go
+component checks the original task revision or flash attempt and its recovery
+holds. The collector records the confirmation and releases holds in one
+registry transaction. Flash recovery also returns its claimed uploads to the
+reusable state in that transaction, after their readers have closed. An
+interrupted confirmation can be retried against the original task without
+executing it again.
+
 ```sh
 python3 decklabctl.py --device riscv-118 task-start identify
 python3 decklabctl.py --device riscv-118 tasks

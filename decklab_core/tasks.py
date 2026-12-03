@@ -96,7 +96,7 @@ def _native_task_policy(payload):
         decision = decide_task_policy(binary, payload)
     except (OSError, RuntimeError, ValueError) as error:
         raise TaskPolicyUnavailable() from error
-    if decision is None and payload.get('event') == 'issue':
+    if decision is None and payload.get('event') in ('issue', 'recover-holds'):
         return None  # Older workers explicitly lack this operation.
     if not isinstance(decision, dict):
         raise TaskPolicyUnavailable()

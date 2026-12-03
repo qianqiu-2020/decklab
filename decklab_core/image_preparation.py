@@ -188,9 +188,6 @@ class ImagePreparations:
                 details = FlashStore(self.manager.store).details(task['id'])
                 if details.get('attempt_id') != payload.get('attempt_id'):
                     raise TaskError('image preparation recovery attempt changed', 409)
-                pins = getattr(self.manager, '_flash_recovery_pins', {}).pop(task['id'], None)
-                if pins:
-                    pins.close()
                 task = maintenance_for(self.manager).confirm_recovery(task['id'], actor,
                     payload.get('attempt_id'), payload.get('reason'), True, self.manager.artifacts)
                 return response(200, {'ok': True, 'task': task})

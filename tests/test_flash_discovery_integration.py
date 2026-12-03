@@ -3,12 +3,13 @@
 Every USB result and write is supplied by an in-process fixture. No serial
 collector, USB library, reset helper or real flashing executable is started.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import base64
 import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -1056,12 +1057,18 @@ class FlashDiscoveryHTTPIntegrationTests(unittest.TestCase):
             self.assertTrue(holds)
             self.assertTrue(all(hold['state'] == 'recovery' for hold in holds))
             self.assertEqual(fixture.manager.artifacts.get(image['id'])['state'], 'claimed')
-            code, wrong = self.request(fixture, '/api/flash-recovery', dict(self.scope(target),
-                id=task['id'], attempt_id='wrong-attempt', reason='checked original process', confirm_stopped=True))
-            self.assertEqual(code, 409, wrong)
-            code, recovered = self.request(fixture, '/api/flash-recovery', dict(self.scope(target),
-                id=task['id'], attempt_id=task['flash']['attempt_id'],
-                reason='fixture confirms original process exited', confirm_stopped=True))
+            fixture.executor.candidates = []
+            retained = self.discover(fixture)
+            self.assertEqual([(item['target_id'], item['present']) for item in retained], [(target['target_id'], False)])
+            gateway = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+            native = mock.patch('decklab_core.native_binary.bundled_gateway', return_value=Path(gateway)) if gateway else nullcontext()
+            with native:
+                code, wrong = self.request(fixture, '/api/flash-recovery', dict(self.scope(target),
+                    id=task['id'], attempt_id='wrong-attempt', reason='checked original process', confirm_stopped=True))
+                self.assertEqual(code, 409, wrong)
+                code, recovered = self.request(fixture, '/api/flash-recovery', dict(self.scope(target),
+                    id=task['id'], attempt_id=task['flash']['attempt_id'],
+                    reason='fixture confirms original process exited', confirm_stopped=True))
             self.assertEqual(code, 200, recovered)
             self.assertEqual(recovered['task']['state'], 'failed')
             self.assertEqual(maintenance_for(fixture.manager).target_holds(target['target_id']), [])

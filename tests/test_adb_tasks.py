@@ -439,8 +439,12 @@ else:
             code, replay = request('/api/task-start', payload)
             self.assertEqual(code, 202, replay)
             self.assertEqual((replay['task']['id'], replay['task']['outcome']), (task_id, 'unknown'))
-            code, recovered = request('/api/task-recovery', {'id': task_id, 'expected_updated': task['updated'],
-                'process_stopped_confirmed': True, 'reason': 'Fixture observed the original command stop'})
+            confirmation = {'id': task_id, 'expected_updated': task['updated'], 'process_stopped_confirmed': True,
+                            'reason': 'Fixture observed the original command stop'}
+            with patch('decklab_core.task_recovery._source_recovery', side_effect=AssertionError('source recovery')):
+                code, recovered = request('/api/task-recovery', confirmation)
+                self.assertEqual(request('/api/task-recovery', confirmation), (code, recovered))
+                self.assertEqual(request('/api/task-recovery', dict(confirmation, reason='Different note'))[0], 409)
             self.assertEqual(code, 200, recovered)
             self.assertEqual(recovered['task']['outcome'], 'unknown')
             self.assertFalse(coordinator.holds(self.device.serial))

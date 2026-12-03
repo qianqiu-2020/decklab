@@ -1,12 +1,14 @@
 """Board-level maintenance exclusion independent of UART attachment generations."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import re
 import secrets
+import sqlite3
 import threading
 import time
 
 from .tasks import TaskError
+from .task_recovery import plan_recovery
 from .transactions import TransactionError
 
 
@@ -314,6 +316,30 @@ class BoardMaintenance:
         if row is not None:
             raise TaskError('flash image cache is waiting for recovery of task ' + row['task_id'], 423)
 
+    @contextmanager
+    def _recovery_write(self):
+        try:
+            with self.store.lock, self.store.db:
+                self.store.db.execute('BEGIN IMMEDIATE')
+                yield
+        except sqlite3.Error:
+            raise TaskError('task recovery registry unavailable', 503) from None
+
+    def _recovery_snapshot(self, task, worker_active):
+        holds = self.store.db.execute(
+            'SELECT resource,state FROM flash_resource_holds WHERE task_id=? ORDER BY resource', (task['id'],))
+        return {'kind': task['kind'], 'state': task['state'], 'worker_active': worker_active,
+                'holds': [dict(row) for row in holds]}
+
+    def _release_confirmed_holds(self, task_id, actor, reason, event, plan, now):
+        count = self.store.db.executemany(
+            "DELETE FROM flash_resource_holds WHERE resource=? AND task_id=? AND state='recovery'",
+            [(resource, task_id) for resource in plan['resources']]).rowcount
+        if count != len(plan['resources']):
+            raise TaskError('task recovery resources changed', 409)
+        self.store.db.executemany('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',
+            [(serial, now, actor, event, task_id + ': ' + reason) for serial in plan.get('audit', [])])
+
     def recover_operation(self, task_id, actor, expected_updated, stopped, reason):
         """Append human cleanup confirmation without rewriting the original result."""
         import json
@@ -324,36 +350,36 @@ class BoardMaintenance:
                 or not isinstance(reason, str) or not reason.strip() or len(reason.encode()) > 2048
                 or any(ord(value) < 32 for value in reason)):
             raise TaskError('recovery requires the observed task revision, stopped confirmation and reason')
+        expected_revision = expected_updated if abs(expected_updated) <= 2**53 else None
+        reason = reason.strip()
         tasks = TaskStore(self.store)
-        with self.manager.tasks._lock, self._lock, self.store.lock, self.store.db:
+        with self.manager.tasks._lock, self._lock, self._recovery_write():
             task = tasks.get(task_id)
             row = self.store.db.execute('SELECT result FROM tasks WHERE id=?', (task_id,)).fetchone()
             document = json.loads(row['result'] or '{}')
             previous = document.get('recovery_confirmation', {})
-            if previous.get('previous_updated') == expected_updated and previous.get('reason') == reason.strip():
+            snapshot = self._recovery_snapshot(task, task_id in self.manager.tasks._active)
+            previous_revision = previous.get('previous_updated')
+            snapshot['operation'] = {'updated': task['updated'], 'expected_updated': expected_revision,
+                'previous_updated': previous_revision if type(previous_revision) in (int, float)
+                and abs(previous_revision) <= 2**53 else None,
+                'same_reason': previous.get('reason') == reason,
+                'needs_cleanup': document.get('cleanup_confirmed') is False}
+            plan = plan_recovery(snapshot)
+            if plan is None:
                 return task
-            if (task['updated'] != expected_updated or task['state'] in ('queued', 'running')
-                    or task_id in self.manager.tasks._active):
-                raise TaskError('operation changed or its worker has not stopped', 409)
-            adb = task['kind'] in ('adb-command', 'ssh-command')
-            if (not (adb or task['kind'] == 'serial-command' or task['kind'].startswith('hardware-'))
-                    or document.get('cleanup_confirmed') is not False):
-                raise TaskError('task has no operation cleanup recovery', 409)
-            holds = self.store.db.execute('SELECT * FROM flash_resource_holds WHERE task_id=?', (task_id,)).fetchall()
-            allowed = ('board:', 'board-test-usb:') if adb else ('board:',)
-            if not holds or any(value['state'] != 'recovery' or not value['resource'].startswith(allowed) for value in holds):
-                raise TaskError('operation recovery resources changed', 409)
             now = time.time()
             document['recovery_confirmation'] = {'confirmed_stopped': True, 'actor': actor,
-                'reason': reason.strip(), 'confirmed_at': now, 'previous_updated': expected_updated}
-            self.store.db.execute('UPDATE tasks SET result=?,updated=? WHERE id=?',
-                                  (json.dumps(document, ensure_ascii=False, allow_nan=False), now, task_id))
-            self.store.db.execute('DELETE FROM flash_resource_holds WHERE task_id=?', (task_id,))
-            for hold in holds:
-                if not hold['resource'].startswith('board:'):
-                    continue
-                self.store.db.execute('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',
-                    (hold['resource'][6:], now, actor, 'operation-recovery-confirmed', task_id + ': ' + reason.strip()))
+                'reason': reason, 'confirmed_at': now, 'previous_updated': expected_updated}
+            changed = self.store.db.execute(
+                "UPDATE tasks SET result=?,updated=? WHERE id=? AND updated=? AND result IS ? "
+                "AND state IN ('failed','cancelled','interrupted','completed') "
+                "AND json_type(result,'$.cleanup_confirmed')='false'",
+                (json.dumps(document, ensure_ascii=False, allow_nan=False), now, task_id,
+                 expected_revision, row['result'])).rowcount
+            if not changed:
+                raise TaskError('operation changed or its worker has not stopped', 409)
+            self._release_confirmed_holds(task_id, actor, reason, 'operation-recovery-confirmed', plan, now)
             return tasks.get(task_id)
 
     def retain_preparation_failure(self, serial, actor='web', client_id='', *, attempt_id, details=None):
@@ -481,7 +507,7 @@ class BoardMaintenance:
         """
         from .flash_store import FlashStore, encode_document
         from .storage import validate_conflict_reason
-        from .tasks import TaskStore
+        from .tasks import TASK_ID, TaskStore
         if actor != 'web':
             raise TaskError('only a human operator can confirm flash recovery', 403)
         if confirm_stopped is not True:
@@ -490,41 +516,49 @@ class BoardMaintenance:
             reason = validate_conflict_reason(reason)
         except ValueError as error:
             raise TaskError(str(error)) from error
-        with self._lock:
-            tasks, flashes = TaskStore(self.store), FlashStore(self.store)
-            task = tasks.get(task_id)
-            details = flashes.details(task_id)
-            if (task['kind'] not in ('flash', 'flash-inspect', 'image-prepare', 'ram-boot', 'board-test', 'team-plan') or not isinstance(expected_attempt_id, str)
-                    or not expected_attempt_id or details.get('attempt_id') != expected_attempt_id):
-                raise TaskError('flash recovery execution attempt changed', 409)
-            if task['state'] not in ('failed', 'cancelled', 'interrupted', 'completed'):
-                raise TaskError('flash task is still active; cancel and confirm it stopped before recovery', 409)
+        if not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id):
+            raise TaskError('task not found', 404)
+        runtime = getattr(self.manager, 'tasks', None)
+        runtime_lock = runtime._lock if runtime is not None else nullcontext()
+        with runtime_lock, self._lock:
             with self.store.lock:
-                holds = self.store.db.execute('SELECT state FROM flash_resource_holds WHERE task_id=?',
-                                              (task_id,)).fetchall()
-                claimed = self.store.db.execute("SELECT id FROM transfer_artifacts WHERE task_id=? AND state='claimed'",
-                                                (task_id,)).fetchall()
-            if not holds:
-                if details.get('recovery_confirmation', {}).get('attempt_id') == expected_attempt_id:
-                    return tasks.get(task_id)
-                raise TaskError('flash task has no recovery reservation', 409)
-            if any(row['state'] != 'recovery' for row in holds):
-                raise TaskError('flash resources have not entered recovery state', 409)
-            if claimed and artifacts is None:
-                raise TaskError('artifact cleanup service is required to confirm recovery', 503)
-            # Hold every resource until all readers and claims can be released.
-            # A failure here deliberately leaves the recovery holds untouched.
-            for row in claimed:
-                artifacts.finish_claim(row['id'], task_id)
-            details.update({'recovery_required': False,
-                    'cleanup_confirmed': True, 'recovery_confirmation': {
-                        'attempt_id': expected_attempt_id, 'actor': actor, 'reason': reason,
-                        'confirmed_at': time.time(), 'process_stopped_confirmed': True}})
-            encoded = encode_document(details)
-            with self.store.lock, self.store.db:
-                self.store.db.execute('UPDATE flash_details SET document=? WHERE task_id=?', (encoded, task_id))
-                self.store.db.execute('DELETE FROM flash_resource_holds WHERE task_id=?', (task_id,))
-                self.store.db.executemany('INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,?,?,?)',
-                    [(serial, time.time(), actor, 'flash-recovery-confirmed', task_id + ': ' + reason)
-                     for serial in task.get('board_targets', [])])
-            return tasks.get(task_id)
+                preselected = self._recovery_claims(task_id)
+            can_cleanup = artifacts is not None and artifacts.store is self.store
+            locks = artifacts.recovery_claim_locks(preselected) if preselected and can_cleanup else nullcontext()
+            with locks, self._recovery_write():
+                tasks, flashes = TaskStore(self.store), FlashStore(self.store)
+                task, details = tasks.get(task_id), flashes.details(task_id)
+                claimed = self._recovery_claims(task_id)
+                if claimed != preselected:
+                    raise TaskError('task recovery artifact claims changed', 409)
+                snapshot = self._recovery_snapshot(task, runtime is not None and task_id in runtime._active)
+                previous = details.get('recovery_confirmation', {})
+                snapshot['flash'] = {'attempt': details.get('attempt_id') or '',
+                    'expected_attempt': expected_attempt_id if isinstance(expected_attempt_id, str) else '',
+                    'previous_attempt': previous.get('attempt_id') or '', 'claims': claimed,
+                    'artifact_service': can_cleanup, 'audit_targets': task.get('board_targets', [])}
+                plan = plan_recovery(snapshot)
+                if plan is None:
+                    return task
+                now = time.time()
+                details.update({'recovery_required': False, 'cleanup_confirmed': True, 'recovery_confirmation': {
+                    'attempt_id': expected_attempt_id, 'actor': actor, 'reason': reason,
+                    'confirmed_at': now, 'process_stopped_confirmed': True}})
+                encoded = encode_document(details)
+                changed = self.store.db.execute(
+                    "UPDATE flash_details SET document=? WHERE task_id=? AND json_extract(document,'$.attempt_id')=? "
+                    "AND EXISTS (SELECT 1 FROM tasks WHERE id=? AND state IN ('failed','cancelled','interrupted','completed'))",
+                    (encoded, task_id, snapshot['flash']['expected_attempt'], task_id)).rowcount
+                if not changed:
+                    raise TaskError('flash recovery execution attempt changed', 409)
+                pins = getattr(self.manager, '_flash_recovery_pins', {}).pop(task_id, None)
+                if pins:
+                    pins.close()
+                if claimed:
+                    artifacts.finish_recovery_claims(plan['claims'], task_id, now)
+                self._release_confirmed_holds(task_id, actor, reason, 'flash-recovery-confirmed', plan, now)
+                return tasks.get(task_id)
+
+    def _recovery_claims(self, task_id):
+        return [row[0] for row in self.store.db.execute(
+            "SELECT id FROM transfer_artifacts WHERE task_id=? AND state='claimed' ORDER BY id", (task_id,))]

@@ -48,6 +48,7 @@ class StationAdbWorker:
         self._home_assistant_supported = False
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
+        self._task_recovery_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
 
@@ -64,6 +65,7 @@ class StationAdbWorker:
         self._home_assistant_supported = False
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
+        self._task_recovery_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
         if process is None:
@@ -113,6 +115,7 @@ class StationAdbWorker:
                 self._home_assistant_supported = info.get('home_assistant_control') is True
                 self._flash_snapshot_supported = info.get('flash_snapshot') is True
                 self._task_issue_supported = info.get('task_issue') is True
+                self._task_recovery_supported = info.get('task_recovery') is True
                 self._relay_supported = info.get('serial_relay') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
@@ -159,6 +162,10 @@ class StationAdbWorker:
     def supports_task_issue(self, binary):
         self.bootstrap(binary)
         return self._task_issue_supported
+
+    def supports_task_recovery(self, binary):
+        self.bootstrap(binary)
+        return self._task_recovery_supported
 
     def supports_home_assistant(self, binary):
         self.bootstrap(binary)
@@ -592,6 +599,8 @@ def decide_terminal_control(payload):
 
 def decide_task_policy(binary, payload):
     if payload.get('event') == 'issue' and not _worker.supports_task_issue(binary):
+        return None
+    if payload.get('event') == 'recover-holds' and not _worker.supports_task_recovery(binary):
         return None
     return _policy.evaluate(binary, 'task-policy', payload)
 

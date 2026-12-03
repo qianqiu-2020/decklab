@@ -600,7 +600,9 @@ class FlashHTTPIntegrationTests(unittest.TestCase):
             self.assertEqual([item['storage'] for item in fixture.executor.executions[0][0]['writes']], ['nvme'])
 
     def test_preview_uncertain_cleanup_has_private_inspection_recovery_and_explicit_release(self):
-        with protected_flashing() as fixture:
+        gateway = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+        native = mock.patch('decklab_core.native_binary.bundled_gateway', return_value=Path(gateway)) if gateway else nullcontext()
+        with native, protected_flashing() as fixture:
             image = self.image(fixture)
             failure = FlashRunnerError('simulated inspection cleanup uncertainty', 503, False)
             failure.workspace = str(Path(fixture.manager.artifacts.root).parent / 'private-cache' / 'plan-a')
@@ -632,8 +634,22 @@ class FlashHTTPIntegrationTests(unittest.TestCase):
             agent_token, _ = fixture.grants.issue('all')
             code, denied = self.request(fixture, '/api/flash-recovery', body, token=agent_token)
             self.assertEqual(code, 403, denied)
-            code, released = self.request(fixture, '/api/flash-recovery', body)
+            with (mock.patch('decklab_core.task_recovery._native_task_policy', return_value={'action': 'replay'}),
+                  mock.patch.object(LocalFlashExecutor, 'cleanup_plan') as cleanup):
+                code, denied = self.request(fixture, '/api/flash-recovery', body)
+                self.assertEqual(code, 503, denied)
+                cleanup.assert_not_called()
+            self.assertTrue(maintenance_for(fixture.manager).holds('FLASH-A'))
+            self.assertEqual(fixture.manager.artifacts.get(image['id'])['state'], 'claimed')
+            forbid_fallback = mock.patch('decklab_core.task_recovery._source_recovery',
+                                         side_effect=AssertionError('source recovery')) if gateway else nullcontext()
+            with forbid_fallback:
+                code, released = self.request(fixture, '/api/flash-recovery', body)
+                replay_code, replayed = self.request(fixture, '/api/flash-recovery',
+                    dict(body, reason='Later review of the same attempt'))
             self.assertEqual(code, 200, released)
+            self.assertEqual(replay_code, 200, replayed)
+            self.assertEqual(replayed['task'], released['task'])
             self.assertEqual(released['task']['state'], 'failed')
             self.assertEqual(released['task']['flash']['write_result'], 'not-started')
             self.assertFalse(released['task']['flash']['recovery_required'])

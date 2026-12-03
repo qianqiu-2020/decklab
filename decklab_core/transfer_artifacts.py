@@ -4,7 +4,7 @@ One collector owns the spool. SQLite reserves declared sizes before files are
 created; per-artifact locks serialize IO without holding the registry during
 hashing. Task runners claim sealed uploads or write downloads before publishing.
 """
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import hashlib
 import os
@@ -313,6 +313,26 @@ class TransferArtifacts:
                          task_id=task_id if consumed else None, updated=time.time())
             if consumed:
                 self._unlink(artifact_id)
+
+    @contextmanager
+    def recovery_claim_locks(self, artifact_ids):
+        """Lock claims before opening the shared recovery transaction."""
+        with ExitStack() as stack:
+            for artifact_id in sorted(artifact_ids):
+                stack.enter_context(self._lock(artifact_id))
+            yield
+
+    def finish_recovery_claims(self, artifact_ids, task_id, now):
+        """Return held uploads to ready within the caller's SQLite transaction."""
+        with self._guard:
+            if any(self._readers.get(artifact_id, 0) for artifact_id in artifact_ids):
+                raise TaskError('artifact task changed or reader is still active', 409)
+        count = self.store.db.executemany(
+            "UPDATE transfer_artifacts SET state='ready',task_id=NULL,updated=? "
+            "WHERE id=? AND task_id=? AND state='claimed'",
+            [(now, artifact_id, task_id) for artifact_id in artifact_ids]).rowcount
+        if count != len(artifact_ids):
+            raise TaskError('artifact task changed or reader is still active', 409)
 
     def fail(self, artifact_id, task_id):
         """A runner discards its own partial/corrupted file after closing readers."""

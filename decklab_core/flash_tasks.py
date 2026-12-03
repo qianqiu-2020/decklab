@@ -1249,12 +1249,6 @@ class FlashActions:
             if not visible:
                 raise TaskError('flash task not found', 404)
             details = self.store.details(task['id'])
-            if (actor == 'web' and payload.get('confirm_stopped') is True
-                    and payload.get('attempt_id') == details.get('attempt_id')
-                    and task['state'] not in ('queued', 'running')):
-                pins = getattr(self.manager, '_flash_recovery_pins', {}).pop(task['id'], None)
-                if pins:
-                    pins.close()
             result = maintenance_for(self.manager).confirm_recovery(task['id'], actor,
                 payload.get('attempt_id'), payload.get('reason'), payload.get('confirm_stopped'),
                 self.manager.artifacts)

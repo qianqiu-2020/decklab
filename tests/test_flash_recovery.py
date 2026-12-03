@@ -1,11 +1,14 @@
 """Unknown flasher cleanup pins artifacts and requires an explicit human receipt."""
+from contextlib import contextmanager
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import tempfile
 import threading
 import types
 import unittest
+from unittest.mock import patch
 
 from decklab_core.board_maintenance import maintenance_for
 from decklab_core.flash_store import FlashStore
@@ -120,6 +123,80 @@ class FlashRecoveryTests(unittest.TestCase):
                 self.confirm(task_id)
             self.assertEqual(len(self.maintenance.holds()), 2)
             self.assertTrue(self.flashes.details(task_id)['recovery_required'])
+        self.confirm(task_id)
+        self.assertEqual(self.maintenance.holds(), [])
+
+    def test_recovery_rolls_back_both_claims_holds_receipt_and_audit_together(self):
+        task_id = self.reserved_task()
+        sources = [self.claimed_source(task_id), self.claimed_source(task_id)]
+        ids = [source['id'] for source in sources]
+        original = self.tasks.get(task_id)
+        holds = self.maintenance.holds()
+
+        def audit_events():
+            return [event for event in self.store.events('BOARD-A') if event['action'] == 'flash-recovery-confirmed']
+
+        def unchanged():
+            self.assertEqual(self.tasks.get(task_id), original)
+            self.assertEqual(self.maintenance.holds(), holds)
+            self.assertEqual([(self.spool.get(artifact_id)['state'], self.spool.get(artifact_id)['task_id'])
+                              for artifact_id in ids], [('claimed', task_id), ('claimed', task_id)])
+            self.assertFalse(audit_events())
+
+        with self.spool.open(ids[1], task_id=task_id):
+            with self.assertRaisesRegex(TaskError, 'reader is still active'):
+                self.confirm(task_id)
+            unchanged()
+        with self.store.lock, self.store.db:
+            self.store.db.execute("CREATE TRIGGER fixture_abort_audit BEFORE INSERT ON events "
+                                  "WHEN NEW.action='flash-recovery-confirmed' "
+                                  "BEGIN SELECT RAISE(ABORT,'fixture rollback'); END")
+        with self.assertRaisesRegex(TaskError, 'task recovery registry unavailable') as failure:
+            self.confirm(task_id)
+        self.assertEqual(failure.exception.status, 503)
+        unchanged()
+        with self.store.lock, self.store.db:
+            self.store.db.execute('DROP TRIGGER fixture_abort_audit')
+        confirmed = self.confirm(task_id)
+        self.assertEqual(self.confirm(task_id, reason='A second valid note'), confirmed)
+        self.assertEqual(self.maintenance.holds(), [])
+        for artifact_id in ids:
+            artifact = self.spool.get(artifact_id)
+            self.assertEqual((artifact['state'], artifact['task_id']), ('ready', None))
+        self.assertEqual(len(audit_events()), 1)
+
+    @unittest.skipUnless(os.environ.get('DECKLAB_TEST_PRE_RECOVERY_GATEWAY'), 'set gateway without recovery support')
+    def test_old_worker_without_recovery_capability_can_release_existing_holds(self):
+        from decklab_core import adb_native, task_recovery
+        gateway = Path(os.environ['DECKLAB_TEST_PRE_RECOVERY_GATEWAY']).resolve()
+        task_id = self.reserved_task()
+        with (patch('decklab_core.native_binary.bundled_gateway', return_value=gateway),
+              patch.object(task_recovery, '_source_recovery', wraps=task_recovery._source_recovery) as source):
+            self.assertFalse(adb_native._worker.supports_task_recovery(gateway))
+            recovered = self.confirm(task_id)
+            source.assert_called_once()
+        self.assertEqual(recovered['flash']['write_result'], 'unknown-or-partial')
+        self.assertEqual(self.maintenance.holds(), [])
+
+    def test_claim_set_change_before_registry_transaction_requires_a_fresh_confirmation(self):
+        task_id = self.reserved_task()
+        original = self.claimed_source(task_id)
+        holds = self.maintenance.holds()
+        acquire = self.spool.recovery_claim_locks
+
+        @contextmanager
+        def claim_during_lock_acquisition(ids):
+            self.assertEqual(ids, [original['id']])
+            self.claimed_source(task_id)
+            with acquire(ids):
+                yield
+
+        with patch.object(self.spool, 'recovery_claim_locks', side_effect=claim_during_lock_acquisition):
+            with self.assertRaisesRegex(TaskError, 'artifact claims changed'):
+                self.confirm(task_id)
+        self.assertEqual(self.maintenance.holds(), holds)
+        self.assertTrue(self.flashes.details(task_id)['recovery_required'])
+        self.assertEqual(self.spool.get(original['id'])['state'], 'claimed')
         self.confirm(task_id)
         self.assertEqual(self.maintenance.holds(), [])
 

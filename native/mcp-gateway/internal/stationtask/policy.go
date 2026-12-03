@@ -18,6 +18,7 @@ type request struct {
 	Admission        *admissionSnapshot `json:"admission"`
 	Queue            *queueSnapshot     `json:"queue"`
 	Issue            *issueSnapshot     `json:"issue"`
+	Recovery         *recoverySnapshot  `json:"recovery"`
 }
 
 type decision struct {
@@ -118,6 +119,12 @@ func Evaluate(payload json.RawMessage) ([]byte, error) {
 			return nil, errors.New("missing task dispatch snapshot")
 		}
 		return json.Marshal(map[string]string{"action": planIssue(*req.Issue)})
+	}
+	if req.Event == "recover-holds" {
+		if req.Recovery == nil {
+			return nil, errors.New("missing task recovery snapshot")
+		}
+		return json.Marshal(planRecovery(*req.Recovery))
 	}
 	result, err := decide(req)
 	if err != nil {
