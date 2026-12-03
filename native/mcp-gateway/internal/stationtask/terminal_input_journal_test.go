@@ -1,3 +1,5 @@
+//go:build decklab_registry_slice
+
 package stationtask
 
 import (
