@@ -1,8 +1,10 @@
 """Long-lived serial/SSH collector exposed only through a local Unix socket."""
 import argparse
+from contextlib import contextmanager
 import os
 import signal
 import socket
+import stat
 import threading
 
 from .config import BASE, HANDOFF, LOG_ROOT, SOCKET, SETTINGS, LAUNCH_ENVIRONMENT
@@ -17,6 +19,45 @@ from .collector_lock import CollectorLock
 from .agent_grants import attach_agent_grants
 
 
+def _unlink_socket(path, identity):
+    try:
+        if os.path.samestat(identity, os.lstat(path)):
+            os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+@contextmanager
+def _local_listener(path):
+    """The caller holds CollectorLock through socket creation and removal."""
+    try:
+        previous = os.lstat(path)
+    except FileNotFoundError:
+        previous = None
+    if previous is not None:
+        if not stat.S_ISSOCK(previous.st_mode):
+            raise RuntimeError('collector path is not a Unix socket: ' + path)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(1)
+            try:
+                probe.connect(path)
+            except ConnectionRefusedError:
+                _unlink_socket(path, previous)
+            except FileNotFoundError:
+                pass
+            else:
+                raise RuntimeError('collector socket already active: ' + path)
+
+    identity = None
+    try:
+        with BoundedThreadingUnixServer(path, web.Handler) as listener:
+            identity = os.lstat(path)
+            yield listener
+    finally:
+        if identity is not None:
+            _unlink_socket(path, identity)
+
+
 def main():
     if SETTINGS.path.exists():
         SETTINGS.validate(SETTINGS.effective())
@@ -28,19 +69,7 @@ def main():
     os.makedirs(BASE, exist_ok=True)
     os.makedirs(LOG_ROOT, exist_ok=True)
     os.makedirs(os.path.dirname(os.path.abspath(args.socket)), exist_ok=True)
-    if os.path.lexists(args.socket):
-        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            probe.settimeout(1)
-            probe.connect(args.socket)
-        except ConnectionRefusedError:
-            os.unlink(args.socket)
-        else:
-            raise RuntimeError('collector socket already active: ' + args.socket)
-        finally:
-            probe.close()
-    # Never unlink an existing socket here: a second launch must fail before touching tty state.
-    with CollectorLock(BASE), BoundedThreadingUnixServer(args.socket, web.Handler) as httpd:
+    with CollectorLock(BASE), _local_listener(args.socket) as httpd:
         store = Store.for_collector(os.path.join(BASE, 'registry.sqlite3'))
         store.recover_sessions()
         manager = Manager(store, consume_handoff(HANDOFF), profiles=profiles)
@@ -67,10 +96,6 @@ def main():
             scanner.join(timeout=6)
             grants.close()
             store.close()
-    try:
-        os.unlink(args.socket)
-    except FileNotFoundError:
-        pass
     if httpd.restart_requested:
         reexecute(LAUNCH_ENVIRONMENT)
 
