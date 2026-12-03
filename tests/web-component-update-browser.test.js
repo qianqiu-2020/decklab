@@ -10,12 +10,16 @@ const {launchBrowser, stopBrowser} = require('../tools/browser_launch');
 const root = path.resolve(__dirname, '..');
 const platform = process.argv[2] || 'linux';
 assert.ok(['linux', 'windows'].includes(platform));
-const evidence = path.join(root, 'build', platform === 'linux' ? 'web-component-browser' : 'web-component-browser-windows');
+const evidence = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root, 'build', platform === 'linux' ? 'web-component-browser' : 'web-component-browser-windows');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-web-component-browser-'));
 const baseline = '1.19.116', latest = '1.20.0';
 const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/decklab_1.20.0_amd64.deb'
   : 'https://updates.example.test/decklab-1.20.0-windows-x64-setup.exe';
-const installs = [], access = [], errors = [];
+const installs = [], access = [], checks = [], errors = [];
+const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[reference](https://docs.example.test/release)\n\n![sample](/inert-update-image)\n\n<i data-note>raw text</i>';
+let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
+let holdInstall = false, deferredInstall;
+let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
 let webStatus = '', chrome, socket;
@@ -32,13 +36,18 @@ const server = http.createServer(async (request, response) => {
       const result = {version:baseline, package_version:baseline, collector_version:baseline,
         web_component_version:webStatus === 'installed' ? latest : baseline};
       if (webStatus) result.update_install_status = {version:latest, component:'web', state:webStatus};
+      Object.assign(result, accessOverride);
       access.push(result);
-      return json(response, result);
+      return json(response, accessStatus === 200 ? result : {error:'access temporarily unavailable'}, accessStatus);
     }
     if (pathname === '/api/update-check') {
-      return json(response, {current:baseline, latest, available:true, platform, channel:'github',
-        local_install:true, package:{url:fullPackageURL}, notes:'- Fixture release notes',
-        web_component:{version:latest, size:123456, can_install:webStatus !== 'installed'}});
+      const code = checkStatus;
+      const result = code === 200 ? {current:baseline, latest, available:true, platform, channel,
+        local_install:true, package:{url:downloadURL}, notes,
+        web_component:{version:latest, size:123456, can_install:webStatus !== 'installed'}}
+        : {error:code === 403 ? '当前客户端无权更新' : '更新服务暂时不可用'};
+      checks.push({code,channel});
+      return json(response, result, code);
     }
     if (pathname === '/api/update-install') {
       const chunks = [];
@@ -47,10 +56,17 @@ const server = http.createServer(async (request, response) => {
       installs.push({method:request.method, type:request.headers['content-type'], body});
       if (body.component === 'web') {
         webStatus = 'downloading';
-        return json(response, {ok:true, state:'install-started', component:'web'});
+        const reply = () => json(response, {ok:true, state:'install-started', component:'web'});
+        if (holdInstall) {
+          holdInstall = false;
+          deferredInstall = reply;
+          return;
+        }
+        return reply();
       }
       return json(response, {ok:true, state:platform === 'linux' ? 'install-started' : 'installer-opened'});
     }
+    if (pathname === '/inert-update-image') errors.push('release notes requested an image');
     if (pathname.startsWith('/api/')) return json(response, {devices:[]});
     const target = path.resolve(root, '.' + (pathname === '/' ? '/index.html' : pathname));
     if (target !== path.join(root, 'index.html') &&
@@ -121,15 +137,19 @@ const server = http.createServer(async (request, response) => {
   const press = id => evaluate(element(id) + '.click()');
   const installStatus = element('update-install-status') + '.textContent';
   const refreshNotice = element('web-refresh-notice');
-  async function readAccess(state) {
+  const paint = () => evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))');
+  async function readAccess(state, overrides = {}, code = 200) {
     const previous = access.length;
     webStatus = state;
+    accessOverride = overrides;
+    accessStatus = code;
     // Invoke the same visible-tab check used by the periodic access poll.
     await wait(async () => {
-      if (access.slice(previous).some(receipt => receipt.update_install_status?.state === state)) return true;
+      if (access.length > previous) return true;
       await evaluate('document.dispatchEvent(new Event("visibilitychange"))');
       return false;
     }, 'access receipt for ' + state);
+    await paint();
   }
   async function screenshot(filename) {
     const result = await rpc('Page.captureScreenshot', {format:'png'});
@@ -140,10 +160,36 @@ const server = http.createServer(async (request, response) => {
   await rpc('Runtime.enable');
   await rpc('Page.enable');
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source:"localStorage.setItem('decklab-language', 'zh-CN')"});
+  // Pause one already-decoded, successful response. Aborting the original HTTP
+  // signal cannot retract data that has already reached the browser.
+  await rpc('Page.addScriptToEvaluateOnNewDocument',{source:`(() => {
+    const original = window.fetch;
+    window.fetch = async (input, init) => {
+      const capture = window.holdPreviousOffer && new URL(typeof input === 'string' ? input : input.url,location.href).pathname === '/api/update-check';
+      if (capture) window.holdPreviousOffer = false;
+      const reply = await original(input,init);
+      if (capture) {
+        const parse = reply.json.bind(reply);
+        reply.json = async () => {
+          const data = await parse();
+          await new Promise(resolve => { window.releasePreviousOffer = resolve; });
+          window.previousOfferDelivered = true;
+          return data;
+        };
+      }
+      return reply;
+    };
+  })()`});
   await rpc('Emulation.setDeviceMetricsOverride', {width:1280, height:840, deviceScaleFactor:1, mobile:false});
   await rpc('Page.navigate', {url:address});
   await until(element('decklab-version') + `?.textContent === 'v${baseline}'`, 'initial package version');
   assert.equal(await evaluate(refreshNotice + '.hidden'), true);
+  const markdownURL = '/vendor/markdown-it/markdown-it.min.js';
+  const markdownRequests = () => evaluate('performance.getEntriesByType("resource").filter(entry=>new URL(entry.name).pathname==='
+    +JSON.stringify(markdownURL)+').length');
+  const eager = fs.readFileSync(path.join(root,'index.html'),'utf8').includes('src="'+markdownURL+'"');
+  const beforeOffer = await markdownRequests();
+  assert.equal(beforeOffer,eager ? 1 : 0,'homepage follows its own packaged Markdown loading policy');
   await press('decklab-version');
   const webButton = element('update-open-web'), fullButton = element('update-open-installer');
   await until(`${webButton} && ${webButton}.checkVisibility() && !${webButton}.disabled`, 'web-only offer');
@@ -151,20 +197,80 @@ const server = http.createServer(async (request, response) => {
   assert.match(await evaluate(element('update-web-summary') + '.textContent'), /v1\.20\.0 · 120\.6 KB/);
   assert.equal(await evaluate(fullButton + '.checkVisibility()'), true);
   assert.equal(await evaluate(element('update-download') + '.href'), fullPackageURL);
+  const status = element('update-status')+'.textContent', notesBody = element('update-notes-body');
+  assert.match(await evaluate(status), /Nexus 内部版/);
+  await until(notesBody+'.querySelector("strong")?.textContent === "Verified changes"', 'safe release Markdown renders on first visit without opening the device assistant');
+  assert.equal(await evaluate(notesBody+'.querySelector("code")?.textContent'), 'literal');
+  assert.equal(await markdownRequests(),1,'rendering notes uses exactly one same-origin Markdown asset');
+  assert.equal(await evaluate(notesBody+'.querySelectorAll("a,img,i[data-note]").length'), 0);
+  assert.match(await evaluate(notesBody+'.textContent'), /<i data-note>raw text<\/i>/);
   await screenshot('choices.png');
 
-  await press('update-open-web');
+  channel = 'github';
+  downloadURL = 'data:text/plain,inert-download';
+  await press('update-check');
+  await until(`/GitHub 正式版/.test(${status}) && !${fullButton}.checkVisibility() && ${webButton}.checkVisibility()`, 'safe web offer without an allowed package download');
+  checkStatus = 503;
+  await press('update-check');
+  await until(`/更新服务暂时不可用/.test(${status}) && !${webButton}.checkVisibility()`, 'temporary update service failure');
+  checkStatus = 200; downloadURL = fullPackageURL;
+  await press('update-check');
+  await until(`${fullButton}.checkVisibility() && !${fullButton}.disabled`, 'restored package offer');
+  await evaluate(`window.previousInstallButtons=[${fullButton},${webButton}]`);
+  await evaluate('window.holdPreviousOffer = true');
+  await press('update-check');
+  await until('typeof releasePreviousOffer === "function"', 'old permitted response decoded before closing');
+  await press('update-close');
+  checkStatus = 403;
+  await press('decklab-version');
+  await until(`/当前客户端无权更新/.test(${status})`, 'new dialog rechecks access before the old response arrives');
+  await evaluate('releasePreviousOffer()');
+  await until('previousOfferDelivered === true', 'late result delivered after access denial');
+  await paint();
+  await evaluate(`previousInstallButtons.forEach(button=>button.click());${fullButton}.click();${webButton}.click()`);
+  await paint();
+  assert.match(await evaluate(status), /当前客户端无权更新/);
+  assert.equal(await evaluate(`${fullButton}.checkVisibility() || ${webButton}.checkVisibility()`), false);
+  assert.equal(installs.length, 0, 'a stale offer must never submit an installation');
+  await screenshot('access-denied.png');
+
+  checkStatus = 200;
+  await press('update-check');
+  await until(`${webButton}.checkVisibility() && !${webButton}.disabled`, 'recovered permission');
+  holdInstall = true;
+  await evaluate(`${webButton}.click(); ${webButton}.click(); ${fullButton}.click()`);
   await until(`${webButton}.disabled && ${fullButton}.disabled && /下载/.test(${installStatus})`, 'web download');
   await wait(() => installs.length === 1, 'web-only install request');
   assert.deepEqual(installs, [{method:'POST', type:'application/json', body:{version:latest, component:'web'}}]);
 
+  const checksAtStart = checks.length;
+  await press('update-close');
+  await press('decklab-version');
+  await until(`${webButton}.disabled && ${fullButton}.disabled && /下载/.test(${installStatus})`, 'reopen while the install POST is pending');
+  await evaluate(`${webButton}.click(); ${fullButton}.click()`);
+  assert.equal(installs.length, 1);
+  assert.equal(checks.length, checksAtStart);
+  deferredInstall();
   await readAccess('downloading');
   await until(`/下载/.test(${installStatus})`, 'download receipt');
+  await readAccess('downloading', {}, 503);
+  await until(`${webButton}.disabled && !${refreshNotice}.checkVisibility()`, 'temporary API outage retains install state');
+  await readAccess('downloading', {update_install_failure:{version:latest, error:'unrelated full package'},
+    update_install_status:{version:latest, component:'desktop',state:'installed'}});
+  assert.equal(await evaluate(webButton+'.disabled'),true);
+  assert.doesNotMatch(await evaluate(installStatus), /unrelated full package|网页已更新/);
+  await readAccess('downloading', {update_install_status:{version:latest,component:'web',state:'installed'}});
+  assert.equal(await evaluate(webButton+'.disabled'),true, 'correct receipt still requires the active web version');
   assert.equal(await evaluate(refreshNotice + '.hidden'), true);
   await readAccess('installing');
   await until(`/安装|更新网页/.test(${installStatus}) && !/下载/.test(${installStatus})`, 'web installation receipt');
   assert.equal(await evaluate(fullButton + '.disabled'), true);
   assert.equal(await evaluate(refreshNotice + '.hidden'), true);
+  await press('update-close');
+  await press('decklab-version');
+  await until(`${webButton}.disabled && /安装|更新网页/.test(${installStatus})`, 'reopen after installation was accepted');
+  assert.equal(checks.length, checksAtStart);
+  assert.equal(installs.length, 1);
   await readAccess('installed');
   await until(`!${refreshNotice}.hidden && /刷新|完成|已安装|已更新/.test(${installStatus})`, 'completed web-only refresh');
   assert.equal(await evaluate(element('web-refresh-label') + '.textContent'), 'DeckLab 网页已更新');
@@ -189,9 +295,16 @@ const server = http.createServer(async (request, response) => {
   await wait(() => installs.length === 2, 'full install request');
   assert.deepEqual(installs[1], {method:'POST', type:'application/json', body:{version:latest}});
   assert.equal(installs.length, 2);
+  await readAccess('installed', {update_install_failure:{version:latest,component:'desktop',error:'unrelated desktop package'}});
+  assert.equal(await evaluate(fullButton+'.disabled'),true);
+  assert.doesNotMatch(await evaluate(installStatus), /unrelated desktop package/);
+  await readAccess('installed', {version:latest,package_version:latest,
+    update_install_status:{version:latest,state:'installed'}});
+  await until(`${fullButton}.hidden && /已安装/.test(${installStatus})`, 'verified package activation');
+  assert.match(await evaluate(element('web-refresh-label')+'.textContent'), /服务端已更新/);
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({installs, access,
-    browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','refresh.png']}, null, 2) + '\n');
+  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, installs, access, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
+    browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png']}, null, 2) + '\n');
   console.log(`ok - Chromium separates ${platform} web-only and full updates, observes each web receipt, and reloads without a package or collector version change`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();

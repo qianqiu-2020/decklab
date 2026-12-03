@@ -1,6 +1,6 @@
 interface Window {
   preact: typeof import('preact');
-  DeckLabUI: {byId: (id: string) => HTMLElement; fetch: typeof fetch; formatBytes: (bytes: number) => string};
+  DeckLabUI: {byId: (id: string) => HTMLElement; fetch: typeof fetch; formatBytes: (bytes: number) => string; loadMarkdown?: () => Promise<boolean>};
   DeckLabI18n: {translate: (value: string) => string};
   DeckLabPageShareOrigin?: () => string;
   DeckLabDeviceOverview: {

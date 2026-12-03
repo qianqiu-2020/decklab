@@ -19,6 +19,23 @@
     }
     return global.fetch(url, options);
   }
+  var markdownRequest;
+  function loadMarkdown() {
+    if (typeof global.markdownit === 'function') return Promise.resolve(true);
+    if (markdownRequest) return markdownRequest;
+    markdownRequest = new Promise(function (resolve) {
+      var script = document.createElement('script');
+      script.src = '/vendor/markdown-it/markdown-it.min.js';
+      function finish() {
+        var ready = typeof global.markdownit === 'function';
+        if (!ready) { markdownRequest = null; script.remove(); }
+        resolve(ready);
+      }
+      script.onload = script.onerror = finish;
+      document.head.appendChild(script);
+    });
+    return markdownRequest;
+  }
   function byId(id) { return document.getElementById(id); }
   function formatBytes(n) {
     if (n == null) return '—';
@@ -84,5 +101,5 @@
     });
   }
   global.DeckLabUI = { byId: byId, formatBytes: formatBytes, age: age, copyText: copyText,
-                      fetch: clientFetch, clientId: clientId };
+                      fetch: clientFetch, clientId: clientId, loadMarkdown: loadMarkdown };
 })(window);

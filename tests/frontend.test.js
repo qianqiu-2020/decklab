@@ -122,6 +122,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id.startsWith('update-') && id !== 'update-dialog' || id.startsWith('web-refresh-') && id !== 'web-refresh-notice') {
+      const field = findId(elements.get(id.startsWith('update-') ? 'update-dialog' : 'web-refresh-notice'), id);
+      if (field) return field;
+    }
     if (id === 'd-command-history' || id.startsWith('command-history-')) {
       const control = findId(commandHistory, id);
       if (control) return control;
@@ -435,6 +439,27 @@ test('assistant uses literal text when the Markdown renderer is absent', async (
   assert.equal(h.document.head.children.length, 1, 'a pending renderer request is shared after reopening');
 });
 
+test('release notes and the assistant share one lazy Markdown request and retain plain text on failure', async () => {
+  const h = await setup({agent:'plaintext'});
+  h.take('/api/device-agent').resolve({available:true, configured:true, board_commands:true});
+  await drain();
+  const release = {current:'1.19.7',latest:'1.20.0',available:false,notes:'**New release**'};
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve(release); await drain();
+  assert.equal(h.get('update-notes-body').textContent, release.notes);
+  assert.equal(h.document.head.children.length, 1);
+  const script = h.document.head.children[0];
+  h.get('update-close').click();
+  h.agent.openArchive('literal-chat');
+  assert.deepEqual(h.document.head.children, [script]);
+  script.onerror(); await drain();
+  assert.equal(h.document.head.children.length, 0);
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve(release); await drain();
+  assert.equal(h.document.head.children.length, 1);
+  assert.notEqual(h.document.head.children[0], script);
+});
+
 test('TitanX shows only the selected board in the case library and every slot in settings', async () => {
   const dialog = new Element('dialog');
   const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
@@ -582,6 +607,49 @@ test('version dialog selects the host installer and does not offer a downgrade',
   assert.equal(h.get('update-notes').hidden, true);
   assert.equal(h.get('update-notes-body').textContent, '');
   assert.match(h.get('update-status').textContent, /暂无更新/);
+});
+
+test('closing a pending update check cannot restore an obsolete installation offer after reopening', async () => {
+  const h = harness();
+  h.get('decklab-version').click();
+  const old = h.take('/api/update-check');
+  h.get('update-close').click();
+  assert.equal(old.options.signal.aborted, true);
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({error:'需要主访问凭证才能检查更新'}, 403);
+  await drain();
+  old.resolve({current:'1.19.7',latest:'1.20.0',available:true,platform:'linux',local_install:true,
+    package:{url:'https://updates.example.test/decklab.deb'}});
+  await drain();
+  assert.match(h.get('update-status').textContent, /主访问凭证/);
+  assert.equal(h.get('update-install').hidden, true);
+  h.get('update-open-installer').click();
+  assert.equal(h.requests.some(r => r.url === '/api/update-install'), false);
+});
+
+test('a local package installation ignores same-version receipts from a desktop or TitanX add-on', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({version:'1.19.7'});
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({current:'1.19.7',latest:'1.20.0',available:true,platform:'linux',local_install:true,
+    package:{url:'https://updates.example.test/decklab.deb'}});
+  await drain();
+  h.get('update-open-installer').click();
+  h.take('/api/update-install').resolve({state:'install-started'}); await drain();
+  const poll = h.intervals.find(item => item.delay === 20000).fn;
+  for (const component of ['desktop', 'titanx']) {
+    poll();
+    h.take('/api/access').resolve({version:'1.20.0',update_install_failure:{version:'1.20.0',component,error:'附件安装失败'},
+      update_install_status:{version:'1.20.0',component,state:'installed'}});
+    await drain();
+    assert.equal(h.get('update-open-installer').disabled, true);
+    assert.match(h.get('update-install-status').textContent, /正在下载并校验安装包/);
+  }
+  poll();
+  h.take('/api/access').resolve({version:'1.20.0',update_install_status:{version:'1.20.0',state:'installed'}});
+  await drain();
+  assert.equal(h.get('update-open-installer').hidden, true);
+  assert.equal(h.get('update-install-status').textContent, '更新已安装。');
 });
 
 test('local Windows update submits the selected version and confirms the restarted version', async () => {

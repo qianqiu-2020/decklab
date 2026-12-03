@@ -155,23 +155,17 @@
 
   function loadMarkdown() {
     if (markdown || markdownLoading) return;
-    const script = document.createElement('script');
-    script.src = '/vendor/markdown-it/markdown-it.min.js';
+    const request = global.DeckLabUI.loadMarkdown?.();
+    if (!request) return;
     markdownLoading = true;
-    script.onload = () => {
+    void request.then(ready => {
       markdownLoading = false;
-      markdown = makeMarkdown();
-      if (!markdown) { script.remove(); return; }
-      if (pane.hidden || log.hidden || chatNotice) return;
+      if (ready) markdown = makeMarkdown();
+      if (!markdown || pane.hidden || log.hidden || chatNotice) return;
       const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 64;
       paintTimeline(chatTurns());
       if (stick) log.scrollTop = log.scrollHeight;
-    };
-    script.onerror = () => {
-      markdownLoading = false;
-      script.remove();
-    };
-    document.head.appendChild(script);
+    });
   }
   const pending = new Map<string, ChatTurn>(), expanded = new Map<string, boolean>();
   let available = false, configured = false, settingsRead: object | null = null, preparing: number | undefined;
