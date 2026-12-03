@@ -151,6 +151,8 @@ try {
             --exclude-module pydantic `
             --exclude-module pydantic_core `
             --exclude-module rpds `
+            --exclude-module PIL.AvifImagePlugin `
+            --exclude-module PIL._avif `
             --collect-all vncdotool `
             --collect-all aardwolf `
             --hidden-import unicrypto.backends.pycryptodomex `
@@ -177,6 +179,12 @@ try {
             & $python tools/windows_frozen_inputs.py save $bundle --key $frozenKey
             if ($LASTEXITCODE -ne 0) { throw 'Could not cache the frozen runtime.' }
         }
+    }
+    # The desktop worker sends PNG frames. Keep the unrelated AVIF codec out of both installers.
+    $pillowModules = Join-Path $bundle '_internal\PIL'
+    if ((Test-Path -LiteralPath $pillowModules -PathType Container) -and
+        (Get-ChildItem -LiteralPath $pillowModules -Filter '_avif*.pyd' -File)) {
+        throw 'The frozen Windows runtime unexpectedly contains the Pillow AVIF codec.'
     }
     & $python tools/windows_frozen_inputs.py stage $bundle
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage the current application resources.' }

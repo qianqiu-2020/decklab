@@ -77,6 +77,8 @@ python3 tools/build_web_assets.py --installation /path/to/unpacked/usr/lib/deckl
 
 本地快速出包复用依赖环境和冻结运行时。每次重新加入 DeckLab 的 Python 模块、网页和文档，并检查清单及打包后主程序的启动。给构建脚本加 `-ValidateRuntime` 可同时检查 MCP、远程桌面与命令行入口。
 
+Windows 工位使用 Pillow 生成 PNG 桌面截图。构建冻结运行时时排除 AVIF 插件，打包前检查冻结目录。
+
 ```powershell
 .\Build-decklab.cmd
 # 或显式指定已准备清单：
