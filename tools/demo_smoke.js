@@ -109,13 +109,17 @@ async function until(check, description) {
   }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
-  await require('./browser_fleet_station')({address, profile, evaluate, rpc, until});
+  if (!process.argv.includes('--usb-topology-only')) {
+    await require('./browser_fleet_station')({address, profile, evaluate, rpc, until});
+  }
   if (process.argv.includes('--fleet-only')) { assert.deepEqual(errors, []); return; }
   await until(() => evaluate('!document.querySelector("#b-usb-topology").hidden'), 'USB topology entry');
   await evaluate('document.querySelector("#b-usb-topology").click()');
   await until(() => evaluate('document.querySelector("#usb-topology-status").textContent.includes("演示环境")'), 'demo USB topology status');
   assert.ok(await evaluate('document.querySelector("#usb-topology-dialog").open'));
   await evaluate('document.querySelector("#usb-topology-close").click()');
+  await require('./browser_usb_topology')({evaluate, rpc, until});
+  if (process.argv.includes('--usb-topology-only')) { assert.deepEqual(errors, []); return; }
   await evaluate(`window.beforeLoginSettingsFetch = window.fetch;
     window.fetch = (url, init) => {
       if (url !== '/api/settings' || init) return beforeLoginSettingsFetch(url, init);
