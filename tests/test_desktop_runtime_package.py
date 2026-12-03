@@ -153,6 +153,30 @@ class DesktopRuntimePackageTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             runtime.validate(source, 'linux-amd64')
 
+    def test_sdk_review_rejects_embedded_build_paths_without_scanning_outside_sdk(self):
+        with tempfile.TemporaryDirectory(prefix='sdk-build-probe-') as directory:
+            root = Path(directory).resolve()
+            repository, source, manifest = self.fixture(root, 'windows-amd64')
+            marker = root / 'compiler-work'
+            (root / 'outside-sdk.txt').write_text(str(marker))
+            with mock.patch.object(runtime, 'ROOT', repository):
+                self.assertEqual(runtime.validate(source, 'windows-amd64', reject_build_roots=[marker]), manifest)
+                library = source / manifest['wrapper']
+                original = library.read_bytes()
+                for encoding in ('utf-8', 'utf-16le'):
+                    with self.subTest(encoding=encoding):
+                        library.write_bytes(original + str(marker).encode(encoding))
+                        self.save(source, manifest, rehash=True)
+                        with self.assertRaisesRegex(ValueError, 'contains a local build path'):
+                            runtime.publish(source, root / 'export', 'windows-amd64', reject_build_roots=[marker])
+                        self.assertFalse((root / 'export').exists())
+                library.write_bytes(original)
+                provenance = source / 'third-party' / 'freerdp' / 'provenance.json'
+                provenance.write_text(json.dumps({'path': marker.as_posix().replace('/', '\\')}))
+                self.save(source, manifest, rehash=True)
+                with self.assertRaisesRegex(ValueError, 'contains a local build path'):
+                    runtime.validate(source, 'windows-amd64', reject_build_roots=[marker])
+
     def test_all_native_libraries_must_match_platform_architecture(self):
         for platform in runtime.WRAPPERS:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:

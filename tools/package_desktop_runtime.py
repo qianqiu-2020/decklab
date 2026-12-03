@@ -47,7 +47,24 @@ def reviewed_sources():
     return reviewed['sources']
 
 
-def validate(source, platform):
+def reject_local_paths(source, names, build_roots):
+    """Check only the reviewed SDK inventory for paths from this build."""
+    variants = set()
+    for value in build_roots:
+        root = Path(value).absolute()
+        for path in (root, root.resolve()):
+            if path == Path(path.anchor):
+                raise ValueError('expected a specific desktop SDK build directory')
+            variants.update((str(path), path.as_posix(), path.as_posix().replace('/', '\\')))
+    patterns = {pattern for value in variants for pattern in (
+        value.encode(), value.encode('utf-16le'), json.dumps(value)[1:-1].encode())}
+    for name in names:
+        data = regular(source / name).read_bytes()
+        if any(pattern in data for pattern in patterns):
+            raise ValueError('desktop SDK contains a local build path')
+
+
+def validate(source, platform, *, reject_build_roots=()):
     """Check exact ABI sources, upstream inputs, native architecture and every byte."""
     if platform not in WRAPPERS:
         raise ValueError('unsupported desktop runtime platform')
@@ -98,13 +115,15 @@ def validate(source, platform):
             relative_path(name)
             if not name.startswith('third-party/') or name not in files or files[name]['size'] == 0:
                 raise ValueError('desktop source notice is missing from third-party inventory')
+    if reject_build_roots:
+        reject_local_paths(source, (*files, MANIFEST), reject_build_roots)
     return manifest
 
 
-def publish(source, destination, platform):
+def publish(source, destination, platform, *, reject_build_roots=()):
     """Copy an exact validated SDK into a new package directory; never run it."""
     source, destination = Path(source), Path(destination)
-    manifest = validate(source, platform)
+    manifest = validate(source, platform, reject_build_roots=reject_build_roots)
     if destination.exists() or destination.is_symlink():
         raise ValueError('desktop runtime destination already exists')
     if source.resolve() in destination.resolve().parents:
@@ -120,7 +139,7 @@ def publish(source, destination, platform):
             parent.chmod(0o755)
         shutil.copyfile(source / name, target)
         target.chmod(0o644)
-    if validate(destination, platform) != manifest:
+    if validate(destination, platform, reject_build_roots=reject_build_roots) != manifest:
         raise ValueError('desktop runtime changed while copying')
     return manifest
 
@@ -191,15 +210,17 @@ if __name__ == '__main__':
     parser.add_argument('source', type=Path)
     parser.add_argument('--platform', required=True, choices=tuple(WRAPPERS))
     parser.add_argument('--destination', type=Path)
+    parser.add_argument('--reject-build-root', action='append', type=Path, default=[],
+                        help='reject this build directory in any SDK payload or notice; can repeat')
     parser.add_argument('--prune-frozen-aliases', action='store_true',
                         help='source is a frozen bundle; remove only identical top-level SDK duplicates')
     args = parser.parse_args()
-    if args.prune_frozen_aliases and args.destination:
-        parser.error('--prune-frozen-aliases cannot copy an SDK')
+    if args.prune_frozen_aliases and (args.destination or args.reject_build_root):
+        parser.error('--prune-frozen-aliases cannot copy or review SDK files')
     if args.prune_frozen_aliases:
         result = {'removed_aliases': prune_frozen_aliases(args.source, args.platform)}
     elif args.destination:
-        result = publish(args.source, args.destination, args.platform)
+        result = publish(args.source, args.destination, args.platform, reject_build_roots=args.reject_build_root)
     else:
-        result = validate(args.source, args.platform)
+        result = validate(args.source, args.platform, reject_build_roots=args.reject_build_root)
     print(json.dumps(result, indent=2))
