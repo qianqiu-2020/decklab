@@ -598,7 +598,9 @@ class Device:
                     self.terminal.input_pending = True
                     self.terminal.authority = (lease.actor, lease.client_id)
                     self.terminal.screen.control(lease.actor, lease.client_id, takeover=True)
-                return self._write(text)
+                result = self._write(text)
+                lease.input_written = result[0]
+                return result
         except TransactionError as error:
             return False, str(error)
 

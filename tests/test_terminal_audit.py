@@ -252,6 +252,26 @@ class TerminalAuditTests(unittest.TestCase):
         self.assertEqual(store.commands('BOARD-A')[0]['use_count'], 4)
         self.assertEqual(db.execute('SELECT COUNT(*) FROM input_audit').fetchone(), (0,))
 
+    def test_completed_serial_input_is_audited_if_cancelled_after_writing(self):
+        store = self.open_store()
+        self.addCleanup(store.close)
+        actions, device, payload = self.action_fixture(store)
+        before = sum(row['action'] == 'session-send' for row in store.events('BOARD-A'))
+
+        def completed_write(text):
+            lease = device.transactions.current
+            lease.check(recheck_registry=True)
+            device.transactions.cancel(lease.id)
+            return True, ''
+
+        with mock.patch.object(device, '_write', side_effect=completed_write) as write:
+            result = actions.execute('session-send', payload, device)
+        self.assertEqual(result.status, 200, result.payload)
+        write.assert_called_once_with('uname\r')
+        self.assertEqual(store.commands('BOARD-A')[0]['use_count'], 5)
+        after = sum(row['action'] == 'session-send' for row in store.events('BOARD-A'))
+        self.assertEqual(after, before + 1)
+
     def test_prepared_serial_audit_waits_for_commit_without_blocking_another_board(self):
         store = self.open_store()
         self.addCleanup(store.close)

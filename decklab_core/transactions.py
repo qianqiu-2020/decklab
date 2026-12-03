@@ -25,6 +25,7 @@ class ConsoleLease:
         self.require_open = require_open
         self.cancelled = threading.Event()
         self.external_cancel = None
+        self.input_written = False
 
     def check(self, *, recheck_registry=False):
         if self.cancelled.is_set() or self.external_cancel is not None and self.external_cancel.is_set():
@@ -323,7 +324,10 @@ class SerialTransactions:
                 self._active = lease
             self._local.lease = lease
             yield lease
-            lease.check()
+            # A completed one-shot write must reach its durable audit even if
+            # another controller takes over after the final transport check.
+            if not lease.input_written:
+                lease.check()
         finally:
             self._local.lease = None
             if lease is not None:
