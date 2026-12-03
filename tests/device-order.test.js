@@ -62,6 +62,9 @@ for (const event of ['click', 'mouseenter', 'mouseleave', 'focus', 'blur', 'chan
 Element.prototype.title = '';
 Element.prototype.dateTime = '';
 Element.prototype.open = false;
+Element.prototype.hidden = false;
+Element.prototype.checked = false;
+Element.prototype.disabled = false;
 
 function dataKey(name) {
   return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
@@ -69,7 +72,16 @@ function dataKey(name) {
 
 function harness(storage = new Map(), clock = Date) {
   const elements = new Map(), requests = [], opened = [], usageHistory = [];
-  const byId = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  const findById = (node, id) => node?.attributes?.id === id ? node :
+    node?.children?.map(child => findById(child, id)).find(Boolean);
+  const byId = id => {
+    if (id.startsWith('usb-') && id !== 'usb-topology-dialog') {
+      const mounted = findById(elements.get('usb-topology-dialog'), id);
+      if (mounted) return mounted;
+    }
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id);
+  };
   const doc = Object.assign(new Element('document'), {createElement: name => new Element(name),
     createElementNS: (_, name) => new Element(name), body: new Element('body')});
   const grid = byId('grid');

@@ -50,16 +50,37 @@ const windows = {
   recorded:[],
 };
 
-module.exports = async function usbTopology({evaluate, rpc, until}) {
+module.exports = async function usbTopology({evaluate, rpc, until, boardKey = uart.key, boardSerial = uart.serial}) {
   const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+  const key = async (name, code) => {
+    const input = {key:name, code:name, windowsVirtualKeyCode:code, nativeVirtualKeyCode:code};
+    const text = name === 'Enter' ? {text:'\r', unmodifiedText:'\r'} : {};
+    await rpc('Input.dispatchKeyEvent', {type:'keyDown', ...input, ...text});
+    await rpc('Input.dispatchKeyEvent', {type:'keyUp', ...input});
+  };
+  const fixtures = JSON.stringify({linux, windows}, (field, value) =>
+    field === 'key' && value === uart.key ? boardKey : field === 'serial' && value === uart.serial ? boardSerial : value);
+  const open = () => evaluate(`(() => {
+    const button = document.querySelector('#b-usb-topology'); button.focus(); button.click();
+  })()`);
   await evaluate(`(() => {
-    const snapshots = ${JSON.stringify({linux, windows})};
+    const snapshots = ${fixtures};
     const original = window.fetch;
-    const fixture = {platform:'linux', sampleCount:0, pending:[], original};
+    const fixture = {platform:'linux', sampleCount:0, pending:[], replies:[], original, delayTopology:false, failure:false};
     window.usbTopologyFixture = fixture;
     window.fetch = (input, options) => {
       const pathname = new URL(typeof input === 'string' ? input : input.url, location.origin).pathname;
-      if (pathname === '/api/usb-topology') return Promise.resolve(Response.json(snapshots[fixture.platform]));
+      if (pathname === '/api/usb-topology') {
+        if (fixture.failure) {
+          fixture.failure = false;
+          return Promise.resolve(Response.json({error:'模拟拓扑读取失败'}, {status:503}));
+        }
+        if (fixture.delayTopology) {
+          return new Promise(resolve => fixture.replies.push({signal:options?.signal,
+            reply:platform => resolve(Response.json(snapshots[platform]))}));
+        }
+        return Promise.resolve(Response.json(snapshots[fixture.platform]));
+      }
       if (pathname === '/api/usb-throughput') {
         fixture.sampleCount += 1;
         if (fixture.platform === 'windows') {
@@ -74,7 +95,7 @@ module.exports = async function usbTopology({evaluate, rpc, until}) {
     };
   })()`);
   try {
-    await click('b-usb-topology');
+    await open();
     await until(() => evaluate(`document.querySelector('#usb-topology-connections').textContent.includes('Historical board')`),
       'physical USB group with the recorded vacant port');
     const physical = await evaluate(`(() => {
@@ -90,7 +111,7 @@ module.exports = async function usbTopology({evaluate, rpc, until}) {
     })()`);
     assert.equal(physical.cards, 1);
     assert.match(physical.heading, /USB-C fixture-c.*5 个下游端口.*5 Gb\/s.*480 Mb\/s.*2-3 \/ 3-4/);
-    assert.deepEqual(physical.identity, ['ID demo-k3 · SN DEMO-002', 'ID demo-k3 · SN DEMO-002']);
+    assert.deepEqual(physical.identity, Array(2).fill('ID ' + boardKey + ' · SN ' + boardSerial));
     assert.deepEqual(physical.bindings, ['Fixture Pico · 串口 · /dev/ttyUSB1', 'Fixture Pico · ADB / 刷机口']);
     assert.ok(physical.tones.length === 2 && physical.tones[0] === physical.tones[1]);
     assert.match(physical.nested, /端口 2.*空闲.*Historical board/);
@@ -127,23 +148,29 @@ module.exports = async function usbTopology({evaluate, rpc, until}) {
     assert.equal(await evaluate('usbTopologyFixture.sampleCount'), 0);
     await click('usb-throughput-toggle');
     await until(() => evaluate('usbTopologyFixture.pending.length > 0'), 'throughput opts in');
+    await evaluate(`document.querySelector('#usb-topology-connections .usb-topology-binding').focus()`);
     await evaluate('usbTopologyFixture.pending.shift()(32_000_000)');
     await until(() => evaluate(`Array.from(document.querySelectorAll('#usb-topology-connections .usb-topology-throughput'))
       .some(el => !el.hidden && el.textContent.includes('发送 32 MB/s · 接收 1.2 MB/s'))`), 'per-device throughput');
+    assert.ok(await evaluate(`document.activeElement === document.querySelector('#usb-topology-connections .usb-topology-binding')`),
+      'sampling preserves focus on the active board link');
     await until(() => evaluate('usbTopologyFixture.pending.length > 0'), 'second sample pending');
     await click('usb-topology-managed');
     await click('usb-topology-close');
 
     await evaluate("usbTopologyFixture.platform = 'windows'");
-    await click('b-usb-topology');
+    await open();
     await until(() => evaluate(`document.querySelector('#usb-topology-linux-view').textContent === 'Windows USB 树' &&
       document.querySelector('#usb-topology-connections').textContent.includes('COM12')`), 'Windows wiring');
     await evaluate(`usbTopologyFixture.pending.shift()(64_000_000); new Promise(requestAnimationFrame)`);
     assert.equal(await evaluate(`document.getElementById('usb-throughput-toggle').getAttribute('aria-pressed')`), 'false');
     assert.doesNotMatch(await evaluate(`document.querySelector('#usb-topology-dialog').textContent`), /64 MB\/s/);
 
+    assert.equal(await evaluate(`document.querySelector('#usb-topology-linux-view').focus(); document.activeElement.id`),
+      'usb-topology-linux-view');
+    await key('Enter', 13);
+    await until(() => evaluate(`!document.querySelector('#usb-topology-tree').hidden`), 'keyboard activates the USB tree');
     await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
-    await click('usb-topology-linux-view');
     const windowsTree = await evaluate(`(() => {
       const tree = document.querySelector('#usb-topology-tree');
       const path = Array.from(tree.querySelectorAll('code')).find(el => el.textContent === '1-2.3');
@@ -159,13 +186,38 @@ module.exports = async function usbTopology({evaluate, rpc, until}) {
     assert.equal(await evaluate(`document.getElementById('usb-throughput-toggle').getAttribute('aria-pressed')`), 'false');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
 
+    await evaluate('usbTopologyFixture.delayTopology = true');
+    await click('usb-topology-refresh');
+    await until(() => evaluate('usbTopologyFixture.replies.length === 1'), 'refresh running');
+    assert.ok(await evaluate(`document.querySelector('#usb-topology-refresh').disabled &&
+      document.querySelector('#usb-topology-status').textContent.includes('正在读取')`));
+    await key('Escape', 27);
+    await until(() => evaluate(`!document.querySelector('#usb-topology-dialog').open &&
+      document.activeElement.id === 'b-usb-topology'`), 'Escape restores the original launcher focus');
+    await evaluate('usbTopologyFixture.delayTopology = false');
+    await open();
+    await until(() => evaluate(`document.querySelector('#usb-topology-connections').textContent.includes('COM12')`), 'fresh Windows snapshot');
+    assert.ok(await evaluate(`new Promise(resolve => {
+      const old = usbTopologyFixture.replies.shift(); old.reply('linux');
+      requestAnimationFrame(() => resolve(old.signal?.aborted === true &&
+        document.querySelector('#usb-topology-linux-view').textContent === 'Windows USB 树'));
+    })`), 'a closed dialog aborts its refresh, and a late Linux snapshot stays out of a reopened Windows view');
+    await evaluate('usbTopologyFixture.failure = true');
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent === '模拟拓扑读取失败' &&
+      !document.querySelector('#usb-topology-refresh').disabled && document.querySelector('#usb-throughput-toggle').disabled`),
+    'failed refresh leaves a retry available');
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-connections').textContent.includes('COM12') &&
+      document.querySelector('#usb-topology-status').textContent === ''`), 'successful retry clears the refresh error');
+    await click('usb-topology-linux-view');
     await evaluate(`document.querySelector('#usb-topology-tree .usb-topology-binding').click()`);
     await until(() => evaluate(`!document.getElementById('usb-topology-dialog').open &&
-      !document.getElementById('detail').hidden && document.getElementById('d-key').textContent === 'SN DEMO-002'`),
+      !document.getElementById('detail').hidden && document.getElementById('d-key').textContent === ${JSON.stringify('SN ' + boardSerial)}`),
       'USB binding opens the matching demo board');
     await click('b-home');
   } finally {
     await evaluate(`window.fetch = usbTopologyFixture.original; delete window.usbTopologyFixture;`);
   }
-  console.log('ok - USB topology companion grouping, history, live link selection, mobile Windows tree and throughput lifecycle');
+  console.log('ok - USB topology grouping, keyboard navigation, stale refresh cancellation, retry, and stable live throughput');
 };

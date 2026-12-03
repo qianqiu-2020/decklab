@@ -398,40 +398,7 @@ PasswordAuthentication yes</code></pre>
     </section>
   </section>
 </dialog>
-<dialog id="usb-topology-dialog" class="board-tests-dialog usb-topology-dialog" aria-labelledby="usb-topology-title">
-  <header class="board-tests-head">
-    <h2 id="usb-topology-title">USB 拓扑</h2>
-    <div class="usb-topology-actions">
-      <button id="usb-throughput-toggle" type="button" aria-pressed="false" disabled>实时测速</button>
-      <button id="usb-topology-refresh" type="button">刷新</button>
-      <button id="usb-topology-close" type="button">关闭</button>
-    </div>
-  </header>
-  <div class="board-tests-body">
-    <div class="usb-topology-toolbar">
-      <div class="is-tabs" role="group" aria-label="USB 拓扑视图">
-        <button id="usb-topology-physical-view" type="button" aria-pressed="true" aria-controls="usb-topology-physical">物理接线</button>
-        <button id="usb-topology-linux-view" type="button" aria-pressed="false" aria-controls="usb-topology-tree">Linux 总线（lsusb -t）</button>
-      </div>
-      <label class="usb-topology-filter"><input id="usb-topology-managed" type="checkbox">只看 DeckLab 相关分支</label>
-    </div>
-    <p id="usb-topology-status" role="status"></p>
-    <p id="usb-throughput-status" role="status" hidden></p>
-    <details class="usb-topology-path-help">
-      <summary>怎么看 USB 路径</summary>
-      <p>例如 3-4.4.1 是从总线 3 的主机 4 号口出发，再走一级集线器的 4 号口和下一级集线器的 1 号口。</p>
-      <p>集线器也是 USB 设备。设备地址由主机临时分配，重新枚举时可能变化。</p>
-    </details>
-    <div id="usb-topology-physical" hidden>
-      <ul id="usb-topology-connections" class="usb-topology-card-list"></ul>
-      <details id="usb-topology-other" hidden>
-        <summary>其他 USB 连接</summary>
-        <ul id="usb-topology-other-devices"></ul>
-      </details>
-    </div>
-    <div id="usb-topology-tree" hidden></div>
-  </div>
-</dialog>
+<dialog id="usb-topology-dialog" class="board-tests-dialog usb-topology-dialog" aria-labelledby="usb-topology-title"></dialog>
 <dialog id="device-shortcuts" class="identity-association-dialog" aria-labelledby="shortcuts-title">
   <div class="agent-share-head"><strong id="shortcuts-title">设备快捷键</strong><button id="shortcuts-close" type="button">关闭</button></div>
   <p>按当前设备列表的顺序切换。点击组合键可重新录入，Delete 清除，Esc 取消。设置保存在当前浏览器。</p>
