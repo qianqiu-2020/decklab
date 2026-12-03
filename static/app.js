@@ -44,9 +44,9 @@
     isCurrent: function (ctx) { return isCurrent(ctx); },
     sessions: function () { return sessions; },
     setSessions: function (list) { sessions = list; },
-    open: switchSession, connectAdb: connectAdb, connectSsh: connectSSH,
-    sshSaved: function (ctx) { return sshSettings(ctx).saved; },
-    openSshSettings: openSshCredentials, setInputMode: setInputMode,
+    open: switchSession, connectAdb: connectAdb, connectSsh: function (ctx) { ssh.connect(ctx); },
+    sshSaved: function (ctx) { return ssh.settings(ctx).saved; },
+    openSshSettings: function (ctx) { ssh.open(ctx); }, setInputMode: setInputMode,
     updateState: function (ctx, receipt) { terminalView.updateState(ctx, receipt); },
     loadSessions: loadSessions, resize: function () { terminalView.resize(); }
   });
@@ -56,7 +56,7 @@
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
-    open: select, renderInfo: function (info, board) { checkIdentityAssociation(); checkProbeSettings(); checkSshCredentials(); renderInfo(info, board); },
+    open: select, renderInfo: function (info, board) { checkIdentityAssociation(); checkProbeSettings(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner: updateInputOwner, showUsage: function (key) {
       select(key); recordsTab = 'usage'; setRecordsOpen(true);
@@ -71,7 +71,7 @@
     takenOver: terminalSessions.takenOver,
     onSelect: function (key, sid) {
       if (diagnostics) diagnostics.selectionChanged();
-      closeIdentityAssociation(); closeProbeSettings(); closeSshCredentials(); deviceDirectory.selectionChanged(key); curSid = sid;
+      closeIdentityAssociation(); closeProbeSettings(); ssh.close(); deviceDirectory.selectionChanged(key); curSid = sid;
       if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     },
     clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
@@ -134,7 +134,7 @@
     },
     retryADB: function (task) { recoverAdb(terminalView.current, task); },
     retrySSH: function (task) {
-      openSshCredentials(terminalView.current, task.result.ssh_user);
+      ssh.open(terminalView.current, task.result.ssh_user);
     },
     openBoardTest: function (task) { if (boardTests) boardTests.open(task); },
     openAdbReceipt: function (task) { if (adbUI) adbUI.open(task); },
@@ -196,7 +196,7 @@
     isOwner:function () { return boardRecoveryAuthorized; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
-    prepareSetup:function () { closeSshCredentials(); selectSetupSerial(); },getView:function () { return terminalView.current; }});
+    prepareSetup:function () { ssh.close(); selectSetupSerial(); },getView:function () { return terminalView.current; }});
   window.DeckLabShareSelection = function () {
     return deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0] || null;
   };
@@ -462,14 +462,14 @@
     $('d-status').textContent = recoverFrom ? '正在恢复 USB ADB…' : '正在连接 USB ADB…';
     try {
       var result = await taskUI.run('adb-connect', ctx, recoverFrom ? {recover_from: recoverFrom} : undefined);
-      if (!sshConnectionCurrent(ctx, connection)) return;
+      if (!connectionCurrent(ctx, connection)) return;
       if (!result.ok || !result.sid) throw new Error(result.error || 'ADB 连接失败');
       if (!sessions.some(function (s) { return s.sid === result.sid; })) {
         sessions.push({sid: result.sid, kind: 'adb', actor: 'web', ip: result.ip});
       }
       switchSession(result.sid);
     } catch (error) {
-      if (sshConnectionCurrent(ctx, connection)) {
+      if (connectionCurrent(ctx, connection)) {
         showTaskStatus(ctx, error.message, error.taskId);
         if (!recoverFrom && boardRecoveryAuthorized && window.DeckLabTasks.adbRecoverable(error.task, ctx)) {
           var recover = document.createElement('button'); recover.type = 'button';
@@ -484,33 +484,10 @@
     }
   }
 
-  var sshCredentials = null;
-  function sshSettings(ctx) {
-    var board = ctx && deviceDirectory.find(ctx.key);
-    var settings = board && board.ssh_settings;
-    var manual = !!(settings && settings.needs_credentials);
-    return { saved: !!(board && board.serial && settings && settings.saved === true),
-      manual: manual, family: settings && settings.os_family,
-      user: manual ? '' : settings && typeof settings.user === 'string' && settings.user
-        || ctx && ctx.sshUserHint || 'root' };
-  }
-  function sshConnectionCurrent(ctx, connectionId) {
+  function connectionCurrent(ctx, connectionId) {
     if (!isCurrent(ctx) || ctx.connectionId !== connectionId) return false;
     var board = deviceDirectory.find(ctx.key);
     return !!board && board.alive && board.connection_id === connectionId;
-  }
-  function closeSshCredentials() {
-    sshCredentials = null;
-    $('ssh-root-adb-preview').hidden = true;
-    $('ssh-root-adb-script').textContent = '';
-    $('ssh-credentials-password').value = '';
-    $('ssh-credentials-user').value = '';
-    $('ssh-credentials-saved-status').textContent = '';
-    $('ssh-credentials-status').textContent = '';
-    if ($('ssh-credentials-dialog').open) $('ssh-credentials-dialog').close();
-  }
-  function checkSshCredentials() {
-    if (sshCredentials && !sshConnectionCurrent(sshCredentials.ctx, sshCredentials.connectionId)) closeSshCredentials();
   }
   function selectSetupSerial() {
     if (curSid !== 'serial') switchSession('serial');
@@ -518,140 +495,24 @@
   function stageSerialCommand(command) {
     var ctx = terminalView.current, input = $('d-in');
     if (!ctx || ctx.sid !== 'serial') return '请连接当前设备的串口';
-    if (!sshConnectionCurrent(ctx, ctx.connectionId)) return '设备连接已变化，请重新选择设备';
+    if (!connectionCurrent(ctx, ctx.connectionId)) return '设备连接已变化，请重新选择设备';
     if (ctx.readonly || input.disabled) return '当前串口为只读';
     if (input.value && input.value !== command) return '串口输入框已有内容，请先发送或清空';
     input.value = command;
     input.focus();
     return '已填入串口，按回车执行';
   }
-  function openSshCredentials(ctx, user, message) {
-    if (!ctx || ctx.connecting || !sshConnectionCurrent(ctx, ctx.connectionId)) return;
-    if (desktop) desktop.showTerminal();
-    selectSetupSerial(); ctx = terminalView.current;
-    closeSshCredentials();
-    sshCredentials = { ctx: ctx, connectionId: ctx.connectionId };
-    var board = deviceDirectory.find(ctx.key);
-    var settings = sshSettings(ctx);
-    $('ssh-credentials-target').textContent = board.label || board.dev || ctx.key;
-    $('ssh-credentials-user').value = user || settings.user;
-    $('ssh-credentials-password').value = '';
-    $('ssh-credentials-saved-status').textContent = !board.serial
-      ? '设备尚未识别，SSH 凭据仅用于本次连接'
-      : settings.saved ? '服务端已保存此设备的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。'
-        : '此设备尚未保存 SSH 账号；首次连接成功后自动保存。';
-    $('ssh-credentials-status').textContent = message || '';
-    $('ssh-root-copy-status').textContent = '';
-    $('ssh-root-guide').open = false;
-    $('ssh-credentials-dialog').open = true;
-    $('ssh-credentials-user').focus();
-  }
-  function connectSSH(ctx, credentials) {
-    if (!ctx || ctx.connecting || !sshConnectionCurrent(ctx, ctx.connectionId)) return;
-    var settings = sshSettings(ctx);
-    if (!credentials && settings.manual) {
-      openSshCredentials(ctx, '', settings.family === 'buildroot'
-        ? '尚未确认这块 Buildroot 板已启动 SSH。可先识别设备，或填写已配置的 SSH 账号。'
-        : '请填写已在 Debian 上创建并允许 SSH 登录的用户。');
-      return;
-    }
-    var connectionId = ctx.connectionId;
-    var submittedUser = credentials && credentials.ssh_user;
-    ctx.connecting = true;
-    renderTabs();
-    $('d-status').textContent = ' 正在建立 SSH 会话…';
-    taskUI.run('ssh-connect', ctx, credentials)
-      .then(function (result) {
-        ctx.connecting = false;
-        if (!sshConnectionCurrent(ctx, connectionId)) return;
-        if (!result.ok) {
-          var failure = new Error(result.error || '建立 SSH 会话失败');
-          failure.result = result; throw failure;
-        }
-        if (result.ssh_credentials_saved) {
-          var board = deviceDirectory.find(ctx.key);
-          var user = submittedUser || sshSettings(ctx).user;
-          if (board && board.serial) board.ssh_settings = {saved: true, user: user};
-          ctx.sshUserHint = user;
-        }
-        if (result.device_key) adoptKey(ctx, result.device_key, result.serial);
-        if (!sessions.some(function (session) { return session.sid === result.sid; })) {
-          sessions.push({ sid: result.sid, kind: 'ssh', ip: result.ip });
-        }
-        switchSession(result.sid);
-        $('d-status').textContent = ' 已连接 ' + result.ip
-          + (result.ssh_credentials_saved ? ' · SSH 账号已保存'
-            : result.ssh_credentials_note ? ' · ' + result.ssh_credentials_note : '');
-        pollDevices();
-      })
-      .catch(function (error) {
-        ctx.connecting = false;
-        if (!sshConnectionCurrent(ctx, connectionId)) return;
-        renderTabs();
-        showTaskStatus(ctx, error.submissionUnknown
-          ? ' 连接可能仍在后台执行，请先查看任务记录' : ' 失败：' + error.message, error.taskId);
-        if (!error.submissionUnknown && error.result && ['ssh-authentication-failed','ssh-credentials-required'].includes(error.result.code)) {
-          ctx.sshUserHint = error.result.ssh_user || ctx.sshUserHint;
-          openSshCredentials(ctx, error.result.code === 'ssh-credentials-required' ? '' : ctx.sshUserHint,
-            error.result.code === 'ssh-credentials-required' ? '请填写该系统的 SSH 用户和密码' : 'SSH 认证失败，请填写账号和密码后重试');
-        }
-      });
-  }
-  $('ssh-credentials-close').addEventListener('click', closeSshCredentials);
-  $('ssh-credentials-cancel').addEventListener('click', closeSshCredentials);
-  $('ssh-credentials-dialog').addEventListener('cancel', closeSshCredentials);
-  $('ssh-credentials-dialog').addEventListener('close', function () {
-    // A queued close event may arrive after a new authentication failure reopened it.
-    if (!$('ssh-credentials-dialog').open) closeSshCredentials();
-  });
-  $('ssh-credentials-form').addEventListener('submit', function (event) {
-    event.preventDefault();
-    var state = sshCredentials;
-    if (!state || !sshConnectionCurrent(state.ctx, state.connectionId) || state.ctx.connecting) {
-      closeSshCredentials(); return;
-    }
-    var user = $('ssh-credentials-user').value.trim();
-    if (!user) { $('ssh-credentials-status').textContent = '请填写 SSH 用户名'; return; }
-    var credentials = { ssh_user: user, ssh_password: $('ssh-credentials-password').value };
-    closeSshCredentials();
-    connectSSH(state.ctx, credentials);
-  });
-  $('ssh-root-adb').addEventListener('click', async function () {
-    var state = sshCredentials;
-    if (!state || !sshConnectionCurrent(state.ctx, state.connectionId)) return;
-    try {
-      var response = await fetch('/static/root-ssh-policy.sh', {cache:'no-store'});
-      if (!response.ok) throw new Error();
-      var command = await response.text();
-      if (sshCredentials !== state || !sshConnectionCurrent(state.ctx, state.connectionId)) return;
-      $('ssh-root-adb-script').textContent = command;
-      $('ssh-root-adb-preview').hidden = false;
-    } catch (_) {
-      if (sshCredentials === state) $('ssh-root-copy-status').textContent = '无法读取配置命令，请重试。';
-    }
-  });
-  $('ssh-root-adb-copy').addEventListener('click', function () {
-    var state = sshCredentials;
-    var script = $('ssh-root-adb-script').textContent;
-    if (!script || !state || !sshConnectionCurrent(state.ctx, state.connectionId)) return;
-    var bytes = new TextEncoder().encode(script);
-    var command = "printf %s '" + btoa(String.fromCharCode(...bytes)) + "' | base64 -d | sh";
-    $('ssh-root-copy-status').textContent = copyText(command, true)
-      ? '已复制，请在本板 ADB 会话中核对后执行' : '复制失败，请手动选择命令';
-  });
-  ['passwd', 'edit', 'config', 'restart', 'check'].forEach(function (name) {
-    if (name !== 'config') $('ssh-root-stage-' + name).addEventListener('click', function () {
-      if (sshCredentials && sshConnectionCurrent(sshCredentials.ctx, sshCredentials.connectionId)) {
-        $('ssh-root-copy-status').textContent = stageSerialCommand($('ssh-root-command-' + name).textContent);
-      }
-    });
-    $('ssh-root-copy-' + name).addEventListener('click', function () {
-      if (!sshCredentials || !sshConnectionCurrent(sshCredentials.ctx, sshCredentials.connectionId)) {
-        closeSshCredentials(); return;
-      }
-      var copied = copyText($('ssh-root-command-' + name).textContent, true);
-      $('ssh-root-copy-status').textContent = copied ? '已复制，请在串口中分步执行' : '复制失败，请手动选择命令';
-    });
+  var ssh = window.DeckLabTerminalSessions.createSsh({
+    board: deviceDirectory.find, currentConnection: connectionCurrent,
+    selectTerminalSerial: function () {
+      if (desktop) desktop.showTerminal();
+      selectSetupSerial();
+      return terminalView.current;
+    },
+    stageSerialCommand: stageSerialCommand, copyText: copyText,
+    run: function (ctx, credentials) { return taskUI.run('ssh-connect', ctx, credentials); },
+    refreshTabs: renderTabs, showFailure: showTaskStatus, adopt: adoptKey,
+    sessions: function () { return sessions; }, open: switchSession, poll: pollDevices
   });
   function loadSessions() {
     var ctx = terminalView.current;
@@ -1496,7 +1357,7 @@
     diagnostics.selectionChanged();
     if (boardControl) boardControl.close();
     if (desktop) desktop.close();
-    closeIdentityAssociation(); closeSshCredentials();
+    closeIdentityAssociation(); ssh.close();
     disposeView(); deviceDirectory.selectionChanged(null); $('detail').hidden = true;
     if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     $('workspace').classList.toggle('selected', false);

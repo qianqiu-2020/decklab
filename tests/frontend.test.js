@@ -97,7 +97,18 @@ Element.prototype.onchange = null;
 
 function harness(options = {}) {
   const elements = new Map();
+  function findId(node, id) {
+    if (node?.getAttribute?.('id') === id) return node;
+    for (const child of node?.children || []) {
+      const found = findId(child, id);
+      if (found) return found;
+    }
+  }
   const get = id => {
+    if (id.startsWith('ssh-credentials-')) {
+      const field = findId(elements.get('ssh-credentials-form'), id);
+      if (field) return field;
+    }
     if (!elements.has(id)) {
       const element = new Element();
       if (id === 'd-slow-paste') element.checked = false;
@@ -1155,8 +1166,8 @@ function sshBoards(connection = 'connection-A') {
   return ['A', 'B'].map(key => ({key, label: key, serial: 'SN-' + key, alive: true,
     dev: '/mock/' + key, connection_id: key === 'A' ? connection : 'connection-B'}));
 }
-async function sshCredentialFixture(boards = sshBoards()) {
-  const h = harness();
+async function sshCredentialFixture(boards = sshBoards(), options = {}) {
+  const h = harness(options);
   h.take('/api/devices').resolve({devices: boards});
   await drain(); h.select('A');
   return h;
@@ -1206,6 +1217,25 @@ test('known Debian and Buildroot open SSH setup without a speculative task', asy
     assert.equal(h.get('ssh-credentials-user').value,'');
     assert.equal(h.requests.some(request=>request.url==='/api/task-start'),false);
   }
+});
+
+test('SSH validation leaves the password in the active input only and cancellation clears it', async () => {
+  const storage = new Map();
+  const h = await sshCredentialFixture(sshBoards(), {storage});
+  h.get('d-tabs').children.at(-1).children[1].click();
+  const input = h.get('ssh-credentials-password');
+  const value = 'only-in-the-active-field';
+  submitSshCredentials(h, '  ', value);
+  assert.equal(h.get('ssh-credentials-status').textContent, '请填写 SSH 用户名');
+  assert.equal(h.get('ssh-credentials-password'), input);
+  assert.equal(input.value, value);
+  assert.equal(input.getAttribute('value'), null);
+  assert.ok(!h.get('ssh-credentials-form').textContent.includes(value));
+  assert.ok(![...storage.values()].some(stored => stored.includes(value)));
+  assert.equal(h.requests.filter(req => req.url === '/api/task-start').length, 0);
+  h.get('ssh-credentials-cancel').click();
+  assert.equal(input.value, '');
+  assert.equal(h.get('ssh-credentials-status').textContent, '');
 });
 
 test('SSH authentication failures offer explicit credentials without replaying default guesses', async () => {

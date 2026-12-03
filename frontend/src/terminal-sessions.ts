@@ -48,7 +48,32 @@
     releaseSupported?: boolean;
     adbConnecting?: boolean;
     connecting?: boolean;
+    sshUserHint?: string;
   }
+  interface SshBoard {
+    label?: string; dev?: string; serial?: string;
+    ssh_settings?: {saved?: boolean; user?: string; needs_credentials?: boolean; os_family?: string};
+  }
+  interface SshCredentials {ssh_user: string; ssh_password: string}
+  interface SshResult {
+    ok?: boolean; error?: string; code?: string; ssh_user?: string; sid?: string; ip?: string;
+    ssh_credentials_saved?: boolean; ssh_credentials_note?: string; device_key?: string; serial?: string;
+  }
+  interface SshOptions {
+    board(key: string): SshBoard | undefined;
+    currentConnection(view: View, connectionId: View['connectionId']): boolean;
+    selectTerminalSerial(): View | null;
+    stageSerialCommand(command: string): string;
+    copyText(text: string, silent: boolean): boolean;
+    run(view: View, credentials?: SshCredentials): Promise<SshResult>;
+    refreshTabs(): void;
+    showFailure(view: View, text: string, taskId?: string): void;
+    adopt(view: View, key: string, serial?: string): void;
+    sessions(): Session[];
+    open(sid: string): void;
+    poll(): void;
+  }
+
   interface ControlReceipt {
     ok?: boolean;
     error?: string;
@@ -73,7 +98,7 @@
   }
 
   const global = browser as Window & {
-    DeckLabTerminalSessions: {create: typeof create; renderActivity: typeof renderActivity};
+    DeckLabTerminalSessions: {create: typeof create; createSsh: typeof createSsh; renderActivity: typeof renderActivity};
     DeckLabUI: {clientId: string};
   };
   const {h, render, Fragment} = global.preact;
@@ -186,6 +211,176 @@
   function controllerOn(view: View, session: Session) {
     return view.sid === session.sid && view.sessionController !== undefined
       ? view.sessionController : session.terminal_state?.controller;
+  }
+
+  function CredentialFields({message, cancel}: {message: string; cancel(): void}) {
+    return h(Fragment, null,
+      h('div', {className:'ssh-credentials-fields'},
+        h('label', null, 'SSH 用户', h('input', {id:'ssh-credentials-user', type:'text', autoComplete:'username',
+          maxLength:128, required:true, spellcheck:false, 'data-i18n-ignore':''})),
+        h('label', null, 'SSH 密码', h('input', {id:'ssh-credentials-password', type:'password', autoComplete:'off',
+          maxLength:4096, 'data-i18n-ignore':''}))),
+      h('p', {id:'ssh-credentials-status', role:'status'}, message),
+      h('div', {className:'ft-actions'},
+        h('button', {id:'ssh-credentials-cancel', type:'button', onClick:cancel}, '取消'),
+        h('button', {id:'ssh-credentials-connect', className:'pri', type:'submit'}, '使用此账号连接')));
+  }
+
+  function createSsh(options: SshOptions) {
+    const form = $('ssh-credentials-form') as HTMLFormElement;
+    const dialog = $('ssh-credentials-dialog') as HTMLDialogElement;
+    const guide = $('ssh-root-guide') as HTMLDetailsElement;
+    // Older Web installations have the fields in the HTML. Keep the form and guide in place.
+    form.textContent = '';
+    function renderFields(message: string) {
+      render(h(CredentialFields, {message, cancel:close}), form);
+    }
+    renderFields('');
+    const user = $('ssh-credentials-user') as HTMLInputElement;
+    const password = $('ssh-credentials-password') as HTMLInputElement;
+    const savedStatus = $('ssh-credentials-saved-status');
+    const copyStatus = $('ssh-root-copy-status');
+    const script = $('ssh-root-adb-script');
+    const preview = $('ssh-root-adb-preview');
+    type Prompt = {view: View; connectionId: View['connectionId']};
+    let prompt: Prompt | null = null;
+
+    function settings(view: View) {
+      const board = options.board(view.key);
+      const config = board?.ssh_settings;
+      const manual = config?.needs_credentials === true;
+      return {saved:!!board?.serial && config?.saved === true, manual, family:config?.os_family,
+        user:manual ? '' : (typeof config?.user === 'string' && config.user) || view.sshUserHint || 'root'};
+    }
+    function isOpen(state: Prompt | null): state is Prompt {
+      return !!state && state === prompt && options.currentConnection(state.view, state.connectionId);
+    }
+    function close() {
+      prompt = null;
+      preview.hidden = true;
+      script.textContent = '';
+      password.value = '';
+      user.value = '';
+      savedStatus.textContent = '';
+      renderFields('');
+      if (dialog.open) dialog.close();
+    }
+    function open(previous: View | null, username?: string, message = '') {
+      if (!previous || previous.connecting || !options.currentConnection(previous, previous.connectionId)) return;
+      const view = options.selectTerminalSerial();
+      if (!view || view.key !== previous.key || !options.currentConnection(view, previous.connectionId)) return;
+      const board = options.board(view.key);
+      if (!board) return;
+      const config = settings(view);
+      close();
+      prompt = {view, connectionId:view.connectionId};
+      $('ssh-credentials-target').textContent = board.label || board.dev || view.key;
+      user.value = username || config.user;
+      savedStatus.textContent = !board.serial ? '设备尚未识别，SSH 凭据仅用于本次连接'
+        : config.saved ? '服务端已保存此设备的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。'
+          : '此设备尚未保存 SSH 账号；首次连接成功后自动保存。';
+      renderFields(message);
+      copyStatus.textContent = '';
+      guide.open = false;
+      dialog.open = true;
+      user.focus();
+    }
+
+    async function connect(view: View | null, credentials?: SshCredentials) {
+      if (!view || view.connecting || !options.currentConnection(view, view.connectionId)) return;
+      const config = settings(view);
+      if (!credentials && config.manual) {
+        open(view, '', config.family === 'buildroot'
+          ? '尚未确认这块 Buildroot 板已启动 SSH。可先识别设备，或填写已配置的 SSH 账号。'
+          : '请填写已在 Debian 上创建并允许 SSH 登录的用户。');
+        return;
+      }
+      const connectionId = view.connectionId;
+      const submittedUser = credentials?.ssh_user;
+      view.connecting = true;
+      options.refreshTabs();
+      $('d-status').textContent = ' 正在建立 SSH 会话…';
+      try {
+        const request = options.run(view, credentials);
+        credentials = undefined;
+        const result = await request;
+        if (!options.currentConnection(view, connectionId)) return;
+        if (!result.ok || !result.sid) throw Object.assign(new Error(result.error || '建立 SSH 会话失败'), {result});
+        if (result.ssh_credentials_saved) {
+          const board = options.board(view.key);
+          const username = submittedUser || settings(view).user;
+          if (board?.serial) board.ssh_settings = {saved:true, user:username};
+          view.sshUserHint = username;
+        }
+        if (result.device_key) options.adopt(view, result.device_key, result.serial);
+        const sessions = options.sessions();
+        if (!sessions.some(session => session.sid === result.sid)) sessions.push({sid:result.sid, kind:'ssh', ip:result.ip});
+        options.open(result.sid);
+        $('d-status').textContent = ' 已连接 ' + (result.ip || '') + (result.ssh_credentials_saved
+          ? ' · SSH 账号已保存' : result.ssh_credentials_note ? ' · ' + result.ssh_credentials_note : '');
+        options.poll();
+      } catch (cause) {
+        if (!options.currentConnection(view, connectionId)) return;
+        const error = cause as Error & {result?: SshResult; submissionUnknown?: boolean; taskId?: string};
+        options.showFailure(view, error.submissionUnknown ? ' 连接可能仍在后台执行，请先查看任务记录'
+          : ' 失败：' + errorMessage(cause), error.taskId);
+        const result = error.result;
+        if (!error.submissionUnknown && (result?.code === 'ssh-authentication-failed' || result?.code === 'ssh-credentials-required')) {
+          view.connecting = false;
+          view.sshUserHint = result.ssh_user || view.sshUserHint;
+          const required = result.code === 'ssh-credentials-required';
+          open(view, required ? '' : view.sshUserHint, required ? '请填写该系统的 SSH 用户和密码' : 'SSH 认证失败，请填写账号和密码后重试');
+        }
+      } finally {
+        view.connecting = false;
+        if (options.currentConnection(view, connectionId)) options.refreshTabs();
+      }
+    }
+
+    $('ssh-credentials-close').addEventListener('click', close);
+    dialog.addEventListener('cancel', close);
+    dialog.addEventListener('close', () => { if (!dialog.open) close(); });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const state = prompt;
+      if (!isOpen(state) || state.view.connecting) { close(); return; }
+      const username = user.value.trim();
+      if (!username) { renderFields('请填写 SSH 用户名'); user.focus(); return; }
+      const credentials = {ssh_user:username, ssh_password:password.value};
+      close();
+      void connect(state.view, credentials);
+    });
+    $('ssh-root-adb').addEventListener('click', async () => {
+      const state = prompt;
+      if (!isOpen(state)) return;
+      try {
+        const response = await fetch('/static/root-ssh-policy.sh', {cache:'no-store'});
+        if (!response.ok) throw new Error();
+        const command = await response.text();
+        if (!isOpen(state)) return;
+        script.textContent = command;
+        preview.hidden = false;
+      } catch {
+        if (isOpen(state)) copyStatus.textContent = '无法读取配置命令，请重试。';
+      }
+    });
+    $('ssh-root-adb-copy').addEventListener('click', () => {
+      if (!isOpen(prompt) || !script.textContent) return;
+      const bytes = new TextEncoder().encode(script.textContent);
+      const command = "printf %s '" + btoa(String.fromCharCode(...bytes)) + "' | base64 -d | sh";
+      copyStatus.textContent = options.copyText(command, true) ? '已复制，请在本板 ADB 会话中核对后执行' : '复制失败，请手动选择命令';
+    });
+    for (const name of ['passwd', 'edit', 'config', 'restart', 'check']) {
+      const command = $('ssh-root-command-' + name);
+      if (name !== 'config') $('ssh-root-stage-' + name).addEventListener('click', () => {
+        if (isOpen(prompt)) copyStatus.textContent = options.stageSerialCommand(command.textContent || '');
+      });
+      $('ssh-root-copy-' + name).addEventListener('click', () => {
+        if (!isOpen(prompt)) { close(); return; }
+        copyStatus.textContent = options.copyText(command.textContent || '', true) ? '已复制，请在串口中分步执行' : '复制失败，请手动选择命令';
+      });
+    }
+    return {settings, open, close, connect, check() { if (prompt && !isOpen(prompt)) close(); }};
   }
 
   function create(options: Options) {
@@ -377,5 +572,5 @@
     return {renderTabs, renderControls, controllerName, takenOver: (sid: string) => takenOver.has(sid)};
   }
 
-  global.DeckLabTerminalSessions = {create, renderActivity};
+  global.DeckLabTerminalSessions = {create, createSsh, renderActivity};
 })(window);
