@@ -1,5 +1,5 @@
 """Run identity-pinned ADB and SSH shell commands as durable board tasks."""
-from contextlib import nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import os
 import re
 import secrets
@@ -9,12 +9,14 @@ import threading
 import time
 
 from . import platform_tools
+from .adb_native import NativeAdbCommand
 from .api_contract import ADB_STDIN_MAX_BYTES, RESERVED_COMMAND_MAX_SECONDS
 from .board_cases import READ_IDENTITY, find_transport
 from .board_maintenance import maintenance_for
 from .board_ownership import ownership_for
 from .agent_grants import GrantRevoked
 from .flash_store import validate_request
+from .native_binary import bundled_gateway
 from .session_base import valid_ssh_user, valid_ssh_password
 from .ssh_command import LoginDenied, WindowsSSHCommand, command_channel, serial_ssh_identity
 from .tasks import TaskCancelled, TaskError
@@ -37,10 +39,13 @@ class Output:
     def read(self, source):
         with source:
             while chunk := source.read1(8192):
-                with self.lock:
-                    self.head += chunk[:OUTPUT_BYTES - len(self.head)]
-                    self.tail = (self.tail + chunk)[-128:]
-                    self.size += len(chunk)
+                self.append(chunk)
+
+    def append(self, chunk):
+        with self.lock:
+            self.head += chunk[:OUTPUT_BYTES - len(self.head)]
+            self.tail = (self.tail + chunk)[-128:]
+            self.size += len(chunk)
 
     def snapshot(self, frame=None):
         with self.lock:
@@ -139,6 +144,8 @@ class BoardCommand:
                 context.check()
                 self.check_board()
                 receipt['state'] = 'running'
+                if isinstance(channel, NativeAdbCommand):
+                    receipt['transport_engine'] = 'native-adb-shell-v2'
                 result['cleanup_confirmed'] = False
                 save()
                 context.issued()
@@ -167,8 +174,11 @@ class BoardCommand:
 
     def wait(self, process, context, receipt, result, frame, save):
         out, err = Output(), Output()
-        readers = [threading.Thread(target=stream.read, args=(pipe,), daemon=True)
-                   for stream, pipe in ((out, process.stdout), (err, process.stderr))]
+        if isinstance(process, NativeAdbCommand):
+            readers = [threading.Thread(target=process.receive, args=(out.append, err.append), daemon=True)]
+        else:
+            readers = [threading.Thread(target=stream.read, args=(pipe,), daemon=True)
+                       for stream, pipe in ((out, process.stdout), (err, process.stderr))]
         for reader in readers:
             reader.start()
 
@@ -208,7 +218,8 @@ class BoardCommand:
         match = capture()
         receipt.update(finished_at=time.time())
         receipt[self.transport.lower() + '_exit_code'] = process.returncode
-        if match:
+        input_failed = isinstance(process, NativeAdbCommand) and process.input_failed
+        if match and (match[1] == b'rejected' or not input_failed):
             result['cleanup_confirmed'] = True
             if match[1] == b'rejected':
                 receipt['state'] = 'rejected'
@@ -250,11 +261,28 @@ class AdbCommand(BoardCommand):
             raise TaskError('控制机暂时无法读取 USB 调试连接', 409) from error
 
     def channel(self, endpoint, context):
+        if os.environ.get('DECKLAB_NATIVE_ADB_COMMAND') == '1':
+            return self.native_channel(endpoint)
         return nullcontext([self.executable, '-t', endpoint, 'shell', '-T'])
 
     @staticmethod
-    def spawn(argv, command, input_stream):
-        return subprocess.Popen([*argv, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    @contextmanager
+    def native_channel(endpoint):
+        try:
+            binary = bundled_gateway()
+            if binary is None:
+                raise ConnectionError('控制机缺少 ADB 原生命令组件')
+            channel = NativeAdbCommand.prepare(binary, endpoint)
+        except (OSError, RuntimeError) as error:
+            raise TaskError('控制机无法准备 ADB 原生命令通道，命令未执行', 409) from error
+        with closing(channel):
+            yield channel
+
+    @staticmethod
+    def spawn(channel, command, input_stream):
+        if isinstance(channel, NativeAdbCommand):
+            return channel.start(command, input_stream)
+        return subprocess.Popen([*channel, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 stdin=input_stream, env={**os.environ, 'ADB_SERVER_SOCKET': platform_tools.LOCAL_ADB_SOCKET})
 
 

@@ -28,6 +28,7 @@ const (
 	stdoutChannel byte = 1
 	stderrChannel byte = 2
 	exitChannel   byte = 3
+	closeStdin    byte = 4
 	resizeChannel byte = 5
 	// These channels are private to the station's authenticated loopback service.
 	readyChannel   byte = 6
@@ -101,6 +102,9 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 	}
 	if req.Operation == "list-usb" || req.Operation == "station-policy" || req.Operation == "write-com" ||
 		((req.Operation == "open-uart" || req.Operation == "open-com") && req.UART != nil) {
+		return req, nil
+	}
+	if req.Operation == "run-command" && validTransportID(req.TransportID) {
 		return req, nil
 	}
 	if req.Operation != "open-terminal" || !validTransportID(req.TransportID) ||
@@ -231,6 +235,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 		return errors.New("控制机暂时无法连接 ADB 服务")
 	}
 	defer conn.Close()
+	if req.Operation == "run-command" {
+		return serveCommand(input, client, conn, req.TransportID)
+	}
 	initial, err := open(conn, req)
 	if err != nil {
 		return err

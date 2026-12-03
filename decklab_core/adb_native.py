@@ -17,6 +17,7 @@ _HEADER = struct.Struct('<BI')
 _INPUT = 0
 _OUTPUT = (1, 2)
 _EXIT = 3
+_CLOSE_STDIN = 4
 _RESIZE = 5
 _READY = 6
 _ERROR = 7
@@ -25,6 +26,8 @@ _POLICY_DECISION = 9
 _UART_HEALTH = 10
 _COM_WRITTEN = 11
 _COM_UNSUPPORTED = 12
+_COMMAND_START = 13
+_COMMAND_STARTED = 14
 _MAX_FRAME = 1024 * 1024
 
 
@@ -171,6 +174,113 @@ class NativeAdbTerminal:
 
     def close(self):
         self._sock.close()
+
+
+class NativeAdbCommand:
+    """An authenticated, selected ADB transport awaiting one guarded shell."""
+
+    @classmethod
+    def prepare(cls, binary, endpoint):
+        transport, channel, data = NativeAdbTerminal._request(binary, 'run-command', transport_id=endpoint)
+        if channel != _READY or data:
+            transport.close()
+            raise ConnectionError('本机 ADB 组件未确认命令通道')
+        return cls(transport)
+
+    def __init__(self, transport):
+        self._transport = transport
+        self._done = threading.Event()
+        self._start_error = None
+        self.input_failed = False
+        self.returncode = 1
+
+    def _write_frame(self, channel, data=b''):
+        self._transport._sock.sendall(_HEADER.pack(channel, len(data)) + data)
+
+    def start(self, command, input_stream):
+        self._input_stream = input_stream
+        try:
+            self._write_frame(_COMMAND_START, command.encode())
+            # A valid shell can remain silent for the entire job timeout.
+            self._transport._sock.settimeout(None)
+        except OSError as error:
+            # A partial dispatch is already uncertain. Do not make a second
+            # attempt or raise into the collector's pre-issuance error path.
+            self._start_error = error
+        return self
+
+    def _input_chunks(self):
+        if self._input_stream != subprocess.DEVNULL:
+            while chunk := self._input_stream.read(65536):
+                yield chunk
+
+    def _send_input(self, stderr):
+        try:
+            for chunk in self._input_chunks():
+                try:
+                    self._write_frame(_INPUT, chunk)
+                except OSError:
+                    # The shell can finish without consuming all of stdin.
+                    # Preserve any exit receipt still waiting to be read.
+                    return
+        except (OSError, ValueError):
+            self.input_failed = True
+            stderr('无法读取 ADB 命令输入文件\n'.encode())
+            self.kill()
+            return
+        try:
+            self._write_frame(_CLOSE_STDIN)
+        except OSError:
+            pass
+
+    def receive(self, stdout, stderr):
+        sender = None
+        try:
+            if self._start_error is not None:
+                raise self._start_error
+            channel, data = self._transport._read_frame(raise_remote_error=False)
+            if channel == _ERROR:
+                stderr(data + b'\n')
+                return
+            if channel != _COMMAND_STARTED or data:
+                raise ConnectionError('本机 ADB 组件未确认命令已下发')
+            sender = threading.Thread(target=self._send_input, args=(stderr,), daemon=True)
+            sender.start()
+            while True:
+                channel, data = self._transport._read_frame(raise_remote_error=False)
+                if channel == _ERROR:
+                    stderr(data + b'\n')
+                    break
+                if channel == _EXIT and len(data) == 1:
+                    self.returncode = data[0]
+                    break
+                if channel not in _OUTPUT:
+                    raise ConnectionError('本机 ADB 组件返回了无效命令通道')
+                (stdout if channel == _OUTPUT[0] else stderr)(data)
+        except OSError as error:
+            stderr(('ADB transport disconnected: ' + str(error) + '\n').encode())
+        finally:
+            self.kill()
+            if sender:
+                sender.join(1)
+            self.close()
+            self._done.set()
+
+    def close(self):
+        self._transport.close()
+
+    def poll(self):
+        return self.returncode if self._done.is_set() else None
+
+    def kill(self):
+        try:
+            self._transport.interrupt()
+        except OSError:
+            pass
+
+    def wait(self):
+        self._done.wait()
+        return self.returncode
 
 
 class NativeUartCapture:

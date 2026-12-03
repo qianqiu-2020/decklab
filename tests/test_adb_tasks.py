@@ -1,12 +1,20 @@
+from contextlib import contextmanager, nullcontext
 import hashlib
 import os
 import shlex
+import socket
+import struct
+import subprocess
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from decklab_core.adb_native import NativeAdbTerminal
+from decklab_core.adb_protocol import read_exact
+from decklab_core.api_contract import ADB_STDIN_MAX_BYTES
 from decklab_core.board_maintenance import maintenance_for
 from decklab_core.device import Device
 from decklab_core.devices import Manager
@@ -75,11 +83,12 @@ else:
                         'connection_id': self.device.connection_id, 'request_id': 'fixture-request-1',
                         'command': "printf '中文\\n'; printf 'stderr' >&2; exit 7"}
 
-    def finish(self, mode='success', **payload):
-        self.mode.write_text(mode)
+    def start_task(self, **payload):
         started = self.actions.start(dict(self.payload, **payload), self.device, 'web')
         self.assertEqual(started.status, 202, started.payload)
-        task_id = started.payload['task']['id']
+        return started.payload['task']['id']
+
+    def wait_task(self, task_id):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             with self.manager.tasks._lock:
@@ -87,6 +96,168 @@ else:
                     return self.actions.query(task_id, serial=self.device.serial).payload['task']
             time.sleep(.02)
         self.fail('fixture task did not finish')
+
+    def finish(self, mode='success', **payload):
+        self.mode.write_text(mode)
+        return self.wait_task(self.start_task(**payload))
+
+    @contextmanager
+    def native_worker(self, prepare=None):
+        local, peer = socket.socketpair()
+        with local, peer:
+            for connection in (local, peer):
+                connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                connection.settimeout(5)
+            def request(binary, operation, *, transport_id):
+                if prepare is not None:
+                    prepare()
+                return NativeAdbTerminal(local), 6, b''
+            with (patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),
+                  patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+                  patch.object(NativeAdbTerminal, '_request', side_effect=request) as connect):
+                yield peer
+                connect.assert_called_once_with('fixture-worker', 'run-command', transport_id='9')
+                self.assertFalse((self.root / 'commands').exists(), 'ADB command unexpectedly used the CLI')
+
+    @staticmethod
+    def frame(peer, channel, data=b''):
+        peer.sendall(struct.pack('<BI', channel, len(data)) + data)
+
+    def read_frame(self, peer):
+        channel, length = struct.unpack('<BI', read_exact(peer, 5))
+        self.assertLessEqual(length, ADB_STDIN_MAX_BYTES)
+        return channel, read_exact(peer, length)
+
+    def accept_native_command(self, peer):
+        channel, command = self.read_frame(peer)
+        self.assertEqual(channel, 13)
+        self.frame(peer, 14)
+        return command.decode()
+
+    def test_native_guarded_command_streams_sealed_input_and_records_bounded_output(self):
+        data = bytes(range(256)) * (ADB_STDIN_MAX_BYTES // 256)
+        spool = self.manager.artifacts
+        serial = self.device.serial
+        item = spool.create('upload', 'fixture.bin', len(data), 'web', serial)
+        for offset in range(0, len(data), 65536):
+            spool.append(item['id'], offset, data[offset:offset + 65536], 'web', serial)
+        spool.seal(item['id'], 'web', serial)
+        destination = self.root / 'received.bin'
+        command = 'cat > ' + shlex.quote(str(destination)) + "; printf 'done'; printf 'warning' >&2"
+        with self.native_worker() as peer:
+            task_id = self.start_task(stdin_artifact=item['id'], command=command)
+            wrapper = self.accept_native_command(peer)
+            self.assertEqual(self.manager.tasks.store.get(task_id)['outcome'], 'issued')
+            self.assertIn(serial, wrapper)
+            self.assertIn(Path('/proc/sys/kernel/random/boot_id').read_text().strip(), wrapper)
+            self.frame(peer, 1, b'A' * 32768)
+            self.frame(peer, 2, b'B' * 8192)
+            transferred = bytearray()
+            while True:
+                channel, chunk = self.read_frame(peer)
+                if channel == 4:
+                    self.assertEqual(chunk, b'')
+                    break
+                self.assertEqual(channel, 0)
+                transferred.extend(chunk)
+                self.assertLessEqual(len(transferred), len(data))
+            completed = subprocess.run(['/bin/sh', '-c', wrapper], input=transferred, capture_output=True,
+                                       env=dict(os.environ, TEST_BOARD=serial), timeout=3)
+            self.frame(peer, 1, completed.stdout[:11])
+            self.frame(peer, 1, completed.stdout[11:])
+            self.frame(peer, 2, completed.stderr)
+            self.frame(peer, 3, bytes([completed.returncode]))
+            task = self.wait_task(task_id)
+        self.assertEqual((task['state'], task['outcome']), ('completed', 'observed'))
+        receipt = task['result']['adb_receipt']
+        self.assertEqual((receipt['exit_code'], receipt['adb_exit_code']), (0, 0))
+        self.assertEqual(receipt['stdout'], 'A' * 4096)
+        self.assertEqual(receipt['stdout_truncated_bytes'], 32768 + len('done') - 4096)
+        self.assertEqual(receipt['stderr'], 'B' * 4096)
+        self.assertEqual(receipt['stderr_truncated_bytes'], 8192 + len('warning') - 4096)
+        self.assertEqual(receipt['stdin_sha256'], hashlib.sha256(data).hexdigest())
+        self.assertEqual(destination.read_bytes(), data)
+        self.assertEqual(spool.get(item['id'], 'web', serial)['state'], 'consumed')
+
+    def test_native_guard_rejects_replacement_without_executing(self):
+        destination = self.root / 'must-not-exist'
+        with self.native_worker() as peer:
+            task_id = self.start_task(command='touch ' + shlex.quote(str(destination)))
+            wrapper = self.accept_native_command(peer)
+            self.assertEqual(self.read_frame(peer), (4, b''))
+            completed = subprocess.run(['/bin/sh', '-c', wrapper], capture_output=True,
+                                       env=dict(os.environ, TEST_BOARD='OTHER-BOARD'), timeout=3)
+            self.frame(peer, 1, completed.stdout)
+            self.frame(peer, 3, bytes([completed.returncode]))
+            task = self.wait_task(task_id)
+        self.assertFalse(destination.exists())
+        self.assertEqual((task['state'], task['outcome']), ('failed', 'not-issued'))
+        self.assertEqual(task['result']['adb_receipt']['state'], 'rejected')
+        self.assertEqual(task['result']['adb_receipt']['stdout'], '')
+        self.assertFalse(maintenance_for(self.manager).holds(self.device.serial))
+
+    def test_native_lost_marker_requires_recovery_without_replay(self):
+        coordinator = maintenance_for(self.manager)
+        for mode, state in (('socket-loss', 'disconnected'), ('exit-only', 'unconfirmed')):
+            with self.subTest(mode=mode), self.native_worker() as peer:
+                task_id = self.start_task(request_id=mode)
+                self.accept_native_command(peer)
+                self.assertEqual(self.read_frame(peer), (4, b''))
+                self.frame(peer, 1, b'partial stdout\n')
+                if mode == 'socket-loss':
+                    peer.close()
+                else:
+                    self.frame(peer, 3, b'\x7e')
+                task = self.wait_task(task_id)
+                self.assertEqual((task['state'], task['outcome']), ('failed', 'unknown'))
+                receipt = task['result']['adb_receipt']
+                self.assertEqual((receipt['state'], receipt['stdout']), (state, 'partial stdout\n'))
+                self.assertIsNone(receipt['exit_code'])
+                if mode == 'exit-only':
+                    self.assertEqual(receipt['adb_exit_code'], 126)
+                self.assertEqual([row['state'] for row in coordinator.holds(self.device.serial)], ['recovery'])
+                self.assertEqual(self.actions.start(dict(self.payload, request_id='new-request'), self.device, 'web').status, 423)
+                coordinator.recover_operation(task_id, 'web', task['updated'], True, 'serial fixture confirmed stop')
+                replay = self.actions.start(dict(self.payload, request_id=mode), self.device, 'web')
+                self.assertEqual(replay.payload['task']['id'], task_id)
+
+    def test_native_cancel_in_prepare_never_sends_command_start(self):
+        preparing, resume = threading.Event(), threading.Event()
+        def block_prepare():
+            preparing.set()
+            if not resume.wait(4):
+                raise ConnectionError('fixture did not release preparation')
+        with self.native_worker(block_prepare) as peer:
+            task_id = self.start_task()
+            try:
+                self.assertTrue(preparing.wait(3), 'native preparation did not begin')
+                cancelled = self.actions.cancel(task_id, serial=self.device.serial)
+                self.assertEqual(cancelled.status, 200, cancelled.payload)
+            finally:
+                resume.set()
+            task = self.wait_task(task_id)
+            self.assertEqual(peer.recv(5), b'', 'cancelled preparation issued a command')
+        self.assertEqual((task['state'], task['outcome']), ('cancelled', 'not-issued'))
+        self.assertFalse(maintenance_for(self.manager).holds(self.device.serial))
+
+    def test_native_input_read_error_closes_command_and_preserves_artifact(self):
+        spool = self.manager.artifacts
+        serial = self.device.serial
+        item = spool.create('upload', 'fixture.bin', 1, 'web', serial)
+        spool.append(item['id'], 0, b'X', 'web', serial)
+        spool.seal(item['id'], 'web', serial)
+        source = Mock()
+        source.read.side_effect = OSError('fixture input became unreadable')
+        with self.native_worker() as peer, patch.object(spool, 'open', return_value=nullcontext(source)):
+            task_id = self.start_task(stdin_artifact=item['id'], command='cat')
+            self.accept_native_command(peer)
+            self.assertEqual(peer.recv(5), b'', 'input read failure left the shell reading stdin')
+            task = self.wait_task(task_id)
+        source.read.assert_called_once()
+        self.assertEqual((task['state'], task['outcome']), ('failed', 'unknown'))
+        self.assertIn('无法读取 ADB 命令输入文件', task['result']['adb_receipt']['stderr'])
+        self.assertEqual(spool.get(item['id'], 'web', serial)['state'], 'ready')
+        self.assertEqual([row['state'] for row in maintenance_for(self.manager).holds(serial)], ['recovery'])
 
     def test_titanx_receipt_correlates_only_the_failed_case_round(self):
         from decklab_core.board_ownership import ownership_for
