@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sqlite3
+import tempfile
 import threading
 import time
 from urllib.parse import quote
@@ -70,11 +71,26 @@ def _private_registry_files(path):
     """
     if path == ':memory:' or os.name != 'posix':
         return
-    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
-        os.fchmod(descriptor, 0o600)
-    finally:
-        os.close(descriptor)
+        # Closing any descriptor for an existing inode drops the POSIX record
+        # locks held by SQLite in this process, even on other descriptors.
+        os.chmod(path, 0o600)
+    except FileNotFoundError:
+        directory = os.path.dirname(os.path.abspath(path))
+        descriptor, staged = tempfile.mkstemp(prefix='.registry-', dir=directory)
+        try:
+            try:
+                os.fchmod(descriptor, 0o600)
+            finally:
+                os.close(descriptor)
+            # Publish only after closing the descriptor, without replacing a
+            # database created by another caller in the meantime.
+            try:
+                os.link(staged, path)
+            except FileExistsError:
+                os.chmod(path, 0o600)
+        finally:
+            os.unlink(staged)
     for suffix in ('-wal', '-shm', '-journal'):
         try:
             os.chmod(path + suffix, 0o600)

@@ -6,13 +6,16 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
 from decklab_core import schema
 from decklab_core.agent_grants import AgentGrantStore
-from decklab_core.storage import Store
+from decklab_core.storage import Store, _private_registry_files
 
 
 class SchemaTests(unittest.TestCase):
@@ -49,6 +52,34 @@ class SchemaTests(unittest.TestCase):
             finally:
                 store.close()
         self.assertFalse((self.path.parent / 'backups').exists())
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX process-owned file locks')
+    def test_tightening_open_registry_preserves_process_locks(self):
+        import fcntl
+
+        store = Store(self.path)
+        self.addCleanup(store.close)
+        self.path.chmod(0o640)
+        body = '''
+import fcntl
+import sys
+
+with open(sys.argv[1], 'r+b') as registry:
+    try:
+        fcntl.lockf(registry, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 0)
+    except BlockingIOError:
+        print('locked')
+    else:
+        print('unlocked')
+'''
+        with self.path.open('r+b') as registry:
+            fcntl.lockf(registry, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 0)
+            before = subprocess.check_output([sys.executable, '-c', body, str(self.path)], text=True, timeout=5)
+            self.assertEqual(before.strip(), 'locked')
+            _private_registry_files(str(self.path))
+            after = subprocess.check_output([sys.executable, '-c', body, str(self.path)], text=True, timeout=5)
+            self.assertEqual(after.strip(), 'locked')
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
 
     def test_unversioned_upgrade_preserves_history_and_backs_up_committed_wal(self):
         legacy = self.legacy()  # Keep the WAL writer open; copying only the main file is insufficient.
