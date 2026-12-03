@@ -4,6 +4,7 @@
   function create(options) {
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
+    var readout = global.DeckLabFlashEvidence.mountReadout($, format);
     var evidence = global.DeckLabFlashEvidence.mount({
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
       hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
@@ -1125,103 +1126,37 @@
         && (task.flash.nor_before || task.flash.operation === 'nor-workspace'));
     }
     function renderBackups() {
-      var box = $('fl-backups'), details = task && task.flash || {};
-      var signature = JSON.stringify([details.nor_before, details.nor_after, task && task.state, details.write_result, board && board.serial]);
+      var box = $('fl-backups'), details = task?.flash || {};
+      var signature = JSON.stringify([details.nor_before, details.nor_after, task?.state, details.write_result,
+        details.temporary_snapshot, details.retain_backup, details.selection_request?.retain_backup,
+        details.recovery_required, board?.serial]);
       if (box.dataset.signature === signature) return;
-      box.dataset.signature = signature; box.textContent = '';
-      ['nor_before', 'nor_after'].forEach(function (key) {
-        var backup = details[key], artifact = backup && backup.artifact;
-        if (!artifact) return;
-        if (key === 'nor_before' && details.temporary_snapshot && !details.retain_backup && !((details.selection_request || {}).retain_backup)
-            && task && (task.state === 'completed' || ['cancelled','failed'].includes(task.state) && details.write_result === 'not-started')
-            && !details.recovery_required) return;
-        var row = document.createElement('div'); row.className = 'fl-backup-row';
-        text('span', translate(key === 'nor_before' ? '写前整片备份' : '写后整片回读') + ' · ' + format(artifact.size), row);
-        // Only a server-issued artifact id selects a download. Device content
-        // and firmware descriptions can never supply a URL or HTML.
-        if (typeof artifact.id === 'string' && /^[a-f0-9]{24}$/.test(artifact.id)) {
-          var link = text('a', key === 'nor_before' ? '下载备份' : '下载回读', row);
-          link.href = '/api/artifact-download?id=' + encodeURIComponent(artifact.id);
-          if (board && board.serial) link.href += '&serial=' + encodeURIComponent(board.serial);
-          link.download = artifact.name || 'nor.bin';
-        }
-        box.appendChild(row);
-        var hash = document.createElement('details'); text('summary', '整片 SHA-256', hash);
-        text('small', artifact.sha256 || '未知', hash).className = 'fl-hash'; box.appendChild(hash);
-      });
-      $('fl-backup-files').hidden = !box.children.length;
+      box.dataset.signature = signature;
+      readout.showBackups(details, task?.state, board?.serial);
     }
     function renderCurrentNOR() {
-      var box=$('fl-nor-current'), backup=task && task.flash && (task.flash.nor_after || task.flash.nor_before);
-      var readback = task && task.flash && task.flash.nor_after;
-      box.hidden = !backup;
-      $('fl-nor-medium').hidden = !backup;
-      if (backup) $('fl-nor-summary').textContent = ['NOR', '启动固件', backup.artifact && format(backup.artifact.size)].filter(Boolean).join(' · ');
-      var signature = JSON.stringify([!!readback, backup && backup.artifact && backup.artifact.id]);
+      var box = $('fl-nor-current'), before = task?.flash?.nor_before, after = task?.flash?.nor_after;
+      var signature = JSON.stringify([!!after, after || before]);
       if (box.dataset.signature === signature) return;
-      box.dataset.signature = signature; box.textContent = '';
-      if (!backup) return;
-      review.appendStorageMap(box, {id:'NOR', size:backup.artifact && backup.artifact.size, partitions:backup.partitions}, [], [], '板上已有布局');
-      var details = text('details', '', box);
-      text('summary', readback ? 'NOR 写后回读内容' : 'NOR 分区与版本', details);
-      (backup.partitions || []).forEach(function (part) {
-        var row = text('div', '', details); row.className = 'fl-system-part';
-        var title = text('div', '', row);
-        text('strong', part.name, title).dataset.i18nIgnore = '';
-        text('small', format(part.size), title).dataset.i18nIgnore = '';
-        var content = text('div', '', row); content.className = 'fl-content';
-        review.showPayload(content, part.content, undefined, true, 'partition');
-      });
+      box.dataset.signature = signature;
+      readout.showNor(before, after);
     }
     function renderSystemInventory() {
       var inventory = flow === 'fast' ? board?.diskDetails : task?.flash?.storage_inventory;
-      var live = $('fl-live-gpt');
-      live.textContent = '';
-      if (!inventory && capabilities) (capabilities.storages || []).forEach(function (disk) {
-        if (['gpt-header', 'primary-gpt-header'].includes(disk.capacity_source) && (disk.partitions || []).length)
-          review.appendStorageMap(live, disk, [], [], '板上已有布局');
-      });
-      live.hidden = !live.children.length;
+      readout.showLive(inventory ? [] : capabilities?.storages || []);
       var box = $('fl-system');
       box.hidden = !inventory;
-      if (!inventory) { box.dataset.signature = ''; $('fl-system-parts').textContent = ''; $('fl-ec-running').hidden = true; return; }
-      var disks = inventory.storages || [], signature = JSON.stringify(inventory);
-      var kind = {'eeprom:UFS':'scsi', 'eeprom:SSD':'nvme', 'eeprom:MMC':'mmc', 'eeprom:USB':'usb'}[inventory.priority_source];
-      var matches = disks.filter(disk => kind && disk.id.split(':')[0] === kind);
-      var preferred = inventory.default_storage || (matches.length === 1 ? matches[0].id : '');
+      if (!inventory) {
+        if (box.dataset.signature !== '') readout.showSystem();
+        box.dataset.signature = '';
+        return;
+      }
+      var signature = JSON.stringify(inventory);
       if (signature === box.dataset.signature) { updateBootControls(); return; }
       box.dataset.signature = signature;
       $('fl-boot-priority').value = (inventory.priority_source || '').startsWith('eeprom:') ? inventory.priority_source.slice(7) : '';
       updateBootControls();
-      $('fl-system-origin').textContent = !disks.length ? '未发现可读取的系统盘。'
-        : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + inventory.priority_source.slice(7)
-        : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。';
-      var ec = inventory.ec;
-      $('fl-ec-running').hidden = !ec || ec.state === 'not-applicable';
-      $('fl-ec-running').textContent = ec && ec.state === 'ready' ? 'EC · 控制器固件 · ' + ec.version + ' · ' + ec.copy : 'EC · 控制器固件 · 版本未知';
-      var list = $('fl-system-parts'); list.textContent = '';
-      disks.forEach(function (disk) {
-        var parts = text('details', '', list); parts.className = 'fl-details fl-disk';
-        parts.open = preferred === disk.id || flow === 'fast' && $('fl-fast-storage').value === disk.id;
-        var medium = disk.id.split(':')[0], names = {nvme:'SSD / NVMe',scsi:'UFS / SCSI',mmc:'eMMC / SD',usb:'USB'};
-        var versions = flow === 'fast' ? Array.from(new Set((disk.partitions || []).flatMap(function (part) {
-          return (part.content?.versions || []).filter(item => item.source === 'os-release').map(item => item.value);
-        }))).join(' / ') : '';
-        text('summary', [names[medium] || medium, disk.id, disk.size ? format(disk.size) : '容量未知',
-          versions, preferred === disk.id && matches.length === 1 && matches[0].id === disk.id ? '优先启动' : ''].filter(Boolean).join(' · '), parts);
-        if (!disk.size) { text('p', disk.error || '未能读取容量', parts); return; }
-        review.appendStorageMap(parts, disk, [], [], '板上已有布局');
-        (disk.partitions || []).forEach(function (part) {
-          var row = document.createElement('div'); row.className = 'fl-system-part';
-          var title = document.createElement('div');
-          text('strong', part.name, title).dataset.i18nIgnore = '';
-          text('small', format(part.size) + ' · ' + translate('偏移') + ' ' + part.offset, title).dataset.i18nIgnore = '';
-          row.appendChild(title);
-          var content = document.createElement('div'); content.className = 'fl-content';
-          review.showPayload(content, part.content, '尚未读取', true); row.appendChild(content); parts.appendChild(row);
-        });
-        if (!(disk.partitions || []).length) text('p', disk.error || '未读取到有效的系统盘分区表。', parts);
-      });
+      readout.showSystem(inventory, flow === 'fast' ? $('fl-fast-storage').value : undefined);
     }
     function updateIdentityControls(active) {
       var panel = $('fl-identity');
@@ -3175,8 +3110,9 @@
       invalidatePlan(); evidence.clearTask(); $('fl-task-status').textContent = '';
       bootPriorityRequest = null; $('fl-boot-config').hidden = true;
       $('fl-storage-details').open = false;
-      $('fl-live-gpt').hidden = true; $('fl-live-gpt').textContent = '';
-      $('fl-system').hidden = true; $('fl-system').dataset.signature = ''; $('fl-system-parts').textContent = '';
+      readout.showLive([]);
+      readout.showSystem();
+      $('fl-system').hidden = true; $('fl-system').dataset.signature = '';
       $('fl-partitions').textContent = '';
       $('fl-board').textContent = selected.target_id ? targetName(selected)
         : selected.key ? (selected.label || selected.key) + ' · SN ' + (selected.serial || '未知') : translate('尚未选择刷机设备');
@@ -3772,6 +3708,7 @@
       renderDiscovered(); delete $('fl-target-storage').dataset.signature; renderStorages(); renderPartitions();
       $('fl-image-information').dataset.signature = '';
       $('fl-backups').dataset.signature = ''; renderBackups();
+      $('fl-nor-current').dataset.signature = ''; renderCurrentNOR();
       $('fl-system').dataset.signature = ''; renderSystemInventory();
       renderReplacementInfo(selectionPlan || plan);
       if (board.target_id) $('fl-board').textContent = targetName(board);

@@ -15,6 +15,8 @@ class Element {
   get id() { return this.elementId; }
   set id(value) { this.elementId = value; if (value && this.register) this.register(value, this); }
   get childElementCount() { return this.children.filter(child => child.nodeType === 1).length; }
+  get open() { return this.getAttribute('open') !== null; }
+  set open(value) { if (value) this.setAttribute('open', ''); else this.removeAttribute('open'); }
   set textContent(value) { this.content = value; this.children = []; }
   get textContent() { return String(this.content || '') + this.children.map(item => item.textContent).join(''); }
   appendChild(child) { return this.insertBefore(child, null); }
@@ -2005,7 +2007,7 @@ test('NOR partition comparison shows real backup versions and file metadata afte
   assert.match(h.get('fl-partitions').textContent,/配置内容，无软件版本/);
   assert.match(h.get('fl-backups').textContent,/写前整片备份/);
   const link=h.get('fl-backups').children[0].children[1];
-  assert.match(link.href,/artifact-download\?id=bbbbbbbbbbbbbbbbbbbbbbbb/);
+  assert.match(link.getAttribute('href'),/artifact-download\?id=bbbbbbbbbbbbbbbbbbbbbbbb/);
   assert.equal(h.get('fl-progress').hidden,true);
   assert.match(h.get('fl-progress-text').textContent,/等候核对写入范围/);
   const row=h.get('fl-partitions').children[0];
@@ -2023,6 +2025,24 @@ test('NOR partition comparison shows real backup versions and file metadata afte
   h.get('fl-select').click();const commit=h.take('/api/flash-selection');
   assert.equal(commit.payload.id,'nor-task');assert.equal(commit.payload.plan_id,'new-partition-plan');
   assert.equal('selections' in commit.payload,false);
+});
+
+test('NOR readout refreshes facts without a new backup id and only links server artifact IDs', async () => {
+  const h=harness(), id='https://example.test/not-a-board-artifact';
+  const backup={...norBackup,artifact:{...norBackup.artifact,id}};
+  const current={...norReady,flash:{...norReady.flash,nor_before:backup}};
+  h.api.open(norTarget,current);await drain();
+  assert.match(h.get('fl-nor-current').textContent,/OpenSBI v1\.6/);
+  assert.equal(h.get('fl-backups').children[0].children.length,1);
+  const [poll]=h.timers.values();poll();
+  const updated={...backup,partitions:backup.partitions.map((part,index) =>
+    index ? part : {...part,content:{...part.content,version:'OpenSBI v1.7'}})};
+  h.take('/api/task?id=nor-task').resolve({task:{...current,flash:{...current.flash,nor_before:updated}}});
+  await drain();
+  assert.match(h.get('fl-nor-current').textContent,/OpenSBI v1\.7/);
+  assert.doesNotMatch(h.get('fl-nor-current').textContent,/OpenSBI v1\.6/);
+  assert.equal(h.get('fl-backups').children[0].children.length,1);
+  assert.equal(h.requests.some(r=>r.url==='/api/task-start'||r.url==='/api/flash-selection'),false);
 });
 
 test('NOR preview compares replacement-file length before writing and clears it when changing files', async () => {

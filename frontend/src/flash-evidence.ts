@@ -401,6 +401,7 @@
   type Child = import('preact').ComponentChildren;
   type Bytes = (size: number) => string;
   interface Filesystem {type?: string; label?: string}
+  interface VersionFact {source?: string; value: string}
   interface PayloadComparison {
     phase: string;
     size: number;
@@ -412,6 +413,7 @@
     version?: string;
     format?: string;
     version_state?: string;
+    versions?: VersionFact[];
     description?: string;
     built_at?: string;
     size?: number;
@@ -436,7 +438,7 @@
     filesystem?: Filesystem;
     kernels?: {release: string}[];
     content?: PayloadFacts;
-    versions?: {value: string}[];
+    versions?: VersionFact[];
     version?: string;
   }
   interface Storage {
@@ -448,6 +450,7 @@
     capacity_verified?: boolean;
     size?: number;
     partitions?: Partition[];
+    error?: string;
   }
   interface Write {
     storage?: string;
@@ -493,7 +496,25 @@
     prepareOnly: boolean;
     beforeComparison(item: Metadata): PayloadComparison | null;
   }
-  interface StorageInventory {storages?: Storage[]; ec?: {state?: string; version?: string}}
+  interface StorageInventory {
+    storages?: Storage[];
+    default_storage?: string;
+    priority_source?: string;
+    ec?: {state?: string; version?: string; copy?: string};
+  }
+  interface Backup {
+    artifact?: {id?: string; name?: string; sha256?: string; size: number};
+    partitions?: Partition[];
+  }
+  interface FlashReadout {
+    nor_before?: Backup;
+    nor_after?: Backup;
+    temporary_snapshot?: boolean;
+    retain_backup?: boolean;
+    selection_request?: {retain_backup?: boolean};
+    write_result?: string;
+    recovery_required?: boolean;
+  }
   interface MapReview {replace?: boolean; before?: Storage; source?: string; tableAction?: string; image?: boolean}
   interface MapSpan {name?: string; offset: number; size: number; remaining?: boolean}
   interface MapLane {label: string; kind: 'original' | 'partition' | 'erase' | 'write'; rows: MapSpan[]}
@@ -657,6 +678,96 @@
     box.className = mapClass(view.review);
     render(mapBody(view, format), box);
     parent.appendChild(box);
+  }
+
+  function observedMap(storage: Storage, format: Bytes) {
+    const view = mapModel(storage, [], [], '板上已有布局');
+    return view ? h('div', {class:mapClass(view.review)}, mapBody(view, format)) : null;
+  }
+
+  function ObservedPartition({part, format, nor}: {part: Partition; format: Bytes; nor?: boolean}) {
+    const sizes = sizeFact(format, part.size) + (nor ? '' : ' · ' + translate('偏移') + ' ' + part.offset);
+    return h('div', {class:'fl-system-part'},
+      h('div', null, h('strong', unlocalized, part.name), h('small', unlocalized, sizes)),
+      h('div', {class:'fl-content'}, payloadFacts(part.content, format, '尚未读取', true, nor ? 'partition' : undefined)));
+  }
+
+  function backupLinks(details: FlashReadout, state: string | undefined, serial: string | undefined, format: Bytes) {
+    const hideTemporary = details.temporary_snapshot && !details.retain_backup && !details.selection_request?.retain_backup
+      && (state === 'completed' || (state === 'cancelled' || state === 'failed') && details.write_result === 'not-started')
+      && !details.recovery_required;
+    return ([['before', details.nor_before], ['after', details.nor_after]] as const).map(([stage, backup]) => {
+      const artifact = backup?.artifact, before = stage === 'before';
+      if (!artifact || before && hideTemporary) return null;
+      // The server-issued id is the only route for downloading an artifact.
+      const id = artifact.id;
+      const href = typeof id === 'string' && /^[a-f0-9]{24}$/.test(id)
+        ? '/api/artifact-download?id=' + encodeURIComponent(id) + (serial ? '&serial=' + encodeURIComponent(serial) : '') : null;
+      return h(Fragment, {key:stage},
+        h('div', {class:'fl-backup-row'},
+          h('span', null, translate(before ? '写前整片备份' : '写后整片回读') + ' · ' + format(artifact.size)),
+          href ? h('a', {href, download:artifact.name || 'nor.bin'}, before ? '下载备份' : '下载回读') : null),
+        h('details', null, h('summary', null, '整片 SHA-256'), h('small', {class:'fl-hash'}, artifact.sha256 || '未知')));
+    });
+  }
+
+  const diskMedia: Record<string, string> = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'};
+  const eepromMedia: Record<string, string> = {'eeprom:UFS':'scsi', 'eeprom:SSD':'nvme', 'eeprom:MMC':'mmc', 'eeprom:USB':'usb'};
+
+  function diskReadout(disk: Storage, preferred: string, boot: boolean, fastSelection: string | undefined, format: Bytes) {
+    const id = disk.id || '', medium = id.split(':')[0], partitions = disk.partitions || [];
+    const versions = fastSelection === undefined ? [] : [...new Set(partitions.flatMap(part =>
+      (part.content?.versions || []).filter(item => item.source === 'os-release').map(item => item.value)))];
+    const heading = [diskMedia[medium] || medium, id, disk.size ? format(disk.size) : '容量未知',
+      versions.join(' / '), boot ? '优先启动' : ''].filter(Boolean).join(' · ');
+    return h('details', {class:'fl-details fl-disk', key:id, open:preferred === id || fastSelection === id},
+      h('summary', null, heading),
+      disk.size ? [observedMap(disk, format), partitions.length
+        ? partitions.map((part, index) => h(ObservedPartition, {key:part.id || index, part, format}))
+        : h('p', null, disk.error || '未读取到有效的系统盘分区表。')]
+        : h('p', null, disk.error || '未能读取容量'));
+  }
+
+  function mountReadout(byId: EvidenceOptions['byId'], format: Bytes) {
+    return {
+      showBackups(details: FlashReadout, state?: string, serial?: string) {
+        const host = byId('fl-backups');
+        render(backupLinks(details, state, serial, format), host);
+        byId('fl-backup-files').hidden = !host.childElementCount;
+      },
+      showNor(before?: Backup, after?: Backup) {
+        const backup = after || before, host = byId('fl-nor-current');
+        host.hidden = byId('fl-nor-medium').hidden = !backup;
+        if (backup) render(['NOR', '启动固件', backup.artifact && format(backup.artifact.size)]
+          .filter(Boolean).join(' · '), byId('fl-nor-summary'));
+        render(backup ? h(Fragment, null,
+          observedMap({id:'NOR', size:backup.artifact?.size, partitions:backup.partitions}, format),
+          h('details', null, h('summary', null, after ? 'NOR 写后回读内容' : 'NOR 分区与版本'),
+            (backup.partitions || []).map((part, index) => h(ObservedPartition, {key:part.id || index, part, format, nor:true}))))
+          : null, host);
+      },
+      showLive(disks: Storage[]) {
+        const host = byId('fl-live-gpt');
+        render(disks.filter(disk => ['gpt-header', 'primary-gpt-header'].includes(disk.capacity_source || ''))
+          .map(disk => h(Fragment, {key:disk.id}, observedMap(disk, format))), host);
+        host.hidden = !host.childElementCount;
+      },
+      showSystem(inventory?: StorageInventory, fastSelection?: string) {
+        const disks = inventory?.storages || [], source = inventory?.priority_source || '';
+        const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
+        const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
+        render(!inventory ? null : !disks.length ? '未发现可读取的系统盘。'
+          : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
+          : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。',
+        byId('fl-system-origin'));
+        const ec = inventory?.ec, ecHost = byId('fl-ec-running');
+        ecHost.hidden = !ec || ec.state === 'not-applicable';
+        render(!ec ? null : ec.state === 'ready' ? 'EC · 控制器固件 · ' + ec.version + ' · ' + ec.copy
+          : 'EC · 控制器固件 · 版本未知', ecHost);
+        render(disks.map(disk => diskReadout(disk, preferred, preferred === disk.id && matches.length === 1
+          && matches[0].id === disk.id, fastSelection, format)), byId('fl-system-parts'));
+      },
+    };
   }
 
   interface Projection {
@@ -893,5 +1004,5 @@
     };
   }
 
-  Object.assign(global, {DeckLabFlashEvidence:{mount, mountReview}});
+  Object.assign(global, {DeckLabFlashEvidence:{mount, mountReview, mountReadout}});
 })(window);

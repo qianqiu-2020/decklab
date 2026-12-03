@@ -418,6 +418,79 @@
         render(mapBody(view, format), box);
         parent.appendChild(box);
     }
+    function observedMap(storage, format) {
+        const view = mapModel(storage, [], [], '板上已有布局');
+        return view ? h('div', { class: mapClass(view.review) }, mapBody(view, format)) : null;
+    }
+    function ObservedPartition({ part, format, nor }) {
+        const sizes = sizeFact(format, part.size) + (nor ? '' : ' · ' + translate('偏移') + ' ' + part.offset);
+        return h('div', { class: 'fl-system-part' }, h('div', null, h('strong', unlocalized, part.name), h('small', unlocalized, sizes)), h('div', { class: 'fl-content' }, payloadFacts(part.content, format, '尚未读取', true, nor ? 'partition' : undefined)));
+    }
+    function backupLinks(details, state, serial, format) {
+        const hideTemporary = details.temporary_snapshot && !details.retain_backup && !details.selection_request?.retain_backup
+            && (state === 'completed' || (state === 'cancelled' || state === 'failed') && details.write_result === 'not-started')
+            && !details.recovery_required;
+        return [['before', details.nor_before], ['after', details.nor_after]].map(([stage, backup]) => {
+            const artifact = backup?.artifact, before = stage === 'before';
+            if (!artifact || before && hideTemporary)
+                return null;
+            // The server-issued id is the only route for downloading an artifact.
+            const id = artifact.id;
+            const href = typeof id === 'string' && /^[a-f0-9]{24}$/.test(id)
+                ? '/api/artifact-download?id=' + encodeURIComponent(id) + (serial ? '&serial=' + encodeURIComponent(serial) : '') : null;
+            return h(Fragment, { key: stage }, h('div', { class: 'fl-backup-row' }, h('span', null, translate(before ? '写前整片备份' : '写后整片回读') + ' · ' + format(artifact.size)), href ? h('a', { href, download: artifact.name || 'nor.bin' }, before ? '下载备份' : '下载回读') : null), h('details', null, h('summary', null, '整片 SHA-256'), h('small', { class: 'fl-hash' }, artifact.sha256 || '未知')));
+        });
+    }
+    const diskMedia = { nvme: 'SSD / NVMe', scsi: 'UFS / SCSI', mmc: 'eMMC / SD', usb: 'USB' };
+    const eepromMedia = { 'eeprom:UFS': 'scsi', 'eeprom:SSD': 'nvme', 'eeprom:MMC': 'mmc', 'eeprom:USB': 'usb' };
+    function diskReadout(disk, preferred, boot, fastSelection, format) {
+        const id = disk.id || '', medium = id.split(':')[0], partitions = disk.partitions || [];
+        const versions = fastSelection === undefined ? [] : [...new Set(partitions.flatMap(part => (part.content?.versions || []).filter(item => item.source === 'os-release').map(item => item.value)))];
+        const heading = [diskMedia[medium] || medium, id, disk.size ? format(disk.size) : '容量未知',
+            versions.join(' / '), boot ? '优先启动' : ''].filter(Boolean).join(' · ');
+        return h('details', { class: 'fl-details fl-disk', key: id, open: preferred === id || fastSelection === id }, h('summary', null, heading), disk.size ? [observedMap(disk, format), partitions.length
+                ? partitions.map((part, index) => h(ObservedPartition, { key: part.id || index, part, format }))
+                : h('p', null, disk.error || '未读取到有效的系统盘分区表。')]
+            : h('p', null, disk.error || '未能读取容量'));
+    }
+    function mountReadout(byId, format) {
+        return {
+            showBackups(details, state, serial) {
+                const host = byId('fl-backups');
+                render(backupLinks(details, state, serial, format), host);
+                byId('fl-backup-files').hidden = !host.childElementCount;
+            },
+            showNor(before, after) {
+                const backup = after || before, host = byId('fl-nor-current');
+                host.hidden = byId('fl-nor-medium').hidden = !backup;
+                if (backup)
+                    render(['NOR', '启动固件', backup.artifact && format(backup.artifact.size)]
+                        .filter(Boolean).join(' · '), byId('fl-nor-summary'));
+                render(backup ? h(Fragment, null, observedMap({ id: 'NOR', size: backup.artifact?.size, partitions: backup.partitions }, format), h('details', null, h('summary', null, after ? 'NOR 写后回读内容' : 'NOR 分区与版本'), (backup.partitions || []).map((part, index) => h(ObservedPartition, { key: part.id || index, part, format, nor: true }))))
+                    : null, host);
+            },
+            showLive(disks) {
+                const host = byId('fl-live-gpt');
+                render(disks.filter(disk => ['gpt-header', 'primary-gpt-header'].includes(disk.capacity_source || ''))
+                    .map(disk => h(Fragment, { key: disk.id }, observedMap(disk, format))), host);
+                host.hidden = !host.childElementCount;
+            },
+            showSystem(inventory, fastSelection) {
+                const disks = inventory?.storages || [], source = inventory?.priority_source || '';
+                const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
+                const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
+                render(!inventory ? null : !disks.length ? '未发现可读取的系统盘。'
+                    : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
+                        : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。', byId('fl-system-origin'));
+                const ec = inventory?.ec, ecHost = byId('fl-ec-running');
+                ecHost.hidden = !ec || ec.state === 'not-applicable';
+                render(!ec ? null : ec.state === 'ready' ? 'EC · 控制器固件 · ' + ec.version + ' · ' + ec.copy
+                    : 'EC · 控制器固件 · 版本未知', ecHost);
+                render(disks.map(disk => diskReadout(disk, preferred, preferred === disk.id && matches.length === 1
+                    && matches[0].id === disk.id, fastSelection, format)), byId('fl-system-parts'));
+            },
+        };
+    }
     const riskMessages = {
         'NOR 使用预备刷机环境的标准分区映射；映射仅在内存中建立，请核对分区偏移与板卡固件布局。': ['Firmware', '按加载器的临时映射定位 NOR 分区，请核对偏移。'],
         '本次不写分区表；擦除风险限定在所选 NOR 分区内。': ['Firmware', '仅擦除所选 NOR 分区。'],
@@ -628,5 +701,5 @@
             clearPayload(parent) { render(null, parent); },
         };
     }
-    Object.assign(global, { DeckLabFlashEvidence: { mount, mountReview } });
+    Object.assign(global, { DeckLabFlashEvidence: { mount, mountReview, mountReadout } });
 })(window);
