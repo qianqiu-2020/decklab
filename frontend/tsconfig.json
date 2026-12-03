@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM"],
+    "module": "none",
+    "moduleResolution": "node",
+    "moduleDetection": "legacy",
+    "newLine": "lf",
+    "noEmitOnError": true,
+    "strict": true
+  },
+  "include": ["src/**/*.ts"]
+}

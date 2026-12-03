@@ -1,0 +1,13 @@
+{
+  "name": "decklab-frontend",
+  "version": "0.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check"
+  },
+  "devDependencies": {
+    "preact": "10.29.8",
+    "typescript": "5.9.3"
+  }
+}

@@ -169,6 +169,10 @@ jobs:
       - run: python -m pip install 'pyserial>=3.5,<4' 'paramiko>=3.4,<5'
       - run: python -m pip install -r requirements-mcp.txt
       - run: python tools/check_public_docs.py
+      - name: Check generated TypeScript browser assets
+        run: |
+          npm --prefix frontend ci --ignore-scripts
+          npm --prefix frontend run check
       - run: node tests/frontend.test.js && node tests/image-store.test.js
       - run: node tests/share.test.js && node tests/flashing.test.js && node tests/desktop.test.js
       - run: node tests/browser-process.test.js
