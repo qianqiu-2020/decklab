@@ -99,8 +99,13 @@ class TaskActions:
             if hardware and not source_serial:
                 raise TaskError('hardware operations require an identified board serial', 409)
             transactions = transactions_for(device)
+            channel = 'serial'
+            if kind in ('file-upload', 'file-download'):
+                channel = payload.get('channel', 'serial')
+            elif kind == 'file-copy':
+                channel = payload.get('source_channel', 'serial')
             with transactions.actor_scope(actor, client):
-                transactions.check_owner(actor)
+                transactions.check_owner(actor, include_uart=channel not in ('adb', 'ssh'))
             if kind.startswith('hardware-'):
                 if set(payload) - {'kind', 'key', 'serial', 'connection_id', 'actor', 'client_id', 'request_id',
                                    'execution_lease', 'wiring_revision', 'resolve_flash_target'}:
@@ -124,7 +129,8 @@ class TaskActions:
             if kind in ('file-upload', 'file-download'):
                 operation = TransferFile(self.manager, device, actor, client,
                     'upload' if kind == 'file-upload' else 'download', payload.get('path'),
-                    payload.get('artifact_id'), payload.get('overwrite') is True, (connection, stop, source_serial))
+                    payload.get('artifact_id'), payload.get('overwrite') is True, (connection, stop, source_serial),
+                    channel=channel)
                 task = self.tasks.start(kind, actor, client,
                     [{'serial': source_serial, 'connection_id': connection}],
                     self._file_runner(operation.run), **submission)
@@ -137,10 +143,12 @@ class TaskActions:
                         destination.stop.is_set()):
                     raise TaskError('destination device connection changed or invalid', 409)
                 destination_transactions = transactions_for(destination)
+                destination_channel = payload.get('destination_channel', 'serial')
                 with destination_transactions.actor_scope(actor, client):
-                    destination_transactions.check_owner(actor)
+                    destination_transactions.check_owner(actor, include_uart=destination_channel not in ('adb', 'ssh'))
                 copy = TransferCopy(self.manager, device, destination, actor, client,
-                                    payload.get('path'), payload.get('to_path'), payload.get('overwrite') is True)
+                                    payload.get('path'), payload.get('to_path'), payload.get('overwrite') is True,
+                                    source_channel=channel, destination_channel=destination_channel)
                 copy.snapshots[device] = (connection, stop)
                 copy.serials[device] = source_serial
                 copy.serials[destination] = payload['to_serial'] or ''
@@ -228,7 +236,11 @@ class TaskActions:
     def _file_runner(run):
         def execute(context):
             context.issued()
-            result = run(context)
+            try:
+                result = run(context)
+            except OSError as error:
+                # An OS exception can include the private artifact staging path.
+                raise TaskError('文件传输 I/O 失败', 502) from error
             # Existing file adapters compare the source/destination SHA-256 and
             # complete the transfer before returning. This is file-content
             # evidence, not a board boot or whole-storage verification claim.
@@ -237,7 +249,7 @@ class TaskActions:
         return execute
 
     def query(self, task_id=None, actor='web', serial=None, limit=20, offset=0, connection_id=None, target_serial=None,
-              target_id=None, request_id=None, flash_history=False):
+              target_id=None, request_id=None, flash_history=False, file_transfer_history=False, connection_scope=False):
         try:
             self.tasks._check_actor(actor)
             if request_id is not None:
@@ -260,7 +272,8 @@ class TaskActions:
             tasks = self.tasks.store.list(actor=actor if actor != 'web' else None,
                                          serials=[serial] if serial is not None else None,
                                          limit=limit, offset=offset, connection_id=connection_id, target_serial=target_serial,
-                                         target_id=target_id, flash_history=flash_history)
+                                         target_id=target_id, flash_history=flash_history,
+                                         file_transfer_history=file_transfer_history, connection_scope=connection_scope)
             return response(200, {'tasks': tasks})
         except TaskError as error:
             return response(error.status, {'error': str(error)})

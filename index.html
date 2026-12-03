@@ -193,7 +193,7 @@
       <div class="terminal-extra-tools" aria-label="终端工具">
         <button id="archive-live-follow" type="button" hidden>暂停跟随</button>
         <button id="archive-copy-line" type="button" hidden disabled title="收件人通过已有的 DeckLab 网页权限访问">复制此行链接</button>
-        <button id="b-file-transfer" type="button" title="通过串口上传、下载或在开发板之间复制文件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-transfer"/></svg>文件传输</button>
+        <button id="b-file-transfer" type="button" title="上传、下载或在开发板之间复制文件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-transfer"/></svg>文件传输</button>
         <button type="button" id="terminal-tools-trigger" class="menu-trigger" popovertarget="terminal-view-menu" aria-controls="terminal-view-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-adjustments-horizontal"/></svg>终端工具</button>
         <div id="terminal-view-menu" class="action-menu" popover aria-label="终端工具">
           <button id="b-command-nav" type="button" aria-controls="d-records" aria-expanded="false" aria-pressed="false" title="跳转到当前终端或归档中的 shell 命令"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-command"/></svg>输入导航</button>
@@ -816,19 +816,44 @@ PasswordAuthentication yes</code></pre>
   <div class="ft-actions"><button id="ia-cancel" type="button">取消</button><button id="ia-confirm" class="pri" type="button" disabled>确认关联并重新识别</button></div>
 </dialog>
 <dialog id="file-transfer-dialog" class="file-transfer-dialog" aria-labelledby="ft-title">
-  <div class="ft-head" title="拖动标题可移动窗口"><div><strong id="ft-title">串口文件传输</strong><small id="ft-board"></small></div><button id="ft-close" type="button">关闭</button></div>
-  <p class="ft-intro">经串口传输，无需开发板联网。板子需进入 Linux shell，并具备 base64、sha256sum、dd；有 gzip 时自动压缩适合的分块。传输时暂停涉及串口的其他输入。板间复制在后台执行，关闭面板或刷新后可在“任务”中查看。</p>
+  <div class="ft-head" title="拖动标题可移动窗口"><div><strong id="ft-title">文件传输</strong><small id="ft-board"></small></div><div class="ft-head-actions"><button id="ft-history" type="button" aria-haspopup="dialog">传输记录</button><button id="ft-close" type="button">关闭</button></div></div>
+  <p class="ft-intro">串口和 USB ADB 无需板卡联网。SSH 使用已配置的连接。任务提交后可在「传输记录」中查看进度和结果。</p>
   <label class="ft-field">操作
     <select id="ft-mode"><option value="upload">本地上传到板子</option><option value="download">从板子下载到本地</option><option value="copy">复制到另一块板子</option></select>
+  </label>
+  <label class="ft-field"><span id="ft-channel-label">传输通路</span>
+    <select id="ft-channel"><option value="serial">串口</option><option value="adb">USB ADB</option><option value="ssh">SSH</option></select>
   </label>
   <label class="ft-field" id="ft-local-field">本地文件<input id="ft-file" type="file"></label>
   <label class="ft-field" id="ft-source-field" hidden>板端源路径<input id="ft-source" type="text" placeholder="/home/ubuntu/file.bin" spellcheck="false"></label>
   <label class="ft-field" id="ft-target-device-field" hidden>目标开发板<select id="ft-target-device"></select></label>
+  <label class="ft-field" id="ft-destination-channel-field" hidden>目标通路
+    <select id="ft-destination-channel" disabled><option value="serial">串口</option><option value="adb">USB ADB</option><option value="ssh">SSH</option></select>
+  </label>
   <label class="ft-field" id="ft-target-field">板端目标路径<input id="ft-target" type="text" placeholder="/tmp/file.bin" spellcheck="false"></label>
   <label class="ft-check" id="ft-overwrite-field"><input id="ft-overwrite" type="checkbox">允许覆盖已存在的目标文件</label>
   <progress id="ft-progress" max="100" value="0"></progress>
   <div id="ft-status" role="status">选择文件或填写绝对路径后开始。</div>
   <div class="ft-actions"><button id="ft-cancel" type="button" disabled>取消传输</button><button class="pri" id="ft-start" type="button">开始传输</button></div>
+</dialog>
+<dialog id="ft-review-dialog" class="ft-review-dialog" aria-labelledby="ft-review-title">
+  <header class="agent-share-head"><strong id="ft-review-title">传输记录</strong><button id="ft-review-close" type="button">关闭</button></header>
+  <div class="ft-review-body">
+    <section id="ft-review-history" aria-labelledby="ft-review-board" hidden>
+      <div class="ft-review-history-head"><strong id="ft-review-board" data-i18n-ignore></strong><button id="ft-review-refresh" type="button">刷新</button></div>
+      <div id="ft-review-list"></div>
+      <div class="ft-review-pager" id="ft-review-pager" hidden><button id="ft-review-prev" type="button">上一页</button><span id="ft-review-page"></span><button id="ft-review-next" type="button">下一页</button></div>
+    </section>
+    <section id="ft-review-record" aria-labelledby="ft-review-operation" hidden>
+      <div class="ft-review-record-head"><strong id="ft-review-operation"></strong><span class="ft-review-chip" id="ft-review-state"></span></div>
+      <div id="ft-review-endpoints" class="ft-review-endpoints"></div>
+      <div class="ft-review-progress" id="ft-review-progress" hidden><span id="ft-review-phase"></span><span id="ft-review-progress-amount" data-i18n-ignore></span><progress id="ft-review-meter" aria-label="传输进度"></progress></div>
+      <dl class="ft-review-details" id="ft-review-details"></dl>
+      <section id="ft-review-stages" aria-labelledby="ft-review-stages-title" hidden><h3 id="ft-review-stages-title">传输过程</h3><ol id="ft-review-timeline" class="ft-review-timeline"></ol></section>
+      <a id="ft-review-download" class="log-download" hidden>保存到本地</a>
+    </section>
+    <p class="log-note" id="ft-review-status" role="status" hidden></p>
+  </div>
 </dialog>
 <dialog id="image-store-dialog" class="image-store-dialog" aria-labelledby="is-title">
   <div class="agent-share-head"><strong id="is-title">镜像商店</strong><button id="is-close" type="button">关闭</button></div>

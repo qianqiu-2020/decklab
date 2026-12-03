@@ -181,8 +181,9 @@ class SharedTerminal:
             self.error = str(error)
             return None
 
-    def feed(self, data, off, live=True):
+    def feed(self, data, off, live=True, *, raw_length=None):
         data = bytes(data)
+        raw_length = len(data) if raw_length is None else raw_length
         with self.lock:
             state = self._call('feed', data=base64.b64encode(data).decode('ascii'), off=off, live=live,
                                reuse_input=True)
@@ -191,7 +192,7 @@ class SharedTerminal:
                     rendered = data
                 else:
                     rendered = base64.b64decode(state.pop('render_data', ''))
-                self.deltas.append((off - len(data), off, rendered))
+                self.deltas.append((off - raw_length, off, rendered))
                 self.delta_bytes += len(rendered)
                 while self.deltas and (self.delta_bytes > SCROLLBACK or len(self.deltas) > 4096):
                     self.delta_bytes -= len(self.deltas.popleft()[2])
@@ -206,9 +207,9 @@ class SharedTerminal:
             state = self._call('begin_internal')
             return bool(state and state.get('internal_output'))
 
-    def end_internal(self, output='', discard=False):
+    def end_internal(self, output='', discard=False, *, restore_prompt=True):
         with self.lock:
-            state = self._call('end_internal', output=output, discard=discard)
+            state = self._call('end_internal', output=output, discard=discard, restore_prompt=restore_prompt)
             self.deltas.clear()
             self.delta_bytes = 0
             return state.pop('log_prompt', '') if state else ''

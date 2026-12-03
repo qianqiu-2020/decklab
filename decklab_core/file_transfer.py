@@ -1,6 +1,7 @@
 """Chunked, framed file transfer over the collector's existing serial reader."""
 import base64
 import binascii
+from contextlib import contextmanager
 import hashlib
 import gzip
 import re
@@ -18,6 +19,7 @@ MAX_CONSOLE_LINE = 4095  # Typical canonical tty input limit, including framed c
 COMPRESS_RATIO = 0.80  # Save enough wire time to justify a gzip process per chunk.
 IDLE_SECONDS = 10 * 60
 HEX_SHA256 = re.compile(r'^[0-9a-f]{64}$')
+MAX_FILE_SIZE = (1 << 63) - 1
 
 
 class TransferError(Exception):
@@ -43,8 +45,37 @@ def _field(output, name):
     return matches[-1] if matches else None
 
 
-class SerialFileTransfer:
-    """One in-flight transfer per physical connection; commands share its reader."""
+def _protocol_error(output):
+    # The peer controls these fields. Only publish recognized protocol codes.
+    code = _field(output, 'SD_ERROR')
+    label = {
+        'exists': '目标已存在',
+        'create': '无法创建暂存文件',
+        'unreadable': '文件不可读',
+        'stage': '暂存文件不可用',
+        'promote': '无法发布目标文件',
+        'checksum': '内容校验失败',
+    }.get(code)
+    return f'{label} ({code})' if label else None
+
+
+def _fingerprint(output):
+    size = _field(output, 'SD_SIZE')
+    digest = _field(output, 'SD_SHA')
+    if size is None or not size.isascii() or not size.isdecimal() or len(size) > 19:
+        return None
+    size = int(size)
+    if size > MAX_FILE_SIZE or digest is None or not HEX_SHA256.fullmatch(digest):
+        return None
+    return size, digest
+
+
+class ShellFileTransfer:
+    """Shared offset, checksum and atomic publication protocol for board files."""
+
+    console_line_limit = None
+    expire_idle = False
+    label = '文件'
 
     def __init__(self, device):
         self.device = device
@@ -53,50 +84,22 @@ class SerialFileTransfer:
         self._opening_actor = 'web'
         self._opening_client = ''
         self._opening_visibility = None
+        self._opening = False
         self.lock = threading.RLock()
         self.state = None
+        self.external = False
         self._expiry_timer = None
 
     @property
     def active(self):
-        with self.lock:
-            return self.state is not None
-
-    def _run(self, command, timeout=45, keep_private=False):
-        device = self.device
-        visibility = getattr(device, 'visibility', None)
-        token = None
-        ok = False
-        try:
-            state = self.state
-            with self.transactions.begin('file-transfer', timeout,
-                    actor=state['actor'] if state else self._opening_actor, allow_transfer=True,
-                    client_id=state.get('client_id', '') if state else self._opening_client,
-                    expected_connection=state['connection_id'] if state else self._opening_connection):
-                device.probing = True
-                try:
-                    if visibility:
-                        token = visibility.begin('file-transfer')
-                    ok, output = device._run_cmd_locked(command, timeout, ensure_shell=state is None)
-                    if visibility:
-                        visibility.report(output, command)
-                finally:
-                    if visibility:
-                        if keep_private and ok:
-                            self._opening_visibility = token
-                        else:
-                            visibility.finish(token)
-                    device.probing = False
-        except TransactionError as error:
-            raise TransferError(str(error), 502 if error.code == 'timeout' else error.status) from None
-        if not ok:
-            raise TransferError(output, 502)
-        return output
+        # UART transactions check this while holding their own lock. The
+        # transfer lock can span a slow command that needs that UART lock.
+        return self._opening or self.state is not None
 
     def _check_connection(self, connection_id):
         device = self.device
         if (not connection_id or connection_id != device.connection_id
-                or not device.present or device.fd is None or device.stop.is_set()):
+                or not device.present or device.stop.is_set()):
             raise TransferError('设备连接已变化，请重新选择设备', 409)
 
     def _schedule_expiry(self, transfer_id, delay=IDLE_SECONDS):
@@ -112,8 +115,8 @@ class SerialFileTransfer:
         if self._expiry_timer is not None:
             self._expiry_timer.cancel()
             self._expiry_timer = None
-        if self.state and getattr(self.device, 'visibility', None):
-            self.device.visibility.finish(self.state.get('visibility_token'))
+        if self.state and self.state.get('visibility_token'):
+            self.device.visibility.finish(self.state['visibility_token'])
         self.state = None
 
     def release_local(self, transfer_id, connection_id):
@@ -140,10 +143,8 @@ class SerialFileTransfer:
     def _cleanup(self, state):
         if state['direction'] != 'upload' or not state.get('temp'):
             return
-        device = self.device
-        if device.stop.is_set() or device.fd is None or device.connection_id != state['connection_id']:
-            return
         try:
+            self._check_connection(state['connection_id'])
             self._run('rm -f ' + shlex.quote(state['temp']), timeout=10)
         except TransferError:
             pass
@@ -190,8 +191,9 @@ class SerialFileTransfer:
             self._check_connection(connection_id)
             self._opening_connection, self._opening_actor = connection_id, actor
             self._opening_client = self.transactions.client_id if actor == 'web' else ''
-            if self.state:
-                raise TransferError('此串口已有文件传输，请完成或取消后再试', 409)
+            if self.state is not None or self.external:
+                raise TransferError('此开发板已有文件传输，请完成或取消后再试', 409)
+            self._opening = True
             visibility = getattr(self.device, 'visibility', None)
             self._opening_visibility = None
             transfer_id = secrets.token_hex(12)
@@ -213,7 +215,7 @@ class SerialFileTransfer:
                     tmp=shlex.quote(temp))
                 output = self._run(command, keep_private=True)
                 if _field(output, 'SD_OK') != '1':
-                    raise TransferError('无法创建板端临时文件：' + (_field(output, 'SD_ERROR') or output[-200:]), 409)
+                    raise TransferError(_protocol_error(output) or '未确认板端暂存文件已创建', 409)
                 state.update(temp=temp, size=size, hasher=hashlib.sha256(), overwrite=bool(overwrite),
                              gzip=_field(output, 'SD_GZIP') == '1')
             else:
@@ -223,19 +225,17 @@ class SerialFileTransfer:
                            'printf "SD_SIZE=%s\\nSD_SHA=%s\\nSD_GZIP=%s\\n" "$s" "$h" "$g"; '
                            'else printf "SD_ERROR=unreadable\\n"; fi').format(quoted)
                 output = self._run(command, timeout=120, keep_private=True)
-                raw_size, digest = _field(output, 'SD_SIZE'), _field(output, 'SD_SHA')
-                if not raw_size or not raw_size.isdigit() or not digest or not HEX_SHA256.fullmatch(digest):
-                    raise TransferError('板端文件不可读，或缺少 wc/sha256sum：'
-                                        + (_field(output, 'SD_ERROR') or output[-200:]), 409)
-                state.update(size=int(raw_size), sha256=digest,
+                fingerprint = _fingerprint(output)
+                if fingerprint is None:
+                    raise TransferError(_protocol_error(output) or '板端文件不可读，或缺少 wc/sha256sum', 409)
+                size, digest = fingerprint
+                state.update(size=size, sha256=digest,
                              gzip=_field(output, 'SD_GZIP') == '1', compress=False)
             if self._opening_visibility:
                 state['visibility_token'] = self._opening_visibility
             self.state = state
-            if hasattr(self.device, '_say'):
-                self.device._say('串口文件%s：%s · %s bytes' % (
-                    '上传' if direction == 'upload' else '下载', path, state['size']))
-            self._schedule_expiry(transfer_id)
+            if self.expire_idle:
+                self._schedule_expiry(transfer_id)
             return {'id': transfer_id, 'direction': direction, 'path': path,
                     'size': state['size'], 'sha256': state.get('sha256'),
                     'chunk_size': CHUNK_SIZE, 'batch_size': BATCH_SIZE, 'offset': 0,
@@ -245,6 +245,7 @@ class SerialFileTransfer:
             if token and (not self.state or self.state.get('visibility_token') != token):
                 visibility.finish(token)
             self._opening_visibility = None
+            self._opening = False
             self.lock.release()
 
     def _state(self, transfer_id, connection_id, allow_failed=False):
@@ -281,7 +282,7 @@ class SerialFileTransfer:
                     shlex.quote(encoded), shlex.quote(state['temp']), decode)
                 # _run_cmd_locked adds framing and the final shell newline.
                 # Reject before sending so clients can retry a smaller raw slice.
-                if len(command.encode('utf-8')) + 120 > MAX_CONSOLE_LINE:
+                if self.console_line_limit and len(command.encode('utf-8')) + 120 > self.console_line_limit:
                     raise TransferError('分块编码后超过串口终端行长，请缩小分块', 413)
                 frame_error = ''
                 try:
@@ -366,7 +367,7 @@ class SerialFileTransfer:
                 decode = 'base64 -d | gzip -d' if compressed else 'base64 -d'
                 line = ('if [ "$r" = 0 ]; then printf %s {0} | {1} >> {2} || r=1; fi;'
                         .format(shlex.quote(encoded), decode, temp))
-                if len(line.encode('utf-8')) + 120 > MAX_CONSOLE_LINE:
+                if self.console_line_limit and len(line.encode('utf-8')) + 120 > self.console_line_limit:
                     if len(part) == 1:
                         raise TransferError('分块编码后超过串口终端行长', 413)
                     half = len(part) // 2
@@ -428,20 +429,17 @@ class SerialFileTransfer:
                     if (_field(output, 'SD_ERROR') or
                             not self._upload_promoted_matches(state, digest)):
                         raise TransferError('板端校验或落盘失败：' +
-                                            (_field(output, 'SD_ERROR') or frame_error or output[-200:]), 502)
+                                            (_protocol_error(output) or frame_error or '未确认'), 502)
             else:
                 digest = state.get('hasher', hashlib.sha256()).hexdigest()
                 if digest != state['sha256']:
-                    raise TransferError('串口传输内容的 SHA-256 校验失败', 502)
+                    raise TransferError(self.label + '传输内容的 SHA-256 校验失败', 502)
                 command = ('s=$(wc -c < {0}); h=$(sha256sum {0} | cut -d\x27 \x27 -f1); '
                            'printf "SD_SIZE=%s\\nSD_SHA=%s\\n" "$s" "$h"').format(path)
                 output = self._run(command, timeout=120)
                 if _field(output, 'SD_SIZE') != str(state['size']) or _field(output, 'SD_SHA') != digest:
                     raise TransferError('板端文件在传输期间发生变化', 409)
             self._release()
-            if hasattr(self.device, '_say'):
-                self.device._say('串口文件传输完成：%s · %s bytes · SHA-256 %s' % (
-                    state['path'], state['size'], digest))
             return {'id': transfer_id, 'path': state['path'], 'size': state['size'],
                     'sha256': digest, 'direction': state['direction']}
         finally:
@@ -454,8 +452,71 @@ class SerialFileTransfer:
             state = self._state(transfer_id, connection_id, allow_failed=True)
             self._cleanup(state)
             self._release()
-            if hasattr(self.device, '_say'):
-                self.device._say('串口文件传输已取消：' + state['path'])
             return {'id': transfer_id, 'aborted': True}
         finally:
             self.lock.release()
+
+
+class SerialFileTransfer(ShellFileTransfer):
+    """One in-flight transfer per physical board; UART commands share its reader."""
+
+    console_line_limit = MAX_CONSOLE_LINE
+    expire_idle = True
+    label = '串口文件'
+
+    @contextmanager
+    def reserve_external(self):
+        # ADB/SSH reserve the file operation without reserving UART input.
+        with self.lock:
+            if self.state is not None or self.external:
+                raise TransferError('此开发板已有文件传输，请完成或取消后再试', 409)
+            self.external = True
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.external = False
+
+    def _run(self, command, timeout=45, keep_private=False):
+        device = self.device
+        visibility = getattr(device, 'visibility', None)
+        token = None
+        ok = False
+        try:
+            state = self.state
+            with self.transactions.begin('file-transfer', timeout,
+                    actor=state['actor'] if state else self._opening_actor, allow_transfer=True,
+                    client_id=state.get('client_id', '') if state else self._opening_client,
+                    expected_connection=state['connection_id'] if state else self._opening_connection):
+                device.probing = True
+                try:
+                    if visibility:
+                        token = visibility.begin('file-transfer')
+                    ok, output = device._run_cmd_locked(command, timeout, ensure_shell=state is None)
+                    if visibility:
+                        visibility.report(output, command)
+                finally:
+                    if visibility:
+                        if keep_private and ok:
+                            self._opening_visibility = token
+                        else:
+                            visibility.finish(token)
+                    device.probing = False
+        except TransactionError as error:
+            raise TransferError(str(error), 502 if error.code == 'timeout' else error.status) from None
+        if not ok:
+            recognized = (
+                '设备未打开(串口没接上或已被拔掉)', '串口正在等待密码，请先完成当前登录，再识别设备',
+                '板子不在 shell 提示符,且自动登录失败(可能需要手动处理)', '本连接尚未确定 shell 换行方式',
+                '设备未打开或已重新枚举', 'COM 写入不完整',
+                '等待板子完整响应超时', '响应帧超出缓冲上限',
+                '响应起始帧缺失', '响应起始帧缺失或行结束符异常',
+            )
+            raise TransferError(output if output in recognized else '串口文件操作未收到有效回执', 502)
+        return output
+
+    def _check_connection(self, connection_id):
+        device = self.device
+        if (not connection_id or connection_id != device.connection_id
+                or not device.present or device.fd is None or device.stop.is_set()):
+            raise TransferError('设备连接已变化，请重新选择设备', 409)

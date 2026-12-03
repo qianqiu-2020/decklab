@@ -80,6 +80,13 @@ class FileTaskTests(unittest.TestCase):
         self.assertEqual(list(self.artifacts.root.iterdir()), [])
         self.assertFalse(self.device.file_transfer.active)
         self.assertNotIn('data_b64', json.dumps(task))
+        receipt = task['result']['transfer']
+        self.assertEqual(receipt, task['progress']['transfer'])
+        self.assertEqual((receipt['direction'], receipt['source']['kind'], receipt['source']['name']),
+                         ('upload', 'host', 'test.bin'))
+        self.assertEqual(receipt['destination']['path'], '/tmp/upload')
+        self.assertEqual(receipt['destination']['verified_bytes'], len(self.data))
+        self.assertNotIn(str(self.artifacts.root), json.dumps(receipt))
 
     @unittest.skipUnless(os.name == 'posix', 'actual board shell fixture requires /bin/sh')
     def test_collector_upload_splits_incompressible_data_with_no_board_gzip(self):
@@ -166,9 +173,26 @@ class FileTaskTests(unittest.TestCase):
         self.device.files['/tmp/upload'] = b'original'
         failed = self.finish(self.start('file-upload', artifact_id=row['id'], path='/tmp/upload'))
         self.assertEqual(failed['state'], 'failed')
+        self.assertIn('目标已存在', failed['error'])
         self.assertEqual(self.artifacts.get(row['id'])['state'], 'ready')
         done = self.finish(self.start('file-upload', artifact_id=row['id'], path='/tmp/upload', overwrite=True))
         self.assertEqual(done['state'], 'completed', done)
+
+    def test_transfer_failures_do_not_persist_remote_output_or_private_artifact_paths(self):
+        marker = 'private-fixture-content'
+        invalid_size = 'SD_SIZE=²\nSD_SHA=' + 'a' * 64
+        for success, output in ((True, 'SD_ERROR=' + marker), (True, marker), (False, marker), (True, invalid_size)):
+            with self.subTest(success=success, output=output), mock.patch.object(
+                    self.device, '_run_cmd_locked', return_value=(success, output)):
+                task = self.finish(self.start())
+                self.assertEqual(task['state'], 'failed')
+                self.assertNotIn(marker, task['error'])
+                self.assertNotIn('²', task['error'])
+        with mock.patch.object(self.artifacts, 'create', side_effect=OSError(marker)):
+            task = self.finish(self.start())
+            self.assertEqual(task['state'], 'failed')
+            self.assertEqual(task['error'], '文件传输 I/O 失败')
+        self.assertNotIn(marker, '\n'.join(self.store.db.iterdump()))
 
     def test_actor_and_board_scope_rejected_before_starting_upload(self):
         for row in (self.stage(actor='other-agent'), self.stage(actor='agent-one', serial='other-board')):
@@ -240,6 +264,14 @@ class FileTaskTests(unittest.TestCase):
         self.assertEqual(task['state'], 'cancelled', task)
         self.assertEqual(list(self.artifacts.root.iterdir()), [])
         self.assertFalse(self.device.file_transfer.active)
+        receipt = task['progress']['transfer']
+        self.assertEqual((receipt['direction'], receipt['destination']['kind'], receipt['destination']['name']),
+                         ('download', 'host', 'log.txt'))
+        self.assertEqual((receipt['failed_side'], receipt['failed_operation']), ('destination', 'verifying'))
+        self.assertEqual(receipt['source']['state'], 'complete')
+        self.assertEqual(receipt['source']['verified_bytes'], receipt['total_bytes'])
+        self.assertEqual(receipt['destination']['bytes'], receipt['total_bytes'])
+        self.assertEqual(receipt['destination']['verified_bytes'], 0)
 
     def test_zero_length_transfers_and_host_quota_failure_release_uart(self):
         row = self.stage(b'')
@@ -252,6 +284,17 @@ class FileTaskTests(unittest.TestCase):
         failed = self.finish(self.start())
         self.assertEqual(failed['state'], 'failed')
         self.assertFalse(self.device.file_transfer.active)
+
+    def test_history_api_filters_transfers_and_keeps_receipt_after_artifact_deletion(self):
+        task = self.finish(self.start())
+        self.artifacts.remove(task['result']['artifact_id'], 'web')
+        self.manager.tasks.store.create('identify', 'web', '', task['targets'])
+        status, body, _ = self.http('/api/tasks?category=file-transfer&limit=1&target_serial=' + self.device.serial)
+        self.assertEqual(status, 200)
+        self.assertEqual([record['id'] for record in json.loads(body)['tasks']], [task['id']])
+        status, body, _ = self.http('/api/task?id=' + task['id'])
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['task']['progress']['transfer'], task['result']['transfer'])
 
     def test_http_staging_allows_large_host_chunks_and_keeps_serial_free(self):
         code, raw, _ = self.http('/api/artifact-create', {'key': self.device.key,

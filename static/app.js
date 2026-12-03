@@ -238,6 +238,7 @@
     },
     openBoardTest: function (task) { if (boardTests) boardTests.open(task); },
     openAdbReceipt: function (task) { if (adbUI) adbUI.open(task); },
+    openTransfer: function (ctx, task) { window.DeckLabFileTransfer?.review(ctx, task); },
     openDetails: function (ctx, id) { diagnostics.task(ctx, id); },
     openFlash: function (task) {
       var target = task.flash_targets && task.flash_targets[0];

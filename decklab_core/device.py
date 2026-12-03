@@ -472,7 +472,8 @@ class Device:
                         links.observe(self, self.console_tail)
                     self._maybe_auto_identify(self.console_tail)
                     end_off = self.base + len(self.buf)
-                    replies = terminal.screen.feed(b, end_off)
+                    presentation = self.visibility.file_transfer_presentation(b, internal)
+                    replies = terminal.screen.feed(presentation, end_off, raw_length=len(b))
                     if internal and terminal.screen.error:
                         self.log.display(text)
                         self.visibility.finish(self.visibility.token)

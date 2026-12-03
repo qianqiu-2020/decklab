@@ -48,6 +48,7 @@ class ConsoleVisibility:
         self.messages = deque()
         self.message_bytes = 0
         self.tail = b''
+        self.transfer_tail = b''
 
     @property
     def active(self):
@@ -73,6 +74,7 @@ class ConsoleVisibility:
             self.messages.clear()
             self.message_bytes = 0
             self.tail = b''
+            self.transfer_tail = b''
             if timeout:
                 self.timer = threading.Timer(timeout, self.finish, args=(self.token,))
                 self.timer.daemon = True
@@ -110,17 +112,56 @@ class ConsoleVisibility:
                 with d.cv:
                     output = bytes(d.buf[max(0, self.start - d.base):len(d.buf) - header_bytes])
                 self.report(output.decode('utf-8', 'replace'), self.command)
-            self.finish(self.token, discard=True)
+            if self.kind == 'file-transfer':
+                # A Linux message can arrive in the middle of a transfer's
+                # echoed frame. Restore the public screen before showing it.
+                self.finish(self.token, restore_prompt=False)
+            else:
+                self.finish(self.token, discard=True)
             if match.start() < len(previous):
                 # A kernel/boot header can straddle two collector reads. Its
                 # first fragment was private; restore it before logging the rest.
                 self.device.log.display(previous[match.start():].decode('utf-8', 'replace'))
 
-    def finish(self, token, discard=False):
-        if token is None:
+    def file_transfer_presentation(self, data, hidden):
+        """Preserve fragmented console diagnostics, with raw offsets unchanged."""
+        if not self.transfer_tail and not (self.kind == 'file-transfer' and self.device.file_transfer.active):
+            return data
+        joined = self.transfer_tail + data
+        last_line = max(joined.rfind(b'\r'), joined.rfind(b'\n')) + 1
+        complete, pending = joined[:last_line], joined[last_line:]
+        if hidden:
+            self.transfer_tail = pending[-65536:]
+            return data
+
+        # Once the transfer ends, restore the live stream's normal handling of
+        # incomplete text. The retained prefix still needs to be scrubbed.
+        if not self.device.file_transfer.active or PROMPT.fullmatch(
+                ANSI.sub('', pending.decode('utf-8', 'replace')).strip()):
+            complete += pending
+            pending = b''
+        self.transfer_tail = pending[-65536:]
+        shown = []
+        for line in complete.splitlines(keepends=True):
+            text = ANSI.sub('', line.decode('utf-8', 'replace')).rstrip('\r\n')
+            sanitized = self.device.log.without_transfer_payload(text)
+            if sanitized != text:
+                if match := SYSTEM_OUTPUT.search(line):
+                    shown.append(line[match.start():])
+                continue
+            if re.fullmatch(r'\s*(?:__SD_[BE]_[0-9a-f]{24}__|SD_(?:RC|SIZE|SHA|GZIP|OK|ERROR)=.*)', text):
+                continue
+            shown.append(line)
+        return b''.join(shown)
+
+    def finish(self, token, discard=False, restore_prompt=True):
+        if token is None and not discard:
             return
         d = self.device
         with d.log_lock, d.cv:
+            if token is None:
+                self.transfer_tail = b''
+                return
             if token != self.token:
                 return
             if self.timer:
@@ -129,11 +170,14 @@ class ConsoleVisibility:
             same = self.connection == d.connection_id and self.screen is d.terminal.screen
             if same and self.active and self.kind == 'terminal-setup' and not discard:
                 self.report(d._since(self.start), self.command)
-            prompt = self.screen.end_internal('\n'.join(self.messages), discard=discard or not same)
-            if same and not self.screen.error:
+            prompt = self.screen.end_internal('\n'.join(self.messages), discard=discard or not same,
+                                              restore_prompt=restore_prompt)
+            if same and not self.screen.error and restore_prompt:
                 # Replace the uncommitted old prompt; decoder continuity remains raw.
                 d.log.display('\r' + prompt)
             self.token = None
             self.messages.clear()
             self.message_bytes = 0
+            if restore_prompt:
+                self.transfer_tail = b''
             d.cv.notify_all()

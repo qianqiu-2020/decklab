@@ -22,7 +22,7 @@ class Element {
   constructor(tag = 'div') {
     this.tagName = tag; this.children = []; this.events = {};
     this.dataset = {}; this.style = {setProperty(name,value) { this[name]=value; }}; this.hidden = false;
-    this.checked = true; this.value = ''; this._text = ''; this.files = [];
+    this.checked = true; this.value = ''; this._text = ''; this.files = []; this.onclick = null;
     this.attributes = {};
     const classes = new Set();
     this.classList = {
@@ -57,9 +57,9 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = String(value); }
   getAttribute(name) { return this.attributes[name] ?? null; }
   emit(name, event = {}) {
-    for (const fn of this.events[name] || []) fn(event);
+    for (const fn of this.events[name] || []) fn.call(this, event);
   }
-  click() { if (!this.disabled) this.emit('click', { stopPropagation() {} }); }
+  click() { if (!this.disabled) this.emit('click', { type: 'click', stopPropagation() {} }); }
   focus() {}
   scrollIntoView(options) { this.scrolled = options || true; }
   select() {}
@@ -3119,6 +3119,96 @@ function completedCopy() {
     result: {ok: true, size: 100, sha256: 'digest', rate_diagnostics: {effective_kib_s: 8, source_kib_s: 13, destination_kib_s: 8}}};
 }
 
+test('transfer history shows two endpoints, durable progress and the final outcome without opening a shell', async () => {
+  const h = copyHarness();
+  h.get('ft-history').click();
+  const history = h.take('/api/tasks', req => req.url.includes('category=file-transfer'));
+  assert.equal(new URL(history.url, 'http://example.test').searchParams.get('target_serial'), 'SN-A');
+  const started = 1785371234;
+  const receipt = {direction:'copy', total_bytes:100,
+    source:{kind:'board', device:'A', serial:'SN-A', channel:'adb', path:'/from.bin',
+      state:'running', started_at:started, bytes:25, verified_bytes:0},
+    destination:{kind:'board', device:'B', serial:'SN-B', channel:'ssh', path:'/to.bin',
+      state:'running', started_at:started + 1, attempted_bytes:20, bytes:18, verified_bytes:0},
+    stages:[{phase:'checking', at:started - 1}, {phase:'copying', at:started}]};
+  const copy = {...runningCopy(), created:started - 1, actor:'web', progress:{...runningCopy().progress, transfer:receipt}};
+  history.resolve({tasks:[copy]}); await drain();
+  assert.equal(h.get('ft-review-dialog').open, true);
+  assert.equal(h.get('ft-review-operation').textContent, '板间复制');
+  const [from, to] = h.get('ft-review-endpoints').children;
+  assert.match(from.textContent, /USB ADB.*SN-A.*from\.bin.*25 B/);
+  assert.match(to.textContent, /SSH.*SN-B.*to\.bin.*20 B.*18 B/);
+  assert.equal(h.get('ft-review-meter').value, 20);
+  assert.match(h.get('ft-review-details').textContent, /USB ADB → SSH.*经控制机中转.*copy-task/);
+  assert.equal(h.get('ft-review-timeline').children.length, 4);
+
+  const poll = h.take('/api/task');
+  assert.equal(new URL(poll.url, 'http://example.test').searchParams.get('id'), 'copy-task');
+  assert.doesNotMatch(poll.url, /(?:\?|&)serial=/);
+  const sha256 = 'd'.repeat(64);
+  const final = {...completedCopy(), kind:copy.kind, created:copy.created, updated:started + 5, actor:copy.actor};
+  final.result.sha256 = sha256;
+  final.result.transfer = {...receipt, sha256,
+    source:{...receipt.source, state:'complete', bytes:100, verified_bytes:100, finished_at:started + 3},
+    destination:{...receipt.destination, state:'complete', bytes:100, verified_bytes:100, finished_at:started + 5}};
+  poll.resolve({task:final}); await drain();
+  assert.equal(h.get('ft-review-state').textContent, '已完成');
+  assert.equal(h.get('ft-review-progress').hidden, true);
+  assert.match(h.get('ft-review-details').textContent, new RegExp(sha256));
+  assert.match(h.get('ft-review-details').textContent, /8\.0 KB\/s.*13\.0 KB\/s/);
+  assert.ok(h.get('ft-review-timeline').textContent.includes('目标文件传输并校验完成'));
+  h.get('ft-review-list').children[0].children[0].click();
+  assert.equal(h.get('ft-review-state').textContent, '已完成');
+  assert.equal(h.requests.filter(r => r.url.startsWith('/api/task?')).length, 1);
+  assert.equal(h.requests.some(r => /\/api\/(?:task-start|session|serial|ssh|adb)(?:[?/]|$)/.test(r.url)), false);
+});
+
+test('transfer review keeps saved records separate from stale polling and labels older archive data', async () => {
+  const h = copyHarness();
+  const copy = {...runningCopy(), cancel_requested:true};
+  h.transfer.review({key:'A', serial:'SN-A'}, copy);
+  const pending = h.take('/api/task');
+  assert.equal(h.get('ft-review-status').textContent, '已请求取消');
+  const legacy = {id:'old-download', kind:'file-download', state:'completed', targets:[{serial:'SN-B'}],
+    result:{channel:'ssh', size:0, path:'/empty.bin', artifact_id:'file', name:'来源端.bin'}};
+  h.transfer.review({key:'B', serial:'SN-B'}, legacy);
+  pending.resolve({task:{...copy, state:'cancelled', error:'transfer aborted'}}); await drain();
+  assert.equal(h.get('ft-review-operation').textContent, '下载文件');
+  assert.match(h.get('ft-review-endpoints').textContent, /SN-B.*empty\.bin.*控制机/);
+  assert.match(h.get('ft-review-details').textContent, /old-download.*0 B/);
+  assert.equal(h.get('ft-review-stages').hidden, true);
+  assert.equal(h.get('ft-review-status').hidden, true);
+  assert.equal(new URL(h.get('ft-review-download').href, 'http://example.test').searchParams.get('serial'), 'SN-B');
+  const host = h.get('ft-review-endpoints').children[1];
+  assert.equal(host.children.find(child => child.tagName === 'code').textContent, '来源端.bin');
+  assert.equal(host.children.find(child => child.tagName === 'code').getAttribute('data-i18n-ignore'), '');
+
+  h.transfer.review({key:'B', serial:'SN-B'}, {...legacy, id:'old-copy', kind:'file-copy',
+    targets:[{serial:'SN-A'}, {serial:'SN-B'}], result:{source_device:'A', destination_device:'B', path:'/to.bin'}});
+  assert.match(h.get('ft-review-endpoints').textContent, /来源端A目标端B\/to\.bin/);
+  assert.match(h.get('ft-review-details').textContent, /关联板卡SN-A · SN-B/);
+  assert.equal(h.get('ft-review-download').hidden, true);
+});
+
+test('transfer review distinguishes cancelled or failed writes from verified destination bytes', () => {
+  const h = copyHarness();
+  const transfer = {direction:'upload', total_bytes:100, failed_side:'destination', failed_operation:'writing',
+    source:{kind:'host', name:'input.bin', state:'stopped', bytes:40, verified_bytes:0},
+    destination:{kind:'board', device:'A', serial:'SN-A', channel:'adb', path:'/to.bin',
+      state:'failed', attempted_bytes:40, bytes:0, verified_bytes:0}};
+  for (const state of ['failed', 'cancelled']) {
+    transfer.destination.state = state;
+    h.transfer.review({key:'A', serial:'SN-A'}, {id:'upload-aborted', kind:'file-upload', state,
+      error:'board write stopped', progress:{phase:'uploading', transfer}});
+    assert.match(h.get('ft-review-details').textContent, state === 'failed' ? /出错位置目标端 · 写入阶段/ : /取消位置目标端 · 写入阶段/);
+    assert.match(h.get('ft-review-endpoints').textContent, /尝试传输40 B已接收0 B已校验0 B/);
+    assert.equal(h.get('ft-review-status').textContent, 'board write stopped');
+    assert.equal(h.get('ft-review-progress').hidden, true);
+    assert.equal(h.get('ft-review-download').hidden, true);
+    assert.doesNotMatch(h.get('ft-review-details').textContent, /SHA-256/);
+  }
+});
+
 function uploadHarness() {
   const h = copyHarness();
   h.get('ft-mode').value = 'upload'; h.get('ft-mode').emit('change');
@@ -3144,6 +3234,7 @@ test('browser upload stages before leasing UART and survives closing with its or
   await stageBrowserUpload(h);
   const start = h.take('/api/task-start');
   assert.equal(start.body.kind, 'file-upload');
+  assert.equal(start.body.channel, 'serial');
   assert.equal(start.body.artifact_id, 'stage');
   assert.equal(start.body.connection_id, 'connection-A');
   assert.equal(start.body.serial, 'SN-A');
@@ -3153,6 +3244,95 @@ test('browser upload stages before leasing UART and survives closing with its or
   h.take('/api/task').resolve({task: completedCopy()}); await drain();
   assert.ok(h.get('ft-status').textContent.includes('上传完成'));
   assert.equal(h.requests.filter(r => r.url.startsWith('/api/file-transfer/')).length, 0);
+});
+
+test('browser preserves explicit ADB upload selection until staged data is submitted', async () => {
+  const h = uploadHarness();
+  h.get('ft-channel').value = 'adb';
+  h.get('ft-start').click();
+  assert.equal(h.get('ft-channel').disabled, true);
+  h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
+  await drain();
+  await stageBrowserUpload(h);
+  const start = h.take('/api/task-start');
+  assert.equal(start.body.channel, 'adb');
+  start.resolve({task: runningCopy()}); await drain();
+  const task = completedCopy();
+  task.result.channel = 'adb';
+  h.take('/api/task').resolve({task}); await drain();
+  assert.ok(h.get('ft-status').textContent.includes('USB ADB'));
+  assert.ok(h.get('ft-status').textContent.includes('8.0 KB/s'));
+  assert.equal(h.get('ft-channel').disabled, false);
+});
+
+test('board transfer labels preparation and verification separately from transfer speed', async () => {
+  const h = copyHarness(); h.get('ft-start').click();
+  const task = runningCopy();
+  const phases = [
+    {progress: {phase: 'checking', done: 0, total: 0}, text: '正在准备板端传输'},
+    {progress: {phase: 'verifying', done: 100, total: 100}, text: '正在校验文件'},
+  ];
+  let request = h.take('/api/task-start');
+  for (const phase of phases) {
+    request.resolve({task: {...task, progress: phase.progress}}); await drain();
+    const status = h.get('ft-status').textContent;
+    assert.ok(status.includes(phase.text));
+    assert.equal(status.includes('速率计算中'), false);
+    if (phase.progress.phase === 'verifying') h.fire(h.timer(1000)[0]);
+    request = h.take('/api/task');
+  }
+  request.resolve({task: completedCopy()}); await drain();
+});
+
+test('browser dispatches mixed-channel copy with independent source and destination', async () => {
+  const h = copyHarness();
+  assert.equal(h.get('ft-destination-channel-field').hidden, false);
+  h.get('ft-channel').value = 'ssh';
+  h.get('ft-destination-channel').value = 'adb';
+  h.get('ft-start').click();
+  h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
+  await drain();
+  const start = h.take('/api/task-start');
+  assert.equal(start.body.source_channel, 'ssh');
+  assert.equal(start.body.destination_channel, 'adb');
+  assert.equal(start.body.to_serial, 'SN-B');
+  start.resolve({task: runningCopy()}); await drain();
+  const task = completedCopy();
+  task.result.source_channel = 'ssh';
+  task.result.destination_channel = 'adb';
+  h.take('/api/task').resolve({task}); await drain();
+  assert.ok(h.get('ft-status').textContent.includes('SSH → USB ADB'));
+});
+
+test('browser downloads over explicit SSH and keeps the resulting link board-scoped', async () => {
+  const h = copyHarness();
+  h.get('ft-mode').value = 'download'; h.get('ft-mode').emit('change');
+  h.get('ft-channel').value = 'ssh';
+  assert.equal(h.get('ft-destination-channel-field').hidden, true);
+  h.get('ft-start').click();
+  h.take('/api/capabilities').resolve({file_transfer: {channels: ['serial', 'adb', 'ssh']}});
+  await drain();
+  const start = h.take('/api/task-start');
+  assert.equal(start.body.kind, 'file-download');
+  assert.equal(start.body.channel, 'ssh');
+  start.resolve({task: runningCopy()}); await drain();
+  const task = completedCopy();
+  Object.assign(task.result, {channel: 'ssh', artifact_id: 'receipt-file', name: 'source.txt'});
+  h.take('/api/task').resolve({task}); await drain();
+  const status = h.get('ft-status');
+  assert.ok(status.textContent.includes('SSH'));
+  assert.equal(new URL(status.children[0].href, 'http://fixture').searchParams.get('serial'), 'SN-A');
+});
+
+test('browser rejects a nonserial transfer on an older collector without falling back', async () => {
+  const h = uploadHarness();
+  h.get('ft-channel').value = 'ssh';
+  h.get('ft-start').click();
+  h.take('/api/capabilities').resolve({file_transfer: {transport: 'serial'}});
+  await drain();
+  assert.ok(h.get('ft-status').textContent.includes('当前采集器不支持所选传输通路'));
+  assert.equal(h.requests.some(r => r.url === '/api/artifact-create' || r.url === '/api/task-start'), false);
+  assert.equal(h.get('ft-start').disabled, false);
 });
 
 test('browser upload cancellation during staging deletes staging without writing UART', async () => {
@@ -3253,10 +3433,11 @@ test('completed background downloads offer a scoped file link after fresh-page h
   h.take('/api/devices').resolve({devices: [{key: 'A', serial: 'SN-A', alive: true}, {key: 'B', serial: 'SN-B', alive: true}]});
   await drain(); h.select('A');
   h.take('/api/tasks').resolve({tasks: [{id: 'download', kind: 'file-download', state: 'completed', actor: 'agent',
-    created: 1, progress: {}, result: {artifact_id: 'opaque/file', name: '固件.bin', path: '/tmp/firmware', size: 10}}]});
+    created: 1, progress: {}, result: {artifact_id: 'opaque/file', name: '固件.bin', path: '/tmp/firmware', size: 10, channel: 'ssh'}}]});
   await drain();
   const row = h.get('d-tasks').children[0], link = row.children[1].children[0];
   assert.ok(row.children[0].children[0].textContent.includes('下载文件'));
+  assert.ok(row.children[0].children[1].textContent.includes(' · SSH'));
   const query = new URL(link.href, 'http://fixture').searchParams;
   assert.equal(query.get('id'), 'opaque/file');
   assert.equal(query.get('serial'), 'SN-A');

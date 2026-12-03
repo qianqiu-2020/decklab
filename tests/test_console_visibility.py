@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -178,8 +179,125 @@ class ConsoleVisibilityTests(unittest.TestCase):
         archive = self.archive()
         self.assertNotIn('SD_DATA=', archive)
         self.assertNotIn('printf', archive)
-        self.assertIn('串口文件传输完成', archive)
-        self.assertIn(hashlib.sha256(data).hexdigest(), archive)
+        self.assertNotIn(str(path), archive)
+        self.assertNotIn(hashlib.sha256(data).hexdigest(), archive)
+
+    def test_input_refuses_an_opening_transfer_without_waiting_for_uart(self):
+        transfer = self.device.file_transfer
+        connection = self.device.connection_id
+        opening, finish_opening, attempted_input = [threading.Event() for _ in range(3)]
+        started, errors, sent = [], [], []
+
+        def command(*args, **kwargs):
+            opening.set()
+            if not finish_opening.wait(5):
+                raise RuntimeError('fixture did not release transfer command')
+            return True, 'SD_OK=1\nSD_GZIP=0\n'
+
+        def start():
+            try:
+                started.append(transfer.start('upload', '/fixture.file', connection, size=0))
+            except Exception as error:
+                errors.append(error)
+
+        def send():
+            sent.append(self.device.send('echo user-input\r'))
+            attempted_input.set()
+
+        with mock.patch.object(self.device, '_run_cmd_locked', side_effect=command), \
+             mock.patch.object(self.device, '_write') as write:
+            worker = threading.Thread(target=start)
+            input_client = threading.Thread(target=send)
+            worker.start()
+            try:
+                self.assertTrue(opening.wait(5))
+                input_client.start()
+                self.assertTrue(attempted_input.wait(1), 'user input waited for the transfer command')
+                self.assertFalse(sent[0][0])
+                self.assertIn('串口文件传输中', sent[0][1])
+                write.assert_not_called()
+            finally:
+                finish_opening.set()
+                worker.join(5)
+                if input_client.ident is not None:
+                    input_client.join(5)
+                if started:
+                    transfer.release_local(started[0]['id'], connection)
+        self.assertEqual(errors, [])
+
+    @unittest.skipIf(os.name == 'nt', 'local POSIX shell integration')
+    def test_transfer_presentation_keeps_driver_warning_but_omits_fragmented_upload_echo(self):
+        data = hashlib.shake_128(b'transfer-test').digest(1024)
+        encoded = base64.b64encode(data).decode()
+        transfer = self.device.file_transfer
+        connection = self.device.connection_id
+        self.device.append(b'\r\n[    1.123456] Linux already running\r\nroot@fixture:~# ')
+
+        def write(text):
+            if '=${__decklab_' in text and len(text) > 1024:
+                self.device.append(b'\r\n[    2.123456] simulated driver warning\r\n')
+                first = text.index('=${__decklab_') + 13
+                self.device.append(text[:first].encode().replace(b'\r', b'\r\n'))
+                result = subprocess.run(['/bin/sh', '-c', text.replace('\r', '\n')],
+                                        capture_output=True, timeout=5)
+                self.device.append(text[first:].encode().replace(b'\r', b'\r\n'))
+                self.device.append(result.stdout.replace(b'\n', b'\r\n') + b'root@fixture:~# ')
+                return True, ''
+            return self.shell_write(text)
+
+        with mock.patch.object(self.device, '_write', side_effect=write):
+            upload = transfer.start('upload', str(self.root / 'archive.bin'), connection, size=len(data))
+            transfer.batch(upload['id'], connection, 0, encoded)
+            transfer.finish(upload['id'], connection)
+
+        archive = self.archive()
+        self.assertIn(encoded[400:480].encode(), self.device.buf)
+        self.assertIn('simulated driver warning', archive)
+        self.assertNotIn('__decklab_transfer', archive)
+        self.assertNotIn(encoded[400:480], archive)
+        self.assertNotIn('archive.bin', archive)
+        screen = self.screen()
+        self.assertIn('simulated driver warning', screen)
+        self.assertNotIn('__decklab_transfer', screen)
+        self.assertNotIn(encoded[400:480], screen)
+        self.assertEqual(self.device.terminal.screen.metadata()['off'], self.device.now_off())
+        self.device.append(b'\r\nordinary:user=U29tZSB1c2VyIG91dHB1dA==\r\n')
+        self.assertIn('ordinary:user=U29tZSB1c2VyIG91dHB1dA==', self.screen())
+
+    @unittest.skipIf(os.name == 'nt', 'local POSIX shell integration')
+    def test_transfer_presentation_omits_fragmented_download_data_after_a_kernel_warning(self):
+        data = b'arbitrary file content\0' * 40
+        path = self.root / 'download.bin'
+        path.write_bytes(data)
+        transfer = self.device.file_transfer
+        connection = self.device.connection_id
+        self.device.append(b'\r\n[    1.123456] Linux already running\r\nroot@fixture:~# ')
+
+        def write(text):
+            if 'SD_DATA=' not in text:
+                return self.shell_write(text)
+            result = subprocess.run(['/bin/sh', '-c', text.replace('\r', '\n')],
+                                    capture_output=True, timeout=5)
+            self.device.append(b'\r\n[    3.123')
+            self.device.append(b'456] kernel notice\r\nordinary:user=QUFBQQ==\r\n')
+            output = result.stdout.replace(b'\n', b'\r\n')
+            cut = output.index(b'SD_DATA=') + 4
+            self.device.append(output[:cut])
+            self.device.append(output[cut:] + b'root@fixture:~# ')
+            return True, ''
+
+        with mock.patch.object(self.device, '_write', side_effect=write):
+            download = transfer.start('download', str(path), connection)
+            result = transfer.chunk(download['id'], connection, 0)
+            transfer.finish(download['id'], connection)
+
+        self.assertEqual(base64.b64decode(result['data_b64']), data)
+        self.assertIn(base64.b64encode(data), self.device.buf)
+        for view in (self.screen(), self.archive()):
+            self.assertIn('[    3.123456] kernel notice', view)
+            self.assertIn('ordinary:user=QUFBQQ==', view)
+            self.assertNotIn(result['data_b64'][:80], view)
+        self.assertEqual(self.device.terminal.screen.metadata()['off'], self.device.now_off())
 
     def test_queries_are_answered_during_hidden_output_and_other_ports_keep_rendering(self):
         other = self.make_device('two')

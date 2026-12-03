@@ -38,6 +38,20 @@ class SSHCommandStream:
         pass
 
 
+class SSHCommandInput:
+    def __init__(self, channel):
+        self.channel = channel
+
+    def write(self, data):
+        self.channel.sendall(data)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.channel.shutdown_write()
+
+
 class WindowsSSHCommand:
     """Expose a Paramiko exec channel to the existing command receipt reader."""
     def __init__(self, client, command, source):
@@ -50,6 +64,8 @@ class WindowsSSHCommand:
             channel.exec_command(command)
             if source == subprocess.DEVNULL:
                 channel.shutdown_write()
+            elif source == subprocess.PIPE:
+                self.stdin = SSHCommandInput(channel)
             else:
                 threading.Thread(target=self.send_input, args=(source,), daemon=True).start()
         except BaseException:

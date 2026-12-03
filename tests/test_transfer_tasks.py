@@ -1,5 +1,8 @@
 """Run collector-owned copies on fake shell/serial boards, never hardware."""
 import hashlib
+from contextlib import contextmanager
+from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -9,6 +12,35 @@ from decklab_core.demo import DemoManager
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.tasks import TaskError
+
+
+@contextmanager
+def local_file_pipe(command, timeout=45, *, check):
+    """A local shell runs the same remote file protocol without touching hardware."""
+    check()
+    with subprocess.Popen(['/bin/sh', '-c', command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process:
+        class Pipe:
+            def read(self, size):
+                check()
+                return process.stdout.read(size)
+
+            def write(self, data):
+                check()
+                process.stdin.write(data)
+
+            def close_input(self):
+                process.stdin.close()
+
+            def finish(self):
+                if process.wait(timeout=timeout):
+                    raise TaskError('fixture shell failed')
+
+        try:
+            yield Pipe()
+        finally:
+            if process.poll() is None:
+                process.kill()
 
 
 class CopyTaskTests(unittest.TestCase):
@@ -49,6 +81,21 @@ class CopyTaskTests(unittest.TestCase):
         self.assertEqual(self.destination.files['/destination'], self.source.files['/source'])
         self.assertEqual(task['result']['sha256'], hashlib.sha256(self.source.files['/source']).hexdigest())
         self.assertEqual(task['progress']['done'], len(self.source.files['/source']))
+        receipt = task['progress']['transfer']
+        self.assertEqual(receipt, task['result']['transfer'])
+        self.assertEqual(receipt['direction'], 'copy')
+        self.assertEqual(receipt['sha256'], task['result']['sha256'])
+        self.assertEqual([step['phase'] for step in receipt['stages']],
+                         ['checking', 'copying', 'verifying', 'completed'])
+        for side, device, path in (('source', self.source, '/source'),
+                                   ('destination', self.destination, '/destination')):
+            endpoint = receipt[side]
+            self.assertEqual((endpoint['device'], endpoint['serial'], endpoint['connection_id']),
+                             (device.key, device.serial, device.connection_id))
+            self.assertEqual((endpoint['path'], endpoint['channel']), (path, 'serial'))
+            self.assertEqual((endpoint['state'], endpoint['bytes'], endpoint['verified_bytes']),
+                             ('complete', receipt['total_bytes'], receipt['total_bytes']))
+            self.assertLessEqual(endpoint['started_at'], endpoint['finished_at'])
         self.assertEqual(len(task['targets']), 2)
         self.assertEqual(self.actions.query(task['id'], serial=self.source.serial).status, 404)
         self.assertEqual([row['id'] for row in self.actions.query(target_serial=self.source.serial).payload['tasks']], [task['id']])
@@ -56,6 +103,77 @@ class CopyTaskTests(unittest.TestCase):
         self.assertFalse(self.source.file_transfer.active)
         self.assertFalse(self.destination.file_transfer.active)
         self.assertGreater(task['result']['rate_diagnostics']['effective_kib_s'], 0)
+
+    def test_explicit_mixed_links_copy_and_return_verified_channels(self):
+        source = Path(self.tmp.name) / 'source file.txt'
+        destination = Path(self.tmp.name) / "destination's file.txt"
+        content = self.source.files['/source']
+        source.write_bytes(content)
+        opened, streams = [], []
+
+        @contextmanager
+        def shell(manager, device, actor, client_id, channel, check):
+            opened.append((device, channel))
+            def run(command, timeout, *, check=check):
+                check()
+                self.assertFalse(device.file_transfer.active)
+                self.assertTrue(device.file_transfer.external)
+                return subprocess.run(['/bin/sh', '-c', command], capture_output=True,
+                                      text=True, check=True, timeout=timeout).stdout
+
+            @contextmanager
+            def stream(command, timeout=45, *, check):
+                streams.append(channel)
+                with local_file_pipe(command, timeout, check=check) as pipe:
+                    yield pipe
+
+            run.open_stream = stream
+            yield run
+
+        # An open UART input lease from another browser must not block either
+        # the SSH source or ADB destination.
+        with self.source.transactions.actor_scope('web', 'uart-page'):
+            self.source.transactions.claim('web')
+        with mock.patch('decklab_core.transfer_shell.transfer_shell', side_effect=shell), \
+             mock.patch.object(self.source, '_run_cmd_locked') as serial_source, \
+             mock.patch.object(self.destination, '_run_cmd_locked') as serial_destination:
+            task = self.result(self.start(path=str(source), to_path=str(destination),
+                                          source_channel='ssh', destination_channel='adb'))
+        self.assertEqual(task['state'], 'completed', task)
+        self.assertEqual(opened, [(self.source, 'ssh'), (self.destination, 'adb')])
+        self.assertEqual(streams, ['ssh', 'adb'])
+        serial_source.assert_not_called()
+        serial_destination.assert_not_called()
+        self.assertEqual(destination.read_bytes(), content)
+        self.assertEqual(task['result']['sha256'], hashlib.sha256(content).hexdigest())
+        for receipt in (task['progress'], task['result']):
+            self.assertEqual(receipt['source_channel'], 'ssh')
+            self.assertEqual(receipt['destination_channel'], 'adb')
+            self.assertEqual(receipt['transfer']['source']['channel'], 'ssh')
+            self.assertEqual(receipt['transfer']['destination']['channel'], 'adb')
+        self.assertFalse(self.source.file_transfer.active)
+        self.assertFalse(self.destination.file_transfer.active)
+        self.assertFalse(self.source.file_transfer.external)
+        self.assertFalse(self.destination.file_transfer.external)
+
+    def test_invalid_channel_is_rejected_before_execution(self):
+        for channel in ('fastboot', '', None, []):
+            with self.subTest(channel=channel):
+                self.assertEqual(self.start(source_channel=channel).status, 400)
+
+    def test_unavailable_explicit_link_stops_without_serial_fallback(self):
+        from decklab_core.tasks import TaskError
+
+        with mock.patch('decklab_core.transfer_shell.transfer_shell',
+                        side_effect=TaskError('原 USB 调试连接不可用，未执行文件操作', 409)), \
+             mock.patch.object(self.source, '_run_cmd_locked') as serial:
+            task = self.result(self.start(source_channel='adb'))
+        self.assertEqual(task['state'], 'failed', task)
+        self.assertEqual(task['progress']['source_channel'], 'adb')
+        self.assertIn('原 USB 调试连接不可用', task['error'])
+        self.assertNotIn('/destination', self.destination.files)
+        self.assertFalse(self.source.file_transfer.active)
+        serial.assert_not_called()
 
     def test_unidentified_destination_is_pinned_to_its_connection_without_a_serial(self):
         self.destination.detach_identity()
@@ -103,9 +221,18 @@ class CopyTaskTests(unittest.TestCase):
         with mock.patch.object(self.source, '_run_cmd_locked', side_effect=waiting):
             response = self.start()
             self.assertTrue(entered.wait(2))
+            active = self.actions.query(response.payload['task']['id']).payload['task']
+            self.assertEqual(active['progress']['phase'], 'copying')
+            self.assertEqual(active['progress']['transfer']['source']['state'], 'running')
+            self.assertEqual(active['progress']['transfer']['destination']['state'], 'running')
             self.manager.tasks.cancel(response.payload['task']['id'], 'web')
             task = self.result(response)
         self.assertEqual(task['state'], 'cancelled', task)
+        receipt = task['progress']['transfer']
+        self.assertEqual(receipt['failed_side'], 'source')
+        self.assertEqual(receipt['failed_operation'], 'reading')
+        self.assertEqual(receipt['source']['state'], 'cancelled')
+        self.assertEqual(receipt['destination']['state'], 'stopped')
         self.assertNotIn('/destination', self.destination.files)
         self.assertFalse(any('.decklab-' in path for path in self.destination.files))
         self.assertFalse(self.source.file_transfer.active)
@@ -149,3 +276,11 @@ class CopyTaskTests(unittest.TestCase):
         self.assertFalse(self.source.file_transfer.active)
         self.assertFalse(self.destination.file_transfer.active)
         self.assertNotIn('/destination', self.destination.files)
+        receipt = task['progress']['transfer']
+        self.assertEqual((receipt['failed_side'], receipt['failed_operation']), ('destination', 'writing'))
+        self.assertEqual(receipt['destination']['state'], 'failed')
+        self.assertGreater(receipt['destination']['attempted_bytes'], 0)
+        self.assertEqual(receipt['destination']['bytes'], 0)
+        self.assertEqual(receipt['destination']['verified_bytes'], 0)
+        self.assertEqual(receipt['source']['bytes'], receipt['destination']['attempted_bytes'])
+        self.assertNotIn('sha256', receipt)

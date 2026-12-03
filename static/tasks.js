@@ -42,6 +42,18 @@
     'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
   function phaseLabel(phase) { return Object.hasOwn(stages, phase) ? stages[phase] : ''; }
   function active(task) { return task.state === 'queued' || task.state === 'running'; }
+  var transferNames = {'file-upload':'上传文件', 'file-download':'下载文件', 'file-copy':'板间复制'};
+  function fileTransferName(task) {
+    return Object.hasOwn(transferNames, task.kind) ? transferNames[task.kind] : '';
+  }
+  function fileTransferRoute(record) {
+    var labels = { serial: '串口', adb: 'USB ADB', ssh: 'SSH' };
+    return [record.channel || record.source_channel, record.destination_channel]
+      .filter(function (channel) { return Object.hasOwn(labels, channel); })
+      .map(function (channel) {
+        return global.DeckLabI18n ? global.DeckLabI18n.translate(labels[channel]) : labels[channel];
+      }).join(' → ');
+  }
   function adbRecoverable(task, ctx) {
     return task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
       && task.targets?.some(function (target) { return target.serial === ctx.serial && target.connection_id === ctx.connectionId; })
@@ -123,9 +135,9 @@
   function create(options) {
     var $ = options.byId, client = createClient(options.fetch), request = client.request;
     var selection = '', offset = 0, sequence = 0;
-    var names = { 'desktop-input': '桌面输入', identify: '识别设备', 'ssh-enable': '启用 SSH', 'ssh-connect': '建立 SSH', 'file-copy': '板间复制',
+    var names = { 'desktop-input': '桌面输入', identify: '识别设备', 'ssh-enable': '启用 SSH', 'ssh-connect': '建立 SSH',
                   'board-test': '板卡用例', 'team-plan': 'TitanX 用例', 'adb-command': 'ADB 命令', 'adb-connect': '建立 ADB 终端',
-                  'file-upload': '上传文件', 'file-download': '下载文件', 'image-download': '下载刷机镜像', 'image-prepare': '准备刷机镜像',
+                  'image-download': '下载刷机镜像', 'image-prepare': '准备刷机镜像',
                   'hardware-power-on': '硬件上电', 'hardware-power-off': '硬件断电',
                   'hardware-reset': '硬件复位', 'hardware-enter-download': '进入下载模式', 'hardware-flash': '外部刷机', flash: '刷机', 'flash-inspect': '刷机预检', 'flash-preview': '预览刷写范围', 'ram-boot': '内存启动' };
     function scope(ctx) { return ctx ? ctx.serial ? 'serial:' + ctx.serial
@@ -153,12 +165,16 @@
         var actions = document.createElement('div'); actions.className = 'task-card-actions';
         var main = document.createElement('div'); main.className = 'activity-main';
         var title = document.createElement('strong');
-        title.textContent = (names[task.kind] || task.kind) + ' · ' + (states[task.state] || task.state);
+        var transferName = fileTransferName(task);
+        title.textContent = (transferName || names[task.kind] || task.kind) + ' · ' + (states[task.state] || task.state);
         var detail = document.createElement('div'); detail.className = 'log-note';
+        var reported = task.progress || {};
+        var route = transferName
+          && (fileTransferRoute(task.result || {}) || fileTransferRoute(reported));
         detail.textContent = task.actor + ' · ' + options.age(task.created)
+          + (route ? ' · ' + route : '')
           + (task.cancel_requested ? ' · 已请求取消' : '');
         main.appendChild(title); main.appendChild(detail);
-        var reported = task.progress || {};
         if ((task.kind === 'board-test' || task.kind === 'team-plan') && options.openBoardTest) {
           var testResult = document.createElement('button'); testResult.type = 'button'; testResult.textContent = '查看轮次';
           testResult.addEventListener('click', function () { if (sameSelection(selected)) options.openBoardTest(task); });
@@ -236,11 +252,15 @@
           open.addEventListener('click', function () { if (sameSelection(selected)) options.openSession(task); });
           actions.appendChild(open);
         }
-        if (options.openDetails) {
-          var details = document.createElement('button'); details.type = 'button'; details.textContent = '任务详情';
+        var review = transferName && options.openTransfer;
+        if (review || options.openDetails) {
+          var details = document.createElement('button'); details.type = 'button';
+          details.textContent = review ? '查看传输记录' : '任务详情';
           details.setAttribute('aria-haspopup', 'dialog');
           details.addEventListener('click', function () {
-            if (sameSelection(selected)) options.openDetails(ctx, task.id);
+            if (!sameSelection(selected)) return;
+            if (review) options.openTransfer(ctx, task);
+            else options.openDetails(ctx, task.id);
           });
           actions.appendChild(details);
         }
@@ -402,5 +422,6 @@
     return {open: open};
   }
   global.DeckLabTasks = { create: create, createClient: createClient, createAdb: createAdb, errorMessage: errorMessage,
-    phaseLabel: phaseLabel, adbRecoverable: adbRecoverable };
+    phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
+    fileTransferName: fileTransferName, stateLabel: function (state) { return states[state] || ''; }, isActive: active };
 })(window);

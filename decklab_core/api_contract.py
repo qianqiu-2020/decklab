@@ -117,6 +117,9 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
         },
         'file_transfer': {
             'transport': 'serial', 'requires_linux_shell': True, 'integrity': 'sha256',
+            'channels': list(FILE_TRANSFER_CHANNELS), 'default_channel': 'serial',
+            'channel_parameter': 'channel', 'copy_channel_parameters': ['source_channel', 'destination_channel'],
+            'automatic_fallback': False,
         },
         'ssh_provisioning': 'profile-controlled', 'input_ownership': 'optional-client',
         'hardware': {

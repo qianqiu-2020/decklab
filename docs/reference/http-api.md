@@ -531,6 +531,14 @@ staging through `/api/artifact-create`, `/api/artifact-append`,
 `/api/artifact-download`. Downloads include `Content-Length` and
 `X-Checksum-SHA256`; verify both before publishing a local file.
 
+`GET /api/capabilities` advertises supported `file_transfer.channels`. If the
+field is absent the collector supports serial only. For `file-upload` and
+`file-download`, the optional `channel` is `serial`, `adb` or `ssh`.
+For `file-copy` use `source_channel` and `destination_channel` independently.
+Each defaults to `serial`. These are explicit choices with no automatic fallback.
+Connection grants allow serial transfers only. The two non-serial channels need
+an identified board and the applicable board access.
+
 An `adb-command` may pass `stdin_artifact` through `POST /api/task-start`.
 Use a sealed upload of at most 1 MiB staged for the same board and actor.
 DeckLab checks the physical serial and boot ID before starting the shell.

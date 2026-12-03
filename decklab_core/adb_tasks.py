@@ -49,16 +49,17 @@ class Output:
             return self.head[:size].decode('utf-8', 'replace'), max(0, size - len(self.head)), match
 
 
-def remote_command(command, serial, boot_id, marker, *, stdin=False):
+def remote_command(command, serial, boot_id, marker, *, stdin=False, receipt_stderr=False):
     # The ADB server can assign a new transport ID after a restart. Repeat
     # identity and boot checks in the shell that actually runs the command.
+    receipt_output = ' >&2' if receipt_stderr else ''
     return READ_IDENTITY + (
         'boot=$(cat /proc/sys/kernel/random/boot_id)\n'
         'if [ "$serial" != ' + shlex.quote(serial) + ' ] || [ "$boot" != ' + shlex.quote(boot_id) + ' ]; then\n'
-        "    printf '\\036" + marker + ":rejected\\n'; exit 0\n"
+        "    printf '\\036" + marker + ":rejected\\n'" + receipt_output + '; exit 0\n'
         'fi\n'
         '/bin/sh -c ' + shlex.quote(command) + ('\n' if stdin else ' </dev/null\n')
-        + "printf '\\036" + marker + ":%s\\n' \"$?\"\n")
+        + "printf '\\036" + marker + ":%s\\n' \"$?\"" + receipt_output + '\n')
 
 
 class BoardCommand:

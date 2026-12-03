@@ -23,6 +23,7 @@ from .results import response as api_response
 from .transactions import transactions_for, TransactionError
 from .maintenance import disk_status, diagnostic_summary, usb_serial_warnings
 from .task_actions import TaskActions
+from .board_links import task_handler
 from .artifact_actions import ArtifactActions, body_limit
 from .tasks import TaskError
 from .flash_tasks import FlashActions
@@ -368,12 +369,15 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 actor = (q.get('lookup_actor') or ['web'])[0]
                 if not actor or len(actor) > 80:
                     return self._json(400, {'error': 'invalid lookup_actor'})
+            connection_scope = self.headers.get('X-DeckLab-Connection')
             result = TaskActions(self.manager).query(task_id, actor,
                                            (q.get('serial') or [None])[0], limit, offset,
-                                           (q.get('connection_id') or [None])[0],
+                                           connection_scope or (q.get('connection_id') or [None])[0],
                                            (q.get('target_serial') or [None])[0],
                                            (q.get('target_id') or [None])[0], request_id=request_id,
-                                           flash_history=q.get('category') == ['flashing'])
+                                           flash_history=q.get('category') == ['flashing'],
+                                           file_transfer_history=q.get('category') == ['file-transfer'],
+                                           connection_scope=bool(connection_scope))
             return self._json(result.status, result.payload)
 
         if route == '/api/input-owner':
@@ -748,7 +752,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if route == '/api/artifact-create':
                 result = flash.artifact_create(payload, actor)
             elif route == '/api/flash-plan':
-                result = flash.plan(payload, None, actor)
+                result = task_handler('flash-preview')(self.manager, None, payload, actor)
             elif route == '/api/flash-selection':
                 result = flash.selection(payload, None, actor)
             elif route == '/api/flash-recovery':
@@ -758,8 +762,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             elif route == '/api/flash-calibrate':
                 result = flash.calibrate(payload, None, actor)
             elif route == '/api/task-start' and payload.get('kind') == 'ram-boot':
-                from .ramboot_tasks import start
-                result = start(flash, payload, actor)
+                result = task_handler('ram-boot')(self.manager, None, payload, actor)
             elif route == '/api/task-start' and payload.get('kind') in ('flash', 'nor-backup'):
                 result = TaskActions(self.manager).start(payload, None, actor)
             else:
@@ -812,7 +815,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             result = ArtifactActions(self.manager).execute('create', payload, actor, d)
             return self._json(result.status, result.payload)
         if route == '/api/flash-plan':
-            result = FlashActions(self.manager).plan(payload, d, actor)
+            result = task_handler('flash-preview')(self.manager, d, payload, actor)
             return self._json(result.status, result.payload)
         if route == '/api/flash-selection':
             result = FlashActions(self.manager).selection(payload, d, actor)

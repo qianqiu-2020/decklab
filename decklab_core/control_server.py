@@ -1293,6 +1293,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         return self._json(403, {'error': '检测刷机目标需要已登记板卡范围的授权'})
                     if route == '/api/task-start' and payload.get('kind') in ('adb-command', 'ssh-command', 'serial-command', 'adb-connect'):
                         return self._json(403, {'error': '板端命令需要已登记板卡范围的授权'})
+                    if (route == '/api/task-start' and payload.get('kind') in ('file-upload', 'file-download')
+                            and payload.get('channel', 'serial') != 'serial'):
+                        return self._json(403, {'error': 'ADB 和 SSH 文件传输需要已登记板卡范围的授权'})
                     if (route in ('/api/flash-plan', '/api/flash-selection', '/api/flash-stream')
                             or route == '/api/task-start' and payload.get('kind') in ('flash', 'nor-backup', 'ram-boot')):
                         return self._json(403, {'error': '刷机需要已登记板卡范围的授权'})

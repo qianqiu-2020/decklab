@@ -13,7 +13,8 @@ actor and optional human `client_id`; it returns HTTP 202 with a task record.
 `GET /api/tasks` lists history with `limit` (1–100), `offset` and optional
 `connection_id` (for pending connections) or `target_serial` (tasks involving a
 board); filters apply before pagination. `serial` remains an all-target visibility
-constraint used by scoped grants, separate from the involvement filter;
+constraint used by scoped grants, separate from the involvement filter.
+`category=file-transfer` keeps uploads, downloads and board-to-board copies.
 `GET /api/task?id=…` reads one record. `POST /api/task-cancel` requests cancellation
 by `id`. These endpoints return normal JSON errors and retain task IDs after the
 initiating HTTP connection closes.
@@ -79,6 +80,13 @@ and executable callbacks remain in memory. Results are bounded to 64 KiB and
 reject credential fields, including nested password/token values; operation
 adapters must return result metadata rather than raw request or file contents.
 
+The packaged collector asks the Go station worker for task start, completion,
+failure and restart decisions. It applies them to the same SQLite journal under
+the store lock. The decision request carries the task kind, state and physical
+outcome, with the flags needed to assess cleanup. If that worker is unavailable,
+the packaged collector keeps uncertain cleanup holds and records the original task
+as unissued or unknown according to whether its adapter may have acted.
+
 States are `queued`, `running`, `completed`, `failed`, `cancelled` and
 `interrupted`. Only queued/running rows accept progress or final-state updates.
 Terminal rows cannot be overwritten by late callbacks. Progress has `done`,
@@ -89,6 +97,14 @@ entries with `phase`, `at_ms` (the control host's Unix time in milliseconds), an
 whether the connection used entered, saved or default settings. ADB shows the
 registered path and the path where identity was verified. A failed task keeps
 the last stage it reached. Connection stages carry no passwords or raw output.
+
+File tasks record a receipt in `progress.transfer` and include it in the
+successful `result.transfer`. It shows source and destination endpoints, byte
+counts and stage timestamps. Endpoint `bytes` tracks transfer progress,
+`verified_bytes` tracks data that has passed the endpoint's integrity check,
+and destination `attempted_bytes` may include data still in transit. Review a
+failure using the last receipt alongside the task state and error. The receipt
+contains no file payload or terminal output.
 Historical `targets[].serial` and connection IDs remain immutable submission
 snapshots. Registry schema 5 separately records a proven connection-to-board
 association. Task targets include `resolved_serial` when such proof exists;
@@ -198,13 +214,16 @@ to systemd. The service result comes from the board, such as its serial output.
 
 ```sh
 python3 decklabctl.py --device deb1 file-copy --remote /root/log.txt \
-  --to-device milkv2 --to-path /tmp/log.txt --overwrite --background
+  --to-device milkv2 --to-path /tmp/log.txt --source-channel adb --destination-channel ssh \
+  --overwrite --background
 python3 decklabctl.py task <returned-task-id>
 python3 decklabctl.py task-cancel <returned-task-id>
 ```
 
 For `kind=file-copy`, `/api/task-start` additionally takes `path`, `to_key`,
-`to_serial`, `to_connection_id`, `to_path` and optional `overwrite=true`. Both
+`to_serial`, `to_connection_id`, `to_path` and optional `overwrite=true`. Set
+`source_channel` and `destination_channel` independently to `serial`, `adb` or
+`ssh`. Both default to `serial`. Both
 connections and input ownership are checked. The task records both targets; a
 single-board grant cannot submit, inspect or cancel it. Full-access task history
 can filter by either involved board without weakening authorization.
@@ -251,16 +270,18 @@ do not reserve or write the board's serial console. `GET /api/artifact?id=…` r
 scoped metadata and `POST /api/artifact-delete` removes an inactive file.
 
 Start `kind=file-upload` with `key`, expected serial/connection, `path`,
-`artifact_id` and optional `overwrite=true`. The runner claims the sealed artifact,
+`artifact_id` and optional `overwrite=true`. For both upload and download set
+`channel` to `serial`, `adb` or `ssh` (default `serial`). The CLI accepts
+`--channel` on `file-put` and `file-get`. The runner claims the sealed artifact,
 uploads to a remote temporary file and checks the staged SHA-256 before remote
 commit. A cancelled/failed board operation returns valid staging for retry;
 corrupted sources are failed and discarded. Successful consumption removes the
 host file.
 
 Start `kind=file-download` with `key`, expected serial/connection and absolute
-`path`. The collector reserves host space, reads bounded serial chunks and
-verifies both remote and host SHA-256 before publishing. Cancellation wakes UART
-waits and interrupts host hash verification between chunks. Failure removes the
+`path`. The collector reserves host space, reads bounded chunks on the chosen
+channel and verifies both remote and host SHA-256 before publishing. Cancellation
+wakes channel waits and interrupts host hash verification between chunks. Failure removes the
 partial artifact and releases its reservation. Result metadata includes
 `artifact_id`, name, size and SHA-256, never file bytes or host paths.
 
@@ -269,7 +290,11 @@ attachment name and `X-Checksum-SHA256`. Clients should verify size/hash before
 keeping their local file. The task panel offers the same download after reload.
 Control pins scoped tokens to their actor/serial, strips untrusted actor headers
 and stops forwarding a file after revocation. A single-board grant can stage
-and transfer its own board files; cross-board copies still require all-board access.
+and transfer its own board files. A connection-only grant permits serial file
+transfers. ADB and SSH require a verified board connection and a Linux shell.
+SSH can use an ADB or serial identity probe to verify the host key before the
+SSH transfer. Payload bytes use the selected channel, and failures do not switch
+channels. Cross-board copies require all-board access.
 
 Artifact operations return `{"artifact":{...}}`, with `ok=true` on successful
 POSTs. IDs are separate opaque 24-character hex strings, even when an artifact

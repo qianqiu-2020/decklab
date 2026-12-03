@@ -16,7 +16,7 @@ from .protocol import RE_LOGIN, RE_PASSWD, RE_PROMPT
 from .transactions import TransactionError
 
 
-def frame_command(cmd, nonce, newline):
+def frame_command(cmd, nonce, newline, *, file_transfer=False):
     """Keep each interactive input line below small BusyBox line-editor limits.
 
     BusyBox ash can truncate a line before the kernel's canonical input limit.
@@ -27,26 +27,39 @@ def frame_command(cmd, nonce, newline):
     framed = ("printf '\\n%s%s\\n' '__SD_B_' '%s__'; %s\n"
               "printf '\\n%s%s\\n' '__SD_E_' '%s__'")
     framed = framed % ('%s', '%s', nonce, cmd, '%s', '%s', nonce)
-    if max(len(line.encode('utf-8')) for line in framed.split('\n')) <= 512:
+    if not file_transfer and max(len(line.encode('utf-8')) for line in framed.split('\n')) <= 512:
         # Parse the entire group before running any of it. A foreground command
         # or the line editor can consume queued input when the end marker is a
         # separate command. The group keeps the current shell's state.
         body, end = framed.rsplit('\n', 1)
         # Leave literal newlines inside the caller's script untouched.
         return newline.join(('{', body, end, '}', ''))
-    name = '__decklab_command'
+    # Distinguish payload-bearing echoes if the live screen cannot filter them.
+    name = '__decklab_transfer' if file_transfer else '__decklab_command'
     lines = [name + "=''"]
+    if file_transfer:
+        # Bare newlines in a quoted part would cause the TTY to echo another
+        # line without the transfer variable, including pieces of the file.
+        lines.append("__decklab_transfer_nl=$(printf '\\nx'); "
+                     "__decklab_transfer_nl=${__decklab_transfer_nl%x}")
+
+    def quote_part(part):
+        if file_transfer:
+            return '${__decklab_transfer_nl}'.join(shlex.quote(line) for line in part.split('\n'))
+        return shlex.quote(part)
+
     offset = 0
     prefix = name + '=${' + name + '}'
     while offset < len(framed):
         # Ordinary base64/text needs little overhead; shrink Unicode or quote
         # heavy chunks by encoded wire length rather than assuming ASCII.
         size = min(400, len(framed) - offset)
-        while len((prefix + shlex.quote(framed[offset:offset + size])).encode('utf-8')) > 512:
+        while len((prefix + quote_part(framed[offset:offset + size])).encode('utf-8')) > 512:
             size //= 2
-        lines.append(prefix + shlex.quote(framed[offset:offset + size]))
+        lines.append(prefix + quote_part(framed[offset:offset + size]))
         offset += size
-    lines.append('eval "$' + name + '"; unset ' + name)
+    cleanup = name + ' __decklab_transfer_nl' if file_transfer else name
+    lines.append('eval "$' + name + '"; unset ' + cleanup)
     return newline.join(lines) + newline
 
 
@@ -206,7 +219,9 @@ class ConsoleProtocol:
             return False, '本连接尚未确定 shell 换行方式'
         nonce = secrets.token_hex(12)
         begin, end = '__SD_B_' + nonce + '__', '__SD_E_' + nonce + '__'
-        framed = frame_command(cmd, nonce, device.newline)
+        lease = device.transactions.current
+        framed = frame_command(cmd, nonce, device.newline,
+                               file_transfer=lease is not None and lease.kind == 'file-transfer')
         base = device.now_off()
         if on_stage is not None:
             on_stage('sending-probe')

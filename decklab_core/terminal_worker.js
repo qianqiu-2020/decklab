@@ -155,8 +155,9 @@ async function handle(m) {
       const b = s.term.buffer.active;
       // The frame terminator may be followed by only part of the next prompt.
       // Preserve that prefix too, so its next UART fragment does not lose letters.
-      const prompt = b.getLine(b.baseY + b.cursorY).translateToString(false, 0, Math.min(b.cursorX, s.term.cols));
-      const pending = s.carry;
+      const prompt = m.restore_prompt === false ? ''
+        : b.getLine(b.baseY + b.cursorY).translateToString(false, 0, Math.min(b.cursorX, s.term.cols));
+      const pending = m.restore_prompt === false ? Buffer.alloc(0) : s.carry;
       s.restoring = true; s.live = false;
       resize(s, saved.info.geometry.cols, saved.info.geometry.rows);
       await new Promise(resolve => s.term.write(Buffer.from('\x18\x1bc' + saved.data), resolve));

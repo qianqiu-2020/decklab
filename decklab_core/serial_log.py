@@ -53,7 +53,9 @@ class SerialLog:
                     if line:
                         # File-transfer shell echo and SD_DATA responses can contain
                         # whole file chunks. Keep the action visible, not the payload.
-                        self.logf.write('%s  %s\n' % (stamp, self.without_transfer_payload(line)))
+                        line = self.without_transfer_payload(line)
+                        if line:
+                            self.logf.write('%s  %s\n' % (stamp, line))
             except (OSError, ValueError) as error:
                 # 磁盘满/目录不可写不能杀死唯一采集线程,内存扇出仍要继续。
                 self.log_error = str(error)
@@ -89,8 +91,11 @@ class SerialLog:
 
     @staticmethod
     def without_transfer_payload(line):
+        if ('__decklab_transfer=' in line or '__decklab_transfer_nl=' in line
+                or 'eval "$__decklab_transfer"' in line):
+            return ''
         line = re.sub(r'(printf %s )[A-Za-z0-9+/=]{80,}( \| base64 -d)', r'\1[base64 omitted]\2', line)
-        return re.sub(r'(SD_DATA=)[A-Za-z0-9+/=]{80,}', r'\1[base64 omitted]', line)
+        return re.sub(r'^(SD_DATA=)[A-Za-z0-9+/=]+', r'\1[base64 omitted]', line)
 
     @staticmethod
     def preview_line(raw):

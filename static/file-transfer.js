@@ -6,8 +6,20 @@
   var board = null, devices = [], busy = false, cancelled = false;
   var meter = null, drag = null, activeTask = null, taskStarting = false;
   var taskClient = global.DeckLabTasks.createClient(fetch);
+  var taskUI = global.DeckLabTasks;
 
   function status(text) { byId('ft-status').textContent = text; }
+  function routeSuffix(record) {
+    var route = global.DeckLabTasks.fileTransferRoute(record);
+    return route ? ' · ' + route : '';
+  }
+  async function checkChannels(channels) {
+    var capabilities = await taskClient.request('/api/capabilities');
+    var supported = capabilities.file_transfer?.channels;
+    if (!Array.isArray(supported) || channels.some(function (channel) { return !supported.includes(channel); }))
+      throw new Error('当前采集器不支持所选传输通路。');
+    checkCancelled();
+  }
   function rateText(value) { return DeckLabUI.formatBytes(Math.round(value)) + '/s'; }
   function basename(path) { return path.split('/').filter(Boolean).pop() || 'board-file'; }
   function bytes(raw) {
@@ -30,6 +42,10 @@
   function averageRate(size) {
     return meter ? size / Math.max(0.001, (performance.now() - meter.start) / 1000) : 0;
   }
+  function completedRate(result) {
+    var measured = result.rate_diagnostics?.effective_kib_s;
+    return Number.isFinite(measured) && measured >= 0 ? measured * 1024 : averageRate(result.size);
+  }
   function progress(offset, size, detail) {
     byId('ft-progress').value = size ? Math.round(offset / size * 100) : 100;
     if (!meter) beginProgress();
@@ -48,10 +64,232 @@
   function checkCancelled() { if (cancelled) throw new Error('已取消传输'); }
   function scope(selected) { return { key: selected.key, serial: selected.serial || '', actor: 'web' }; }
 
-  async function upload(file, target, overwrite) {
+  function createReview() {
+    var reviewDialog = byId('ft-review-dialog'), context, page = 0, pageSize = 8;
+    var historyVersion = 0, recordVersion = 0;
+    var history = byId('ft-review-history'), statusBox = byId('ft-review-status');
+    var record = byId('ft-review-record'), list = byId('ft-review-list');
+    var visibleTasks = new Map();
+    var number = function (value) { return Number.isFinite(value) && value >= 0; };
+    var sizeText = global.DeckLabUI.formatBytes;
+    var phases = {checking:'核对设备和传输通路', staging:'暂存文件', uploading:'写入开发板',
+      downloading:'从开发板读取', copying:'在板卡之间传输', verifying:'校验文件',
+      publishing:'保存文件', completed:'传输完成'};
+    var endpointStates = {waiting:'等待执行', running:'执行中', complete:'已完成',
+      interrupted:'已中断', stopped:'已停止', failed:'失败', cancelled:'已取消'};
+    var failedOperations = {preparing:'传输准备', reading:'读取阶段', writing:'写入阶段', verifying:'文件校验'};
+
+    function node(tag, container, content, literal) {
+      var element = document.createElement(tag);
+      if (literal) element.setAttribute('data-i18n-ignore', '');
+      if (content !== undefined) element.textContent = content;
+      container.appendChild(element);
+      return element;
+    }
+    function message(text, literal) {
+      if (literal) statusBox.setAttribute('data-i18n-ignore', '');
+      else statusBox.removeAttribute('data-i18n-ignore');
+      statusBox.textContent = text || '';
+      statusBox.hidden = !text;
+    }
+    function timestamp(seconds) { return seconds ? new Date(seconds * 1000).toLocaleString() : ''; }
+    function query() { return 'key=' + encodeURIComponent(context.key); }
+    function title(task) { return taskUI.fileTransferName(task) + ' · ' + taskUI.stateLabel(task.state); }
+    function route(task, receipt) {
+      var source = receipt.source?.channel, destination = receipt.destination?.channel;
+      return taskUI.fileTransferRoute({source_channel: source || destination,
+        destination_channel: source && destination}) || taskUI.fileTransferRoute(task.result || {})
+        || taskUI.fileTransferRoute(task.progress || {});
+    }
+    function showEndpoints(task, receipt, result) {
+      var box = byId('ft-review-endpoints'); box.textContent = '';
+      var copy = task.kind === 'file-copy', upload = task.kind === 'file-upload';
+      var matches = (task.targets || []).filter(function (target) {
+        return context.serial && [target.serial, target.resolved_serial].includes(context.serial)
+          || context.connectionId && target.connection_id === context.connectionId;
+      });
+      var original = matches[0] || (task.targets || [])[0];
+      var board = original && {device: context.key, serial: original.resolved_serial || original.serial, path: result.path};
+      var source = receipt.source || (copy ? {device: result.source_device} : upload ? null : board);
+      var destination = receipt.destination || (copy ? {device: result.destination_device, path: result.path} : upload ? board : {name: result.name});
+      function endpoint(label, value, station, counterLabel) {
+        var card = node('div', box); card.className = 'ft-review-endpoint';
+        var header = node('div', card); header.className = 'ft-review-endpoint-head';
+        node('span', header, label);
+        var link = taskUI.fileTransferRoute({channel: value?.channel});
+        if (link) node('small', header, link);
+        if (station) node('strong', card, '控制机');
+        else if (value?.device || value?.serial) node('strong', card, value.device || 'SN ' + value.serial, true);
+        else node('strong', card, taskUI.isActive(task) ? '等待端点信息' : '旧记录未保存端点');
+        if (value?.device && value.serial) node('small', card, 'SN ' + value.serial, true);
+        if (value?.path || value?.name) node('code', card, value.path || value.name, true);
+        if (value?.state && Object.hasOwn(endpointStates, value.state)) {
+          var outcome = !taskUI.isActive(task) && value.state === 'running' ? 'interrupted' : value.state;
+          node('small', card, endpointStates[outcome]);
+        }
+        if (number(value?.bytes) && (value.bytes > 0 || value.attempted_bytes > 0 || value.state === 'complete')) {
+          var counters = node('dl', card); counters.className = 'ft-review-endpoint-counts';
+          if (number(value.attempted_bytes) && value.attempted_bytes > value.bytes) {
+            node('dt', counters, '尝试传输'); node('dd', counters, sizeText(value.attempted_bytes), true);
+          }
+          node('dt', counters, counterLabel); node('dd', counters, sizeText(value.bytes), true);
+          if (number(value.verified_bytes)) {
+            node('dt', counters, '已校验'); node('dd', counters, sizeText(value.verified_bytes), true);
+          }
+        }
+      }
+      endpoint('来源端', source, upload, '已读取');
+      endpoint('目标端', destination, task.kind === 'file-download', '已接收');
+    }
+    function render(task) {
+      var progress = task.progress || {}, result = task.result || {};
+      var receipt = progress.transfer || result.transfer || {};
+      var active = taskUI.isActive(task), phase = Object.hasOwn(phases, progress.phase) ? phases[progress.phase] : '等待执行';
+      byId('ft-review-operation').textContent = taskUI.fileTransferName(task);
+      var chip = byId('ft-review-state');
+      chip.textContent = taskUI.stateLabel(task.state); chip.dataset.state = task.state;
+      showEndpoints(task, receipt, result);
+      var details = byId('ft-review-details'); details.textContent = '';
+      function field(label, value, literal) {
+        if (!value) return;
+        var item = node('div', details);
+        node('dt', item, label); node('dd', item, value, literal);
+      }
+      field('传输通路', route(task, receipt));
+      if (task.kind === 'file-copy') field('数据路径', '经控制机中转');
+      if (task.kind === 'file-copy' && !receipt.source) field('关联板卡', (task.targets || []).map(function (target) {
+        return target.resolved_serial || target.serial;
+      }).filter(Boolean).join(' · '), true);
+      field('任务 ID', task.id, true);
+      field('发起者', task.actor, true);
+      field('提交时间', timestamp(task.created), true);
+      if (!active) field('结束时间', timestamp(task.updated), true);
+      if (receipt.failed_side && Object.hasOwn(failedOperations, receipt.failed_operation)) {
+        field(task.state === 'cancelled' ? '取消位置' : '出错位置', (receipt.failed_side === 'source' ? '来源端' : '目标端')
+          + ' · ' + failedOperations[receipt.failed_operation]);
+      }
+      var size = result.size ?? receipt.total_bytes ?? progress.total;
+      if (number(size) && (size > 0 || task.state === 'completed')) field('文件大小', sizeText(size));
+      var hash = result.sha256 || receipt.sha256;
+      if (/^[a-f\d]{64}$/i.test(hash || '')) field('SHA-256', hash, true);
+      var rates = result.rate_diagnostics || receipt.rate_diagnostics || {};
+      [['平均速率', rates.effective_kib_s], ['源读取速率', rates.source_kib_s],
+        ['目标写入速率', rates.destination_kib_s]].forEach(function (sample) {
+        if (number(sample[1]) && sample[1] > 0) field(sample[0], rateText(sample[1] * 1024));
+      });
+      if (number(rates.total_s)) field('传输耗时', duration(rates.total_s));
+      var meter = byId('ft-review-meter'), total = progress.total, done = progress.done;
+      byId('ft-review-progress').hidden = !active;
+      byId('ft-review-phase').textContent = phase;
+      var measured = number(total) && total > 0 && number(done);
+      byId('ft-review-progress-amount').textContent = measured ? sizeText(done) + ' / ' + sizeText(total) : '';
+      if (measured) { meter.max = total; meter.value = Math.min(done, total); }
+      else meter.removeAttribute('value');
+      var timeline = byId('ft-review-timeline'); timeline.textContent = '';
+      var milestones = (receipt.stages || []).filter(function (step) { return Object.hasOwn(phases, step.phase); })
+        .map(function (step) { return {label: phases[step.phase], at: step.at}; });
+      function appendMilestone(label, at) { if (at) milestones.push({label: label, at: at}); }
+      appendMilestone('开始读取来源文件', receipt.source?.started_at);
+      appendMilestone('开始传输到目标', receipt.destination?.started_at);
+      if (receipt.source?.state === 'complete') appendMilestone('来源文件读取并校验完成', receipt.source.finished_at);
+      if (receipt.destination?.state === 'complete') appendMilestone('目标文件传输并校验完成', receipt.destination.finished_at);
+      milestones.sort(function (a, b) { return (a.at || 0) - (b.at || 0); }).forEach(function (step) {
+        var item = node('li', timeline);
+        node('strong', item, step.label);
+        if (step.at) node('time', item, timestamp(step.at), true);
+      });
+      byId('ft-review-stages').hidden = !milestones.length;
+      var download = byId('ft-review-download');
+      download.hidden = task.kind !== 'file-download' || task.state !== 'completed' || !result.artifact_id;
+      if (!download.hidden) {
+        download.download = result.name || '';
+        download.href = '/api/artifact-download?id=' + encodeURIComponent(result.artifact_id) + '&' + query()
+          + (context.serial ? '&serial=' + encodeURIComponent(context.serial) : '');
+      } else download.removeAttribute('href');
+      statusBox.dataset.state = task.state;
+      message(task.error || (active && task.cancel_requested ? '已请求取消' : ''), !!task.error);
+      record.hidden = false;
+    }
+    function show(task, button) {
+      var seq = ++recordVersion;
+      var ctx = {key: context.key, serial: task.kind === 'file-copy' ? '' : context.serial};
+      function current() { return seq === recordVersion && reviewDialog.open; }
+      function update(latest) {
+        render(latest);
+        if (button) {
+          visibleTasks.set(button, latest);
+          button.textContent = title(latest);
+        }
+      }
+      for (var item of list.children) item.children[0].setAttribute('aria-pressed', String(item.children[0] === button));
+      if (taskUI.isActive(task)) taskClient.watch(task, ctx, update, current).catch(function (error) {
+        if (current() && !error.task) message(error.message);
+      });
+      else update(task);
+    }
+    function load() {
+      var seq = ++historyVersion;
+      var ctx = context, start = page * pageSize;
+      var filter = ctx.serial ? '&target_serial=' + encodeURIComponent(ctx.serial)
+        : ctx.connectionId ? '&connection_id=' + encodeURIComponent(ctx.connectionId) : '';
+      byId('ft-review-refresh').disabled = true;
+      byId('ft-review-prev').disabled = byId('ft-review-next').disabled = true;
+      visibleTasks.clear(); list.textContent = ''; record.hidden = true; ++recordVersion;
+      delete statusBox.dataset.state;
+      message('正在读取传输记录…');
+      function current() { return seq === historyVersion && reviewDialog.open; }
+      taskClient.request('/api/tasks?category=file-transfer&' + query()
+        + '&limit=' + (pageSize + 1) + '&offset=' + start + filter).then(function (data) {
+        if (!current()) return;
+        var transfers = (data.tasks || []).filter(taskUI.fileTransferName);
+        byId('ft-review-pager').hidden = page === 0 && transfers.length <= pageSize;
+        byId('ft-review-prev').disabled = page === 0;
+        byId('ft-review-next').disabled = transfers.length <= pageSize;
+        byId('ft-review-page').textContent = '第 ' + (page + 1) + ' 页';
+        var first;
+        transfers.slice(0, pageSize).forEach(function (task) {
+          var row = node('div', list), button = node('button', row, title(task));
+          button.type = 'button';
+          visibleTasks.set(button, task);
+          node('small', row, timestamp(task.created), true);
+          button.addEventListener('click', function () { if (current()) show(visibleTasks.get(button), button); });
+          if (!first) first = button;
+        });
+        if (first) show(transfers[0], first);
+        else message('没有传输记录。');
+      }).catch(function (error) {
+        if (!current()) return;
+        byId('ft-review-pager').hidden = page === 0;
+        byId('ft-review-prev').disabled = page === 0;
+        message('读取任务失败：' + error.message);
+      }).finally(function () { if (current()) byId('ft-review-refresh').disabled = false; });
+    }
+    byId('ft-review-close').addEventListener('click', function () { reviewDialog.close(); });
+    reviewDialog.addEventListener('close', function () { if (!reviewDialog.open) { ++historyVersion; ++recordVersion; } });
+    byId('ft-review-refresh').addEventListener('click', load);
+    byId('ft-review-prev').addEventListener('click', function () { if (page > 0) { --page; load(); } });
+    byId('ft-review-next').addEventListener('click', function () { ++page; load(); });
+    return function (ctx, task) {
+      if (!ctx?.key || (task && !taskUI.fileTransferName(task))) return;
+      ++historyVersion; ++recordVersion;
+      page = 0;
+      context = {key: ctx.key, serial: ctx.serial, connectionId: ctx.connectionId || ctx.connection_id};
+      visibleTasks.clear(); list.textContent = ''; record.hidden = true; byId('ft-review-pager').hidden = true;
+      history.hidden = !!task;
+      reviewDialog.dataset.view = task ? 'task' : 'history';
+      byId('ft-review-board').textContent = [context.key, context.serial && 'SN ' + context.serial].filter(Boolean).join(' · ');
+      if (!reviewDialog.open) reviewDialog.showModal();
+      if (task) show(task);
+      else load();
+    };
+  }
+
+  var openReview = createReview();
+
+  async function upload(file, target, overwrite, channel) {
     var selected = board, artifact = null, submitted = false;
     try {
-      status('正在暂存文件；提交任务前请保持页面打开，串口仍可使用。');
+      status('正在暂存文件，请保持页面打开直到任务提交。');
       artifact = (await taskClient.request('/api/artifact-create', Object.assign(scope(selected),
         { name: file.name, size: file.size }))).artifact;
       beginProgress();
@@ -73,26 +311,26 @@
         throw new Error('暂存文件校验失败');
       checkCancelled();
       submitted = true;
-      var done = await runTask(Object.assign(scope(selected), { kind: 'file-upload',
+      var done = await runTask(Object.assign(scope(selected), { kind: 'file-upload', channel: channel,
         connection_id: selected.connection_id, path: target, overwrite: overwrite, artifact_id: artifact.id }),
         { key: selected.key, serial: selected.serial || '' });
       byId('ft-progress').value = 100;
-      status('上传完成 · 平均 ' + rateText(averageRate(done.size))
-        + ' · ' + done.path + ' · SHA-256 ' + done.sha256);
+      status('上传完成 · 平均 ' + rateText(completedRate(done))
+        + routeSuffix(done) + ' · ' + done.path + ' · SHA-256 ' + done.sha256);
     } finally {
       if (artifact && !submitted) await taskClient.request('/api/artifact-delete',
         Object.assign(scope(selected), { id: artifact.id })).catch(function () {});
     }
   }
 
-  async function download(source) {
+  async function download(source, channel) {
     var selected = board;
-    var done = await runTask(Object.assign(scope(selected), { kind: 'file-download',
+    var done = await runTask(Object.assign(scope(selected), { kind: 'file-download', channel: channel,
       connection_id: selected.connection_id, path: source }),
       { key: selected.key, serial: selected.serial || '' });
     byId('ft-progress').value = 100;
     status('下载已校验 · ' + DeckLabUI.formatBytes(done.size) + ' · 平均 '
-      + rateText(averageRate(done.size)) + ' · SHA-256 ' + done.sha256 + ' · ');
+      + rateText(completedRate(done)) + routeSuffix(done) + ' · SHA-256 ' + done.sha256 + ' · ');
     var link = document.createElement('a'); link.className = 'log-download';
     link.textContent = '保存到本地'; link.download = done.name || basename(source);
     link.href = '/api/artifact-download?id=' + encodeURIComponent(done.artifact_id)
@@ -124,9 +362,16 @@
         taskStarting = false;
         if (first && cancelled) cancelTask();
         var p = task.progress || {};
-        if (p.total !== undefined) progress(p.done || 0, p.total,
-          '任务 ' + task.id + (p.phase === 'verifying' ? ' · 正在校验' : ''));
-        else status('后台传输 ' + task.id + ' · 可关闭面板，在任务列表中查看。');
+        var route = routeSuffix(p) || routeSuffix(payload);
+        if (p.phase === 'checking' || task.state === 'queued') {
+          byId('ft-progress').removeAttribute('value');
+          status('正在准备板端传输 · 任务 ' + task.id + route);
+        } else if (p.phase === 'verifying') {
+          byId('ft-progress').value = 100;
+          status('正在校验文件 · 任务 ' + task.id + route);
+        } else if (p.total !== undefined) {
+          progress(p.done || 0, p.total, '任务 ' + task.id + route);
+        } else status('后台传输 ' + task.id + route + ' · 可关闭面板，在任务列表中查看。');
       }, ctx);
     } catch (error) {
       if (!activeTask && (!error.status || error.status >= 500))
@@ -136,9 +381,10 @@
       taskStarting = false; activeTask = null;
     }
   }
-  async function copy(source, destination, target, overwrite) {
+  async function copy(source, destination, target, overwrite, sourceChannel, destinationChannel) {
     var selected = board;
     var done = await runTask(Object.assign(scope(selected), { kind: 'file-copy',
+      source_channel: sourceChannel, destination_channel: destinationChannel,
       connection_id: selected.connection_id, path: source, to_key: destination.key,
       to_serial: destination.serial || '', to_connection_id: destination.connection_id,
       to_path: target, overwrite: overwrite }), { key: selected.key });
@@ -147,15 +393,21 @@
     status('板间复制完成 · 平均 ' + rateText((rates.effective_kib_s || 0) * 1024)
       + ' · 源读取 ' + rateText((rates.source_kib_s || 0) * 1024)
       + ' · 目标写入 ' + rateText((rates.destination_kib_s || 0) * 1024)
-      + ' · ' + destination.key + ':' + target + ' · SHA-256 ' + done.sha256);
+      + routeSuffix(done) + ' · ' + destination.key + ':' + target + ' · SHA-256 ' + done.sha256);
   }
 
   function updateMode() {
     var mode = byId('ft-mode').value;
+    byId('ft-mode').disabled = busy;
+    byId('ft-channel-label').textContent = mode === 'copy' ? '源通路' : '传输通路';
+    byId('ft-channel').disabled = busy;
     byId('ft-local-field').hidden = mode !== 'upload';
     byId('ft-source-field').hidden = mode === 'upload';
     byId('ft-target-field').hidden = mode === 'download';
     byId('ft-target-device-field').hidden = mode !== 'copy';
+    byId('ft-target-device').disabled = busy || mode !== 'copy';
+    byId('ft-destination-channel-field').hidden = mode !== 'copy';
+    byId('ft-destination-channel').disabled = busy || mode !== 'copy';
     byId('ft-overwrite-field').hidden = mode === 'download';
     byId('ft-start').disabled = busy || (mode === 'copy' && !byId('ft-target-device').value);
   }
@@ -164,8 +416,10 @@
     if (busy) { dialog.show(); return; }
     dialog.removeAttribute('style');
     board = selected; devices = available;
-    byId('ft-board').textContent = selected.key + ' · ' + (selected.dev || '串口');
+    byId('ft-board').textContent = selected.serial ? selected.key + ' · SN ' + selected.serial : selected.key;
     byId('ft-mode').value = 'upload';
+    byId('ft-channel').value = 'serial';
+    byId('ft-destination-channel').value = 'serial';
     byId('ft-file').value = '';
     byId('ft-source').value = '';
     byId('ft-target').value = '';
@@ -177,12 +431,11 @@
       return device.alive && device.key !== selected.key && device.connection_id;
     }).forEach(function (device) {
       var option = document.createElement('option');
-      option.value = device.key; option.textContent = device.key + ' · ' + device.dev;
+      option.value = device.key; option.textContent = device.serial ? device.key + ' · SN ' + device.serial : device.key;
       select.appendChild(option);
     });
     updateMode();
-    // Keep the workbench interactive: only the serial ports in this transfer
-    // are reserved by the backend. Other boards and SSH tabs stay usable.
+    // The transfer runs in the background while the workbench stays usable.
     dialog.show();
   }
 
@@ -228,6 +481,7 @@
   byId('ft-close').addEventListener('click', function () {
     dialog.close();
   });
+  byId('ft-history').addEventListener('click', function () { openReview(board); });
   byId('ft-cancel').addEventListener('click', function () {
     cancelled = true;
     if (activeTask || taskStarting) { status('正在请求取消后台传输…'); cancelTask(); }
@@ -239,6 +493,8 @@
     var source = byId('ft-source').value.trim(), target = byId('ft-target').value.trim();
     var file = byId('ft-file').files[0];
     var overwrite = byId('ft-overwrite').checked;
+    var channel = byId('ft-channel').value;
+    var destinationChannel = byId('ft-destination-channel').value;
     var destination = devices.filter(function (device) { return device.key === byId('ft-target-device').value; })[0];
     if ((mode === 'upload' && !file) || (mode !== 'upload' && !source.startsWith('/'))
         || (mode !== 'download' && !target.startsWith('/')) || (mode === 'copy' && !destination)) {
@@ -247,11 +503,13 @@
     busy = true; cancelled = false;
     byId('ft-cancel').disabled = false; updateMode();
     byId('ft-progress').value = 0;
-    status('正在准备串口连接…');
+    status('正在准备传输…');
     try {
-      if (mode === 'upload') await upload(file, target, overwrite);
-      else if (mode === 'download') await download(source);
-      else await copy(source, destination, target, overwrite);
+      if (channel !== 'serial' || (mode === 'copy' && destinationChannel !== 'serial'))
+        await checkChannels(mode === 'copy' ? [channel, destinationChannel] : [channel]);
+      if (mode === 'upload') await upload(file, target, overwrite, channel);
+      else if (mode === 'download') await download(source, channel);
+      else await copy(source, destination, target, overwrite, channel, destinationChannel);
     } catch (error) {
       status('传输未完成：' + error.message);
     } finally {
@@ -260,5 +518,5 @@
     }
   });
 
-  global.DeckLabFileTransfer = { open: open };
+  global.DeckLabFileTransfer = { open: open, review: openReview };
 })(window);

@@ -439,19 +439,43 @@ async function until(check, description) {
   await evaluate('peerPage.remove()');
   // Use the production copy task API through the actual file-transfer dialog.
   await evaluate('document.querySelector("#b-file-transfer").click()');
+  await evaluate('DeckLabI18n.setLocale("en")');
+  await until(() => evaluate('document.querySelector("#ft-channel-label").textContent === "Transfer channel"'),
+    'translated file transfer channel');
+  assert.deepEqual(await evaluate('Array.from(document.querySelector("#ft-channel").options, option => option.value)'),
+    ['serial', 'adb', 'ssh']);
+  assert.equal(await evaluate('document.querySelector("#ft-destination-channel-field").hidden'), true);
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await evaluate(`document.querySelector('#ft-mode').value='copy';
     document.querySelector('#ft-mode').dispatchEvent(new Event('change'));
     document.querySelector('#ft-target-device').value='demo-k3';
     document.querySelector('#ft-source').value='/root/log.txt';
     document.querySelector('#ft-target').value='/tmp/browser-copy.log';
     document.querySelector('#ft-start').click();`);
+  assert.equal(await evaluate('document.querySelector("#ft-destination-channel-field").hidden'), false);
   await until(() => evaluate('document.querySelector("#ft-status").textContent.includes("板间复制完成")'), 'collector-owned browser copy');
-  const copied = (await (await fetch(address + 'api/tasks?target_serial=DEMO-001')).json()).tasks
+  const copied = (await (await fetch(address + 'api/tasks?category=file-transfer&target_serial=DEMO-001')).json()).tasks
     .find(task => task.kind === 'file-copy');
   assert.equal(copied.state, 'completed');
   assert.equal(copied.targets.length, 2);
   const expected = Buffer.from(('[    0.000000] Linux version 6.18.0-demo\n[    1.234000] mmc0: initialized\n').repeat(512));
   assert.equal(copied.result.sha256, require('node:crypto').createHash('sha256').update(expected).digest('hex'));
+  assert.equal(copied.progress.transfer.source.verified_bytes, expected.length);
+  assert.equal(copied.progress.transfer.destination.verified_bytes, expected.length);
+  await evaluate('document.querySelector("#ft-history").click()');
+  await until(() => evaluate(`document.querySelector('#ft-review-dialog').open &&
+    document.querySelector('#ft-review-list button')`), 'file transfer history from the transfer dialog');
+  await evaluate('document.querySelector("#ft-review-list button").click()');
+  await until(() => evaluate(`document.querySelector('#ft-review-record').textContent.includes(${JSON.stringify(copied.result.sha256)})`),
+    'copy receipt retains the verified digest');
+  assert.equal(await evaluate(`document.querySelector('#ft-review-record').textContent.includes('mmc0: initialized')`), false);
+  await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+  assert.equal(await evaluate(`(() => {
+    const receipt = document.querySelector('#ft-review-dialog');
+    return receipt.getBoundingClientRect().right <= window.innerWidth && receipt.scrollWidth <= receipt.clientWidth;
+  })()`), true, 'file transfer receipt fits a narrow viewport');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  await evaluate('document.querySelector("#ft-review-dialog").close()');
   await evaluate('document.querySelector("#ft-close").click()');
   // Start via the real UI, then reload the page and recover server-owned history.
   await evaluate('document.querySelector("#b-identify").click()');
@@ -490,6 +514,11 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#d-tasks").textContent.includes("/tmp/browser-copy.log")'), 'copy history after reload');
   await evaluate('document.querySelector(\'[data-key="demo-k3"]\').click()');
   await until(() => evaluate('document.querySelector("#d-tasks").textContent.includes("/tmp/browser-copy.log")'), 'copy visible under destination board');
+  await evaluate(`Array.from(document.querySelectorAll('#d-tasks button'))
+    .find(button => button.textContent.trim() === '查看传输记录').click()`);
+  await until(() => evaluate(`document.querySelector('#ft-review-record').textContent.includes(${JSON.stringify(copied.result.sha256)}) &&
+    document.querySelector('#ft-review-timeline').childElementCount > 1`), 'copy receipt recovered under the destination board');
+  await evaluate('document.querySelector("#ft-review-dialog").close()');
   await evaluate('document.querySelector("#b-records-close").click()');
   let requestedSizeSync = false;
   // Wait for the idle prompt and confirm terminal setup before sending UART

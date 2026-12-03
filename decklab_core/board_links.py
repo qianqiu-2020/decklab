@@ -22,6 +22,7 @@ class LinkAdapter(NamedTuple):
     observe: Callable[[LinkContext], dict]
     tasks: tuple[tuple[str, Callable[..., "ActionResult"]], ...] = ()
     open_session: Callable[..., "ActionResult"] | None = None
+    open_transfer: Callable | None = None
 
 
 def control_capabilities(manager, serial, actor):
@@ -139,6 +140,17 @@ def _flash(manager, device, payload, actor):
     return FlashActions(manager).start(payload, device, actor)
 
 
+def _preview_flash(manager, device, payload, actor):
+    from .flash_tasks import FlashActions
+    return FlashActions(manager).plan(payload, device, actor)
+
+
+def _ram_boot(manager, _device, payload, actor):
+    from .flash_tasks import FlashActions
+    from .ramboot_tasks import start
+    return start(FlashActions(manager), payload, actor)
+
+
 def _nor_backup(manager, device, payload, actor):
     from .flash_tasks import FlashActions
     return FlashActions(manager).backup(payload, device, actor)
@@ -149,12 +161,28 @@ def _open_adb(manager, device, payload, actor, **options):
     return open_terminal(manager, device, payload, actor, **options)
 
 
+def _serial_transfer(*args):
+    from .transfer_tasks import TransferPort
+    return TransferPort(*args)
+
+
+def _adb_transfer(*args):
+    from .transfer_tasks import CommandTransferPort
+    return CommandTransferPort(*args, channel='adb')
+
+
+def _ssh_transfer(*args):
+    from .transfer_tasks import CommandTransferPort
+    return CommandTransferPort(*args, channel='ssh')
+
+
 class LinkRegistry:
     """Resolve trusted station components once, before serving requests."""
     def __init__(self, adapters):
         self.adapters = tuple(adapters)
         self.tasks = {}
         self.sessions = {}
+        self.transfers = {}
         keys = set()
         for adapter in self.adapters:
             if adapter.key in keys:
@@ -166,16 +194,21 @@ class LinkRegistry:
                 self.tasks[name] = handler
             if adapter.open_session:
                 self.sessions[adapter.key + '-connect'] = adapter.open_session
+            if adapter.open_transfer:
+                self.transfers[adapter.key] = adapter.open_transfer
 
 
 # A connection grant is tied to this serial attachment. Board adapters always
 # require board scope, even when a new transport can supply a serial terminal.
-SERIAL_ATTACHMENT = LinkAdapter('serial', '串口', _serial, (('serial-command', _serial_command),))
+SERIAL_ATTACHMENT = LinkAdapter('serial', '串口', _serial, (('serial-command', _serial_command),),
+                                open_transfer=_serial_transfer)
 BOARD_LINK_ADAPTERS = LinkRegistry((
     SERIAL_ATTACHMENT,
-    LinkAdapter('adb', 'ADB', _adb, (('adb-command', _adb_command),), _open_adb),
-    LinkAdapter('fastboot', 'Fastboot', _fastboot, (('flash', _flash), ('nor-backup', _nor_backup))),
-    LinkAdapter('ssh', 'SSH', _ssh, (('ssh-command', _ssh_command),), open_ssh_terminal),
+    LinkAdapter('adb', 'ADB', _adb, (('adb-command', _adb_command),), _open_adb, _adb_transfer),
+    LinkAdapter('fastboot', 'Fastboot', _fastboot,
+                (('flash-preview', _preview_flash), ('flash', _flash),
+                 ('ram-boot', _ram_boot), ('nor-backup', _nor_backup))),
+    LinkAdapter('ssh', 'SSH', _ssh, (('ssh-command', _ssh_command),), open_ssh_terminal, _ssh_transfer),
     LinkAdapter('control', '板卡控制', _control),
 ))
 
@@ -186,6 +219,10 @@ def task_handler(kind):
 
 def session_opener(action):
     return BOARD_LINK_ADAPTERS.sessions.get(action)
+
+
+def file_transfer_port(channel):
+    return BOARD_LINK_ADAPTERS.transfers.get(channel) if isinstance(channel, str) else None
 
 
 def _python_links(ctx, serial_only):
