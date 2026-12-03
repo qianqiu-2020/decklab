@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -161,6 +162,21 @@ class NativeSerialRescueHelperTests(unittest.TestCase):
         self.assertFalse(reply.payload['recovered'])
         self.assertIn('Windows', reply.payload['note'])
         helper.assert_not_called()
+
+    def test_cached_web_waiting_on_operation_does_not_report_success(self):
+        task = {'id': '12' * 12, 'state': 'running'}
+        tasks = mock.Mock()
+        worker = mock.Mock()
+        tasks._lock = threading.Lock()
+        tasks._active = {task['id']: (None, worker)}
+        tasks.store.get.return_value = task
+        reply = native_serial_rescue._reply(tasks, task, False)
+        self.assertEqual(reply.status, 200)
+        self.assertFalse(reply.payload['ok'])
+        self.assertFalse(reply.payload['recovered'])
+        self.assertIn(task['id'], reply.payload['note'])
+        self.assertNotIn('status', reply.payload)
+        worker.join.assert_called_once_with(timeout=32)
 
     def test_only_guarded_full_acknowledgment_is_reported_as_rebound(self):
         target = serial_rescue.SerialRescueTarget('/dev/ttyUSB2', (8, 73, os.makedev(188, 2)),

@@ -114,8 +114,9 @@ def _reply(tasks, task, asynchronous):
         active[1].join(timeout=32)
     task = tasks.store.get(task['id'])
     if task['state'] in ('queued', 'running'):
-        return response(202, {'ok': True, 'task': task})
-    result = task.get('result') or {}
+        result = _receipt('unknown', '仍在确认原串口重连。任务编号 ' + task['id'])
+    else:
+        result = task.get('result') or {}
     if 'ok' not in result:
         status = 'unknown' if task.get('outcome') == 'unknown' else 'not-issued'
         result = _receipt(status, task.get('error') or '请查看原任务并核对串口状态')
