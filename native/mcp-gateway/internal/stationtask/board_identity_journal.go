@@ -24,6 +24,7 @@ type boardIdentityRequest struct {
 	ConflictResolution *boardConflictResolution `json:"conflict_resolution"`
 	SourceEvent        string                   `json:"source_event"`
 	ArchiveAlias       *boardArchiveAlias       `json:"archive_alias"`
+	SlotTaskID         string                   `json:"slot_task_id"`
 }
 
 type boardConflictResolution struct {
@@ -73,8 +74,11 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 	if req.ConnectionID != nil && (*req.ConnectionID == "" || utf8.RuneCountInString(*req.ConnectionID) > 80) {
 		return &QueueFailure{400, "invalid connection identity"}
 	}
+	if req.SlotTaskID != "" && (req.Action != "bind-slot-control" || !taskReceiptID.MatchString(req.SlotTaskID)) {
+		return &QueueFailure{400, "invalid slot identification task"}
+	}
 	switch req.Action {
-	case "bind", "promote":
+	case "bind", "promote", "bind-slot-control":
 		var identity struct {
 			Serial string `json:"serial"`
 		}
@@ -85,6 +89,10 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 		if req.Action == "promote" && (!validRegistrySerial(req.OldSerial) || req.OldSerial == req.Serial ||
 			req.Label != nil || req.ConflictResolution != nil) {
 			return &QueueFailure{400, "invalid board identity promotion"}
+		}
+		if req.Action == "bind-slot-control" && (req.SlotTaskID == "" || req.ConnectionID == nil ||
+			req.Path == "" || req.Device == "" || req.OldSerial != "" || req.ConflictResolution != nil || req.Label != nil) {
+			return &QueueFailure{400, "invalid slot identification task"}
 		}
 	case "touch", "mark-conflict":
 	case "attach-connection":
@@ -127,7 +135,7 @@ func validateBoardRename(req boardIdentityRequest) error {
 		return &QueueFailure{400, "pending- 和 unprovisioned- 前缀保留给待识别连接"}
 	}
 	if req.Device != "" || req.Info != nil || req.OldSerial != "" ||
-		req.ConflictResolution != nil || req.SourceEvent != "" || req.ArchiveAlias != nil ||
+		req.ConflictResolution != nil || req.SourceEvent != "" || req.ArchiveAlias != nil || req.SlotTaskID != "" ||
 		(req.ConnectionID != nil && (*req.ConnectionID == "" || utf8.RuneCountInString(*req.ConnectionID) > 80)) {
 		return &QueueFailure{400, "invalid board label request"}
 	}
@@ -421,6 +429,8 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 		switch req.Action {
 		case "bind":
 			reply.Board, err = upsertBoardIdentity(ctx, tx, req, now)
+		case "bind-slot-control":
+			reply.Board, err = bindSlotControl(ctx, tx, req, now)
 		case "rename":
 			reply.Board, err = renameBoardRegistry(ctx, tx, req, now)
 		case "rename-attachment":

@@ -170,7 +170,7 @@ func validControlPhase(phase string) bool {
 	switch phase {
 	case "checking-board-control-target", "preparing-board-controller", "sending-board-control",
 		"board-controller-acknowledged", "board-control-finished", "recording-existing-usb-targets", "checking-usb-identity",
-		"board-usb-identity-verified":
+		"board-usb-identity-verified", "reading-board-serial":
 		return true
 	default:
 		return false
@@ -281,6 +281,14 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
 					return false, err
 				}
+				baseline, err := controlDownloadBaseline(ctx, tx, "", nil)
+				if err != nil {
+					return false, err
+				}
+				if err := saveSlotControlEvidence(ctx, tx, req.TaskID, &slotControlEvidence{
+					IssuedAt: now, Baseline: baseline}); err != nil {
+					return false, err
+				}
 			} else {
 				if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline); err != nil {
 					return false, err
@@ -376,6 +384,9 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			}
 			if binding.Issued {
 				outcome, message = "unknown", "board control outcome unknown; inspect the original task and board before another action"
+				if binding.SlotControl != nil && before.Acknowledged {
+					message = "控制器已确认请求，但尚未核实 USB 与原串口的板卡身份，请查看原任务和读取回执"
+				}
 				if binding.Download != nil && binding.Download.Stopped && !binding.ControlCleanupFailed && before.Acknowledged {
 					release = true
 					outcome = stoppedControlDownloadOutcome(*binding.Download)

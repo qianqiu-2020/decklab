@@ -78,7 +78,8 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 			download := row.Kind == controlDownloadKind && operation.Download &&
 				(strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
 			slot := row.Kind == controlDownloadKind && operation.SlotControl &&
-				(strings.HasPrefix(hold.Resource, "control-slot:") || strings.HasPrefix(hold.Resource, "control-uart:"))
+				(strings.HasPrefix(hold.Resource, "control-slot:") || strings.HasPrefix(hold.Resource, "control-uart:") ||
+					strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
 			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot) {
 				return recoveryPlan{Action: "unready"}
 			}

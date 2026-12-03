@@ -165,7 +165,7 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
 
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
                      request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
-                     resolve_flash_target=False, case_run=None):
+                     resolve_flash_target=False, case_run=None, slot_control=None):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
@@ -175,7 +175,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             port = resources[0].removeprefix('board-test-usb:')
         elif kind not in ('serial-command', 'ssh-command', *BOARD_CONTROL_TASK_KINDS) or resources:
             raise TaskError('native serial task requires the board resource')
-        check_local_attachment(self.ownership.manager, serial, actor, client_id)
+        if slot_control is None:
+            check_local_attachment(self.ownership.manager, serial, actor, client_id)
         attachment = {'offline': True} if offline else {}
         if resolve_flash_target:
             attachment['resolve_flash_target'] = True
@@ -183,6 +184,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             attachment['remote'] = remote
         if case_run is not None:
             attachment['case_run'] = case_run
+        if slot_control is not None:
+            attachment['slot_control'] = slot_control
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
                                        connection_id=connection_id, request_id=request_id, input_digest=input_digest,
                                        active=active, limit=limit, closing=closing,

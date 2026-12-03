@@ -91,7 +91,12 @@ func (d controlDownloadBinding) valid() bool {
 
 func (binding boardTaskBinding) controlResources(serial, connection string) []string {
 	if binding.SlotControl != nil {
-		return binding.SlotControl.resources(connection)
+		resources := binding.SlotControl.resources(connection)
+		if binding.SlotEvidence != nil && binding.SlotEvidence.USB != nil {
+			usb := binding.SlotEvidence.USB
+			resources = append(resources, "flash-target:"+usb.TargetID, "flash-usb:local:"+usb.Endpoint)
+		}
+		return resources
 	}
 	resources := boardResources(serial, binding.USBPort)
 	if binding.Download == nil {

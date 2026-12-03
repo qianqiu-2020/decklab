@@ -390,7 +390,7 @@ class NativeRegistryOwner:
                         'flash request ID was already used with different input', 'board connection identity changed',
                         'task changed before dispatch', 'serial command input evidence changed',
                         'remote command input evidence changed',
-                        'operation changed or its worker has not stopped',
+                        'operation changed or its worker has not stopped', 'USB identity reader still requires recovery',
                         'task has no operation cleanup recovery', 'operation recovery resources changed',
                         'task recovery resources changed', 'fleet allocation deadline passed')
                     known_identity = (operation == 'board-identity' and status in (400, 409)

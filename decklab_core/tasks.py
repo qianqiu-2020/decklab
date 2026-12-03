@@ -1127,7 +1127,7 @@ class TaskManager:
     def start_board(self, kind, actor, client_id, serial, run, *, request_id, input_digest,
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False, offline=False, remote=None,
-                    resolve_flash_target=False, case_run=None):
+                    resolve_flash_target=False, case_run=None, slot_control=None):
         native = self.registry_owner is not None
         control = kind in BOARD_CONTROL_TASK_KINDS
         shell_case = kind == 'board-test' and case_run is not None
@@ -1147,10 +1147,12 @@ class TaskManager:
                 elif shell_case:
                     from .native_board_tasks import NativeShellCaseTaskStore
                     context_store = NativeShellCaseTaskStore(self.registry_owner, self.store)
-                case_fields = {'case_run': case_run} if shell_case else {}
+                native_fields = {'case_run': case_run} if shell_case else {}
+                if slot_control is not None:
+                    native_fields['slot_control'] = slot_control
                 task_id, replayed = self.store.accept_board(kind, actor, client_id, serial, connection_id, resources,
                     request_id, input_digest, len(self._active), self.max_active, self._closing,
-                    offline=offline, remote=remote, resolve_flash_target=resolve_flash_target, **case_fields)
+                    offline=offline, remote=remote, resolve_flash_target=resolve_flash_target, **native_fields)
                 if replayed:
                     return self.store.get(task_id)
             else:

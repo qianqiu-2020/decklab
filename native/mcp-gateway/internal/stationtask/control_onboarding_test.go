@@ -16,6 +16,11 @@ const pendingSlotComplete = `{"control":{"provider":"home-assistant","controller
 func setupPendingSlot(t *testing.T) (*sql.Conn, boardAdmission, string) {
 	t.Helper()
 	conn, req := boardJournalFixture(t)
+	for _, column := range []string{"generation TEXT", "document TEXT", "seen REAL", "present INTEGER"} {
+		if _, err := conn.ExecContext(t.Context(), "ALTER TABLE flash_targets ADD COLUMN "+column); err != nil {
+			t.Fatal(err)
+		}
+	}
 	previous := req.Serial
 	req.Kind, req.Serial, req.USBPort, req.Proof = controlDownloadKind, "", "", nil
 	req.ConnectionID = strings.Repeat("3", 24)

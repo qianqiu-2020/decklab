@@ -17,13 +17,14 @@ from .tasks import TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable, TaskCan
 
 
 class EEPROMTask:
-    def __init__(self, discovery, binding, actor, operation, field, value):
+    def __init__(self, discovery, binding, actor, operation='eeprom-read', field=None, value=None, *, link_probe=None):
         self.discovery, self.binding, self.actor = discovery, binding, actor
         self.owner, self.executor = discovery.registry_owner, discovery.executor
         self.operation, self.field, self.value = operation, field, value
         self.task_id = secrets.token_hex(12)
         self.generation = binding.target_generation
         self.workspace = None
+        self.link_probe = link_probe
         self.next_check = 0.0
 
     def call(self, action, **params):
@@ -75,7 +76,10 @@ class EEPROMTask:
             context.check()
             self.owner.flash_probe_checkpoint()
             writing = self.operation == 'eeprom-save'
-            read = self.save(check, event) if writing else self.read(check, event, workspace_ready)
+            if writing:
+                read, linked = self.save(check, event), None
+            else:
+                read, linked = self.read(check, event, workspace_ready)
             check(force=True)
             if (not isinstance(read, dict) or read.get('ok', True) is not True
                     or not isinstance(read.get('serial'), str) or not isinstance(read.get('mac'), str)
@@ -83,10 +87,17 @@ class EEPROMTask:
                 raise TaskError('EEPROM 回读未确认，请重新读取', 502)
             result = {key: read[key] for key in ('serial', 'mac', 'digest')}
             result['ok'] = True
+            evidence = {}
             if writing:
                 if read.get('verify_result') != 'verified':
                     raise TaskError('EEPROM 写入结果未确认', 502)
                 result['verify_result'] = 'verified'
+            if linked is not None:
+                selected, probed_serial = linked
+                if not read['serial'] or probed_serial not in (None, '', read['serial']):
+                    raise TaskError('最终下载连接的 EEPROM 身份不一致，未关联串口', 409)
+                evidence['observation'] = {'serial': read['serial'], 'device': selected,
+                                           'connection_id': self.link_probe.connection_id}
         except RegistryUnavailable:
             raise
         except (TaskCancelled, TaskError, OSError, TypeError, ValueError, KeyError) as error:
@@ -104,7 +115,7 @@ class EEPROMTask:
                 _cleanup_workspace(self.executor, self.workspace)
             return
         try:
-            self.call('finish', generation=self.generation, cleanup=True, result=result)
+            self.call('finish', generation=self.generation, cleanup=True, result=result, **evidence)
         except RegistryUnavailable:
             raise
         except TaskError as rejected:
@@ -118,7 +129,10 @@ class EEPROMTask:
         self.call('issue', generation=self.generation)
         check(force=True)
         binding = self.binding
-        probe = self.executor.discover(self.discovery.argv, probe=True, device=binding.device, check=check)
+        if self.link_probe is None:
+            probe = self.executor.discover(self.discovery.argv, probe=True, device=binding.device, check=check)
+        else:
+            probe = {'devices': [self.link_probe(binding, check)]}
         candidates = probe.get('devices') if isinstance(probe, dict) else None
         if (not isinstance(candidates, list) or len(candidates) != 1 or not isinstance(candidates[0], dict)
                 or _selector(candidates[0].get('device')) != binding.device):
@@ -130,9 +144,16 @@ class EEPROMTask:
             binding = self.prepare_reader(binding, candidate, check, event, workspace_ready)
         elif candidate.get('mode') != 'loader':
             raise TaskError('当前 USB 设备没有可读取 EEPROM 的下载加载器', 409)
+        linked = None
+        if self.link_probe is not None:
+            verified = self.link_probe(binding, check)
+            if verified.get('mode') != 'loader' or not isinstance(verified.get('identity', {}), dict):
+                raise TaskError('无法核实最终 USB 加载器的串口回显', 409)
+            self.link_probe.record_verified()
+            linked = binding.device, verified.get('identity', {}).get('eeprom-serial')
         event({'event': 'phase', 'phase': 'reading-eeprom'})
         check(force=True)
-        return self.executor.board_eeprom(binding, None, None, None, check, on_event=event)
+        return self.executor.board_eeprom(binding, None, None, None, check, on_event=event), linked
 
     def prepare_reader(self, binding, candidate, check, event, workspace_ready):
         profile = binding.profile_data

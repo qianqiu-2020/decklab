@@ -145,6 +145,9 @@ class NativeBoardCatalogue:
         return self._bind('bind', info, path, dev, label=label, connection_id=connection_id,
                           conflict_resolution=conflict_resolution)
 
+    def bind_slot_control(self, info, path, dev, connection_id, task_id):
+        return self._bind('bind-slot-control', info, path, dev, connection_id=connection_id, slot_task_id=task_id)
+
     def promote_eeprom_identity(self, old_serial, info, path, dev, connection_id=None):
         return self._bind('promote', info, path, dev, old_serial=old_serial, connection_id=connection_id)
 

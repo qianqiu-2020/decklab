@@ -118,6 +118,18 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 			if len(plan.Resources) != len(expected) {
 				return false, unready
 			}
+			if operation.SlotControl && binding.SlotEvidence != nil && binding.SlotEvidence.Reader != "" {
+				reader := binding.SlotEvidence.Reader
+				var incomplete bool
+				err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=? AND state IN ('queued','running'))
+					OR EXISTS(SELECT 1 FROM flash_resource_holds WHERE task_id=?)`, reader, reader).Scan(&incomplete)
+				if err != nil {
+					return false, err
+				}
+				if incomplete {
+					return false, &QueueFailure{409, "USB identity reader still requires recovery"}
+				}
+			}
 			for _, resource := range expected {
 				if !slices.Contains(plan.Resources, resource) {
 					return false, unready

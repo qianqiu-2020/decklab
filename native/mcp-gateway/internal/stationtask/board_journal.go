@@ -94,6 +94,7 @@ type boardTaskBinding struct {
 	CaseRun              *shellCaseRunBinding    `json:"case_run,omitempty"`
 	RecoveryRequired     bool                    `json:"recovery_required,omitempty"`
 	SlotControl          *slotControlAdmission   `json:"slot_control,omitempty"`
+	SlotEvidence         *slotControlEvidence    `json:"slot_evidence,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -119,9 +120,10 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 		return serial == "" && kind == controlDownloadKind && binding.SlotControl.valid() &&
 			requestIDPattern.MatchString(binding.Attempt) && binding.LeaseID == "" && binding.LeaseRevision == 0 &&
 			binding.Remote == nil && binding.CaseRun == nil && binding.InputArtifact == "" &&
-			binding.USBPort == "" && !binding.Offline && !binding.ResolveDownload && binding.Download == nil
+			binding.USBPort == "" && !binding.Offline && !binding.ResolveDownload && binding.Download == nil &&
+			(binding.SlotEvidence == nil || binding.Issued && binding.SlotEvidence.valid())
 	}
-	if serial == "" {
+	if serial == "" || binding.SlotEvidence != nil {
 		return false
 	}
 	leaseBound := boardLeaseID.MatchString(binding.LeaseID) && binding.LeaseRevision > 0

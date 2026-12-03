@@ -404,7 +404,7 @@ class Manager:
             info.update(selected)
             self.board_registry.record_identification(serial, 'identified', device.by_path)
 
-    def _bind_identity_archive(self, device, selected, previous_board, promotion_record, resolution=None):
+    def _bind_identity_archive(self, device, selected, previous_board, promotion_record, resolution=None, *, slot_task=None):
         """Commit identity and relocate all live log writers under stable ownership."""
         serial = selected['serial']
         previous_record = self.board_registry.get(serial)
@@ -453,6 +453,9 @@ class Manager:
                         record = self.board_registry.promote_eeprom_identity(
                             promotion_record['serial'], selected, device.by_path, device.dev,
                             connection_id=device.connection_id)
+                    elif slot_task is not None:
+                        record = self.board_registry.bind_slot_control(
+                            selected, device.by_path, device.dev, device.connection_id, slot_task)
                     else:
                         bind_options = {'connection_id': device.connection_id}
                         if resolution is not None:
@@ -467,7 +470,7 @@ class Manager:
                     finish_staged(staged, sources)
                 return board
 
-    def bind_linked_console(self, device, serial, connection_id):
+    def bind_linked_console(self, device, serial, connection_id, *, slot_task=None):
         """Bind an unidentified console that echoed this USB board's link nonce.
 
         The serial itself comes from the USB side (EEPROM or Fastboot); the
@@ -489,14 +492,15 @@ class Manager:
             selected['serial'] = serial
             if not (record and record['info'].get('serial_source') in CONFIRMED_IDENTITY_SOURCES):
                 selected.update(serial_source='usb-link', identity_status='confirmed')
-            board = self._bind_identity_archive(device, selected, previous_board, None)
+            board = self._bind_identity_archive(device, selected, previous_board, None, slot_task=slot_task)
             self.boards[serial] = board
             self.armed_paths.pop(device.by_path, None)
             device.auto_identify = False
             device.identity_association = None
             device.identity_candidate_serial = ''
             device.identity_error = ''
-            self.board_registry.record_identification(serial, 'identified-usb-link', device.by_path)
+            if slot_task is None:
+                self.board_registry.record_identification(serial, 'identified-usb-link', device.by_path)
             return board
 
     def rename(self, device, label, connection_id=None, expected_serial=None):

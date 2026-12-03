@@ -124,7 +124,8 @@ class ControlSlots:
         op = payload.get('action', 'list')
         owner = self._registry()
         if owner is not None and op == 'identify-slot':
-            raise TaskError('当前工位运行模式不支持通过槽位触发识别。请先按串口或 USB 识别板卡，再保存接线。', 503)
+            from .native_slot_control import start
+            return start(self, payload)
         snapshot = self.settings.snapshot(secrets=True)
         document = snapshot['configuration']['documents'].get('hardware', {})
         connections = document.get('home_assistant', {})

@@ -25,6 +25,7 @@ var flashEEPROMReadRequired = &QueueFailure{409, "read this USB port's current E
 var flashEEPROMMAC = regexp.MustCompile(`^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`)
 
 type flashEEPROMBinding struct {
+	Parent           string              `json:"parent_task_id,omitempty"`
 	Marker           string              `json:"native_eeprom"`
 	Operation        string              `json:"operation"`
 	Target           string              `json:"target_id"`
@@ -60,7 +61,8 @@ func (d flashEEPROMBinding) saving() bool {
 func (d flashEEPROMBinding) valid(id string) bool {
 	if d.Marker != flashEEPROMMarker || d.Attempt != id || !taskReceiptID.MatchString(d.Target) ||
 		!taskReceiptID.MatchString(d.Generation) || !validFlashPrepareEndpoint(d.Endpoint) ||
-		!desktopDigest.MatchString(d.Fingerprint) || d.AcceptedAt <= 0 {
+		!desktopDigest.MatchString(d.Fingerprint) || d.AcceptedAt <= 0 ||
+		d.Parent != "" && (d.saving() || !taskReceiptID.MatchString(d.Parent)) {
 		return false
 	}
 	if d.saving() {
@@ -190,8 +192,17 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 			return flashPrepareReply{}, flashProbeHeld
 		}
 	}
+	if req.ParentTaskID != "" {
+		if req.EEPROMOperation != flashEEPROMRead {
+			return flashPrepareReply{}, flashEEPROMInvalid
+		}
+		if err := prepareSlotEEPROM(ctx, tx, req); err != nil {
+			return flashPrepareReply{}, err
+		}
+	}
 	d := flashEEPROMBinding{Marker: flashEEPROMMarker, Operation: req.EEPROMOperation, Target: req.TargetID,
-		Generation: req.Generation, Endpoint: endpoint, Fingerprint: digest, Attempt: req.TaskID, AcceptedAt: now, Cleanup: true}
+		Generation: req.Generation, Endpoint: endpoint, Fingerprint: digest, Attempt: req.TaskID, AcceptedAt: now,
+		Cleanup: true, Parent: req.ParentTaskID}
 	if d.saving() {
 		d.FlashEEPROMChange, err = selectFlashEEPROMChange(ctx, tx, d, req)
 		if err != nil {
@@ -568,6 +579,11 @@ func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, re
 		result["operation"], result["target_id"], result["target_generation"], result["usb"] = d.Operation, d.Target, generation, device
 		result["ok"], result["serial"], result["mac"], result["digest"] = true, *data.Serial, *data.MAC, data.Digest
 		result["_task_outcome"], phase = "observed", "eeprom-read-completed"
+		if d.Parent != "" {
+			if err := finishSlotEEPROM(ctx, tx, d, req.Observation, *data.Serial); err != nil {
+				return err
+			}
+		}
 	}
 	return storeFlashEEPROMResult(ctx, tx, d, req, result, state, phase, req.Cleanup, now)
 }
@@ -658,7 +674,8 @@ func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareReque
 		return flashPrepareReply{}, flashEEPROMInvalid
 	}
 	if len(req.Error) > 2048 || len(req.ClientID) > 80 || len(req.Observation) > 8192 ||
-		len(req.Result) > 8192 || len(req.Event) > 8192 || req.Serial != "" || req.Proof != nil {
+		len(req.Result) > 8192 || len(req.Event) > 8192 || req.Serial != "" || req.Proof != nil ||
+		(req.ParentTaskID != "" && (req.Action != "accept" || !taskReceiptID.MatchString(req.ParentTaskID))) {
 		return flashPrepareReply{}, flashEEPROMInvalid
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashPrepareReply, error) {
