@@ -1,5 +1,6 @@
 """MCP worker lifecycle and public single-port access; no real serial devices."""
 import asyncio
+import importlib.util
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -38,6 +39,23 @@ class IsolatedMCPHostTestCase(unittest.TestCase):
 
 
 class MCPHostTests(IsolatedMCPHostTestCase):
+    def test_web_component_still_resolves_the_installed_worker(self):
+        from decklab_core import mcp_host
+
+        copied = self.directory / 'web-component' / 'decklab_core' / 'mcp_host.py'
+        copied.parent.mkdir(parents=True)
+        shutil.copyfile(mcp_host.__file__, copied)
+        spec = importlib.util.spec_from_file_location('decklab_core.component_mcp_host_fixture', copied)
+        mounted = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mounted)
+
+        self.assertNotEqual(mounted.CODE_ROOT, copied.parents[1])
+        self.assertEqual(mounted.CODE_ROOT, mcp_host.CODE_ROOT)
+        worker = mcp_host.CODE_ROOT / 'decklab-mcp-gateway'
+        with mock.patch.object(mounted.native_binary, 'bundled_gateway', return_value=worker) as resolve:
+            self.assertEqual(mounted.MCPHost('http://127.0.0.1:9')._native_gateway(), worker)
+        resolve.assert_called_once_with(mcp_host.CODE_ROOT)
+
     def test_background_failure_is_shared_by_first_callers(self):
         release = self.directory / 'finish-startup'
         program = ('import pathlib,sys,time\n'

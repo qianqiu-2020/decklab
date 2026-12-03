@@ -18,11 +18,12 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from . import native_binary
 from .config import BASE
-from .native_binary import bundled_gateway
 
 
-CODE_ROOT = Path(__file__).resolve().parents[1]
+# The Web component can replace this module, while station binaries stay in the installation.
+CODE_ROOT = Path(native_binary.__file__).resolve().parents[1]
 LOG_LIMIT = 64 * 1024
 LOG_LINE_LIMIT = 8192
 
@@ -186,7 +187,7 @@ class MCPHost:
         frozen = getattr(sys, 'frozen', False)
         if not frozen and os.environ.get('DECKLAB_MCP_PYTHON'):
             return None
-        candidate = bundled_gateway(CODE_ROOT)
+        candidate = native_binary.bundled_gateway(CODE_ROOT)
         if candidate is not None:
             return candidate
         if frozen or (CODE_ROOT / 'release-edition.txt').is_file():
