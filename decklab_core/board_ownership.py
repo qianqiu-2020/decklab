@@ -101,6 +101,10 @@ class BoardInputOwnership:
         finally:
             self.local.context = previous
 
+    def matches_scope(self, actor, client_id):
+        context = getattr(self.local, 'context', None)
+        return context is not None and context[:2] == (actor, client_id)
+
     def wrap_runner(self, run, actor, client_id):
         captured = getattr(self.local, 'context', None)
         proof = captured[2] if captured else None

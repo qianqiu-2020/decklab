@@ -104,7 +104,9 @@ class SerialTransactions:
         client_id = self.client_id if client_id is None else client_id
         from .board_ownership import ownership_for
         board_owner = ownership_for(getattr(self.device, 'manager', None))
-        if board_owner is not None:
+        # The maintenance guard already checked the authenticated request's lease.
+        # A caller supplying a different actor or client requires its own check.
+        if board_owner is not None and not board_owner.matches_scope(actor, client_id):
             board_owner.check(self.device.serial, actor, client_id)
         if not include_uart:
             return

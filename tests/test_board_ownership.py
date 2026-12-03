@@ -88,6 +88,15 @@ class BoardOwnershipTests(unittest.TestCase):
         with self.assertRaisesRegex(TransactionError, '等待恢复'):
             self.owner.check('BOARD-A')
 
+    def test_serial_ownership_reuses_maintenance_check_for_the_same_principal(self):
+        proof = self.owner.claim('BOARD-A', 'web', 'browser-one')['execution_lease']
+        with self.owner.scope('web', 'browser-one', proof):
+            with mock.patch.object(self.owner, 'check', wraps=self.owner.check) as check:
+                self.device.transactions.check_owner('web', 'browser-one')
+                check.assert_called_once_with('BOARD-A')
+            with self.assertRaises(TransactionError):
+                self.device.transactions.check_owner('web', 'browser-two')
+
     def test_platform_tracker_allows_execution_claim_and_fences_second_plan(self):
         from decklab_core.board_maintenance import maintenance_for
         from decklab_core.tasks import TaskError
