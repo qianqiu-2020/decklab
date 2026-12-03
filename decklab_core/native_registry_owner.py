@@ -19,6 +19,7 @@ GUARDED_VERSION = 2
 MAX_REQUEST = 8192
 MAX_BOARD_STATE = 72 << 10
 MAX_FLASH_OBSERVATION = 128 << 10
+MAX_FLASH_PROBE = 1 << 20
 MAX_REPLY = (20 << 20) + 1
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
@@ -60,6 +61,16 @@ _FLASH_OBSERVATION_ERRORS = {
           'flashing discovery returned an invalid USB selector',
           'invalid flashing discovery attachment plan',
           'flashing discovery attachment plan conflicts with stored identity'),
+}
+_FLASH_PROBE_ERRORS = {
+    400: ('invalid USB capability probe request', 'invalid USB capability record'),
+    403: ('only a human operator can confirm flash recovery',),
+    404: ('flash board is not registered',),
+    409: ('flash USB target generation or identity changed',
+          'conflicting USB board identity; resolve the duplicate before probing',
+          'task has no native USB capability probe', 'task has no USB capability probe recovery',
+          'confirm that the original flashing process has stopped and provide a reason'),
+    423: ('board or flash endpoint is reserved by another operation', *_BOARD_DENIALS),
 }
 
 
@@ -263,7 +274,8 @@ class NativeRegistryOwner:
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
         limit = {'board-state': MAX_BOARD_STATE, 'board-identity': MAX_BOARD_STATE,
-                 'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION}.get(request['operation'], MAX_REQUEST)
+                 'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
+                 'flash-probe': MAX_FLASH_PROBE}.get(request['operation'], MAX_REQUEST)
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -303,6 +315,8 @@ class NativeRegistryOwner:
                 if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-observation' and reply.get('detail') in _FLASH_OBSERVATION_ERRORS.get(status, ()):
+                    raise TaskError(reply['detail'], status)
+                if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
                                                     'accept-desktop', 'desktop-state', 'accept-transfer', 'transfer-state'):
@@ -357,6 +371,10 @@ class NativeRegistryOwner:
                     self._abort()
                 elif operation == 'flash-observation' and mutates and not self._flash_snapshot_ack(reply, params):
                     self._abort()
+                elif operation == 'flash-probe' and mutates:
+                    probe = reply.get('flash_probe')
+                    if not isinstance(probe, dict) or probe.keys() != {'changed'} or probe['changed'] is not True:
+                        self._abort()
                 return reply
             except TaskError as error:
                 if isinstance(error, RegistryUnavailable) and mutates:
@@ -515,6 +533,27 @@ class NativeRegistryOwner:
                     and isinstance(reply['targets'], list) and all(map(self._flash_row, reply['targets']))):
                 return reply['targets']
         raise _unavailable()
+
+    def flash_probe(self, action, **params):
+        self._require_board_runtime()
+        reply = self._call('flash-probe', dict(params, action=action), mutates=action != 'holds').get('flash_probe')
+        if action != 'holds':
+            return
+        holds = reply.get('holds') if isinstance(reply, dict) else None
+        if not isinstance(holds, list) or any(
+                not isinstance(row, dict) or row.keys() != {'resource', 'task_id', 'state', 'updated'}
+                or row['resource'] != 'flash-target:' + params['target_id']
+                or not isinstance(row['task_id'], str) or not TASK_ID.fullmatch(row['task_id'])
+                or row['state'] not in ('active', 'recovery') or type(row['updated']) not in (int, float)
+                for row in holds):
+            raise _unavailable()
+        return holds
+
+    def flash_probe_checkpoint(self):
+        proc = self._proc
+        if (self._closed or proc is None or proc.poll() is not None
+                or not self._station_held() or not self._same_registry()):
+            raise _unavailable()
 
     @staticmethod
     def _flash_snapshot_ack(reply, params):

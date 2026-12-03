@@ -536,12 +536,20 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			release    bool
 		}
 		var pending []recovery
+		var interruptedProbes []string
 		for rows.Next() {
 			var id string
 			row := request{Event: "restart"}
 			var saved, metadata, serial sql.NullString
 			if err := rows.Scan(&id, &row.Kind, &row.State, &saved, &metadata, &serial); err != nil {
 				return 0, err
+			}
+			if row.Kind == flashProbeKind && metadata.Valid {
+				var probe flashProbeDetails
+				if json.Unmarshal([]byte(metadata.String), &probe) == nil && probe.valid(id) {
+					interruptedProbes = append(interruptedProbes, id)
+					continue
+				}
 			}
 			var binding boardTaskBinding
 			stationTask := desktopEnabled && (row.Kind == desktopTaskKind || transferTaskKind(row.Kind))
@@ -578,6 +586,26 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			return 0, err
 		}
 		now := desktopJournalTime()
+		for _, id := range interruptedProbes {
+			probe, state, _, err := probeTaskState(ctx, tx, id)
+			if err != nil {
+				return 0, err
+			}
+			if state != "running" || probe.Phase != "inspection-pending" && probe.Phase != "inspection-issued" {
+				return 0, &QueueFailure{409, "other unfinished tasks require the original registry owner"}
+			}
+			if err := validateProbeHolds(ctx, tx, id, probe, "active"); err != nil {
+				return 0, err
+			}
+			cleanup := probe.Phase == "inspection-pending"
+			outcome := "unknown"
+			if cleanup {
+				outcome = "not-issued"
+			}
+			if err := terminalFlashProbe(ctx, tx, id, probe, "interrupted", outcome, interruptedReason, cleanup, now); err != nil {
+				return 0, err
+			}
+		}
 		for _, row := range pending {
 			if _, err := tx.ExecContext(ctx, "UPDATE tasks SET state='interrupted',result=?,updated=?,error=? WHERE id=?",
 				row.result, now, interruptedReason, row.id); err != nil {
@@ -597,6 +625,6 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
-		return len(pending), nil
+		return len(pending) + len(interruptedProbes), nil
 	})
 }

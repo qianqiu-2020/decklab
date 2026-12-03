@@ -18,6 +18,7 @@ const RegistryProtocolVersion = 1
 const MaxRegistryRequestBytes = 8192
 const MaxBoardRegistryRequestBytes = 73728
 const maxFlashObservationRequestBytes = 128 << 10
+const maxFlashProbeRequestBytes = 1 << 20
 const registryRequestTimeout = 8 * time.Second
 
 var errRegistryFrame = errors.New("invalid registry request frame")
@@ -58,6 +59,7 @@ type registryReply struct {
 	Usage            *boardUsageReply        `json:"board_usage,omitempty"`
 	Login            *boardSSHLogin          `json:"board_ssh_login,omitempty"`
 	FlashObservation *flashObservationReply  `json:"flash_observation,omitempty"`
+	FlashProbe       *flashProbeReply        `json:"flash_probe,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -90,6 +92,7 @@ type boardRegistryHandlers struct {
 	boardLogin     func(context.Context, string) (*boardSSHLogin, error)
 	usage          func(context.Context, boardUsageRequest) (boardUsageReply, error)
 	observeFlash   func(context.Context, flashObservationRequest) (flashObservationReply, error)
+	probeFlash     func(context.Context, flashProbeRequest) (flashProbeReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -190,6 +193,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			observeFlash: func(ctx context.Context, request flashObservationRequest) (flashObservationReply, error) {
 				return observeFlashRegistry(ctx, conn, request)
 			},
+			probeFlash: func(ctx context.Context, request flashProbeRequest) (flashProbeReply, error) {
+				return flashProbeJournal(ctx, conn, request)
+			},
 		}
 	}
 	if desktopEnabled && boardEnabled {
@@ -225,6 +231,18 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 		case transferTaskKind(kind) && desktopEnabled && boardEnabled:
 		case kind == adbBoardTask && boardEnabled:
 			if err := verifyBoardQueueTask(ctx, conn, request.TaskID); err != nil {
+				return false, err
+			}
+		case kind == flashProbeKind && boardEnabled && request.Operation == "cancel":
+			var document string
+			err := conn.QueryRowContext(ctx, "SELECT document FROM flash_details WHERE task_id=?", request.TaskID).
+				Scan(&document)
+			var probe flashProbeDetails
+			if errors.Is(err, sql.ErrNoRows) || err == nil && (json.Unmarshal([]byte(document), &probe) != nil ||
+				!probe.valid(request.TaskID)) {
+				return false, &QueueFailure{404, "task not found"}
+			}
+			if err != nil {
 				return false, err
 			}
 		default:
@@ -269,7 +287,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 	board *boardRegistryHandlers, recoverOperation func(context.Context, manualRecoveryRequest) (bool, error)) error {
 	frameLimit := MaxRegistryRequestBytes
 	if board != nil {
-		frameLimit = maxFlashObservationRequestBytes
+		frameLimit = maxFlashProbeRequestBytes
 	}
 	reader := bufio.NewReaderSize(input, frameLimit)
 	var previous uint64
@@ -292,6 +310,8 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
+			case "flash-probe":
+				requestLimit = maxFlashProbeRequestBytes
 			}
 		}
 		if err != nil || header.Sequence <= previous || len(line) > requestLimit {
@@ -351,6 +371,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	switch header.Operation {
+	case "flash-probe":
+		var request struct {
+			registryHeader
+			flashProbeRequest
+		}
+		if board == nil || board.probeFlash == nil || decoder.Decode(&request) != nil {
+			return reply, nil
+		}
+		result, err := board.probeFlash(ctx, request.flashProbeRequest)
+		if err == nil {
+			reply.FlashProbe = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "flash-observation":
 		var request struct {
 			registryHeader
@@ -699,7 +732,8 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 	if err != nil || len(frame)+1 > MaxReceiptBytes {
 		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil ||
 			reply.Artifact != nil && reply.Artifact.Mutation ||
-			reply.FlashObservation != nil && reply.FlashObservation.Seen != nil {
+			reply.FlashObservation != nil && reply.FlashObservation.Seen != nil ||
+			reply.FlashProbe != nil && reply.FlashProbe.Changed != nil {
 			return errors.New("cannot acknowledge registry transition")
 		}
 		failure := readFailure(503, "task receipt unavailable")

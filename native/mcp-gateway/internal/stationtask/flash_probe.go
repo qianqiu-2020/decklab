@@ -1,0 +1,445 @@
+package stationtask
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+)
+
+const flashProbeKind = "flash-inspect"
+const flashProbeMarker = "native-usb-capability-v1"
+
+type flashProbeRequest struct {
+	Action       string           `json:"action"`
+	TaskID       string           `json:"task_id"`
+	Actor        string           `json:"actor"`
+	ClientID     string           `json:"client_id"`
+	TargetID     string           `json:"target_id"`
+	Generation   string           `json:"generation"`
+	Serial       string           `json:"serial"`
+	Proof        *boardLeaseProof `json:"proof"`
+	Cleanup      bool             `json:"cleanup"`
+	Cancelled    bool             `json:"cancelled"`
+	Document     json.RawMessage  `json:"document"`
+	Error        string           `json:"error"`
+	Attempt      string           `json:"attempt_id"`
+	Stopped      bool             `json:"stopped"`
+	WorkerActive bool             `json:"worker_active"`
+	Reason       string           `json:"reason"`
+}
+
+type flashProbeDetails struct {
+	Marker     string              `json:"native_probe"`
+	TargetID   string              `json:"target_id"`
+	Generation string              `json:"target_generation"`
+	Serial     string              `json:"board_serial"`
+	Endpoint   string              `json:"usb_endpoint"`
+	Attempt    string              `json:"attempt_id"`
+	Phase      string              `json:"phase"`
+	Write      string              `json:"write_result"`
+	Verify     string              `json:"verify_result"`
+	Boot       string              `json:"boot_result"`
+	Cleanup    bool                `json:"cleanup_confirmed"`
+	Recovery   bool                `json:"recovery_required"`
+	Recovered  *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
+}
+
+type flashProbeRecovery struct {
+	Attempt string  `json:"attempt_id"`
+	Actor   string  `json:"actor"`
+	Reason  string  `json:"reason"`
+	At      float64 `json:"confirmed_at"`
+	Stopped bool    `json:"process_stopped_confirmed"`
+}
+
+type flashProbeHold struct {
+	Resource string  `json:"resource"`
+	TaskID   string  `json:"task_id"`
+	State    string  `json:"state"`
+	Updated  float64 `json:"updated"`
+}
+
+type flashProbeReply struct {
+	Changed *bool             `json:"changed,omitempty"`
+	Holds   *[]flashProbeHold `json:"holds,omitempty"`
+}
+
+var flashProbeStale = &QueueFailure{409, "flash USB target generation or identity changed"}
+var flashProbeHeld = &QueueFailure{423, "board or flash endpoint is reserved by another operation"}
+
+func flashProbeResources(d flashProbeDetails) []string {
+	return []string{"board:" + d.Serial, "flash-target:" + d.TargetID, "flash-usb:local:" + d.Endpoint}
+}
+
+func (d flashProbeDetails) valid(taskID string) bool {
+	return d.Marker == flashProbeMarker && taskReceiptID.MatchString(d.TargetID) &&
+		taskReceiptID.MatchString(d.Generation) && d.Attempt == taskID && validRegistrySerial(d.Serial) &&
+		strings.Contains(d.Endpoint, ".") && len(d.Endpoint) <= 65 &&
+		!strings.ContainsFunc(d.Endpoint, func(ch rune) bool { return ch != '.' && (ch < '0' || ch > '9') })
+}
+
+func (d flashProbeDetails) matches(req flashProbeRequest) bool {
+	return d.TargetID == req.TargetID && d.Generation == req.Generation && d.Serial == req.Serial
+}
+
+func probeSelectedTarget(ctx context.Context, tx *sql.Tx, req flashProbeRequest) (flashObservationRow, string, error) {
+	var row flashObservationRow
+	err := row.scan(tx.QueryRowContext(ctx, "SELECT "+flashObservedColumns+" FROM flash_targets f WHERE f.id=?", req.TargetID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, "", flashProbeStale
+	}
+	if err != nil {
+		return row, "", err
+	}
+	var data struct {
+		Device     json.RawMessage `json:"device"`
+		Endpoint   string          `json:"endpoint"`
+		Superseded string          `json:"superseded_by"`
+	}
+	if err := json.Unmarshal(row.Document, &data); err != nil {
+		return row, "", err
+	}
+	// The legacy JSON encoder escapes Unicode before hashing. Validate the
+	// normalized device and original path but keep its stored fingerprint.
+	observed, err := normalizeObservedFlashDevice(flashObservation{Selector: string(data.Device)})
+	if err != nil || observed.Endpoint != data.Endpoint || !row.Present || data.Superseded != "" ||
+		row.Generation != req.Generation || row.Serial == nil || *row.Serial != req.Serial {
+		return row, "", flashProbeStale
+	}
+	return row, data.Endpoint, nil
+}
+
+func permitProbeBoard(ctx context.Context, tx *sql.Tx, req flashProbeRequest, now float64) error {
+	var known, conflict bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?),
+		EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?) OR
+		(SELECT count(*) FROM flash_targets WHERE present=1 AND serial=? AND
+		coalesce(json_extract(document,'$.superseded_by'),'')='')>1`,
+		req.Serial, req.Serial, req.Serial).Scan(&known, &conflict); err != nil {
+		return err
+	}
+	if !known {
+		return &QueueFailure{404, "flash board is not registered"}
+	}
+	if conflict {
+		return &QueueFailure{409, "conflicting USB board identity; resolve the duplicate before probing"}
+	}
+	owner, _, err := readBoardLease(ctx, tx, req.Serial, now)
+	if err != nil {
+		return err
+	}
+	if req.Proof == nil && (owner == nil || owner.State == "released") {
+		return nil
+	}
+	return requireBoardLease(ctx, tx, req.Serial, req.Actor, req.ClientID, req.Proof, now)
+}
+
+func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, now float64) error {
+	_, endpoint, err := probeSelectedTarget(ctx, tx, req)
+	if err != nil {
+		return err
+	}
+	if err := permitProbeBoard(ctx, tx, req, now); err != nil {
+		return err
+	}
+	if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+		return err
+	}
+	var busy bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM flash_resource_holds WHERE resource IN (?,?,?))`,
+		"flash-target:"+req.TargetID, "flash-usb:local:"+endpoint,
+		"board-test-usb:"+strings.Replace(endpoint, ".", "-", 1)).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return flashProbeHeld
+	}
+	details := flashProbeDetails{Marker: flashProbeMarker, TargetID: req.TargetID, Generation: req.Generation,
+		Serial: req.Serial, Endpoint: endpoint, Attempt: req.TaskID, Phase: "inspection-pending",
+		Write: "not-started", Verify: "not-started", Boot: "not-requested", Cleanup: true}
+	encoded, err := json.Marshal(details)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(encoded)
+	for _, statement := range []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO tasks VALUES(?,'flash-inspect',?,?,'running','{"phase":"inspection-pending"}',
+			'{"_task_outcome":"not-issued","cleanup_confirmed":true}','',?,?,0)`, []any{req.TaskID, req.Actor, req.ClientID, now, now}},
+		{"INSERT INTO task_flash_targets VALUES(?,?,?)", []any{req.TaskID, req.TargetID, req.Generation}},
+		{"INSERT INTO task_board_targets VALUES(?,?)", []any{req.TaskID, req.Serial}},
+		{"INSERT INTO flash_requests VALUES(?,?,?,?)", []any{req.Actor, "inspect-" + req.TaskID, hex.EncodeToString(digest[:]), req.TaskID}},
+		{"INSERT INTO flash_details VALUES(?,?,0)", []any{req.TaskID, string(encoded)}},
+	} {
+		if _, err := tx.ExecContext(ctx, statement.query, statement.args...); err != nil {
+			return err
+		}
+	}
+	for _, resource := range flashProbeResources(details) {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)",
+			resource, req.TaskID, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateProbeHolds(ctx context.Context, tx *sql.Tx, id string, details flashProbeDetails, state string) error {
+	holds, err := manualRecoveryHolds(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	expected := flashProbeResources(details)
+	if len(holds) != len(expected) {
+		return flashProbeHeld
+	}
+	for _, hold := range holds {
+		if hold.State != state || !slices.Contains(expected, hold.Resource) {
+			return flashProbeHeld
+		}
+	}
+	return nil
+}
+
+func probeTaskState(ctx context.Context, tx *sql.Tx, id string) (flashProbeDetails, string, string, error) {
+	var d flashProbeDetails
+	var state, actor, document string
+	err := tx.QueryRowContext(ctx, `SELECT t.state,t.actor,d.document FROM tasks t JOIN flash_details d ON t.id=d.task_id
+		WHERE t.id=? AND t.kind='flash-inspect'`, id).Scan(&state, &actor, &document)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, "", "", &QueueFailure{404, "task not found"}
+	}
+	if err != nil {
+		return d, "", "", err
+	}
+	if json.Unmarshal([]byte(document), &d) != nil || !d.valid(id) {
+		return d, "", "", &QueueFailure{409, "task has no native USB capability probe"}
+	}
+	var matches bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM task_flash_targets WHERE task_id=? AND target_id=? AND generation=?)
+		AND EXISTS(SELECT 1 FROM task_board_targets WHERE task_id=? AND serial=?)`,
+		id, d.TargetID, d.Generation, id, d.Serial).Scan(&matches); err != nil {
+		return d, "", "", err
+	}
+	if !matches {
+		return d, "", "", flashProbeStale
+	}
+	return d, state, actor, nil
+}
+
+func issueFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, now float64) error {
+	if d.Phase != "inspection-pending" {
+		return flashProbeStale
+	}
+	if _, endpoint, err := probeSelectedTarget(ctx, tx, req); err != nil || endpoint != d.Endpoint {
+		if err != nil {
+			return err
+		}
+		return flashProbeStale
+	}
+	if err := permitProbeBoard(ctx, tx, req, now); err != nil {
+		return err
+	}
+	var cancelled bool
+	if err := tx.QueryRowContext(ctx, "SELECT cancel_requested FROM tasks WHERE id=?", req.TaskID).
+		Scan(&cancelled); err != nil {
+		return err
+	}
+	if cancelled {
+		return &QueueFailure{409, "task cancelled"}
+	}
+	d.Phase, d.Cleanup = "inspection-issued", false
+	if err := saveFlashProbeDetails(ctx, tx, req.TaskID, d); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,progress='{"phase":"inspection-issued"}',
+		result='{"_task_outcome":"issued","cleanup_confirmed":false}' WHERE id=?`, now, req.TaskID)
+	return err
+}
+
+func saveFlashProbeDetails(ctx context.Context, tx *sql.Tx, id string, d flashProbeDetails) error {
+	encoded, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE flash_details SET document=? WHERE task_id=?", string(encoded), id)
+	return err
+}
+
+func terminalFlashProbe(ctx context.Context, tx *sql.Tx, id string, d flashProbeDetails, state, outcome, detail string,
+	cleanup bool, now float64) error {
+	d.Cleanup, d.Recovery = cleanup, !cleanup
+	switch {
+	case !cleanup:
+		d.Phase = "inspection-recovery"
+	case state == "completed":
+		d.Phase = "inspection-completed"
+	default:
+		d.Phase = "inspection-stopped"
+	}
+	if err := saveFlashProbeDetails(ctx, tx, id, d); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,updated=?,error=?,progress=json_object('phase',?),
+		result=json_object('_task_outcome',?) WHERE id=?`,
+		state, now, detail, d.Phase, outcome, id); err != nil {
+		return err
+	}
+	return finishBoardHolds(ctx, tx, id, now, cleanup)
+}
+
+func finishFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, now float64) error {
+	outcome := "not-issued"
+	if d.Phase == "inspection-issued" {
+		outcome = "unknown"
+	}
+	if req.Error != "" {
+		state := "failed"
+		if req.Cancelled {
+			state = "cancelled"
+		}
+		return terminalFlashProbe(ctx, tx, req.TaskID, d, state, outcome, req.Error, req.Cleanup, now)
+	}
+	if d.Phase != "inspection-issued" || !req.Cleanup {
+		return flashProbeStale
+	}
+	current, endpoint, err := probeSelectedTarget(ctx, tx, req)
+	if err != nil || endpoint != d.Endpoint {
+		if err != nil && !errors.Is(err, flashProbeStale) {
+			return err
+		}
+		return terminalFlashProbe(ctx, tx, req.TaskID, d, "failed", "unknown", flashProbeStale.Detail, true, now)
+	}
+	var observation, previous map[string]json.RawMessage
+	if json.Unmarshal(req.Document, &observation) != nil || observation == nil ||
+		json.Unmarshal(current.Document, &previous) != nil || previous == nil {
+		return &QueueFailure{400, "invalid USB capability record"}
+	}
+	for _, key := range []string{"device", "endpoint", "fingerprint", "superseded_by"} {
+		delete(observation, key)
+		if previous[key] != nil {
+			observation[key] = previous[key]
+		}
+	}
+	encoded, err := json.Marshal(observation)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE flash_targets SET document=?,seen=? WHERE id=?", string(encoded), now, req.TargetID); err != nil {
+		return err
+	}
+	return terminalFlashProbe(ctx, tx, req.TaskID, d, "completed", "observed", "", true, now)
+}
+
+func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d flashProbeDetails, state string, now float64) error {
+	if req.Actor != "web" {
+		return &QueueFailure{403, "only a human operator can confirm flash recovery"}
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if !req.Stopped || reason == "" || len(reason) > 2048 || strings.ContainsFunc(reason, func(r rune) bool { return r < 32 || r >= 127 && r <= 159 }) {
+		return &QueueFailure{409, "confirm that the original flashing process has stopped and provide a reason"}
+	}
+	if req.TargetID != d.TargetID || req.Attempt != d.Attempt || state == "running" || req.WorkerActive {
+		return flashProbeStale
+	}
+	if d.Recovered != nil && d.Recovered.Attempt == req.Attempt {
+		holds, err := manualRecoveryHolds(ctx, tx, req.TaskID)
+		if err == nil && len(holds) != 0 {
+			return flashProbeHeld
+		}
+		return err
+	}
+	if !d.Recovery || d.Cleanup {
+		return &QueueFailure{409, "task has no USB capability probe recovery"}
+	}
+	if err := validateProbeHolds(ctx, tx, req.TaskID, d, "recovery"); err != nil {
+		return err
+	}
+	d.Recovery, d.Cleanup = false, true
+	d.Recovered = &flashProbeRecovery{Attempt: req.Attempt, Actor: req.Actor, Reason: reason, At: now, Stopped: true}
+	if err := saveFlashProbeDetails(ctx, tx, req.TaskID, d); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET updated=?,result=json_set(result,'$.recovery_confirmation',
+		json_object('confirmed_stopped',json('true'),'actor',?,'reason',?,'previous_updated',updated,'confirmed_at',?))
+		WHERE id=?`, now, req.Actor, reason, now, req.TaskID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+		VALUES(?,?,?,'flash-recovery-confirmed',?)`, d.Serial, now, req.Actor, req.TaskID+": "+reason); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE task_id=? AND state='recovery'", req.TaskID)
+	if err != nil {
+		return err
+	}
+	released, err := result.RowsAffected()
+	if err == nil && released != int64(len(flashProbeResources(d))) {
+		return flashProbeHeld
+	}
+	return err
+}
+
+func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest) (flashProbeReply, error) {
+	if !taskReceiptID.MatchString(req.TargetID) {
+		return flashProbeReply{}, flashProbeStale
+	}
+	if req.Action == "holds" {
+		rows, err := db.QueryContext(ctx, `SELECT resource,task_id,state,updated FROM flash_resource_holds WHERE resource=?`,
+			"flash-target:"+req.TargetID)
+		if err != nil {
+			return flashProbeReply{}, err
+		}
+		defer rows.Close()
+		result := []flashProbeHold{}
+		for rows.Next() {
+			var hold flashProbeHold
+			if err := rows.Scan(&hold.Resource, &hold.TaskID, &hold.State, &hold.Updated); err != nil {
+				return flashProbeReply{}, err
+			}
+			result = append(result, hold)
+		}
+		return flashProbeReply{Holds: &result}, rows.Err()
+	}
+	if !taskReceiptID.MatchString(req.TaskID) || req.Actor == "" || len(req.Actor) > 80 ||
+		len(req.ClientID) > 80 || len(req.Error) > 2048 || len(req.Document) > 768<<10 ||
+		(req.Action != "recover" && !validRegistrySerial(req.Serial)) {
+		return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
+	}
+	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashProbeReply, error) {
+		now := desktopJournalTime()
+		changed := true
+		reply := flashProbeReply{Changed: &changed}
+		if req.Action == "accept" {
+			return reply, acceptFlashProbe(ctx, tx, req, now)
+		}
+		d, state, actor, err := probeTaskState(ctx, tx, req.TaskID)
+		if err != nil {
+			return flashProbeReply{}, err
+		}
+		if req.Action == "recover" {
+			return reply, recoverFlashProbe(ctx, tx, req, d, state, now)
+		}
+		if state != "running" || actor != req.Actor || !d.matches(req) {
+			return flashProbeReply{}, flashProbeStale
+		}
+		if err := validateProbeHolds(ctx, tx, req.TaskID, d, "active"); err != nil {
+			return flashProbeReply{}, err
+		}
+		switch req.Action {
+		case "issue":
+			return reply, issueFlashProbe(ctx, tx, req, d, now)
+		case "finish":
+			return reply, finishFlashProbe(ctx, tx, req, d, now)
+		default:
+			return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
+		}
+	})
+}

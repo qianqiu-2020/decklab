@@ -246,13 +246,21 @@ class FlashActions:
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid flash client')
             discovery = _discovery(self.manager)
-            target = discovery.probe(payload.get('target_id'), payload.get('target_generation'),
-                actor=actor, client_id=client, expected_serial=payload.get('serial'))
+            if discovery.registry_owner is not None:
+                from .native_flash_probe import run_probe
+                target = run_probe(discovery, payload.get('target_id'), payload.get('target_generation'),
+                                   payload.get('serial'), actor, client)
+            else:
+                target = discovery.probe(payload.get('target_id'), payload.get('target_generation'),
+                    actor=actor, client_id=client, expected_serial=payload.get('serial'))
             self._device(None, dict(payload, target_generation=target['target_generation']), actor)
             capabilities = self.capabilities(None, actor, target['target_id'], target['target_generation'])
             if capabilities.status != 200:
                 return capabilities
             return response(200, {'ok': True, 'target': target, 'capabilities': capabilities.payload})
+        except RegistryOutcomeUnknown as error:
+            return response(503, {'ok': False, 'task_id': error.task_id,
+                                  'error': 'USB capability probe outcome unknown; read the original task'})
         except (TaskError, TransactionError, ValueError, OSError) as error:
             result = {'ok': False, 'error': str(error)}
             if getattr(error, 'recovery_task_id', None):
@@ -347,9 +355,12 @@ class FlashActions:
 
     def capabilities(self, device, actor='web', target_id=None, target_generation=None, serial=None, *, resolve_target=False):
         registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
-        if registry_owner is not None and registry_owner.supports_board:
-            return response(503, {'ok': False, 'error': 'flash capability readback is unavailable with this registry owner'})
         try:
+            if registry_owner is not None and registry_owner.supports_board:
+                if target_id is None:
+                    raise TaskError('select a USB target to read its verified capabilities', 503)
+                from .native_flash_probe import inspection_capabilities
+                return response(200, inspection_capabilities(_discovery(self.manager), target_id, target_generation, serial))
             target = None
             discovery = _discovery(self.manager)
             if target_id is not None:
@@ -1221,6 +1232,18 @@ class FlashActions:
 
     def events(self, task_id, after=0, actor='web', serial=None, connection_id=None, target_id=None):
         try:
+            registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            if registry_owner is not None and registry_owner.supports_board:
+                task = registry_owner.query(task_id=task_id, actor=actor, serial=serial, target_id=target_id,
+                                            connection_id=connection_id)['task']
+                details = task.get('flash') or {}
+                if details.get('native_probe') != 'native-usb-capability-v1':
+                    raise TaskError('flash events are unavailable with this registry owner', 503)
+                cursor = int(after)
+                if cursor < 0:
+                    raise TaskError('invalid flash event cursor')
+                return response(200, {'events': [], 'next_cursor': cursor, 'next_after': cursor, 'has_more': False,
+                                      'gap': False, 'truncated_before': False, 'details': _public(details)})
             task = self.manager.tasks.store.get(task_id)
             if (task['kind'] not in ('flash', 'flash-inspect', 'ram-boot') or actor != 'web' and task['actor'] != actor
                     or serial is not None and not self.manager.tasks.store.visible_serial(task, serial)
@@ -1245,6 +1268,17 @@ class FlashActions:
                     'id', 'key', 'serial', 'actor', 'client_id', 'attempt_id', 'reason', 'confirm_stopped',
                     'target_id', 'target_generation'}):
                 raise TaskError('invalid flash recovery confirmation')
+            registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            if registry_owner is not None and registry_owner.supports_board:
+                if not payload.get('target_id'):
+                    raise TaskError('select the original USB target for capability probe recovery', 409)
+                runtime = self.manager.tasks
+                with runtime._lock:
+                    registry_owner.flash_probe('recover', actor=actor, target_id=payload['target_id'],
+                        task_id=payload.get('id'), attempt_id=payload.get('attempt_id'),
+                        stopped=payload.get('confirm_stopped') is True, reason=payload.get('reason'),
+                        worker_active=payload.get('id') in runtime._active)
+                return response(200, {'ok': True, 'task': registry_owner.query(task_id=payload['id'], actor=actor)['task']})
             device = self._device(device, payload, actor, require_present=False)
             if device is None or not payload.get('target_id') and (not device.serial or payload.get('serial') != device.serial):
                 raise TaskError('flash recovery requires the registered board', 409)

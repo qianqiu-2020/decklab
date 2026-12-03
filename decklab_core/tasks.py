@@ -1179,6 +1179,43 @@ class TaskManager:
                 with self._lock:
                     self._active.pop(context.id, None)
 
+    def run_native_flash_probe(self, task_id, actor, accept, run, worker_not_started):
+        """The synchronous HTTP caller waits on an ordinary drain-tracked worker."""
+        context = TaskContext(task_id, self.store, lambda: self._check_actor(actor))
+        result = []
+
+        def invoke():
+            try:
+                result.append((run(context), None))
+            except BaseException as error:
+                result.append((None, error))
+            finally:
+                with self._lock:
+                    self._active.pop(task_id, None)
+
+        with self._lock:
+            self._check_actor(actor)
+            if self._closing:
+                raise TaskError('collector is stopping', 503)
+            if len(self._active) >= self.max_active:
+                raise TaskError('too many active tasks', 429)
+            accept()
+            worker = threading.Thread(target=invoke, daemon=True, name='flash-capability-probe')
+            self._active[task_id] = (context, worker)
+            try:
+                worker.start()
+            except RuntimeError:
+                if worker.ident is None:
+                    self._active.pop(task_id, None)
+                    worker_not_started()
+                    raise TaskError('USB capability probe worker could not start', 503) from None
+                raise
+        worker.join()
+        value, error = result[0]
+        if error is not None:
+            raise error
+        return value
+
     def _run(self, context, run):
         entered = False
         try:

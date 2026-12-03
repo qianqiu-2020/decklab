@@ -1,0 +1,126 @@
+"""Run a selected Fastboot capability probe under the native registry owner."""
+import json
+import secrets
+
+from .board_maintenance import check_local_attachment
+from .board_ownership import ownership_for
+from .flash_discovery import _diagnostic, _link_speed, _profile, _selector, _strong_serial
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
+
+
+def _evidence(discovery, row, selected, check):
+    links = discovery.manager.console_links
+    token = links.start()
+    try:
+        result = discovery.executor.discover(discovery.argv, probe=True, device=selected, check=check,
+                                             link_token=token)
+        check()
+        devices = result.get('devices')
+        if not isinstance(devices, list) or len(devices) != 1:
+            raise TaskError('selected USB flash target is missing or ambiguous', 409)
+        candidate = devices[0]
+        if not isinstance(candidate, dict) or not isinstance(candidate.get('identity', {}), dict):
+            raise TaskError('flashing discovery returned invalid identity metadata', 502)
+        if _selector(candidate.get('device')) != selected:
+            raise TaskError('USB connection changed during capability detection', 409)
+        if _strong_serial(candidate) != row['serial']:
+            raise TaskError('USB probe did not verify the selected board serial', 409)
+        profile = _profile(candidate['profile']) if candidate.get('profile') is not None else None
+        echoed = links.finish(token) if candidate.get('link_sent') is True else []
+        link, _ = discovery._link_document(echoed, row['serial'])
+        if link and link['state'] in ('ambiguous', 'mismatch', 'pending-bind'):
+            raise TaskError('USB probe could not confirm the selected board console link', 409)
+        document = dict(row['document'], identity=candidate.get('identity', {}), mode=candidate.get('mode', 'unknown'),
+                        usb_link_speed=_link_speed(candidate), chip=candidate.get('chip', ''), profile=profile,
+                        inspection=candidate.get('inspection'), modes=candidate.get('modes') or [],
+                        supported=candidate.get('supported') is True and profile is not None,
+                        reason=str(candidate.get('reason') or '')[:512], diagnostic=_diagnostic(candidate.get('diagnostic')),
+                        preparable=bool(candidate.get('preparable') or candidate.get('can_prepare_from_image')))
+        board = discovery.manager.board_registry.get(row['serial']) or {}
+        document['label'] = board.get('label') or (
+            str(document['identity'].get('product') or document['chip'] or 'USB') + ' · ' + document['endpoint'])
+        if link:
+            document['uart_link'] = link
+        if 'usb_address' not in selected:
+            document.update(supported=False, reason='USB connection generation is unavailable; reconnect and detect again')
+        return document
+    finally:
+        links.cancel(token)
+
+
+def run_probe(discovery, target_id, generation, serial, actor, client_id):
+    manager, owner = discovery.manager, discovery.registry_owner
+    if not isinstance(generation, str) or not generation:
+        raise TaskError('USB target generation is required')
+    row = discovery.get(target_id, generation)
+    if serial is not None and serial != row['serial']:
+        raise TaskError('USB flash target board identity changed', 409)
+    if not row['serial']:
+        raise TaskError('USB capability probing requires a previously verified board', 409)
+    if not discovery.argv:
+        raise TaskError('bundled flashing executor is unavailable', 503)
+    task_id = secrets.token_hex(12)
+    proof = ownership_for(manager).proof()
+    request = dict(task_id=task_id, actor=actor, client_id=client_id, target_id=target_id,
+                   generation=generation, serial=row['serial'])
+
+    def accept():
+        check_local_attachment(manager, row['serial'], actor, client_id)
+        owner.flash_probe('accept', **request, proof=proof)
+
+    def run(context):
+        def check():
+            context.check()
+            owner.flash_probe_checkpoint()
+
+        try:
+            check()
+            owner.flash_probe('issue', **request, proof=proof)
+            document = _evidence(discovery, row, row['document']['device'], check)
+            if len(json.dumps(document, ensure_ascii=False, allow_nan=False).encode()) > 768 << 10:
+                raise TaskError('USB capability record is too large', 502)
+        except RegistryUnavailable:
+            raise
+        except BaseException as error:
+            cleanup = getattr(error, 'cleanup_confirmed', True) is True
+            detail = _diagnostic(str(error)) or 'USB capability inspection failed'
+            cancelled = isinstance(error, TaskCancelled) or detail == 'task cancelled'
+            owner.flash_probe('finish', **request, error=detail, cleanup=cleanup, cancelled=cancelled)
+            if not cleanup:
+                error.recovery_task_id = task_id
+            if cancelled:
+                raise TaskError('USB capability inspection cancelled', 409) from None
+            raise
+        owner.flash_probe('finish', **request, document=document, cleanup=True)
+
+    def worker_not_started():
+        owner.flash_probe('finish', **request, error='USB capability probe worker could not start', cleanup=True)
+
+    try:
+        manager.tasks.run_native_flash_probe(task_id, actor, accept, run, worker_not_started)
+        task = owner.query(task_id=task_id, actor=actor)['task']
+    except RegistryUnavailable as error:
+        raise RegistryOutcomeUnknown(task_id, 'flash-probe') from error
+    if task['state'] != 'completed':
+        raise TaskError(task['error'] or 'USB capability inspection did not complete', 409)
+    manager.refresh_flash_presence()
+    return discovery.public(discovery.get(target_id, generation))
+
+
+def inspection_capabilities(discovery, target_id, generation, serial):
+    """Read the persisted inspection and its lease without opening hardware."""
+    row = discovery.get(target_id, generation)
+    if serial is not None and row['serial'] != serial:
+        raise TaskError('USB flash target board identity changed', 403)
+    data = row['document']
+    return dict(discovery.public(row), board_serial=row['serial'] or '', binding_revision=1,
+                profile=(data.get('profile') or {}).get('id', ''),
+                control={'provider': 'manual', 'node': 'local'}, console={'provider': 'none'},
+                executor={'provider': 'goflash', 'node': 'local', 'endpoint': 'auto-' + target_id},
+                storages=(data.get('inspection') or {}).get('storages', []),
+                maintenance=discovery.registry_owner.flash_probe('holds', target_id=target_id),
+                modes=[], verification=[], artifacts=[], can_upload=False, reset_required=False,
+                supported=False, reason='This registry owner supports USB capability inspection only',
+                readback_supported=False, reset_after_supported=False, preparable=False,
+                can_prepare_from_image=False, nor_workspace_supported=False, stream_flash_supported=False,
+                storage_inventory_supported=False, ram_boot_supported=False)
