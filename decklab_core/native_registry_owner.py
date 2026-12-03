@@ -26,7 +26,7 @@ EXIT_TIMEOUT = 3
 
 _ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404: 'task not found',
            409: 'task request conflict', 413: 'task query response too large'}
-_INPUT_ERRORS = {'invalid task query', 'invalid task actor', 'invalid flash request ID', 'invalid task pagination',
+_INPUT_ERRORS = {'invalid task query', 'invalid task actor', 'invalid flash request ID', 'invalid flash event cursor', 'invalid task pagination',
                  'invalid task target serial', 'invalid flash target filter', 'invalid task connection', 'invalid file transfer task', 'invalid file transfer task transition',
                  'select a task ID or request ID, not both', 'invalid fleet allocation'}
 _BOARD_DENIALS = frozenset((
@@ -416,7 +416,13 @@ class NativeRegistryOwner:
                 if task.get('request_id') is not None:
                     flash['request_id'] = task['request_id']
                 task['flash'] = public_plan(flash)
-        return {field: tasks[0] if one else tasks}
+        result = {field: tasks[0] if one else tasks}
+        if params.get('flash_events_after') is not None:
+            events = reply.get('flash_events')
+            if not self._flash_events_ack(events):
+                raise _unavailable()
+            result['flash_events'] = events
+        return result
 
     def transition(self, operation, task_id, actor, *, tracks_outcome=False):
         if (operation not in ('claim', 'cancel') or not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
@@ -577,6 +583,14 @@ class NativeRegistryOwner:
                           mutates=action not in ('match', 'events'))['flash_prepare']
 
     @staticmethod
+    def _flash_events_ack(page):
+        return (isinstance(page, dict) and set(page) == {'events', 'next_cursor', 'has_more', 'gap'}
+                and isinstance(page['events'], list) and len(page['events']) <= 100
+                and all(isinstance(event, dict) for event in page['events'])
+                and type(page['next_cursor']) is int and type(page['has_more']) is bool
+                and type(page['gap']) is bool)
+
+    @staticmethod
     def _flash_prepare_ack(reply, action):
         prepared = reply.get('flash_prepare')
         if not isinstance(prepared, dict):
@@ -590,12 +604,7 @@ class NativeRegistryOwner:
         if task_id is not None:
             return False
         if action == 'events':
-            events = prepared.get('events')
-            return (isinstance(events, dict) and set(events) == {'events', 'next_cursor', 'has_more', 'gap'}
-                    and isinstance(events['events'], list) and len(events['events']) <= 100
-                    and all(isinstance(event, dict) for event in events['events'])
-                    and type(events['next_cursor']) is int and type(events['has_more']) is bool
-                    and type(events['gap']) is bool)
+            return NativeRegistryOwner._flash_events_ack(prepared.get('events'))
         if prepared.get('changed') is not True:
             return False
         if action == 'handoff':

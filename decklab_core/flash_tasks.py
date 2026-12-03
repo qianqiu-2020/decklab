@@ -1237,36 +1237,29 @@ class FlashActions:
 
     def events(self, task_id, after=0, actor='web', serial=None, connection_id=None, target_id=None):
         try:
-            registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
-            if registry_owner is not None and registry_owner.supports_board:
-                task = registry_owner.query(task_id=task_id, actor=actor, serial=serial, target_id=target_id,
-                                            connection_id=connection_id)['task']
-                details = task.get('flash') or {}
-                cursor = int(after)
-                if cursor < 0:
-                    raise TaskError('invalid flash event cursor')
-                if details.get('native_prepare') == 'native-storage-inventory-v1':
-                    record = registry_owner.flash_prepare('events', actor=actor, task_id=task_id, after=cursor)['events']
-                    return response(200, dict(record, details=_public(details), next_after=record['next_cursor'],
-                                              truncated_before=record['gap']))
-                if details.get('native_probe') != 'native-usb-capability-v1':
-                    raise TaskError('flash events are unavailable with this registry owner', 503)
-                return response(200, {'events': [], 'next_cursor': cursor, 'next_after': cursor, 'has_more': False,
-                                      'gap': False, 'truncated_before': False, 'details': _public(details)})
-            task = self.manager.tasks.store.get(task_id)
-            if (task['kind'] not in ('flash', 'flash-inspect', 'ram-boot') or actor != 'web' and task['actor'] != actor
-                    or serial is not None and not self.manager.tasks.store.visible_serial(task, serial)
-                    or target_id is not None and not any(value['target_id'] == target_id
-                                                        for value in task.get('flash_targets', []))
-                    or connection_id is not None):
-                raise TaskError('flash task not found', 404)
             try:
                 cursor = int(after)
             except (ValueError, TypeError):
                 raise TaskError('invalid flash event cursor') from None
-            result = self.store.events(task_id, cursor)
-            result.update(details=_public(self.store.details(task_id)), next_after=result['next_cursor'],
-                          truncated_before=result['gap'])
+            if not 0 <= cursor <= (1 << 63) - 1:
+                raise TaskError('invalid flash event cursor')
+            registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            if registry_owner is not None and registry_owner.supports_board:
+                if not task_id:
+                    raise TaskError('flash task not found', 404)
+                receipt = registry_owner.query(task_id=task_id, actor=actor, serial=serial, target_id=target_id,
+                                               connection_id=connection_id, flash_events_after=cursor)
+                result, details = receipt['flash_events'], receipt['task']['flash']
+            else:
+                task = self.manager.tasks.store.get(task_id)
+                if (task['kind'] not in ('flash', 'flash-inspect', 'ram-boot') or actor != 'web' and task['actor'] != actor
+                        or serial is not None and not self.manager.tasks.store.visible_serial(task, serial)
+                        or target_id is not None and not any(value['target_id'] == target_id
+                                                            for value in task.get('flash_targets', []))
+                        or connection_id is not None):
+                    raise TaskError('flash task not found', 404)
+                result, details = self.store.events(task_id, cursor), self.store.details(task_id)
+            result.update(details=_public(details), next_after=result['next_cursor'], truncated_before=result['gap'])
             return response(200, result)
         except (TaskError, ValueError, OSError) as error:
             return response(getattr(error, 'status', 503), {'ok': False, 'error': str(error)})

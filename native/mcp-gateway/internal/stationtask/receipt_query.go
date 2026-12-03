@@ -22,6 +22,7 @@ type ReceiptQuery struct {
 	Limit               int     `json:"limit"`
 	Offset              int64   `json:"offset"`
 	FlashHistory        bool    `json:"flash_history"`
+	FlashEventsAfter    *int64  `json:"flash_events_after"`
 	FileTransferHistory bool    `json:"file_transfer_history"`
 	ConnectionScope     bool    `json:"connection_scope"`
 }
@@ -58,10 +59,11 @@ type TaskReceipt struct {
 }
 
 type ReceiptReply struct {
-	Status int                `json:"status"`
-	Detail string             `json:"detail,omitempty"`
-	Task   *TaskReceipt       `json:"task,omitempty"`
-	Tasks  *[]json.RawMessage `json:"tasks,omitempty"`
+	Status      int                `json:"status"`
+	Detail      string             `json:"detail,omitempty"`
+	Task        *TaskReceipt       `json:"task,omitempty"`
+	Tasks       *[]json.RawMessage `json:"tasks,omitempty"`
+	FlashEvents *flashEventsPage   `json:"flash_events,omitempty"`
 }
 
 const MaxReceiptBytes = 20 << 20
@@ -88,6 +90,9 @@ func validConnection(value *string) bool {
 func ReadReceipt(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptReply {
 	if req.Actor == "" || utf8.RuneCountInString(req.Actor) > 80 {
 		return readFailure(400, "invalid task actor")
+	}
+	if req.FlashEventsAfter != nil && (req.TaskID == nil || *req.FlashEventsAfter < 0) {
+		return readFailure(400, "invalid flash event cursor")
 	}
 	if req.RequestID != nil {
 		if req.TaskID != nil {
@@ -129,7 +134,61 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 	if !visibleReceipt(record, req) {
 		return readFailure(404, "task not found")
 	}
-	return ReceiptReply{Status: 200, Task: &record}
+	reply := ReceiptReply{Status: 200, Task: &record}
+	if req.FlashEventsAfter != nil {
+		if (record.Kind != "flash" && record.Kind != "flash-inspect" && record.Kind != "ram-boot") ||
+			len(record.Flash) == 0 || req.ConnectionID != nil || req.ConnectionScope {
+			return readFailure(404, "task not found")
+		}
+		events, err := readFlashEvents(ctx, conn, record.ID, *req.FlashEventsAfter)
+		if err != nil {
+			return readFailure(503, "flash events unavailable")
+		}
+		reply.FlashEvents = &events
+	}
+	return reply
+}
+
+type flashEventsPage struct {
+	Events []json.RawMessage `json:"events"`
+	Next   int64             `json:"next_cursor"`
+	More   bool              `json:"has_more"`
+	Gap    bool              `json:"gap"`
+}
+
+type flashEventReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func readFlashEvents(ctx context.Context, db flashEventReader, id string, after int64) (flashEventsPage, error) {
+	result := flashEventsPage{Events: []json.RawMessage{}, Next: after}
+	if after < 0 {
+		return result, &QueueFailure{400, "invalid flash event cursor"}
+	}
+	var first sql.NullInt64
+	if err := db.QueryRowContext(ctx, "SELECT min(cursor) FROM flash_events WHERE task_id=?", id).Scan(&first); err != nil {
+		return result, err
+	}
+	result.Gap = first.Valid && after < first.Int64-1
+	rows, err := db.QueryContext(ctx, `SELECT cursor,json_set(document,'$.cursor',cursor) FROM flash_events
+		WHERE task_id=? AND cursor>? ORDER BY cursor LIMIT 101`, id, after)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if len(result.Events) == 100 {
+			result.More = true
+			break
+		}
+		var row string
+		if err := rows.Scan(&result.Next, &row); err != nil {
+			return result, err
+		}
+		result.Events = append(result.Events, json.RawMessage(row))
+	}
+	return result, rows.Err()
 }
 
 func visibleReceipt(record TaskReceipt, req ReceiptQuery) bool {

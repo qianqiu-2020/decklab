@@ -67,19 +67,12 @@ type flashPrepareDetails struct {
 }
 
 type flashPrepareReply struct {
-	TaskID     *string             `json:"task_id"`
-	Replayed   *bool               `json:"replayed,omitempty"`
-	Changed    *bool               `json:"changed,omitempty"`
-	Generation string              `json:"generation,omitempty"`
-	Workspace  string              `json:"workspace,omitempty"`
-	Events     *flashPrepareEvents `json:"events,omitempty"`
-}
-
-type flashPrepareEvents struct {
-	Events []json.RawMessage `json:"events"`
-	Next   int64             `json:"next_cursor"`
-	More   bool              `json:"has_more"`
-	Gap    bool              `json:"gap"`
+	TaskID     *string          `json:"task_id"`
+	Replayed   *bool            `json:"replayed,omitempty"`
+	Changed    *bool            `json:"changed,omitempty"`
+	Generation string           `json:"generation,omitempty"`
+	Workspace  string           `json:"workspace,omitempty"`
+	Events     *flashEventsPage `json:"events,omitempty"`
 }
 
 var flashPrepareInvalid = &QueueFailure{400, "invalid USB storage inventory request"}
@@ -506,36 +499,6 @@ func appendFlashPrepareEvent(ctx context.Context, tx *sql.Tx, id string, raw jso
 	return nil
 }
 
-func readFlashPrepareEvents(ctx context.Context, tx *sql.Tx, id string, after int64) (flashPrepareEvents, error) {
-	result := flashPrepareEvents{Events: []json.RawMessage{}, Next: after}
-	if after < 0 {
-		return result, flashPrepareInvalid
-	}
-	var first sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT min(cursor) FROM flash_events WHERE task_id=?", id).Scan(&first); err != nil {
-		return result, err
-	}
-	result.Gap = first.Valid && after < first.Int64-1
-	rows, err := tx.QueryContext(ctx, `SELECT cursor,json_set(document,'$.cursor',cursor) FROM flash_events
-		WHERE task_id=? AND cursor>? ORDER BY cursor LIMIT 101`, id, after)
-	if err != nil {
-		return result, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		if len(result.Events) == 100 {
-			result.More = true
-			break
-		}
-		var row string
-		if err := rows.Scan(&result.Next, &row); err != nil {
-			return result, err
-		}
-		result.Events = append(result.Events, json.RawMessage(row))
-	}
-	return result, rows.Err()
-}
-
 func recoverFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashPrepareDetails, state string, now float64) error {
 	reason := strings.TrimSpace(req.Reason)
 	if !req.Stopped || req.WorkerActive || req.Attempt != d.Attempt || req.TargetID != d.TargetID ||
@@ -605,7 +568,7 @@ func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequ
 		reply := flashPrepareReply{Changed: &changed}
 		switch req.Action {
 		case "events":
-			events, err := readFlashPrepareEvents(ctx, tx, d.Attempt, req.After)
+			events, err := readFlashEvents(ctx, tx, d.Attempt, req.After)
 			return flashPrepareReply{Events: &events}, err
 		case "recover":
 			reply.Workspace = d.Workspace
