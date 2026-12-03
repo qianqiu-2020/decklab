@@ -158,6 +158,25 @@ func TestTerminalSessionHistoryKeepsOriginalActorAndCredentialRevision(t *testin
 	}
 }
 
+func TestTerminalIdentityReadFencesRetiredAttachment(t *testing.T) {
+	audit := terminalAuditFixture(t, 16, false)
+	conn := audit.main
+	terminalAuditExec(t, conn,
+		"CREATE TABLE identity_conflicts(serial TEXT PRIMARY KEY)",
+		"CREATE TABLE connection_identities(connection_id TEXT PRIMARY KEY,serial)",
+		"INSERT INTO connection_identities VALUES('old','BOARD-A'),('current','BOARD-A'),('foreign','BOARD-B')",
+		"INSERT INTO events(serial,ts,actor,action,detail) VALUES('BOARD-A',3,'web','serial-attachment-retired','old')",
+	)
+	for connection, want := range map[string]bool{"old": false, "current": true, "foreign": false, "missing": false} {
+		reply, err := terminalJournal(t.Context(), conn, terminalJournalRequest{
+			Action: "identified", Serial: "BOARD-A", ConnectionID: connection,
+		})
+		if err != nil || reply.Changed == nil || *reply.Changed != want {
+			t.Fatalf("attachment %q identity proof want %t: %+v %v", connection, want, reply, err)
+		}
+	}
+}
+
 func TestTerminalCaptureBatchIsIdempotentAcrossIdentityPromotion(t *testing.T) {
 	audit := terminalAuditFixture(t, 16, false)
 	conn := audit.main

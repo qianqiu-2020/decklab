@@ -257,7 +257,11 @@ class Store:
     def connection_identified_as(self, connection_id, serial):
         with self.lock:
             return self.db.execute(
-                'SELECT 1 FROM connection_identities WHERE connection_id=? AND serial=?',
+                '''SELECT 1 FROM connection_identities AS c JOIN boards AS b ON b.serial=c.serial
+                WHERE c.connection_id=? AND c.serial=?
+                AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=c.serial)
+                AND NOT EXISTS (SELECT 1 FROM events WHERE serial=c.serial
+                                AND action='serial-attachment-retired' AND detail=c.connection_id)''',
                 (connection_id, serial)).fetchone() is not None
 
     def get_ssh_credentials(self, serial):

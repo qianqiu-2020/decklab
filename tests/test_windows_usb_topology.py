@@ -2,8 +2,9 @@ from contextlib import nullcontext
 import struct
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from decklab_core.tasks import RegistryUnavailable
 from decklab_core.windows_usb_topology import bind_debug, connection_protocol, connection_speed, flash_matches, read_inventory, usb_tree
 from decklab_core.windows_usb_throughput import Sample
 
@@ -81,28 +82,52 @@ class WindowsUsbTopologyTests(unittest.TestCase):
         state = {'key': 'pico', 'label': 'Pico', 'serial': 'BOARD-SN', 'connection_id': 'active'}
         device = SimpleNamespace(present=True, serial='BOARD-SN', connection_id='active')
         devices = {'BOARD-SN': (device, state)}
-        manager = SimpleNamespace(store=SimpleNamespace(has_conflict=lambda _: False))
-        for name, duplicate, endpoints, connection, allowed in (
-            ('duplicate', True, [('USB-SN', '5')], 'active', False),
-            ('not a USB endpoint', False, [], 'active', False),
-            ('board replaced', False, [('USB-SN', '5')], 'replacement', False),
-            ('same USB and board', False, [('USB-SN', '5')], 'active', True),
+        journal = Mock()
+        manager = SimpleNamespace(
+            store=None, terminal_registry=journal, board_registry=None, lock=nullcontext(),
+            boards={'BOARD-SN': SimpleNamespace(connection=device)},
+        )
+        listing = 'USB-SN device transport_id:5'
+        endpoint = [('USB', '5')]
+        facts = {'serial': 'BOARD-SN', 'boot_id': '12345678-1234-1234-1234-123456789abc'}
+        for name, overrides in (
+            ('same USB and board', {}),
+            ('duplicate descriptor', {'duplicate': True}),
+            ('cloned serial in ADB', {'listing': listing + '\n' + listing.replace(':5', ':8')}),
+            ('not a USB endpoint', {'usb': [('USB', '6')]}),
+            ('endpoint changed', {'current_listing': listing.replace(':5', ':8')}),
+            ('USB re-enumerated', {'instance': 'replacement'}),
+            ('board replaced', {'connection': 'replacement'}),
+            ('unregistered board', {'confirmed': False}),
+            ('board owner unavailable', {'owner_error': RegistryUnavailable()}),
+            ('no boot proof', {'facts': {'serial': 'BOARD-SN'}}),
+            ('unauthorized ADB', {'listing': 'USB-SN unauthorized transport_id:5'}),
         ):
             with self.subTest(name=name):
-                device.connection_id = connection
-                node = {'bindings': []}
+                journal.reset_mock()
+                journal.connection_identified_as.side_effect = overrides.get('owner_error')
+                journal.connection_identified_as.return_value = overrides.get('confirmed', True)
+                device.connection_id = overrides.get('connection', 'active')
+                node = {'bindings': [], 'instance': 'original'}
                 nodes = {'1-1': (node, 'USB-SN')}
-                if duplicate:
-                    nodes['1-2'] = ({'bindings': []}, 'USB-SN')
+                if overrides.get('duplicate'):
+                    nodes['1-2'] = ({'bindings': [], 'instance': 'other'}, 'USB-SN')
+                current = {'1-1': ({'instance': overrides.get('instance', 'original')}, 'USB-SN')}
                 with patch('decklab_core.platform_tools.adb_executable', return_value='adb'), \
-                     patch('decklab_core.adb_session.usb_endpoints', return_value=endpoints), \
-                     patch('decklab_core.board_cases.adb_listing', return_value='USB-SN device transport_id:5'), \
-                     patch('decklab_core.board_cases.transport_identity', return_value={
-                         'serial': 'BOARD-SN', 'boot_id': '12345678-1234-1234-1234-123456789abc',
-                     }) as identity:
+                     patch('decklab_core.adb_session.usb_endpoints', return_value=overrides.get('usb', endpoint)), \
+                     patch('decklab_core.board_cases.adb_listing', side_effect=[
+                         overrides.get('listing', listing), overrides.get('current_listing', listing),
+                     ]), \
+                     patch('decklab_core.board_cases.transport_identity', return_value=overrides.get('facts', facts)) as identity, \
+                     patch('decklab_core.windows_usb_topology.read_inventory', return_value=([], current, {}, {})):
                     bind_debug(manager, devices, nodes)
-                self.assertEqual(identity.call_count, int(bool(endpoints) and not duplicate))
-                self.assertEqual(bool(node['bindings']), allowed)
+                self.assertEqual(bool(node['bindings']), not overrides)
+                if name in ('duplicate descriptor', 'cloned serial in ADB', 'not a USB endpoint', 'unauthorized ADB'):
+                    identity.assert_not_called()
+                if name == 'unauthorized ADB':
+                    self.assertEqual(node['adb_state'], 'unauthorized')
+                if not overrides:
+                    journal.connection_identified_as.assert_called_once_with('active', 'BOARD-SN')
 
     def test_fastboot_selector_compares_usb_address_and_port_path(self):
         node = {'path':'2-6.1', 'device_number':17, 'usb_id':'361c:0001'}

@@ -1,4 +1,5 @@
 """Read the Windows USB hub tree without opening or changing board interfaces."""
+from collections import Counter
 from contextlib import contextmanager
 import ctypes as c
 from ctypes import wintypes as w
@@ -305,49 +306,103 @@ def read_inventory(api=None, *, port_protocols=None):
     return buses, nodes, serial_ports, controllers
 
 
+def _debug_rows(listing):
+    by_serial = {}
+    endpoint_count = Counter()
+    for fields in map(str.split, listing.splitlines()):
+        if len(fields) < 2 or fields[1] not in ('device', 'offline', 'unauthorized'):
+            continue
+        endpoint = next((part[13:] for part in fields[2:] if part.startswith('transport_id:')), '')
+        by_serial.setdefault(fields[0].upper(), []).append((fields[1], endpoint))
+        if endpoint:
+            endpoint_count[endpoint] += 1
+    return {serial: rows[0] for serial, rows in by_serial.items()
+            if len(rows) == 1 and (not rows[0][1] or endpoint_count[rows[0][1]] == 1)}
+
+
 def bind_debug(manager, devices, nodes):
-    """Match the USB serial and confirm the hardware serial on that transport."""
+    """Annotate the physical port only while both ends of the ADB link agree."""
+    import sqlite3
     import subprocess
     import time
     from . import platform_tools
     from .adb_session import usb_endpoints
     from .board_cases import BOOT_ID, adb_listing, transport_identity
+    from .tasks import TaskError
 
+    registry = manager.terminal_registry or manager.board_registry
     executable = platform_tools.adb_executable()
-    if not executable or not any(serial for _, serial in nodes.values()) or not devices:
+    if registry is None or not executable or not devices:
         return
-    by_serial = {}
-    for node, serial in nodes.values():
-        if serial:
-            by_serial.setdefault(serial, []).append(node)
-    rows = []
+    serial_count = Counter(serial.upper() for _, serial in nodes.values() if serial)
+    if not serial_count:
+        return
+
+    discovery_errors = (OSError, ValueError, subprocess.TimeoutExpired)
     try:
-        for fields in map(str.split, adb_listing(executable).splitlines()):
-            if len(fields) < 2 or len(by_serial.get(fields[0].upper(), ())) != 1:
-                continue
-            node, = by_serial[fields[0].upper()]
-            endpoint = next((part[13:] for part in fields[2:] if part.startswith('transport_id:')), '')
-            if fields[1] in ('device', 'offline', 'unauthorized'):
-                node['adb_state'] = fields[1]
-                if fields[1] == 'device' and endpoint.isdecimal():
-                    rows.append((node, endpoint))
-        endpoints = {endpoint for _, endpoint in usb_endpoints()} if rows else set()
-    except (ConnectionError, OSError, ValueError, subprocess.TimeoutExpired):
+        rows = _debug_rows(adb_listing(executable))
+    except discovery_errors:
         return
+
+    candidates = []
+    for path, (node, descriptor) in nodes.items():
+        descriptor = descriptor.upper()
+        if serial_count[descriptor] != 1 or descriptor not in rows:
+            continue
+        state, endpoint = rows[descriptor]
+        node['adb_state'] = state
+        if state == 'device' and re.fullmatch(r'[1-9][0-9]{0,19}', endpoint) and node.get('instance'):
+            candidates.append((path, descriptor, endpoint))
+    if not candidates:
+        return
+    try:
+        endpoints = Counter(endpoint for _, endpoint in usb_endpoints())
+    except discovery_errors:
+        return
+
     deadline = time.monotonic() + 6
     matched = {}
-    for node, endpoint in rows:
+    for path, descriptor, endpoint in candidates:
         remaining = deadline - time.monotonic()
-        if endpoint not in endpoints or remaining <= 0:
+        if endpoints[endpoint] != 1 or remaining <= 0:
             continue
         facts = transport_identity(executable, endpoint, min(remaining, 2))
         if (serial := facts.get('serial')) in devices and BOOT_ID.fullmatch(facts.get('boot_id', '')):
-            matched.setdefault(serial, []).append(node)
-    for serial, matches in matched.items():
-        device, state = devices[serial]
-        if (len(matches) == 1 and device.present and device.serial == serial
-                and device.connection_id == state['connection_id'] and not manager.store.has_conflict(serial)):
-            matches[0]['bindings'].append(binding(state, 'adb', 'verified'))
+            matched.setdefault(serial, []).append((path, descriptor, endpoint))
+    if not matched:
+        return
+
+    try:
+        current_rows = _debug_rows(adb_listing(executable))
+        current_endpoints = Counter(endpoint for _, endpoint in usb_endpoints())
+        _, current_nodes, _, _ = read_inventory()
+    except discovery_errors:
+        return
+    serial_count = Counter(serial.upper() for _, serial in current_nodes.values() if serial)
+    with manager.lock:
+        for serial, matches in matched.items():
+            if len(matches) != 1:
+                continue
+            path, descriptor, endpoint = matches[0]
+            node, _ = nodes[path]
+            current_node, current_descriptor = current_nodes.get(path, ({}, ''))
+            if (current_descriptor.upper() != descriptor or serial_count[descriptor] != 1
+                    or current_node.get('instance') != node['instance']
+                    or current_rows.get(descriptor) != ('device', endpoint) or current_endpoints[endpoint] != 1):
+                continue
+
+            device, state = devices[serial]
+            board = manager.boards.get(serial)
+            connection = state['connection_id']
+            if (board is None or board.connection is not device or not device.present
+                    or device.serial != serial or device.connection_id != connection):
+                continue
+            try:
+                if registry.connection_identified_as(connection, serial):
+                    node['bindings'].append(binding(state, 'adb', 'verified'))
+            except (TaskError, sqlite3.Error):
+                # The inventory remains available when the owner cannot confirm an attachment.
+                continue
 
 
 def binding(snapshot, kind, state):
