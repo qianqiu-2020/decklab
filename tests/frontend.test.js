@@ -1888,7 +1888,9 @@ test('a present adapter whose collector is not reading can still request a scope
   h.take('/api/devices').resolve({devices:[{key:'A', label:'A', serial:'SN-A', alive:false, connection_id:'retrying'}]});
   await drain(); h.select('A'); h.get('b-rescue').click();
   const request = h.take('/api/rescue');
-  assert.deepEqual(request.body, {key:'A',serial:'SN-A',connection_id:'retrying',mode:'rebind',client_id:h.clientId});
+  const {request_id, ...target} = request.body;
+  assert.match(request_id, /^[a-f\d]{32}$/);
+  assert.deepEqual(target, {key:'A',serial:'SN-A',connection_id:'retrying',mode:'rebind',client_id:h.clientId});
   request.resolve({ok:false,error:'busy'}); await drain();
   assert.match(h.get('d-status').textContent,/busy/);
   assert.equal(h.get('b-rescue').disabled,false);
@@ -1910,16 +1912,103 @@ test('closing the panel cancels late paste and rescue effects', async () => {
 test('reconnect directly rebinds USB but does not claim recovery without received bytes', async () => {
   const h = await setup(); h.select('A'); h.get('b-rescue').click();
   const first = h.take('/api/rescue');
-  assert.deepEqual(first.body, { key: 'A', mode: 'rebind', client_id: h.clientId });
+  const {request_id: firstId, ...firstInput} = first.body;
+  assert.match(firstId, /^[a-f\d]{32}$/);
+  assert.deepEqual(firstInput, { key: 'A', mode: 'rebind', client_id: h.clientId });
   first.resolve({ ok: true, recovered: false, note: 'steps done', requires_setup: false });
   await drain();
   assert.ok(h.get('d-status').textContent.includes('尚未确认采集恢复'));
   assert.equal(h.requests.filter(r => r.url === '/api/rescue').length, 1);
   h.get('b-rescue').click();
   const rebind = h.take('/api/rescue');
-  assert.deepEqual(rebind.body, { key: 'A', mode: 'rebind', client_id: h.clientId });
+  const {request_id: secondId, ...secondInput} = rebind.body;
+  assert.notEqual(secondId, firstId);
+  assert.deepEqual(secondInput, firstInput);
   rebind.resolve({ ok: true, recovered: true, note: 'capture alive' }); await drain();
   assert.ok(h.get('d-status').textContent.includes('采集已恢复'));
+});
+
+test('an accepted USB rebind reads the original task until the collector confirms recovery', async () => {
+  const h = await sshCredentialFixture(sshBoards());
+  h.get('b-rescue').click();
+  const start = h.take('/api/rescue');
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', request_id:start.body.request_id, state:'queued'};
+  const taskURL = '/api/task?request_id=' + task.request_id;
+  start.resolve({ok:true, task}, 202); await drain();
+  h.take('/api/task', r => r.url === taskURL).resolve({task:{...task, state:'running'}});
+  await drain();
+  assert.equal(h.get('b-rescue').disabled, true);
+  h.fire(h.timer(1000)[0]); await drain();
+  h.take('/api/task', r => r.url === taskURL).resolve({
+    task:{...task, state:'completed', outcome:'observed', result:{ok:true, recovered:true, note:'capture resumed'}},
+  });
+  await drain();
+  assert.match(h.get('d-status').textContent, /采集已恢复.*capture resumed/);
+  assert.equal(h.get('b-rescue').disabled, false);
+  assert.equal(h.requests.filter(r => r.url === '/api/rescue').length, 1);
+});
+
+test('a lost USB rebind response finds its original unknown result without submitting again', async () => {
+  const h = await sshCredentialFixture(sshBoards());
+  h.get('b-rescue').click();
+  const start = h.take('/api/rescue');
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', request_id:start.body.request_id, state:'failed', outcome:'unknown'};
+  const taskURL = '/api/task?request_id=' + task.request_id;
+  start.reject(new Error('connection reset')); await drain();
+  h.take('/api/task', r => r.url === taskURL).resolve({error:'missing'}, 404); await drain();
+  h.fire(h.timer(1000)[0]); await drain();
+  h.take('/api/task', r => r.url === taskURL).resolve({task});
+  await drain();
+  assert.match(h.get('d-status').textContent, /结果未知.*123456789012345678901234.*原任务/);
+  assert.equal(h.get('b-rescue').disabled, false);
+  assert.equal(h.requests.filter(r => r.url === '/api/rescue').length, 1);
+});
+
+test('a USB rebind with no receipt shows the original request number after readback failures', async () => {
+  const h = await sshCredentialFixture(sshBoards());
+  h.get('b-rescue').click();
+  const start = h.take('/api/rescue');
+  const taskURL = '/api/task?request_id=' + start.body.request_id;
+  start.resolve({error:'unavailable'}, 503); await drain();
+  for (const status of [404, 503, 404]) {
+    h.take('/api/task', r => r.url === taskURL).resolve({error:'unavailable'}, status);
+    await drain();
+    const retry = h.timer(1000);
+    if (retry) { h.fire(retry[0]); await drain(); }
+  }
+  assert.ok(h.get('d-status').textContent.includes('请求编号 ' + start.body.request_id));
+  assert.equal(h.get('b-rescue').disabled, false);
+  assert.equal(h.requests.filter(r => r.url === '/api/rescue').length, 1);
+  assert.equal(h.requests.filter(r => r.url === taskURL).length, 3);
+});
+
+test('an interrupted USB rebind with a definite not-issued outcome is reported as a failure', async () => {
+  const h = await sshCredentialFixture(sshBoards());
+  h.get('b-rescue').click();
+  const start = h.take('/api/rescue');
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', request_id:start.body.request_id,
+    state:'interrupted', outcome:'not-issued', result:{ok:false, note:'helper was never started'}};
+  start.resolve({ok:true, task}, 202); await drain();
+  h.take('/api/task', r => r.url.endsWith(task.request_id)).resolve({task}); await drain();
+  assert.match(h.get('d-status').textContent, /自愈失败.*helper was never started/);
+  assert.doesNotMatch(h.get('d-status').textContent, /结果未知/);
+});
+
+test('a native rebind refreshes discovery after a UART generation change without updating a stale view', async () => {
+  const h = await sshCredentialFixture(sshBoards());
+  h.get('b-rescue').click();
+  const start = h.take('/api/rescue');
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', request_id:start.body.request_id, state:'running'};
+  start.resolve({ok:true, task}, 202); await drain();
+  const observed = h.take('/api/task', r => r.url.endsWith(task.request_id));
+  h.intervals.find(t => t.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices:sshBoards('replacement-A')}); await drain();
+  observed.resolve({task:{...task, state:'completed', outcome:'observed',
+    result:{ok:true, recovered:true, note:'stale note', hint:'stale hint'}}}); await drain();
+  h.take('/api/devices');
+  assert.doesNotMatch(h.get('d-status').textContent, /stale|采集已恢复|正在/);
+  assert.doesNotMatch(h.get('d-hint').textContent, /stale/);
+  assert.equal(h.get('b-rescue').disabled, false);
 });
 
 test('Ctrl+V is handed back to the browser so native paste can reach the terminal', async () => {
@@ -4524,6 +4613,80 @@ test('board control task details show controller confirmation independently from
   h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
   h.take('/api/task').resolve({task}); await drain();
   assert.match(h.get('diagnostics-body').textContent, /Home Assistant.*Fixture controller \/ 0.*控制器回执已确认.*板卡响应未核对/);
+});
+
+async function rescueDetails(task, options = {}) {
+  const h = harness(options);
+  h.take('/api/access').resolve({board_recovery_authorized:options.authorized ?? true});
+  h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'connection-A', alive:true}]});
+  await drain(); h.select('A');
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  const row = h.get('d-tasks').children[0];
+  row.children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task}); await drain();
+  const body = h.get('diagnostics-body');
+  const recovery = () => body.children.find(child => child.className === 'ft-actions').children
+    .find(child => child.textContent === '确认停止并释放板卡');
+  return {h, row, body, recovery};
+}
+
+test('authorized serial rescue diagnostics release only the reviewed task and display the saved acknowledgment', async () => {
+  let confirmed = false, reason = '  ';
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', state:'interrupted', outcome:'unknown',
+    updated:1700000000, result:{note:'helper response lost', cleanup_confirmed:false}};
+  const {h, row, body, recovery} = await rescueDetails(task, {confirm:() => confirmed, prompt:() => reason});
+  assert.match(row.textContent, /重新连接串口/);
+  assert.match(body.textContent, /结果未知.*helper response lost/);
+  recovery().click();
+  assert.deepEqual(h.dialogs.map(dialog => dialog.kind), ['confirm']);
+  confirmed = true;
+  recovery().click();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-recovery').length, 0);
+  reason = ' 核对辅助程序已退出 ';
+  recovery().click();
+  recovery().click();
+  const post = h.take('/api/task-recovery');
+  assert.equal(h.get('diagnostics-refresh').disabled, true);
+  assert.deepEqual(post.body, {id:task.id, expected_updated:task.updated, process_stopped_confirmed:true,
+    reason:reason.trim(), client_id:h.clientId});
+  post.resolve({ok:true, task:{...task, result:{...task.result, recovery_confirmation:{
+    actor:'web', confirmed_at:1700000001, confirmed_stopped:true, reason:reason.trim(),
+  }}}});
+  await drain();
+  assert.match(body.textContent, /结果未知.*helper response lost.*恢复执行占用已确认.*核对辅助程序已退出/);
+  assert.match(h.get('diagnostics-status').textContent, /原任务结果保持不变/);
+  assert.equal(recovery(), undefined);
+  assert.equal(h.get('diagnostics-refresh').disabled, false);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-recovery').length, 1);
+  assert.equal(h.requests.filter(r => ['/api/rescue','/api/input-release'].includes(r.url)).length, 0);
+});
+
+test('serial rescue diagnostics only offer recovery on a held unknown task with owner access', async () => {
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', state:'failed', outcome:'unknown',
+    updated:1700000000, result:{note:'helper response lost', cleanup_confirmed:false}};
+  for (const [record, authorized] of [[task, false], [{...task, outcome:'observed'}, true],
+    [{...task, state:'running'}, true], [{...task, kind:'identify'}, true],
+    [{...task, result:{cleanup_confirmed:true}}, true]]) {
+    const {recovery} = await rescueDetails(record, {authorized});
+    assert.equal(recovery(), undefined);
+  }
+});
+
+test('an unconfirmed serial rescue release requires reading task details before another confirmation', async () => {
+  const task = {id:'123456789012345678901234', kind:'serial-rescue', state:'failed', outcome:'unknown',
+    updated:1700000000, result:{cleanup_confirmed:false}};
+  const {h, recovery} = await rescueDetails(task, {confirm:true});
+  recovery().click();
+  h.take('/api/task-recovery').reject(new Error('response lost')); await drain();
+  assert.match(h.get('diagnostics-status').textContent, /恢复尚未确认.*请先查询原操作/);
+  assert.equal(recovery().disabled, true);
+  recovery().click();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-recovery').length, 1);
+  h.get('diagnostics-refresh').click();
+  h.take('/api/task').resolve({task:{...task, result:{cleanup_confirmed:false,
+    recovery_confirmation:{confirmed_stopped:true, reason:'confirmed'}}}});
+  await drain();
+  assert.equal(recovery(), undefined);
 });
 
 test('custom probe settings work before identification and save without running a command', async () => {

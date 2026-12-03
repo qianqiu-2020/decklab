@@ -196,7 +196,8 @@
         // Adopt the original task panel in previously installed pages.
         host.textContent = '';
         const pageSize = 10;
-        var names = { 'desktop-input': '桌面输入', identify: '识别设备', 'ssh-enable': '启用 SSH', 'ssh-connect': '建立 SSH',
+        var names = { 'desktop-input': '桌面输入', identify: '识别设备', 'serial-rescue': '重新连接串口',
+            'ssh-enable': '启用 SSH', 'ssh-connect': '建立 SSH',
             'board-test': '板卡用例', 'team-plan': 'TitanX 用例', 'adb-command': 'ADB 命令', 'adb-connect': '建立 ADB 终端',
             'image-download': '下载刷机镜像', 'image-prepare': '准备刷机镜像',
             'hardware-power-on': '硬件上电', 'hardware-power-off': '硬件断电',

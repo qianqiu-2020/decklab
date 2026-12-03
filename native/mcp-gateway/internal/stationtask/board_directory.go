@@ -55,6 +55,7 @@ type boardDirectoryReply struct {
 	Aliases       *[]boardArchiveAlias    `json:"aliases,omitempty"`
 	Probe         json.RawMessage         `json:"probe,omitempty"`
 	FlashOS       *boardFlashOS           `json:"flash_os,omitempty"`
+	Paths         *[]string               `json:"paths,omitempty"`
 }
 
 const directoryColumns = "b.serial,b.label,b.info,b.first_seen,b.last_seen,b.last_path,b.last_dev"
@@ -186,6 +187,9 @@ func saveArchiveAlias(ctx context.Context, tx *sql.Tx, serial string, item board
 
 func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirectoryRequest) (boardDirectoryReply, error) {
 	switch {
+	case request.Action == "serial-rescue-blocked" && request.Serial == nil && request.Port == nil:
+		paths, err := serialRescueBlockedPaths(ctx, conn)
+		return boardDirectoryReply{Paths: paths}, err
 	case request.Action == "snapshot" && request.Serial == nil && request.Port == nil:
 		snapshot, err := loadBoardDirectory(ctx, conn)
 		return boardDirectoryReply{Snapshot: snapshot}, err

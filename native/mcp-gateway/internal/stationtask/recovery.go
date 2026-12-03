@@ -16,6 +16,7 @@ type operationRecovery struct {
 	Download        bool     `json:"controlled_download,omitempty"`
 	SlotControl     bool     `json:"slot_control"`
 	PendingIdentify bool     `json:"pending_identify,omitempty"`
+	SerialRescue    bool     `json:"serial_rescue,omitempty"`
 }
 
 type flashRecovery struct {
@@ -69,7 +70,8 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 		}
 		remote := row.Kind == adbBoardTask || row.Kind == sshBoardTask || row.Kind == shellBoardTask
 		if !operation.NeedsCleanup || !(remote || row.Kind == "serial-command" || row.Kind == sshEnableKind || strings.HasPrefix(row.Kind, "hardware-") ||
-			terminalOpenTaskKind(row.Kind) || row.Kind == uartIdentifyKind && operation.PendingIdentify) {
+			terminalOpenTaskKind(row.Kind) || row.Kind == uartIdentifyKind && operation.PendingIdentify ||
+			row.Kind == serialRescueKind && operation.SerialRescue) {
 			return recoveryPlan{Action: "missing"}
 		}
 		if len(row.Holds) == 0 {
@@ -84,7 +86,10 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 					strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
 			probe := pendingUARTTaskKind(row.Kind) && operation.PendingIdentify &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:"))
-			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe) {
+			serialRescue := row.Kind == serialRescueKind && operation.SerialRescue &&
+				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:") ||
+					strings.HasPrefix(hold.Resource, "flash-usb:local:"))
+			if hold.State != "recovery" || !(board || remote && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || serialRescue) {
 				return recoveryPlan{Action: "unready"}
 			}
 			if board {

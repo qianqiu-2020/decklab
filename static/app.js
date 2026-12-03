@@ -157,7 +157,7 @@
   });
   var diagnostics = window.DeckLabDiagnostics.create({
     byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText,
-    controllerName:terminalControllerName
+    controllerName:terminalControllerName, canRecover: function () { return boardRecoveryAuthorized; }
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   window.DeckLabSettings?.setActivationDetails(diagnostics.activation);

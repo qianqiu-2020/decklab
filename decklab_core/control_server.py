@@ -1469,7 +1469,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     target_path = urlunparse(parsed._replace(query=urlencode(query)))
             headers = {'Content-Type': self.headers.get('Content-Type', 'application/json'),
                        'Content-Length': str(length)} if length else {}
-            if route == '/api/task-start':
+            if route in ('/api/task-start', '/api/rescue'):
                 headers['X-DeckLab-Owner'] = '1' if self._owner_authorized() else '0'
             if route == '/api/artifact-download' and self.headers.get('Range') is not None:
                 headers['Range'] = self.headers['Range']
@@ -1491,7 +1491,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             # collector is still working, leaving the board identified but the UI
             # showing a spurious "Failed to fetch".
             slow = self.command == 'POST' and urlparse(self.path).path in (
-                '/api/identify', '/api/ssh-enable', '/api/ssh-connect',
+                '/api/identify', '/api/ssh-enable', '/api/ssh-connect', '/api/rescue',
                 '/api/file-transfer/start', '/api/file-transfer/chunk', '/api/file-transfer/batch',
                 '/api/file-transfer/finish', '/api/file-transfer/abort', '/api/artifact-seal', '/api/flash-plan',
                 '/api/flash-selection', '/api/flash-target')

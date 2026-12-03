@@ -93,7 +93,8 @@ func recoverSupportedOperation(ctx context.Context, db *sql.Conn, req manualReco
 		operation.Download = binding.ResolveDownload && binding.Download != nil
 		operation.SlotControl = binding.SlotControl != nil
 		operation.PendingIdentify = binding.Identify != nil
-		if operation.SlotControl && !taskReceiptID.MatchString(connection.String) {
+		operation.SerialRescue = binding.SerialRescue != nil && binding.Issued
+		if (operation.SlotControl || operation.SerialRescue) && !taskReceiptID.MatchString(connection.String) {
 			return false, missing
 		}
 		var previous struct {

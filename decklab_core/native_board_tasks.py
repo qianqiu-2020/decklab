@@ -46,11 +46,12 @@ class NativeBoardOwnership(BoardInputOwnership):
                     _LEASE_CODES.get(str(error), 'input-owned'))
             raise self._error(str(error), code, error.status) from error
 
-    def check_serial_access(self, serial, task_id='', connection_id=''):
+    def check_serial_access(self, serial, task_id='', connection_id='', *, uart_path=''):
         if not TASK_ID.fullmatch(connection_id):
             connection_id = ''
         if serial or connection_id:
-            self._lease('serial-access', serial, 'service', '', task_id=task_id, connection_id=connection_id)
+            self._lease('serial-access', serial, 'service', '', task_id=task_id, connection_id=connection_id,
+                        **({'uart_path': uart_path} if uart_path else {}))
 
     def current(self, serial):
         if not serial:
@@ -166,7 +167,7 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
                      request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
                      resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None,
-                     identity_association=None):
+                     identity_association=None, serial_rescue=None):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
@@ -174,10 +175,10 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
                 raise TaskError('native board command requires one verified USB connection')
             port = resources[0].removeprefix('board-test-usb:')
-        elif kind not in ('serial-command', 'ssh-command', 'ssh-enable', 'identify',
+        elif kind not in ('serial-command', 'ssh-command', 'ssh-enable', 'identify', 'serial-rescue',
                           *BOARD_CONTROL_TASK_KINDS, *TERMINAL_OPEN_TASK_KINDS) or resources:
             raise TaskError('native serial task requires the board resource')
-        if slot_control is None and identify_attachment is None:
+        if slot_control is None and identify_attachment is None and (serial or serial_rescue is None):
             check_local_attachment(self.ownership.manager, serial, actor, client_id)
         attachment = {'offline': True} if offline else {}
         if resolve_flash_target:
@@ -192,6 +193,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             attachment['identify_attachment'] = identify_attachment
         if identity_association is not None:
             attachment['identity_association'] = identity_association
+        if serial_rescue is not None:
+            attachment['serial_rescue'] = serial_rescue
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
                                        connection_id=connection_id, request_id=request_id, input_digest=input_digest,
                                        active=active, limit=limit, closing=closing,
@@ -305,6 +308,24 @@ class NativeUARTIdentifyTaskStore(NativeDesktopTaskStore):
             if proof is not None:
                 document['proof'] = proof
         return self.owner.board_state(task_id, event, identify=True, **document)
+
+
+class NativeSerialRescueTaskStore(NativeDesktopTaskStore):
+    def __init__(self, owner, board_store):
+        super().__init__(owner)
+        self.ownership = board_store.ownership
+
+    def _state(self, task_id, event, **document):
+        fields = {'serial_rescue': True}
+        if event == 'issue':
+            proof = self.ownership.proof()
+            if proof is not None:
+                fields['proof'] = proof
+        elif event == 'complete':
+            fields['result'] = document['result']
+        elif event == 'fail':
+            fields.update(cancelled=document['cancelled'], entered=document['entered'])
+        return self.owner.board_state(task_id, event, **fields)
 
 
 class NativeShellCaseTaskStore(NativeDesktopTaskStore):

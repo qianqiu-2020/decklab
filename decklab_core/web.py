@@ -687,7 +687,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',
-                    '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/switch-mode'):
+                    '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/switch-mode', '/api/rescue'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -733,6 +733,20 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 replayed = TaskActions(self.manager).pending_attachment_replay(payload, actor)
                 if replayed is not None:
                     return self._json(replayed.status, replayed.payload)
+        if route == '/api/rescue':
+            registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            if registry_owner is not None and registry_owner.supports_board:
+                if (payload.get('actor', 'web') != 'web' or self.headers.get('X-DeckLab-Actor', 'web') != 'web'
+                        or self.headers.get('X-DeckLab-Owner', '1') != '1'):
+                    return self._json(403, {'error': '重新连接串口需要主访问身份'})
+                from .native_serial_rescue import start
+                try:
+                    result = start(self.manager, payload)
+                except RegistryUnavailable:
+                    raise
+                except TaskError as error:
+                    return self._json(error.status, {'ok': False, 'error': str(error)})
+                return self._json(result.status, result.payload)
         if route == '/api/switch-mode' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                                              or payload.get('actor', 'web') != 'web'):
             return self._json(403, {'error': '只有主访问身份可以准备换板'})

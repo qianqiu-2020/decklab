@@ -711,6 +711,13 @@ class Manager:
         with self.scan_lock:
             if self.stopping.is_set():
                 return {}
+            blocked = set()
+            native = getattr(getattr(self, 'tasks', None), 'registry_owner', None)
+            if native is not None and native.supports_board:
+                paths = native.board_directory('serial-rescue-blocked').get('paths')
+                if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+                    raise RegistryUnavailable()
+                blocked = set(paths)
             found = self._discover()
             reserved = self.hardware.control_ports()
             if reserved:
@@ -737,9 +744,14 @@ class Manager:
             for key, (dev, identity) in found.items():
                 if self.stopping.is_set():
                     return {}
+                if key in blocked:
+                    continue
                 _, action = plan[key]
                 with self.lock:
                     d = self.devices.get(key)
+                    if d is not None and d.rescue_paused:
+                        d.rescue_paused = False
+                        d.capture_paused.clear()
                 if d is not existing.get(key) or d is not None and d.capture_paused.is_set():
                     continue
                 if action == 'reuse' and (d.stop.is_set() or (d.dev, d.identity) != (dev, identity)):
@@ -968,19 +980,19 @@ class Manager:
             device.stop.wait(min(remaining, 0.1))
 
     @contextmanager
-    def exclusive_serial(self, device, check):
+    def exclusive_serial(self, device, check, *, manual_rescue=False):
         """Caller holds the console lease; never reopen before helper cleanup."""
         with self.scan_lock:
             check()
             if (self.stopping.is_set() or device.stop.is_set() or not device.present
-                    or not device.thread or not device.thread.is_alive()):
+                    or not manual_rescue and (not device.thread or not device.thread.is_alive())):
                 raise TaskError('exclusive serial requires an active collector', 409)
             device.capture_paused.set()
             thread, stop = device.thread, device.stop
         permit = {'resume': True}
         try:
             deadline = time.monotonic() + 5
-            while thread.is_alive():
+            while thread is not None and thread.is_alive():
                 check()
                 if time.monotonic() >= deadline:
                     raise TaskError('collector did not release serial port', 504)
@@ -988,23 +1000,28 @@ class Manager:
             check()
             if device.fd is not None or stop.is_set():
                 raise TaskError('collector serial release was not confirmed', 409)
-            device._say('decklab 串口交给外部工具；此期间不采集输出')
+            if not manual_rescue:
+                device._say('decklab 串口交给外部工具；此期间不采集输出')
             yield permit
         finally:
             with self.scan_lock:
-                if permit['resume']:
+                if manual_rescue:
+                    # Discovery reopens only after the journal releases this physical
+                    # port. Uncertain effects survive an entire collector restart.
+                    device.rescue_paused = True
+                elif permit['resume']:
                     device.capture_paused.clear()
                 else:
                     device._say('decklab 外部工具清理失败；串口保持暂停，请确认工具退出后重启采集器')
                 # A late/changed attachment is left for normal discovery. Never
                 # start a second reader while the old one is still exiting.
-                if (permit['resume'] and not self.stopping.is_set() and device.stop is stop and not stop.is_set()
+                if (not manual_rescue and permit['resume'] and not self.stopping.is_set() and device.stop is stop and not stop.is_set()
                         and self.devices.get(device.by_path) is device and self._matches(device)):
                     if not thread.is_alive():
                         device._say('decklab 外部工具结束，恢复串口采集')
                         device.thread = threading.Thread(target=self._capture, args=(device,), daemon=True)
                         device.thread.start()
-                elif permit['resume'] and not thread.is_alive():
+                elif not manual_rescue and permit['resume'] and not thread.is_alive():
                     device.stop.set()
                     device.dead = True
                     device.present = False

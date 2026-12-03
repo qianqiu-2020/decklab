@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from decklab_core import serial_rescue
+from decklab_core import native_serial_rescue, serial_rescue
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux stat and a virtual terminal node')
@@ -149,6 +149,46 @@ printf "12\\n" > "{self.adapter / 'devnum'}"''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.unbind.read_text(), '3-4.2\n')
         self.assertEqual(self.bind.read_text(), '3-4.2\n')
+
+
+@unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux helper arguments')
+class NativeSerialRescueHelperTests(unittest.TestCase):
+    def test_windows_returns_existing_unsupported_result_without_touching_the_helper(self):
+        with mock.patch.object(native_serial_rescue.sys, 'platform', 'win32'), mock.patch.object(
+                native_serial_rescue, 'run_guarded_rebind') as helper:
+            reply = native_serial_rescue.start(None, {'request_id': 'rescue-test-2026'})
+        self.assertEqual(reply.status, 200)
+        self.assertFalse(reply.payload['recovered'])
+        self.assertIn('Windows', reply.payload['note'])
+        helper.assert_not_called()
+
+    def test_only_guarded_full_acknowledgment_is_reported_as_rebound(self):
+        target = serial_rescue.SerialRescueTarget('/dev/ttyUSB2', (8, 73, os.makedev(188, 2)),
+                                                  '3-4.2', (21, 122, 9))
+        cases = [
+            (0, 'unbind: ok\nbind: ok\n', '', ('rebound', False)),
+            (0, 'unbind: ok\n', '', ('unknown', False)),
+            (4, '', 'original USB changed', ('not-issued', False)),
+            (5, 'unbind: ok\n', 'original USB changed', ('unknown', False)),
+            (2, '', '', ('not-issued', True)),
+            (1, '', 'sudo: a password is required\n', ('not-issued', True)),
+            (1, '', 'unbind failed', ('unknown', False)),
+        ]
+        with tempfile.NamedTemporaryFile() as helper, mock.patch.object(native_serial_rescue, 'RESCUE_BIN', helper.name), \
+                mock.patch.object(native_serial_rescue.os, 'geteuid', return_value=1000):
+            arguments = ['sudo', '-n', helper.name, '3-4.2', 'rebind', '/dev/ttyUSB2', '8:73:bc:2', '21:122:9']
+            for code, stdout, stderr, expected in cases:
+                with self.subTest(code=code, stdout=stdout, stderr=stderr), mock.patch.object(
+                        native_serial_rescue.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                            arguments, code, stdout, stderr)) as run:
+                    status, _, requires_setup = native_serial_rescue.run_guarded_rebind(target)
+                    self.assertEqual((status, requires_setup), expected)
+                    self.assertEqual(run.call_count, 1)
+                    self.assertEqual(run.call_args.args[0], arguments)
+            with mock.patch.object(native_serial_rescue.subprocess, 'run',
+                                   side_effect=subprocess.TimeoutExpired(arguments, 25)) as run:
+                self.assertEqual(native_serial_rescue.run_guarded_rebind(target)[0], 'unknown')
+                self.assertEqual(run.call_count, 1)
 
 
 if __name__ == '__main__':

@@ -90,6 +90,9 @@ func (d controlDownloadBinding) valid() bool {
 }
 
 func (binding boardTaskBinding) controlResources(serial, connection string) []string {
+	if binding.SerialRescue != nil {
+		return binding.SerialRescue.resources(serial, connection)
+	}
 	if binding.Identify != nil {
 		return binding.uartIdentifyResources(serial, connection)
 	}

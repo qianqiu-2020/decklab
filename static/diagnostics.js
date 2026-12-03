@@ -54,11 +54,12 @@
         anchor.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-    function TaskReportActions({ task, report, copyText, loadSerial }) {
+    function TaskReportActions({ task, report, copyText, loadSerial, recoverSerial }) {
         const log = report.windowLog;
         const raw = log?.data;
         return h(Fragment, null, h('div', { className: 'ft-actions' }, h('button', { type: 'button', onClick: () => copyText(task.summary) }, '复制脱敏摘要'), task.serialUrl ? h('button', { type: 'button', disabled: report.readingWindow || !!log,
-            onClick: () => loadSerial(report) }, '查看任务时段串口') : null, raw ? h('button', { type: 'button', onClick: () => downloadSerial(task.id, raw) }, '下载串口片段') : null), log ? h(Fragment, null, h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
+            onClick: () => loadSerial(report) }, '查看任务时段串口') : null, raw ? h('button', { type: 'button', onClick: () => downloadSerial(task.id, raw) }, '下载串口片段') : null, task.recovery ? h('button', { type: 'button', disabled: task.recovery.submitted,
+            onClick: () => recoverSerial(report) }, '确认停止并释放板卡') : null), log ? h(Fragment, null, h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
             .filter(Boolean).join(' · ')), h('pre', { className: 'diagnostics-serial', 'data-i18n-ignore': '' }, raw || translate('这个时段没有可用串口归档'))) : null);
     }
     function ReportContent(props) {
@@ -71,6 +72,8 @@
         const title = $('diagnostics-title'), status = $('diagnostics-status'), body = $('diagnostics-body');
         const copy = $('diagnostics-copy');
         const refreshButton = $('diagnostics-refresh');
+        const tasks = global.DeckLabTasks;
+        const taskClient = tasks.createClient(options.fetch);
         let active = null;
         let report = null;
         async function request(url) {
@@ -197,10 +200,14 @@
             const response = await request(url);
             if (response.task?.id !== id)
                 throw new Error(translate('任务响应与请求不匹配'));
-            const t = response.task, p = t.progress || {};
+            return describeTask(ctx, response.task);
+        }
+        function describeTask(ctx, t) {
+            const { id } = t, p = t.progress || {};
+            const kindLabel = t.kind === 'serial-rescue' ? translate('重新连接串口') : t.kind;
             const sections = [], section = addTo(sections);
-            const phaseLabel = (phase) => global.DeckLabTasks.phaseLabel(phase);
-            section('任务详情', [['任务编号', t.id], ['请求编号', t.request_id], ['操作', t.kind],
+            const { phaseLabel } = tasks;
+            section('任务详情', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
                 ['发起者', t.actor], ['状态', known(taskStates, t.state)], ['执行结果', known(outcomes, t.outcome)],
                 ['阶段', translate(phaseLabel(p.phase) || p.phase || '')], ['进度', p.total && p.total > 0 ? p.done + ' / ' + p.total : ''],
                 ['提交时间', time(t.created)], ['最后更新', time(t.updated)],
@@ -214,6 +221,17 @@
             });
             section('任务目标', targets);
             const result = t.result || {}, dl = result.download || {}, artifact = result.artifact || {};
+            const confirmation = result.recovery_confirmation;
+            const updated = t.updated;
+            const canRecover = t.kind === 'serial-rescue' && t.outcome === 'unknown' && result.cleanup_confirmed === false
+                && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
+                && updated != null && Number.isFinite(updated) && options.canRecover();
+            if (t.kind === 'serial-rescue') {
+                section('重新连接串口', [['最近一次恢复', result.note],
+                    ['恢复执行占用', confirmation?.confirmed_stopped === true
+                            ? [translate('已确认'), time(confirmation.confirmed_at), confirmation.actor].filter(Boolean).join(' · ') : ''],
+                    ['检查原因', confirmation?.reason]]);
+            }
             if (t.kind === 'image-download' || t.kind === 'image-prepare') {
                 section('镜像详情', [['文件名', artifact.name || dl.name || result.image?.name],
                     ['下载连接', known({ http: 'HTTP', 'verified-https': 'HTTPS（验证证书）',
@@ -239,20 +257,59 @@
                     return [translate(phaseLabel(stage.phase) || stage.phase), [time(stage.at_ms / 1000), stage.endpoint].filter(Boolean).join(' · ')];
                 }));
             const summary = [
-                t.kind + ' · ' + t.id,
+                kindLabel + ' · ' + id,
                 [known(taskStates, t.state), known(outcomes, t.outcome)].filter(Boolean).join(' · '),
                 [time(t.created), time(t.updated)].filter(Boolean).join(' → '),
                 ...(p.stages || []).map(stage => [time(stage.at_ms / 1000), translate(phaseLabel(stage.phase) || '')].filter(Boolean).join(' · ')),
             ].join('\n');
             const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
                 + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
-            return { sections, task: { id, summary, serialUrl } };
+            return { sections, task: { id, summary, serialUrl, recovery: canRecover ? { updated } : undefined } };
         }
         function current(state) {
             return active === state && dialog.open && (!state.context || options.isCurrent(state.context));
         }
         function renderBody() {
-            render(report ? h(ReportContent, { report, copyText: options.copyText, loadSerial }) : null, body);
+            render(report ? h(ReportContent, { report, copyText: options.copyText, loadSerial, recoverSerial }) : null, body);
+        }
+        async function recoverSerial(view) {
+            const state = active, task = view.task, recovery = task?.recovery;
+            if (!state || !task || !recovery || recovery.submitted || refreshButton.disabled || !options.canRecover()
+                || !current(state) || report !== view)
+                return;
+            if (!global.confirm(translate('仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？')))
+                return;
+            const reason = global.prompt(translate('填写已确认原执行停止的核查说明（必填）'))?.trim();
+            if (!reason)
+                return;
+            const revision = state.revision;
+            const latest = () => current(state) && report === view && state.revision === revision;
+            recovery.submitted = true;
+            refreshButton.disabled = true;
+            renderBody();
+            try {
+                const { task: receipt } = await taskClient.request('/api/task-recovery', {
+                    id: task.id, expected_updated: recovery.updated, process_stopped_confirmed: true, reason,
+                });
+                if (!latest())
+                    return;
+                if (receipt?.id !== task.id || receipt.kind !== 'serial-rescue'
+                    || receipt.result?.recovery_confirmation?.confirmed_stopped !== true) {
+                    throw new Error(translate('任务响应与请求不匹配'));
+                }
+                report = { ...describeTask(state.context, receipt), windowLog: view.windowLog };
+                status.textContent = translate('已人工恢复执行占用；原任务结果保持不变');
+                renderBody();
+            }
+            catch (error) {
+                if (latest())
+                    status.textContent = [translate('恢复尚未确认'), errorText(error),
+                        translate('请先查询原操作，不重复恢复')].join(' · ');
+            }
+            finally {
+                if (current(state) && state.revision === revision)
+                    refreshButton.disabled = false;
+            }
         }
         async function loadSerial(view) {
             const state = active, url = view.task?.serialUrl;
@@ -656,6 +713,37 @@
     const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
     const describe = (error) => error instanceof Error ? error.message : String(error);
     const changed = '设备连接已变化，请重新选择设备';
+    function rescueTask(task, requestId) {
+        if (task?.kind === 'serial-rescue' && task.id && task.request_id === requestId
+            && ['queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'].includes(task.state))
+            return task;
+    }
+    async function readRescue(requestId, accepted, current) {
+        let misses = 0;
+        let task = accepted;
+        do {
+            let found;
+            try {
+                const response = await fetch('/api/task?request_id=' + encodeURIComponent(requestId), { cache: 'no-store' });
+                if (response.ok)
+                    found = rescueTask((await response.json()).task, requestId);
+            }
+            catch (_) { /* The task may still be recorded while the Web service is unavailable. */ }
+            if (found && (!task || task.id === found.id)) {
+                task = found;
+                misses = 0;
+            }
+            else {
+                misses++;
+            }
+            if (task && task.state !== 'queued' && task.state !== 'running')
+                return { task, finished: true };
+            if (misses >= 3 || !current())
+                break;
+            await new Promise(resolve => browser.setTimeout(resolve, 1000));
+        } while (current());
+        return { task, finished: false };
+    }
     function bind(options) {
         const name = byId('d-name'), status = byId('d-status'), hint = byId('d-hint');
         const reconnect = byId('b-rescue');
@@ -788,23 +876,54 @@
             reconnect.disabled = true;
             status.textContent = ' 正在重新连接串口（USB 软拔插）…';
             const waiting = status.firstChild;
+            const requestId = Array.from(browser.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
             try {
-                const result = await post('/api/rescue', { key, serial, connection_id: connectionId, mode: 'rebind' });
+                let reply;
+                let code = 0;
+                try {
+                    const response = await fetch('/api/rescue', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ key, serial, connection_id: connectionId, mode: 'rebind', request_id: requestId }) });
+                    code = response.status;
+                    reply = await response.json();
+                }
+                catch (_) { /* Read the original request; the POST may already have taken effect. */ }
+                let result;
+                let task;
+                const legacyReceipt = code === 200 && typeof reply?.ok === 'boolean';
+                const refusal = code >= 400 && code < 500 && typeof reply?.error === 'string';
+                if ((legacyReceipt || refusal) && !reply?.task) {
+                    result = reply;
+                }
+                else {
+                    const observed = await readRescue(requestId, rescueTask(reply?.task, requestId), () => options.isCurrent(view));
+                    task = observed.task;
+                    if (observed.finished && task && task.outcome !== 'unknown'
+                        && (task.state !== 'interrupted' || task.outcome === 'not-issued')) {
+                        result = { ...task.result, ok: task.state === 'completed' && task.result?.ok !== false,
+                            error: task.result?.error || task.error };
+                    }
+                }
                 if (!target.matches())
                     return;
+                if (!result) {
+                    const reference = task ? translate('任务编号') + ' ' + task.id : translate('请求编号') + ' ' + requestId;
+                    const detail = task?.result?.note || task?.error;
+                    status.textContent = ' ' + [translate('结果未知'), reference, detail, translate('请先查看原任务并确认恢复。')]
+                        .filter(Boolean).join(' · ');
+                    hint.hidden = true;
+                    return;
+                }
                 const detail = result.note || result.error;
-                status.textContent = ' ' + (result.recovered ? '采集已恢复' : result.ok ? '步骤完成，尚未确认采集恢复' : '自愈失败')
+                const message = task?.state === 'cancelled' ? '已取消'
+                    : result.ok && result.recovered ? '采集已恢复' : result.ok ? '步骤完成，尚未确认采集恢复' : '自愈失败';
+                status.textContent = ' ' + translate(message)
                     + (detail ? '：' + detail : '');
                 hint.hidden = !result.hint;
                 if (result.hint)
                     hint.textContent = result.hint;
-                options.refreshDevices();
-            }
-            catch (error) {
-                if (target.matches())
-                    status.textContent = ' 自愈请求失败：' + describe(error);
             }
             finally {
+                options.refreshDevices();
                 pending.delete(lock);
                 if (options.isCurrent(view)) {
                     reconnect.disabled = false;

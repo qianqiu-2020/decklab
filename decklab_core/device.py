@@ -98,6 +98,7 @@ class Device:
         self.command_archive = CommandArchive()
         self.stop = threading.Event()
         self.capture_paused = threading.Event()
+        self.rescue_paused = False
         self.thread = None
         self.identity = None
         self.present = False

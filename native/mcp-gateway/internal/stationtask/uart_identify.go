@@ -40,9 +40,13 @@ func (attachment uartIdentifyAttachment) valid() bool {
 		!strings.ContainsFunc(attachment.Device, unicode.IsControl)
 }
 
-func (attachment uartIdentifyAttachment) resources(serial, connection string) []string {
+func (attachment uartIdentifyAttachment) pathResource() string {
 	path := sha256.Sum256([]byte(attachment.Path))
-	resources := []string{"control-uart:" + connection, "probe-uart:" + hex.EncodeToString(path[:])}
+	return "probe-uart:" + hex.EncodeToString(path[:])
+}
+
+func (attachment uartIdentifyAttachment) resources(serial, connection string) []string {
+	resources := []string{"control-uart:" + connection, attachment.pathResource()}
 	if serial != "" {
 		resources = append(resources, "board:"+serial)
 	}

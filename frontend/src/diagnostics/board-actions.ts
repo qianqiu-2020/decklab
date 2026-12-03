@@ -16,10 +16,41 @@
     ok?: boolean; error?: string; label?: string; attachment_label?: string; device_key?: string;
     serial?: string; old_serial?: string; connection_id?: string; recovered?: boolean; note?: string; hint?: string;
   }
+  interface RescueTask {
+    id: string; kind: string; request_id: string; state: string; outcome?: string; result?: Receipt; error?: string;
+  }
+  interface RescueReply extends Receipt {task?: RescueTask}
   const {byId, fetch} = browser.DeckLabUI;
   const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
   const describe = (error: unknown) => error instanceof Error ? error.message : String(error);
   const changed = '设备连接已变化，请重新选择设备';
+
+  function rescueTask(task: RescueTask | undefined, requestId: string): RescueTask | undefined {
+    if (task?.kind === 'serial-rescue' && task.id && task.request_id === requestId
+        && ['queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'].includes(task.state)) return task;
+  }
+
+  async function readRescue(requestId: string, accepted: RescueTask | undefined, current: () => boolean) {
+    let misses = 0;
+    let task = accepted;
+    do {
+      let found;
+      try {
+        const response = await fetch('/api/task?request_id=' + encodeURIComponent(requestId), {cache:'no-store'});
+        if (response.ok) found = rescueTask((await response.json()).task, requestId);
+      } catch (_) { /* The task may still be recorded while the Web service is unavailable. */ }
+      if (found && (!task || task.id === found.id)) {
+        task = found;
+        misses = 0;
+      } else {
+        misses++;
+      }
+      if (task && task.state !== 'queued' && task.state !== 'running') return {task, finished:true};
+      if (misses >= 3 || !current()) break;
+      await new Promise<void>(resolve => browser.setTimeout(resolve, 1000));
+    } while (current());
+    return {task, finished:false};
+  }
 
   function bind(options: Options) {
     const name = byId('d-name'), status = byId('d-status'), hint = byId('d-hint');
@@ -130,18 +161,51 @@
       reconnect.disabled = true;
       status.textContent = ' 正在重新连接串口（USB 软拔插）…';
       const waiting = status.firstChild;
+      const requestId = Array.from(browser.crypto.getRandomValues(new Uint8Array(16)),
+        value => value.toString(16).padStart(2, '0')).join('');
       try {
-        const result = await post('/api/rescue', {key, serial, connection_id:connectionId, mode:'rebind'});
+        let reply: RescueReply | undefined;
+        let code = 0;
+        try {
+          const response = await fetch('/api/rescue', {method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({key, serial, connection_id:connectionId, mode:'rebind', request_id:requestId})});
+          code = response.status;
+          reply = await response.json();
+        } catch (_) { /* Read the original request; the POST may already have taken effect. */ }
+
+        let result: Receipt | undefined;
+        let task: RescueTask | undefined;
+        const legacyReceipt = code === 200 && typeof reply?.ok === 'boolean';
+        const refusal = code >= 400 && code < 500 && typeof reply?.error === 'string';
+        if ((legacyReceipt || refusal) && !reply?.task) {
+          result = reply;
+        } else {
+          const observed = await readRescue(requestId, rescueTask(reply?.task, requestId), () => options.isCurrent(view));
+          task = observed.task;
+          if (observed.finished && task && task.outcome !== 'unknown'
+              && (task.state !== 'interrupted' || task.outcome === 'not-issued')) {
+            result = {...task.result, ok:task.state === 'completed' && task.result?.ok !== false,
+              error:task.result?.error || task.error};
+          }
+        }
         if (!target.matches()) return;
+        if (!result) {
+          const reference = task ? translate('任务编号') + ' ' + task.id : translate('请求编号') + ' ' + requestId;
+          const detail = task?.result?.note || task?.error;
+          status.textContent = ' ' + [translate('结果未知'), reference, detail, translate('请先查看原任务并确认恢复。')]
+            .filter(Boolean).join(' · ');
+          hint.hidden = true;
+          return;
+        }
         const detail = result.note || result.error;
-        status.textContent = ' ' + (result.recovered ? '采集已恢复' : result.ok ? '步骤完成，尚未确认采集恢复' : '自愈失败')
+        const message = task?.state === 'cancelled' ? '已取消'
+          : result.ok && result.recovered ? '采集已恢复' : result.ok ? '步骤完成，尚未确认采集恢复' : '自愈失败';
+        status.textContent = ' ' + translate(message)
           + (detail ? '：' + detail : '');
         hint.hidden = !result.hint;
         if (result.hint) hint.textContent = result.hint;
-        options.refreshDevices();
-      } catch (error) {
-        if (target.matches()) status.textContent = ' 自愈请求失败：' + describe(error);
       } finally {
+        options.refreshDevices();
         pending.delete(lock);
         if (options.isCurrent(view)) {
           reconnect.disabled = false;

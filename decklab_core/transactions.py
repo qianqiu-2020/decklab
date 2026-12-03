@@ -152,7 +152,8 @@ class SerialTransactions:
                 from .board_ownership import ownership_for
                 task = getattr(self._local, 'task', None)
                 ownership_for(manager).check_serial_access(
-                    self.device.serial, task[3] if task is not None else '', self.device.connection_id)
+                    self.device.serial, task[3] if task is not None else '', self.device.connection_id,
+                    uart_path=self.device.by_path)
 
     def claim(self, actor, takeover=False, expected_owner=None):
         from .board_maintenance import maintenance_for

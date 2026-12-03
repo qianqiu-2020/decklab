@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationlease"
@@ -18,6 +19,7 @@ type boardLeaseRequest struct {
 	Action             string                   `json:"action"`
 	Serial             string                   `json:"serial"`
 	ConnectionID       string                   `json:"connection_id"`
+	UARTPath           string                   `json:"uart_path,omitempty"`
 	ManagementID       string                   `json:"management_id,omitempty"`
 	Actor              string                   `json:"actor"`
 	ClientID           string                   `json:"client_id"`
@@ -120,7 +122,8 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 	default:
 		return &QueueFailure{400, "invalid execution lease action"}
 	}
-	if req.TaskID != "" && req.Action != "serial-access" {
+	if req.TaskID != "" && req.Action != "serial-access" || req.UARTPath != "" &&
+		(!pendingUART || !validIdentityPath(req.UARTPath) || strings.ContainsFunc(req.UARTPath, unicode.IsControl)) {
 		return &QueueFailure{400, "invalid serial maintenance check"}
 	}
 	if req.Action == "check" && req.Required && req.Proof == nil {
@@ -229,10 +232,10 @@ func requireBoardLease(ctx context.Context, tx *sql.Tx, serial, actor, clientID 
 }
 
 func checkBoardHolds(ctx context.Context, tx *sql.Tx, serial string) error {
-	return checkBoardHoldsExcept(ctx, tx, serial, "")
+	return checkBoardHoldsExcept(ctx, tx, serial, "", "")
 }
 
-func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID string) error {
+func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID, connection string) error {
 	var held bool
 	// An unbound download target with a hold cannot prove it belongs to a
 	// different board. Keep that uncertainty fenced until it is reconciled.
@@ -242,9 +245,11 @@ func checkBoardHoldsExcept(ctx context.Context, tx *sql.Tx, serial, serialTaskID
 			WHERE t.task_id=h.task_id AND (f.serial=? OR f.serial IS NULL OR f.serial='')
 		)) AND NOT (h.task_id=? AND h.state='active' AND h.resource=? AND EXISTS (
 			SELECT 1 FROM tasks t WHERE t.id=h.task_id AND t.state='running'
-			AND t.kind IN ('serial-command','hardware-reset','hardware-power-on','hardware-power-off',
+			AND (t.kind IN ('serial-command','hardware-reset','hardware-power-on','hardware-power-off',
 				'hardware-enter-download','hardware-flash','ssh-connect','adb-connect',?,?)
-		)))`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind, uartIdentifyKind).Scan(&held)
+				OR t.kind=? AND EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=? AND x.serial=?))
+		)))`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind, uartIdentifyKind,
+		serialRescueKind, connection, serial).Scan(&held)
 	if err != nil {
 		return err
 	}
@@ -481,10 +486,10 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
 		if req.Action == "serial-access" {
-			if err := checkPendingSlotUART(ctx, tx, req.ConnectionID, req.TaskID); err != nil || req.Serial == "" {
+			if err := checkPendingSlotUART(ctx, tx, req.ConnectionID, req.TaskID, req.UARTPath); err != nil || req.Serial == "" {
 				return boardLeaseReply{}, err
 			}
-			return boardLeaseReply{}, checkBoardHoldsExcept(ctx, tx, req.Serial, req.TaskID)
+			return boardLeaseReply{}, checkBoardHoldsExcept(ctx, tx, req.Serial, req.TaskID, req.ConnectionID)
 		}
 		now := desktopJournalTime()
 		row, expired, err := readBoardLease(ctx, tx, req.Serial, now)

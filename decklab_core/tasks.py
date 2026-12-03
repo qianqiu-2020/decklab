@@ -1133,14 +1133,16 @@ class TaskManager:
                     details=None, resources=(), maintenance=None, connection_id=None,
                     target_id=None, target_generation=None, tracks_outcome=False, offline=False, remote=None,
                     resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None,
-                    identity_association=None):
+                    identity_association=None, serial_rescue=None):
         native = self.registry_owner is not None
         control = kind in BOARD_CONTROL_TASK_KINDS
         shell_case = kind == 'board-test' and case_run is not None
         terminal_open = kind in TERMINAL_OPEN_TASK_KINDS
         identify = kind == 'identify' and identify_attachment is not None
+        rescue = kind == 'serial-rescue' and serial_rescue is not None
         if native and (not self.registry_owner.supports_board
-                       or (kind not in BOARD_COMMAND_TASK_KINDS and not control and not shell_case and not terminal_open and not identify)
+                       or (kind not in BOARD_COMMAND_TASK_KINDS and not control and not shell_case
+                           and not terminal_open and not identify and not rescue)
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):
@@ -1162,7 +1164,12 @@ class TaskManager:
                 elif identify:
                     from .native_board_tasks import NativeUARTIdentifyTaskStore
                     context_store = NativeUARTIdentifyTaskStore(self.registry_owner, self.store)
+                elif rescue:
+                    from .native_board_tasks import NativeSerialRescueTaskStore
+                    context_store = NativeSerialRescueTaskStore(self.registry_owner, self.store)
                 native_fields = {'case_run': case_run} if shell_case else {}
+                if rescue:
+                    native_fields['serial_rescue'] = serial_rescue
                 if slot_control is not None:
                     native_fields['slot_control'] = slot_control
                 if identify_attachment is not None:
