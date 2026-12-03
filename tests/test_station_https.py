@@ -7,6 +7,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -19,7 +20,7 @@ from decklab_core.control_server import ControlHandler
 from decklab_core.httpd import BoundedThreadingTCPServer
 from decklab_core.web_tls import local_certificate
 from decklab_core.websocket_io import WSConnection, _protocol_modules
-from tools.check_station_https import StationProbe
+from tools.check_station_https import CheckError, StationProbe
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,6 +132,46 @@ def proxy(base, port, station_port, entry_cert, upstream_ca, upstream_name='stat
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(5)
+
+
+class StationUpstreamTests(unittest.TestCase):
+    def test_uses_gateway_certificate_name_and_public_host_without_credentials(self):
+        requests = []
+
+        class Control(QuietControl):
+            auth_token = OWNER
+            trust_loopback = True
+
+            def _require_auth(self):
+                requests.append((self.headers.get('Host'), self.headers.get('X-Forwarded-Proto'),
+                                 self.headers.get('Authorization')))
+                return super()._require_auth()
+
+        name = 'station-node.example.test'
+        origin = 'https://station.example.test:9443'
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            station_cert, station_ca = local_certificate(base / 'station', [name])
+            _, other_ca = local_certificate(base / 'other', [name])
+            trusted, untrusted = base / 'trusted.pem', base / 'untrusted.pem'
+            trusted.write_text(ssl.DER_cert_to_PEM_cert(station_ca))
+            untrusted.write_text(ssl.DER_cert_to_PEM_cert(other_ca))
+            with listening(Control, station_cert) as server:
+                address, port = server.server_address
+                result = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
+                    '--upstream-ip', address, '--upstream-port', str(port), '--upstream-name', name,
+                    '--ca-file', str(trusted)], check=True, capture_output=True, text=True, timeout=8)
+                receipt = json.loads(result.stdout)
+                self.assertEqual(requests, [('station.example.test:9443', 'https', None)])
+                self.assertEqual(receipt['upstream_http_status'], 401)
+                self.assertRegex(receipt['leaf_sha256'], r'^[a-f0-9]{64}$')
+                for ca, tls_name in ((untrusted, name), (trusted, 'other.example.test')):
+                    with self.subTest(ca=ca, tls_name=tls_name), self.assertRaises(ssl.SSLCertVerificationError):
+                        StationProbe(origin, ca, upstream=server.server_address,
+                                     upstream_name=tls_name).upstream_access()
+                with mock.patch.object(Control, 'auth_token', ''), self.assertRaisesRegex(CheckError, 'HTTP 200'):
+                    StationProbe(origin, trusted, upstream=server.server_address,
+                                 upstream_name=name).upstream_access()
 
 
 @unittest.skipUnless(NGINX, 'Nginx is required for the reverse proxy integration test')

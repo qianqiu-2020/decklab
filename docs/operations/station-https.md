@@ -14,9 +14,19 @@
 
 已有 ingress-nginx 的组织可以用[工位路由模板](../../packaging/kubernetes/station-https/ingress-nginx.yaml.example)连到集群之外的工位。每台工位使用自己的域名、Service、EndpointSlice 和上游 CA 引用。入口证书可沿用组织网关已有的同域证书。已有通配 DNS 时，按组织流程分配新的主机名即可，Ingress 仍须配置该主机名和证书。清单中的域名、地址、端口、命名空间、IngressClass 和 Secret 名称都要替换为实际值。[无 selector 的 Kubernetes Service](https://kubernetes.io/docs/concepts/services-networking/service/#services-without-selectors) · [Ingress 上游证书校验](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#backend-certificate-authentication)
 
-启用组织路由前，先从工位本机确认已配置主访问凭证，然后用通过授权的网络路径让网关连到工位的原生 HTTPS 端口。单独放行网关到该端口的连接。已有局域网代理占用 8443 时，工位可把原生 HTTPS 监听设为 8444。用从网关网络发出的请求，以工位证书名称访问 `/healthz`，校验上游 CA 和名称。入口到备选工位 IP 超时时，先查网关到工位的连接准入。
+启用组织路由前，先从工位本机确认 `/api/access` 的 `open_access` 为 `false`。已有局域网代理占用 8443 时，工位可把原生 HTTPS 监听设为 8444。只向网关放行该端口。从 ingress 控制器所在的网络运行[上游验收工具](../../tools/check_station_https.py)。为 `--upstream-ip` 填工位地址，为 `--upstream-name` 填 Ingress 的 `proxy-ssl-name`，为 `--ca-file` 提供配置中 `ca.crt` 的公开 CA。位置参数使用工位对外的完整 HTTPS 地址。
+
+```sh
+python3 tools/check_station_https.py https://station.example.test \
+  --upstream-ip 192.0.2.21 --upstream-port 8444 \
+  --upstream-name station-node.example.test --ca-file station-upstream-ca.pem
+```
+
+工具使用指定地址建连，用指定名称验证工位 TLS 证书，然后以对外地址的 Host 请求 `/api/access`。无需访问令牌，成功时记录证书指纹和 `upstream_http_status: 401`。TCP 连接超时时，请网络管理员根据 ingress 控制器的出站地址、工位地址和 8444 端口核对路由和准入规则。收到 `200` 时，检查工位是否已经要求主访问凭证。
 
 将工位公开 CA 证书的 PEM 放进上游 Secret 的 `ca.crt`，保持工位私钥留在工位。工位使用自动签发的本机证书时，应用 HTTPS 设置后可从控制机 `/DeckLab-Root-CA.cer` 导出公开证书，并在网关部署前核对指纹。组织入口的 TLS Secret 使用入口证书链和密钥，沿用网关证书管理流程。
+
+如果工位网络只允许出站，可使用组织网关批准的反向通道。每台工位用独立身份发起连接，网关把该连接绑定到对应工位域名和原生 HTTPS 上游。通过该通道复查上游证书、浏览器会话和 MCP。注册中心的登记心跳和任务轮询只处理工位发现和任务分配。
 
 ## 从另一台电脑验收
 

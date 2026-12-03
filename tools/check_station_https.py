@@ -5,8 +5,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import http.client
+from ipaddress import ip_address
 import json
 from pathlib import Path
+import socket
 import ssl
 import time
 from urllib.parse import urlencode, urlsplit
@@ -55,7 +57,7 @@ def read_events(response):
 
 
 class StationProbe:
-    def __init__(self, origin, ca_file=None):
+    def __init__(self, origin, ca_file=None, *, upstream=None, upstream_name=None):
         parts = urlsplit(origin)
         require(parts.scheme == 'https' and parts.hostname and parts.username is None
                 and parts.password is None and parts.path in ('', '/') and not parts.query
@@ -63,7 +65,12 @@ class StationProbe:
                 'Station address must be a bare HTTPS origin')
         self.origin = origin.rstrip('/')
         self.host, self.port = parts.hostname, parts.port or 443
-        self.context = ssl.create_default_context()
+        self.upstream, self.upstream_name = upstream, upstream_name
+        if upstream:
+            require(ca_file and upstream_name, 'Upstream check requires its CA file and TLS name')
+            self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        else:
+            self.context = ssl.create_default_context()
         if ca_file is not None:
             self.context.load_verify_locations(cafile=ca_file)
         self.leaf_sha256 = None
@@ -79,7 +86,15 @@ class StationProbe:
             body = json.dumps(payload).encode('utf-8')
         conn = http.client.HTTPSConnection(self.host, self.port, context=self.context, timeout=12)
         try:
-            conn.connect()
+            if self.upstream:
+                try:
+                    transport = socket.create_connection(self.upstream, timeout=5)
+                except OSError as error:
+                    raise CheckError(f'Upstream TCP connection failed: {error}') from None
+                with transport:
+                    conn.sock = self.context.wrap_socket(transport, server_hostname=self.upstream_name)
+            else:
+                conn.connect()
             if self.leaf_sha256 is None:
                 self.leaf_sha256 = hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
             conn.request('GET' if body is None else 'POST', path, body=body, headers=headers)
@@ -87,6 +102,14 @@ class StationProbe:
                 yield response
         finally:
             conn.close()
+
+    def upstream_access(self):
+        with self.request('/api/access', extra_headers={
+                'Host': urlsplit(self.origin).netloc, 'X-Forwarded-Proto': 'https'}) as response:
+            require(response.status == 401, f'Upstream access returned HTTP {response.status}, expected 401')
+            require(read_json(response).get('code') == 'unauthorized'
+                    and response.getheader('WWW-Authenticate', '').startswith('Basic realm="decklab"'),
+                    'Upstream did not return the DeckLab credential challenge')
 
     def access(self, owner):
         with self.request('/api/access', owner) as response:
@@ -101,6 +124,7 @@ class StationProbe:
         # Empty JSON cannot select an installer even if the admission rule regresses.
         with self.request('/api/update-install', owner, {}) as response:
             require(response.status == 403, f'Remote owner installer request returned HTTP {response.status}, expected 403')
+            require(read_json(response).get('code') == 'forbidden', 'Remote owner installer denial was incomplete')
         return access.get('version')
 
     def scoped_board(self, device_token, serial):
@@ -157,28 +181,47 @@ class StationProbe:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('origin')
-    parser.add_argument('--owner-token-file', type=Path, required=True)
-    parser.add_argument('--device-token-file', type=Path, required=True)
-    parser.add_argument('--serial', required=True)
-    parser.add_argument('--ca-file', type=Path, help='Optional organization client CA PEM')
+    parser.add_argument('--owner-token-file', type=Path)
+    parser.add_argument('--device-token-file', type=Path)
+    parser.add_argument('--serial')
+    parser.add_argument('--ca-file', type=Path, help='Client CA PEM, or the pinned upstream CA in upstream mode')
+    parser.add_argument('--upstream-ip', type=ip_address, help='Station address as reached by the gateway')
+    parser.add_argument('--upstream-port', type=int, help='Native station HTTPS port (default: 8444)')
+    parser.add_argument('--upstream-name', help='Station certificate name checked by the gateway')
     args = parser.parse_args()
+    credentials = (args.owner_token_file, args.device_token_file, args.serial)
+    if args.upstream_ip:
+        if any(credentials) or not args.upstream_name or not args.ca_file:
+            parser.error('upstream mode requires --upstream-name and --ca-file, and takes no credentials')
+        port = 8444 if args.upstream_port is None else args.upstream_port
+        if not 1 <= port <= 65535:
+            parser.error('--upstream-port must be between 1 and 65535')
+    elif args.upstream_name or args.upstream_port is not None or not all(credentials):
+        parser.error('external mode requires --owner-token-file, --device-token-file and --serial')
     try:
-        probe = StationProbe(args.origin, args.ca_file)
-        owner = load_token(args.owner_token_file)
-        device = load_token(args.device_token_file)
-        version = probe.access(owner)
-        key, protocol = probe.scoped_board(device, args.serial)
-        probe.terminal(owner, key, args.serial)
+        if args.upstream_ip:
+            probe = StationProbe(args.origin, args.ca_file, upstream=(str(args.upstream_ip), port),
+                                 upstream_name=args.upstream_name)
+            probe.upstream_access()
+            result = {'upstream_ip': str(args.upstream_ip), 'upstream_port': port,
+                      'verified_name': args.upstream_name, 'upstream_http_status': 401}
+        else:
+            probe = StationProbe(args.origin, args.ca_file)
+            owner = load_token(args.owner_token_file)
+            device = load_token(args.device_token_file)
+            version = probe.access(owner)
+            key, protocol = probe.scoped_board(device, args.serial)
+            probe.terminal(owner, key, args.serial)
+            result = {'version': version, 'mcp_protocol': protocol, 'scoped_board': True,
+                      'terminal_event': True, 'remote_install_denied': True}
     except CheckError as error:
         parser.exit(1, f'{error}\n')
     except ssl.SSLCertVerificationError:
         parser.exit(1, 'Station certificate or hostname did not verify\n')
     except (ValueError, OSError, AttributeError, TypeError, http.client.HTTPException):
         parser.exit(1, 'Station request failed or returned invalid data\n')
-    print(json.dumps({'origin': probe.origin, 'version': version,
-                      'observed_at': datetime.now(timezone.utc).isoformat(),
-                      'leaf_sha256': probe.leaf_sha256, 'mcp_protocol': protocol,
-                      'scoped_board': True, 'terminal_event': True, 'remote_install_denied': True}))
+    print(json.dumps({'origin': probe.origin, 'observed_at': datetime.now(timezone.utc).isoformat(),
+                      'leaf_sha256': probe.leaf_sha256, **result}))
 
 
 if __name__ == '__main__':
