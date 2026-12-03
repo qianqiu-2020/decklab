@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	Protocol = 1
-	maxFrame = 1024 * 1024
+	Protocol    = 1
+	maxFrame    = 1024 * 1024
+	maxUSBFrame = 8 * maxFrame
 )
 
 type Port struct {
@@ -39,6 +40,7 @@ type WindowsPort struct {
 }
 
 type request struct {
+	USBProtocols     bool                    `json:"usb_protocols"`
 	Mode             string                  `json:"mode"`
 	Directory        string                  `json:"directory"`
 	Preferred        []string                `json:"preferred"`
@@ -53,6 +55,7 @@ type request struct {
 
 type response struct {
 	Version            int                  `json:"version"`
+	WindowsUSB         *windowsUSBInventory `json:"windows_usb,omitempty"`
 	LinuxUSB           *linuxUSBInventory   `json:"linux_usb,omitempty"`
 	WindowsEnumeration bool                 `json:"windows_enumeration,omitempty"`
 	Ports              []Port               `json:"ports"`
@@ -146,6 +149,10 @@ func resolve(req request) (response, error) {
 		result.LinuxUSB = &observation
 	case "linux-match":
 		result.Matches, err = linuxMatch(req.Directory, req.Key, req.Identity)
+	case "windows-usb":
+		var observation windowsUSBInventory
+		observation, err = windowsUSB(req.USBProtocols)
+		result.WindowsUSB = &observation
 	case "windows-enumerate":
 		result.WindowsEnumeration = nativeWindowsEnumeration
 		result.Ports, err = windowsEnumerate()
@@ -193,8 +200,12 @@ func Run(input io.Reader, output io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if len(line) >= maxFrame {
-			return errors.New("UART discovery response exceeds limit")
+		limit := maxFrame
+		if req.Mode == "linux-usb" || req.Mode == "windows-usb" {
+			limit = maxUSBFrame
+		}
+		if len(line) >= limit {
+			return errors.New("device discovery response exceeds limit")
 		}
 		if _, err := output.Write(append(line, '\n')); err != nil {
 			return err

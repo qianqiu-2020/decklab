@@ -20,7 +20,8 @@ class UartDiscoveryError(OSError):
 
 
 class UartDiscoveryWorker:
-    def __init__(self):
+    def __init__(self, max_frame=MAX_FRAME):
+        self.max_frame = max_frame
         self.lock = threading.Lock()
         self.process = None
         self.binary = None
@@ -48,7 +49,7 @@ class UartDiscoveryWorker:
 
     def request(self, binary, document):
         raw = json.dumps(document, separators=(',', ':')).encode() + b'\n'
-        if len(raw) >= MAX_FRAME:
+        if len(raw) >= self.max_frame:
             raise UartDiscoveryError('本机串口发现请求过大')
         with self.lock:
             try:
@@ -65,10 +66,10 @@ class UartDiscoveryWorker:
                 try:
                     process.stdin.write(raw)
                     process.stdin.flush()
-                    line = process.stdout.readline(MAX_FRAME + 1)
+                    line = process.stdout.readline(self.max_frame + 1)
                 finally:
                     timer.cancel()
-                if len(line) > MAX_FRAME or not line.endswith(b'\n'):
+                if len(line) > self.max_frame or not line.endswith(b'\n'):
                     raise ValueError()
                 result = json.loads(line.decode('utf-8'))
                 if (not isinstance(result, dict) or type(result.get('version')) is not int or result['version'] != 1
@@ -148,24 +149,34 @@ def linux_snapshot(directory, preferred):
     return _snapshot(mode='linux-snapshot', directory=os.path.abspath(directory), preferred=list(preferred))
 
 
-def native_linux_usb(directory):
+def _native_usb(mode, field, **parameters):
     binary = station_gateway()
     if binary is None:
         return None
-    # The topology reads many sysfs files. Do not hold the UART worker's lock
-    # or keep a second Go process resident between owner requests.
-    worker = UartDiscoveryWorker()
+    # The topology reads many system properties. Do not hold the UART worker's
+    # lock or keep a second Go process resident between diagnostics requests.
+    worker = UartDiscoveryWorker(max_frame=8 * MAX_FRAME)
     try:
-        result = worker.request(binary, {'mode': 'linux-usb', 'directory': os.path.abspath(directory)})
+        result = worker.request(binary, {'mode': mode, **parameters})
     finally:
         worker.close()
-    if 'linux_usb' not in result and result.get('error') == 'UART discovery unavailable':
-        return None  # A Web upgrade may still use a gateway without USB inventory.
-    observed = result.get('linux_usb')
+    if field not in result and result.get('error') == 'UART discovery unavailable':
+        return None  # Older gateways used by a compatible collector.
+    observed = result.get(field)
     if ('error' in result or not isinstance(observed, dict)
             or not all(isinstance(observed.get(name), list) for name in ('buses', 'devices'))):
         raise UartDiscoveryError('本机设备发现组件未能读取 USB 拓扑')
     return observed
+
+
+def native_linux_usb(directory):
+    return _native_usb('linux-usb', 'linux_usb', directory=os.path.abspath(directory))
+
+
+def native_windows_usb(*, include_protocols):
+    if sys.platform != 'win32':
+        return None
+    return _native_usb('windows-usb', 'windows_usb', usb_protocols=include_protocols)
 
 
 def linux_matches(directory, key, identity):

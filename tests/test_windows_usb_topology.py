@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from decklab_core.windows_usb_topology import connection_protocol, connection_speed, flash_matches, usb_tree
+from decklab_core.windows_usb_topology import connection_protocol, connection_speed, flash_matches, read_inventory, usb_tree
 from decklab_core.windows_usb_throughput import Sample
 
 
@@ -35,6 +35,30 @@ class WindowsUsbTopologyTests(unittest.TestCase):
         self.assertEqual(tree['physical'], [{'kind':'direct_serial', 'connector':'1-3', 'paths':['2-6']}])
         self.assertEqual(node['bindings'], [{'kind':'serial', 'key':'pico', 'label':'Pico', 'serial':'EXAMPLE-SN',
                                              'state':'identified', 'device':'COM3'}])
+
+    def test_native_inventory_uses_shared_nodes_for_usb_and_com_bindings(self):
+        rows = {'buses': [{'bus': 2, 'driver': 'Controller', 'hub_ports': 6}],
+                'devices': [{'path': '2-6', 'serial': 'HUB', 'hub_ports': 3},
+                            {'path': '2-6.1', 'serial': 'ADAPTER', 'instance': 'replacement'}],
+                'serial_ports': {'COM3': '2-6.1'}, 'controllers': {'2': 'controller-id'},
+                'port_protocols': {'2-6': 5000, '2-6.1': 480}}
+        with patch('decklab_core.windows_usb_topology.uart_native.native_windows_usb', return_value=rows) as native, \
+                patch('decklab_core.windows_usb_topology.WindowsUsb', side_effect=AssertionError('legacy inventory')):
+            protocols = {}
+            buses, nodes, ports, controllers = read_inventory(port_protocols=protocols)
+            native.assert_called_once_with(include_protocols=True)
+            child = buses[0]['children'][0]['children'][0]
+            self.assertIs(ports['COM3'], child)
+            self.assertIs(nodes['2-6.1'][0], child)
+            self.assertEqual(nodes['2-6.1'][1], 'ADAPTER')
+            self.assertEqual(child['instance'], 'replacement')
+            self.assertNotIn('serial', child)
+            self.assertEqual(protocols, rows['port_protocols'])
+            self.assertEqual(controllers, {2: 'controller-id'})
+            self.assertEqual(rows['devices'][1]['serial'], 'ADAPTER')
+            rows['serial_ports']['COM3'] = '2-6.3'
+            with self.assertRaises(OSError):
+                read_inventory()
 
     def test_fastboot_selector_compares_usb_address_and_port_path(self):
         node = {'path':'2-6.1', 'device_number':17, 'usb_id':'361c:0001'}

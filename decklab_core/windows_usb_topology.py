@@ -7,6 +7,8 @@ import re
 import struct
 import uuid
 
+from . import uart_native
+
 
 P = c.c_void_p
 DWORD = w.DWORD
@@ -164,8 +166,33 @@ def connection_protocol(extended):
     return next((rate for mask, rate in ((4, 5000), (2, 480), (1, 12)) if supported & mask), None)
 
 
+def _native_inventory(observed, port_protocols):
+    nodes = {}
+    try:
+        buses = [{**row, 'speed_mbps': None, 'children': []} for row in observed['buses']]
+        roots = {str(row['bus']): row for row in buses}
+        for row in observed['devices']:
+            node = {**row, 'bindings': [], 'children': []}
+            serial = node.pop('serial')
+            path = node['path']
+            parent = nodes[path.rsplit('.', 1)[0]][0] if '.' in path else roots[path.split('-', 1)[0]]
+            nodes[path] = (node, serial)
+            parent['children'].append(node)
+        serial_ports = {port: nodes[path][0] for port, path in observed['serial_ports'].items()}
+        controllers = {int(bus): name for bus, name in observed['controllers'].items()}
+        if port_protocols is not None:
+            port_protocols.update(observed['port_protocols'])
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise OSError('本机设备发现组件返回的 USB 拓扑无效') from error
+    return buses, nodes, serial_ports, controllers
+
+
 def read_inventory(api=None, *, port_protocols=None):
-    api = api or WindowsUsb()
+    if api is None:
+        observed = uart_native.native_windows_usb(include_protocols=port_protocols is not None)
+        if observed is not None:
+            return _native_inventory(observed, port_protocols)
+        api = WindowsUsb()
     hubs = sorted(api.hubs(), key=lambda row: hub_key(row[0]))
     by_hub = {hub_key(path): path for path, _ in hubs}
     roots = [(path, devinst) for path, devinst in hubs if api.instance_id(devinst).startswith('USB\\ROOT_HUB')]
