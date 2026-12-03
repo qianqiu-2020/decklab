@@ -491,18 +491,49 @@
             },
         };
     }
-    function mountSelectors(byId, format) {
+    function mountSelectors(byId, format, changeDestination) {
+        const destination = () => byId('fl-target-storage');
+        const field = byId('fl-target-storage-field');
+        field.textContent = '';
+        let stores = [], inspected = false, locked = false, restored = '';
+        const diskId = (disk) => disk.physical_device || disk.id;
+        const eligible = (disk) => !inspected || !!disk.size && disk.capacity_verified !== false;
+        function paintDestination(value) {
+            render(h(Fragment, null, translate('目标系统盘') + ' ', h('select', { id: 'fl-target-storage', disabled: locked, value,
+                onChange: (event) => {
+                    const choice = event.currentTarget.value;
+                    if (!locked && (!choice || stores.some(disk => diskId(disk) === choice && eligible(disk))))
+                        changeDestination();
+                } }, h('option', { value: '' }, translate(inspected && stores.length > 1 ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘')), stores.map(disk => {
+                const id = diskId(disk), medium = diskMedia[id.split(':')[0]];
+                const name = disk.label || disk.name || (medium ? medium + ' · ' + id : id);
+                const pending = disk.capacity_verified !== false ? '' : disk.capacity_source
+                    ? translate('（GPT 声明，容量待核验）') : ' · ' + translate('容量尚未独立核验');
+                return h('option', { ...unlocalized, key: id, value: id, disabled: !eligible(disk) }, name + ' · ' + format(disk.size || 0) + pending);
+            }))), field);
+        }
+        paintDestination('');
         return {
-            showDestinations(stores, inspected) {
-                render(h(Fragment, null, h('option', { value: '' }, inspected && stores.length > 1
-                    ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘'), stores.map(storage => {
-                    const id = storage.physical_device || storage.id, medium = diskMedia[id.split(':')[0]];
-                    const name = storage.label || storage.name || (medium ? medium + ' · ' + id : id);
-                    const pending = storage.capacity_verified !== false ? ''
-                        : storage.capacity_source ? translate('（GPT 声明，容量待核验）') : ' · 容量尚未独立核验';
-                    return h('option', { ...unlocalized, key: id, value: id, disabled: inspected && (!storage.size
-                            || storage.capacity_verified === false) }, name + ' · ' + format(storage.size || 0) + pending);
-                })), byId('fl-target-storage'));
+            destination: () => destination().value,
+            restoreDestination(value) {
+                restored = value;
+                destination().value = value;
+            },
+            lockDestination(value) {
+                if (locked !== value) {
+                    locked = value;
+                    paintDestination(destination().value);
+                }
+            },
+            showDestinations(next, hasInventory, norOnly, recovered, physical) {
+                const previous = destination().value;
+                stores = next;
+                inspected = hasInventory;
+                const desired = norOnly ? '' : previous || restored || recovered ||
+                    (inspected && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical : '');
+                if (stores.length || inspected || norOnly)
+                    restored = '';
+                paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
             },
             showFastDisks(disks, usable, inspected, manual) {
                 const requireChoice = inspected && (disks.length !== 1 || !usable.length);
@@ -536,10 +567,113 @@
             onChange: (event) => row.selectArtifact(event.currentTarget.value) }, h('option', { value: '' }, '选择分区内容'), row.choices.map(({ id, label }) => h('option', { ...unlocalized, key: id, value: id }, label))), h('div', { class: 'fl-partition-payload' }, row.replacement ? payloadFacts(row.replacement, format) : null), h('strong', { ...unlocalized, class: 'fl-partition-source', hidden: !row.wholePackage }, row.sourceName), row.chooseFile ? h('button', { type: 'button', class: 'fl-choose-file', hidden: row.wholePackage,
             onClick: row.chooseFile, disabled: row.chooseDisabled }, '从商店选择文件') : null));
     }
-    function mountPartitions(byId, format) {
+    function mountPartitions(byId, format, editor) {
+        const tools = byId('fl-partition-tools');
+        tools.textContent = '';
+        let entries = [], selections = new Map();
+        const empty = { checked: false, artifact: '' };
+        const selected = (row) => selections.get(row.key) || empty;
+        const offers = (row, id) => row.choices.some(choice => choice.id === id);
+        const locked = (state) => state.busy || state.nor && !state.selecting;
+        function mapped(row, state) {
+            return !state.payloads || state.payloads.some(item => item.storage === row.storageId && item.partition === row.partitionId);
+        }
+        function samePartition(row, other) {
+            return row.key === other.key && (row.offset === undefined || other.offset === undefined || row.offset === other.offset)
+                && (row.size === undefined || other.size === undefined || row.size === other.size);
+        }
+        function toggle(row, checked) {
+            const state = editor.controls();
+            if (state.wholePackage || locked(state) || !entries.includes(row) || !mapped(row, state))
+                return;
+            let { artifact } = selected(row);
+            if (checked && !artifact) {
+                const source = editor.source();
+                if (source && offers(row, source.id) && (source.packaged || !entries.some(other => other !== row && selected(other).checked)))
+                    artifact = source.id;
+            }
+            selections.set(row.key, { checked, artifact });
+            editor.change();
+        }
+        function selectArtifact(row, artifact) {
+            const state = editor.controls(), { checked } = selected(row);
+            if (!entries.includes(row) || state.wholePackage || state.busy || state.nor && (!state.selecting || !checked)
+                || artifact && !offers(row, artifact))
+                return;
+            selections.set(row.key, { checked, artifact });
+            editor.change();
+        }
+        function toggleAll(checked) {
+            const state = editor.controls(), source = editor.source();
+            if (state.wholePackage || locked(state) || !entries.some(row => mapped(row, state)))
+                return;
+            for (const row of entries) {
+                if (!mapped(row, state))
+                    continue;
+                let { artifact } = selected(row);
+                if (checked && !artifact && source?.packaged && offers(row, source.id))
+                    artifact = source.id;
+                selections.set(row.key, { checked, artifact });
+            }
+            editor.change();
+        }
+        function chooseFile(row) {
+            const available = () => { const state = editor.controls(); return !state.wholePackage && !locked(state); };
+            if (entries.includes(row) && available())
+                editor.openFile?.(row, () => entries.some(entry => samePartition(row, entry)) && available());
+        }
+        function paint(metadata = []) {
+            const state = editor.controls(), selectable = entries.filter(row => mapped(row, state));
+            const all = selectable.length > 0 && selectable.every(row => selected(row).checked);
+            tools.hidden = state.wholePackage;
+            render(h('label', null, h('input', { id: 'fl-all-partitions', type: 'checkbox', checked: all,
+                indeterminate: !all && selectable.some(row => selected(row).checked), disabled: locked(state) || !selectable.length,
+                onChange: (event) => toggleAll(event.currentTarget.checked) }), h('span', { id: 'fl-all-label' }, translate(state.nor ? '全选 NOR 分区' : '全选分区'))), tools);
+            render(entries.map(row => {
+                const selection = selected(row);
+                const match = metadata.find(item => item.storage === row.storageId && item.partition === row.partitionId);
+                const content = match?.content && (selection.checked || state.wholePackage) && editor.matchesPreview(selection.artifact, match)
+                    ? match.content : undefined;
+                const comparison = match && content && editor.beforeComparison(match);
+                const view = { ...row, ...selection, wholePackage: state.wholePackage, replacement: content,
+                    current: comparison && row.current ? { ...row.current, payload_comparison: comparison } : row.current,
+                    checkboxDisabled: locked(state) || !mapped(row, state), pickerHidden: state.wholePackage || state.nor && !selection.checked,
+                    pickerDisabled: state.busy || state.nor && (!state.selecting || !selection.checked),
+                    replacementEmpty: state.nor && !selection.checked && !editor.openFile, chooseDisabled: locked(state),
+                    chooseFile: editor.openFile ? () => chooseFile(row) : undefined,
+                    select: checked => toggle(row, checked), selectArtifact: id => selectArtifact(row, id) };
+                return h(PartitionChoice, { key: row.key, row: view, format });
+            }), byId('fl-partitions'));
+        }
         return {
-            paint(rows) {
-                render(rows.map(row => h(PartitionChoice, { key: row.key, row, format })), byId('fl-partitions'));
+            paint,
+            get count() { return entries.length; },
+            replace(next) {
+                const prior = new Map(entries.map(row => [row.key, row]));
+                const retained = new Map();
+                for (const row of next) {
+                    const previous = selections.get(row.key);
+                    const old = prior.get(row.key);
+                    if (previous && old && samePartition(row, old)) {
+                        retained.set(row.key, { checked: previous.checked, artifact: offers(row, previous.artifact) ? previous.artifact : '' });
+                    }
+                }
+                entries = next;
+                selections = retained;
+            },
+            chosen() {
+                return entries.filter(row => selected(row).checked).map(row => ({ storage: row.storageId, partition: row.partitionId, artifact_id: selected(row).artifact }));
+            },
+            assign(id, packaged, target) {
+                const rows = target ? entries.filter(row => row.storageId === target.storage && row.partitionId === target.partition)
+                    : entries.filter(row => selected(row).checked);
+                if (target && !rows.length)
+                    throw new Error('当前设备或任务状态已变化，请重新选择。');
+                if (packaged || rows.length === 1) {
+                    for (const row of rows)
+                        if (offers(row, id))
+                            selections.set(row.key, { checked: true, artifact: id });
+                }
             },
             layout(storages, title) {
                 render(storages.map((storage, index) => {

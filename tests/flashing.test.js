@@ -10,7 +10,7 @@ const source = ['tasks.js', 'flash-evidence.js', 'flashing.js'].map(name =>
 class Element {
   constructor(tag = 'div', register) {
     this.tagName = tag; this.register = register; this.children = []; this.events = {}; this.dataset = {}; this.style = {};
-    this.title = ''; this.multiple = false; this.accept = '';
+    this.title = ''; this.multiple = false; this.accept = ''; this.indeterminate = false;
     this.value = ''; this.files = []; this.checked = false; this.disabled = false; this.hidden = false; this.onclick = this.ontoggle = null;
   }
   get id() { return this.elementId; }
@@ -2322,6 +2322,31 @@ test('select all maps the package to every partition, deselection stays scoped a
   checkPartition(rows[0], false);assert.equal(h.get('fl-all-partitions').indeterminate,true);
   h.get('fl-mode').value='full';h.get('fl-mode').emit('change');h.get('fl-plan').click();
   assert.deepEqual(h.take('/api/flash-plan').payload.selections,[]);
+});
+
+test('partition payload selection survives rereading the same range and expires if the range moves', async () => {
+  const h = harness(); h.api.open(norTarget, norReady); await drain();
+  const mode = h.get('fl-mode'); mode.value = 'partitions'; mode.emit('change');
+  const storage = norReady.flash.inspection.storages[0];
+  const row = partitionRows(h)[0];
+  choosePartitionArtifact(row, artifact.id);
+  row.chooseFile.click();
+  async function reread(digest, offset) {
+    const inspection = {layout_digest:digest, storages:[{...storage, partitions:[
+      {...storage.partitions[0], offset}, storage.partitions[1]]}]};
+    [...h.timers.values()].at(-1)();
+    h.take('/api/task?id=').resolve({task:{...norReady, flash:{...norReady.flash, inspection}}});
+    await drain();
+  }
+  await reread('same-range', storage.partitions[0].offset);
+  assert.equal(partitionRows(h)[0].artifactSelect, row.artifactSelect);
+  assert.equal(row.artifactSelect.value, artifact.id);
+  assert.equal(row.checkbox.checked, true);
+  await reread('new-range', storage.partitions[0].offset + 4096);
+  assert.equal(partitionRows(h)[0].checkbox.checked, false);
+  assert.equal(partitionRows(h)[0].artifactSelect.value, '');
+  assert.throws(() => h.chooseImage({...artifact, id:'late-choice'}), /当前设备或任务状态已变化/);
+  assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
 });
 
 test('selection preview errors survive task polling and clear when the user edits the selection', async () => {

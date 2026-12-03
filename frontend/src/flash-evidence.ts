@@ -771,20 +771,47 @@
     };
   }
 
-  function mountSelectors(byId: EvidenceOptions['byId'], format: Bytes) {
+  function mountSelectors(byId: EvidenceOptions['byId'], format: Bytes, changeDestination: () => void) {
     type Disk = Storage & {id: string};
+    const destination = () => byId('fl-target-storage') as HTMLSelectElement;
+    const field = byId('fl-target-storage-field');
+    field.textContent = '';
+    let stores: Disk[] = [], inspected = false, locked = false, restored = '';
+    const diskId = (disk: Disk) => disk.physical_device || disk.id;
+    const eligible = (disk: Disk) => !inspected || !!disk.size && disk.capacity_verified !== false;
+
+    function paintDestination(value: string) {
+      render(h(Fragment, null, translate('目标系统盘') + ' ',
+        h('select', {id:'fl-target-storage', disabled:locked, value,
+          onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
+            const choice = event.currentTarget.value;
+            if (!locked && (!choice || stores.some(disk => diskId(disk) === choice && eligible(disk)))) changeDestination();
+          }}, h('option', {value:''}, translate(inspected && stores.length > 1 ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘')),
+          stores.map(disk => {
+            const id = diskId(disk), medium = diskMedia[id.split(':')[0]];
+            const name = disk.label || disk.name || (medium ? medium + ' · ' + id : id);
+            const pending = disk.capacity_verified !== false ? '' : disk.capacity_source
+              ? translate('（GPT 声明，容量待核验）') : ' · ' + translate('容量尚未独立核验');
+            return h('option', {...unlocalized, key:id, value:id, disabled:!eligible(disk)}, name + ' · ' + format(disk.size || 0) + pending);
+          }))), field);
+    }
+    paintDestination('');
     return {
-      showDestinations(stores: Disk[], inspected: boolean) {
-        render(h(Fragment, null, h('option', {value:''}, inspected && stores.length > 1
-          ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘'),
-        stores.map(storage => {
-          const id = storage.physical_device || storage.id, medium = diskMedia[id.split(':')[0]];
-          const name = storage.label || storage.name || (medium ? medium + ' · ' + id : id);
-          const pending = storage.capacity_verified !== false ? ''
-            : storage.capacity_source ? translate('（GPT 声明，容量待核验）') : ' · 容量尚未独立核验';
-          return h('option', {...unlocalized, key:id, value:id, disabled:inspected && (!storage.size
-            || storage.capacity_verified === false)}, name + ' · ' + format(storage.size || 0) + pending);
-        })), byId('fl-target-storage'));
+      destination:() => destination().value,
+      restoreDestination(value: string) {
+        restored = value;
+        destination().value = value;
+      },
+      lockDestination(value: boolean) {
+        if (locked !== value) { locked = value; paintDestination(destination().value); }
+      },
+      showDestinations(next: Disk[], hasInventory: boolean, norOnly: boolean, recovered: string, physical: string) {
+        const previous = destination().value;
+        stores = next; inspected = hasInventory;
+        const desired = norOnly ? '' : previous || restored || recovered ||
+          (inspected && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical : '');
+        if (stores.length || inspected || norOnly) restored = '';
+        paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
       },
       showFastDisks(disks: Disk[], usable: Disk[], inspected: boolean, manual: boolean) {
         const requireChoice = inspected && (disks.length !== 1 || !usable.length);
@@ -815,7 +842,7 @@
     };
   }
 
-  interface PartitionChoiceView {
+  interface PartitionEntry {
     key: string;
     storageId: string;
     partitionId: string;
@@ -824,13 +851,14 @@
     accessibleName: string;
     size?: number;
     offset?: number;
-    checked: boolean;
-    artifact: string;
     choices: {id: string; label: string}[];
     sourceName: string;
     current?: PayloadFacts;
     currentHashScope?: string;
     currentLabel: string;
+  }
+  interface PartitionSelection {checked: boolean; artifact: string}
+  interface PartitionChoiceView extends PartitionEntry, PartitionSelection {
     replacement?: PayloadFacts;
     wholePackage: boolean;
     checkboxDisabled: boolean;
@@ -842,7 +870,18 @@
     select(checked: boolean): void;
     selectArtifact(id: string): void;
   }
-
+  interface PartitionControls {
+    busy: boolean; nor: boolean; selecting: boolean; wholePackage: boolean;
+    payloads?: {storage: string; partition: string}[];
+  }
+  interface PartitionEditorOptions {
+    controls(): PartitionControls;
+    source(): {id: string; packaged: boolean} | undefined;
+    matchesPreview(artifact: string, match: Metadata): boolean;
+    beforeComparison(item: Metadata): PayloadComparison | null;
+    change(): void;
+    openFile?(row: PartitionEntry, current: () => boolean): void;
+  }
   function PartitionChoice({row, format}: {row: PartitionChoiceView; format: Bytes}) {
     const size = (row.size === undefined ? '—' : format(row.size)) +
       (row.offset === undefined ? '' : ' · ' + translate('偏移') + ' ' + row.offset);
@@ -866,10 +905,107 @@
           onClick:row.chooseFile, disabled:row.chooseDisabled}, '从商店选择文件') : null));
   }
 
-  function mountPartitions(byId: EvidenceOptions['byId'], format: Bytes) {
+  function mountPartitions(byId: EvidenceOptions['byId'], format: Bytes, editor: PartitionEditorOptions) {
+    const tools = byId('fl-partition-tools');
+    tools.textContent = '';
+    let entries: PartitionEntry[] = [], selections = new Map<string, PartitionSelection>();
+    const empty = {checked:false, artifact:''};
+    const selected = (row: PartitionEntry) => selections.get(row.key) || empty;
+    const offers = (row: PartitionEntry, id: string) => row.choices.some(choice => choice.id === id);
+    const locked = (state: PartitionControls) => state.busy || state.nor && !state.selecting;
+    function mapped(row: PartitionEntry, state: PartitionControls) {
+      return !state.payloads || state.payloads.some(item => item.storage === row.storageId && item.partition === row.partitionId);
+    }
+    function samePartition(row: PartitionEntry, other: PartitionEntry) {
+      return row.key === other.key && (row.offset === undefined || other.offset === undefined || row.offset === other.offset)
+        && (row.size === undefined || other.size === undefined || row.size === other.size);
+    }
+
+    function toggle(row: PartitionEntry, checked: boolean) {
+      const state = editor.controls();
+      if (state.wholePackage || locked(state) || !entries.includes(row) || !mapped(row, state)) return;
+      let {artifact} = selected(row);
+      if (checked && !artifact) {
+        const source = editor.source();
+        if (source && offers(row, source.id) && (source.packaged || !entries.some(other => other !== row && selected(other).checked))) artifact = source.id;
+      }
+      selections.set(row.key, {checked, artifact}); editor.change();
+    }
+
+    function selectArtifact(row: PartitionEntry, artifact: string) {
+      const state = editor.controls(), {checked} = selected(row);
+      if (!entries.includes(row) || state.wholePackage || state.busy || state.nor && (!state.selecting || !checked)
+        || artifact && !offers(row, artifact)) return;
+      selections.set(row.key, {checked, artifact}); editor.change();
+    }
+
+    function toggleAll(checked: boolean) {
+      const state = editor.controls(), source = editor.source();
+      if (state.wholePackage || locked(state) || !entries.some(row => mapped(row, state))) return;
+      for (const row of entries) {
+        if (!mapped(row, state)) continue;
+        let {artifact} = selected(row);
+        if (checked && !artifact && source?.packaged && offers(row, source.id)) artifact = source.id;
+        selections.set(row.key, {checked, artifact});
+      }
+      editor.change();
+    }
+
+    function chooseFile(row: PartitionEntry) {
+      const available = () => { const state = editor.controls(); return !state.wholePackage && !locked(state); };
+      if (entries.includes(row) && available()) editor.openFile?.(row, () => entries.some(entry => samePartition(row, entry)) && available());
+    }
+
+    function paint(metadata: Metadata[] = []) {
+      const state = editor.controls(), selectable = entries.filter(row => mapped(row, state));
+      const all = selectable.length > 0 && selectable.every(row => selected(row).checked);
+      tools.hidden = state.wholePackage;
+      render(h('label', null,
+        h('input', {id:'fl-all-partitions', type:'checkbox', checked:all,
+          indeterminate:!all && selectable.some(row => selected(row).checked), disabled:locked(state) || !selectable.length,
+          onChange:(event: import('preact').TargetedEvent<HTMLInputElement>) => toggleAll(event.currentTarget.checked)}),
+        h('span', {id:'fl-all-label'}, translate(state.nor ? '全选 NOR 分区' : '全选分区'))), tools);
+      render(entries.map(row => {
+        const selection = selected(row);
+        const match = metadata.find(item => item.storage === row.storageId && item.partition === row.partitionId);
+        const content = match?.content && (selection.checked || state.wholePackage) && editor.matchesPreview(selection.artifact, match)
+          ? match.content : undefined;
+        const comparison = match && content && editor.beforeComparison(match);
+        const view: PartitionChoiceView = {...row, ...selection, wholePackage:state.wholePackage, replacement:content,
+          current:comparison && row.current ? {...row.current, payload_comparison:comparison} : row.current,
+          checkboxDisabled:locked(state) || !mapped(row, state), pickerHidden:state.wholePackage || state.nor && !selection.checked,
+          pickerDisabled:state.busy || state.nor && (!state.selecting || !selection.checked),
+          replacementEmpty:state.nor && !selection.checked && !editor.openFile, chooseDisabled:locked(state),
+          chooseFile:editor.openFile ? () => chooseFile(row) : undefined,
+          select:checked => toggle(row, checked), selectArtifact:id => selectArtifact(row, id)};
+        return h(PartitionChoice, {key:row.key, row:view, format});
+      }), byId('fl-partitions'));
+    }
     return {
-      paint(rows: PartitionChoiceView[]) {
-        render(rows.map(row => h(PartitionChoice, {key:row.key, row, format})), byId('fl-partitions'));
+      paint,
+      get count() { return entries.length; },
+      replace(next: PartitionEntry[]) {
+        const prior = new Map(entries.map(row => [row.key, row]));
+        const retained = new Map<string, PartitionSelection>();
+        for (const row of next) {
+          const previous = selections.get(row.key);
+          const old = prior.get(row.key);
+          if (previous && old && samePartition(row, old)) {
+            retained.set(row.key, {checked:previous.checked, artifact:offers(row, previous.artifact) ? previous.artifact : ''});
+          }
+        }
+        entries = next; selections = retained;
+      },
+      chosen() {
+        return entries.filter(row => selected(row).checked).map(row => ({storage:row.storageId, partition:row.partitionId, artifact_id:selected(row).artifact}));
+      },
+      assign(id: string, packaged: boolean, target?: {storage: string; partition: string}) {
+        const rows = target ? entries.filter(row => row.storageId === target.storage && row.partitionId === target.partition)
+          : entries.filter(row => selected(row).checked);
+        if (target && !rows.length) throw new Error('当前设备或任务状态已变化，请重新选择。');
+        if (packaged || rows.length === 1) {
+          for (const row of rows) if (offers(row, id)) selections.set(row.key, {checked:true, artifact:id});
+        }
       },
       layout(storages: Storage[], title: string) {
         render(storages.map((storage, index) => {
