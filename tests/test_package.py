@@ -671,7 +671,7 @@ service_action() {
                     ['python3', '-m', 'decklab_core.collector_server'], cwd=code, env=env,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=5)
                 self.assertNotEqual(duplicate.returncode, 0)
-                self.assertIn('already active', duplicate.stdout)
+                self.assertIn('another collector already owns this runtime data directory', duplicate.stdout)
                 self.assertIsNone(collector.poll(), 'duplicate launch must not disturb the live collector')
                 runner = subprocess.Popen(['python3', '-m', 'decklab_core.control_server',
                                            '--serve-agent', str(agent_socket)], cwd=code, env=env,
