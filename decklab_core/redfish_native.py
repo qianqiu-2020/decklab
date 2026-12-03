@@ -13,6 +13,7 @@ _CONFLICTS = {
     b'Redfish system identity changed',
     b'Redfish system or chassis mapping changed',
     b'Redfish chassis identity changed',
+    b'Redfish processor identity changed or unavailable',
     b'Redfish system does not advertise the requested reset type',
 }
 
@@ -47,7 +48,7 @@ class RedfishSession:
                 or any(name not in target.actions for name in actions) or not isinstance(state, str)):
             raise ValueError('invalid Redfish worker response')
         return {'provider': 'redfish', 'reachable': True, 'system_uuid': system_uuid,
-                'resource_id': 'redfish:' + system_uuid if system_uuid else target.resource_id,
+                'resource_id': target.reported_resource_id(system_uuid),
                 'power_state': state, 'actions': actions, 'checked_at': time.time()}
 
     def power(self):
@@ -62,7 +63,7 @@ class RedfishSession:
 def redfish_session(target, check, action=''):
     check()
     binary = bundled_gateway()
-    if binary is None or not adb_native._worker.supports_redfish(binary):
+    if binary is None or not adb_native._worker.supports_redfish(binary, processor_pin=bool(target.processor_id)):
         yield None
         return
     from .board_control import _credentials
@@ -75,6 +76,8 @@ def redfish_session(target, check, action=''):
         chassis_id=target.chassis_id, chassis_uuid=target.chassis_uuid, serial_number=target.serial_number,
         ca_file=target.ca_file, actions=target.actions, timeout=target.timeout, action=action, **credentials,
     )
+    if target.processor_id:
+        parameters.update(processor_id=target.processor_id, processor_serial_number=target.processor_serial_number)
     transport = NativeAdbTerminal._connect(binary, 'redfish-control', timeout=min(5, target.timeout),
                                           redfish=parameters)
     try:

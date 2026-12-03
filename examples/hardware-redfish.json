@@ -10,6 +10,18 @@
         "actions": ["power-on", "power-off", "reset"],
         "allow_agent": false
       }
+    },
+    "example-compute-module": {
+      "control": {
+        "provider": "redfish",
+        "url": "https://rack-bmc.example.test",
+        "system_id": "Node2",
+        "processor_id": "cpu0",
+        "processor_serial_number": "EXAMPLE-CPU-29A1",
+        "credentials_file": "/etc/decklab/redfish-credentials.json",
+        "actions": ["power-on", "power-off", "reset"],
+        "allow_agent": false
+      }
     }
   }
 }

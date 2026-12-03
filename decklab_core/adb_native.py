@@ -44,6 +44,7 @@ class StationAdbWorker:
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._redfish_supported = False
+        self._redfish_processor_pin = False
         self._bmc_supported = False
         self._home_assistant_supported = False
         self._flash_snapshot_supported = False
@@ -62,6 +63,7 @@ class StationAdbWorker:
         self._adb_transfer_supported = False
         self._ssh_command_supported = False
         self._redfish_supported = False
+        self._redfish_processor_pin = False
         self._bmc_supported = False
         self._home_assistant_supported = False
         self._flash_snapshot_supported = False
@@ -114,6 +116,7 @@ class StationAdbWorker:
                 self._adb_transfer_supported = info.get('adb_transfer') is True
                 self._ssh_command_supported = info.get('ssh_command') is True
                 self._redfish_supported = info.get('redfish_control') is True
+                self._redfish_processor_pin = info.get('redfish_processor_pin') is True
                 self._bmc_supported = info.get('bmc_control') is True
                 self._home_assistant_supported = info.get('home_assistant_control') is True
                 self._flash_snapshot_supported = info.get('flash_snapshot') is True
@@ -183,9 +186,9 @@ class StationAdbWorker:
         self.bootstrap(binary)
         return self._bmc_supported
 
-    def supports_redfish(self, binary):
+    def supports_redfish(self, binary, *, processor_pin=False):
         self.bootstrap(binary)
-        return self._redfish_supported
+        return self._redfish_supported and (not processor_pin or self._redfish_processor_pin)
 
 
 _worker = StationAdbWorker()

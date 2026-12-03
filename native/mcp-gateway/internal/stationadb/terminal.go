@@ -371,6 +371,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"ssh_command":            true,
 		"terminal_control":       true,
 		"redfish_control":        true,
+		"redfish_processor_pin":  true,
 		"bmc_control":            true,
 		"home_assistant_control": true,
 		"flash_snapshot":         true,

@@ -82,6 +82,8 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 对于没有系统 UUID 的机型，将 `system_uuid` 换成 `chassis_id`、`chassis_uuid` 和 `serial_number`。工位逐项核对系统与机箱的关联、机箱 UUID 和机器序列号，槽位换机后需重新登记。
 
+若机柜只在每块计算模块的 Processor 资源提供独有、固定的资产序列号，可单独配置 `processor_id` 和 `processor_serial_number`。请先用资产记录核对序列号确实属于该计算模块。工位核对指定 ComputerSystem 的路径与 `Id`，再核对该系统下 Processor 的路径、`Id`、`ProcessorType`、`Status.State` 和资产序列号。处理器必须返回 `CPU` 和 `Enabled`。若关机时 BMC 报告 `Absent` 或省略序列号，该模块无法通过这项校验。工位在身份核对通过后才允许发出电源指令。换模块后需重新登记。
+
 采集器在后台逐个核实已配置的系统并刷新电源状态。首次核实后设备会出现在列表中，即使它没有 USB 或串口、当前处于关机状态。接口的 `management.reachable` 表示 BMC 能访问且目标身份匹配，`management.power_state` 表示服务器电源状态。复位、上电、断电取配置允许与 BMC 声明支持的交集。每次操作前重新核对系统身份和允许的动作，沿用原板级占用和任务记录。收到异步受理回执后，实际电源状态可在后续采样中查看。
 
 随安装包提供的 Go 工位进程负责 Redfish 的 HTTPS 查询和电源控制。采集器先记录已下发，再授权工位进程向核实的目标发送一次请求。掉线后按原任务查询结果。缺少这项能力的旧工位进程继续使用原来的 Redfish 客户端。

@@ -20,6 +20,7 @@ from test_integration_client import MemoryHTTP
 
 TLS = Path(__file__).parent / 'fixtures/backend-tls'
 IDS = ('971229f5-e460-45d6-baf2-e1cb4949bdf2', '1730ffbd-b51c-4ba4-8556-67311b429d21')
+PROCESSOR_ASSETS = ('EXAMPLE-CPU-29A1', 'EXAMPLE-CPU-29B2')
 
 
 @contextmanager
@@ -93,6 +94,24 @@ class RedfishTests(unittest.TestCase):
                 'credentials_file': str(self.secret), 'ca_file': str(TLS / 'certificate.pem'),
                 'actions': ['power-on', 'power-off', 'reset'], 'allow_agent': True}
 
+    def processor_config(self, server, systems, index=0):
+        config = self.config(server, index)
+        del config['system_uuid']
+        config.update(processor_id='cpu0', processor_serial_number=PROCESSOR_ASSETS[index])
+        path = '/redfish/v1/Systems/' + config['system_id']
+        system = systems[path]
+        del system['UUID']
+        system['Links'] = {'ManagedBy': [{'@odata.id': '/redfish/v1/Managers/Rack'}]}
+        action = system['Actions']['#ComputerSystem.Reset']
+        action.pop('ResetType@Redfish.AllowableValues')
+        info_path = path + '/ResetActionInfo'
+        action['@Redfish.ActionInfo'] = info_path
+        systems[info_path] = {'Parameters': [{'Name': 'ResetType', 'AllowableValues': ['On', 'ForceOff']}]}
+        processor_path = path + '/Processors/cpu0'
+        systems[processor_path] = {'@odata.id': processor_path, 'Id': 'cpu0', 'ProcessorType': 'CPU',
+                                   'SerialNumber': PROCESSOR_ASSETS[index], 'Status': {'State': 'Enabled'}}
+        return config
+
     def test_identity_action_capabilities_and_single_unknown_submission(self):
         with rack() as (server, systems, requests):
             cfg = self.config(server)
@@ -165,6 +184,91 @@ class RedfishTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'duplicate Redfish'):
                     HardwareBook({'boards': {'server1': {'control': cfg},
                                              'server2': {'control': dict(cfg, **changes)}}})
+
+    def test_processor_asset_mapping_rejects_blank_placeholders_duplicates_and_other_identity_modes(self):
+        with rack() as (server, systems, requests):
+            config = self.processor_config(server, systems)
+            for change in ({'processor_id': ''}, {'processor_id': 'cpu0/../cpu1'}, {'processor_serial_number': ''},
+                           {'processor_serial_number': '0-0-0'}, {'processor_serial_number': 'F.F.F'},
+                           {'processor_serial_number': 'not_available'}, {'processor_serial_number': 'CPU0'},
+                           {'processor_serial_number': 'Node0'}, {'system_uuid': IDS[0]},
+                           {'chassis_id': 'Rack'}, {'serial_number': 'RACK-ASSET'}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    redfish_actions(dict(config, **change))
+            second = self.processor_config(server, systems, 1)
+            second['processor_serial_number'] = PROCESSOR_ASSETS[0].lower()
+            with self.assertRaisesRegex(ValueError, 'duplicate Redfish processor asset serial'):
+                HardwareBook({'boards': {'module-a': {'control': config}, 'module-b': {'control': second}}})
+            self.assertEqual(requests, [])
+
+    def test_processor_pin_does_not_fall_back_for_replaced_offline_or_malformed_module(self):
+        with rack() as (server, systems, requests):
+            config = self.processor_config(server, systems)
+            action = redfish_actions(config)['power-on']
+            path = action.target.path
+            processor_path = path + '/Processors/cpu0'
+            asset = systems[processor_path].copy()
+            info = action.target.inspect(lambda: None)
+            self.assertEqual((info['system_uuid'], info['power_state'], info['actions']),
+                             ('', 'Off', ['power-on', 'power-off']))
+            self.assertRegex(info['resource_id'], r'^redfish-processor:[a-f0-9]{64}$')
+            self.assertNotIn(PROCESSOR_ASSETS[0], json.dumps(info))
+            systems[path]['UUID'] = IDS[1]
+            self.assertEqual(action.target.inspect(lambda: None)['resource_id'], info['resource_id'])
+            variants = [{'SerialNumber': PROCESSOR_ASSETS[1]}, {'SerialNumber': None},
+                        {'Status': {'State': 'Absent'}}, {'Status': []}, {'ProcessorType': 'Accelerator'},
+                        {'Id': 'cpu1'}, {'@odata.id': '/redfish/v1/Systems/Node1/Processors/cpu0'},
+                        {'@odata.id': 'https://foreign.example.test' + processor_path}]
+            for update in variants:
+                with self.subTest(update=update):
+                    systems[processor_path] = dict(asset, **update)
+                    outcomes = []
+                    with self.assertRaisesRegex(TaskError, '^Redfish processor identity changed or unavailable$'):
+                        action.run(lambda: None, outcome=outcomes.append)
+                    self.assertEqual(outcomes, [])
+            self.assertEqual({(method, route) for method, route, _ in requests},
+                             {('GET', path), ('GET', path + '/ResetActionInfo'), ('GET', processor_path)})
+
+    def test_processor_pinned_module_publishes_stable_id_and_uses_normal_board_task(self):
+        with rack() as (server, systems, requests):
+            control = self.processor_config(server, systems, 1)
+            store = Store(':memory:')
+            self.addCleanup(store.close)
+            manager = Manager(store, hardware=HardwareBook({'boards': {'module-b': {'control': control}}}))
+            self.addCleanup(manager.close)
+            target = manager.hardware.management_targets['module-b']
+            manager._poll_management_target('module-b', target)
+            board = manager.boards['module-b']
+            device = manager.resolve(board.label)
+            self.assertEqual(board.record['info']['management_id'], target.resource_id)
+            self.assertEqual(device.snapshot()['management']['resource_id'], target.resource_id)
+            with mock.patch.object(decklabctl, 'urlopen', side_effect=MemoryHTTP(manager)):
+                client = decklabctl.Client('http://fixture.invalid', token='dummy')
+                client.actor = 'platform-contract'
+                client.select_mapping({'serial': 'module-b', 'platform_device_id': 'slot1',
+                                       'connection_id': device.connection_id})
+                client.claim_board(60)
+                try:
+                    def submit(request_id):
+                        result = client.submit_task('hardware-power-on', request_id)
+                        with manager.tasks._lock:
+                            active = manager.tasks._active.get(result['task']['id'])
+                        if active:
+                            active[1].join(2)
+                        return client.task_by_request(request_id)['task']
+
+                    task = submit('redfish-processor-task')
+                    self.assertEqual((task['state'], task['outcome']), ('completed', 'acknowledged'), task)
+                    # A replacement after discovery invalidates the next task even with a live lease.
+                    systems[target.path + '/Processors/cpu0']['SerialNumber'] = PROCESSOR_ASSETS[0]
+                    rejected = submit('redfish-replaced-module')
+                    self.assertEqual((rejected['state'], rejected['outcome']), ('failed', 'not-issued'), rejected)
+                finally:
+                    client.release_board()
+            manager._poll_management_target('module-b', target)
+            self.assertFalse(device.snapshot()['management']['reachable'])
+            self.assertEqual([entry for entry in requests if entry[0] == 'POST'],
+                             [('POST', target.path + '/Actions/ComputerSystem.Reset', {'ResetType': 'On'})])
 
     def test_real_collector_discovery_lease_and_task_on_second_powered_off_slot(self):
         with rack() as (server, _, requests):

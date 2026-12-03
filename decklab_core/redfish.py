@@ -19,6 +19,10 @@ from .transactions import TransactionError
 
 RESET_TYPES = {'power-on': 'On', 'power-off': 'ForceOff', 'reset': 'ForceRestart'}
 POWER_STATES = ('On', 'Off', 'PoweringOn', 'PoweringOff', 'Paused')
+RESOURCE_SEGMENT = re.compile(r'[A-Za-z0-9_~-][A-Za-z0-9_.~-]{0,127}').fullmatch
+ASSET_SERIAL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}').fullmatch
+ASSET_PLACEHOLDERS = frozenset(('cpu', 'default', 'na', 'none', 'notapplicable', 'notavailable',
+                                'notspecified', 'null', 'tobefilledbyoem', 'unknown', 'unspecified'))
 
 
 def _uuid(value):
@@ -27,6 +31,14 @@ def _uuid(value):
     except ValueError:
         return ''
     return str(parsed) if parsed.int not in (0, (1 << 128) - 1) else ''
+
+
+def _processor_serial(value, system, processor):
+    if not isinstance(value, str) or not ASSET_SERIAL(value):
+        return False
+    key = value.lower().replace('-', '').replace('_', '').replace('.', '')
+    return (key not in ASSET_PLACEHOLDERS and set(key) not in ({'0'}, {'f'})
+            and value.lower() not in (system.lower(), processor.lower()))
 
 
 @dataclass(frozen=True)
@@ -41,13 +53,24 @@ class RedfishTarget:
     chassis_id: str
     chassis_uuid: str
     serial_number: str
+    processor_id: str = ''
+    processor_serial_number: str = ''
 
     @property
     def resource_id(self):
         if self.system_uuid:
             return 'redfish:' + self.system_uuid
-        identity = [self.chassis_uuid, self.system_id, self.serial_number]
-        return 'redfish-slot:' + hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
+        if self.processor_id:
+            prefix = 'redfish-processor:'
+            identity = [self.origin.lower(), self.system_id, self.processor_id, self.processor_serial_number]
+        else:
+            prefix = 'redfish-slot:'
+            identity = [self.chassis_uuid, self.system_id, self.serial_number]
+        return prefix + hashlib.sha256(json.dumps(identity, separators=(',', ':')).encode()).hexdigest()
+
+    def reported_resource_id(self, system_uuid):
+        # An unpinned, incidental System UUID must not replace a processor pin.
+        return 'redfish:' + system_uuid if system_uuid and not self.processor_id else self.resource_id
 
     @property
     def path(self):
@@ -121,7 +144,7 @@ class RedfishTarget:
         if self.system_uuid:
             if system_uuid != self.system_uuid:
                 raise TaskError('Redfish system identity changed', 409)
-        else:
+        elif not self.processor_id:
             chassis_path = '/redfish/v1/Chassis/' + self.chassis_id
             chassis_links = (system.get('Links') or {}).get('Chassis') or []
             if (system.get('SerialNumber') != self.serial_number or not any(
@@ -142,9 +165,18 @@ class RedfishTarget:
                 values = next((p.get('AllowableValues') for p in parameters
                                if isinstance(p, dict) and p.get('Name') == 'ResetType'), None)
         actions = [name for name in self.actions if path and isinstance(values, list) and RESET_TYPES[name] in values]
+        if self.processor_id:
+            processor_path = self.path + '/Processors/' + self.processor_id
+            processor = request(processor_path)
+            status = processor.get('Status')
+            if (processor.get('@odata.id') not in (processor_path, self.origin + processor_path)
+                    or processor.get('Id') != self.processor_id or processor.get('ProcessorType') != 'CPU'
+                    or processor.get('SerialNumber') != self.processor_serial_number
+                    or not isinstance(status, dict) or status.get('State') != 'Enabled'):
+                raise TaskError('Redfish processor identity changed or unavailable', 409)
         state = system.get('PowerState')
         return {'provider': 'redfish', 'reachable': True, 'system_uuid': system_uuid,
-                'resource_id': 'redfish:' + system_uuid if system_uuid else self.resource_id,
+                'resource_id': self.reported_resource_id(system_uuid),
                 'power_state': state if state in POWER_STATES else 'Unknown',
                 'actions': actions, 'checked_at': time.time()}, path
 
@@ -218,7 +250,7 @@ class RedfishAction:
 
 def redfish_actions(value):
     allowed = {'provider', 'url', 'system_id', 'system_uuid', 'chassis_id', 'chassis_uuid', 'serial_number', 'credentials_file',
-               'ca_file', 'actions', 'timeout', 'allow_agent'}
+               'processor_id', 'processor_serial_number', 'ca_file', 'actions', 'timeout', 'allow_agent'}
     if set(value) - allowed:
         raise ValueError('invalid Redfish configuration')
     origin = value.get('url', '')
@@ -228,20 +260,25 @@ def redfish_actions(value):
     timeout, agent = value.get('timeout', 15), value.get('allow_agent', False)
     system_uuid = value.get('system_uuid', '')
     chassis_id, serial_number = value.get('chassis_id', ''), value.get('serial_number', '')
-    valid_id = re.compile(r'[A-Za-z0-9_~-][A-Za-z0-9_.~-]{0,127}').fullmatch
+    processor_id, processor_serial = value.get('processor_id', ''), value.get('processor_serial_number', '')
+    chassis_fields = {'chassis_id', 'chassis_uuid', 'serial_number'}
+    processor_mode = 'processor_id' in value or 'processor_serial_number' in value
+    identifier = _uuid(system_uuid or value.get('chassis_uuid'))
     try:
         host = urlsplit(origin)
-        identifier = _uuid(system_uuid or value.get('chassis_uuid'))
         valid = (host.scheme == 'https' and host.hostname and host.port != 0 and host.username is None
                  and host.password is None and host.path in ('', '/') and not host.query and not host.fragment
                  and isinstance(origin, str) and len(origin) <= 2048
                  and not any(c.isspace() or ord(c) < 32 or c == '\\' for c in origin))
     except (TypeError, ValueError, KeyError):
         valid = False
-    if (not valid or not identifier or not isinstance(system, str)
-            or not valid_id(system)
-            or (system_uuid and any(k in value for k in ('chassis_id', 'chassis_uuid', 'serial_number')))
-            or (not system_uuid and (not isinstance(chassis_id, str) or not valid_id(chassis_id)
+    if (not valid or not isinstance(system, str) or not RESOURCE_SEGMENT(system)
+            or (processor_mode and (('system_uuid' in value or chassis_fields.intersection(value))
+                or not isinstance(processor_id, str) or not RESOURCE_SEGMENT(processor_id)
+                or not _processor_serial(processor_serial, system, processor_id)))
+            or (not processor_mode and not identifier)
+            or (system_uuid and chassis_fields.intersection(value))
+            or (not processor_mode and not system_uuid and (not isinstance(chassis_id, str) or not RESOURCE_SEGMENT(chassis_id)
                 or not isinstance(serial_number, str) or not serial_number.strip() or
                 len(serial_number.encode()) > 128 or not serial_number.isprintable()))
             or not isinstance(credentials, str) or not os.path.isabs(credentials) or '\x00' in credentials
@@ -252,5 +289,6 @@ def redfish_actions(value):
             or type(agent) is not bool):
         raise ValueError('Redfish requires a fixed HTTPS system, verified identity, private credential file and power actions')
     target = RedfishTarget(origin.rstrip('/'), system, identifier if system_uuid else '', credentials, tuple(actions),
-                           timeout, ca, chassis_id, '' if system_uuid else identifier, serial_number)
+                           timeout, ca, chassis_id, '' if system_uuid else identifier, serial_number,
+                           processor_id, processor_serial)
     return {name: RedfishAction(target, name, agent) for name in actions}

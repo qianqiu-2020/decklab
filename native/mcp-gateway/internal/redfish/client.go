@@ -15,18 +15,20 @@ import (
 )
 
 type Target struct {
-	Origin       string   `json:"origin"`
-	SystemID     string   `json:"system_id"`
-	SystemUUID   string   `json:"system_uuid"`
-	ChassisID    string   `json:"chassis_id"`
-	ChassisUUID  string   `json:"chassis_uuid"`
-	SerialNumber string   `json:"serial_number"`
-	CAFile       string   `json:"ca_file"`
-	Username     string   `json:"username"`
-	Password     string   `json:"password"`
-	Actions      []string `json:"actions"`
-	Timeout      int      `json:"timeout"`
-	Action       string   `json:"action"`
+	Origin                string   `json:"origin"`
+	SystemID              string   `json:"system_id"`
+	SystemUUID            string   `json:"system_uuid"`
+	ChassisID             string   `json:"chassis_id"`
+	ChassisUUID           string   `json:"chassis_uuid"`
+	SerialNumber          string   `json:"serial_number"`
+	ProcessorID           string   `json:"processor_id"`
+	ProcessorSerialNumber string   `json:"processor_serial_number"`
+	CAFile                string   `json:"ca_file"`
+	Username              string   `json:"username"`
+	Password              string   `json:"password"`
+	Actions               []string `json:"actions"`
+	Timeout               int      `json:"timeout"`
+	Action                string   `json:"action"`
 }
 
 type Inspection struct {
@@ -36,10 +38,11 @@ type Inspection struct {
 }
 
 var (
-	ErrSystemIdentity  = errors.New("Redfish system identity changed")
-	ErrSystemMapping   = errors.New("Redfish system or chassis mapping changed")
-	ErrChassisIdentity = errors.New("Redfish chassis identity changed")
-	ErrResetCapability = errors.New("Redfish system does not advertise the requested reset type")
+	ErrSystemIdentity    = errors.New("Redfish system identity changed")
+	ErrSystemMapping     = errors.New("Redfish system or chassis mapping changed")
+	ErrChassisIdentity   = errors.New("Redfish chassis identity changed")
+	ErrProcessorIdentity = errors.New("Redfish processor identity changed or unavailable")
+	ErrResetCapability   = errors.New("Redfish system does not advertise the requested reset type")
 )
 
 var resetTypes = map[string]string{"power-on": "On", "power-off": "ForceOff", "reset": "ForceRestart"}
@@ -58,7 +61,12 @@ func (target Target) Valid() bool {
 		target.Timeout < 1 || target.Timeout > 60 || len(target.Actions) == 0 || len(target.Actions) > len(resetTypes) {
 		return false
 	}
-	if target.SystemUUID != "" {
+	if target.ProcessorID != "" || target.ProcessorSerialNumber != "" {
+		if target.SystemUUID != "" || target.ChassisID != "" || target.ChassisUUID != "" || target.SerialNumber != "" ||
+			!validID(target.ProcessorID) || !target.validProcessorSerial() {
+			return false
+		}
+	} else if target.SystemUUID != "" {
 		if uuid(target.SystemUUID) != target.SystemUUID {
 			return false
 		}
@@ -72,6 +80,20 @@ func (target Target) Valid() bool {
 		}
 	}
 	return target.Action == "" || slices.Contains(target.Actions, target.Action)
+}
+
+func (target Target) validProcessorSerial() bool {
+	serial := target.ProcessorSerialNumber
+	if !validID(serial) || strings.Contains(serial, "~") || strings.ContainsRune("_-", rune(serial[0])) ||
+		strings.EqualFold(serial, target.SystemID) || strings.EqualFold(serial, target.ProcessorID) {
+		return false
+	}
+	key := strings.ToLower(strings.NewReplacer(".", "", "_", "", "-", "").Replace(serial))
+	switch key {
+	case "cpu", "default", "na", "none", "notapplicable", "notavailable", "notspecified", "null", "tobefilledbyoem", "unknown", "unspecified":
+		return false
+	}
+	return strings.Trim(key, "0") != "" && strings.Trim(key, "f") != ""
 }
 
 func validID(value string) bool {
@@ -195,8 +217,10 @@ func (session *Session) inspect(ctx context.Context) (Inspection, error) {
 		if target.SystemUUID != systemUUID {
 			return Inspection{}, ErrSystemIdentity
 		}
-	} else if err := session.checkChassis(ctx, system); err != nil {
-		return Inspection{}, err
+	} else if target.ProcessorID == "" {
+		if err := session.checkChassis(ctx, system); err != nil {
+			return Inspection{}, err
+		}
 	}
 	action := field(system["Actions"], "#ComputerSystem.Reset")
 	resetPath := target.systemPath(text(field(action, "target")))
@@ -222,6 +246,11 @@ func (session *Session) inspect(ctx context.Context) (Inspection, error) {
 			available = append(available, name)
 		}
 	}
+	if target.ProcessorID != "" {
+		if err := session.checkProcessor(ctx, path); err != nil {
+			return Inspection{}, err
+		}
+	}
 	state := text(system["PowerState"])
 	switch state {
 	case "On", "Off", "PoweringOn", "PoweringOff", "Paused":
@@ -229,6 +258,21 @@ func (session *Session) inspect(ctx context.Context) (Inspection, error) {
 		state = "Unknown"
 	}
 	return Inspection{SystemUUID: systemUUID, PowerState: state, Actions: available}, nil
+}
+
+func (session *Session) checkProcessor(ctx context.Context, systemPath string) error {
+	target := session.target
+	path := systemPath + "/Processors/" + target.ProcessorID
+	processor, err := session.get(ctx, path)
+	if err != nil {
+		return err
+	}
+	if !target.pathMatches(processor["@odata.id"], path) || text(processor["Id"]) != target.ProcessorID ||
+		text(processor["ProcessorType"]) != "CPU" || text(processor["SerialNumber"]) != target.ProcessorSerialNumber ||
+		text(field(processor["Status"], "State")) != "Enabled" {
+		return ErrProcessorIdentity
+	}
+	return nil
 }
 
 func (session *Session) checkChassis(ctx context.Context, system map[string]any) error {

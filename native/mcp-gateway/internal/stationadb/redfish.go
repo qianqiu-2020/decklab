@@ -21,7 +21,8 @@ func serveRedfish(input *bufio.Reader, local net.Conn, target redfish.Target) er
 	session, inspection, err := redfish.Prepare(ctx, target)
 	if err != nil {
 		switch err {
-		case redfish.ErrSystemIdentity, redfish.ErrSystemMapping, redfish.ErrChassisIdentity, redfish.ErrResetCapability:
+		case redfish.ErrSystemIdentity, redfish.ErrSystemMapping, redfish.ErrChassisIdentity,
+			redfish.ErrProcessorIdentity, redfish.ErrResetCapability:
 			return writeUARTFrame(local, frame{channel: controllerConflict, data: []byte(err.Error())})
 		default:
 			return errors.New("Redfish preflight failed")

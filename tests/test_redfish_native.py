@@ -115,3 +115,24 @@ class NativeRedfishTests(test_redfish.RedfishTests):
             self.assertEqual(result['http_status'], 202)
             self.assertEqual(notifications, ['issued', 'acknowledged'])
             self.assertEqual(sum(method == 'POST' for method, _, _ in requests), 1)
+
+    @unittest.skipUnless(os.name == 'posix', 'legacy worker simulator is an executable POSIX script')
+    def test_worker_with_old_redfish_capability_uses_checked_processor_fallback_only(self):
+        old = self.secret.parent / 'old-redfish-gateway'
+        old.write_text('#!/usr/bin/env python3\nimport json,sys\n'
+                       'print(json.dumps(dict(version=1,port=1,key="a"*64,redfish_control=True)),flush=True)\n'
+                       'sys.stdin.read()\n')
+        old.chmod(0o700)
+        with (mock.patch('decklab_core.redfish_native.bundled_gateway', return_value=old),
+              mock.patch.object(RedfishTarget, '_requester', LEGACY_REQUESTER),
+              test_redfish.rack() as (server, systems, requests)):
+            self.assertTrue(self.worker.supports_redfish(old))
+            self.assertFalse(self.worker.supports_redfish(old, processor_pin=True))
+            config = self.processor_config(server, systems)
+            action = redfish_actions(config)['power-on']
+            notifications = []
+            systems[action.target.path + '/Processors/cpu0']['Status'] = {'State': 'Absent'}
+            with self.assertRaisesRegex(TaskError, 'identity changed or unavailable'):
+                action.run(lambda: None, outcome=notifications.append)
+            self.assertEqual(notifications, [])
+            self.assertEqual({method for method, _, _ in requests}, {'GET'})

@@ -164,7 +164,7 @@ class HardwareBook:
         self.relay_routes = {}
         self.external_routes = {}
         self.management_targets = {}
-        managed_ids, managed_paths = set(), set()
+        managed_ids, managed_paths, managed_processor_serials = set(), set(), set()
         for serial, actions in document.get('boards', {}).items():
             if not isinstance(serial, str) or not serial or len(serial.encode()) > 100:
                 raise ValueError('invalid hardware board serial')
@@ -183,6 +183,11 @@ class HardwareBook:
                     endpoint = (target.origin.lower(), target.system_id)
                     if target.resource_id in managed_ids or endpoint in managed_paths:
                         raise ValueError('duplicate Redfish system mapping')
+                    if target.processor_id:
+                        asset = target.processor_serial_number.lower()
+                        if asset in managed_processor_serials:
+                            raise ValueError('duplicate Redfish processor asset serial')
+                        managed_processor_serials.add(asset)
                     managed_ids.add(target.resource_id)
                     managed_paths.add(endpoint)
                     self.management_targets[serial] = target
