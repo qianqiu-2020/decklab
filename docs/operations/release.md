@@ -22,12 +22,12 @@ git push github v1.19.0
 
 推送主分支后，Linux 和 Windows 并行构建，并上传通过验收的包。Linux 在 Ubuntu 22.04 和 24.04 分别验证全新安装和旧版升级。Windows 使用安装器执行安装、升级和卸载，逐文件核对安装结果、USB 驱动材料和第三方声明。
 
-公开版标签流水线从主分支成功的运行中下载同一提交、同一版本的 Linux 和 Windows 完整包、轻量工位包、各自的桌面组件和独立资源中心，核对安装回执和校验清单后创建 Release 草稿。若该提交的工件已过期，在 GitHub Actions 重新运行对应主分支工作流。草稿生成后，下载附件并使用本标签的校验工具核对版本和内容。
+公开版标签流水线从主分支成功的运行中下载同一提交、同一版本的 Linux 和 Windows 完整包、轻量工位包、各自的桌面组件和独立资源中心，核对安装回执和校验清单后创建 Release 草稿。完整包和轻量工位包都须通过随包 Go 终端解析器及其源码清单核验。若该提交的工件已过期，在 GitHub Actions 重新运行对应主分支工作流。草稿生成后，下载附件并使用本标签的校验工具核对版本和内容。
 
 Linux 构建工作流也生成 amd64 的 Linux 和 Windows 独立 Modbus 驱动包。从审查通过的同一公共提交运行 `python3 tools/build_modbus_driver.py --output dist` 可重建这两个附件。两个渠道使用同一对已验收的压缩包，把它们与各自的发布摘要一并交付。公开草稿校验检查两个附件的摘要、可执行文件架构、示例清单和许可证文件。
 
 ```sh
-python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0
+python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require-go-terminal
 ```
 
 随版本交付独立 Web 组件时，为 Linux 工作流指定兼容基线版本及已核对的安装包 SHA-256。草稿保留组件 ZIP 和绑定元数据，校验器会核对 ZIP 内的文件与本次源码、目标工位版本及采集器和 Agent 的构建指纹。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)完成安装和回滚验收。
@@ -57,7 +57,7 @@ Linux 传 `--local-fast` 使用快速 Debian 压缩。Windows 的 `Build-decklab
 python3 tools/check_release_editions.py --version "$VERSION" \
   --public-source "$PUBLIC_SOURCE" --public-commit "$CORE_COMMIT" \
   --community "$COMMUNITY_DIST" --internal "$INTERNAL_DIST" \
-  --internal-build-record "$INTERNAL_INPUTS" --require-modbus-driver > paired-release.json
+  --internal-build-record "$INTERNAL_INPUTS" --require-modbus-driver --require-go-terminal > paired-release.json
 ```
 
 该命令从公共提交直接读取源码，逐文件对照两渠道完整包、工位包内的 Linux 应用和浏览器文件。Windows 安装回执保存安装器摘要和逐文件摘要。Python 摘要来自安装后的源档案及其逐模块 PYZ 核验，浏览器摘要来自安装目录的实测文件。核对报告列出公共提交期望的逐文件摘要和两个平台各完整包、工位包的实际摘要。Linux 的逐文件证据来自解包校验后的 Debian 载荷。桌面组件和中心包沿用各自的发行验收。原生组件、驱动、组织配置及更新地址沿用所属渠道的构建输入与发行验收。代码有差异或关键回执缺失时，命令以非零状态退出并报告差异。本地记录说明候选包与公共提交的对应关系；各渠道发布后的版本和附件仍须从 GitHub Release 和 Nexus 版本清单分别回读。

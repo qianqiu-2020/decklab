@@ -14,10 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import package_name, version_key
 from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
+from tools.build_terminal_worker import check_windows_worker_source, check_worker_provenance, terminal_source_digests
 from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_source_digest, browser_source_files,
                                   check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
                                   release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
+from tools.windows_frozen_inputs import NODE_SCRIPTS
 
 
 def public_sources(repository, revision):
@@ -85,6 +87,17 @@ def public_native_gateway(repository, commit):
         return gateway_source_inputs(root)['sha256']
 
 
+def public_terminal_sources(repository, commit):
+    with TemporaryDirectory() as folder:
+        root = Path(folder)
+        archive = root / 'inputs.zip'
+        subprocess.run(['git', '-C', str(repository), 'archive', '--format=zip', '--output', str(archive),
+                        commit, '--', 'native/terminal-worker'], check=True)
+        with ZipFile(archive) as files:
+            files.extractall(root)
+        return terminal_source_digests(root / 'native/terminal-worker')
+
+
 def public_windows_rows(repository, commit, reference):
     """Release snapshots predating source rows retain aggregate verification."""
     git = ['git', '-C', str(repository)]
@@ -105,17 +118,23 @@ def public_windows_rows(repository, commit, reference):
     return sources
 
 
-def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False):
+def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False,
+                      terminal_sources=None, windows_terminal_manifest=None):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
     native = {} if collect_native else None
-    complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native)
+    linux_workers = {}
+    windows_workers = {}
+    complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native,
+                                      terminal_sources=terminal_sources, terminal_manifests=linux_workers)
     station = {}
     complete_name = 'windows-install-verification.json'
     complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'], edition)
     assets.update(inspect_components(version, edition, directory, directory, station_sources=station,
-                                    native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK)))
+                                    native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK),
+                                    terminal_sources=terminal_sources, terminal_manifests=linux_workers,
+                                    windows_terminal_manifest=windows_terminal_manifest))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
@@ -126,6 +145,11 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                                    ('station', STATION_RECEIPT, station_receipt)):
         if receipt.get('profile') != profile or receipt.get('platform') != 'windows-amd64':
             raise ValueError('Expected matching Windows profile and platform: ' + name)
+        if terminal_sources is not None:
+            if receipt.get('terminal_engine') != 'go':
+                raise ValueError('Expected a Windows Go terminal worker: ' + name)
+            windows_workers[profile] = check_windows_worker_source(receipt.get('terminal_worker'),
+                                                                  terminal_sources, windows_terminal_manifest)
         receipts[profile] = {
             'python': receipt.get('application_sources_sha256'),
             'browser': receipt.get('browser_sources_sha256'),
@@ -137,7 +161,7 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
             rows[profile] = {'python': receipt.get('application_source_files'),
                              'browser': receipt.get('browser_source_files')}
     return {'assets': assets, 'linux': {'complete': complete, 'station': station}, 'windows': receipts,
-            'native': native, 'windows_rows': rows}
+            'native': native, 'windows_rows': rows, 'terminal_workers': {'linux': linux_workers, 'windows': windows_workers}}
 
 
 def inspect_shared_modbus(directories, version, *, required=False):
@@ -198,7 +222,35 @@ def source_rows(candidates, reference, windows):
             'different_paths': discrepancies}
 
 
-def compare(version, candidates, commit, reference, windows_python, public_native=None, windows_rows=None):
+def terminal_rows(candidates, sources):
+    """Compare the worker and notices within each target OS, binding every installation to its own installer."""
+    observed = {}
+    differences = []
+    for platform in ('linux', 'windows'):
+        workers = {}
+        for edition in ('community', 'internal'):
+            result = candidates[edition]
+            for profile in ('complete', 'station'):
+                manifest = (result.get('terminal_workers') or {}).get(platform, {}).get(profile)
+                check_worker_provenance(manifest, platform + '-amd64', sources)
+                asset = platform + ('-station' if profile == 'station' else '')
+                installer = result['assets'][asset]['sha256']
+                if not isinstance(installer, str) or not re.fullmatch('[0-9a-f]{64}', installer):
+                    raise ValueError('Missing installer hash for terminal worker in ' + edition + ' ' + asset)
+                workers[edition + '-' + profile] = {'installer_sha256': installer, 'files': manifest['sha256'],
+                                                    'go_version': manifest['go_version']}
+        first = workers['community-complete']
+        if any(row['files'] != first['files'] for row in workers.values()):
+            differences.append(platform)
+        observed[platform] = workers
+    return {'public_sources': sources, 'platforms': observed, 'different_payloads': differences}
+
+
+def compare(version, candidates, commit, reference, windows_python, public_native=None, windows_rows=None,
+            terminal_sources=None):
+    if terminal_sources is not None:
+        # The pinned public source also contains server-side JS for rebuilding a legacy Node package.
+        reference = {name: digest for name, digest in reference.items() if name not in NODE_SCRIPTS}
     linux = {f'{edition}-{profile}': files for edition, result in candidates.items()
              for profile, files in result['linux'].items()}
     linux['public-commit'] = reference
@@ -230,6 +282,10 @@ def compare(version, candidates, commit, reference, windows_python, public_nativ
         rows = source_rows(candidates, reference, windows_rows)
         report['installed_source_rows'] = rows
         report['application_matches'] = report['application_matches'] and not rows['different_paths']
+    if terminal_sources is not None:
+        workers = terminal_rows(candidates, terminal_sources)
+        report['terminal_workers'] = workers
+        report['application_matches'] = report['application_matches'] and not workers['different_payloads']
     return report
 
 
@@ -244,7 +300,13 @@ def main():
     parser.add_argument('--internal', type=Path, required=True, help='internal candidate files and installation receipts')
     parser.add_argument('--require-modbus-driver', action='store_true',
                         help='require the same independently installable Modbus archives in both editions')
+    parser.add_argument('--require-go-terminal', action='store_true',
+                        help='require the pinned native terminal worker in both profiles on both platforms and editions')
+    parser.add_argument('--windows-terminal-manifest', type=Path,
+                        help='original terminal-worker/source.json for older Windows Go installation receipts')
     args = parser.parse_args()
+    if args.windows_terminal_manifest and not args.require_go_terminal:
+        parser.error('--windows-terminal-manifest requires --require-go-terminal')
     try:
         version_key(args.version)
         if args.community.resolve() == args.internal.resolve():
@@ -253,14 +315,16 @@ def main():
         center = build_public_center(args.public_source, commit, args.version)
         native = public_native_gateway(args.public_source, commit)
         rows = public_windows_rows(args.public_source, commit, reference)
+        terminal = public_terminal_sources(args.public_source, commit) if args.require_go_terminal else None
         candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center,
-                                                collect_native=native is not None, collect_rows=rows is not None)
+                                                collect_native=native is not None, collect_rows=rows is not None,
+                                                terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest)
                       for edition in ('community', 'internal')}
         driver_assets = inspect_shared_modbus({name: getattr(args, name) for name in candidates}, args.version,
                                             required=args.require_modbus_driver)
         for edition, drivers in driver_assets.items():
             candidates[edition]['assets'].update(drivers)
-        report = compare(args.version, candidates, commit, reference, python, native, rows)
+        report = compare(args.version, candidates, commit, reference, python, native, rows, terminal)
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:

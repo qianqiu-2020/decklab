@@ -28,9 +28,51 @@ def worker_name(platform):
     return 'decklab-terminal-worker' + ('.exe' if platform == 'windows-amd64' else '')
 
 
-def source_inputs():
-    return {path.name: path.read_bytes().replace(b'\r\n', b'\n') for path in sorted(SOURCE.iterdir())
+def source_inputs(source=None):
+    return {path.name: path.read_bytes().replace(b'\r\n', b'\n') for path in sorted((source or SOURCE).iterdir())
             if path.suffix == '.go' or path.name in ('go.mod', 'xterm-go.patch')}
+
+
+def terminal_source_digests(source=None):
+    inputs = source_inputs(source)
+    if not {'go.mod', 'xterm-go.patch'} <= inputs.keys() or not any(name.endswith('.go') for name in inputs):
+        raise ValueError('Missing terminal worker build inputs in the reviewed source')
+    return {name: sha256(data).hexdigest() for name, data in inputs.items()}
+
+
+def check_worker_provenance(manifest, platform, expected_sources):
+    names = NOTICES | {worker_name(platform)}
+    if (not isinstance(manifest, dict) or manifest.get('platform') != platform
+            or manifest.get('worker') != worker_name(platform) or manifest.get('xterm_go_revision') != XTERM_GO_REVISION
+            or not isinstance(manifest.get('go_version'), str) or not manifest['go_version'].strip()
+            or not expected_sources or manifest.get('source') != expected_sources
+            or not isinstance(manifest.get('sha256'), dict) or set(manifest['sha256']) != names
+            or any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v) for v in manifest['sha256'].values())):
+        raise ValueError('Terminal worker provenance differs from the reviewed source or payload')
+    return manifest
+
+
+def check_windows_worker_source(receipt_worker, expected_sources, manifest_path=None):
+    """Bind installed-file evidence to the exact source.json bytes, including its original line endings."""
+    if not isinstance(receipt_worker, dict):
+        raise ValueError('Windows Go terminal worker receipt is missing')
+    if 'manifest_json' in receipt_worker:
+        raw = receipt_worker['manifest_json']
+        if not isinstance(raw, str):
+            raise ValueError('Invalid Windows terminal worker manifest in installed receipt')
+        data = raw.encode('utf-8')
+    elif manifest_path is not None:
+        data = Path(manifest_path).read_bytes()
+    else:
+        raise ValueError('This Windows Go receipt requires its original terminal-worker/source.json')
+    if sha256(data).hexdigest() != receipt_worker.get('manifest_sha256'):
+        raise ValueError('Windows terminal worker manifest differs from the installed receipt')
+    manifest = check_worker_provenance(json.loads(data), 'windows-amd64', expected_sources)
+    if (receipt_worker.get('directory') != '_internal/terminal-worker'
+            or receipt_worker.get('xterm_go_revision') != manifest['xterm_go_revision']
+            or receipt_worker.get('files') != manifest['sha256']):
+        raise ValueError('Windows terminal worker files differ from their installed receipt')
+    return manifest
 
 
 def verify_worker(bundle, platform, *, require_current_source=True):
@@ -54,7 +96,7 @@ def verify_worker(bundle, platform, *, require_current_source=True):
     if (not isinstance(source, dict) or not source or
             any(not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value) for value in source.values())):
         raise ValueError('Invalid native terminal worker source inventory')
-    if require_current_source and source != {name: sha256(data).hexdigest() for name, data in source_inputs().items()}:
+    if require_current_source and source != terminal_source_digests():
         raise ValueError('Native terminal worker source differs from this checkout')
     if manifest.get('sha256') != {name: sha256((bundle / name).read_bytes()).hexdigest() for name in names}:
         raise ValueError('Native terminal worker files differ from their inventory')

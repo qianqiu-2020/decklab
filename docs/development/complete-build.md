@@ -1,6 +1,6 @@
 # 完整包构建
 
-完整安装包含 DeckLab、刷机执行器、K1/K3 临时加载器、远程桌面运行库、MCP 服务及第三方声明。Windows 安装器另含 USB 驱动。Linux 需要 Ubuntu 22.04 或更高版本的系统依赖，Windows 自带 Python 与 Node.js 运行时。
+完整安装包含 DeckLab、刷机执行器、K1/K3 临时加载器、远程桌面运行库、MCP 服务及第三方声明。Windows 安装器另含 USB 驱动和 Python 运行时。正式的 Ubuntu 和 Windows 包自带 Go 终端解析器。Ubuntu 需要 22.04 或更高版本的系统依赖。
 
 内部工位包可通过 Linux 构建参数 `--fleet-center-url https://fleet.example.test:8900`，或 Windows 参数 `-FleetCenterURL https://fleet.example.test:8900` 预填资源中心。使用组织 CA 时，同时指定 `--fleet-center-ca <PEM 文件>` 或 `-FleetCenterCA <PEM 文件>`。两个平台均只允许内部发行渠道携带这份配置。没有已确定的中心地址时省略这些参数。社区包和内部包的管理员都可在部署时设置自己的中心。详见[工位注册](../modules/fleet.md#预填工位的中心地址)。
 
@@ -51,12 +51,13 @@ Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和
 
 ## Linux amd64
 
-在构建机准备并校对组件后，使用以下命令生成桌面运行库与 Debian 包。
+在构建机校对组件并[编译 Go 终端解析器](#原生-go-终端解析器)后，使用以下命令生成桌面运行库与 Debian 包。
 
 ```sh
 python3 tools/build_linux_mcp.py --arch amd64 \
   --desktop-runtime build/install-components/linux-amd64/desktop-runtime
-python3 tools/build_deb.py --runtime build/linux-mcp/amd64/runtime --output dist
+python3 tools/build_deb.py --runtime build/linux-mcp/amd64/runtime \
+  --terminal-worker build/terminal-worker-linux --output dist
 ```
 
 私有工位包可通过 `--visual-cases <目录文件>` 和 `--visual-fixtures <素材目录>` 附带图形用例和媒体样例。素材目录使用发版自测脚本 `gui --prepare-fixtures` 生成的四个 `release-*` 文件。用例目录的 `media_test_user` 指明板上的专用账号。
@@ -81,8 +82,8 @@ Windows 工位使用 Pillow 生成 PNG 桌面截图。构建冻结运行时时�
 
 ```powershell
 .\Build-decklab.cmd
-# 或显式指定已准备清单：
-.\tools\build_windows.ps1 -FlashComponents C:\inputs\manifest.json
+# 正式出包使用已准备清单和原生终端解析器
+.\tools\build_windows.ps1 -FlashComponents C:\inputs\manifest.json -TerminalWorker build\terminal-worker-windows
 ```
 
 私有工位安装包可以通过 `-VisualCases <文件路径>` 和 `-VisualFixtures <素材目录>` 附带上述用例目录及媒体样例。新安装可以直接在设备页的「用例库 → 图形用例」读取该目录。
@@ -111,11 +112,11 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。
 
-## 可选 Go 终端解析器
+## 原生 Go 终端解析器
 
-Go 和 Node.js 解析器通过相同的本机终端协议与采集器通信。串口、SSH、ADB 和网页会话沿用原来的入口。构建可选择把 Go 解析器作为随包默认项。
+Go 和 Node.js 解析器通过相同的本机终端协议与采集器通信。串口、SSH、ADB 和网页会话沿用原来的入口。正式构建在两平台为各自的完整包和工位包使用同一份 Go 解析器和源文件清单。内外两渠道应复用同一份已核对的对应平台目录。
 
-在构建机准备带有固定提交的 [xterm-go Git 仓库](https://github.com/gitpod-io/xterm-go)。使用 Go 1.25 或更新的本机工具链，构建器从 Git 对象读取源码并应用已纳入项目的补丁。
+在构建机准备带有固定提交的 xterm-go Git 仓库。正式构建使用 `native/mcp-gateway/go.mod` 指定的 Go 工具链。构建器从固定 Git 对象读取源码并应用仓库内的补丁。[xterm-go 源仓库](https://github.com/gitpod-io/xterm-go)
 
 ```sh
 git clone https://github.com/gitpod-io/xterm-go.git /tmp/xterm-go
@@ -128,7 +129,7 @@ python3 tools/build_terminal_worker.py --platform linux-amd64 \
 
 构建 Ubuntu 包时，将整个构建目录传给 `tools/build_deb.py --terminal-worker build/terminal-worker-linux`。安装后自动使用该解析器，包的依赖清单省去 Node.js。切换解析器会更新采集器构建指纹，按正常工位升级加载。
 
-构建 Windows 安装包时，将对应目录传给 `tools/build_windows.ps1 -TerminalWorker <目录>`。安装器包含 Go 可执行文件和许可证，并在升级时根据原安装清单更新终端运行时。
+构建 Windows 安装包时使用 `--platform windows-amd64 --output build/terminal-worker-windows`，再将对应目录传给 `tools/build_windows.ps1 -TerminalWorker <目录>`。安装器包含 Go 可执行文件和许可证，并在升级时根据原安装清单更新终端运行时。开发和旧版兼容验证需要 Node.js 包时，可以省略相应的构建参数。
 
 也可在启动采集进程前，通过 `DECKLAB_TERMINAL_GO_WORKER` 指定已核对的绝对路径。Linux 安装版在 `/etc/decklab/decklab.env` 配置，Windows 由启动器继承该变量。清空变量并重启采集进程后，恢复该安装包携带的解析器。
 

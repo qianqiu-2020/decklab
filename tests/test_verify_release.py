@@ -13,7 +13,7 @@ import zipfile
 from tools.verify_release import check_windows_receipt, checksums, inspect_edition, inspect_linux_packages, inspect_release, inspect_linux_runtime, ROOT
 from tools.build_third_party_notices import markdown_receipt, VENDOR
 from tools.build_linux_mcp import SOURCES, TARGET_SCRIPTS
-from tools.verify_release import FRONTEND_COMPONENT_FILES, check_windows_sdk, verify_frontend_components
+from tools.verify_release import FRONTEND_COMPONENT_FILES, check_linux_go_payload, check_windows_sdk, main, verify_frontend_components
 
 
 class ReleaseVerificationTests(unittest.TestCase):
@@ -228,6 +228,82 @@ class ReleaseVerificationTests(unittest.TestCase):
         path.write_text(json.dumps(report))
         with self.assertRaisesRegex(ValueError, 'native terminal worker inventory'):
             check_windows_receipt(path, '1.19.117', 'a' * 64, 'community')
+
+    def test_strict_windows_terminal_rejects_historical_node_and_requires_bound_source(self):
+        from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, terminal_source_digests, worker_name
+        path = self.root / 'windows-install-verification.json'
+        report = {'schema': 1, 'version': '1.19.117', 'sha256': 'a' * 64, 'edition': 'community',
+                  'bundle_files': 3, 'distribution_notice_sets': 1, **markdown_receipt(VENDOR)}
+        path.write_text(json.dumps(report))
+        args = (path, report['version'], report['sha256'], report['edition'])
+        self.assertEqual(check_windows_receipt(*args), report)
+        sources = terminal_source_digests()
+        with self.assertRaisesRegex(ValueError, 'requires an installed Go'):
+            check_windows_receipt(*args, terminal_sources=sources)
+        executable = worker_name('windows-amd64')
+        manifest = {'worker': executable, 'platform': 'windows-amd64', 'xterm_go_revision': XTERM_GO_REVISION,
+                    'go_version': 'go1.25.13', 'source': sources, 'sha256': {name: 'b'*64 for name in NOTICES | {executable}}}
+        original = self.root / 'source.json'
+        original.write_bytes(json.dumps(manifest, indent=2).encode() + b'\r\n')
+        inventory = {'directory': '_internal/terminal-worker', 'files': manifest['sha256'],
+                     'manifest_sha256': hashlib.sha256(original.read_bytes()).hexdigest(), 'xterm_go_revision': XTERM_GO_REVISION}
+        report.update(terminal_engine='go', terminal_worker=inventory, profile='complete', platform='windows-amd64')
+        path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, 'original terminal-worker'):
+            check_windows_receipt(*args, terminal_sources=sources)
+        self.assertEqual(check_windows_receipt(*args, terminal_sources=sources, windows_terminal_manifest=original), report)
+        inventory['manifest_json'] = original.read_bytes().decode()
+        path.write_text(json.dumps(report))
+        self.assertEqual(check_windows_receipt(*args, terminal_sources=sources), report)
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            check_windows_receipt(*args, terminal_sources={**sources, 'main.go': 'f'*64})
+
+    def test_strict_linux_package_rejects_node_dependencies_and_server_worker_but_keeps_browser(self):
+        browser = self.root / 'usr/lib/decklab/vendor/terminal/xterm-headless.js'
+        browser.parent.mkdir(parents=True)
+        browser.write_text('browser and vendor assets are retained')
+        with patch('tools.verify_release.subprocess.check_output', return_value='libc6, some-package'):
+            check_linux_go_payload(self.root, ('station.deb',))
+            for rel in ('usr/lib/decklab/decklab_core/terminal_worker.js', 'usr/lib/decklab/decklab_core/terminal_snapshot.js',
+                        'usr/lib/decklab/runtime/node', 'usr/bin/nodejs', 'usr/lib/libnode.so.108'):
+                with self.subTest(rel=rel):
+                    artifact = self.root / rel
+                    artifact.parent.mkdir(parents=True, exist_ok=True)
+                    artifact.write_text('obsolete runtime')
+                    with self.assertRaisesRegex(ValueError, 'Node terminal runtime'):
+                        check_linux_go_payload(self.root, ('station.deb',))
+                    artifact.unlink()
+        for field in ('Pre-Depends', 'Depends'):
+            def dependency(command, **kwargs):
+                return 'a | nodejs:any (>= 18)' if command[-1] == field and 'addon.deb' in command else 'libc6'
+            with self.subTest(field=field), patch('tools.verify_release.subprocess.check_output', side_effect=dependency), \
+                    self.assertRaisesRegex(ValueError, 'depends on Node'):
+                check_linux_go_payload(self.root, ('station.deb', 'addon.deb'))
+
+    def test_strict_linux_profile_cannot_drop_go_marker_and_use_historical_compatibility(self):
+        for addon, profile in ((None, 'complete'), (self.root / 'addon.deb', 'station')):
+            with self.subTest(profile=profile), patch('tools.verify_release.inspect_debian_metadata'), \
+                    patch('tools.verify_release.subprocess.run'), \
+                    patch('tools.verify_release.inspect_complete_install', return_value={'profile': profile}), \
+                    self.assertRaisesRegex(ValueError, 'requires an installed Go'):
+                inspect_linux_packages(self.root / 'package.deb', '1.19.117', 'community', addon,
+                                       terminal_sources={'main.go': 'f'*64})
+
+    def test_strict_cli_propagates_source_and_optional_windows_manifest(self):
+        sources = {'main.go': 'f'*64}
+        common = ['verify_release.py', str(self.root), '--version', '1.19.117', '--require-go-terminal']
+        manifest = self.root / 'windows-source.json'
+        with patch('tools.verify_release.terminal_source_digests', return_value=sources), patch('builtins.print'):
+            with patch('sys.argv', [*common, '--windows-terminal-manifest', str(manifest)]), \
+                    patch('tools.verify_release.inspect_release', return_value={'version': '1.19.117',
+                          'bundle_files': 1, 'distribution_notice_sets': 1}) as release:
+                main()
+                self.assertEqual(release.call_args.kwargs, dict(terminal_sources=sources, windows_terminal_manifest=manifest))
+            for extra in ([], ['--desktop-component', str(self.root / 'desktop.deb')]):
+                with self.subTest(args=extra), patch('sys.argv', [*common, '--linux-package', *extra]), \
+                        patch('tools.verify_release.inspect_linux_packages') as package:
+                    main()
+                    self.assertEqual(package.call_args.kwargs['terminal_sources'], sources)
 
     def linux_runtime(self, architecture='amd64'):
         runtime = self.root / ('runtime-' + architecture)

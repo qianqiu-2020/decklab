@@ -24,6 +24,8 @@ from tools.install_components import executor_metadata, tree_inventory
 from tools.package_flash_loaders import publish as inspect_loaders
 from tools.build_linux_mcp import DESKTOP_RUNTIME, SOURCES, check_target_scripts
 from tools.build_native_gateway import verify_gateway
+from tools.build_terminal_worker import (check_windows_worker_source, check_worker_provenance,
+                                         terminal_source_digests, verify_worker)
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, validate as inspect_desktop_runtime
 from tools.build_fleet_center import build as build_center
 from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive
@@ -179,7 +181,7 @@ def inspect_edition(resources):
     return 'community'
 
 
-def check_windows_receipt(path, version, digest, edition):
+def check_windows_receipt(path, version, digest, edition, *, terminal_sources=None, windows_terminal_manifest=None):
     report = json.loads(Path(path).read_text(encoding='utf-8'))
     if (not isinstance(report, dict) or report.get('schema') != 1 or report.get('version') != version
             or report.get('sha256') != digest or report.get('edition') != edition
@@ -193,6 +195,11 @@ def check_windows_receipt(path, version, digest, edition):
         manifest = report[WINDOWS_DESKTOP_SDK]
         if not isinstance(manifest, str) or not re.fullmatch(r'[0-9a-f]{64}', manifest):
             raise ValueError('Windows installed-file verification has an invalid desktop SDK digest')
+    if terminal_sources is not None:
+        if report.get('terminal_engine') != 'go':
+            raise ValueError('Windows release requires an installed Go terminal worker')
+        if report.get('platform') != 'windows-amd64' or report.get('profile') not in ('complete', 'station'):
+            raise ValueError('Windows Go terminal receipt must identify the installed platform and profile')
     if report.get('terminal_engine') == 'go':
         from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, worker_name
 
@@ -204,6 +211,8 @@ def check_windows_receipt(path, version, digest, edition):
                 or not all(isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
                            for value in (*files.values(), worker.get('manifest_sha256')))):
             raise ValueError('Windows installed-file verification lacks the native terminal worker inventory')
+        if terminal_sources is not None:
+            check_windows_worker_source(worker, terminal_sources, windows_terminal_manifest)
     elif report.get('terminal_engine', 'node') != 'node' or 'terminal_worker' in report:
         raise ValueError('Windows installed-file verification has an inconsistent terminal engine')
     return report
@@ -255,7 +264,23 @@ def inspect_linux_titanx(addon, version, edition):
             raise ValueError('TitanX addon contains files outside its runtime and units')
 
 
-def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None):
+def check_linux_go_payload(root, packages):
+    for package in packages:
+        for field in ('Depends', 'Pre-Depends'):
+            dependencies = subprocess.check_output(['dpkg-deb', '--field', str(package), field], text=True)
+            if re.search(r'(?:^|[,|])\s*nodejs(?=[:\s,(|]|$)', dependencies):
+                raise ValueError('Go terminal package depends on Node.js: ' + str(package))
+    for path in root.rglob('*'):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        if (path.name.lower() in ('node', 'nodejs', 'node.exe', 'nodejs.exe', 'libnode.dll')
+                or re.fullmatch(r'libnode\.so(?:\.[0-9]+)*', path.name)
+                or path.parent.name == 'decklab_core' and path.name in ('terminal_worker.js', 'terminal_snapshot.js')):
+            raise ValueError('Node terminal runtime in Go package: ' + str(path.relative_to(root)))
+
+
+def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
+                           terminal_sources=None, terminal_manifests=None):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -265,11 +290,15 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         code = root / 'usr/lib/decklab'
         terminal_engine = installation.get('terminal_engine')
         terminal_worker = code / 'terminal-worker'
-        if terminal_engine is not None or terminal_worker.exists() or terminal_worker.is_symlink():
+        if terminal_sources is not None:
+            if terminal_engine != 'go':
+                raise ValueError('Debian release requires an installed Go terminal worker')
+            manifest = verify_worker(terminal_worker, 'linux-amd64', require_current_source=False)
+            check_worker_provenance(manifest, 'linux-amd64', terminal_sources)
+        elif terminal_engine is not None or terminal_worker.exists() or terminal_worker.is_symlink():
             depends = subprocess.check_output(['dpkg-deb', '--field', str(package), 'Depends'], text=True)
             depends_on_node = bool(re.search(r'\bnodejs\b', depends))
             if terminal_engine == 'go' and not depends_on_node:
-                from tools.build_terminal_worker import verify_worker
                 verify_worker(terminal_worker, 'linux-amd64', require_current_source=False)
             elif (terminal_engine != 'node' or not depends_on_node or
                     terminal_worker.exists() or terminal_worker.is_symlink()):
@@ -304,6 +333,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
                 if path.is_file() and not path.is_relative_to(desktop_runtime):
                     raise ValueError('Desktop component contains files outside the desktop runtime')
             desktop_runtime.rename(code / 'mcp-runtime')
+        if terminal_sources is not None:
+            check_linux_go_payload(root, (package, addon) if addon else (package,))
         inspect_platform_tools(code / 'platform-tools')
         gateway = verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway')
         if native_sources is not None:
@@ -314,6 +345,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         for name, digest in runtime['source_files'].items():
             if name.startswith('decklab_core/') and hashlib.sha256((code / name).read_bytes()).hexdigest() != digest:
                 raise ValueError('Debian desktop module differs from frozen runtime: ' + name)
+        if terminal_sources is not None and terminal_manifests is not None:
+            terminal_manifests[profile] = manifest
         if collect_sources:
             return shipped_station_sources(code)
         return installation
@@ -437,7 +470,8 @@ def check_windows_sdk(archive, station_manifest, complete_manifest):
 
 
 def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
-                       native_sources=None, windows_sdk_manifest=None):
+                       native_sources=None, windows_sdk_manifest=None, terminal_sources=None,
+                       windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -448,14 +482,18 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
             raise ValueError('A station installer and matching desktop component are required for ' + platform)
         files = {platform + '-station': release_file(station), platform + '-desktop': release_file(desktop)}
         if platform == 'linux':
-            if station_sources is None:
-                inspect_linux_packages(station, version, edition, desktop, native_sources=native_sources)
-            else:
-                station_sources.update(inspect_linux_packages(station, version, edition, desktop,
-                                                              collect_sources=True, native_sources=native_sources))
+            result = inspect_linux_packages(station, version, edition, desktop, collect_sources=station_sources is not None,
+                                            native_sources=native_sources, terminal_sources=terminal_sources,
+                                            terminal_manifests=terminal_manifests)
+            if station_sources is not None:
+                station_sources.update(result)
         else:
             report = check_windows_receipt(station.with_name(STATION_RECEIPT), version,
-                                           files['windows-station']['sha256'], edition)
+                                           files['windows-station']['sha256'], edition, terminal_sources=terminal_sources,
+                                           windows_terminal_manifest=windows_terminal_manifest)
+            if (windows_terminal_files is not None
+                    and report.get('terminal_worker', {}).get('files') != windows_terminal_files):
+                raise ValueError('Windows complete and station packages use different terminal worker files')
             if (report.get('profile') != 'station' or report.get('platform') != 'windows-amd64'
                     or report.get('desktop_sha256') != files['windows-desktop']['sha256']):
                 raise ValueError('Windows station receipt does not match the installed profile and desktop archive')
@@ -499,7 +537,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
     return components
 
 
-def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False):
+def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
+                    *, terminal_sources=None, windows_terminal_manifest=None, terminal_manifests=None):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
@@ -547,12 +586,22 @@ def inspect_release(directory, version, require_components=False, require_center
     with (directory / setup).open('rb') as installer:
         if installer.read(2) != b'MZ':
             raise ValueError('installer is not a Windows executable')
-    report = check_windows_receipt(directory / windows_receipt, version, digest, 'community')
+    report = check_windows_receipt(directory / windows_receipt, version, digest, 'community',
+                                   terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest)
     if report.get('profile', 'complete') != 'complete':
         raise ValueError('Expected Windows complete installer receipt')
 
-    inspect_linux_packages(directory / deb, version, 'community')
-    inspect_components(version, 'community', **component_dirs, windows_sdk_manifest=report.get(WINDOWS_DESKTOP_SDK))
+    if terminal_sources is not None and terminal_manifests is None:
+        terminal_manifests = {}
+    inspect_linux_packages(directory / deb, version, 'community', terminal_sources=terminal_sources,
+                           terminal_manifests=terminal_manifests)
+    inspect_components(version, 'community', **component_dirs, windows_sdk_manifest=report.get(WINDOWS_DESKTOP_SDK),
+                       terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
+                       terminal_manifests=terminal_manifests, windows_terminal_files=(
+                           report['terminal_worker']['files'] if terminal_sources is not None else None))
+    if (terminal_sources is not None and 'linux_dir' in component_dirs
+            and terminal_manifests['complete']['sha256'] != terminal_manifests['station']['sha256']):
+        raise ValueError('Debian complete and station packages use different terminal worker files')
     if center.name in extra_files:
         inspect_center(center, version)
     for platform, name in driver_files.items():
@@ -570,18 +619,27 @@ def main():
     parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
     parser.add_argument('--require-modbus-driver', action='store_true',
                         help='require independently installable Modbus drivers for both platforms')
+    parser.add_argument('--require-go-terminal', action='store_true',
+                        help='require the verified Go terminal worker from this checkout in every selected installer')
+    parser.add_argument('--windows-terminal-manifest', type=Path,
+                        help='original Windows terminal-worker/source.json for a receipt without the embedded manifest')
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
+    if args.windows_terminal_manifest and (not args.require_go_terminal or args.linux_package):
+        parser.error('--windows-terminal-manifest requires Windows release verification with --require-go-terminal')
     try:
+        terminal_sources = terminal_source_digests() if args.require_go_terminal else None
         if args.linux_package:
-            inspect_linux_packages(args.directory, args.version, args.edition, args.desktop_component)
+            inspect_linux_packages(args.directory, args.version, args.edition, args.desktop_component,
+                                   terminal_sources=terminal_sources)
             print('Debian package verification passed')
             return
         if args.desktop_component or args.edition != 'community':
             parser.error('choose --linux-package for edition or component checks')
         result = inspect_release(args.directory, args.version, args.require_components, args.require_center,
-                                 args.require_modbus_driver)
+                                 args.require_modbus_driver, terminal_sources=terminal_sources,
+                                 windows_terminal_manifest=args.windows_terminal_manifest)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)
     print('Release verified: %s; %s bundle files; %s distribution notice sets' %

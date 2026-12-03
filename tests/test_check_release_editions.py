@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import unittest
@@ -7,7 +8,9 @@ from unittest.mock import patch
 
 from decklab_core.updates import MODBUS_COMPONENTS, component_name
 from tools.build_native_gateway import gateway_source_inputs
-from tools.check_release_editions import compare, inspect_shared_modbus, public_native_gateway, public_sources, public_windows_rows
+from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, check_windows_worker_source, worker_name
+from tools.check_release_editions import (compare, inspect_shared_modbus, public_native_gateway, public_sources,
+                                         public_terminal_sources, public_windows_rows)
 from tools.verify_release import browser_source_digest, browser_source_files, shipped_station_sources
 
 
@@ -30,6 +33,74 @@ class ReleaseEditionTests(unittest.TestCase):
 
     def test_all_four_profiles_share_sources(self):
         self.assertTrue(self.report(self.candidates())['application_matches'])
+
+    def worker(self, platform, sources):
+        name = worker_name(platform)
+        return {'worker': name, 'platform': platform, 'go_version': 'go1.25.1', 'source': sources,
+                'xterm_go_revision': XTERM_GO_REVISION, 'sha256': {file: 'a' * 64 for file in NOTICES | {name}}}
+
+    def test_pinned_terminal_worker_source_ignores_uncommitted_changes_and_normalizes_line_endings(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            native = root / 'native/terminal-worker'
+            native.mkdir(parents=True)
+            for name in ('main.go', 'go.mod', 'xterm-go.patch', 'notes.txt'):
+                (native / name).write_bytes(b'original\r\n')
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(root), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                            'commit', '-qm', 'fixture'], check=True)
+            (native / 'main.go').write_text('local edits')
+            digest = hashlib.sha256(b'original\n').hexdigest()
+            self.assertEqual(public_terminal_sources(root, 'HEAD'), {k: digest for k in ('main.go', 'go.mod', 'xterm-go.patch')})
+
+    def test_native_profiles_bind_pinned_source_and_same_platform_payloads(self):
+        sources = {'main.go': '0' * 64}
+        editions = self.candidates()
+        for result in editions.values():
+            result['terminal_workers'] = {}
+            for platform in ('linux', 'windows'):
+                result['terminal_workers'][platform] = {}
+                for profile in ('complete', 'station'):
+                    result['terminal_workers'][platform][profile] = self.worker(platform + '-amd64', sources)
+                    result['assets'][platform + ('-station' if profile == 'station' else '')] = {'sha256': 'a' * 64}
+        reference = dict(editions['community']['linux']['complete'], **{'decklab_core/terminal_worker.js': 'f' * 64})
+        def verify():
+            return compare('1.2.3', editions, 'c' * 40, reference, 'a' * 64, terminal_sources=sources)
+        result = verify()
+        self.assertTrue(result['application_matches'])
+        self.assertEqual(len(result['terminal_workers']['platforms']['linux']), 4)
+        manifests = editions['internal']['terminal_workers']['windows']
+        manifest = manifests.pop('station')
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            verify()
+        manifests['station'] = dict(manifest, source={'main.go': '1' * 64})
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            verify()
+        manifests['station'] = manifest
+        manifest['sha256'][worker_name('windows-amd64')] = 'f' * 64
+        self.assertFalse(verify()['application_matches'])
+        self.assertEqual(verify()['terminal_workers']['different_payloads'], ['windows'])
+
+    def test_windows_receipt_binds_exact_manifest_bytes_for_new_and_archived_go_packages(self):
+        sources = {'main.go': '0' * 64}
+        manifest = self.worker('windows-amd64', sources)
+        raw = (json.dumps(manifest, indent=2) + '\n').replace('\n', '\r\n')
+        receipt = {'directory': '_internal/terminal-worker', 'manifest_sha256': hashlib.sha256(raw.encode()).hexdigest(),
+                   'files': manifest['sha256'], 'xterm_go_revision': XTERM_GO_REVISION}
+        with self.assertRaisesRegex(ValueError, 'original'):
+            check_windows_worker_source(receipt, sources)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'source.json'
+            path.write_bytes(raw.encode())
+            self.assertEqual(check_windows_worker_source(receipt, sources, path), manifest)
+            with self.assertRaisesRegex(ValueError, 'provenance'):
+                check_windows_worker_source(receipt, {'main.go': 'f' * 64}, path)
+        self.assertEqual(check_windows_worker_source(dict(receipt, manifest_json=raw), sources), manifest)
+        with self.assertRaisesRegex(ValueError, 'differs from the installed'):
+            check_windows_worker_source(dict(receipt, manifest_json=raw.replace('\r\n', '\n')), sources)
+        with self.assertRaisesRegex(ValueError, 'files differ'):
+            check_windows_worker_source(dict(receipt, manifest_json=raw, files={}), sources)
 
     def test_both_editions_must_ship_identical_verified_driver_archives(self):
         with TemporaryDirectory() as folder:

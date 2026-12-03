@@ -8,7 +8,7 @@ It does not replace the licenses of the following components.
 | Preact 10.29.8 | `vendor/preact/` | MIT. The unmodified browser bundle and original license come from the pinned npm release. Archive integrity and file hashes are in `vendor/preact/source.json`. Upstream: https://github.com/preactjs/preact |
 | xterm.js and fit addon | `vendor/xterm.js`, `vendor/xterm.css`, `vendor/addon-fit.js` | MIT; xterm.js authors, Christopher Jeffrey. Full notice retained in `vendor/xterm.css`. The browser viewport skips queued scroll callbacks after disposal. Upstream: https://github.com/xtermjs/xterm.js |
 | xterm headless 5.5.0 and serialize addon 0.13.0 | `vendor/terminal/` | MIT; exact upstream notices and package integrity in the adjacent LICENSE/source files. Same xterm version as the browser. |
-| xterm-go | Optional `native/terminal-worker/` build | MIT. The build reads commit `dae5128cb6b377a559b07d4a2d9eb1321f05e390` from the [upstream Git repository](https://github.com/gitpod-io/xterm-go) and applies the checked-in patch. The optional output includes the original Go, xterm.js and xterm-go notices and SHA-256 digests. |
+| xterm-go | `native/terminal-worker/` in released Ubuntu and Windows packages | MIT. The build reads commit `dae5128cb6b377a559b07d4a2d9eb1321f05e390` from the [upstream Git repository](https://github.com/gitpod-io/xterm-go) and applies the checked-in patch. The worker includes the original Go, xterm.js and xterm-go notices and SHA-256 digests. |
 | markdown-it 15.0.3 | `vendor/markdown-it/` | MIT. The unmodified browser bundle includes entities, linkify-it, mdurl, punycode.js and uc.micro. The upstream notices, including the Node URL parser notice, and artifact hashes are in `vendor/markdown-it/notices/`. |
 | Ace 1.44.0 | `vendor/ace/` | BSD-3-Clause; unmodified no-conflict browser build with JSON and YAML modes. Full license and pinned npm archive and file digests are adjacent. Upstream: https://github.com/ajaxorg/ace-builds |
 | noVNC 1.7.0 Display and Keyboard | `vendor/novnc/` | MPL-2.0; unmodified entry points and their complete relative ES-module dependency closure. Original notices: `LICENSE.txt`, `docs/LICENSE.MPL-2.0`, `AUTHORS`. Fixed upstream commit, archive and individual file hashes: `vendor/novnc/source.json`. Upstream: https://github.com/novnc/noVNC |
@@ -69,10 +69,10 @@ from the installed-Python distribution inventory. It does not identify embedded
 libraries, determine licenses or authenticate the publisher; those still need
 review and trusted release checksums/signatures.
 
-The Python distribution inventory excludes the separate Node executable.
-The complete bundle manifest covers that executable, its license and provenance.
-The runtime does not open network or serial connections; it parses streams supplied by the
-collector. `tools/prepare_terminal_runtime.py` verifies the official archive before
+The Python distribution inventory excludes the separate terminal worker.
+The bundle manifest covers the worker, its licenses and provenance.
+The worker parses streams supplied by the collector. For legacy Windows Node builds,
+`tools/prepare_terminal_runtime.py` verifies the official archive before
 extracting only node.exe and LICENSE. `tools/prepare_terminal_assets.py` reproduces
 the two headless assets from integrity-pinned npm packages using esbuild 0.25.11,
 lowering syntax to Ubuntu 22.04's Node 12. It does not alter terminal behavior.

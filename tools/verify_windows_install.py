@@ -82,7 +82,10 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
               'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
     report['terminal_engine'] = terminal_engine
     if terminal_worker is not None:
-        report['terminal_worker'] = terminal_worker
+        raw = (installation / '_internal/terminal-worker/source.json').read_bytes()
+        if hashlib.sha256(raw).hexdigest() != terminal_worker['manifest_sha256']:
+            raise ValueError('Installed terminal worker manifest changed during verification')
+        report['terminal_worker'] = {**terminal_worker, 'manifest_json': raw.decode('utf-8')}
 
     report.update(check_crypto_sources(installation))
     report['native_visual_checks'] = check_pixel_executable(installation / 'decklab-mcp-gateway.exe')

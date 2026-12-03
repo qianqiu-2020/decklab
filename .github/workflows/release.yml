@@ -64,5 +64,5 @@ jobs:
           if [[ -f "$web_metadata" ]]; then assets+=("$web_metadata"); fi
           sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt
-          python3 ../tools/verify_release.py . --version "$version" --require-components --require-center --require-modbus-driver
+          python3 ../tools/verify_release.py . --version "$version" --require-components --require-center --require-modbus-driver --require-go-terminal
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file ../release-notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" "$windows.sha256" SHA256SUMS.txt linux-SHA256SUMS.txt

@@ -28,6 +28,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: native/mcp-gateway/go.sum
+      - name: Check out the pinned terminal dependency
+        uses: actions/checkout@v4
+        with:
+          repository: gitpod-io/xterm-go
+          ref: dae5128cb6b377a559b07d4a2d9eb1321f05e390
+          path: build/xterm-go-input
+          persist-credentials: false
+      - name: Compile the native terminal worker
+        run: python tools/build_terminal_worker.py --platform windows-amd64 --xterm-go build/xterm-go-input --output build/terminal-worker-windows
       - name: Install installer compiler
         shell: pwsh
         run: .\tools\install_inno_build_tool.ps1
@@ -59,7 +72,7 @@ jobs:
         shell: pwsh
         # Exercise the replacement-source path with the reviewed upstream archive.
         run: |
-          $arguments = @('-ExecutionPolicy','Bypass','-File','.\tools\build_windows.ps1','-LocalFast','-ValidateRuntime','-DesktopRuntime',$env:DECKLAB_REVIEWED_DESKTOP_RUNTIME,'-ParamikoSource','.\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz')
+          $arguments = @('-ExecutionPolicy','Bypass','-File','.\tools\build_windows.ps1','-LocalFast','-ValidateRuntime','-DesktopRuntime',$env:DECKLAB_REVIEWED_DESKTOP_RUNTIME,'-ParamikoSource','.\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz','-TerminalWorker','build/terminal-worker-windows')
           & powershell @arguments
           if ($LASTEXITCODE -ne 0) { throw 'Windows package build failed.' }
       - name: Smoke test staged Windows host
@@ -119,7 +132,7 @@ jobs:
             if ($logs.boots.Count -ne 2) { throw 'Packaged demo archives unavailable' }
             $screen = Invoke-RestMethod 'http://127.0.0.1:18899/api/session?key=demo-k1&sid=serial&screen=1' -TimeoutSec 5
             if (-not $screen.terminal_state.managed -or -not $screen.terminal_snapshot.data) {
-              throw 'Packaged Node parser/screen snapshot is unavailable'
+              throw 'Packaged terminal parser/screen snapshot is unavailable'
             }
           } finally {
             Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
@@ -129,16 +142,19 @@ jobs:
         run: |
           # The previous smoke tests created runtime data in the complete staging tree.
           Move-Item -LiteralPath dist/decklab -Destination (Join-Path $env:RUNNER_TEMP 'decklab-tested-complete')
-          & powershell -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -LocalFast -ValidateRuntime -DesktopRuntime $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME -ParamikoSource .\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz
+          & powershell -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -LocalFast -ValidateRuntime -DesktopRuntime $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME -ParamikoSource .\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz -TerminalWorker build/terminal-worker-windows
           if ($LASTEXITCODE -ne 0) { throw 'Station installer build failed.' }
           .\tools\test_windows_installer.ps1 -Station
-      - name: Match both installed Windows profiles to the SDK input
+      - name: Match both installed profiles to the SDK and native terminal inputs
         shell: pwsh
         run: |
           foreach ($receipt in ('windows-install-verification.json', 'windows-station-install-verification.json')) {
             $installed = Get-Content -Raw (Join-Path dist $receipt) | ConvertFrom-Json
             if ($installed.desktop_runtime_manifest_sha256 -ne $env:DECKLAB_REVIEWED_DESKTOP_MANIFEST) {
               throw "Installed runtime differs from the reviewed SDK in $receipt."
+            }
+            if ($installed.terminal_engine -cne 'go' -or !$installed.terminal_worker) {
+              throw "Installed terminal worker is missing in $receipt."
             }
           }
       - uses: actions/upload-artifact@v4
