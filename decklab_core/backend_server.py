@@ -165,8 +165,14 @@ def main(*, restart=None, ready=None):
             server.preflight_settings = preflight
             scanner = threading.Thread(target=manager.stopping.wait if args.demo else manager.loop, daemon=True)
             scanner.start()
-            signal.signal(signal.SIGTERM,
-                lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+            def request_shutdown(*_):
+                threading.Thread(target=server.shutdown, daemon=True).start()
+
+            signal.signal(signal.SIGTERM, request_shutdown)
+            if hasattr(signal, 'SIGBREAK'):
+                # The Windows supervisor may send a second stop signal while
+                # task cleanup still owns the collector lock.
+                signal.signal(signal.SIGBREAK, request_shutdown)
             print('decklab hardware backend on https://%s:%d' % server.server_address, flush=True)
             try:
                 if ready is not None:

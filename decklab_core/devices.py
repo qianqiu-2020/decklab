@@ -871,26 +871,39 @@ class Manager:
 
     def close(self):
         self.stopping.set()
-        self.desktop.close_actor()
-        # Wait for an in-flight scan before taking the final set of collectors.
-        with self.scan_lock, self.lock:
-            views = [self._board_view(board) for board in self.boards.values()]
-            devices = list({id(d): d for d in list(self.devices.values()) + views}.values())
-            handoff = [{'by_path': d.by_path, 'dev': d.dev, 'serial': d.serial,
-                        'identity': list(d.identity), 'device': d}
-                       for d in self.devices.values()
-                       if d.present and d.serial and d.identity]
-        for d in devices:
-            d.stop.set()
-        if self.tasks is not None and not self.tasks.close():
-            raise RuntimeError('task workers are still stopping; keep the registry open')
-        for d in devices:
-            if d.thread:
-                d.thread.join(timeout=6)
-            for s in list(d.ssh_sessions):
-                d.close_session(s)
-            d.close_log()
-            d.terminal.screen.close()
+        if self.tasks is not None:
+            self.tasks.begin_close()
+        try:
+            self.desktop.close_actor()
+        finally:
+            devices = []
+            try:
+                # Wait for an in-flight scan before taking the final collectors.
+                with self.scan_lock, self.lock:
+                    devices = list(self.devices.values())
+                    views = [self._board_view(board) for board in self.boards.values()]
+                    devices = list({id(d): d for d in devices + views}.values())
+                    handoff = [{'by_path': d.by_path, 'dev': d.dev, 'serial': d.serial,
+                                'identity': list(d.identity), 'device': d}
+                               for d in self.devices.values()
+                               if d.present and d.serial and d.identity]
+            finally:
+                for d in devices:
+                    d.stop.set()
+                try:
+                    if self.tasks is not None:
+                        self.tasks.close(timeout=None)
+                finally:
+                    # CollectorLock still fences readers if a shutdown step
+                    # raises. Join all readers before session or log cleanup.
+                    for d in devices:
+                        if d.thread:
+                            d.thread.join()
+            for d in devices:
+                for s in list(d.ssh_sessions):
+                    d.close_session(s)
+                d.close_log()
+                d.terminal.screen.close()
         for entry in handoff:
             device = entry.pop('device')
             snapshot = device.terminal.screen.snapshot()

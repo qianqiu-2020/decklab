@@ -6,6 +6,7 @@ commands: queued/running records become interrupted, keeping partial progress.
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -1164,14 +1165,30 @@ class TaskManager:
                 count += 1
         return count
 
-    def close(self, timeout=5):
+    def begin_close(self):
+        """Close admission and signal every worker before recording cancellations."""
         with self._lock:
             self._closing = True
             active = list(self._active.values())
+            for context, _ in active:
+                context.cancelled.set()
+        # Some stop hooks themselves consult the registry. All workers have
+        # already received the local cancellation signal before a hook can wait.
         for context, _ in active:
-            self.store.request_cancel(context.id)
             context.cancel()
-        deadline = time.monotonic() + timeout
+        return active
+
+    def close(self, timeout=5):
+        active = self.begin_close()
+        for context, _ in active:
+            try:
+                self.store.request_cancel(context.id)
+            except Exception:
+                # A missing receipt does not establish whether cancellation was
+                # persisted. Existing task state and holds drive restart recovery.
+                logging.getLogger(__name__).warning('Shutdown cancellation receipt unavailable for task %s',
+                                                    context.id)
+        deadline = None if timeout is None else time.monotonic() + timeout
         for _, worker in active:
-            worker.join(max(0, deadline - time.monotonic()))
+            worker.join(None if deadline is None else max(0, deadline - time.monotonic()))
         return not any(worker.is_alive() for _, worker in active)

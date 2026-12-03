@@ -261,11 +261,13 @@ def main():
                 except KeyboardInterrupt:
                     pass
                 finally:
-                    if control.titanx_runtime is not None:
-                        control.titanx_runtime.close()
-                    mcp.close()
-                    reconciler.close()
-                    connections = manager.close()
+                    try:
+                        if control.titanx_runtime is not None:
+                            control.titanx_runtime.close()
+                        mcp.close()
+                        reconciler.close()
+                    finally:
+                        connections = manager.close()
                     write_handoff(HANDOFF, connections)
                     collector.shutdown()
                     worker.join(timeout=6)

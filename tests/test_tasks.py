@@ -4,11 +4,15 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from decklab_core.collector_lock import CollectorLock
+from decklab_core.devices import Manager
 from decklab_core.storage import Store
 from decklab_core.tasks import TaskCancelled, TaskContext, TaskError, TaskManager, TaskStore
 
@@ -27,6 +31,169 @@ class TaskTests(unittest.TestCase):
 
     def wait(self, event):
         self.assertTrue(event.wait(2), 'controlled worker did not respond')
+
+    def test_close_stops_all_workers_when_registry_cannot_record_cancellation(self):
+        self.tasks.max_active = 2
+        ready = [threading.Event() for _ in range(2)]
+        hooks = [threading.Event() for _ in range(2)]
+        contexts = [None, None]
+        flags_at_hook = []
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def record_cancel(index):
+            flags_at_hook.append(tuple(context.cancelled.is_set() for context in contexts))
+            hooks[index].set()
+
+        def run(context, index):
+            context.issued({'receipt': str(index)})
+            contexts[index] = context
+            context.on_cancel(lambda: record_cancel(index))
+            ready[index].set()
+            release.wait(5)
+            context.check()
+
+        task_ids = []
+        for index in range(2):
+            task = self.tasks.start('ssh-command', 'web', '', [TARGET],
+                                    lambda context, index=index: run(context, index), tracks_outcome=True)
+            task_ids.append(task['id'])
+            self.wait(ready[index])
+        with self.store.lock, self.store.db:
+            self.store.db.execute('INSERT INTO flash_resource_holds VALUES(?,?,?,?)',
+                                  ('board:' + TARGET['serial'], task_ids[0], 'active', 0))
+
+        def unavailable(*args, **kwargs):
+            raise sqlite3.OperationalError('fixture registry unavailable')
+
+        with patch.object(self.tasks.store, 'request_cancel', side_effect=unavailable), \
+                patch.object(self.tasks.store, 'advance', side_effect=unavailable), \
+                patch('threading.excepthook'), ThreadPoolExecutor(1) as closing:
+            stopped = closing.submit(self.tasks.close)
+            try:
+                for hook in hooks:
+                    self.wait(hook)
+                self.assertEqual(flags_at_hook, [(True, True), (True, True)])
+                self.assertFalse(stopped.done())
+                with self.assertRaises(TaskError) as stopping:
+                    self.tasks.start('identify', 'web', '', [TARGET], lambda _: None)
+                self.assertEqual(stopping.exception.status, 503)
+            finally:
+                release.set()
+            self.assertTrue(stopped.result(2))
+
+        reopened = Store(self.path)
+        try:
+            recovered = TaskStore(reopened)
+            self.assertEqual(recovered.recover(), 2)
+            for index, task_id in enumerate(task_ids):
+                task = recovered.get(task_id)
+                self.assertEqual((task['state'], task['outcome']), ('interrupted', 'unknown'))
+                self.assertEqual(task['result'], {'receipt': str(index)})
+            self.assertEqual(reopened.db.execute('SELECT task_id,state FROM flash_resource_holds').fetchone()[:],
+                             (task_ids[0], 'recovery'))
+        finally:
+            reopened.close()
+
+    def test_manager_holds_collector_lock_until_workers_stop_even_if_desktop_close_fails(self):
+        for desktop_error in (None, RuntimeError('fixture desktop shutdown failed')):
+            with self.subTest(desktop_error=desktop_error):
+                manager = Manager.__new__(Manager)
+                manager.tasks = TaskManager(self.store)
+                manager.stopping = threading.Event()
+                manager.desktop = Mock()
+                manager.desktop.close_actor.side_effect = desktop_error
+                manager.scan_lock, manager.lock = threading.Lock(), threading.RLock()
+                manager.boards, manager.devices = {}, {}
+                ready, cancelled, join_started, release = (threading.Event() for _ in range(4))
+                self.addCleanup(release.set)
+
+                def run(context):
+                    context.on_cancel(cancelled.set)
+                    ready.set()
+                    release.wait(5)
+                    context.check()
+
+                def close_manager():
+                    with CollectorLock(self.tmp.name):
+                        return manager.close()
+
+                close_tasks = manager.tasks.close
+
+                def drain_tasks(*args, **kwargs):
+                    join_started.set()
+                    return close_tasks(*args, **kwargs)
+
+                task = manager.tasks.start('identify', 'web', '', [TARGET], run)
+                self.wait(ready)
+                with patch.object(manager.tasks, 'close', side_effect=drain_tasks) as drain, \
+                        ThreadPoolExecutor(1) as closing:
+                    stopped = closing.submit(close_manager)
+                    try:
+                        self.wait(cancelled)
+                        self.wait(join_started)
+                        drain.assert_called_once_with(timeout=None)
+                        with self.assertRaisesRegex(RuntimeError, 'another collector already owns'):
+                            with CollectorLock(self.tmp.name):
+                                self.fail('collector lock released while task was still running')
+                        self.assertFalse(stopped.done())
+                    finally:
+                        release.set()
+                    if desktop_error is None:
+                        self.assertEqual(stopped.result(2), [])
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'fixture desktop shutdown failed'):
+                            stopped.result(2)
+                with CollectorLock(self.tmp.name):
+                    self.assertEqual(manager.tasks.store.get(task['id'])['state'], 'cancelled')
+
+    def test_desktop_close_failure_drains_serial_reader_before_unlocking_collector(self):
+        manager = Manager.__new__(Manager)
+        manager.tasks = None
+        manager.stopping = threading.Event()
+        failure = OSError('fixture desktop shutdown failed')
+        manager.desktop = Mock()
+        manager.desktop.close_actor.side_effect = failure
+        manager.scan_lock, manager.lock = threading.Lock(), threading.RLock()
+        manager.boards = {}
+        stop, exiting, release, exited = (threading.Event() for _ in range(4))
+
+        def capture():
+            stop.wait()
+            exiting.set()
+            release.wait()
+            exited.set()
+
+        reader = threading.Thread(target=capture, daemon=True)
+        screen = Mock()
+        close_log = Mock(side_effect=lambda: self.assertTrue(exited.is_set()))
+        manager.devices = {'fixture': SimpleNamespace(thread=reader, stop=stop, present=False,
+            ssh_sessions={}, close_log=close_log, terminal=SimpleNamespace(screen=screen))}
+
+        def close_manager():
+            with CollectorLock(self.tmp.name):
+                manager.close()
+
+        reader.start()
+        with patch.object(reader, 'join', wraps=reader.join) as join, ThreadPoolExecutor(1) as closing:
+            stopped = closing.submit(close_manager)
+            try:
+                self.wait(exiting)
+                with self.assertRaisesRegex(RuntimeError, 'another collector already owns'):
+                    with CollectorLock(self.tmp.name):
+                        self.fail('collector lock released while serial capture was still running')
+                self.assertFalse(stopped.done())
+            finally:
+                stop.set()
+                release.set()
+            with self.assertRaises(OSError) as propagated:
+                stopped.result(2)
+            self.assertIs(propagated.exception, failure)
+            join.assert_called_once_with()
+        with CollectorLock(self.tmp.name):
+            self.assertFalse(reader.is_alive())
+            close_log.assert_called_once_with()
+            screen.close.assert_called_once_with()
 
     def test_private_request_digest_deduplicates_before_capacity_and_survives_reopen(self):
         document = {'kind': 'ssh-connect', 'connection_id': 'one', 'ssh_password': 'low-entropy-secret'}
