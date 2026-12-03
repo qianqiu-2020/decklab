@@ -10,9 +10,11 @@ import time
 from contextlib import nullcontext
 
 from . import platform_tools
+from .adb_native import NativeAdbTerminal
 from .adb_protocol import read_exact, request
 from .board_cases import AdbTransportUnavailable, BOOT_ID, READ_IDENTITY, find_transport
 from .config import SSH_LIMIT
+from .native_binary import bundled_gateway
 from .results import response
 from .session_base import SessionBase
 from .terminal_backend import control_session
@@ -111,6 +113,9 @@ def packet(sock):
 
 def usb_endpoints():
     """Some host USB drivers omit the bus path in 'adb devices -l'."""
+    native = bundled_gateway()
+    if native is not None:
+        return NativeAdbTerminal.usb_endpoints(native)
     with socket.create_connection(('127.0.0.1', 5037), timeout=3) as sock:
         try:
             request(sock, 'host:track-devices-proto-text')
@@ -141,6 +146,12 @@ class AdbSession(SessionBase):
         self.boot_id = facts['boot_id']
 
     def _open_transport(self):
+        native = bundled_gateway()
+        if native is not None:
+            return NativeAdbTerminal.open(native, endpoint=self.endpoint, serial=self.serial,
+                                          boot_id=self.boot_id, identity_script=READ_IDENTITY,
+                                          cols=self.cols, rows=self.rows)
+        # Source checkouts can exercise the protocol without building the package.
         sock = socket.create_connection(('127.0.0.1', 5037), timeout=5)
         try:
             request(sock, 'host:transport-id:' + self.endpoint)
@@ -167,6 +178,8 @@ class AdbSession(SessionBase):
             raise
 
     def _receive(self, sock):
+        if isinstance(sock, NativeAdbTerminal):
+            return sock.receive()
         if self.initial:
             data, self.initial = self.initial, b''
             return data
@@ -180,9 +193,13 @@ class AdbSession(SessionBase):
         raise ConnectionError('ADB 返回了未知终端通道')
 
     def _send(self, sock, data):
+        if isinstance(sock, NativeAdbTerminal):
+            return sock.send(data)
         sock.sendall(struct.pack('<BI', 0, len(data)) + data)
 
     def _resize(self, sock):
+        if isinstance(sock, NativeAdbTerminal):
+            return sock.resize(self.cols, self.rows)
         data = ('%dx%d,0x0\0' % (self.rows, self.cols)).encode()
         sock.sendall(struct.pack('<BI', 5, len(data)) + data)
 
@@ -191,8 +208,11 @@ class AdbSession(SessionBase):
             sock.close()
 
     def _interrupt_transport(self):
-        if self.fd is not None:
-            self.fd.shutdown(socket.SHUT_RDWR)
+        transport = self.fd
+        if isinstance(transport, NativeAdbTerminal):
+            transport.interrupt()
+        elif transport is not None:
+            transport.shutdown(socket.SHUT_RDWR)
 
 
 def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=None):

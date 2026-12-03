@@ -1,0 +1,294 @@
+// Package stationadb owns the verified USB shell transport for the station.
+// Its supervisor retains board identity, authorization and the shared session log.
+package stationadb
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	stdinChannel  byte = 0
+	stdoutChannel byte = 1
+	stderrChannel byte = 2
+	exitChannel   byte = 3
+	resizeChannel byte = 5
+	// These channels are private to the station's authenticated loopback service.
+	readyChannel byte = 6
+	errorChannel byte = 7
+	usbChannel   byte = 8
+	frameLimit        = 1 << 20
+	setupTimeout      = 5 * time.Second
+)
+
+type request struct {
+	Key            string `json:"key"`
+	Operation      string `json:"operation"`
+	TransportID    string `json:"transport_id"`
+	Serial         string `json:"serial"`
+	BootID         string `json:"boot_id"`
+	IdentityScript string `json:"identity_script"`
+	Rows           int    `json:"rows"`
+	Cols           int    `json:"cols"`
+}
+
+type frame struct {
+	channel byte
+	data    []byte
+}
+
+var bootIDPattern = regexp.MustCompile(`^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
+var resizePattern = regexp.MustCompile(`^[0-9]{1,3}x[0-9]{1,3},0x0\x00$`)
+
+func readFrame(reader io.Reader) (frame, error) {
+	var header [5]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return frame{}, err
+	}
+	size := binary.LittleEndian.Uint32(header[1:])
+	if size > frameLimit {
+		return frame{}, errors.New("ADB 终端数据长度无效")
+	}
+	data := make([]byte, size)
+	_, err := io.ReadFull(reader, data)
+	return frame{header[0], data}, err
+}
+
+func (f frame) write(writer io.Writer) error {
+	var header [5]byte
+	header[0] = f.channel
+	binary.LittleEndian.PutUint32(header[1:], uint32(len(f.data)))
+	if _, err := writer.Write(header[:]); err != nil {
+		return err
+	}
+	_, err := writer.Write(f.data)
+	return err
+}
+
+func readRequest(reader *bufio.Reader, key string) (request, error) {
+	var req request
+	line, err := reader.ReadSlice('\n')
+	if err != nil || json.Unmarshal(line, &req) != nil {
+		return req, errors.New("无法读取 ADB 终端启动参数")
+	}
+	if subtle.ConstantTimeCompare([]byte(req.Key), []byte(key)) != 1 {
+		return req, errors.New("ADB 终端组件鉴权失败")
+	}
+	if req.Operation == "list-usb" {
+		return req, nil
+	}
+	if req.Operation != "open-terminal" || !validTransportID(req.TransportID) ||
+		len(req.Serial) == 0 || len(req.Serial) > 100 || strings.ContainsAny(req.Serial, "\x00\r\n") ||
+		!bootIDPattern.MatchString(req.BootID) || req.IdentityScript == "" ||
+		req.Rows < 5 || req.Rows > 200 || req.Cols < 20 || req.Cols > 500 {
+		return req, errors.New("ADB 终端启动参数无效")
+	}
+	return req, nil
+}
+
+func validTransportID(value string) bool {
+	id, err := strconv.ParseUint(value, 10, 64)
+	return err == nil && id != 0 && strconv.FormatUint(id, 10) == value
+}
+
+func smartRequest(conn net.Conn, service string) error {
+	if len(service) > 0xffff {
+		return errors.New("ADB 终端服务参数过长")
+	}
+	if _, err := fmt.Fprintf(conn, "%04x%s", len(service), service); err != nil {
+		return err
+	}
+	var status [4]byte
+	if _, err := io.ReadFull(conn, status[:]); err != nil {
+		return err
+	}
+	if string(status[:]) != "OKAY" {
+		return errors.New("ADB 未确认连接")
+	}
+	return nil
+}
+
+func shellQuote(text string) string {
+	return "'" + strings.ReplaceAll(text, "'", "'\"'\"'") + "'"
+}
+
+func open(conn net.Conn, req request) (frame, error) {
+	if err := conn.SetDeadline(time.Now().Add(setupTimeout)); err != nil {
+		return frame{}, err
+	}
+	if err := smartRequest(conn, "host:transport-id:"+req.TransportID); err != nil {
+		return frame{}, err
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return frame{}, err
+	}
+	marker := hex.EncodeToString(nonce[:])
+	command := req.IdentityScript + "\n[ \"$serial\" = " + shellQuote(req.Serial) +
+		" ] && [ \"$(cat /proc/sys/kernel/random/boot_id)\" = " + shellQuote(req.BootID) +
+		" ] || exit 125\nprintf '%s' " + marker + "\nexec /bin/sh -i"
+	if err := smartRequest(conn, "shell,v2,TERM=xterm-256color,pty:"+command); err != nil {
+		return frame{}, err
+	}
+	var prefix []byte
+	for len(prefix) <= 4096 {
+		part, err := readFrame(conn)
+		if err != nil {
+			return frame{}, errors.New("ADB 终端身份确认超时或连接已断开")
+		}
+		if part.channel != stdoutChannel && part.channel != stderrChannel {
+			return frame{}, errors.New("ADB 终端未确认板卡和启动编号")
+		}
+		prefix = append(prefix, part.data...)
+		if start := bytes.Index(prefix, []byte(marker)); start >= 0 && start <= 4096 {
+			size := frame{resizeChannel, []byte(fmt.Sprintf("%dx%d,0x0\x00", req.Rows, req.Cols))}
+			if err := size.write(conn); err != nil {
+				return frame{}, err
+			}
+			return frame{stdoutChannel, prefix[start+len(marker):]}, conn.SetDeadline(time.Time{})
+		}
+	}
+	return frame{}, errors.New("ADB 终端身份确认超时")
+}
+
+func forwardInput(reader io.Reader, conn net.Conn) {
+	defer conn.Close()
+	for {
+		data, err := readFrame(reader)
+		if err != nil {
+			return
+		}
+		if data.channel != stdinChannel && (data.channel != resizeChannel || !resizePattern.Match(data.data)) {
+			return
+		}
+		if conn.SetWriteDeadline(time.Now().Add(setupTimeout)) != nil || data.write(conn) != nil {
+			return
+		}
+	}
+}
+
+func serve(client net.Conn, key string, authenticated func(), dial func() (net.Conn, error)) error {
+	if err := client.SetDeadline(time.Now().Add(2 * setupTimeout)); err != nil {
+		return err
+	}
+	input := bufio.NewReaderSize(client, 1<<17)
+	req, err := readRequest(input, key)
+	if err != nil {
+		return err
+	}
+	authenticated()
+	if req.Operation == "list-usb" {
+		transports, err := listUSB(dial)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(transports)
+		if err != nil {
+			return err
+		}
+		return (frame{usbChannel, data}).write(client)
+	}
+	conn, err := dial()
+	if err != nil {
+		return errors.New("控制机暂时无法连接 ADB 服务")
+	}
+	defer conn.Close()
+	initial, err := open(conn, req)
+	if err != nil {
+		return err
+	}
+	if err := (frame{channel: readyChannel}).write(client); err != nil {
+		return err
+	}
+	if len(initial.data) > 0 {
+		if err := initial.write(client); err != nil {
+			return err
+		}
+	}
+	if err := client.SetDeadline(time.Time{}); err != nil {
+		return err
+	}
+	go forwardInput(input, conn)
+	for {
+		data, err := readFrame(conn)
+		if err != nil {
+			return errors.New("ADB USB 连接已断开")
+		}
+		switch data.channel {
+		case stdoutChannel, stderrChannel:
+			if err := data.write(client); err != nil {
+				return err
+			}
+		case exitChannel:
+			return data.write(client)
+		default:
+			return errors.New("ADB 返回了未知终端通道")
+		}
+	}
+}
+
+// Run starts one loopback transport service for the collector. The bootstrap
+// key is returned over the inherited stdout and the service exits on stdin EOF.
+func Run(reader io.Reader, writer io.Writer) error {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		return err
+	}
+	key := hex.EncodeToString(secret[:])
+	if err := json.NewEncoder(writer).Encode(map[string]any{
+		"version": 1, "port": listener.Addr().(*net.TCPAddr).Port, "key": key,
+	}); err != nil {
+		return err
+	}
+	go func() {
+		_, _ = io.Copy(io.Discard, reader)
+		_ = listener.Close()
+	}()
+	// Limit incomplete requests from local processes. Once authenticated, an
+	// established shell counts against the collector's per-board limits instead.
+	pending := make(chan struct{}, 64)
+	for {
+		client, err := listener.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		select {
+		case pending <- struct{}{}:
+			go func() {
+				release := sync.OnceFunc(func() { <-pending })
+				defer release()
+				defer client.Close()
+				if err := serve(client, key, release, func() (net.Conn, error) {
+					return net.DialTimeout("tcp4", "127.0.0.1:5037", setupTimeout)
+				}); err != nil {
+					_ = client.SetWriteDeadline(time.Now().Add(time.Second))
+					_ = (frame{errorChannel, []byte(err.Error())}).write(client)
+				}
+			}()
+		default:
+			_ = client.Close()
+		}
+	}
+}
