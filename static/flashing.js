@@ -28,6 +28,11 @@
       busy:function (value) { busy = value; updateControls(); },
       invalidate:function () { capabilities = null; invalidatePlan(); }
     });
+    var showWorkspace = global.DeckLabFlashEvidence.mountWorkspace($, {
+      edit:editPlan, new:newFlash, 'fast-start':fastFlash, 'ram-boot':startRamBoot, plan:makePlan, reenter:showReenter,
+      'stream-use-builtin':useStreamBuiltin, 'stream-use-normal':useNormalFlash, recover:recover,
+      'skip-verify':skipVerification, cancel:cancelWorkspaceTask, select:submitSelection, start:start
+    });
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format);
     var evidence = global.DeckLabFlashEvidence.mount({
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
@@ -54,7 +59,7 @@
     var pendingDelete = null, sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
     var downloadTask = null, downloadTimer = null, downloadRequest = null, downloadRetry = false;
     var renderedBackup = '', automaticDownloadIdentity = '';
-    var previewTask = null, previewRequestId = '';
+    var previewTask = null, previewRequestId = '', pendingCancel = null;
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
     var imagePreparations = Object.create(null), imagePreparationCancels = new Set(), rememberedImage = null;
     try { rememberedImage = JSON.parse(global.sessionStorage && global.sessionStorage.getItem('decklab-flash-image') || 'null'); } catch (_) {}
@@ -522,7 +527,6 @@
       selectionPlan = null; selectionRequestId = '';
       previewProgress = null; $('fl-preview-stages').textContent = ''; $('fl-preview-overall').hidden = true;
       review.reset();
-      $('fl-start').disabled = true;
       status('');
       updateControls();
     }
@@ -555,31 +559,9 @@
       var details = current.flash || {};
       return (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
     }
-    function renderStage(active, selecting) {
-      var otherPreparation = fastPreparationBlocks(task);
-      var reviewing = !otherPreparation && (selectionPlan || (selecting && fullConfirmation() && task.flash.prepared_plan) || plan);
-      var flash = task && task.flash || {};
-      var preparingReview = active && !selecting && task.id !== confirmedTaskId && !flash.selection_request
-        && (!flash.write_result || flash.write_result === 'not-started')
-        && (preparingReviewTaskId === task.id || flash.plan && flash.plan.requires_prepare && flash.plan.confirm_after_prepare);
-      var reading = active && !selecting && (isStorageRead(task) || task.kind === 'nor-backup')
-        && !flash.selection_request && (!flash.write_result || flash.write_result === 'not-started')
-        && !/^(writing|verifying|resetting)/.test((task.progress || {}).phase || '');
-      var expired = selectionExpired(task);
-      var readEnded = !expired && task && flash.operation === 'nor-workspace' && !active && !flash.selection_request
-        && flash.write_result === 'not-started' && !flash.recovery_required;
-      var listReady = flow === 'normal' && flash.operation === 'storage-inventory' && task.state === 'completed' && !flash.recovery_required;
-      var stage = listReady ? 'setup' : readEnded && reviewing ? 'review' : reading || preparingReview || readEnded ? 'setup' : task && !selecting ? 'run' : reviewing ? 'review' : 'setup';
-      var dialog = $('flash-dialog');
-      if (stage !== dialog.dataset.stage) {
-        dialog.dataset.stage = stage;
-        $('fl-stage-body').scrollTop = 0;
-        ['setup', 'review', 'run'].forEach(function (name) {
-          var step = $('fl-step-' + name);
-          if (name === stage) step.setAttribute('aria-current', 'step');
-          else step.removeAttribute('aria-current');
-        });
-      }
+    function renderStage(active, selecting, phase) {
+      var stage = phase.stage, reading = phase.reading, preparingReview = phase.preparingReview, readEnded = phase.readEnded;
+      var flash = task?.flash || {};
       $('fl-setup').hidden = stage !== 'setup';
       if (stage !== 'setup' || reading || flow !== 'normal') $('fl-target-storage-field').hidden = true;
       if (stage !== 'setup' || !busy && !previewTask && !(selecting && previewProgress && previewProgress.active))
@@ -614,27 +596,15 @@
         || candidate && candidate.can_backup_nor && !flash.nor_before && capabilities && capabilities.nor_workspace_supported));
       keep.disabled = busy || submissionUnknown;
       $('fl-review').hidden = stage !== 'review' || !review.available();
-      $('fl-confirm-options').hidden = flow === 'ram' || stage === 'run' || !!reading || otherPreparation;
+      $('fl-confirm-options').hidden = flow === 'ram' || stage === 'run' || reading || fastPreparationBlocks(task);
       if (previewTask && !['queued','running'].includes(previewTask.state) && !task) $('fl-execution').hidden = true;
       if (readEnded && stage === 'setup') $('fl-execution').hidden = true;
       if (stage === 'review' && !$('fl-review').hidden) $('fl-execution').hidden = true;
-      $('fl-edit').hidden = stage !== 'review' || !((plan && !task) || (selectionPlan && !fullConfirmation()));
-      $('fl-edit').disabled = busy || uploading || submissionUnknown;
-      var canRedetect = expired || failedBeforeWriting(task);
-      $('fl-new').hidden = (stage !== 'run' && !canRedetect) || active || !!flash.recovery_required;
-      $('fl-new').className = canRedetect ? 'pri' : '';
-      $('fl-new').textContent = streamMediaMismatch() ? '调整写入介质'
-        : canRedetect ? '重新检测设备' : flow === 'ram' ? '再次内存启动' : '准备下一次刷写';
-      $('fl-new').disabled = busy || uploading || preparingBoard || submissionUnknown;
-      $('fl-plan').hidden = flow !== 'normal' || stage !== 'setup' || !!selecting || preparingReview || !!previewTask || !!previewRequestId && busy;
-      $('fl-start').hidden = stage !== 'review' || !plan || !!active;
-      $('fl-fast-start').hidden = flow !== 'fast' || stage !== 'setup' || otherPreparation;
-      $('fl-cancel').hidden = $('fl-cancel').disabled && !active && !previewTask;
       if (stage === 'run' && !active) {
         $('fl-execution').hidden = false;
         var state = {completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'}[task.state];
         var layoutPending = canUseStreamBuiltinLayout();
-        if (layoutPending) dialog.dataset.taskState = 'awaiting-layout';
+        if (layoutPending) $('flash-dialog').dataset.taskState = 'awaiting-layout';
         $('fl-execution-title').textContent = layoutPending ? translate('等待确认分区表')
           : translate('执行结果') + ' · ' + translate(state || task.state);
         var finishedWrite = task.kind === 'flash' && task.state === 'completed';
@@ -651,7 +621,6 @@
       }
     }
     function updateControls() {
-      $('fl-reenter').hidden = !canReenter();
       var available = capabilities && capabilities.supported !== false && !(board && board.observingTask);
       var preparable = preparationPending();
       var active = task && ['queued', 'running'].indexOf(task.state) !== -1;
@@ -714,8 +683,6 @@
         || flow === 'fast' && !task && board?.fastDraft?.refreshing;
       var fastSourceView = fastSource.show({locked:!!fastLocked && !(fastInventoryDraft && !submissionUnknown),
         diskSupported:streamDiskSupported($('fl-fast-storage').value), chipKnown:!!(capabilities || board?.target_id)});
-      $('fl-fast-start').disabled = flow !== 'fast' || !(fast || canResolve) || busy || uploading || preparingBoard
-        || submissionUnknown || !!task || !fastSourceView.ready || fastSourceView.system && !$('fl-fast-storage').value;
       $('fl-fast-storage').disabled = fastLocked;
       var skipped = fastFirmwareTables.size ? translate('包内 NOR 固件已跳过') + ' · '
         + Array.from(fastFirmwareTables).join('、') : '';
@@ -838,30 +805,6 @@
       $('fl-upload-cancel').hidden = !imageUpload || imageUpload.sealing;
       $('fl-upload-cancel').disabled = !!imageUpload?.controller.signal.aborted;
       if (!uploading) progressView.resetTransfer();
-      var ramBoot = $('fl-ram-boot');
-      ramBoot.hidden = flow !== 'ram' || !!active || !!(task && task.kind === 'ram-boot');
-      ramBoot.disabled = flow !== 'ram' || busy || uploading || preparingBoard || !!active || submissionUnknown
-        || !(canResolve || capabilities && capabilities.ram_boot_supported) || !ramSource(primary) || !!mismatched.length;
-      ramBoot.title = capabilities && capabilities.ram_boot_reason || '';
-      var missingDisk = diskSelectionMessage(primary);
-      $('fl-plan').disabled = targetMissing || unsupportedK1NOR || !!missingDisk || busy || uploading || preparingBoard || submissionUnknown || !!active || !!(board && board.observingTask)
-        || !(available || preparable || canResolve) || !$('fl-artifact').value || !imageReady() || !!mismatched.length;
-      if (nor && $('fl-mode').value === 'partitions' && !active) $('fl-plan').disabled = true;
-      $('fl-plan').textContent = preparable ? ($('fl-mode').value === 'full' ? '准备设备并预览写入范围' : '预览刷机准备步骤') : '预览写入范围';
-      if (!primary) $('fl-plan').textContent = '请先选择镜像';
-      else if (unsupportedK1NOR) $('fl-plan').textContent = '当前不支持 K1 NOR 单分区';
-      else if (missingDisk) $('fl-plan').textContent = missingDisk;
-      $('fl-start').disabled = busy || uploading || !!active || !plan || submissionUnknown;
-      $('fl-start').textContent = plan && plan.confirm_after_prepare && plan.ready === false
-        ? (systemPlan(plan) ? '准备环境并核对写入范围' : '准备环境并核对固件范围')
-        : prepareOnly(plan) ? '准备刷机环境并读取布局' : '开始刷写';
-      $('fl-cancel').disabled = previewTask ? !['queued','running'].includes(previewTask.state) || previewTask.cancel_requested : !active || task.cancel_requested || uploading;
-      $('fl-cancel').textContent = previewTask ? '取消预览' : active && task.kind === 'ram-boot' ? '取消内存启动' : fastPreparationBlocks(task) || nor && selecting ? '结束准备' : readingStorage || readingFastInventory ? '取消读取' : '取消刷机';
-      var verifying = active && task.flash && task.flash.can_skip_verification === true
-        && ['verifying','verifying-nor','verifying-system'].includes((task.progress || {}).phase);
-      $('fl-skip-verify').hidden = !verifying;
-      $('fl-skip-verify').disabled = !verifying || busy || task.cancel_requested || task.flash.verify_skip_requested === true;
-      $('fl-skip-verify').textContent = task && task.flash && task.flash.verify_skip_requested ? '正在跳过校验…' : '跳过剩余校验';
       if (nor && selecting && !uploading) {
         var preview = task.flash && task.flash.preview_progress;
         previewProgress = preview && preview.active && !selectionPlan && preview.stages ? preview : null;
@@ -870,20 +813,6 @@
       }
       $('fl-partitions-field').hidden = !sourceInspection && $('fl-mode').value !== 'partitions' && (!selecting || fullConfirmation());
       $('fl-target-storage-field').hidden = onlyNOR || !capabilities && !workspace || (sourceInspection ? !sourceInspection.storages.some(function (item) { return item.physical_device; }) : $('fl-mode').value !== 'full' && !workspace);
-      $('fl-select').hidden = flow !== 'normal' || !selecting;
-      var chooseDisk = !!needsWorkspaceDisk();
-      var needsCatalogue = workspace && packageFile(artifacts.find(function (item) { return item.id === $('fl-artifact').value; })) && !sourceCatalogue;
-      $('fl-select').disabled = $('fl-select').hidden || busy || uploading || submissionUnknown || !imageReady() || !!mismatched.length || chooseDisk;
-      var packageReview = (workspace && sourceCatalogue && $('fl-mode').value === 'full')
-        || (fullConfirmation() && systemPlan(task.flash.prepared_plan));
-      $('fl-select').textContent = chooseDisk ? '请选择目标系统盘' : needsCatalogue ? '解析镜像并预览写入范围' : packageReview ? (selectionPlan ? '确认包内全部目标分区并刷写' : '预览包内全部目标分区') : fullConfirmation() ? (selectionPlan ? '确认固件范围并刷写' : '预览固件写入与擦除范围') : selectionPlan ? (nor ? '确认分区并刷写' : '确认分区并继续') : '预览分区写入范围';
-      $('fl-recover').hidden = !submissionUnknown;
-      var streamFallback = $('fl-stream-use-normal');
-      streamFallback.hidden = !streamLayoutFallback();
-      streamFallback.disabled = busy || uploading || submissionUnknown;
-      var streamBuiltin = $('fl-stream-use-builtin');
-      streamBuiltin.hidden = !canUseStreamBuiltinLayout();
-      streamBuiltin.disabled = streamFallback.disabled;
       var recovery = task && task.flash && task.flash.recovery_required === true;
       $('fl-recovery-field').hidden = !recovery;
       $('fl-recovery-reason').disabled = busy || !!active;
@@ -909,8 +838,31 @@
           : '当前下载环境无法读取分区布局。');
       }
       paintPartitionRows();
-      renderStage(active, selecting);
-      if (targetMissing || canReadPartitions || readingStorage) $('fl-plan').hidden = true;
+      var missingDisk = diskSelectionMessage(primary), fullMode = $('fl-mode').value === 'full';
+      var readyImage = imageReady(), chooseDisk = !!needsWorkspaceDisk();
+      var phase = showWorkspace({
+        flow:flow, task:task, preview:previewTask, plan:plan, hasSelectionPlan:!!selectionPlan,
+        active:!!active, selecting:!!selecting, fullConfirmation:!!fullConfirmation(), otherPreparation:!!fastPreparationBlocks(task),
+        expired:!!selectionExpired(task), confirmedTaskId:confirmedTaskId, preparingReviewId:preparingReviewTaskId,
+        storageRead:!!isStorageRead(task), busy:busy, uploading:uploading, preparingBoard:preparingBoard,
+        submissionUnknown:submissionUnknown, cancelPending:!!pendingCancel && same(pendingCancel.board, pendingCancel.sequence)
+          && pendingCancel.id === (previewTask || task)?.id,
+        retryBeforeWriting:!!failedBeforeWriting(task), mediaMismatch:!!streamMediaMismatch(), reenter:!!canReenter(),
+        fallback:!!streamLayoutFallback(), builtinLayout:!!canUseStreamBuiltinLayout(),
+        fastReady:!!(fast || canResolve) && fastSourceView.ready && (!fastSourceView.system || !!$('fl-fast-storage').value),
+        ramReady:!!(canResolve || capabilities?.ram_boot_supported) && !!ramSource(primary) && !mismatched.length,
+        ramReason:capabilities?.ram_boot_reason || '', previewPending:!!previewRequestId && busy,
+        hidePlan:!!(targetMissing || canReadPartitions || readingStorage),
+        planReady:!targetMissing && !unsupportedK1NOR && !missingDisk && !board?.observingTask
+          && !!(available || preparable || canResolve) && !!$('fl-artifact').value && readyImage && !mismatched.length
+          && !(nor && $('fl-mode').value === 'partitions' && !active),
+        hasImage:!!primary, preparable:!!preparable, fullMode:fullMode, unsupportedK1NOR:!!unsupportedK1NOR,
+        missingDisk:missingDisk || '', systemPlan:!!(plan && systemPlan(plan)), prepareOnly:!!prepareOnly(plan),
+        nor:!!nor, chooseDisk:chooseDisk, needsCatalogue:!!(workspace && packageFile(primary) && !sourceCatalogue),
+        packageReview:!!(workspace && sourceCatalogue && fullMode || fullConfirmation() && systemPlan(task.flash.prepared_plan)),
+        selectionReady:readyImage && !mismatched.length && !chooseDisk
+      });
+      renderStage(active, selecting, phase);
     }
     function awaitingSelection(current) {
       return (current.progress || {}).phase === 'awaiting-selection'
@@ -2716,7 +2668,6 @@
     $('flash-dialog').addEventListener('close', function () {
       if (!$('flash-dialog').open) closeDownloadConfirmation();
     });
-    $('fl-reenter').addEventListener('click', showReenter);
     $('fl-reenter-cancel').addEventListener('click', function () { dismissDownloadDialog(false); });
     $('fl-reenter-dialog').addEventListener('cancel', function (event) {
       event.preventDefault(); dismissDownloadDialog(false);
@@ -2755,18 +2706,16 @@
     ['fl-prepare-board', 'fl-partition-read'].forEach(function (id) {
       $(id).addEventListener('click', function () { readDeviceStorage($(id)); });
     });
-    $('fl-edit').addEventListener('click', function () {
-      if ($('fl-edit').hidden || $('fl-edit').disabled) return;
+    function editPlan() {
       invalidatePlan(); setProgress('', 0, 0, false);
       $('fl-mode').focus();
-    });
-    $('fl-new').addEventListener('click', function () {
-      if ($('fl-new').hidden || $('fl-new').disabled) return;
+    }
+    function newFlash() {
       if (streamMediaMismatch()) {
         fastSource.restoreURL(task.flash.source_url || '');
         discover(task.flash.target_id);
       } else discover();
-    });
+    }
     $('fl-device').addEventListener('change', function () {
       var target = discovered.find(function (entry) { return (entry.target_id || entry.id) === $('fl-device').value; });
       var manualBoard = pageBoard;
@@ -2834,7 +2783,7 @@
       $('fl-image-transfer-text').textContent = '正在取消上传…';
     });
     $('fl-local').addEventListener('click', function () { if (!$('fl-local').disabled) $('fl-files').click(); });
-    $('fl-files').addEventListener('change', function () { upload($('fl-files')); }); $('fl-plan').addEventListener('click', makePlan);
+    $('fl-files').addEventListener('change', function () { upload($('fl-files')); });
     // Disk changes explicitly request inspection. Polls must not replay a failed inspection.
     function sourceIdentity() { return [task && task.id, $('fl-artifact').value, $('fl-firmware').value, $('fl-mode').value, $('fl-verify').value, $('fl-write-ec').checked].join('/'); }
     async function inspectSource() {
@@ -2935,7 +2884,7 @@
     }
     $('fl-store').addEventListener('click', function () { chooseSource(); });
     $('fl-cache').addEventListener('click', function () { chooseSource({source:'local'}); });
-    $('fl-stream-use-builtin').addEventListener('click', async function () {
+    async function useStreamBuiltin() {
       if (!canUseStreamBuiltinLayout() || $('fl-stream-use-builtin').disabled || $('fl-reenter-dialog').open) return;
       var original = task, selected = board, seq = sequence;
       var layout = original.flash.builtin_layout;
@@ -2965,11 +2914,11 @@
       if (!confirmed || !same(selected, seq) || !canUseStreamBuiltinLayout() || task.id !== original.id) return;
       var sha = choice.value === 'auto' ? layout.recommended_sha256 : choice.value;
       await submitStream({builtin_layout_from:original.id, builtin_layout_sha256:sha});
-    });
+    }
     $('fl-builtin-layout-choice').addEventListener('change', function () {
       $('fl-reenter-submit').disabled = !$('fl-builtin-layout-choice').value;
     });
-    $('fl-stream-use-normal').addEventListener('click', async function () {
+    async function useNormalFlash() {
       if (!streamLayoutFallback() || $('fl-stream-use-normal').disabled) return;
       var source = task.flash, original = pageBoard || board, epoch = downloadEpoch;
       await open(original, null, false, 'normal');
@@ -2981,7 +2930,7 @@
       $('fl-url-panel').hidden = false;
       $('fl-url-toggle').setAttribute('aria-expanded', 'true');
       await downloadImage(true);
-    });
+    }
     $('fl-url-toggle').addEventListener('click', function () {
       var panel = $('fl-url-panel'); panel.hidden = !panel.hidden;
       $('fl-url-toggle').setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
@@ -3033,7 +2982,6 @@
         }
       } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
-    $('fl-fast-start').addEventListener('click', fastFlash);
     async function fastReadStorage(includeVersions) {
       if (pageBoard && !hasDownloadTarget()
           && !await prepareDevice('fast', '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再读取磁盘列表。')) return;
@@ -3068,12 +3016,9 @@
       try { await client.request('/api/task-cancel', { id: downloadTask.id }); }
       catch (error) { status(error.message); }
     });
-    $('fl-ram-boot').addEventListener('click', startRamBoot);
-    $('fl-start').addEventListener('click', start); $('fl-recover').addEventListener('click', recover);
-    $('fl-select').addEventListener('click', submitSelection);
     $('fl-recovery-reason').addEventListener('input', updateControls);
     $('fl-release').addEventListener('click', releaseRecovery);
-    $('fl-skip-verify').addEventListener('click', async function () {
+    async function skipVerification() {
       if (!board || !task || $('fl-skip-verify').disabled) return;
       var selected = board, seq = sequence, current = task;
       busy = true; updateControls(); status('正在请求跳过剩余回读校验…');
@@ -3082,24 +3027,30 @@
           id: current.id, action: 'skip-verification'}));
         if (same(selected, seq) && task?.id === current.id) observe(result.task, selected, seq);
       } catch (error) {
-        if (same(selected, seq)) status(error.result ? error.message : '跳过请求结果未确认；将继续查询原任务。', true);
+        if (same(selected, seq) && task?.id === current.id) status(error.result ? error.message : '跳过请求结果未确认；将继续查询原任务。', true);
       } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
-    });
-    $('fl-cancel').addEventListener('click', async function () {
-      if (previewTask) {
-        var previewId = previewTask.id;
-        $('fl-cancel').disabled = true;
-        try { await client.request('/api/task-cancel', {id:previewId}); }
-        catch (error) { status(error.message); updateControls(); }
-        return;
+    }
+    async function cancelWorkspaceTask() {
+      var selected = board, seq = sequence, current = previewTask || task, preview = !!previewTask;
+      if (!current || !preview && !selected) return;
+      var pending = {board:selected, sequence:seq, id:current.id};
+      pendingCancel = pending;
+      updateControls();
+      function currentTask() {
+        return same(selected, seq) && current.id === (preview ? previewTask : task)?.id;
       }
-      if (!board || !task) return;
-      var selected = board, seq = sequence, current = task;
       try {
-        var result = await client.request('/api/task-cancel', Object.assign(scope(selected), { id: current.id }));
-        if (same(selected, seq) && task?.id === current.id) observe(result.task, selected, seq);
-      } catch (error) { if (same(selected, seq)) status(error.message); }
-    });
+        var payload = preview ? {id:current.id} : Object.assign(scope(selected), {id:current.id});
+        var result = await client.request('/api/task-cancel', payload);
+        if (!preview && currentTask()) observe(result.task, selected, seq);
+      } catch (error) { if (currentTask()) status(error.message); }
+      finally {
+        if (pendingCancel === pending) {
+          pendingCancel = null;
+          if (currentTask()) updateControls();
+        }
+      }
+    }
     if (global.addEventListener) global.addEventListener('decklab-language-change', function () {
       if (!board || !$('flash-dialog').open) return;
       renderDiscovered(); delete $('fl-target-storage').dataset.signature; renderStorages(); renderPartitions();
