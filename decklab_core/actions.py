@@ -4,6 +4,7 @@ import re
 from contextlib import nullcontext
 from .results import response
 from .api_contract import execution_capabilities
+from .board_links import session_opener
 
 from .config import RESCUE_BIN
 from .transport import try_rescue
@@ -13,7 +14,7 @@ from .transactions import transactions_for, TransactionError
 from . import __version__
 from .hardware import ACTIONS, host_adapter
 from .terminal_backend import SharedTerminal, control_session, screen_for
-from .session_base import SessionBase, SSHAuthenticationError, valid_ssh_user, valid_ssh_password
+from .session_base import SessionBase
 
 
 def capabilities():
@@ -88,12 +89,15 @@ class DeviceActions:
         if not isinstance(client_id, str) or client_id and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client_id):
             return response(400, {'error': 'invalid client_id'})
         with transactions_for(device).actor_scope(actor, client_id):
-            if action in ('session-send', 'session-resize', 'ssh-connect', 'adb-connect', 'switch-mode', 'session-takeover'):
+            opener = session_opener(action)
+            if opener or action in ('session-send', 'session-resize', 'switch-mode', 'session-takeover'):
                 try:
                     from .board_maintenance import maintenance_for
                     maintenance = maintenance_for(self.manager)
                     with maintenance.operation(device.serial) if maintenance is not None else nullcontext():
-                        return self._dispatch(action, payload, device, actor, on_stage, recovery_boot)
+                        if opener:
+                            return opener(self.manager, device, payload, actor, on_stage=on_stage, recovery_boot=recovery_boot)
+                        return self._dispatch(action, payload, device, actor, on_stage)
                 except TransactionError as error:
                     return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
             if action in ('send', 'probe', 'identify', 'ssh-enable', 'rescue') or (
@@ -104,7 +108,7 @@ class DeviceActions:
                     return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
             return self._dispatch(action, payload, device, actor, on_stage)
 
-    def _dispatch(self, action, payload, d, actor, on_stage=None, recovery_boot=None):
+    def _dispatch(self, action, payload, d, actor, on_stage=None):
         if action == 'probe-settings':
             # Persisting a command changes future identity probes. This is a
             # human configuration operation, never delegated by an AI grant.
@@ -265,45 +269,6 @@ class DeviceActions:
             return response(200, {'ok': ok, 'recovered': recovered, 'requires_setup': requires_setup,
                                     'note': note, 'hint': hint, 'mode': mode})
 
-        stage_options = {'on_stage': on_stage} if on_stage is not None else {}
-        if action == 'adb-connect':
-            import subprocess
-            from .adb_session import connect
-            if recovery_boot:
-                stage_options['recovery_boot'] = recovery_boot
-            try:
-                session = connect(self.manager, d, payload, actor, **stage_options)
-            except ConnectionError as error:
-                return response(409, {'ok': False, 'error': str(error)})
-            except (OSError, subprocess.TimeoutExpired):
-                return response(409, {'ok': False, 'error': '控制机暂时无法读取 USB 调试连接'})
-            return response(200, {'ok': True, 'sid': session.sid, 'ip': session.ip,
-                                  'device_key': d.key, 'serial': d.serial})
-
-        if action == 'ssh-connect':
-            # 一键 SSH:起一条与串口并存的独立会话,输出单独落盘
-            ssh_user = payload.get('ssh_user')
-            ssh_password = payload.get('ssh_password')
-            if ssh_user is not None and not valid_ssh_user(ssh_user):
-                return response(400, {'ok': False, 'error': 'ssh_user must be an unambiguous login name of at most 128 characters'})
-            if ssh_password is not None and not valid_ssh_password(ssh_password):
-                return response(400, {'ok': False, 'error': 'ssh_password must be a single-line string of at most 4096 characters'})
-            try:
-                s, err = d.ssh_connect(actor=actor, title=str(payload.get('title') or '')[:2048],
-                                      ssh_user=ssh_user, ssh_password=ssh_password, **stage_options)
-            except SSHAuthenticationError as error:
-                return response(502, {'ok': False, 'code': error.code,
-                                      'ssh_user': error.user, 'error': str(error)})
-            if not s:
-                return response(502, {'ok': False, 'error': err})
-            credential_note = getattr(s, 'ssh_credentials_note', '')
-            return response(200, {'ok': True, 'sid': s.sid, 'ip': s.ip,
-                                    'persistent': bool(getattr(s, 'persistent', False)),
-                                    'auto_configured': bool(getattr(s, 'auto_configured', False)),
-                                    'ssh_credentials_saved': getattr(s, 'ssh_credentials_saved', False) is True,
-                                    'ssh_credentials_note': credential_note if isinstance(credential_note, str) else '',
-                                    'device_key': d.key, 'serial': d.serial})
-
         if action == 'session-send':
             sid = str(payload.get('sid') or 'serial')
             text = str(payload.get('data') or '')
@@ -415,7 +380,7 @@ class DeviceActions:
             if invalid is not None:
                 return invalid
             init_marker = payload.get('init_boot_marker', False)
-            probe_options = stage_options
+            probe_options = {'on_stage': on_stage} if on_stage is not None else {}
             if 'association' in payload:
                 probe_options.update(association=payload['association'], actor=actor)
             elif init_marker:

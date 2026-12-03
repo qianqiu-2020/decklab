@@ -5,6 +5,7 @@ import select
 import shlex
 import socket
 import struct
+import subprocess
 import time
 from contextlib import nullcontext
 
@@ -12,6 +13,7 @@ from . import platform_tools
 from .adb_protocol import read_exact, request
 from .board_cases import AdbTransportUnavailable, BOOT_ID, READ_IDENTITY, find_transport
 from .config import SSH_LIMIT
+from .results import response
 from .session_base import SessionBase
 from .terminal_backend import control_session
 
@@ -264,3 +266,19 @@ def connect(manager, device, payload, actor, *, on_stage=None, recovery_boot=Non
     finally:
         with registry.lock:
             registry.pending -= 1
+
+
+def open_terminal(manager, device, payload, actor, *, on_stage=None, recovery_boot=None):
+    options = {}
+    if on_stage is not None:
+        options['on_stage'] = on_stage
+    if recovery_boot:
+        options['recovery_boot'] = recovery_boot
+    try:
+        session = connect(manager, device, payload, actor, **options)
+    except ConnectionError as error:
+        return response(409, {'ok': False, 'error': str(error)})
+    except (OSError, subprocess.TimeoutExpired):
+        return response(409, {'ok': False, 'error': '控制机暂时无法读取 USB 调试连接'})
+    return response(200, {'ok': True, 'sid': session.sid, 'ip': session.ip,
+                          'device_key': device.key, 'serial': device.serial})

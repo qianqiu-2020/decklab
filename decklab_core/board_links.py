@@ -1,7 +1,10 @@
-"""Project the collector's existing observations into one board-scoped link inventory."""
-from typing import Callable, NamedTuple
+"""Board link components and their station-side operation handlers."""
+from typing import Callable, NamedTuple, TYPE_CHECKING
 
-from .session_base import ssh_address
+from .session_base import open_ssh_terminal, ssh_address
+
+if TYPE_CHECKING:
+    from .results import ActionResult
 
 
 class LinkContext(NamedTuple):
@@ -16,6 +19,8 @@ class LinkAdapter(NamedTuple):
     key: str
     label: str
     observe: Callable[[LinkContext], dict]
+    tasks: tuple[tuple[str, Callable[..., "ActionResult"]], ...] = ()
+    open_session: Callable[..., "ActionResult"] | None = None
 
 
 def control_capabilities(manager, serial, actor):
@@ -104,20 +109,84 @@ def _control(ctx):
             'providers': sorted(set(hardware['providers'].values()))}
 
 
+# Listing an idle board must not load the flash, shell or USB executors. Keep
+# their imports explicit so packagers can see the exact station dependencies.
+def _accepted(task):
+    from .results import response
+    return response(202, {'ok': True, 'task': task})
+
+
+def _serial_command(manager, device, payload, actor):
+    from .serial_tasks import start
+    return _accepted(start(manager, device, payload, actor))
+
+
+def _adb_command(manager, device, payload, actor):
+    from .adb_tasks import start_adb
+    return _accepted(start_adb(manager, device, payload, actor))
+
+
+def _ssh_command(manager, device, payload, actor):
+    from .adb_tasks import start_ssh
+    return _accepted(start_ssh(manager, device, payload, actor))
+
+
+def _flash(manager, device, payload, actor):
+    from .flash_tasks import FlashActions
+    return FlashActions(manager).start(payload, device, actor)
+
+
+def _nor_backup(manager, device, payload, actor):
+    from .flash_tasks import FlashActions
+    return FlashActions(manager).backup(payload, device, actor)
+
+
+def _open_adb(manager, device, payload, actor, **options):
+    from .adb_session import open_terminal
+    return open_terminal(manager, device, payload, actor, **options)
+
+
+class LinkRegistry:
+    """Resolve trusted station components once, before serving requests."""
+    def __init__(self, adapters):
+        self.adapters = tuple(adapters)
+        self.tasks = {}
+        self.sessions = {}
+        keys = set()
+        for adapter in self.adapters:
+            if adapter.key in keys:
+                raise ValueError(f'duplicate board link: {adapter.key}')
+            keys.add(adapter.key)
+            for name, handler in adapter.tasks:
+                if name in self.tasks:
+                    raise ValueError(f'duplicate board link task: {name}')
+                self.tasks[name] = handler
+            if adapter.open_session:
+                self.sessions[adapter.key + '-connect'] = adapter.open_session
+
+
 # A connection grant is tied to this serial attachment. Board adapters always
 # require board scope, even when a new transport can supply a serial terminal.
-SERIAL_ATTACHMENT = LinkAdapter('serial', '串口', _serial)
-BOARD_LINK_ADAPTERS = (
+SERIAL_ATTACHMENT = LinkAdapter('serial', '串口', _serial, (('serial-command', _serial_command),))
+BOARD_LINK_ADAPTERS = LinkRegistry((
     SERIAL_ATTACHMENT,
-    LinkAdapter('adb', 'ADB', _adb),
-    LinkAdapter('fastboot', 'Fastboot', _fastboot),
-    LinkAdapter('ssh', 'SSH', _ssh),
+    LinkAdapter('adb', 'ADB', _adb, (('adb-command', _adb_command),), _open_adb),
+    LinkAdapter('fastboot', 'Fastboot', _fastboot, (('flash', _flash), ('nor-backup', _nor_backup))),
+    LinkAdapter('ssh', 'SSH', _ssh, (('ssh-command', _ssh_command),), open_ssh_terminal),
     LinkAdapter('control', '板卡控制', _control),
-)
+))
+
+
+def task_handler(kind):
+    return BOARD_LINK_ADAPTERS.tasks.get(kind)
+
+
+def session_opener(action):
+    return BOARD_LINK_ADAPTERS.sessions.get(action)
 
 
 def board_links(manager, device, snapshot, actor, flash_book, *, connection_only=False):
     """Project existing collector observations. Never probe or interact with a board here."""
     ctx = LinkContext(manager, device, snapshot, actor, flash_book)
-    adapters = (SERIAL_ATTACHMENT,) if connection_only or not snapshot.get('serial') else BOARD_LINK_ADAPTERS
+    adapters = (SERIAL_ATTACHMENT,) if connection_only or not snapshot.get('serial') else BOARD_LINK_ADAPTERS.adapters
     return {adapter.key: {**adapter.observe(ctx), 'label': adapter.label} for adapter in adapters}

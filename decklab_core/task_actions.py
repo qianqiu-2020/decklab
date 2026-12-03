@@ -2,17 +2,17 @@
 import re
 from .actions import DeviceActions, validate_identify_request
 from .results import response
+from .api_contract import BASE_TASK_KINDS
+from .board_links import task_handler
 from .tasks import TaskCancelled, TaskError
 from .transactions import transactions_for, TransactionError
 from .transfer_tasks import TransferCopy, TransferFile
 from .file_transfer import TransferError
 from .hardware import ACTIONS, HardwareOperation
-from .flash_tasks import FlashActions
 
 
 class TaskActions:
-    kinds = frozenset(('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy', 'file-upload', 'file-download', 'flash', 'nor-backup', 'board-test', 'adb-command', 'ssh-command', 'serial-command')) | frozenset(
-        'hardware-' + action for action in ACTIONS)
+    kinds = frozenset(BASE_TASK_KINDS) | frozenset('hardware-' + action for action in ACTIONS)
 
     def __init__(self, manager):
         self.manager = manager
@@ -33,13 +33,10 @@ class TaskActions:
                 raise TaskError('unsupported task kind')
             if not isinstance(actor, str) or not actor or len(actor) > 80:
                 raise TaskError('invalid task actor')
-            if kind in ('adb-command', 'ssh-command', 'serial-command'):
-                if kind in ('adb-command', 'ssh-command'):
-                    from .adb_tasks import start
-                else:
-                    from .serial_tasks import start
+            submit = task_handler(kind)
+            if submit:
                 self.tasks._check_actor(actor)
-                return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
+                return submit(self.manager, device, payload, actor)
             if kind == 'board-test':
                 if payload.get('source') == 'titanx':
                     from .team_run import start
@@ -50,10 +47,6 @@ class TaskActions:
                 if not device.present or payload.get('connection_id') != device.connection_id:
                     raise TaskError('板卡串口连接已变化', 409)
                 return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
-            if kind == 'nor-backup':
-                return FlashActions(self.manager).backup(payload, device, actor)
-            if kind == 'flash':
-                return FlashActions(self.manager).start(payload, device, actor)
             self.tasks._check_actor(actor)
             request_id, input_digest = payload.get('request_id'), None
             recovery_boot = None

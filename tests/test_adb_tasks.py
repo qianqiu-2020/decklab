@@ -135,6 +135,19 @@ else:
         finally:
             owner.release(self.device.serial, 'web', '', proof)
 
+    def test_registered_command_rejects_cross_transport_payload_before_discovery(self):
+        from decklab_core.adb_tasks import start_adb, start_ssh
+        from decklab_core.tasks import TaskError
+
+        ssh_payload = dict(self.payload, kind='ssh-command')
+        with patch('decklab_core.adb_tasks.usb_identity') as discover:
+            for handler, payload in ((start_adb, ssh_payload), (start_ssh, self.payload),
+                                     (start_adb, dict(self.payload, ssh_login={'user': 'example', 'password': 'example'}))):
+                with self.subTest(handler=handler.__name__), self.assertRaises(TaskError):
+                    handler(self.manager, self.device, payload, 'web')
+            discover.assert_not_called()
+        self.assertEqual(self.manager.tasks.store.list(), [])
+
     def test_missing_adb_uses_serial_identity_for_the_ssh_task(self):
         from contextlib import nullcontext
         from decklab_core.board_ownership import ownership_for

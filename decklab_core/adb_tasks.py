@@ -1,4 +1,4 @@
-"""Run one identity-pinned ADB shell command as a durable board task."""
+"""Run identity-pinned ADB and SSH shell commands as durable board tasks."""
 from contextlib import nullcontext
 import os
 import re
@@ -62,11 +62,11 @@ def remote_command(command, serial, boot_id, marker, *, stdin=False):
 
 
 class BoardCommand:
-    def __init__(self, manager, device, executable, port, facts, registered, command, timeout, actor, stdin, titanx, kind, ssh_login, reservation_id):
-        self.ssh_login = ssh_login
+    """Shared lifetime, evidence, cancellation and identity checks for one command."""
+
+    def __init__(self, manager, device, executable, port, facts, registered, command, timeout,
+                 actor, stdin, titanx, reservation_id):
         self.reservation_id = reservation_id
-        self.kind = kind
-        self.transport = 'SSH' if kind == 'ssh-command' else 'ADB'
         self.manager, self.device, self.executable = manager, device, executable
         self.serial, self.connection, self.stop = device.serial, device.connection_id, device.stop
         self.port, self.boot_id, self.registered = port, facts['boot_id'], registered
@@ -128,10 +128,7 @@ class BoardCommand:
                 if (artifact['sha256'], artifact['size']) != (self.stdin['sha256'], self.stdin['size']):
                     raise TaskError('ADB 输入文件已变化', 409)
                 source = self.manager.artifacts.open(artifact['id'], self.actor, self.serial, context.id)
-            channel = nullcontext([self.executable, '-t', endpoint, 'shell', '-T'])
-            if self.kind == 'ssh-command':
-                channel = command_channel(self, endpoint, context)
-            with source as input_stream, channel as argv:
+            with source as input_stream, self.channel(endpoint, context) as channel:
                 # Keep the uploaded source alongside the verified digest for case inspection.
                 if claimed and (receipt.get('stdin_role') == 'command' or
                         (self.stdin.get('name') == 'titanx-case-script'
@@ -146,11 +143,7 @@ class BoardCommand:
                 context.issued()
                 try:
                     command = remote_command(self.command, self.serial, self.boot_id, marker, stdin=claimed)
-                    if self.kind == 'ssh-command' and os.name == 'nt':
-                        process = WindowsSSHCommand(argv, command, input_stream)
-                    else:
-                        process = subprocess.Popen([*argv, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            stdin=input_stream, env={**os.environ, 'ADB_SERVER_SOCKET': platform_tools.LOCAL_ADB_SOCKET})
+                    process = self.spawn(channel, command, input_stream)
                 except OSError as error:
                     receipt['state'] = 'unavailable'
                     result['cleanup_confirmed'] = True
@@ -233,6 +226,64 @@ class BoardCommand:
         raise TaskError(f'{self.transport} 未收到退出回执，请从串口核对原命令', 504 if reason == 'timed-out' else 502)
 
 
+def usb_identity(executable, device, registered):
+    if not executable:
+        raise ConnectionError('控制机缺少 adb')
+    port, _, facts = find_transport(executable, device.serial, registered, allow_relocation=True)
+    return port, facts
+
+
+class AdbCommand(BoardCommand):
+    kind = 'adb-command'
+    transport = 'ADB'
+    extra_fields = ()
+    requires_lease = False
+
+    @staticmethod
+    def identify(executable, device, registered, actor, client, connection):
+        try:
+            return usb_identity(executable, device, registered)
+        except ConnectionError as error:
+            raise TaskError(str(error), 409) from error
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise TaskError('控制机暂时无法读取 USB 调试连接', 409) from error
+
+    def channel(self, endpoint, context):
+        return nullcontext([self.executable, '-t', endpoint, 'shell', '-T'])
+
+    @staticmethod
+    def spawn(argv, command, input_stream):
+        return subprocess.Popen([*argv, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                stdin=input_stream, env={**os.environ, 'ADB_SERVER_SOCKET': platform_tools.LOCAL_ADB_SOCKET})
+
+
+class SshCommand(BoardCommand):
+    kind = 'ssh-command'
+    transport = 'SSH'
+    extra_fields = ('ssh_login',)
+    requires_lease = True
+
+    def __init__(self, *args, ssh_login=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.ssh_login = ssh_login
+
+    @staticmethod
+    def identify(executable, device, registered, actor, client, connection):
+        try:
+            return usb_identity(executable, device, registered)
+        except (OSError, subprocess.TimeoutExpired):
+            return None, serial_ssh_identity(device, actor, client, connection)
+
+    def channel(self, endpoint, context):
+        return command_channel(self, endpoint, context)
+
+    @staticmethod
+    def spawn(channel, command, input_stream):
+        if os.name == 'nt':
+            return WindowsSSHCommand(channel, command, input_stream)
+        return subprocess.Popen([*channel, command], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=input_stream)
+
+
 def titanx_context(value):
     fields = {'job_id', 'command_id', 'case_code', 'round'}
     if not isinstance(value, dict) or set(value) - fields:
@@ -260,22 +311,26 @@ def command_input(manager, device, payload, actor, identity):
     return item
 
 
-def start(manager, device, payload, actor):
+def start_adb(manager, device, payload, actor):
+    return _start(AdbCommand, manager, device, payload, actor)
+
+
+def start_ssh(manager, device, payload, actor):
+    login = payload.get('ssh_login')
+    if 'ssh_login' in payload and (not isinstance(login, dict) or set(login) != {'user', 'password'}
+            or not valid_ssh_user(login['user']) or not valid_ssh_password(login['password'])):
+        raise TaskError('SSH 作业登录参数无效')
+    return _start(SshCommand, manager, device, payload, actor, ssh_login=login)
+
+
+def _start(command_class, manager, device, payload, actor, **options):
     allowed = {'kind', 'key', 'serial', 'connection_id', 'actor', 'client_id',
                'request_id', 'command', 'timeout', 'execution_lease', 'stdin_artifact', 'titanx'}
-    kind = payload.get('kind')
-    login = None
-    if kind == 'ssh-command':
-        allowed.add('ssh_login')
-        if 'ssh_login' in payload:
-            login = payload['ssh_login']
-            if (not isinstance(login, dict) or set(login) != {'user', 'password'}
-                    or not valid_ssh_user(login['user']) or not valid_ssh_password(login['password'])):
-                raise TaskError('SSH 作业登录参数无效')
-    if set(payload) - allowed:
+    kind = command_class.kind
+    if payload.get('kind') != kind or set(payload).difference(allowed, command_class.extra_fields):
         raise TaskError('invalid board command parameters')
     if device is None or not device.serial or payload.get('serial') != device.serial:
-        raise TaskError('ADB 命令需要已识别的板卡', 409)
+        raise TaskError(f'{command_class.transport} 命令需要已识别的板卡', 409)
     command, timeout = payload.get('command'), payload.get('timeout', 60)
     if (not isinstance(command, str) or not command.strip() or '\0' in command
             or len(command.encode('utf-8', 'surrogatepass')) > 2048
@@ -285,9 +340,9 @@ def start(manager, device, payload, actor):
     request_id = payload.get('request_id')
     identity = {'kind': kind, 'serial': device.serial, 'connection_id': payload.get('connection_id'),
                 'command': command, 'timeout': timeout}
-    if login is not None:
+    if options.get('ssh_login') is not None:
         # Credentials authorize this attempt. Never persist the password or its digest.
-        identity['ssh_user'] = login['user']
+        identity['ssh_user'] = options['ssh_login']['user']
     titanx = titanx_context(payload['titanx']) if 'titanx' in payload else None
     if titanx is not None:
         identity['titanx'] = titanx
@@ -299,33 +354,25 @@ def start(manager, device, payload, actor):
         return manager.tasks.store.get(previous)
     ownership = ownership_for(manager)
     owner = ownership.current(device.serial) if ownership else None
-    if kind == 'ssh-command' or titanx is not None or timeout > 3600:
+    if command_class.requires_lease or titanx is not None or timeout > 3600:
         if not owner or owner['actor'] != actor or owner['state'] != 'active':
             raise TaskError('此命令需要当前板卡执行占用', 423)
         ownership.check(device.serial, actor, payload.get('client_id', '') if actor == 'web' else '')
     if stdin is not None and stdin['state'] != 'ready':
-        raise TaskError('ADB 输入文件未就绪', 409)
+        raise TaskError(f'{command_class.transport} 输入文件未就绪', 409)
     if not device.present or device.stop.is_set() or payload.get('connection_id') != device.connection_id:
         raise TaskError('板卡串口连接已变化', 409)
     if manager.store.has_conflict(device.serial):
-        raise TaskError('板卡身份存在冲突，无法执行 ADB 命令', 409)
+        raise TaskError(f'板卡身份存在冲突，无法执行 {command_class.transport} 命令', 409)
     client = payload.get('client_id', '') if actor == 'web' else ''
     if not isinstance(client, str) or not re.fullmatch(r'[A-Za-z0-9_-]{0,80}', client):
         raise TaskError('invalid task client')
     executable = platform_tools.adb_executable()
     registered = manager.hardware.board_tests.get(device.serial)
-    port = None
-    try:
-        if not executable:
-            raise ConnectionError('控制机缺少 adb')
-        port, _, facts = find_transport(executable, device.serial, registered, allow_relocation=True)
-    except (ConnectionError, OSError, subprocess.TimeoutExpired) as error:
-        if kind != 'ssh-command':
-            raise TaskError(str(error) if isinstance(error, ConnectionError) else '控制机暂时无法读取 USB 调试连接', 409) from error
-        facts = serial_ssh_identity(device, actor, client, payload['connection_id'])
+    port, facts = command_class.identify(executable, device, registered, actor, client, payload['connection_id'])
     reservation = owner['id'] if owner and owner['actor'] == actor and owner['state'] == 'active' else None
-    operation = BoardCommand(manager, device, executable, port, facts, registered, command, timeout,
-                             actor, stdin, titanx, kind, login, reservation)
+    operation = command_class(manager, device, executable, port, facts, registered, command, timeout,
+                              actor, stdin, titanx, reservation, **options)
     if payload['connection_id'] != operation.connection:
         raise TaskError('板卡串口连接已变化', 409)
     operation.check_board()

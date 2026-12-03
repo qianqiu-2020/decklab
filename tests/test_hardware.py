@@ -119,6 +119,45 @@ class HardwareTaskTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(marker.exists())
 
+    def test_new_control_provider_executes_with_board_scope_and_original_task_receipt(self):
+        from decklab_core.board_control import CONTROL_PROVIDERS
+        from decklab_core.hardware import HardwareCommand
+
+        class FixtureCommand(HardwareCommand):
+            provider = 'fixture-controller'
+
+        recorded = self.root / 'controller-input'
+        helper = self.root / 'controller.py'
+        helper.write_text("import sys\nwith open(sys.argv[1], 'a') as log:\n"
+                          "    print(sys.argv[2], sys.argv[3], file=log)\n")
+
+        def configure(values):
+            return {'reset': FixtureCommand((sys.executable, str(helper), str(recorded),
+                                             '{serial}', str(values['slot'])))}
+
+        serial = self.device.serial
+        control = {'provider': 'fixture-controller', 'slot': 3}
+        with mock.patch.dict(CONTROL_PROVIDERS, {'fixture-controller': configure}):
+            self.manager.hardware = HardwareBook({'boards': {serial: {'control': control}}})
+            self.assertEqual(self.manager.hardware.available(serial, 'web')['providers'],
+                             {'reset': 'fixture-controller'})
+            self.assertEqual(self.manager.hardware.available(serial, 'fixture-agent')['actions'], [])
+            denied = self.start('fixture-agent')
+            self.assertEqual(denied.status, 403, denied.payload)
+            self.assertFalse(recorded.exists())
+            task = self.finish(self.start(serial=serial, request_id='fixture-controller-reset'))
+
+        repeated = self.start(serial=serial, request_id='fixture-controller-reset')
+        self.assertEqual(repeated.payload['task']['id'], task['id'])
+        saved = self.actions.query(actor='web', request_id='fixture-controller-reset',
+                                   serial=serial, connection_id=self.device.connection_id)
+        self.assertEqual(saved.status, 200, saved.payload)
+        self.assertEqual(saved.payload['task']['result']['control'], {
+            'provider': 'fixture-controller', 'observation': 'not-checked', 'acknowledged': True})
+        self.assertEqual(saved.payload['task']['outcome'], 'acknowledged')
+        self.assertEqual(recorded.read_text().splitlines(), [f'{serial} 3'])
+        self.assertEqual(self.actions.query(task['id'], serial='other-board').status, 404)
+
     def test_registered_relay_uses_existing_task_authorization_and_audit(self):
         from contextlib import contextmanager
         from decklab_core.serial_relay import coil_frame

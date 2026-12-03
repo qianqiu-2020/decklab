@@ -1,5 +1,7 @@
 """Shared device inventory stays read-only and scoped across Web and remote MCP."""
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -95,11 +97,69 @@ class BoardLinksTests(unittest.TestCase):
                 self.assertEqual(conn_view['connection_id'], device.connection_id)
                 fixture.probe.assert_not_called()
 
+    def test_registering_or_reading_capabilities_does_not_load_executors(self):
+        result = subprocess.check_output([sys.executable, '-c',
+            'import sys; from decklab_core import board_links; '
+            'print(*(m for m in sys.modules if m in '
+            '("decklab_core.adb_session", "decklab_core.adb_tasks", "decklab_core.flash_tasks", '
+            '"decklab_core.serial_tasks")))'], cwd=Path(__file__).resolve().parents[1], text=True)
+        self.assertEqual(result.strip(), '')
+
+    def test_one_owner_per_link_and_task(self):
+        extra = inventory.LinkAdapter('other', '调试口', mock.Mock(), (('serial-command', mock.Mock()),))
+        with self.assertRaisesRegex(ValueError, 'duplicate board link task: serial-command'):
+            inventory.LinkRegistry((*inventory.BOARD_LINK_ADAPTERS.adapters, extra))
+        with self.assertRaisesRegex(ValueError, 'duplicate board link: serial'):
+            inventory.LinkRegistry((*inventory.BOARD_LINK_ADAPTERS.adapters, inventory.SERIAL_ATTACHMENT))
+
+    @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
+    def test_mcp_opens_registered_session_and_web_reads_the_same_task(self):
+        with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
+                mock.patch.object(MCPHost, '_native_gateway', return_value=Path(BINARY)), \
+                protected_connection() as fixture, MCPHost(fixture.url) as host:
+            fixture.control.mcp_host = host
+            board = self.attach_board(fixture)
+            token, _ = fixture.grant_store.issue('device', board.serial)
+            device = fixture.device
+            arguments = {'kind': 'ssh-connect', 'device': device.key, 'connection_id': device.connection_id,
+                         'request_id': 'fixture-open-ssh-link'}
+            rpc = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                   'params': {'name': 'start_task', 'arguments': arguments}}
+            headers = {'MCP-Protocol-Version': '2025-11-25', 'Accept': 'application/json, text/event-stream'}
+            session = SimpleNamespace(sid='ssh-fixture', ip='192.0.2.20')
+            active = inventory.BOARD_LINK_ADAPTERS.adapters
+            ssh = next(link for link in active if link.key == 'ssh')
+            open_session = mock.Mock(wraps=ssh.open_session)
+            registered = inventory.LinkRegistry(ssh._replace(open_session=open_session) if link is ssh else link
+                                                for link in active)
+            with mock.patch.object(inventory, 'BOARD_LINK_ADAPTERS', registered), \
+                    mock.patch.object(device, 'ssh_connect', return_value=(session, '')) as connect:
+                code, result = api_request(fixture.url, '/mcp', token, payload=rpc, headers=headers)
+                self.assertEqual(code, 200)
+                self.assertFalse(result['result'].get('isError'), result)
+                task = result['result']['structuredContent']['task']
+                with fixture.manager.tasks._lock:
+                    running = fixture.manager.tasks._active.get(task['id'])
+                if running:
+                    running[1].join(3)
+                code, saved = api_request(fixture.url, '/api/task', fixture.owner_token, query={'id': task['id']})
+                self.assertEqual(code, 200)
+                final = saved['task']
+                self.assertEqual(final['state'], 'completed', final)
+                self.assertEqual(final['result']['sid'], session.sid)
+                self.assertEqual(final['request_id'], arguments['request_id'])
+                self.assertEqual(final['targets'][0]['connection_id'], device.connection_id)
+                code, repeated = api_request(fixture.url, '/mcp', token, payload=rpc, headers=headers)
+                self.assertEqual(code, 200)
+                self.assertEqual(repeated['result']['structuredContent']['task']['id'], task['id'])
+                open_session.assert_called_once()
+                connect.assert_called_once()
+
     @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
     def test_registered_adapter_visible_in_web_and_http_mcp_only_to_board_grants(self):
         observe = mock.Mock(return_value={'state': 'connected', 'capabilities': ['ssh']})
         extra = inventory.LinkAdapter('debug_lan', '调试网口', observe)
-        adapters = inventory.BOARD_LINK_ADAPTERS + (extra,)
+        adapters = inventory.LinkRegistry((*inventory.BOARD_LINK_ADAPTERS.adapters, extra))
         with mock.patch.object(inventory, 'BOARD_LINK_ADAPTERS', adapters), \
                 tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
                 mock.patch.object(MCPHost, '_native_gateway', return_value=Path(BINARY)), \
