@@ -57,6 +57,52 @@ class WindowsWebUpdateTests(unittest.TestCase):
         cache.mkdir(mode=0o700)
         return windows_assets(installation, cache=cache)
 
+    def test_complete_installation_remembers_split_only_after_agent_and_web_are_ready(self):
+        from decklab_core import windows_station
+
+        for previously_ready, web_ready in ((False, False), (False, True), (True, False)):
+            with self.subTest(previously_ready=previously_ready, web_ready=web_ready), TemporaryDirectory() as directory:
+                parent = Path(directory)
+                assets = self.prepare(parent)
+                (assets.installation / 'installation.json').write_text('{"profile":"complete","titanx_worker":true}')
+                base, runtime = parent / 'data', parent / 'runtime'
+                base.mkdir()
+                runtime.mkdir()
+                options = Namespace(demo=None, bind='127.0.0.1', port=0, no_browser=True)
+                children = {role: Mock(pid=pid) for pid, role in enumerate(('backend', 'agent', 'web'), 101)}
+                children['backend'].poll.side_effect = KeyboardInterrupt
+                children['agent'].poll.return_value = None
+
+                def readiness(child, _probe):
+                    if child is children['web'] and not web_ready:
+                        raise RuntimeError('fake Web readiness failure')
+
+                if previously_ready:
+                    windows_station._write_record(base / RECEIPT, {'preferred_launch': 'split', 'state': 'stopped'})
+                else:
+                    windows_station.select_legacy(base)
+                self.assertEqual(windows_station.default_start(assets.installation, base), previously_ready)
+                with (patch.dict(os.environ, {'DECKLAB_STATIC': str(ROOT)}),
+                      patch.object(windows_station, '_start', side_effect=lambda _, role, *_args, **_kw: children[role]),
+                      patch.object(windows_station, '_ready', side_effect=readiness),
+                      patch.object(windows_station, '_stop')):
+                    settings = windows_station._settings(base)
+                    if web_ready:
+                        windows_station._run_station(options, [], settings, runtime, base, components=assets)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'fake Web readiness failure'):
+                            windows_station._run_station(options, [], settings, runtime, base, components=assets)
+
+                preferred = previously_ready or web_ready
+                self.assertEqual(windows_station.default_start(assets.installation, base), preferred)
+                receipt = windows_station._read_record(base / RECEIPT)
+                self.assertEqual(receipt['state'], 'stopped')
+                self.assertEqual(receipt.get('preferred_launch'), 'split' if preferred else None)
+                self.assertEqual((base / windows_station.LEGACY).exists(), not preferred)
+                if preferred:
+                    windows_station.select_legacy(base)
+                    self.assertFalse(windows_station.default_start(assets.installation, base))
+
     def test_verified_runtime_update_and_failed_activation_keep_the_live_backend(self):
         with TemporaryDirectory() as directory:
             parent = Path(directory)

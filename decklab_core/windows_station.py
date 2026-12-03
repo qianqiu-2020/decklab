@@ -28,14 +28,25 @@ RESTART = 75
 LEGACY = '.windows-legacy-launch'
 
 
+def _remembered_split(base):
+    try:
+        return _read_record(base / RECEIPT).get('preferred_launch') == 'split'
+    except (OSError, ValueError):
+        return False
+
+
 def default_start(installation, base):
     try:
         metadata = _read_record(Path(installation) / 'installation.json', maximum=1024 * 1024)
     except (OSError, ValueError):
         return False
     base = Path(base)
+    if (base / LEGACY).exists():
+        return False
+    if metadata.get('profile') == 'complete':
+        return _remembered_split(base)
     return (metadata.get('profile') == 'station' and metadata.get('process_model') == 'split'
-            and not metadata.get('titanx_worker') and not (base / LEGACY).exists()
+            and not metadata.get('titanx_worker')
             and ((base / RECEIPT).is_file() or not (base / 'registry.sqlite3').exists()))
 
 
@@ -357,6 +368,8 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
     receipt = base / RECEIPT
     record = {'run_id': run_id, 'state': 'starting', 'supervisor_pid': os.getpid(),
               'bind': options.bind, 'web_port': web_port, 'backend_port': backend_port, 'web_compatibility': identity}
+    if not options.demo and _remembered_split(base):
+        record['preferred_launch'] = 'split'
     if components:
         record['agent_port'] = agent_link.port
 
@@ -467,8 +480,14 @@ def _run_station(options, launcher, settings, runtime, base, *, components=None)
                 raise
             live_assets = None
             web = start_web(current)
-        write_status(state='running', web_pid=web.pid, web_root=str(current),
-                     web_component=component_status(live_assets))
+        ready = {'state': 'running', 'web_pid': web.pid, 'web_root': str(current),
+                 'web_component': component_status(live_assets)}
+        remember = components is not None and not options.demo
+        if remember:
+            # The complete package can use the normal shortcuts after a first
+            # successful split start. A failed first attempt keeps the old mode.
+            ready['preferred_launch'] = 'split'
+        write_status(required=remember, **ready)
         if not options.demo:
             (base / LEGACY).unlink(missing_ok=True)
         if not options.no_browser:
