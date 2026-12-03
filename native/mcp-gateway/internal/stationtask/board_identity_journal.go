@@ -1,0 +1,357 @@
+package stationtask
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+)
+
+type boardIdentityRequest struct {
+	Action             string                   `json:"action"`
+	Serial             string                   `json:"serial"`
+	Info               json.RawMessage          `json:"info"`
+	Path               string                   `json:"path"`
+	Device             string                   `json:"device"`
+	Label              *string                  `json:"label"`
+	ConnectionID       *string                  `json:"connection_id"`
+	OldSerial          string                   `json:"old_serial"`
+	ConflictResolution *boardConflictResolution `json:"conflict_resolution"`
+	SourceEvent        string                   `json:"source_event"`
+}
+
+type boardConflictResolution struct {
+	Serial     string  `json:"serial"`
+	Actor      string  `json:"actor"`
+	DetectedAt float64 `json:"detected_at"`
+	Reason     string  `json:"reason"`
+}
+
+type boardIdentityReply struct {
+	Board      *boardRegistryRecord `json:"board,omitempty"`
+	LastSeen   *float64             `json:"last_seen,omitempty"`
+	DetectedAt *float64             `json:"detected_at,omitempty"`
+	Changed    *bool                `json:"changed,omitempty"`
+}
+
+var boardRegistryLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+func validRegistryLabel(label string) bool {
+	return boardRegistryLabel.MatchString(label) && !strings.HasPrefix(label, "pending-") &&
+		!strings.HasPrefix(label, "unprovisioned-")
+}
+
+func validRegistrySerial(serial string) bool {
+	return serial != "" && len(serial) <= 100 && strings.TrimSpace(serial) == serial &&
+		!strings.ContainsFunc(serial, func(ch rune) bool { return ch < 32 })
+}
+
+func validIdentityPath(path string) bool {
+	return len(path) <= 4096 && !strings.ContainsRune(path, 0)
+}
+
+func validateBoardIdentity(req boardIdentityRequest) error {
+	if !validRegistrySerial(req.Serial) {
+		if strings.ContainsFunc(req.Serial, func(ch rune) bool { return ch < 32 }) {
+			return &QueueFailure{400, "序列号含控制字符"}
+		}
+		return &QueueFailure{400, "设备没有有效的唯一序列号（1–100 字节）"}
+	}
+	if !validIdentityPath(req.Path) || !validIdentityPath(req.Device) {
+		return &QueueFailure{400, "invalid board attachment path"}
+	}
+	if req.ConnectionID != nil && (*req.ConnectionID == "" || utf8.RuneCountInString(*req.ConnectionID) > 80) {
+		return &QueueFailure{400, "invalid connection identity"}
+	}
+	switch req.Action {
+	case "bind", "promote":
+		var identity struct {
+			Serial string `json:"serial"`
+		}
+		if len(req.Info) > 32768 || json.Unmarshal(req.Info, &identity) != nil ||
+			strings.TrimSpace(identity.Serial) != req.Serial {
+			return &QueueFailure{400, "invalid board identity document"}
+		}
+		if req.Action == "promote" && (!validRegistrySerial(req.OldSerial) || req.OldSerial == req.Serial ||
+			req.Label != nil || req.ConflictResolution != nil) {
+			return &QueueFailure{400, "invalid board identity promotion"}
+		}
+	case "touch", "mark-conflict":
+	case "record-identification":
+		if req.SourceEvent != "identified" && req.SourceEvent != "identified-usb-link" {
+			return &QueueFailure{400, "invalid board identification event"}
+		}
+	case "record-adb-path":
+	default:
+		return &QueueFailure{400, "invalid board identity action"}
+	}
+	if resolve := req.ConflictResolution; resolve != nil {
+		if req.Action != "bind" || resolve.Serial != req.Serial || resolve.Actor != "web" || resolve.DetectedAt <= 0 {
+			return &QueueFailure{400, "无效的档案关联确认"}
+		}
+		if strings.TrimSpace(resolve.Reason) == "" || len(resolve.Reason) > 2048 ||
+			strings.ContainsFunc(resolve.Reason, func(ch rune) bool { return ch < 32 || (ch >= 127 && ch <= 159) }) {
+			return &QueueFailure{400, "解除冲突须填写核实原因（1–2048 字节，不含控制字符）"}
+		}
+	}
+	return nil
+}
+
+func readBoardRegistryRow(ctx context.Context, tx *sql.Tx, serial string) (*boardRegistryRecord, error) {
+	var row boardRegistryRecord
+	err := row.scan(tx.QueryRowContext(ctx, "SELECT "+directoryColumns+" FROM boards b WHERE b.serial=?", serial))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func bindBoardConnection(ctx context.Context, tx *sql.Tx, serial string, connectionID *string, now float64) error {
+	if connectionID == nil {
+		return nil
+	}
+	var original string
+	err := tx.QueryRowContext(ctx, `SELECT serial FROM connection_identities WHERE connection_id=?`,
+		*connectionID).Scan(&original)
+	if err == nil && original != serial {
+		return &QueueFailure{409, "connection already belongs to another board; prepare a board switch first"}
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO connection_identities(connection_id,serial,identified)
+		VALUES(?,?,?) ON CONFLICT(connection_id) DO NOTHING`, *connectionID, serial, now); err != nil {
+		return err
+	}
+	// Only the one target of a submitted task proves who owns an unbound
+	// artifact. Unsubmitted data and transfers between boards stay untouched.
+	_, err = tx.ExecContext(ctx, `UPDATE transfer_artifacts SET serial=? WHERE serial='' AND task_id IN
+		(SELECT task_id FROM task_targets WHERE connection_id=? GROUP BY task_id
+		HAVING (SELECT COUNT(*) FROM task_targets t WHERE t.task_id=task_targets.task_id)=1)`, serial, *connectionID)
+	return err
+}
+
+func boardLabelAvailable(ctx context.Context, tx *sql.Tx, serial, label string) (bool, error) {
+	var inUse bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE label=? AND serial<>?)`,
+		label, serial).Scan(&inUse)
+	return !inUse, err
+}
+
+func selectBoardRegistryLabel(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, old *boardRegistryRecord) (string, error) {
+	var label string
+	if old != nil && req.Label == nil {
+		return old.Label, nil
+	}
+	if req.Label != nil && (*req.Label != "" || old != nil) {
+		label = *req.Label
+	} else {
+		err := tx.QueryRowContext(ctx, `SELECT label FROM attachment_labels WHERE port=?`, req.Path).Scan(&label)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if label == "" {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(req.Info, &fields); err != nil {
+				return "", err
+			}
+			if hostname := fields["hostname"]; hostname != nil && json.Unmarshal(hostname, &label) != nil {
+				label = hashBoardRegistryLabel(req.Serial)
+			}
+		}
+		if label == "" {
+			// Escaping a non-label character in the original serial would put
+			// '%' in the candidate. The existing rule then uses the hash.
+			label = "board-" + req.Serial[:min(len(req.Serial), 32)]
+			if req.Serial == "." || req.Serial == ".." {
+				label = hashBoardRegistryLabel(req.Serial)
+			}
+		}
+	}
+	if !validRegistryLabel(label) {
+		if req.Label != nil {
+			if boardRegistryLabel.MatchString(label) {
+				return "", &QueueFailure{400, "pending- 和 unprovisioned- 前缀保留给待识别连接"}
+			}
+			return "", &QueueFailure{400, "标签须为 1–64 位字母、数字、点、下划线或连字符，首位为字母或数字"}
+		}
+		label = hashBoardRegistryLabel(req.Serial)
+	}
+	available, err := boardLabelAvailable(ctx, tx, req.Serial, label)
+	if err != nil {
+		return "", err
+	}
+	if available {
+		return label, nil
+	}
+	if req.Label == nil {
+		label = hashBoardRegistryLabel(req.Serial)
+		available, err = boardLabelAvailable(ctx, tx, req.Serial, label)
+		if err != nil || available {
+			return label, err
+		}
+	}
+	return "", &QueueFailure{409, "标签已被其他设备使用"}
+}
+
+func hashBoardRegistryLabel(serial string) string {
+	digest := sha256.Sum256([]byte(serial))
+	return "board-" + hex.EncodeToString(digest[:6])
+}
+
+func resolveRegistryConflict(ctx context.Context, tx *sql.Tx, serial string, req *boardConflictResolution, now float64) error {
+	var detected float64
+	err := tx.QueryRowContext(ctx, `SELECT detected FROM identity_conflicts WHERE serial=?`, serial).Scan(&detected)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && detected != req.DetectedAt) {
+		return &QueueFailure{409, "冲突记录已变化，请重新识别并确认"}
+	}
+	if err != nil {
+		return err
+	}
+	detail, err := json.Marshal(map[string]any{"reason": strings.TrimSpace(req.Reason), "detected_at": detected})
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+		VALUES(?,?,?,'identity-conflict-resolved',?)`, serial, now, req.Actor, string(detail)); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM identity_conflicts WHERE serial=?`, serial)
+	return err
+}
+
+func upsertBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, error) {
+	old, err := readBoardRegistryRow(ctx, tx, req.Serial)
+	if err != nil {
+		return nil, err
+	}
+	if req.ConflictResolution != nil {
+		if old == nil {
+			return nil, &QueueFailure{409, "档案不存在，无法核实冲突归属"}
+		}
+		if err := resolveRegistryConflict(ctx, tx, req.Serial, req.ConflictResolution, now); err != nil {
+			return nil, err
+		}
+	}
+	label, err := selectBoardRegistryLabel(ctx, tx, req, old)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO boards(serial,label,info,first_seen,last_seen,last_path,last_dev)
+		VALUES(?,?,?,?,?,?,?) ON CONFLICT(serial) DO UPDATE SET label=excluded.label,info=excluded.info,
+		last_seen=excluded.last_seen,last_path=excluded.last_path,last_dev=excluded.last_dev`,
+		req.Serial, label, string(req.Info), now, now, req.Path, req.Device); err != nil {
+		return nil, err
+	}
+	if err := bindBoardConnection(ctx, tx, req.Serial, req.ConnectionID, now); err != nil {
+		return nil, err
+	}
+	return readBoardRegistryRow(ctx, tx, req.Serial)
+}
+
+func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, error) {
+	old, err := readBoardRegistryRow(ctx, tx, req.OldSerial)
+	if err != nil {
+		return nil, err
+	}
+	var occupied, held bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?
+		UNION ALL SELECT 1 FROM identity_conflicts WHERE serial=?),
+		EXISTS(SELECT 1 FROM flash_resource_holds WHERE resource=?)`,
+		req.Serial, req.Serial, "board:"+req.OldSerial).Scan(&occupied, &held); err != nil {
+		return nil, err
+	}
+	type facts struct {
+		Source string `json:"serial_source"`
+		Status string `json:"identity_status"`
+	}
+	var previous, selected facts
+	if old == nil || occupied || json.Unmarshal(old.Info, &previous) != nil || previous.Status != "provisional" ||
+		json.Unmarshal(req.Info, &selected) != nil || selected.Source != "eeprom-onie" || selected.Status != "confirmed" {
+		return nil, &QueueFailure{409, "候选档案或 EEPROM 正式身份不满足自动迁移条件"}
+	}
+	if held {
+		return nil, &QueueFailure{409, "开发板刷机维护占用尚未释放，不能修改身份"}
+	}
+	if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys=ON`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE boards SET serial=?,info=?,last_seen=?,last_path=?,last_dev=?
+		WHERE serial=?`, req.Serial, string(req.Info), now, req.Path, req.Device, req.OldSerial); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO connection_identities(connection_id,serial,identified)
+		SELECT DISTINCT connection_id,serial,? FROM task_targets WHERE serial=?
+		ON CONFLICT(connection_id) DO NOTHING`, now, req.OldSerial); err != nil {
+		return nil, err
+	}
+	// Historical task targets deliberately keep the original serial. Known
+	// live ownership and artifacts follow the same board to the new serial.
+	for _, statement := range []string{
+		"UPDATE sessions SET serial=? WHERE serial=?",
+		"UPDATE events SET serial=? WHERE serial=?",
+		"UPDATE commands SET serial=? WHERE serial=?",
+		"UPDATE connection_identities SET serial=? WHERE serial=?",
+		"UPDATE transfer_artifacts SET serial=? WHERE serial=?",
+	} {
+		if _, err := tx.ExecContext(ctx, statement, req.Serial, req.OldSerial); err != nil {
+			return nil, err
+		}
+	}
+	if err := bindBoardConnection(ctx, tx, req.Serial, req.ConnectionID, now); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+		VALUES(?,?,'service','identity-promoted',?)`, req.Serial, now, req.OldSerial); err != nil {
+		return nil, err
+	}
+	return readBoardRegistryRow(ctx, tx, req.Serial)
+}
+
+func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityRequest) (boardIdentityReply, error) {
+	if err := validateBoardIdentity(req); err != nil {
+		return boardIdentityReply{}, err
+	}
+	return desktopTransaction(ctx, db, func(tx *sql.Tx) (reply boardIdentityReply, err error) {
+		now := desktopJournalTime()
+		switch req.Action {
+		case "bind":
+			reply.Board, err = upsertBoardIdentity(ctx, tx, req, now)
+		case "promote":
+			reply.Board, err = promoteBoardIdentity(ctx, tx, req, now)
+		case "touch":
+			_, err = tx.ExecContext(ctx, `UPDATE boards SET last_seen=? WHERE serial=?`, now, req.Serial)
+			reply.LastSeen = &now
+		case "mark-conflict":
+			_, err = tx.ExecContext(ctx, `INSERT INTO identity_conflicts(serial,detected) VALUES(?,?)
+				ON CONFLICT(serial) DO NOTHING`, req.Serial, now)
+			if err == nil {
+				reply.DetectedAt = new(float64)
+				err = tx.QueryRowContext(ctx, `SELECT detected FROM identity_conflicts WHERE serial=?`, req.Serial).
+					Scan(reply.DetectedAt)
+			}
+		case "record-identification", "record-adb-path":
+			detail := []rune(req.Path)
+			if len(detail) > 2048 {
+				detail = detail[:2048]
+			}
+			actor, event := "service", req.SourceEvent
+			if req.Action == "record-adb-path" {
+				actor, event = "collector", "adb-usb-path"
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+				VALUES(?,?,?,?,?)`, req.Serial, now, actor, event, string(detail))
+			changed := err == nil
+			reply.Changed = &changed
+		}
+		return reply, err
+	})
+}

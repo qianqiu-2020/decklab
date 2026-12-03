@@ -205,7 +205,7 @@ class UsbTopologyTests(unittest.TestCase):
         for changed in (False, True):
             with self.subTest(changed=changed):
                 device = SimpleNamespace(serial='BOARD', connection_id='uart-1', present=True, adb_wiring={})
-                manager = SimpleNamespace(lock=threading.RLock(), store=Mock(has_conflict=lambda serial: False),
+                manager = SimpleNamespace(lock=threading.RLock(), board_registry=Mock(has_conflict=lambda serial: False),
                                           remember_adb_usb_path=Mock())
                 generation = (42, 4, 0x1234, 0x5678)
                 ports = {'2-1.1': generation, '2-1.2': (43, 5, 0x1234, 0x5678)}

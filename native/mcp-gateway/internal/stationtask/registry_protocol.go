@@ -51,6 +51,7 @@ type registryReply struct {
 	*boardLeaseReply
 	BoardMatch *boardRequestMatchReply `json:"-"`
 	Directory  *boardDirectoryReply    `json:"directory,omitempty"`
+	Identity   *boardIdentityReply     `json:"identity,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -73,6 +74,7 @@ type boardRegistryHandlers struct {
 	fence     func(context.Context, string) (bool, error)
 	stopped   func(context.Context, string) (bool, error)
 	directory func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
+	identity  func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -158,6 +160,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			directory: func(ctx context.Context, request boardDirectoryRequest) (boardDirectoryReply, error) {
 				return readBoardDirectory(ctx, conn, request)
 			},
+			identity: func(ctx context.Context, request boardIdentityRequest) (boardIdentityReply, error) {
+				return mutateBoardIdentity(ctx, conn, request)
+			},
 		}
 	}
 	return serveRegistryWithRuntime(ctx, input, output, func(ctx context.Context, query ReceiptQuery) ReceiptReply {
@@ -235,7 +240,8 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			return errRegistryFrame
 		}
 		header, err := parseRegistryHeader(line)
-		if err != nil || header.Sequence <= previous || (len(line) > MaxRegistryRequestBytes && header.Operation != "board-state") {
+		largeBoardFrame := header.Operation == "board-state" || header.Operation == "board-identity"
+		if err != nil || header.Sequence <= previous || (len(line) > MaxRegistryRequestBytes && !largeBoardFrame) {
 			return errRegistryFrame
 		}
 		previous = header.Sequence
@@ -427,6 +433,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			reply.Changed = &changed
 		}
 		return mutationReply(ctx, reply, err)
+	case "board-identity":
+		var req struct {
+			registryHeader
+			boardIdentityRequest
+		}
+		if board == nil || board.identity == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.identity(ctx, req.boardIdentityRequest)
+		if err == nil {
+			reply.Identity = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "board-lease":
 		var req struct {
 			registryHeader
@@ -511,7 +530,7 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 	}
 	frame, err := json.Marshal(packet)
 	if err != nil || len(frame)+1 > MaxReceiptBytes {
-		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil {
+		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil {
 			return errors.New("cannot acknowledge registry transition")
 		}
 		failure := readFailure(503, "task receipt unavailable")

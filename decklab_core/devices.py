@@ -135,7 +135,7 @@ class Manager:
     def remember_adb_usb_path(self, serial, path):
         with self.lock:
             if self.adb_usb_paths.get(serial) != path:
-                self.store.event(serial, 'collector', 'adb-usb-path', path)
+                self.board_registry.record_adb_path(serial, path)
                 self.adb_usb_paths[serial] = path
 
     def refresh_management_targets(self):
@@ -247,20 +247,20 @@ class Manager:
 
     def _select_identity(self, device, info, resolved_serial=''):
         def conflicted(serial):
-            return serial != resolved_serial and self.store.has_conflict(serial)
+            return serial != resolved_serial and self.board_registry.has_conflict(serial)
 
         provisioned = eeprom_serial(info)
-        marker_record = self.store.get(marker_serial(info))
+        marker_record = self.board_registry.get(marker_serial(info))
         known_marker = bool(marker_record and marker_record['info'].get('serial_source') == 'boot-marker')
         # A copied /boot must not redirect an already known hardware identity into another archive.
         if known_marker:
             for candidate in (str(info.get('serial') or '').strip(), hardware_serial(info)):
                 if (candidate != marker_record['serial'] and not conflicted(candidate)
-                        and self.store.get(candidate)):
+                        and self.board_registry.get(candidate)):
                     raise IdentityError('/boot 标记与已有硬件档案冲突，可能复制了其他板子的标记文件')
         return select_identity(info,
             conflicted=conflicted(str(info.get('serial') or '').strip()),
-            known_soc=self.store.get(hardware_serial(info)) is not None,
+            known_soc=self.board_registry.get(hardware_serial(info)) is not None,
             known_marker=known_marker,
             soc_conflicted=conflicted(hardware_serial(info)),
             eeprom_conflicted=conflicted(provisioned))
@@ -276,8 +276,8 @@ class Manager:
     def _association_offer(self, device, info):
         """Offer only an existing conflicted archive, never guess another serial."""
         serial = eeprom_serial(info) or str(info.get('serial') or '').strip()
-        record = self.store.get(serial)
-        if (device.serial or not record or not self.store.has_conflict(serial)
+        record = self.board_registry.get(serial)
+        if (device.serial or not record or not self.board_registry.has_conflict(serial)
                 or not device.present or device.stop.is_set()):
             return None
         device.identity_candidate_serial = serial
@@ -288,15 +288,13 @@ class Manager:
                 return None
         except IdentityError:
             return None
-        with self.store.lock:
-            conflict = self.store.db.execute('SELECT detected FROM identity_conflicts WHERE serial=?',
-                                             (serial,)).fetchone()
-        if conflict is None:
+        detected = self.board_registry.conflict_detected(serial)
+        if detected is None:
             return None
         offer = {'nonce': secrets.token_hex(24), 'serial': serial, 'label': record['label'],
                  'hostname': record['info'].get('hostname', ''), 'last_seen': record['last_seen'],
                  'last_dev': record['last_dev'], 'last_path': record['last_path'],
-                 'detected_at': conflict['detected'], 'expires_at': time.time() + 600,
+                 'detected_at': detected, 'expires_at': time.time() + 600,
                  'connection_id': device.connection_id}
         device.identity_association = {'offer': offer,
                                       'record': json.dumps(record, sort_keys=True)}
@@ -318,12 +316,10 @@ class Manager:
                 or self.devices.get(device.by_path) is not device):
             raise IdentityError('档案关联确认已失效，请重新识别')
         serial = offer['serial']
-        if json.dumps(self.store.get(serial), sort_keys=True) != state['record']:
+        if json.dumps(self.board_registry.get(serial), sort_keys=True) != state['record']:
             raise IdentityError('历史档案已变化，请重新识别并确认')
-        with self.store.lock:
-            conflict = self.store.db.execute('SELECT detected FROM identity_conflicts WHERE serial=?',
-                                             (serial,)).fetchone()
-        if conflict is None or conflict['detected'] != offer['detected_at']:
+        detected = self.board_registry.conflict_detected(serial)
+        if detected != offer['detected_at']:
             raise IdentityError('冲突记录已变化，请重新识别并确认')
         if self._other_identity_online(device, serial):
             raise IdentityError('同一序列号仍在另一个串口在线，拒绝关联历史档案')
@@ -344,7 +340,7 @@ class Manager:
                     raise IdentityConfirmationRequired('该序列号已确认不唯一，请核实后确认关联原档案', offer) from error
                 raise
             serial = selected['serial']
-            established = self.store.get(serial)
+            established = self.board_registry.get(serial)
             if (established and established['info'].get('identity_status') == 'confirmed'
                     and selected.get('serial_source') in ('device-tree', 'soc-sysfs', 'boot-marker')):
                 # A weaker kernel interface must not revoke identity proof recorded
@@ -355,9 +351,9 @@ class Manager:
             if provisioned:
                 aliases = (str(info.get('serial') or '').strip(), hardware_serial(info), marker_serial(info))
                 for alias in aliases:
-                    alias_record = self.store.get(alias) if alias and alias != serial else None
+                    alias_record = self.board_registry.get(alias) if alias and alias != serial else None
                     if (alias_record and alias_record['info'].get('identity_status') == 'provisional'
-                            and not self.store.get(serial)):
+                            and not self.board_registry.get(serial)):
                         # A matching software marker on the same physical attachment is enough
                         # to promote the archive written before EEPROM provisioning.  Other
                         # aliases remain manual: firmware/SoC values can be duplicated or change.
@@ -374,9 +370,9 @@ class Manager:
             device.identity_candidate_serial = serial
             previous = previous_board.connection if previous_board else None
             if previous is not None and previous is not device and previous.present:
-                self.store.mark_conflict(serial)
+                self.board_registry.mark_conflict(serial)
                 raise IdentityError('同一序列号已在另一个串口在线，拒绝合并设备')
-            if self.store.has_conflict(serial) and device.serial != serial and resolution is None:
+            if self.board_registry.has_conflict(serial) and device.serial != serial and resolution is None:
                 offer = self._association_offer(device, info)
                 if offer:
                     raise IdentityConfirmationRequired('该序列号已确认不唯一，请核实后确认关联原档案', offer)
@@ -393,12 +389,12 @@ class Manager:
             device.identity_association = None
             device.identity_candidate_serial = ''
             info.update(selected)
-            self.store.event(serial, 'service', 'identified', device.by_path)
+            self.board_registry.record_identification(serial, 'identified', device.by_path)
 
     def _bind_identity_archive(self, device, selected, previous_board, promotion_record, resolution=None):
         """Commit identity and relocate all live log writers under stable ownership."""
         serial = selected['serial']
-        previous_record = self.store.get(serial)
+        previous_record = self.board_registry.get(serial)
         promoted_board = self.boards.get(promotion_record['serial']) if promotion_record else None
         registries = {device._sessions}
         for board in (previous_board, promoted_board):
@@ -441,14 +437,14 @@ class Manager:
                         staged += stage_logs(pending_dir, target,
                                              'serial-' + device.connection_id + '-')
                     if promotion_record:
-                        record = self.store.promote_eeprom_identity(
+                        record = self.board_registry.promote_eeprom_identity(
                             promotion_record['serial'], selected, device.by_path, device.dev,
                             connection_id=device.connection_id)
                     else:
                         bind_options = {'connection_id': device.connection_id}
                         if resolution is not None:
                             bind_options['conflict_resolution'] = resolution
-                        record = self.store.bind(selected, device.by_path, device.dev, **bind_options)
+                        record = self.board_registry.bind(selected, device.by_path, device.dev, **bind_options)
                     relocation.commit()  # Later cleanup failure cannot revert committed log ownership.
                     board = previous_board or device.board or Board(record)
                     board.update(record)
@@ -469,13 +465,13 @@ class Manager:
             if (device.serial or device.connection_id != connection_id or not device.present
                     or device.stop.is_set() or self.devices.get(device.by_path) is not device):
                 raise IdentityError('串口连接已变化，请重新检测 USB 设备')
-            if self.store.has_conflict(serial):
+            if self.board_registry.has_conflict(serial):
                 raise IdentityError('该序列号存在身份冲突，未自动绑定串口')
             previous_board = self.boards.get(serial)
             previous = previous_board.connection if previous_board else None
             if previous is not None and previous is not device and previous.present:
                 raise IdentityError('该板已有另一个在线串口，未自动绑定')
-            record = self.store.get(serial)
+            record = self.board_registry.get(serial)
             selected = dict(record['info']) if record else {}
             selected['serial'] = serial
             if not (record and record['info'].get('serial_source') in CONFIRMED_IDENTITY_SOURCES):
@@ -487,7 +483,7 @@ class Manager:
             device.identity_association = None
             device.identity_candidate_serial = ''
             device.identity_error = ''
-            self.store.event(serial, 'service', 'identified-usb-link', device.by_path)
+            self.board_registry.record_identification(serial, 'identified-usb-link', device.by_path)
             return board
 
     def rename(self, device, label, connection_id=None, expected_serial=None):
