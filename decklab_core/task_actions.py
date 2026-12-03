@@ -5,11 +5,17 @@ from .actions import DeviceActions, validate_identify_request
 from .results import response
 from .api_contract import BASE_TASK_KINDS
 from .board_links import task_handler
-from .tasks import BOARD_COMMAND_TASK_KINDS, BOARD_CONTROL_TASK_KINDS, FILE_TRANSFER_TASK_KINDS, TaskCancelled, TaskError
+from .tasks import (BOARD_COMMAND_TASK_KINDS, BOARD_CONTROL_TASK_KINDS, FILE_TRANSFER_TASK_KINDS,
+                    TERMINAL_OPEN_TASK_KINDS, RegistryUnavailable, TaskCancelled, TaskError)
 from .transactions import transactions_for, TransactionError
 from .transfer_tasks import TransferCopy, TransferFile
 from .file_transfer import TransferError
 from .hardware import ACTIONS, HardwareOperation
+
+
+def _adb_recovery_uncertain(context):
+    phases = {step['phase'] for step in context._stages}
+    return ('restarting-adbd-over-serial' in phases and 'adbd-restart-acknowledged' not in phases)
 
 
 class TaskActions:
@@ -36,7 +42,7 @@ class TaskActions:
             kind = payload.get('kind')
             reader = self._receipt_reader()
             transfer = kind in FILE_TRANSFER_TASK_KINDS
-            native_control = False
+            native_control = native_terminal = False
             if reader is not None:
                 writer = getattr(self.tasks, 'registry_owner', None)
                 board_task = kind in BOARD_COMMAND_TASK_KINDS and getattr(writer, 'supports_board', False)
@@ -52,7 +58,9 @@ class TaskActions:
                 if storage_workspace and actor != 'web':
                     raise TaskError('USB storage inspection requires the web owner', 403)
                 native_control = kind in BOARD_CONTROL_TASK_KINDS and getattr(writer, 'supports_board', False)
+                native_terminal = kind in TERMINAL_OPEN_TASK_KINDS and getattr(writer, 'supports_board', False)
                 if reader is not writer or not (board_task or storage_workspace or ordinary_flash or native_control
+                                                 or native_terminal
                                                  or transfer and getattr(writer, 'supports_transfer', False)):
                     raise TaskError('task creation is unavailable with this registry owner', 503)
             if not isinstance(kind, str) or kind not in self.kinds:
@@ -75,7 +83,7 @@ class TaskActions:
                 return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
             self.tasks._check_actor(actor)
             request_id, input_digest = payload.get('request_id'), None
-            if native_control and request_id is None and payload.get('resolve_flash_target') is not True:
+            if request_id is None and (native_terminal or native_control and payload.get('resolve_flash_target') is not True):
                 request_id = secrets.token_hex(16)
             recovery_boot = None
             if 'recover_from' in payload:
@@ -106,7 +114,8 @@ class TaskActions:
                             if key not in ('request_id', 'actor', 'client_id', 'key', 'to_key')}
                 store = self.tasks.transfer_store if transfer else self.tasks.store
                 input_digest = store.request_digest(document)
-                previous = store.find_request(actor, request_id, input_digest)
+                request_kind = {'kind': kind} if native_terminal else {}
+                previous = store.find_request(actor, request_id, input_digest, **request_kind)
                 if previous is not None:
                     return response(202, {'ok': True, 'task': self.tasks.store.get(previous)})
             submission = dict(request_id=request_id, input_digest=input_digest, tracks_outcome=True)
@@ -127,6 +136,9 @@ class TaskActions:
                 raise TaskError('device connection changed', 409)
             if hardware and not source_serial:
                 raise TaskError('hardware operations require an identified board serial', 409)
+            if native_terminal and (not source_serial or payload.get('serial') != source_serial
+                                    or device.board is None or device.board.connection is not device):
+                raise TaskError('终端会话需要已识别且在线的原板卡', 409)
             transactions = transactions_for(device)
             channel = 'serial'
             if kind in ('file-upload', 'file-download'):
@@ -219,15 +231,32 @@ class TaskActions:
                 with device.sessions_lock:
                     existing_sessions = set(device.ssh_sessions)
                 try:
-                    with transactions.task_scope(context.cancelled, connection, stop):
+                    with transactions.task_scope(context.cancelled, connection, stop,
+                                                 task_id=context.id if native_terminal else None):
                         context.issued()
                         if recovery_boot:
                             action_options['recovery_boot'] = recovery_boot
                         result = DeviceActions(self.manager).execute(kind, request, device, actor, **action_options)
                 except TransactionError:
+                    if native_terminal and not _adb_recovery_uncertain(context):
+                        context.store.confirm_stopped(context.id)
                     context.check()
                     raise
                 if result.status >= 400 or not result.payload.get('ok'):
+                    if native_terminal:
+                        code = result.payload.get('code')
+                        if code == 'registry-unavailable':
+                            raise RegistryUnavailable()
+                        fields = {}
+                        if code == 'adb-recovery-not-issued' or not _adb_recovery_uncertain(context):
+                            fields['cleanup_confirmed'] = True
+                        if code == 'adb-recovery-not-issued':
+                            fields['code'] = code
+                        if kind == 'ssh-connect' and code in ('ssh-authentication-failed', 'ssh-credentials-required'):
+                            user = result.payload.get('ssh_user')
+                            fields.update(code=code, ssh_user=user if isinstance(user, str) and len(user) <= 128 else '')
+                        if fields:
+                            context.store.update(context.id, result=fields)
                     context.check()
                     confirmation = result.payload.get('identity_confirmation')
                     if (kind == 'identify' and actor == 'web' and isinstance(confirmation, dict)
@@ -240,7 +269,7 @@ class TaskActions:
                             'code': 'identity-confirmation-required',
                             'identity_confirmation': {key: confirmation[key] for key in fields
                                                       if key in confirmation}})
-                    elif (kind == 'ssh-connect'
+                    elif (not native_terminal and kind == 'ssh-connect'
                             and result.payload.get('code') == 'ssh-authentication-failed'):
                         # Failed authentication is actionable after a page refresh.
                         # Keep the account name, never request credentials or raw output.
@@ -249,10 +278,13 @@ class TaskActions:
                             'code': 'ssh-authentication-failed',
                             'ssh_user': user if isinstance(user, str) and len(user) <= 128 else ''})
                     raise TaskError(result.payload.get('error', 'operation failed'), result.status)
-                if kind in ('ssh-connect', 'adb-connect') and context.cancelled.is_set():
+                if kind in TERMINAL_OPEN_TASK_KINDS and context.cancelled.is_set():
                     sid = result.payload.get('sid', '')
                     if sid not in existing_sessions:
+                        session = device.get_session(sid) if native_terminal else None
                         device.close_session(sid)
+                        if native_terminal and getattr(session, 'archive_close_confirmed', None) is not False:
+                            context.store.confirm_stopped(context.id)
                         raise TaskCancelled('terminal connection cancelled')
                 # Only operation metadata; no raw probe dumps, credentials or file contents.
                 output = {key: value for key, value in result.payload.items() if key in (
@@ -266,10 +298,14 @@ class TaskActions:
                     context.stage('probe-finished' if kind == 'identify' else 'session-ready', done=1, total=1)
                 else:
                     self.tasks.store.update(context.id, progress={'done': 1, 'total': 1, 'phase': kind})
-                context.mark_outcome('observed' if kind in ('identify', 'ssh-connect', 'adb-connect') else 'acknowledged')
+                if not native_terminal:
+                    context.mark_outcome('observed' if kind in ('identify', *TERMINAL_OPEN_TASK_KINDS) else 'acknowledged')
                 return output
-            task = self.tasks.start(kind, actor, client, [
-                {'serial': source_serial, 'connection_id': connection}], run, **submission)
+            if native_terminal:
+                task = self.tasks.start_board(kind, actor, client, source_serial, run, connection_id=connection, **submission)
+            else:
+                task = self.tasks.start(kind, actor, client, [
+                    {'serial': source_serial, 'connection_id': connection}], run, **submission)
             return response(202, {'ok': True, 'task': task})
         except (TaskError, TransactionError, TransferError, ValueError) as error:
             return response(getattr(error, 'status', 400), {'ok': False, 'error': str(error)})

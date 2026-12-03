@@ -9,11 +9,25 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from decklab_core.adb_session import ADBD_DIAGNOSTIC, AdbSession, connect, packet, read_exact, recover_transport, usb_endpoints
+from decklab_core.adb_session import (ADBD_DIAGNOSTIC, AdbRecoveryNotIssued, AdbSession, connect, open_terminal,
+                                     packet, read_exact, recover_transport, usb_endpoints)
 from decklab_core.board_cases import AdbTransportUnavailable
 
 
 class AdbDiagnosisTests(unittest.TestCase):
+    def test_recovery_refusal_is_explicit_and_does_not_wait_for_usb(self):
+        device = SimpleNamespace(console=Mock())
+        device.console.run_idle_command.return_value = True, 'recovery=not-issued\n'
+        boot = '12345678-1234-1234-1234-1234567890ab'
+        resolve = Mock()
+        with self.assertRaises(AdbRecoveryNotIssued):
+            recover_transport(device, 'connection', 'fixture', boot, resolve, Mock(), Mock())
+        resolve.assert_not_called()
+        with patch('decklab_core.adb_session.connect', side_effect=AdbRecoveryNotIssued('fixture refusal')):
+            result = open_terminal(None, device, {}, 'web', recovery_boot=boot)
+        self.assertEqual(result.status, 409)
+        self.assertEqual(result.payload['code'], 'adb-recovery-not-issued')
+
     def test_recovery_sends_one_restart_then_waits_for_the_original_boot(self):
         device = SimpleNamespace(console=Mock())
         device.console.run_idle_command.return_value = True, 'recovery=acknowledged\n'

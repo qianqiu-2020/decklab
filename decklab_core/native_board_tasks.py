@@ -6,7 +6,7 @@ from .agent_grants import GrantRevoked
 from .board_maintenance import check_local_attachment
 from .board_ownership import BoardInputOwnership
 from .native_desktop_tasks import NativeDesktopTaskStore
-from .tasks import BOARD_CONTROL_TASK_KINDS, RegistryUnavailable, TASK_ID, TaskError
+from .tasks import BOARD_CONTROL_TASK_KINDS, TERMINAL_OPEN_TASK_KINDS, RegistryUnavailable, TASK_ID, TaskError
 from .transactions import TransactionError
 
 
@@ -160,8 +160,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
         super().__init__(owner)
         self.ownership = None
 
-    def find_request(self, actor, request_id, input_digest):
-        return self.owner.match_board_request(actor, request_id, input_digest)
+    def find_request(self, actor, request_id, input_digest, *, kind=None):
+        return self.owner.match_board_request(actor, request_id, input_digest, kind=kind)
 
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
                      request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
@@ -173,7 +173,7 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             if len(resources) != 1 or not resources[0].startswith('board-test-usb:'):
                 raise TaskError('native board command requires one verified USB connection')
             port = resources[0].removeprefix('board-test-usb:')
-        elif kind not in ('serial-command', 'ssh-command', *BOARD_CONTROL_TASK_KINDS) or resources:
+        elif kind not in ('serial-command', 'ssh-command', *BOARD_CONTROL_TASK_KINDS, *TERMINAL_OPEN_TASK_KINDS) or resources:
             raise TaskError('native serial task requires the board resource')
         if slot_control is None:
             check_local_attachment(self.ownership.manager, serial, actor, client_id)
@@ -245,6 +245,29 @@ class NativeControlTaskStore(NativeDesktopTaskStore):
         if event == 'issue':
             document['proof'] = self.board_store.ownership.proof()
         return self.owner.board_state(task_id, event, control=True,
+                                      **{key: value for key, value in document.items() if value is not None})
+
+
+class NativeTerminalOpenTaskStore(NativeDesktopTaskStore):
+    def __init__(self, owner, board_store):
+        super().__init__(owner)
+        self.ownership = board_store.ownership
+
+    def update(self, task_id, *, progress=None, result=None):
+        return self._state(task_id, 'update', progress=progress, result=result)
+
+    def confirm_stopped(self, task_id):
+        return self.update(task_id, result={'cleanup_confirmed': True})
+
+    def advance(self, task_id, event, *, result=None, error='', cancelled=False, entered=False):
+        # The Go journal derives the failure from bounded stages and codes.
+        # Adapter exceptions can contain diagnostic values that are private.
+        return self._state(task_id, event, result=result, cancelled=cancelled, entered=entered)
+
+    def _state(self, task_id, event, **document):
+        if event == 'issue':
+            document['proof'] = self.ownership.proof()
+        return self.owner.board_state(task_id, event, terminal_open=True,
                                       **{key: value for key, value in document.items() if value is not None})
 
 

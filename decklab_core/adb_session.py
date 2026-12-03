@@ -23,6 +23,10 @@ from .tasks import RegistryUnavailable
 from .terminal_backend import control_session
 
 
+class AdbRecoveryNotIssued(ConnectionError):
+    """The original board rejected the restart before invoking its service."""
+
+
 # Return only fixed observations. Journal lines can contain board-specific data.
 ADBD_DIAGNOSTIC = r"""(
 unit=$(systemctl show --no-pager -p LoadState -p ActiveState -p SubState adbd.service 2>/dev/null)
@@ -88,8 +92,8 @@ def recover_transport(device, connection, serial, boot, resolve, check, stage):
                + 'systemctl --no-block restart adbd.service && echo recovery=acknowledged\n)')
     ok, output = device.console.run_idle_command(command, expected_connection=connection)
     check()
-    if 'recovery=not-issued' in output.splitlines():
-        raise ConnectionError('板卡身份、启动编号、串口权限或 adbd 状态未通过核对，请重新诊断。')
+    if ok and 'recovery=not-issued' in output.splitlines():
+        raise AdbRecoveryNotIssued('板卡身份、启动编号、串口权限或 adbd 状态未通过核对，请重新诊断。')
     stage('adbd-restart-acknowledged' if ok and 'recovery=acknowledged' in output.splitlines()
           else 'adbd-restart-unconfirmed')
     stage('waiting-adb-recovery')
@@ -301,6 +305,8 @@ def open_terminal(manager, device, payload, actor, *, on_stage=None, recovery_bo
         options['recovery_boot'] = recovery_boot
     try:
         session = connect(manager, device, payload, actor, **options)
+    except AdbRecoveryNotIssued as error:
+        return response(409, {'ok': False, 'code': 'adb-recovery-not-issued', 'error': str(error)})
     except (ConnectionError, IdentityError) as error:
         return response(409, {'ok': False, 'error': str(error)})
     except RegistryUnavailable:

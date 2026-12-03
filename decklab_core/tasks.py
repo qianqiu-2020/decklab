@@ -24,6 +24,7 @@ from .api_contract import FILE_TRANSFER_CHANNELS, OUTCOMES
 _OUTCOME_FIELD = '_task_outcome'
 FILE_TRANSFER_TASK_KINDS = ('file-copy', 'file-upload', 'file-download')
 BOARD_COMMAND_TASK_KINDS = ('adb-command', 'ssh-command', 'serial-command')
+TERMINAL_OPEN_TASK_KINDS = ('ssh-connect', 'adb-connect')
 BOARD_CONTROL_TASK_KINDS = ('hardware-reset', 'hardware-power-on', 'hardware-power-off',
                             'hardware-enter-download', 'hardware-flash')
 TASK_ID = re.compile(r'[0-9a-f]{24}')
@@ -1131,7 +1132,9 @@ class TaskManager:
         native = self.registry_owner is not None
         control = kind in BOARD_CONTROL_TASK_KINDS
         shell_case = kind == 'board-test' and case_run is not None
-        if native and (not self.registry_owner.supports_board or (kind not in BOARD_COMMAND_TASK_KINDS and not control and not shell_case)
+        terminal_open = kind in TERMINAL_OPEN_TASK_KINDS
+        if native and (not self.registry_owner.supports_board
+                       or (kind not in BOARD_COMMAND_TASK_KINDS and not control and not shell_case and not terminal_open)
                        or target_id is not None or target_generation is not None or not tracks_outcome):
             raise TaskError('board task kind is not supported by the native registry runtime', 503)
         if not callable(run) or (not native and maintenance is None):
@@ -1147,6 +1150,9 @@ class TaskManager:
                 elif shell_case:
                     from .native_board_tasks import NativeShellCaseTaskStore
                     context_store = NativeShellCaseTaskStore(self.registry_owner, self.store)
+                elif terminal_open:
+                    from .native_board_tasks import NativeTerminalOpenTaskStore
+                    context_store = NativeTerminalOpenTaskStore(self.registry_owner, self.store)
                 native_fields = {'case_run': case_run} if shell_case else {}
                 if slot_control is not None:
                     native_fields['slot_control'] = slot_control
