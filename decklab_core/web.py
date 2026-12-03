@@ -682,7 +682,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',
-                    '/api/device-preferences', '/api/probe-settings', '/api/control-slots'):
+                    '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/switch-mode'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -716,6 +716,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(error.status, {'ok': False, 'code': 'registry-unavailable', 'error': str(error)})
 
     def _post_payload(self, route, payload):
+        if route == '/api/switch-mode' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
+                                             or payload.get('actor', 'web') != 'web'):
+            return self._json(403, {'error': '只有主访问身份可以准备换板'})
         if route == '/api/label' and self.headers.get('X-DeckLab-Actor', 'web') != 'web':
             return self._json(403, {'error': '只有主访问凭证可以修改设备标签'})
         if route == '/api/control-slots':

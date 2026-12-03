@@ -222,6 +222,14 @@ func bindBoardConnection(ctx context.Context, tx *sql.Tx, serial string, connect
 	if connectionID == nil {
 		return nil
 	}
+	var retired bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events
+		WHERE action='serial-attachment-retired' AND detail=?)`, *connectionID).Scan(&retired); err != nil {
+		return err
+	}
+	if retired {
+		return boardSwitchStale
+	}
 	var original string
 	err := tx.QueryRowContext(ctx, `SELECT serial FROM connection_identities WHERE connection_id=?`,
 		*connectionID).Scan(&original)
@@ -480,6 +488,9 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			err = saveArchiveAlias(ctx, tx, req.Serial, *req.ArchiveAlias)
 			changed := err == nil
 			reply.Changed = &changed
+		}
+		if err == nil && (req.Action == "bind" || req.Action == "promote" || req.Action == "bind-slot-control") {
+			err = clearPendingBoardSwitch(ctx, tx, req, now)
 		}
 		return reply, err
 	})

@@ -313,12 +313,12 @@ class Device:
         os.makedirs(path, exist_ok=True)
         return path
 
-    def detach_identity(self):
+    def detach_identity(self, connection_id=None, line_ending=None):
         """Start a new logical connection on the same UART before a physical board swap."""
         self.visibility.finish(self.visibility.token, discard=True)
         self.record = None
-        self.newline = self.profile.line_ending
-        self.connection_id = secrets.token_hex(12)
+        self.newline = self.profile.line_ending if line_ending is None else line_ending
+        self.connection_id = connection_id or secrets.token_hex(12)
         self.adb_wiring = {}
         self.log.clear_preview()
         self.terminal.screen.close()

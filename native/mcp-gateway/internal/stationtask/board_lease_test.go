@@ -81,7 +81,6 @@ func boardLeaseFixture(t *testing.T) (*sql.Conn, boardLeaseRequest) {
 	conn, board := desktopFixture(t)
 	for _, stmt := range []string{
 		"CREATE TABLE board_input_owners(serial PRIMARY KEY REFERENCES boards(serial),id,actor,client_id,generation,token_hash,state,expires,updated)",
-		"CREATE TABLE events(serial,ts,actor,action,detail)",
 		"CREATE TABLE task_board_targets(task_id REFERENCES tasks(id),serial REFERENCES boards(serial),PRIMARY KEY(task_id,serial))",
 		"CREATE TABLE flash_targets(id PRIMARY KEY,serial REFERENCES boards(serial))",
 		"CREATE TABLE task_flash_targets(task_id REFERENCES tasks(id),target_id REFERENCES flash_targets(id),PRIMARY KEY(task_id,target_id))",

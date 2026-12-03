@@ -535,8 +535,11 @@ class Manager:
                 device.record = self.store.rename(device.serial, label)
             return device.key
 
-    def prepare_switch(self, device, actor='web'):
+    def prepare_switch(self, device, actor='web', *, serial=None, connection_id=None, client_id=''):
         """Detach the board's UART, flash USB and control slot for replacement."""
+        owner = getattr(self.tasks, 'registry_owner', None)
+        if owner is not None and owner.supports_board:
+            return self._prepare_native_switch(owner, device, actor, serial, connection_id, client_id)
         if device.file_transfer.active:
             raise IdentityError('串口文件传输中，请完成或取消后再换板')
         if not device.operation_lock.acquire(blocking=False):
@@ -571,6 +574,61 @@ class Manager:
                 return device.key
         finally:
             device.operation_lock.release()
+
+    def _prepare_native_switch(self, owner, device, actor, serial, connection_id, client_id):
+        from contextlib import nullcontext
+        from .board_maintenance import check_local_attachment
+        if actor != 'web':
+            raise TaskError('只有主访问身份可以准备换板', 403)
+        if not serial or not connection_id:
+            raise TaskError('请选择当前板号和串口连接', 409)
+        check_local_attachment(self, serial, actor, client_id)
+        if not device.operation_lock.acquire(blocking=False):
+            raise TaskError('已有控制台操作在进行中，稍后再进入换板模式', 423)
+        sessions = []
+        try:
+            discovery = getattr(self, 'flash_discovery', None)
+            with (discovery.lock if discovery else nullcontext()), self.lock, self.control_slots.lock:
+                board = self.boards.get(serial)
+                if (board is None or board.connection is not device or not device.present or device.stop.is_set()
+                        or device.serial != serial or device.connection_id != connection_id
+                        or self.devices.get(device.by_path) is not device):
+                    raise TaskError('板卡身份或连接已变化，请重新打开', 409)
+                if device.file_transfer.active or serial in self.control_slots.in_use:
+                    raise TaskError('板卡还有操作进行中，请结束后再换板', 423)
+                deadline = time.monotonic() + 15 * 60
+                pending = secrets.token_hex(12)
+                line_ending = self.profiles.resolve('', device.by_path).line_ending
+                fields = {'serial': serial, 'path': device.by_path, 'connection_id': connection_id,
+                          'pending_connection_id': pending}
+
+                def clear_control():
+                    return self.control_slots.unbind(serial, restore_on_rejection=True)
+
+                def apply(saved):
+                    device.close_log()
+                    sessions.extend(board.sessions.sessions.values())
+                    board.sessions.sessions.clear()
+                    board.record['last_seen'] = saved['switched_at']
+                    board.detach(device)
+                    board.history = None
+                    device.detach_identity(pending, line_ending)
+                    self.adb_usb_paths.pop(serial, None)
+                    self._flash_presence.pop(serial, None)
+                    self.handoff.pop(device.by_path, None)
+                    self.armed_paths[device.by_path] = deadline
+                    device.auto_identify = True
+                    device.auto_identify_until = deadline
+
+                with board.sessions.lock, device.log_lock:
+                    if board.sessions.pending:
+                        raise TaskError('终端会话正在建立，请稍后再换板', 423)
+                    owner.switch_attachment(fields, clear_control, apply)
+        finally:
+            device.operation_lock.release()
+            for session in sessions:
+                session.close()
+        return device.key
 
     def disarm(self, by_path):
         with self.lock:
@@ -683,9 +741,21 @@ class Manager:
                     with self.lock:
                         previous = existing.get(key)
                         armed = self.armed_paths.get(key, 0) >= time.monotonic()
-                        record, entry = self._attachment_archive(gateway, key, previous, dev, identity, armed)
-                        board = self.boards.get(record['serial']) if record else None
                         registry = self.board_registry
+                        if self.tasks is not None and self.tasks.registry_owner is not None:
+                            pending_since = registry.switch_pending(key)
+                        else:
+                            pending_since = None
+                        if pending_since is None:
+                            record, entry = self._attachment_archive(gateway, key, previous, dev, identity, armed)
+                        else:
+                            record = entry = None
+                            self.handoff.pop(key, None)
+                            remaining = pending_since + 15 * 60 - time.time()
+                            if remaining > 0:
+                                self.armed_paths[key] = time.monotonic() + remaining
+                                armed = True
+                        board = self.boards.get(record['serial']) if record else None
                         d = Device(key, dev, self if registry is not None else None, record, board=board)
                         if record and self.tasks is not None and self.tasks.registry_owner is not None:
                             try:

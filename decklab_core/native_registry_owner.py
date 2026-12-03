@@ -116,7 +116,7 @@ class NativeRegistryOwner:
         self._proc = self._thread = None
         self._closed = False
         self._sequence = 0
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._requests = queue.Queue(maxsize=1)
         self._responses = queue.Queue(maxsize=1)
 
@@ -342,6 +342,12 @@ class NativeRegistryOwner:
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
+                if operation == 'board-switch':
+                    detail = reply.get('detail')
+                    if status in (400, 409, 423) and isinstance(detail, str) and detail:
+                        raise TaskError(detail, status)
+                    if status == 503 and detail == 'board replacement registry transaction rolled back':
+                        raise TaskError('换板记录未保存，请刷新后重试', 503)
                 if operation == 'check-control-wiring' and status in (400, 409, 423):
                     detail = reply.get('detail')
                     if isinstance(detail, str) and detail:
@@ -553,6 +559,34 @@ class NativeRegistryOwner:
         if not isinstance(reply, dict):
             raise _unavailable()
         return reply
+
+    def switch_attachment(self, fields, prepare, installed):
+        self._require_board_runtime()
+
+        def commit(reply):
+            if reply.get('board_switch') != {'checked': True}:
+                raise _unavailable()
+            # Hold one admission window while committing the existing hardware
+            # settings file and its subsequent private registry change.
+            restore = prepare()
+            try:
+                saved = self._call('board-switch', dict(fields, action='apply'), mutates=True).get('board_switch')
+            except RegistryOutcomeUnknown:
+                # A committed replacement must never regain its old control slot.
+                raise
+            except TaskError:
+                if restore is not None:
+                    try:
+                        restore()
+                    except (OSError, ValueError) as error:
+                        raise TaskError('换板未完成且控制槽位配置未能恢复，请重新核对工位接线', 503) from error
+                raise
+            if (not isinstance(saved, dict) or saved.get('pending_connection_id') != fields['pending_connection_id']
+                    or type(saved.get('switched_at')) not in (float, int)):
+                raise RegistryOutcomeUnknown(None, 'board-switch')
+            installed(saved)
+
+        return self._call('board-switch', dict(fields, action='check'), consume=commit)
 
     def commit_control_wiring(self, targets, slots, commit):
         self._require_board_runtime()

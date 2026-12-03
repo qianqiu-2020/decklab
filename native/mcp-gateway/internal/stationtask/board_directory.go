@@ -43,11 +43,12 @@ type boardArchiveAlias struct {
 }
 
 type boardDirectoryReply struct {
-	Snapshot *boardDirectorySnapshot `json:"snapshot,omitempty"`
-	Record   *boardDirectoryRecord   `json:"record,omitempty"`
-	Label    *string                 `json:"label,omitempty"`
-	Aliases  *[]boardArchiveAlias    `json:"aliases,omitempty"`
-	Probe    json.RawMessage         `json:"probe,omitempty"`
+	SwitchPending *float64                `json:"switch_pending,omitempty"`
+	Snapshot      *boardDirectorySnapshot `json:"snapshot,omitempty"`
+	Record        *boardDirectoryRecord   `json:"record,omitempty"`
+	Label         *string                 `json:"label,omitempty"`
+	Aliases       *[]boardArchiveAlias    `json:"aliases,omitempty"`
+	Probe         json.RawMessage         `json:"probe,omitempty"`
 }
 
 const directoryColumns = "b.serial,b.label,b.info,b.first_seen,b.last_seen,b.last_path,b.last_dev"
@@ -170,6 +171,9 @@ func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirect
 	case request.Action == "archive-aliases" && validDirectoryKey(request.Serial) && request.Port == nil:
 		aliases, err := lookupArchiveAliases(ctx, conn, *request.Serial)
 		return boardDirectoryReply{Aliases: aliases}, err
+	case request.Action == "switch-pending" && request.Serial == nil && validDirectoryKey(request.Port):
+		when, err := readPendingBoardSwitch(ctx, conn, *request.Port)
+		return boardDirectoryReply{SwitchPending: when}, err
 	case request.Action == "attachment" && request.Serial == nil && validDirectoryKey(request.Port):
 		label := ""
 		err := conn.QueryRowContext(ctx, "SELECT label FROM attachment_labels WHERE port=?", *request.Port).Scan(&label)

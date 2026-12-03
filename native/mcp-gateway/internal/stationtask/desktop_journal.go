@@ -122,7 +122,8 @@ func validateDesktopAdmission(a desktopAdmission) error {
 const desktopBoundConnection = `
 	SELECT 1 FROM connection_identities AS c JOIN boards AS b ON b.serial=c.serial
 	WHERE c.connection_id=? AND c.serial=?
-	AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=c.serial)`
+	AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=c.serial)
+	AND NOT EXISTS (SELECT 1 FROM events WHERE serial=c.serial AND action='serial-attachment-retired' AND detail=c.connection_id)`
 
 func desktopValidateTarget(ctx context.Context, tx *sql.Tx, connection, serial string) error {
 	var bound int

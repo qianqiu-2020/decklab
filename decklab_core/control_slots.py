@@ -92,7 +92,7 @@ class ControlSlots:
             activate(saved['revision'])
         return saved['revision']
 
-    def unbind(self, serial):
+    def unbind(self, serial, *, restore_on_rejection=False):
         """An explicit board change empties the old board's control slot."""
         with self.lock:
             book = self.manager.hardware
@@ -110,7 +110,9 @@ class ControlSlots:
             for c in edited['home_assistant'].values():
                 for key in [key for key, slot in c['slots'].items() if slot['serial'] == serial]:
                     del c['slots'][key]
-            self._apply(edited, snapshot['revision'])
+            revision = self._apply(edited, snapshot['revision'])
+            if restore_on_rejection:
+                return lambda: self._apply(book.document, revision)
 
     def _online(self, serial):
         board = self.manager.boards.get(serial)

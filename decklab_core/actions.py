@@ -212,11 +212,18 @@ class DeviceActions:
         if action == 'switch-mode':
             try:
                 old_serial = d.serial
-                key = self.manager.prepare_switch(d, actor)
+                key = self.manager.prepare_switch(d, actor, serial=payload.get('serial'),
+                                                  connection_id=payload.get('connection_id'),
+                                                  client_id=payload.get('client_id', ''))
                 return response(200, {'ok': True, 'device_key': key, 'serial': '',
                                         'old_serial': old_serial, 'connection_id': d.connection_id})
-            except IdentityError as error:
-                return response(409, {'ok': False, 'error': str(error)})
+            except RegistryOutcomeUnknown:
+                return response(503, {'ok': False, 'error': '换板结果未确认，请刷新设备列表核对原板卡和接线',
+                                      'code': 'board-switch-outcome-unknown'})
+            except ValueError as error:
+                return response(getattr(error, 'status', 409), {'ok': False, 'error': str(error)})
+            except OSError:
+                return response(503, {'ok': False, 'error': '换板配置保存未确认，请重新读取原板卡状态'})
 
         if action.startswith('file-transfer/'):
             from .transfer_tasks import record_transfer_activity

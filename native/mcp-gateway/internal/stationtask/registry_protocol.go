@@ -47,9 +47,10 @@ type registryMutation struct {
 }
 
 type registryReply struct {
-	WiringChecked bool   `json:"wiring_checked,omitempty"`
-	Version       int    `json:"version"`
-	Sequence      uint64 `json:"sequence"`
+	BoardSwitch   *boardSwitchReply `json:"board_switch,omitempty"`
+	WiringChecked bool              `json:"wiring_checked,omitempty"`
+	Version       int               `json:"version"`
+	Sequence      uint64            `json:"sequence"`
 	ReceiptReply
 	Changed          *bool  `json:"changed,omitempty"`
 	TaskID           string `json:"task_id,omitempty"`
@@ -93,6 +94,7 @@ type desktopRegistryHandlers struct {
 }
 
 type boardRegistryHandlers struct {
+	switchBoard     func(context.Context, boardSwitchRequest) (boardSwitchReply, error)
 	accept          func(context.Context, boardAdmission) (desktopAdmissionResult, error)
 	change          func(context.Context, boardTransition) (bool, error)
 	lease           func(context.Context, boardLeaseRequest) (boardLeaseReply, error)
@@ -194,6 +196,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 	var board *boardRegistryHandlers
 	if boardEnabled {
 		board = &boardRegistryHandlers{
+			switchBoard: func(ctx context.Context, request boardSwitchRequest) (boardSwitchReply, error) {
+				return boardSwitch(ctx, conn, request)
+			},
 			titanxEvidence: func(ctx context.Context, request titanxEvidenceRequest) (titanxEvidenceReply, error) {
 				return readTitanxEvidence(ctx, conn, request)
 			},
@@ -775,6 +780,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		changed, err := board.change(ctx, req.boardTransition)
 		if err == nil {
 			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
+	case "board-switch":
+		var req struct {
+			registryHeader
+			boardSwitchRequest
+		}
+		if board == nil || board.switchBoard == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.switchBoard(ctx, req.boardSwitchRequest)
+		if err == nil {
+			reply.BoardSwitch = &result
 		}
 		return mutationReply(ctx, reply, err)
 	case "board-identity":

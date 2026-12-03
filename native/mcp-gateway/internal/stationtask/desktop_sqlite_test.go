@@ -29,6 +29,7 @@ func desktopFixture(t *testing.T) (*sql.Conn, desktopAdmission) {
 		"CREATE TABLE boards(serial TEXT PRIMARY KEY)",
 		"CREATE TABLE connection_identities(connection_id TEXT PRIMARY KEY,serial TEXT NOT NULL REFERENCES boards(serial))",
 		"CREATE TABLE identity_conflicts(serial TEXT PRIMARY KEY)",
+		"CREATE TABLE events(id INTEGER PRIMARY KEY,serial,ts,actor,action,detail)",
 		"CREATE TABLE tasks(id TEXT PRIMARY KEY,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested)",
 		"CREATE TABLE task_targets(task_id REFERENCES tasks(id),serial,connection_id,PRIMARY KEY(task_id,serial,connection_id))",
 		"CREATE TABLE flash_requests(actor,request_id,input_digest,task_id REFERENCES tasks(id),PRIMARY KEY(actor,request_id))",

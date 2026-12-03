@@ -68,6 +68,12 @@ class NativeBoardCatalogue:
     def attach_connection(self, serial, connection_id):
         self._record('attach-connection', serial=serial, connection_id=connection_id)
 
+    def switch_pending(self, port):
+        when = self.owner.board_directory('switch-pending', port=port).get('switch_pending')
+        if when is not None and type(when) not in (float, int):
+            raise RegistryUnavailable()
+        return when
+
     def get_probe_settings(self, port):
         if not port:
             return None
