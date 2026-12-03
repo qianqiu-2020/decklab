@@ -84,6 +84,7 @@
   #b-share{padding:3px 9px;font-size:11px;color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}
   #b-agent-share-all{padding:3px 9px;font-size:11px;color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}
   #share-status{font-size:11px;color:var(--ink-3)}
+  #share-link-copy{display:block;width:min(320px,70vw);max-width:100%;margin-top:4px;font:12px var(--font-mono)}
   .agent-share-dialog{width:min(760px,calc(100vw - 28px));max-height:calc(100dvh - 28px);overflow:auto;
     color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:16px;
     padding:22px;box-shadow:0 24px 80px rgba(0,0,0,.28)}

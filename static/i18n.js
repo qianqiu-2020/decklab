@@ -1324,6 +1324,7 @@
     '已生成；请点击“再次复制”或手动复制下方文本': 'Generated; click Copy again or copy the text below',
     '请手动复制选中的接入文本': 'Copy the selected instructions manually', '服务地址应为 http(s)://上位机:端口': 'Use http(s)://host:port',
     '链接已复制，24 小时有效': 'Link copied; valid for 24 hours', '链接已生成，24 小时有效': 'Link generated; valid for 24 hours',
+    '链接已复制 · 有效期至 ': 'Link copied · expires ', '链接已生成 · 有效期至 ': 'Link generated · expires ',
     '当前服务为开放模式；此令牌约束使用它的请求，其他客户端仍可无令牌访问。': 'Open access is enabled; the token scopes its requests, while other clients can still connect without one.',
     '当前服务为开放模式；其他客户端仍可不带令牌直接访问。': 'Open access is enabled; other clients can connect without a token.',
     '仅允许访问 ': 'Access limited to ', '先识别当前设备': 'Identify this board first',
