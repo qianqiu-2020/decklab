@@ -542,8 +542,6 @@ class Device:
             # but are still writes: board execution ownership and flash holds
             # must fence the collector's automatic input as well.
             with maintenance.operation(self.serial, allow_parallel=True) if maintenance else nullcontext():
-                if maintenance is None:
-                    self.transactions.check_maintenance()
                 return self._protocol_reply_locked(text, connection)
         except TransactionError:
             return False
@@ -555,6 +553,8 @@ class Device:
             if (self.stop.is_set() or not self.present or self.fd is None
                     or connection is not None and connection != self.connection_id):
                 return False
+            if getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None) is not None:
+                self.transactions.check_owner('service', include_uart=False)
             if sys.platform == 'win32':
                 try:
                     encoded = text.encode('utf-8')

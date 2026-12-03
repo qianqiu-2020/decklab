@@ -87,6 +87,11 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 			return &QueueFailure{400, "invalid board identity promotion"}
 		}
 	case "touch", "mark-conflict":
+	case "attach-connection":
+		if req.ConnectionID == nil || req.Label != nil || req.Info != nil || req.OldSerial != "" ||
+			req.Path != "" || req.Device != "" || req.SourceEvent != "" {
+			return &QueueFailure{400, "invalid connection identity"}
+		}
 	case "record-identification":
 		if req.SourceEvent != "identified" && req.SourceEvent != "identified-usb-link" {
 			return &QueueFailure{400, "invalid board identification event"}
@@ -425,6 +430,18 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 			}
 		case "promote":
 			reply.Board, err = promoteBoardIdentity(ctx, tx, req, now)
+		case "attach-connection":
+			var registered bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards b WHERE b.serial=?
+				AND NOT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=b.serial))`, req.Serial).Scan(&registered)
+			if err == nil && !registered {
+				err = &QueueFailure{409, "board identity is missing or conflicts with another attachment"}
+			}
+			if err == nil {
+				err = bindBoardConnection(ctx, tx, req.Serial, req.ConnectionID, now)
+			}
+			changed := err == nil
+			reply.Changed = &changed
 		case "touch":
 			_, err = tx.ExecContext(ctx, `UPDATE boards SET last_seen=? WHERE serial=?`, now, req.Serial)
 			reply.LastSeen = &now

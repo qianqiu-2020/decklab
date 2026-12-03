@@ -45,6 +45,58 @@ func boardIdentityFixture(t *testing.T) *sql.Conn {
 	return conn
 }
 
+func TestBoardIdentityAttachesNewSerialGenerationWithoutRewritingBoard(t *testing.T) {
+	conn, ctx := boardIdentityFixture(t), t.Context()
+	oldGeneration, newGeneration := "first-attachment", "second-attachment"
+	board := boardIdentityRequest{Action: "bind", Serial: "FIXTURE-ALPHA",
+		ConnectionID: &oldGeneration, Info: json.RawMessage(`{"serial":"FIXTURE-ALPHA","hostname":"saved-name"}`)}
+	before, err := mutateBoardIdentity(ctx, conn, board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attach := boardIdentityRequest{Action: "attach-connection", Serial: board.Serial, ConnectionID: &newGeneration}
+	for range 2 {
+		reply, err := mutateBoardIdentity(ctx, conn, attach)
+		if err != nil || reply.Changed == nil || !*reply.Changed {
+			t.Fatalf("could not register attachment: %+v %v", reply, err)
+		}
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := readBoardRegistryRow(ctx, tx, board.Serial)
+	if err != nil || after == nil || after.LastSeen != before.Board.LastSeen || after.Label != before.Board.Label ||
+		!bytes.Equal(after.Info, before.Board.Info) {
+		t.Fatalf("attachment rewrote board metadata: %+v %v", after, err)
+	}
+	for _, generation := range []string{oldGeneration, newGeneration} {
+		if err := desktopValidateTarget(ctx, tx, generation, board.Serial); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	attach.Serial = "NOT-REGISTERED"
+	_, err = mutateBoardIdentity(ctx, conn, attach)
+	checkDesktopFailure(t, err, 409)
+	board.Serial, board.Info, board.ConnectionID = "FIXTURE-BETA", json.RawMessage(`{"serial":"FIXTURE-BETA"}`), nil
+	if _, err := mutateBoardIdentity(ctx, conn, board); err != nil {
+		t.Fatal(err)
+	}
+	attach.Serial = board.Serial
+	_, err = mutateBoardIdentity(ctx, conn, attach)
+	checkDesktopFailure(t, err, 409)
+	if _, err := mutateBoardIdentity(ctx, conn, boardIdentityRequest{Action: "mark-conflict", Serial: board.Serial}); err != nil {
+		t.Fatal(err)
+	}
+	unverified := "unverified-attachment"
+	attach.ConnectionID = &unverified
+	_, err = mutateBoardIdentity(ctx, conn, attach)
+	checkDesktopFailure(t, err, 409)
+}
+
 func TestBoardRenamePreservesIdentityAndAuditsOnlyChange(t *testing.T) {
 	conn, ctx := boardIdentityFixture(t), t.Context()
 	generation := "fixture-identified-connection"

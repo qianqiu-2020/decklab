@@ -615,6 +615,8 @@ class Manager:
         conflict = bool(record and not armed and not busy and registry and registry.has_conflict(previous.serial))
         entry = self.handoff.get(key)
         matches = bool(entry and registry and not armed and self._handoff_matches(entry, dev, identity))
+        if matches and self.tasks is not None and self.tasks.registry_owner is not None:
+            matches = not registry.has_conflict(entry['serial'])
         evidence = {'armed': armed, 'previous_record': bool(record), 'previous_busy': busy,
                     'previous_conflict': conflict, 'handoff_matches': matches, 'registry_available': bool(registry)}
         choice = (uart_native.choose_attachment_archive(gateway, evidence) if gateway is not None
@@ -679,7 +681,14 @@ class Manager:
                         armed = self.armed_paths.get(key, 0) >= time.monotonic()
                         record, entry = self._attachment_archive(gateway, key, previous, dev, identity, armed)
                         board = self.boards.get(record['serial']) if record else None
-                        d = Device(key, dev, self if self.store else None, record, board=board)
+                        registry = self.board_registry
+                        d = Device(key, dev, self if registry is not None else None, record, board=board)
+                        if record and self.tasks is not None and self.tasks.registry_owner is not None:
+                            try:
+                                registry.attach_connection(record['serial'], d.connection_id)
+                            except BaseException:
+                                d.terminal.screen.close()
+                                raise
                         snapshot = entry.get('terminal_snapshot') if entry and record else None
                         geometry = entry.get('terminal_geometry') if entry and record else None
                         if previous and record is previous.record and not armed:

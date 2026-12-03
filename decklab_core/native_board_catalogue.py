@@ -65,6 +65,9 @@ class NativeBoardCatalogue:
             raise RegistryUnavailable()
         return label
 
+    def attach_connection(self, serial, connection_id):
+        self._record('attach-connection', serial=serial, connection_id=connection_id)
+
     def rename(self, serial, label, connection_id=None):
         label = validate_label(label)
         reply = self._write('rename', serial=serial, label=label, connection_id=connection_id)

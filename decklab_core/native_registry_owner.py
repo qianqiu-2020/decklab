@@ -43,6 +43,7 @@ _BOARD_IDENTITY_ERRORS = frozenset((
     '档案不存在，无法核实冲突归属', '候选档案或 EEPROM 正式身份不满足自动迁移条件',
     '开发板刷机维护占用尚未释放，不能修改身份', 'invalid board identity document',
     'invalid board attachment path', 'invalid connection identity', '无效的日志别名', '无效的日志别名请求',
+    'board identity is missing or conflicts with another attachment',
 ))
 _ARTIFACT_ERRORS = {
     400: ('invalid artifact registry request', 'invalid artifact filename', 'invalid artifact task',

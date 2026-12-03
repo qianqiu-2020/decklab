@@ -9,7 +9,9 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 from decklab_core.collector_lock import CollectorLock
 from decklab_core.storage import Store
@@ -124,3 +126,136 @@ class NativeRegistryOwnerTests(unittest.TestCase):
         self.assertEqual(path.stat().st_ino, inode)
         if os.name == 'nt':
             self.assertEqual(path.read_bytes(), b'0')
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_physical_scan_registers_the_live_serial_generation_and_keeps_native_ownership(self):
+        from decklab_core import devices, uart_native, windows_manager
+        from decklab_core.board_ownership import ownership_for
+        from decklab_core.hardware import HardwareBook
+        from decklab_core.native_registry_owner import NativeRegistryOwner
+        from decklab_core.profiles import ProfileBook
+        from decklab_core.tasks import RegistryUnavailable
+        from decklab_core.transactions import TransactionError
+
+        serial = 'FIXTURE-BOARD'
+        key = 'fixture-serial-port'
+        for platform, manager_type, port_names in (
+                ('linux', devices.Manager, ('/fixture/tty0', '/fixture/tty1')),
+                ('win32', windows_manager.WindowsManager, ('COM3', 'COM4'))):
+            for schema in (16, 17):
+                with self.subTest(platform=platform, schema=schema), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    database = root / 'registry.sqlite3'
+                    initial = (port_names[0], (1, 2, 3))
+                    replacement = (port_names[1], (1, 4, 3))
+                    handoff = {'by_path': key, 'dev': initial[0], 'serial': serial, 'identity': list(initial[1])}
+                    readers = []
+                    active = threading.Event()
+                    first_reader_may_exit = threading.Event()
+                    discovered = {key: initial}
+                    transport = Mock(side_effect=len)
+
+                    def capture(device):
+                        readers.append(device)
+                        device.fd = SimpleNamespace(write=transport)
+                        try:
+                            active.set()
+                            device.stop.wait()
+                            if device.dev == initial[0]:
+                                first_reader_may_exit.wait()
+                        finally:
+                            device.fd = None
+
+                    def write_uart(_path, text, *, identity, cancel):
+                        self.assertIsNotNone(identity)
+                        self.assertFalse(cancel.is_set())
+                        return transport(text) == len(text), ''
+
+                    with patch.dict(os.environ, DECKLAB_TERMINAL_AUDIT_PER_BOARD='1' if schema == 17 else '0'):
+                        store = Store(database)
+                        try:
+                            self.assertEqual(store.db.execute('PRAGMA user_version').fetchone()[0], schema)
+                            store.bind({'serial': serial, 'serial_source': 'eeprom-onie'}, key, initial[0])
+                        finally:
+                            store.close()
+                    (root / '.single-writer.fixture').write_text('decklab-native-registry-single-writer-v1\n')
+                    with CollectorLock(root, native_attachment=True) as guard, \
+                            NativeRegistryOwner(self.native, guard, schema, runtime='station') as native, \
+                            patch.object(uart_native, 'bundled_gateway', return_value=self.native), \
+                            patch.object(uart_native, '_worker', uart_native.UartDiscoveryWorker()) as discovery_worker, \
+                            patch.object(uart_native, 'linux_snapshot', side_effect=lambda *_: discovered), \
+                            patch.object(uart_native, 'native_windows_snapshot', side_effect=lambda: discovered), \
+                            patch('decklab_core.device.LOG_ROOT', directory), patch.object(devices, 'LOG_ROOT', directory), \
+                            patch('decklab_core.device.sys', SimpleNamespace(platform=platform)), \
+                            patch('decklab_core.device.write_serial', side_effect=write_uart):
+                        manager = manager_type(handoff=[handoff], profiles=ProfileBook(base=root),
+                                               hardware=HardwareBook(), registry_owner=native)
+                        try:
+                            with patch.object(manager, '_capture', side_effect=capture):
+                                with patch.object(manager.board_registry, 'attach_connection',
+                                                  side_effect=RegistryUnavailable()):
+                                    with self.assertRaises(RegistryUnavailable):
+                                        manager.scan()
+                                    self.assertNotIn(key, manager.devices)
+                                    self.assertEqual(manager.handoff[key], handoff)
+                                    self.assertFalse(active.is_set())
+                                manager.scan()
+                                self.assertTrue(active.wait(2))
+                                original = manager.devices[key]
+                                self.assertIs(original.manager, manager)
+                                self.assertEqual(original.serial, serial)
+                                ownership = ownership_for(manager)
+                                proof = ownership.claim(serial, 'web', 'holder')['execution_lease']
+                                with ownership.scope('web', 'observer'), original.transactions.actor_scope('web', 'observer'):
+                                    self.assertFalse(original.send('restricted')[0])
+                                    with self.assertRaises(TransactionError) as denied:
+                                        original.transactions.claim('web', takeover=True)
+                                    self.assertEqual(denied.exception.status, 423)
+                                self.assertFalse(original._protocol_reply('automatic reply', original.connection_id))
+                                transport.assert_not_called()
+                                with ownership.scope('web', 'holder', proof), original.transactions.actor_scope('web', 'holder'):
+                                    self.assertTrue(original.send('authorized')[0])
+                                self.assertEqual(transport.call_count, 1)
+                                task_id, replayed = native.accept_board(
+                                    kind='serial-command', actor='web', client_id='holder', serial=serial,
+                                    connection_id=original.connection_id, proof=proof, usb_port='', active=0, limit=4,
+                                    closing=False, request_id='fixture-serial-command', input_digest='1' * 64)
+                                self.assertFalse(replayed)
+                                with ownership.scope('web', 'holder', proof), original.transactions.actor_scope('web', 'holder'):
+                                    self.assertFalse(original.send('active task holds the board')[0])
+                                self.assertFalse(original._protocol_reply('automatic reply during task', original.connection_id))
+                                self.assertTrue(native.transition('cancel', task_id, 'web'))
+                                ownership.release(serial, 'web', 'holder', proof)
+                                with patch.object(native, 'board_lease', side_effect=RegistryUnavailable()):
+                                    self.assertFalse(original.send('registry unavailable')[0])
+                                self.assertEqual(transport.call_count, 1)
+
+                                discovered[key] = replacement
+                                active.clear()
+                                manager.scan()
+                                self.assertIs(manager.devices[key], original)
+                                self.assertTrue(original.thread.is_alive())
+                                self.assertTrue(original.stop.is_set())
+                                self.assertFalse(active.is_set())
+                                first_reader_may_exit.set()
+                                original.thread.join(2)
+                                manager.scan()
+                                self.assertTrue(active.wait(2))
+                                current = manager.devices[key]
+                                self.assertEqual(readers, [original, current])
+                                self.assertIs(current.manager, manager)
+                                self.assertIs(current.board, original.board)
+                                self.assertEqual(current.stable_dir(), original.stable_dir())
+                                self.assertNotEqual(current.connection_id, original.connection_id)
+                                with self.assertRaises(TransactionError) as stale:
+                                    with current.transactions.begin('input', 5, expected_connection=original.connection_id):
+                                        self.fail('the previous generation was allowed to write')
+                                self.assertEqual(stale.exception.code, 'stale')
+                                proof = ownership.claim(serial, 'web', 'next')['execution_lease']
+                                self.assertFalse(current.send('new generation still requires ownership')[0])
+                                ownership.release(serial, 'web', 'next', proof)
+                                self.assertEqual(transport.call_count, 1)
+                        finally:
+                            first_reader_may_exit.set()
+                            manager.close()
+                            discovery_worker.close()

@@ -119,10 +119,12 @@ class SerialTransactions:
             self.check_maintenance()
         client_id = self.client_id if client_id is None else client_id
         from .board_ownership import ownership_for
-        board_owner = ownership_for(getattr(self.device, 'manager', None))
-        # The maintenance guard already checked the authenticated request's lease.
-        # A caller supplying a different actor or client requires its own check.
-        if board_owner is not None and not board_owner.matches_scope(actor, client_id):
+        manager = getattr(self.device, 'manager', None)
+        board_owner = ownership_for(manager)
+        native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+        # Python maintenance already checked the scoped lease. The native
+        # maintenance call only checked task holds, so it still needs the lease check.
+        if board_owner is not None and (native is not None or not board_owner.matches_scope(actor, client_id)):
             board_owner.check(self.device.serial, actor, client_id)
         if not include_uart:
             return
@@ -153,21 +155,25 @@ class SerialTransactions:
 
     def claim(self, actor, takeover=False, expected_owner=None):
         from .board_maintenance import maintenance_for
-        maintenance = maintenance_for(getattr(self.device, 'manager', None))
+        manager = getattr(self.device, 'manager', None)
+        maintenance = maintenance_for(manager)
         if maintenance is not None:
             # Serialize old connection claims with board claims. The device
             # operation lock below is nonblocking; human takeover remains able
             # to cancel a currently waiting console operation.
             with maintenance._lock:
                 return self._claim(actor, takeover, expected_owner)
+        tasks = getattr(manager, 'tasks', None)
+        if getattr(tasks, 'registry_owner', None) is not None:
+            with tasks._lock:
+                return self._claim(actor, takeover, expected_owner)
         return self._claim(actor, takeover, expected_owner)
 
     def _claim(self, actor, takeover=False, expected_owner=None):
-        self.check_maintenance()
         client_id = self.client_id if actor == 'web' else ''
         if takeover and actor != 'web' and not actor.startswith(('device-agent/', 'shared-agent/')):
             raise TransactionError('forbidden', '此身份不能接管串口输入', 403)
-        self._check_actor(actor)
+        self.check_owner(actor, client_id, include_uart=False)
         interrupt_waiter = takeover and actor == 'web'
         with self._state_lock:
             owner = self._owner_locked()
