@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import threading
 import time
 from types import SimpleNamespace
 
 from .board_maintenance import maintenance_for
 from .flash_runner import FlashBinding, BoardControl, SerialEndpoint
+from .flash_snapshot import plan_flash_snapshot
 from .models import Board
 from .storage import IdentityError
 from .tasks import TaskError
@@ -174,11 +176,14 @@ class FlashDiscovery:
 
     def _save(self, row):
         with self.store.lock, self.store.db:
-            self.store.db.execute('INSERT INTO flash_targets VALUES(?,?,?,?,?,?) '
-                'ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,serial=excluded.serial,'
-                'document=excluded.document,seen=excluded.seen,present=excluded.present',
-                (row['id'], row['generation'], row.get('serial') or None,
-                 _encoded(row['document']), row['seen'], int(row['present'])))
+            self._write_row(row)
+
+    def _write_row(self, row):
+        self.store.db.execute('INSERT INTO flash_targets VALUES(?,?,?,?,?,?) '
+            'ON CONFLICT(id) DO UPDATE SET generation=excluded.generation,serial=excluded.serial,'
+            'document=excluded.document,seen=excluded.seen,present=excluded.present',
+            (row['id'], row['generation'], row.get('serial') or None,
+             _encoded(row['document']), row['seen'], int(row['present'])))
 
     def get(self, target_id, generation=None, require_present=True):
         if not isinstance(target_id, str) or not re.fullmatch(r'[0-9a-f]{24}', target_id):
@@ -368,45 +373,73 @@ class FlashDiscovery:
                 raise TaskError('flashing discovery returned an invalid device', 502)
             selector = _selector(candidate.get('device'))
             candidates.append((selector, candidate))
-        ports = [tuple(selector['port_path']) for selector, _ in candidates]
-        if len(ports) != len(set(ports)):
-            raise TaskError('multiple flashing devices occupy the same physical selector', 409)
-        with self.lock:
-            existing = self._rows()
-            by_endpoint = {}
-            for row in existing:
-                document = json.loads(row['document'])
-                if not document.get('superseded_by'):
-                    by_endpoint.setdefault(document.get('endpoint'), row)
-            seen = set()
-            for selector, candidate in candidates:
-                endpoint = '.'.join(map(str, selector['port_path']))
-                old = by_endpoint.get(endpoint)
-                fingerprint = hashlib.sha256(_encoded(selector).encode()).hexdigest()
-                unchanged = old and old['present'] and json.loads(old['document']).get('fingerprint') == fingerprint
-                document = json.loads(old['document']) if unchanged else {
-                    'endpoint': endpoint, 'fingerprint': fingerprint, 'device': selector,
-                    'mode': candidate.get('mode', 'unknown'), 'supported': False,
-                    'reason': 'select this USB device to read its flashing capabilities'}
-                document['usb_link_speed'] = _link_speed(candidate)
-                row = {'id': old['id'] if old else secrets.token_hex(12),
-                       'generation': old['generation'] if unchanged else secrets.token_hex(12),
-                       'serial': old['serial'] if unchanged else None, 'document': document,
-                       'seen': time.time(), 'present': True}
-                self._save(row)
-                seen.add(row['id'])
-            with self.store.lock, self.store.db:
-                for row in existing:
-                    if row['id'] not in seen:
-                        self.store.db.execute('UPDATE flash_targets SET present=0 WHERE id=?', (row['id'],))
-            targets = [self.public(self.get(target_id)) for target_id in sorted(seen)]
-            targets.extend(self._recoverable_targets(exclude=seen))
+        observed = [{'endpoint': '.'.join(map(str, selector['port_path'])),
+                     'fingerprint': hashlib.sha256(_encoded(selector).encode()).hexdigest()}
+                    for selector, _ in candidates]
+        seen = self._commit_snapshot(observed, candidates)
+        targets = [self.public(self.get(target_id)) for target_id in sorted(seen)]
+        targets.extend(self._recoverable_targets(exclude=seen))
         self.manager.refresh_flash_presence()
         response = {'available': True, 'targets': targets}
         if os.name == 'nt' and not candidates:
             from .windows_flash_usb import empty_scan_reason
             response['reason'] = empty_scan_reason()
         return response
+
+    def _snapshot_rows(self, observed):
+        if not observed:
+            return {}
+        placeholders = ','.join('?' for _ in observed)
+        rows = self.store.db.execute('SELECT * FROM flash_targets WHERE '
+            "json_extract(document,'$.endpoint') IN (" + placeholders + ') ORDER BY rowid',
+            [entry['endpoint'] for entry in observed])
+        existing = {}
+        for value in rows:
+            row = dict(value)
+            document = row['document'] = json.loads(row['document'])
+            if not document.get('superseded_by'):
+                existing.setdefault(document['endpoint'], row)
+        return existing
+
+    def _commit_snapshot(self, observed, candidates):
+        try:
+            with self.store.lock, self.store.db:
+                # Keep the durable read, Go plan and writes in one transaction.
+                self.store.db.execute('BEGIN IMMEDIATE')
+                existing = self._snapshot_rows(observed)
+                stored = {endpoint: {
+                    'endpoint': endpoint, 'id': row['id'], 'generation': row['generation'],
+                    'fingerprint': row['document'].get('fingerprint') or '', 'present': bool(row['present']),
+                } for endpoint, row in existing.items()}
+                attachments = plan_flash_snapshot(observed, stored)
+                created = [entry['id'] for found, entry in zip(observed, attachments)
+                           if found['endpoint'] not in existing]
+                if created:
+                    placeholders = ','.join('?' for _ in created)
+                    if self.store.db.execute('SELECT 1 FROM flash_targets WHERE id IN (' + placeholders + ')',
+                                             created).fetchone():
+                        raise TaskError('flashing discovery attachment plan conflicts with stored identity', 502)
+                for found, (selector, candidate), entry in zip(observed, candidates, attachments):
+                    old = existing.get(found['endpoint'])
+                    reuse = entry['reuse']
+                    document = old['document'] if reuse else {
+                        **found, 'device': selector, 'mode': candidate.get('mode', 'unknown'), 'supported': False,
+                        'reason': 'select this USB device to read its flashing capabilities',
+                    }
+                    document['usb_link_speed'] = _link_speed(candidate)
+                    self._write_row({'id': entry['id'], 'generation': entry['generation'],
+                                     'serial': old['serial'] if reuse else None, 'document': document,
+                                     'seen': time.time(), 'present': True})
+                seen = [entry['id'] for entry in attachments]
+                if seen:
+                    placeholders = ','.join('?' for _ in seen)
+                    self.store.db.execute('UPDATE flash_targets SET present=0 WHERE present<>0 AND id NOT IN ('
+                                          + placeholders + ')', seen)
+                else:
+                    self.store.db.execute('UPDATE flash_targets SET present=0 WHERE present<>0')
+                return seen
+        except sqlite3.Error:
+            raise TaskError('flashing discovery could not update the target registry', 502) from None
 
     def view(self, target_id, generation=None, require_present=True):
         row = self.get(target_id, generation, require_present)

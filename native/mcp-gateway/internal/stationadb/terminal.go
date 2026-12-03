@@ -373,6 +373,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"redfish_control":        true,
 		"bmc_control":            true,
 		"home_assistant_control": true,
+		"flash_snapshot":         true,
 		"serial_relay":           stationuart.RelayAvailable,
 	}); err != nil {
 		return err

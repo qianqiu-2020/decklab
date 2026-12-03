@@ -8,6 +8,7 @@ import (
 	"net"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationtask"
 )
@@ -41,6 +42,8 @@ func servePolicies(input *bufio.Reader, client net.Conn) error {
 			result, err = stationlease.EvaluateTerminalControl(req.Payload)
 		case "task-policy":
 			result, err = stationtask.Evaluate(req.Payload)
+		case "flash-snapshot":
+			result, err = stationflash.Evaluate(req.Payload)
 		default:
 			err = errors.New("unknown station policy operation")
 		}
