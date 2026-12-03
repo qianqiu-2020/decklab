@@ -15,7 +15,7 @@ const companionModules = new Map([
   ['device-overview.js', ['device-overview/shortcuts.js']],
   ['desktop-ui.js', ['desktop-ui/input-tools.js']],
   ['flash-evidence.js', ['flash-evidence/progress.js']],
-  ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js']],
+  ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js']],
   ['terminal-sessions.js', ['terminal-sessions/input-owner.js', 'terminal-sessions/activity.js']],
 ]);

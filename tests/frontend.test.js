@@ -1578,6 +1578,56 @@ test('pending serial labels update display without rekeying identity or replacin
   assert.equal(h.sends().length, 0);
 });
 
+test('historical confirmed boards can be renamed without a live UART', async () => {
+  const h = harness({prompt:() => 'archived-alias'});
+  const board = {key:'archived', serial:'SN-ARCHIVE', label:'old', alive:false};
+  h.take('/api/devices').resolve({devices:[board]}); await drain();
+  h.select(board.key); h.get('d-name').click();
+  const request = h.take('/api/label');
+  assert.deepEqual(request.body, {key:board.key, serial:board.serial, label:'archived-alias', client_id:h.clientId});
+  request.resolve({ok:true, label:'archived-alias', device_key:'archived-alias', serial:board.serial}); await drain();
+  assert.equal(h.get('d-name').textContent, 'archived-alias');
+  assert.equal(h.get('d-key').textContent, 'SN SN-ARCHIVE');
+});
+
+test('a replaced UART excludes stale rename, switch and rescue replies and binds each request to the original connection', async () => {
+  for (const [button, route, receipt] of [
+    ['d-name','/api/label',{ok:true,label:'wrong',device_key:'wrong',serial:'SN-A'}],
+    ['b-switch','/api/switch-mode',{ok:true,device_key:'pending',old_serial:'SN-A',connection_id:'pending-generation'}],
+    ['b-rescue','/api/rescue',{ok:true,recovered:true,note:'retired note',hint:'retired hint'}],
+  ]) {
+    const h = await sshCredentialFixture(sshBoards(), {confirm:true});
+    h.get(button).click(); h.get(button).click();
+    const request = h.take(route);
+    assert.deepEqual([request.body.key,request.body.serial,request.body.connection_id], ['A','SN-A','connection-A']);
+    assert.equal(h.requests.filter(r => r.url === route).length, 1);
+    h.intervals.find(t => t.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:sshBoards('replacement-A')}); await drain();
+    request.resolve(receipt); await drain();
+    assert.equal(h.get('d-name').textContent, 'A');
+    assert.equal(h.get('d-key').textContent, 'SN SN-A');
+    assert.doesNotMatch(h.get('d-status').textContent, /retired|关联已解除|采集已恢复|正在/);
+    assert.doesNotMatch(h.get('d-hint').textContent, /retired/);
+    h.get(button).click();
+    assert.equal(h.requests.filter(r => r.url === route).length, 1, 'do not reuse a stale attachment');
+    assert.equal(h.get('b-rescue').disabled, false);
+  }
+});
+
+test('a switch receipt follows the exact pending attachment when discovery has already archived the old board', async () => {
+  const h = await sshCredentialFixture(sshBoards(), {confirm:true});
+  h.get('b-switch').click(); const request = h.take('/api/switch-mode');
+  const [original, other] = sshBoards();
+  const pending = {key:'pending',label:'replacement',serial:'',connection_id:'new-generation',alive:true};
+  h.intervals.find(t => t.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices:[{...original,alive:false,connection_id:''},pending,other]}); await drain();
+  request.resolve({ok:true,device_key:'pending',old_serial:original.serial,serial:'',connection_id:pending.connection_id}); await drain();
+  assert.equal(h.get('d-key').textContent, 'pending');
+  assert.equal(h.get('d-name').textContent, 'replacement');
+  h.select('A');
+  assert.equal(h.get('d-key').textContent, 'SN SN-A', 'the offline archive remains intact');
+});
+
 test('late read failure cannot replace the new view status', async () => {
   const h = await setup(); h.select('A'); const oldRead = h.take('/api/session');
   h.select('B'); h.get('d-status').textContent = 'B status';
@@ -1624,6 +1674,17 @@ test('split CJK bytes use one streaming xterm decoder per view', async () => {
   h.fire(h.timer(10)[0]);
   h.take('/api/session').resolve(readResponse('A', bytes.subarray(2), bytes.length));
   await drain(); term.flush(); assert.equal(term.parsed, '中文');
+});
+
+test('a present adapter whose collector is not reading can still request a scoped USB rebind', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[{key:'A', label:'A', serial:'SN-A', alive:false, connection_id:'retrying'}]});
+  await drain(); h.select('A'); h.get('b-rescue').click();
+  const request = h.take('/api/rescue');
+  assert.deepEqual(request.body, {key:'A',serial:'SN-A',connection_id:'retrying',mode:'rebind',client_id:h.clientId});
+  request.resolve({ok:false,error:'busy'}); await drain();
+  assert.match(h.get('d-status').textContent,/busy/);
+  assert.equal(h.get('b-rescue').disabled,false);
 });
 
 test('closing the panel cancels late paste and rescue effects', async () => {

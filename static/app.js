@@ -779,54 +779,10 @@
   });
   $('b-cr').addEventListener('click', function () { if (deviceDirectory.selected) send('\r'); });
   $('b-ctrlc').addEventListener('click', function () { if (deviceDirectory.selected) send('\x03'); });
-  $('d-name').addEventListener('click', function () {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx)) return;
-    var cur = $('d-name').textContent;
-    var prompt = ctx.serial ? '修改设备标签（日志目录仍为设备序列号）'
-      : '修改串口标签（1–64 位字母、数字、点、下划线或连字符，不改变设备身份）';
-    var v = window.prompt(window.DeckLabI18n ? window.DeckLabI18n.translate(prompt) : prompt, cur);
-    if (!v || !isCurrent(ctx)) return;
-    fetch('/api/label', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: ctx.key, serial: ctx.serial, connection_id: ctx.connectionId, label: v }) })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (!isCurrent(ctx)) return;
-        if (d.ok) {
-          if (!ctx.serial && !d.serial) {
-            $('d-name').textContent = d.label;
-            var pending = deviceDirectory.find(ctx.key);
-            if (pending) { pending.label = d.label; pending.attachment_label = d.attachment_label || d.label; }
-          } else adoptKey(ctx, d.device_key || d.label, d.serial);
-          pollDevices();
-        }
-        else $('d-status').textContent = ' 改名失败：' + (d.error || '');
-      }).catch(function (e) {
-        if (isCurrent(ctx)) $('d-status').textContent = ' 改名失败：' + e.message;
-      });
+  window.DeckLabBoardActions.bind({
+    current: function () { return terminalView.current; }, isCurrent: isCurrent,
+    board: deviceDirectory.find, adopt: adoptKey, select: select, refreshDevices: pollDevices
   });
-  $('b-switch').addEventListener('click', function () {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx) || !ctx.serial) return;
-    var question = '确认换板？当前板卡的串口和刷机关联将解除。';
-    var board = $('d-name').textContent + ' · SN ' + ctx.serial;
-    if (!window.confirm((window.DeckLabI18n ? window.DeckLabI18n.translate(question) : question) + '\n' + board)
-        || !isCurrent(ctx)) return;
-    $('d-status').textContent = ' 正在解除串口和刷机关联…';
-    fetch('/api/switch-mode', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: ctx.key, serial: ctx.serial, connection_id: ctx.connectionId, actor: 'web' }) })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (!isCurrent(ctx)) return;
-        if (!d.ok) { $('d-status').textContent = ' 进入换板模式失败：' + (d.error || ''); return; }
-        adoptKey(ctx, d.device_key, '', d.connection_id);
-        if (terminalView.current) $('d-status').textContent = ' 串口和刷机关联已解除。接好新板后可绑定控制槽位，或启动到登录提示后自动识别';
-        pollDevices();
-      }).catch(function (e) {
-        if (isCurrent(ctx)) $('d-status').textContent = ' 进入换板模式失败：' + e.message;
-      });
-  });
-  $('b-rescue').addEventListener('click', function () { doRescue(); });
 
   /* ---------- 识别设备 / 一键开 SSH ---------- */
   var probeSettings = window.DeckLabProbeSettings.create({
@@ -852,30 +808,6 @@
     run: function (view, proof) { return taskUI.run('identify', view, proof ? {association: proof} : undefined); },
     adopt: adoptKey, showInfo: renderInfo, refreshDevices: pollDevices
   });
-  function doRescue() {
-    var ctx = terminalView.current;
-    if (!isCurrent(ctx) || ctx.reconnecting) return;
-    ctx.reconnecting = true;
-    $('b-rescue').disabled = true;
-    $('d-status').textContent = ' 正在重新连接串口（USB 软拔插）…';
-    fetch('/api/rescue', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key: ctx.key, serial: ctx.serial, mode: 'rebind' }) })
-      .then(function (r) { return r.json(); })
-      .then(function (d) {
-        if (!isCurrent(ctx)) return;
-        $('d-status').textContent = ' ' + (d.recovered ? '采集已恢复' :
-          (d.ok ? '步骤完成，尚未确认采集恢复' : '自愈失败')) + (d.note ? '：' + d.note : '');
-        if (d.hint) { $('d-hint').hidden = false; $('d-hint').textContent = d.hint; }
-        else $('d-hint').hidden = true;
-        pollDevices();
-      })
-      .catch(function (e) {
-        if (isCurrent(ctx)) $('d-status').textContent = ' 自愈请求失败：' + e.message;
-      }).finally(function () {
-        ctx.reconnecting = false;
-        if (isCurrent(ctx)) $('b-rescue').disabled = false;
-      });
-  }
   $('d-term').addEventListener('click', function () { if (terminalView.current) terminalView.current.term.focus(); });
   function showDirectory() {
     if ($('detail').hidden) { $('device-search').focus(); return; }

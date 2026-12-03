@@ -311,6 +311,12 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (process.argv.includes('--board-actions-only')) {
+    await require('./browser_board_actions')({evaluate, rpc, ws, fixtures, posts});
+    assert.deepEqual(errors, []);
+    console.log('Board label, switch and serial recovery browser checks passed.');
+    return;
+  }
   if (historyFixture) {
     await historyFixture.run({evaluate, rpc, out, posts});
     assert.deepEqual(errors, []);
