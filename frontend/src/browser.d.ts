@@ -3,10 +3,33 @@ interface Window {
   DeckLabUI: {byId: (id: string) => HTMLElement; fetch: typeof fetch; formatBytes: (bytes: number) => string};
   DeckLabI18n: {translate: (value: string) => string};
   DeckLabPageShareOrigin?: () => string;
+  DeckLabDeviceOverview: {
+    usageMetrics: (usage: DeviceUsage) => DeviceUsageMetric[];
+    usageValue: (point: DeviceUsagePoint, key: DeviceUsageKey) => DeviceUsageNumber;
+  };
   DeckLabShellHighlight: {
     render(node: HTMLElement, text: string, query?: string): void;
     terminalRanges(line: TerminalTextLine, columns: number): TerminalColorRange[];
   };
+}
+
+type DeviceUsageKey = 1 | 2 | 3 | string;
+type DeviceUsageNumber = number | null | undefined;
+type DeviceUsagePoint = [time: number, cpu?: DeviceUsageNumber, memory?: DeviceUsageNumber,
+  disk?: DeviceUsageNumber, cores?: Record<string, DeviceUsageNumber> | null];
+type DeviceUsageMetric = [label: string, capacity: string, key: DeviceUsageKey,
+  percent?: DeviceUsageNumber, separatePercent?: boolean];
+interface DeviceUsageResource {used_kib?: number; total_kib?: number; percent?: DeviceUsageNumber}
+interface DeviceUsage {
+  sampled_at?: number;
+  source?: string;
+  cpu?: DeviceUsageNumber;
+  cpu_cores?: {used?: DeviceUsageNumber; total: number; models?: {
+    name: string; count: number; used?: DeviceUsageNumber; percent?: DeviceUsageNumber;
+  }[]};
+  memory?: DeviceUsageResource;
+  disk?: DeviceUsageResource;
+  trend?: DeviceUsagePoint[];
 }
 
 interface TerminalTextCell {

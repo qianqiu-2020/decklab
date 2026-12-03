@@ -31,9 +31,6 @@
     var wiringExpanded = new Set(), wiringChecks = new Map();
     var usageOverview = global.DeckLabDeviceOverview;
     var renderUsageHistory = usageOverview.mountUsageHistory($('d-usage-history'), fetch);
-    var usageValue = usageOverview.usageValue, usageMetrics = usageOverview.usageMetrics;
-    var sampleFormatters, trendColor;
-    global.addEventListener('languagechange', function () { sampleFormatters = null; });
     var grid = $('grid'), edgeTimer = null, dragPoint = null;
     var deviceCard = global.DeckLabDeviceCard;
     var renderDirectory = deviceCard.mountDirectory(grid);
@@ -481,206 +478,6 @@
         });
     }
 
-    function appendSampleTime(parent, at, archived = false) {
-      var date = new Date(at * 1000);
-      var stamp = document.createElement('time');
-      stamp.dateTime = date.toISOString();
-      if (!sampleFormatters) {
-        sampleFormatters = {
-          clock:new Intl.DateTimeFormat(undefined, {hour:'numeric', minute:'numeric', second:'numeric', hour12:false}),
-          day:new Intl.DateTimeFormat(undefined, {month:'2-digit', day:'2-digit'}),
-          date:new Intl.DateTimeFormat(undefined, {year:'numeric', month:'2-digit', day:'2-digit'})
-        };
-      }
-      var clock = sampleFormatters.clock.format(date);
-      var today = new Date();
-      var day = archived && date.toDateString() !== today.toDateString()
-        ? (date.getFullYear() !== today.getFullYear() ? sampleFormatters.date : sampleFormatters.day).format(date) : '';
-      stamp.textContent = day ? day + ' ' + clock : clock;
-      stamp.title = date.toLocaleString();
-      parent.appendChild(stamp);
-    }
-    function placeChildren(parent, nodes) {
-      var keep = new Set(nodes);
-      Array.from(parent.children).forEach(function (child) { if (!keep.has(child)) child.remove(); });
-      nodes.forEach(function (node, index) {
-        var before = parent.children[index];
-        if (before === node) return;
-        var moving = node.parentNode === parent, selection = moving && global.getSelection?.();
-        // Chromium preserves focus in moveBefore(), but collapses a selection
-        // anchored inside the moved subtree. Keep both ends and its direction.
-        var ends = selection && !selection.isCollapsed &&
-          (node.contains(selection.anchorNode) || node.contains(selection.focusNode)) &&
-          [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
-        if (moving && parent.moveBefore && parent.isConnected) parent.moveBefore(node, before || null);
-        else if (before) parent.insertBefore(node, before);
-        else parent.appendChild(node);
-        if (ends) selection.setBaseAndExtent(...ends);
-      });
-    }
-    function updateRecentOutput(view, board, today) {
-      var rows = (board.recent_output || [{text:board.last_line, at:board.last_rx}]).filter(function (row) {
-        return row.text && !/^--- (以下为历史串口日志|历史结束)/.test(row.text);
-      }).slice(-3);
-      var keys = rows.map(function (row) {
-        return JSON.stringify([row.text, row.at, row.archived ? today : '']);
-      });
-      if (view.lineKeys && keys.length === view.lineKeys.length &&
-          keys.every(function (key, index) { return key === view.lineKeys[index]; })) return;
-      var activity = view.activity.current;
-      activity.classList.toggle('empty-output', !rows.length);
-      if (!rows.length) activity.textContent = '—';
-      else {
-        if (!view.lineKeys?.length) activity.textContent = '';
-        // The two surviving lines of a scrolling three-line preview keep their text nodes.
-        var oldKeys = (view.lineKeys || []).slice(), oldLines = Array.from(activity.children);
-        var lines = rows.map(function (row, index) {
-          var old = oldKeys.indexOf(keys[index]);
-          if (old >= 0) { oldKeys[old] = null; return oldLines[old]; }
-          var line = document.createElement('div');
-          line.className = 'device-output-line';
-          if (row.at > 0) appendSampleTime(line, row.at, row.archived);
-          var content = document.createElement('span');
-          content.textContent = row.text;
-          content.title = row.text;
-          content.dataset.i18nIgnore = '';
-          line.appendChild(content);
-          return line;
-        });
-        placeChildren(activity, lines);
-      }
-      view.lineKeys = keys;
-    }
-    function appendUsageTrend(cell, series, index, metric) {
-      function valueAt(point) {
-        return usageValue(point, index);
-      }
-      var end = Date.now() / 1000, start = end - 3600;
-      var points = series.filter(function (point) {
-        return point[0] >= start && point[0] <= end + 5 && Number.isFinite(valueAt(point));
-      });
-      if (!points.length) return;
-      var chart = document.createElement('canvas');
-      chart.className = 'device-usage-trend';
-      chart.width = 144;
-      chart.height = 38;
-      chart.setAttribute('role', 'img');
-      chart.setAttribute('aria-label', translate(metric) + ' · ' + translate('近 1 小时'));
-      cell.appendChild(chart);
-      var context = chart.getContext && chart.getContext('2d');
-      if (!context) return;
-      if (trendColor === undefined) trendColor = global.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
-      var values = points.map(valueAt);
-      var low = Math.max(0, Math.min.apply(null, values) - 2);
-      var high = Math.min(100, Math.max.apply(null, values) + 2);
-      chart.title = translate(metric) + ' · ' + translate('近 1 小时') + ' · ' +
-        Math.min.apply(null, values) + '–' + Math.max.apply(null, values) + '%';
-      context.lineWidth = 2.5;
-      context.strokeStyle = context.fillStyle = trendColor;
-      context.beginPath();
-      var last = 0, x, y, starts = [];
-      points.forEach(function (point) {
-        x = 3 + (chart.width - 6) * Math.min(1, (point[0] - start) / 3600);
-        y = 3 + (chart.height - 6) * (high - valueAt(point)) / (high - low);
-        if (point[0] - last > 105) { context.moveTo(x, y); starts.push([x,y]); }
-        else context.lineTo(x, y);
-        last = point[0];
-      });
-      context.stroke();
-      starts.concat([[x,y]]).forEach(function (position) {
-        context.beginPath();
-        context.arc(position[0], position[1], 3, 0, Math.PI * 2);
-        context.fill();
-      });
-    }
-    function updateBoardUsage(view, board, now, language, lightTheme) {
-      var section = view.usage.current;
-      var usage = board.system_usage || {};
-      var hasSample = !!(board.alive && usage.sampled_at);
-      var stale = hasSample && now / 1000 - usage.sampled_at > 130;
-      // The chart is a one-hour window sampled once per minute. A missing new
-      // sample must still age out, even while the source snapshot is unchanged.
-      var signature = JSON.stringify([!!board.alive, !!board.serial, language, hasSample && usage, stale,
-        hasSample && usage.trend?.length ? [Math.floor(now / 60000), lightTheme] : null]);
-      if (view.usageSignature === signature) return;
-      view.usageSignature = signature;
-      Array.from(section.children).forEach(function (node) { if (node !== view.history) node.remove(); });
-      // Keep the action attached across fresh samples, including while focused.
-      function add(node) { section.insertBefore(node, view.history.parentNode === section ? view.history : null); }
-      section.classList.toggle('empty-output', !hasSample);
-      section.classList.toggle('device-usage-stale', stale);
-      if (board.serial || hasSample) {
-        if (view.history.parentNode !== section) section.appendChild(view.history);
-      } else if (view.history.parentNode === section) view.history.remove();
-      if (!hasSample) {
-        var empty = document.createElement('span');
-        empty.textContent = board.alive ? '暂无用量数据' : '—';
-        add(empty);
-        return;
-      }
-      var values = document.createElement('div');
-      values.className = 'device-usage-values';
-      var trend = usage.trend || [];
-      var metrics = usageMetrics(usage);
-      metrics.forEach(function (metric) {
-        var cell = document.createElement('div');
-        var label = document.createElement('span');
-        label.textContent = metric[0];
-        var value = document.createElement('strong');
-        value.textContent = metric[1];
-        if (metric[3] > 80) {
-          cell.className = 'device-usage-high';
-          value.title = translate('占用率高于 80%');
-        }
-        if (metric[4] && Number.isFinite(metric[3])) {
-          var percent = document.createElement('span');
-          percent.className = 'device-usage-percent';
-          percent.textContent = ' · ' + metric[3].toLocaleString(undefined, {maximumFractionDigits: 2}) + '%';
-          value.appendChild(percent);
-        }
-        value.dataset.i18nIgnore = '';
-        cell.appendChild(label); cell.appendChild(value);
-        if (trend.length) appendUsageTrend(cell, trend, metric[2], metric[0]);
-        values.appendChild(cell);
-      });
-      add(values);
-      var sample = document.createElement('div');
-      sample.className = 'device-usage-sample';
-      var caption = document.createElement('small');
-      caption.textContent = '采样';
-      sample.appendChild(caption);
-      appendSampleTime(sample, usage.sampled_at);
-      var sourceName = {adb: 'ADB', ssh: 'SSH', serial: '串口'}[usage.source];
-      if (sourceName) {
-        var source = document.createElement('small');
-        source.textContent = sourceName;
-        sample.appendChild(source);
-      }
-      add(sample);
-      if (stale) {
-        var stale = document.createElement('small');
-        stale.textContent = '采样过期';
-        sample.appendChild(stale);
-      }
-    }
-    function usageHistoryButton(card) {
-      var history = document.createElement('button');
-      history.type = 'button'; history.className = 'device-usage-history-link';
-      var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      var use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-      svg.setAttribute('class', 'icon');
-      svg.setAttribute('aria-hidden', 'true');
-      use.setAttribute('href', '/static/icons.svg#i-cpu-2');
-      svg.appendChild(use); history.appendChild(svg);
-      var label = document.createElement('span'); label.textContent = '性能历史';
-      history.appendChild(label);
-      history.addEventListener('click', function (event) {
-        event.stopPropagation();
-        var board = currentCardBoard(card);
-        if (board) options.showUsage?.(board.key);
-      });
-      return history;
-    }
     function reachable(d) { return d.alive || d.management?.reachable; }
     function currentCardBoard(card) {
       // A poll can rename or detach a board while a held pointer defers rendering.
@@ -720,16 +517,19 @@
       });
     }
     function createRow(id) {
-      var view = {activity:global.preact.createRef(), usage:global.preact.createRef()};
+      var view = {};
       view.ref = function (card) {
         view.node = card;
-        if (!card) return;
-        bindCard(card, id);
-        view.history = usageHistoryButton(card);
+        if (card) bindCard(card, id);
+      };
+      view.showUsage = function (event) {
+        event.stopPropagation();
+        var board = view.node && currentCardBoard(view.node);
+        if (board) options.showUsage?.(board.key);
       };
       return view;
     }
-    function updateRow(view, id, d, language) {
+    function updateRow(view, id, d, now, language, lightTheme) {
       var health = d.serial_health || {}, inf = d.info || {};
       var healthFailed = d.alive && health.status === 'error';
       var flashWiring = d.usb_wiring?.flash;
@@ -755,11 +555,14 @@
         view.dragLabel = pending ? translate('待识别 · ') + name : name;
         view.content = deviceCard.cardContent(d, {
           name:name, pending:pending, healthFailed:healthFailed, flashOnly:flashOnly,
-          flashAge:flashAge, activity:view.activity, usage:view.usage, translate:translate,
+          flashAge:flashAge, translate:translate,
         });
       }
+      view.telemetry = deviceCard.cardTelemetry(d, view.telemetry, {
+        now:now, language:language, lightTheme:lightTheme, ambiguous:ambiguous, onHistory:view.showUsage, translate:translate,
+      });
       view.props = {id:id, deviceKey:d.key, reachable:!!reachable(d), title:title, ambiguous:ambiguous,
-        dragLabel:view.dragLabel, ref:view.ref, content:view.content};
+        dragLabel:view.dragLabel, ref:view.ref, content:view.content, telemetry:view.telemetry};
     }
     function renderDevices(list) {
       updateOverview(list);
@@ -784,23 +587,16 @@
       });
       visibleOrder = list.map(orderId);
       emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
-      var now = Date.now(), today = new Date(now).toDateString();
+      var now = Date.now();
       var language = global.DeckLabI18n?.locale, lightTheme = global.matchMedia?.('(prefers-color-scheme: light)').matches;
-      trendColor = undefined;
       var previous = rowViews;
       rowViews = new Map();
       list.forEach(function (d, index) {
         var id = visibleOrder[index], view = previous.get(id) || createRow(id);
-        updateRow(view, id, d, language);
+        updateRow(view, id, d, now, language, lightTheme);
         rowViews.set(id, view);
       });
       paintDirectory();
-      list.forEach(function (d, index) {
-        var view = rowViews.get(visibleOrder[index]);
-        view.history.disabled = view.props.ambiguous;
-        updateRecentOutput(view, d, today);
-        updateBoardUsage(view, d, now, language, lightTheme);
-      });
     }
 
     function showSerialWarnings(rows) {

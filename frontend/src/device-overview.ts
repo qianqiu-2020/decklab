@@ -77,20 +77,12 @@
     };
   }
 
-  type UsageKey = 1 | 2 | 3 | string;
-  type UsageNumber = number | null | undefined;
-  type UsagePoint = [time: number, cpu?: UsageNumber, memory?: UsageNumber, disk?: UsageNumber, cores?: Record<string, UsageNumber> | null];
-  interface Resource {used_kib?: number; total_kib?: number; percent?: UsageNumber}
-  interface ModelUsage {name: string; count: number; used?: UsageNumber; percent?: UsageNumber}
-  interface Usage {
-    sampled_at?: number;
-    cpu?: UsageNumber;
-    cpu_cores?: {used?: UsageNumber; total: number; models?: ModelUsage[]};
-    memory?: Resource;
-    disk?: Resource;
-    trend?: UsagePoint[];
-  }
-  type Metric = [label: string, capacity: string, key: UsageKey, percent?: UsageNumber, separatePercent?: boolean];
+  type UsageKey = DeviceUsageKey;
+  type UsageNumber = DeviceUsageNumber;
+  type UsagePoint = DeviceUsagePoint;
+  type Resource = DeviceUsageResource;
+  type Usage = DeviceUsage;
+  type Metric = DeviceUsageMetric;
   interface UsageBoard {key: string; serial?: string; system_usage?: Usage}
   interface UsageRange {start: number; end: number; usage?: Usage}
   interface Sample {time: number; value: number; gap?: boolean}

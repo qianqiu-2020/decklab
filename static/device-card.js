@@ -4,7 +4,6 @@
 (function (global) {
     'use strict';
     function cardContent(d, props) {
-        const { h } = global.preact;
         var inf = d.info || {}, translate = props.translate;
         var status, tone;
         if (props.healthFailed) {
@@ -39,23 +38,139 @@
                     ? 'EEPROM 尚未写入序列号；当前身份仅作过渡，请写入 ONIE TLV 0x23'
                     : '该身份来源尚未正式确认；确认后迁入正式序列号档案'));
         }
-        // Keep the collector's log and usage snapshots outside the rendered tree.
-        return h(DeviceCard, {
+        return {
             name: props.name, pending: props.pending, status: translate(status), tone, connection,
             hostname: d.hostname !== d.label ? d.hostname : '',
             serial: d.serial ? 'SN ' + d.serial : d.by_path || '尚未绑定开发板序列号',
             boardId: d.serial && d.key !== d.label ? d.key : '', flashAge: props.flashAge,
             addresses: (inf.ips || []).map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' '),
             rescueNote: d.rescue_note, logError: d.log_error, healthError: props.healthFailed ? d.serial_health?.reason || '' : null,
-            identityWarning, activity: props.activity, usage: props.usage,
-        });
+            identityWarning,
+        };
     }
     function DeviceCard(props) {
         var h = global.preact.h;
-        // The log reconciler preserves selected text; usage owns its charts and focused history button.
-        var activity = h('div', { className: 'device-activity', ref: props.activity });
-        var usage = h('div', { className: 'device-usage', ref: props.usage });
-        return h(global.preact.Fragment, null, h('div', { className: 'r1' }, props.pending ? h('span', { className: 'nm pending-name' }, h('span', null, '待识别 · '), h('span', { 'data-i18n-ignore': '' }, props.name)) : h('span', { className: 'nm', 'data-i18n-ignore': '' }, props.name), h('span', { className: 'pill ' + props.tone }, props.status), props.hostname ? h('span', { className: 'pill sniff' }, props.hostname) : null), h('div', { className: 'meta' }, h('span', null, props.connection), h('span', null, props.serial), props.boardId ? h('span', null, 'ID ' + props.boardId) : null, props.flashAge ? h('span', null, '上次检测刷机 USB：' + props.flashAge) : null, props.addresses ? h('span', { className: 'device-addresses' }, props.addresses) : null), activity, usage, props.rescueNote ? h('div', { className: 'last', style: { color: 'var(--dead)' } }, props.rescueNote) : null, props.logError ? h('div', { className: 'identity-error' }, '串口日志写入失败：' + props.logError) : null, props.healthError != null ? h('div', { className: 'identity-error' }, props.healthError) : null, props.identityWarning ? h('div', { className: 'identity-error' }, props.identityWarning) : null);
+        return h(global.preact.Fragment, null, h('div', { className: 'r1' }, props.pending ? h('span', { className: 'nm pending-name' }, h('span', null, '待识别 · '), h('span', { 'data-i18n-ignore': '' }, props.name)) : h('span', { className: 'nm', 'data-i18n-ignore': '' }, props.name), h('span', { className: 'pill ' + props.tone }, props.status), props.hostname ? h('span', { className: 'pill sniff' }, props.hostname) : null), h('div', { className: 'meta' }, h('span', null, props.connection), h('span', null, props.serial), props.boardId ? h('span', null, 'ID ' + props.boardId) : null, props.flashAge ? h('span', null, '上次检测刷机 USB：' + props.flashAge) : null, props.addresses ? h('span', { className: 'device-addresses' }, props.addresses) : null), props.telemetry.activity, props.telemetry.usage, props.rescueNote ? h('div', { className: 'last', style: { color: 'var(--dead)' } }, props.rescueNote) : null, props.logError ? h('div', { className: 'identity-error' }, '串口日志写入失败：' + props.logError) : null, props.healthError != null ? h('div', { className: 'identity-error' }, props.healthError) : null, props.identityWarning ? h('div', { className: 'identity-error' }, props.identityWarning) : null);
+    }
+    let timeFormatters;
+    global.addEventListener('languagechange', () => { timeFormatters = undefined; });
+    function sampleTime(at, today, archived = false) {
+        const date = new Date(at * 1000);
+        timeFormatters ?? (timeFormatters = {
+            clock: new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: 'numeric', second: 'numeric', hour12: false }),
+            day: new Intl.DateTimeFormat(undefined, { month: '2-digit', day: '2-digit' }),
+            date: new Intl.DateTimeFormat(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' }),
+        });
+        const clock = timeFormatters.clock.format(date);
+        const day = archived && date.toDateString() !== today.toDateString()
+            ? (date.getFullYear() !== today.getFullYear() ? timeFormatters.date : timeFormatters.day).format(date) : '';
+        return global.preact.h('time', { dateTime: date.toISOString(), title: date.toLocaleString() }, day ? day + ' ' + clock : clock);
+    }
+    function recentOutput(rows, today) {
+        const { h } = global.preact;
+        const copies = new Map();
+        return h('div', { className: 'device-activity' + (rows.length ? '' : ' empty-output') }, rows.length ? rows.map(row => {
+            // Keep surviving rows and text nodes when the three-line window advances.
+            const identity = JSON.stringify([row.text, row.at, !!row.archived]);
+            const copy = copies.get(identity) ?? 0;
+            copies.set(identity, copy + 1);
+            return h('div', { className: 'device-output-line', key: identity + ':' + copy }, row.at && row.at > 0 ? sampleTime(row.at, today, row.archived) : null, h('span', { title: row.text, 'data-i18n-ignore': '' }, row.text));
+        }) : '—');
+    }
+    let trendColor;
+    class UsageTrend extends global.preact.Component {
+        constructor() {
+            super(...arguments);
+            this.canvas = global.preact.createRef();
+        }
+        componentDidMount() { this.draw(); }
+        componentDidUpdate() { this.draw(); }
+        draw() {
+            const canvas = this.canvas.current;
+            const context = canvas?.getContext?.('2d');
+            if (!canvas || !context)
+                return;
+            const { points, start, min, max } = this.props;
+            const low = Math.max(0, min - 2), high = Math.min(100, max + 2);
+            trendColor ?? (trendColor = global.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim());
+            context.clearRect(0, 0, canvas.width, canvas.height);
+            context.lineWidth = 2.5;
+            context.strokeStyle = context.fillStyle = trendColor;
+            context.beginPath();
+            const dots = [];
+            let last = 0;
+            points.forEach(([at, value], index) => {
+                const x = 3 + (canvas.width - 6) * Math.min(1, (at - start) / 3600);
+                const y = 3 + (canvas.height - 6) * (high - value) / (high - low);
+                const gap = at - last > 105;
+                if (gap)
+                    context.moveTo(x, y);
+                else
+                    context.lineTo(x, y);
+                if (gap || index === points.length - 1)
+                    dots.push([x, y]);
+                last = at;
+            });
+            context.stroke();
+            for (const [x, y] of dots) {
+                context.beginPath();
+                context.arc(x, y, 3, 0, Math.PI * 2);
+                context.fill();
+            }
+        }
+        render({ label, min, max }) {
+            return global.preact.h('canvas', { ref: this.canvas, className: 'device-usage-trend', width: 144, height: 38,
+                role: 'img', 'aria-label': label, title: label + ' · ' + min + '–' + max + '%' });
+        }
+    }
+    function usageTrend(trend, key, end, label) {
+        const start = end - 3600, points = [];
+        const { usageValue } = global.DeckLabDeviceOverview;
+        for (const point of trend) {
+            const value = usageValue(point, key);
+            if (point[0] >= start && point[0] <= end + 5 && typeof value === 'number' && Number.isFinite(value)) {
+                points.push([point[0], value]);
+            }
+        }
+        if (!points.length)
+            return null;
+        const values = points.map(point => point[1]);
+        return global.preact.h(UsageTrend, { points, start, label, min: Math.min(...values), max: Math.max(...values) });
+    }
+    const sampleSources = new Map([['adb', 'ADB'], ['ssh', 'SSH'], ['serial', '串口']]);
+    function usageSummary(d, usage, sampledAt, stale, opts) {
+        const { h } = global.preact;
+        const { translate } = opts;
+        const metrics = sampledAt ? global.DeckLabDeviceOverview.usageMetrics(usage) : [];
+        const values = sampledAt ? h('div', { className: 'device-usage-values' }, metrics.map(metric => {
+            const [label, capacity, key, percent, split] = metric;
+            const high = typeof percent === 'number' && percent > 80;
+            return h('div', { key: label, className: high ? 'device-usage-high' : '' }, h('span', null, label), h('strong', { 'data-i18n-ignore': '', title: high ? translate('占用率高于 80%') : undefined }, capacity, split && typeof percent === 'number' && Number.isFinite(percent)
+                ? h('span', { className: 'device-usage-percent' }, ' · ' + percent.toLocaleString(undefined, { maximumFractionDigits: 2 }) + '%')
+                : null), usageTrend(usage.trend || [], key, opts.now / 1000, translate(label) + ' · ' + translate('近 1 小时')));
+        })) : h('span', null, d.alive ? '暂无用量数据' : '—');
+        const source = sampleSources.get(usage.source || '');
+        return h('div', { className: 'device-usage' + (sampledAt ? '' : ' empty-output') + (stale ? ' device-usage-stale' : '') }, values, sampledAt ? h('div', { className: 'device-usage-sample' }, h('small', null, '采样'), sampleTime(sampledAt, new Date(opts.now)), source ? h('small', null, source) : null, stale ? h('small', null, '采样过期') : null) : null, d.serial || sampledAt ? h('button', { type: 'button', className: 'device-usage-history-link', key: 'history',
+            disabled: opts.ambiguous, onClick: opts.onHistory }, h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-cpu-2' })), h('span', null, '性能历史')) : null);
+    }
+    function cardTelemetry(d, before, opts) {
+        const today = new Date(opts.now);
+        const output = (d.recent_output || [{ text: d.last_line, at: d.last_rx }])
+            .filter(row => row.text && !/^--- (以下为历史串口日志|历史结束)/.test(row.text)).slice(-3);
+        const outputSignature = JSON.stringify(output.map(row => [row.text, row.at, row.archived ? today.toDateString() : '']));
+        const usage = d.system_usage || {};
+        const sampledAt = (d.alive && usage.sampled_at) || 0;
+        const stale = !!sampledAt && opts.now / 1000 - sampledAt > 130;
+        // Advance the one-hour view on minute boundaries even without a new sample.
+        const usageSignature = JSON.stringify([!!d.alive, !!d.serial, opts.language, opts.ambiguous, sampledAt && usage, stale,
+            sampledAt && usage.trend?.length ? [Math.floor(opts.now / 60000), opts.lightTheme] : null]);
+        if (before?.outputSignature === outputSignature && before.usageSignature === usageSignature)
+            return before;
+        return {
+            outputSignature, usageSignature,
+            activity: before?.outputSignature === outputSignature ? before.activity : recentOutput(output, today),
+            usage: before?.usageSignature === usageSignature ? before.usage : usageSummary(d, usage, sampledAt, stale, opts),
+        };
     }
     function DeviceRow({ row, selected, dragging }) {
         const { h } = global.preact;
@@ -63,7 +178,7 @@
             ref: row.ref, className: 'dev' + (row.reachable ? '' : ' offline') + (selected ? ' sel' : '') + (dragging ? ' order-dragging' : ''),
             tabIndex: 0, role: 'button', title: row.title, 'aria-keyshortcuts': 'Alt+ArrowUp Alt+ArrowDown',
             'aria-disabled': String(row.ambiguous), 'data-key': row.deviceKey, 'data-order-id': row.id, 'data-drag-label': row.dragLabel,
-        }, row.content);
+        }, h(DeviceCard, { ...row.content, telemetry: row.telemetry }));
     }
     function renderDirectory(host, rows, emptyText, selected, dragging) {
         const { h, render } = global.preact;
@@ -75,6 +190,7 @@
         const endOffset = selection?.focusOffset ?? 0;
         const preserveSelection = selection && !selection.isCollapsed && anchor && end &&
             (host.contains(anchor) || host.contains(end));
+        trendColor = undefined;
         render(rows.length ? rows.map(row => h(DeviceRow, {
             key: row.id, row, selected: row.deviceKey === selected, dragging: row.id === dragging,
         })) : h('p', { className: 'empty' }, emptyText), host);
@@ -99,5 +215,5 @@
             renderDirectory(host, rows, emptyText, selected, dragging);
         };
     }
-    Object.assign(global, { DeckLabDeviceCard: { cardContent, mountDirectory } });
+    Object.assign(global, { DeckLabDeviceCard: { cardContent, cardTelemetry, mountDirectory } });
 })(window);

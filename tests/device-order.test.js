@@ -112,6 +112,8 @@ const pending = (path, values = {}) => ({ key: 'pending-' + path, label: 'pendin
   serial: '', by_path: path, connection_id: 'connection-' + path, dev: '/dev/' + path,
   alive: true, state: 'pending', info: {}, bytes: 0, ...values });
 
+const usageCell = card => card.children.find(node => node.className?.split(' ').includes('device-usage'));
+
 const tests = [];
 function test(name, run) { tests.push([name, run]); }
 
@@ -125,7 +127,7 @@ test('polling preserves card, history button and surviving output nodes across a
   const connection = card.children.find(node => node.className === 'meta');
   const activity = card.children.find(node => node.className === 'device-activity');
   const keep = activity.children[1];
-  const history = card.children.find(node => node.className === 'device-usage').children.at(-1);
+  const history = usageCell(card).children.at(-1);
   await h.poll([{...old, key:'after', recent_output:rows.slice(1)}, {...second, bytes:123456}]);
   assert.equal(h.card('after'), card);
   assert.equal(h.card('B'), other);
@@ -133,7 +135,7 @@ test('polling preserves card, history button and surviving output nodes across a
   assert.equal(card.children.find(node => node.className === 'meta'), connection);
   assert.match(connection.textContent, /ID after/);
   assert.equal(activity.children[0], keep);
-  assert.equal(card.children.find(node => node.className === 'device-usage').children.at(-1), history);
+  assert.equal(usageCell(card).children.at(-1), history);
   history.emit('click'); card.click();
   assert.deepEqual(h.usageHistory, ['after']); assert.deepEqual(h.opened, ['after']);
   await h.poll([second]);
@@ -184,7 +186,7 @@ test('legacy duplicate serials and pending paths retain independently addressabl
     const card = h.card(rows[i].key);
     assert.equal(card, original[i]);
     card.click();
-    if (rows[i].serial) card.children.find(node => node.className === 'device-usage').children.at(-1).emit('click');
+    if (rows[i].serial) usageCell(card).children.at(-1).emit('click');
   }
   assert.deepEqual(h.opened, rows.map(row => row.key));
   assert.deepEqual(h.usageHistory, ['first','second']);
@@ -198,7 +200,7 @@ test('legacy duplicate serials and pending paths retain independently addressabl
   assert.equal(ambiguous.length, 2);
   for (const card of ambiguous) {
     assert.equal(card.attributes['aria-disabled'], 'true');
-    card.click(); card.children.find(node => node.className === 'device-usage').children.at(-1).emit('click');
+    card.click(); usageCell(card).children.at(-1).emit('click');
   }
   assert.deepEqual(reopened.opened, []); assert.deepEqual(reopened.usageHistory, []);
 });
@@ -213,7 +215,7 @@ test('unchanged source snapshots still advance tooltips, archived dates and samp
   const snapshot = board('A', {last_health_check:ts-5, recent_output:[{at:ts,text:'saved',archived:true}],
     system_usage:{sampled_at:ts-129, cpu:20}});
   await h.poll([snapshot]);
-  const card = h.card('A'), usage = card.children.find(el => el.className === 'device-usage');
+  const card = h.card('A'), usage = usageCell(card);
   const activity = card.children.find(el => el.className === 'device-activity');
   const history = usage.children.at(-1), stamp = activity.children[0].children[0].textContent;
   assert.match(card.title, /5 s/); assert.ok(!usage.textContent.includes('采样过期'));
@@ -426,7 +428,7 @@ test('workbench displays only three timestamped outputs and current resource val
   const activity=h.cards()[0].children.find(node => node.className==='device-activity');
   assert.deepEqual(activity.children.map(row=>row.children.at(-1).textContent), ['kernel','service','login:']);
   assert.ok(activity.children.every(row=>row.children[0].tagName==='time' && row.children[0].dateTime));
-  const usage=h.cards()[0].children.find(node=>node.className==='device-usage');
+  const usage=usageCell(h.cards()[0]);
   assert.match(usage.textContent, /X1000\.16 \/ 8 核 · 2%A1000\.48 \/ 8 核 · 6%/);
   assert.doesNotMatch(usage.textContent, /CPU|16 核/);
   assert.match(usage.textContent, /内存2\.0 \/ 8\.0 GiB磁盘 \/40\.0 \/ 100\.0 GiB采样.*SSH/);
@@ -434,9 +436,9 @@ test('workbench displays only three timestamped outputs and current resource val
   assert.equal(history.textContent,'性能历史');
   assert.match(history.children[0].children[0].attributes.href, /#i-cpu-2$/);
   assert.equal(usage.children[0].children.filter(row=>row.children.some(el=>el.tagName==='canvas')).length,4);
-  const k1=h.cards()[1].children.find(node=>node.className==='device-usage');
+  const k1=usageCell(h.cards()[1]);
   assert.match(k1.textContent, /X600\.3 \/ 8 核.*串口/);
-  assert.match(h.cards()[2].children.find(node=>node.className==='device-usage').textContent, /CPU0\.8 \/ 4 核/);
+  assert.match(usageCell(h.cards()[2]).textContent, /CPU0\.8 \/ 4 核/);
 });
 
 test('archived output is displayed with a calendar date for a previous day', async () => {
@@ -458,7 +460,7 @@ test('only metrics above 80 percent are marked as high usage', async () => {
     cpu_cores:{used:12,total:16,models:[{name:'X100',count:8,used:7,percent:87.5},
       {name:'A100',count:8,used:5,percent:62.5}]},
     memory:{percent:80,used_kib:80,total_kib:100},disk:{percent:81,used_kib:81,total_kib:100}}})]);
-  const usage = h.cards()[0].children.find(node=>node.className==='device-usage');
+  const usage = usageCell(h.cards()[0]);
   assert.deepEqual(usage.children[0].children.filter(node=>node.className==='device-usage-high')
     .map(node=>node.children[0].textContent), ['X100','磁盘 /']);
 });

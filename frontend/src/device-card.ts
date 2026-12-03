@@ -20,18 +20,23 @@
     rescue_note?: string;
     log_error?: string;
     serial_health?: {reason?: string};
+    recent_output?: OutputEntry[];
+    last_line?: string;
+    last_rx?: number;
+    system_usage?: DeviceUsage;
   }
 
-  type ElementRef = import('preact').Ref<HTMLDivElement>;
+  interface OutputEntry {text?: string; at?: number; archived?: boolean}
+  type Child = import('preact').ComponentChild;
+  type Translate = (label: string) => string;
+  type OnHistory = (event: MouseEvent) => void;
   interface CardOptions {
     name: string;
     pending: boolean;
     healthFailed: boolean;
     flashOnly: boolean;
     flashAge: string;
-    activity: ElementRef;
-    usage: ElementRef;
-    translate: (label: string) => string;
+    translate: Translate;
   }
 
   interface CardProps {
@@ -49,8 +54,22 @@
     logError?: string;
     healthError: string | null;
     identityWarning: string;
-    activity: ElementRef;
-    usage: ElementRef;
+  }
+
+  interface Telemetry {
+    outputSignature: string;
+    usageSignature: string;
+    activity: Child;
+    usage: Child;
+  }
+
+  interface TelemetryOptions {
+    now: number;
+    language?: string;
+    lightTheme?: boolean;
+    ambiguous: boolean;
+    onHistory: OnHistory;
+    translate: Translate;
   }
 
   interface DirectoryRow {
@@ -61,11 +80,11 @@
     ambiguous: boolean;
     title: string;
     ref: import('preact').RefCallback<HTMLDivElement>;
-    content: import('preact').VNode<CardProps>;
+    content: CardProps;
+    telemetry: Telemetry;
   }
 
-  function cardContent(d: Device, props: CardOptions) {
-    const {h} = global.preact;
+  function cardContent(d: Device, props: CardOptions): CardProps {
     var inf = d.info || {}, translate = props.translate;
     var status: string, tone: CardProps['tone'];
     if (props.healthFailed) { status = '探测异常'; tone = 'dead'; }
@@ -86,23 +105,19 @@
           ? 'EEPROM 尚未写入序列号；当前身份仅作过渡，请写入 ONIE TLV 0x23'
           : '该身份来源尚未正式确认；确认后迁入正式序列号档案'));
     }
-    // Keep the collector's log and usage snapshots outside the rendered tree.
-    return h(DeviceCard, {
+    return {
       name:props.name, pending:props.pending, status:translate(status), tone, connection,
       hostname:d.hostname !== d.label ? d.hostname : '',
       serial:d.serial ? 'SN ' + d.serial : d.by_path || '尚未绑定开发板序列号',
       boardId:d.serial && d.key !== d.label ? d.key : '', flashAge:props.flashAge,
       addresses:(inf.ips || []).map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' '),
       rescueNote:d.rescue_note, logError:d.log_error, healthError:props.healthFailed ? d.serial_health?.reason || '' : null,
-      identityWarning, activity:props.activity, usage:props.usage,
-    });
+      identityWarning,
+    };
   }
 
-  function DeviceCard(props: CardProps) {
+  function DeviceCard(props: CardProps & {telemetry: Telemetry}) {
     var h = global.preact.h;
-    // The log reconciler preserves selected text; usage owns its charts and focused history button.
-    var activity = h('div', {className:'device-activity', ref:props.activity});
-    var usage = h('div', {className:'device-usage', ref:props.usage});
     return h(global.preact.Fragment, null,
       h('div', {className:'r1'},
         props.pending ? h('span', {className:'nm pending-name'}, h('span', null, '待识别 · '),
@@ -115,11 +130,150 @@
         props.boardId ? h('span', null, 'ID ' + props.boardId) : null,
         props.flashAge ? h('span', null, '上次检测刷机 USB：' + props.flashAge) : null,
         props.addresses ? h('span', {className:'device-addresses'}, props.addresses) : null),
-      activity, usage,
+      props.telemetry.activity, props.telemetry.usage,
       props.rescueNote ? h('div', {className:'last', style:{color:'var(--dead)'}}, props.rescueNote) : null,
       props.logError ? h('div', {className:'identity-error'}, '串口日志写入失败：' + props.logError) : null,
       props.healthError != null ? h('div', {className:'identity-error'}, props.healthError) : null,
       props.identityWarning ? h('div', {className:'identity-error'}, props.identityWarning) : null);
+  }
+
+  let timeFormatters: {clock: Intl.DateTimeFormat; day: Intl.DateTimeFormat; date: Intl.DateTimeFormat} | undefined;
+  global.addEventListener('languagechange', () => { timeFormatters = undefined; });
+
+  function sampleTime(at: number, today: Date, archived = false) {
+    const date = new Date(at * 1000);
+    timeFormatters ??= {
+      clock:new Intl.DateTimeFormat(undefined, {hour:'numeric', minute:'numeric', second:'numeric', hour12:false}),
+      day:new Intl.DateTimeFormat(undefined, {month:'2-digit', day:'2-digit'}),
+      date:new Intl.DateTimeFormat(undefined, {year:'numeric', month:'2-digit', day:'2-digit'}),
+    };
+    const clock = timeFormatters.clock.format(date);
+    const day = archived && date.toDateString() !== today.toDateString()
+      ? (date.getFullYear() !== today.getFullYear() ? timeFormatters.date : timeFormatters.day).format(date) : '';
+    return global.preact.h('time', {dateTime:date.toISOString(), title:date.toLocaleString()}, day ? day + ' ' + clock : clock);
+  }
+
+  function recentOutput(rows: OutputEntry[], today: Date) {
+    const {h} = global.preact;
+    const copies = new Map<string, number>();
+    return h('div', {className:'device-activity' + (rows.length ? '' : ' empty-output')},
+      rows.length ? rows.map(row => {
+        // Keep surviving rows and text nodes when the three-line window advances.
+        const identity = JSON.stringify([row.text, row.at, !!row.archived]);
+        const copy = copies.get(identity) ?? 0;
+        copies.set(identity, copy + 1);
+        return h('div', {className:'device-output-line', key:identity + ':' + copy},
+          row.at && row.at > 0 ? sampleTime(row.at, today, row.archived) : null,
+          h('span', {title:row.text, 'data-i18n-ignore':''}, row.text));
+      }) : '—');
+  }
+
+  type PlotPoint = [timestamp: number, value: number];
+  interface TrendProps {points: PlotPoint[]; start: number; label: string; min: number; max: number}
+  let trendColor: string | undefined;
+
+  class UsageTrend extends global.preact.Component<TrendProps> {
+    private canvas = global.preact.createRef<HTMLCanvasElement>();
+
+    componentDidMount() { this.draw(); }
+    componentDidUpdate() { this.draw(); }
+
+    private draw() {
+      const canvas = this.canvas.current;
+      const context = canvas?.getContext?.('2d');
+      if (!canvas || !context) return;
+      const {points, start, min, max} = this.props;
+      const low = Math.max(0, min - 2), high = Math.min(100, max + 2);
+      trendColor ??= global.getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.lineWidth = 2.5;
+      context.strokeStyle = context.fillStyle = trendColor;
+      context.beginPath();
+      const dots: Array<[number, number]> = [];
+      let last = 0;
+      points.forEach(([at, value], index) => {
+        const x = 3 + (canvas.width - 6) * Math.min(1, (at - start) / 3600);
+        const y = 3 + (canvas.height - 6) * (high - value) / (high - low);
+        const gap = at - last > 105;
+        if (gap) context.moveTo(x, y);
+        else context.lineTo(x, y);
+        if (gap || index === points.length - 1) dots.push([x, y]);
+        last = at;
+      });
+      context.stroke();
+      for (const [x, y] of dots) {
+        context.beginPath();
+        context.arc(x, y, 3, 0, Math.PI * 2);
+        context.fill();
+      }
+    }
+
+    render({label, min, max}: TrendProps) {
+      return global.preact.h('canvas', {ref:this.canvas, className:'device-usage-trend', width:144, height:38,
+        role:'img', 'aria-label':label, title:label + ' · ' + min + '–' + max + '%'});
+    }
+  }
+
+  function usageTrend(trend: DeviceUsagePoint[], key: DeviceUsageKey, end: number, label: string) {
+    const start = end - 3600, points: PlotPoint[] = [];
+    const {usageValue} = global.DeckLabDeviceOverview;
+    for (const point of trend) {
+      const value = usageValue(point, key);
+      if (point[0] >= start && point[0] <= end + 5 && typeof value === 'number' && Number.isFinite(value)) {
+        points.push([point[0], value]);
+      }
+    }
+    if (!points.length) return null;
+    const values = points.map(point => point[1]);
+    return global.preact.h(UsageTrend, {points, start, label, min:Math.min(...values), max:Math.max(...values)});
+  }
+
+  const sampleSources = new Map([['adb','ADB'], ['ssh','SSH'], ['serial','串口']]);
+
+  function usageSummary(d: Device, usage: DeviceUsage, sampledAt: number, stale: boolean, opts: TelemetryOptions) {
+    const {h} = global.preact;
+    const {translate} = opts;
+    const metrics = sampledAt ? global.DeckLabDeviceOverview.usageMetrics(usage) : [];
+    const values = sampledAt ? h('div', {className:'device-usage-values'}, metrics.map(metric => {
+      const [label, capacity, key, percent, split] = metric;
+      const high = typeof percent === 'number' && percent > 80;
+      return h('div', {key:label, className:high ? 'device-usage-high' : ''},
+        h('span', null, label),
+        h('strong', {'data-i18n-ignore':'', title:high ? translate('占用率高于 80%') : undefined}, capacity,
+          split && typeof percent === 'number' && Number.isFinite(percent)
+            ? h('span', {className:'device-usage-percent'}, ' · ' + percent.toLocaleString(undefined, {maximumFractionDigits:2}) + '%')
+            : null),
+        usageTrend(usage.trend || [], key, opts.now / 1000, translate(label) + ' · ' + translate('近 1 小时')));
+    })) : h('span', null, d.alive ? '暂无用量数据' : '—');
+    const source = sampleSources.get(usage.source || '');
+    return h('div', {className:'device-usage' + (sampledAt ? '' : ' empty-output') + (stale ? ' device-usage-stale' : '')},
+      values,
+      sampledAt ? h('div', {className:'device-usage-sample'}, h('small', null, '采样'),
+        sampleTime(sampledAt, new Date(opts.now)), source ? h('small', null, source) : null,
+        stale ? h('small', null, '采样过期') : null) : null,
+      d.serial || sampledAt ? h('button', {type:'button', className:'device-usage-history-link', key:'history',
+        disabled:opts.ambiguous, onClick:opts.onHistory},
+        h('svg', {className:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-cpu-2'})),
+        h('span', null, '性能历史')) : null);
+  }
+
+  function cardTelemetry(d: Device, before: Telemetry | undefined, opts: TelemetryOptions): Telemetry {
+    const today = new Date(opts.now);
+    const output = (d.recent_output || [{text:d.last_line, at:d.last_rx}])
+      .filter(row => row.text && !/^--- (以下为历史串口日志|历史结束)/.test(row.text)).slice(-3);
+    const outputSignature = JSON.stringify(output.map(row => [row.text, row.at, row.archived ? today.toDateString() : '']));
+    const usage = d.system_usage || {};
+    const sampledAt = (d.alive && usage.sampled_at) || 0;
+    const stale = !!sampledAt && opts.now / 1000 - sampledAt > 130;
+    // Advance the one-hour view on minute boundaries even without a new sample.
+    const usageSignature = JSON.stringify([!!d.alive, !!d.serial, opts.language, opts.ambiguous, sampledAt && usage, stale,
+      sampledAt && usage.trend?.length ? [Math.floor(opts.now / 60000), opts.lightTheme] : null]);
+    if (before?.outputSignature === outputSignature && before.usageSignature === usageSignature) return before;
+    return {
+      outputSignature, usageSignature,
+      activity:before?.outputSignature === outputSignature ? before.activity : recentOutput(output, today),
+      usage:before?.usageSignature === usageSignature ? before.usage : usageSummary(d, usage, sampledAt, stale, opts),
+    };
   }
 
   function DeviceRow({row, selected, dragging}: {row: DirectoryRow; selected: boolean; dragging: boolean}) {
@@ -128,7 +282,7 @@
       ref:row.ref, className:'dev' + (row.reachable ? '' : ' offline') + (selected ? ' sel' : '') + (dragging ? ' order-dragging' : ''),
       tabIndex:0, role:'button', title:row.title, 'aria-keyshortcuts':'Alt+ArrowUp Alt+ArrowDown',
       'aria-disabled':String(row.ambiguous), 'data-key':row.deviceKey, 'data-order-id':row.id, 'data-drag-label':row.dragLabel,
-    }, row.content);
+    }, h(DeviceCard, {...row.content, telemetry:row.telemetry}));
   }
 
   function renderDirectory(host: HTMLElement, rows: DirectoryRow[], emptyText: string,
@@ -143,6 +297,7 @@
     const preserveSelection = selection && !selection.isCollapsed && anchor && end &&
       (host.contains(anchor) || host.contains(end));
 
+    trendColor = undefined;
     render(rows.length ? rows.map(row => h(DeviceRow, {
       key:row.id, row, selected:row.deviceKey === selected, dragging:row.id === dragging,
     })) : h('p', {className:'empty'}, emptyText), host);
@@ -168,5 +323,5 @@
     };
   }
 
-  Object.assign(global, {DeckLabDeviceCard: {cardContent, mountDirectory}});
+  Object.assign(global, {DeckLabDeviceCard: {cardContent, cardTelemetry, mountDirectory}});
 })(window);
