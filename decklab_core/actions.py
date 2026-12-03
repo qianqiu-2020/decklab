@@ -1,6 +1,7 @@
 """Application actions shared by protocol adapters; no HTTP or global manager."""
 import time
 import re
+import sqlite3
 from contextlib import nullcontext
 from .results import response
 from .api_contract import execution_capabilities
@@ -294,7 +295,11 @@ class DeviceActions:
                       if isinstance(s, SessionBase) else s.write(text))
                 err = ''
             if ok:
-                d.record_input(sid, actor, text)
+                try:
+                    d.record_input(sid, actor, text)
+                except (OSError, sqlite3.Error):
+                    return response(503, {'ok': False, 'code': 'input-audit-unconfirmed',
+                                          'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})
             return response(200 if ok else 503, {'ok': ok, 'error': err})
 
         if action in ('session-takeover', 'session-release'):

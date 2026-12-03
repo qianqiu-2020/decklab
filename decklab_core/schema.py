@@ -192,11 +192,18 @@ def _registry_fleet_claims(db):
                'connection_id TEXT NOT NULL, actor TEXT NOT NULL, generation INTEGER NOT NULL)')
 
 
+def _registry_terminal_audit_routes(db):
+    db.execute('CREATE TABLE IF NOT EXISTS terminal_audit_routes ('
+               'serial TEXT PRIMARY KEY REFERENCES boards(serial) ON UPDATE CASCADE, '
+               'audit_key TEXT NOT NULL UNIQUE)')
+
+
 REGISTRY_MIGRATIONS = (_registry_initial, _registry_history, _registry_tasks, _registry_artifacts,
                        _registry_connections, _registry_probe_settings, _registry_ssh_credentials,
                        _registry_flashing, _registry_attachment_labels, _registry_flash_targets,
                        _registry_board_input_owners, _registry_board_test_cases, _registry_board_test_commands,
                        _registry_log_aliases, _registry_board_usage_history, _registry_fleet_claims)
+TERMINAL_AUDIT_SCHEMA_VERSION = len(REGISTRY_MIGRATIONS) + 1
 GRANT_MIGRATIONS = (_grants_initial, _grants_connections, _grants_revocations)
 _SCHEMAS = {
     'registry': (0x444C5247, REGISTRY_MIGRATIONS, {
@@ -232,6 +239,9 @@ _SCHEMAS = {
         'actor_revocations': 'actor generation updated',
     }),
 }
+_SCHEMAS['registry-terminal-audit'] = (_SCHEMAS['registry'][0],
+    REGISTRY_MIGRATIONS + (_registry_terminal_audit_routes,),
+    dict(_SCHEMAS['registry'][2], terminal_audit_routes='serial audit_key'))
 
 
 def _backup(db_path, old_version, target_version):
@@ -283,7 +293,7 @@ def initialize(db, path, kind):
         tables = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
         if version == 0 and tables and (not tables.issubset(expected) or
-                ('boards' if kind == 'registry' else 'grants') not in tables):
+                ('boards' if 'boards' in expected else 'grants') not in tables):
             raise SchemaError('unrecognized unversioned database layout')
         if version < target and tables and path != ':memory:':
             backup = _backup(path, version, target)

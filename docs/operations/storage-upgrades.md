@@ -2,7 +2,7 @@
 
 DeckLab versions both SQLite databases with `PRAGMA user_version` and identifies
 their purpose with `PRAGMA application_id`. The registry currently uses schema
-version 11; the agent-grant database uses version 3. These versions are independent
+version 16 by default; the agent-grant database uses version 3. These versions are independent
 of the application release number.
 
 ## Automatic upgrade
@@ -29,6 +29,14 @@ USB download targets. Schema 11 adds persistent board input ownership, fencing
 generations and token hashes. Grant schema 3 adds durable revocation generations,
 backend acknowledgements and actor fences. Existing input ownership becomes
 recovery on collector restart; it is never silently reassigned.
+
+Explicitly enabling board terminal audits upgrades the registry to schema 17.
+With the option unset, existing schema-16 registries stay at version 16.
+Turning off new board-audit writes after enabling them retains schema 17 and
+keeps the existing audits readable. Each audit
+uses its own SQLite database under `terminal-input-audits/` in the data
+directory. An existing audit keeps its file through a verified serial
+correction. Earlier registry audit and command history remain available.
 
 Discrete task request comparison uses a random private key in
 `.task-request-hmac.key` beside `registry.sqlite3`. Preserve this private file
@@ -80,6 +88,12 @@ application version. Keep the reported backup for diagnosis. To restore a snapsh
    any saved SSH account settings.
 
 Snapshots cover their database only, not serial/SSH log files or the other database.
+If board terminal audits have been enabled, back up and restore the registry and
+the entire `terminal-input-audits/` directory together. Stop the hardware backend
+before copying the set. Include any `-wal` and `-shm` files with their original
+databases. A registry schema snapshot alone does not restore board audit contents.
+If the collector reports a missing board audit, recover the file with its key and
+data intact before relying on new confirmations or command history for that board.
 Restoring an older snapshot loses metadata and SSH credential changes made after
 that snapshot. A pre-schema-7 registry has no saved SSH credentials; configure
 them again after a later upgrade if needed.

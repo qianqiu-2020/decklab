@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import os
 import re
+import sqlite3
 import time
 
 from .results import response
@@ -106,6 +107,10 @@ class ArchiveQueries:
             return response(404, {'error': 'not found'})
         try:
             return self._query(action, params, device, allow_connection_history, actor)
+        except sqlite3.Error:
+            if action != 'commands':
+                raise
+            return response(503, {'error': '终端命令记录暂不可读取', 'code': 'command-history-unavailable'})
         except OSError:
             return response(404, {'error': 'log unavailable'})
 

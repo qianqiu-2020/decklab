@@ -7,7 +7,8 @@ import sqlite3
 import threading
 import time
 from urllib.parse import quote
-from .schema import initialize
+from .schema import TERMINAL_AUDIT_SCHEMA_VERSION, initialize
+from .terminal_audit import TerminalAudit, record_command
 
 
 class IdentityError(ValueError):
@@ -85,6 +86,9 @@ class Store:
     def __init__(self, path):
         path = os.fspath(path)
         self.path = path
+        self._terminal_audit = None
+        self._write_terminal_audit = (path != ':memory:' and
+                                      os.environ.get('DECKLAB_TERMINAL_AUDIT_PER_BOARD') == '1')
         if path != ':memory:':
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         _private_registry_files(path)
@@ -93,7 +97,12 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute('PRAGMA foreign_keys=ON')
         try:
-            self.schema_backup = initialize(self.db, path, 'registry')
+            current_version = self.db.execute('PRAGMA user_version').fetchone()[0]
+            terminal_audit = self._write_terminal_audit or current_version >= TERMINAL_AUDIT_SCHEMA_VERSION
+            kind = 'registry-terminal-audit' if terminal_audit else 'registry'
+            self.schema_backup = initialize(self.db, path, kind)
+            if terminal_audit:
+                self._terminal_audit = TerminalAudit(path)
             self.db.execute('PRAGMA journal_mode=WAL')
             _private_registry_files(path)
         except Exception:
@@ -101,7 +110,11 @@ class Store:
             raise
 
     def close(self):
-        self.db.close()
+        try:
+            if self._terminal_audit is not None:
+                self._terminal_audit.close()
+        finally:
+            self.db.close()
 
     def record_board_usage(self, serial, sample):
         with self.lock, self.db:
@@ -496,8 +509,13 @@ class Store:
 
     def events(self, serial, limit=50):
         with self.lock:
-            return [dict(r) for r in self.db.execute(
+            result = [dict(r) for r in self.db.execute(
                 'SELECT * FROM events WHERE serial=? ORDER BY id DESC LIMIT ?', (serial, limit))]
+            key = self._terminal_audit_key(serial)
+        if key is not None:
+            result += self._terminal_audit.events(serial, key, limit)
+            result.sort(key=lambda row: (row['ts'], abs(row['id'])), reverse=True)
+        return result if limit < 0 else result[:limit]
 
     def adb_usb_paths(self):
         with self.lock:
@@ -530,30 +548,41 @@ class Store:
 
     def record_command(self, serial, command):
         with self.lock, self.db:
-            return self._record_command(serial, command)
+            return record_command(self.db, serial, command)
+
+    def _terminal_audit_key(self, serial, create=False):
+        if self._terminal_audit is None:
+            return None
+        with self.lock:
+            # A caller already writing the registry must keep its audit in that transaction.
+            if create and self.db.in_transaction:
+                return None
+            row = self.db.execute('SELECT audit_key FROM terminal_audit_routes WHERE serial=?', (serial,)).fetchone()
+            if row is not None or not create:
+                return row[0] if row else None
+            if not self.db.execute('SELECT 1 FROM boards WHERE serial=?', (serial,)).fetchone():
+                raise sqlite3.IntegrityError('terminal audit requires a registered board')
+            key = self._terminal_audit.provision()
+            with self.db:
+                self.db.execute('INSERT INTO terminal_audit_routes VALUES (?,?)', (serial, key))
+            return key
 
     def record_session_input(self, serial, sid, actor, commands):
         """Commit the input audit and its filtered command history together."""
+        if self._write_terminal_audit:
+            key = self._terminal_audit_key(serial, create=True)
+            if key is not None:
+                return self._terminal_audit.record(key, sid, actor, commands)
         with self.lock, self.db:
             self._insert_event(serial, actor, 'session-send', 'request: sid=' + sid)
             for command in commands:
-                self._record_command(serial, command)
-
-    def _record_command(self, serial, command):
-        command = str(command).strip()
-        if (not command or len(command.encode('utf-8')) > 2048
-                or any(ord(char) < 32 and char != '\t' for char in command)):
-            return False
-        now = time.time()
-        self.db.execute('''INSERT INTO commands VALUES(?,?,?,?,1)
-            ON CONFLICT(serial,command) DO UPDATE SET
-            last_used=excluded.last_used, use_count=commands.use_count+1''',
-            (serial, command, now, now))
-        return True
+                record_command(self.db, serial, command)
 
     def commands(self, serial, limit=20):
         with self.lock:
-            return [dict(row) for row in self.db.execute('''
-                SELECT command, first_used, last_used, use_count FROM commands
-                WHERE serial=? ORDER BY use_count DESC, last_used DESC LIMIT ?''',
-                (serial, limit))]
+            key = self._terminal_audit_key(serial)
+            if key is None:
+                return [dict(row) for row in self.db.execute('''
+                    SELECT command, first_used, last_used, use_count FROM commands
+                    WHERE serial=? ORDER BY use_count DESC, last_used DESC LIMIT ?''', (serial, limit))]
+        return self._terminal_audit.commands(serial, key, limit)

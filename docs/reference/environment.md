@@ -87,6 +87,12 @@ Configuration is read when the relevant control or collector process starts. Lin
 collectors on separate ports/data directories; never open the same serial port
 from two collectors.
 
+Set `DECKLAB_TERMINAL_AUDIT_PER_BOARD=1` on the collector to enable separate
+terminal input audit writers for each registered board. The default writes to
+the registry. After disabling the option, command history still includes
+previously written board audits. See [database upgrades](../operations/storage-upgrades.md)
+for the recovery set.
+
 ## Environment defaults
 
 ### Host paths, listening and authentication

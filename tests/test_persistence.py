@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import tempfile
 import threading
@@ -656,6 +657,17 @@ class PersistenceTests(unittest.TestCase):
         rows = self.store.events(d.serial)
         self.assertEqual((rows[0]['action'], rows[0]['detail']), ('session-send', 'request: sid=serial'))
         self.assertEqual({row['command'] for row in self.store.commands(d.serial)}, {'uname -a', 'dmesg'})
+
+    def test_input_audit_failure_reports_uncertainty_without_resending(self):
+        d = self.connection()
+        self.identify(d)
+        with mock.patch.object(d, 'send', return_value=(True, '')) as send, mock.patch.object(
+                self.store, 'record_session_input', side_effect=sqlite3.OperationalError('simulated audit error')):
+            status, payload = self.handler('/api/session-send', {'key': d.key, 'serial': d.serial,
+                'sid': 'serial', 'data': 'uname -a\r'})
+        self.assertEqual((status, payload['code']), (503, 'input-audit-unconfirmed'))
+        send.assert_called_once_with('uname -a\r')
+        self.assertFalse(self.store.commands(d.serial))
 
     def test_completed_and_unknown_sessions_survive_close_and_restart(self):
         d = self.connection()
