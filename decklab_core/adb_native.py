@@ -101,8 +101,9 @@ class StationAdbWorker:
             try:
                 info = json.loads(process.stdout.readline(512))
                 port, key = info['port'], info['key']
+                maintenance_gate = info.get('maintenance_gate', False)
                 if (info['version'] != 1 or type(port) is not int or not 1 <= port <= 65535
-                        or not re.fullmatch('[0-9a-f]{64}', key)):
+                        or not re.fullmatch('[0-9a-f]{64}', key) or type(maintenance_gate) is not bool):
                     raise ValueError
                 if process.poll() is not None:
                     raise ValueError
@@ -118,7 +119,7 @@ class StationAdbWorker:
                 self._flash_snapshot_supported = info.get('flash_snapshot') is True
                 self._task_issue_supported = info.get('task_issue') is True
                 self._task_recovery_supported = info.get('task_recovery') is True
-                self._maintenance_gate_supported = info.get('maintenance_gate') is True
+                self._maintenance_gate_supported = maintenance_gate
                 self._relay_supported = info.get('serial_relay') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary

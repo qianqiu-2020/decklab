@@ -1,4 +1,5 @@
 """Board input ownership with fake connections and private temporary SQLite."""
+import io
 import json
 import os
 from pathlib import Path
@@ -83,6 +84,28 @@ class BoardOwnershipTests(unittest.TestCase):
             with scope.operation('BOARD-A', exclusive=True):
                 self.assertEqual(scope._active, {'board:BOARD-A': 1})
             source.assert_called_once()
+        self.assertFalse(scope._active)
+        self.assertFalse(scope._exclusive)
+
+    def test_malformed_maintenance_capability_does_not_enter_exclusive_scope(self):
+        from decklab_core import adb_native
+        worker = adb_native.StationAdbWorker()
+        self.addCleanup(worker.close)
+        process = mock.Mock()
+        process.poll.return_value = None
+        process.stdout = io.BytesIO(json.dumps({'version': 1, 'port': 1, 'key': 'a' * 64,
+            'maintenance_gate': 'true'}).encode() + b'\n')
+        scope = self.owner.maintenance
+        with (mock.patch.object(adb_native, '_worker', worker),
+              mock.patch('decklab_core.adb_native.subprocess.Popen', return_value=process),
+              mock.patch('decklab_core.native_binary.bundled_gateway', return_value=Path('fixture-station-worker')),
+              mock.patch('decklab_core.maintenance_policy._source_plan',
+                         return_value={'code': 'allow', 'resources': ['board:BOARD-A']}) as source):
+            with self.assertRaises(TransactionError) as denied:
+                with scope.operation('BOARD-A', exclusive=True):
+                    self.fail('entered exclusive scope without a valid capability')
+            self.assertEqual((denied.exception.code, denied.exception.status), ('lease-worker-unavailable', 503))
+            source.assert_not_called()
         self.assertFalse(scope._active)
         self.assertFalse(scope._exclusive)
 
