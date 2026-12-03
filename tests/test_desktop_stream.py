@@ -251,6 +251,32 @@ class DesktopStreamTests(unittest.TestCase):
                         or self.handler._json.called or self.handler.send_error.called,
                         'rejection must be an HTTP/protocol error, not an unrelated crash')
 
+    def test_preview_preserves_live_controller_input_when_view_stream_slot_is_busy(self):
+        self.device.board = SimpleNamespace(connection=self.device)
+        self.start()
+        frame = self.observed_frame()
+        self.input(frame)
+        self.ws.wait(lambda packet: packet.get('type') == 'ack' and packet.get('seq') == 1)
+        session = self.desktop.sessions[self.sid]
+        live, owner = session['live_channel'], session['ownership']
+        self.assertIsNotNone(owner)
+        self.handler.headers['Sec-WebSocket-Protocol'] = 'decklab-desktop-view-v1'
+        with self.assertRaises(self.module.TaskError) as rejected:
+            self.module.serve(self.handler, self.device, self.sid, self.actor, self.client)
+        self.assertEqual(rejected.exception.status, 423)
+        with mock.patch.object(self.screen, 'screenshot', create=True, return_value={'png_base64': frame['png_base64']}):
+            preview = self.desktop.preview(self.device, self.device.connection_id)
+        self.assertEqual(preview['state'], 'watching')
+        self.assertEqual(preview['png_base64'], frame['png_base64'])
+        self.assertNotIn('frame_id', preview)
+        self.assertIs(session['live_channel'], live)
+        self.assertIs(session['ownership'], owner)
+        self.assertEqual(self.screen.held_keys, {(65507, 'ControlLeft')})
+        self.assertEqual(self.screen.key_releases, [])
+        self.input(frame, seq=2, event=dict(self.key(), down=False))
+        self.ws.wait(lambda packet: packet.get('type') == 'ack' and packet.get('seq') == 2)
+        self.assertEqual(self.screen.held_keys, set())
+
     def test_ready_advertises_nonempty_capabilities_under_public_wire_name(self):
         self.start()
         ready = self.ws.wait(lambda packet: packet.get('type') == 'ready')
