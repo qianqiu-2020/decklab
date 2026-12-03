@@ -436,29 +436,14 @@ PasswordAuthentication yes</code></pre>
       </div>
     </section>
     <div id="board-tests-local">
-    <section class="board-tests-form" aria-label="运行用例">
-      <label class="ft-field">用例<select id="board-tests-case"></select></label>
-      <label class="ft-field">测试量<input id="board-tests-count" type="number" min="1" max="10000" value="1"></label>
-      <label class="ft-field">单位<select id="board-tests-unit"><option value="rounds">轮</option><option value="minutes">分钟</option></select></label>
-      <button class="pri" id="board-tests-run" type="button">开始用例</button>
-      <p id="board-tests-description"></p>
-    </section>
-    <div class="board-tests-actions">
-      <button id="board-tests-view-case" type="button" disabled>查看用例</button>
-      <button id="board-tests-new-case" type="button" disabled>新建 Shell 用例</button>
-      <button id="board-tests-retry-connection" type="button" hidden>重新检测测试连接</button>
-      <button id="board-tests-cancel" type="button" hidden>停止用例</button>
-      <button id="board-tests-lookup" type="button" hidden>查询原任务</button>
-      <button id="board-tests-release" type="button" hidden>确认结束并释放板卡</button>
-      <p id="board-tests-status" role="status"></p>
-    </div>
+    <div id="board-tests-local-controls"></div>
     <section id="board-tests-definition" class="board-tests-definition" hidden aria-labelledby="board-tests-definition-title"></section>
     <section id="board-tests-runs" class="board-tests-runs" hidden aria-label="运行记录">
-      <label class="ft-field">运行记录<select id="board-tests-history"></select></label>
+      <div id="board-tests-local-history"></div>
       <div id="board-tests-result"></div>
       <div class="board-tests-detail">
         <div class="board-tests-rounds">
-          <form id="board-tests-jump" hidden><label class="ft-field">轮次<input id="board-tests-round-number" type="number" min="1" required></label><button type="submit">查看</button></form>
+          <div id="board-tests-local-jump"></div>
           <ul id="board-tests-rounds" aria-label="轮次结果"></ul>
         </div>
         <section id="board-tests-inspector" class="board-tests-inspector" aria-labelledby="board-tests-log-title">

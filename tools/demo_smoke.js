@@ -125,6 +125,14 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
+  if (process.argv.includes('--local-case-launch-only')) {
+    const {devices} = await (await fetch(address + 'api/devices')).json();
+    const {key, serial, connection_id:connection} = devices.find(device => device.key === 'demo-k3');
+    const result = await require('./browser_local_case_launch')({evaluate, rpc, until, boardKey:key, serial, connection});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   if (process.argv.includes('--terminal-composer-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial} = devices.find(device => device.key === 'demo-k3');

@@ -247,16 +247,12 @@
     (id: 'b-board-tests' | 'board-tests-close' | 'board-tests-local-tab'
       | 'board-tests-team-tab' | 'board-tests-visual-tab' | 'titanx-setup-open'
       | 'board-tests-visual-history-more'
-      | 'board-tests-team-prev' | 'board-tests-team-next' | 'board-tests-run'
-      | 'board-tests-view-case' | 'board-tests-new-case' | 'board-tests-retry-connection'
-      | 'board-tests-cancel' | 'board-tests-lookup' | 'board-tests-release'
+      | 'board-tests-team-prev' | 'board-tests-team-next'
       | 'board-tests-copy'): HTMLButtonElement;
     (id: 'board-tests-dialog'): HTMLDialogElement;
-    (id: 'board-tests-team-group' | 'board-tests-case' | 'board-tests-unit' | 'board-tests-history'): HTMLSelectElement;
-    (id: 'board-tests-team-search'
-      | 'board-tests-jump'): HTMLFormElement;
-    (id: 'board-tests-team-name' | 'board-tests-count'
-      | 'board-tests-case-name' | 'board-tests-round-number'): HTMLInputElement;
+    (id: 'board-tests-team-group'): HTMLSelectElement;
+    (id: 'board-tests-team-search'): HTMLFormElement;
+    (id: 'board-tests-team-name' | 'board-tests-case-name'): HTMLInputElement;
     (id: 'board-tests-log-download'): HTMLAnchorElement;
     (id: string): HTMLElement;
   }
@@ -276,6 +272,8 @@
     let inspected = '', rawSerial = '';
     let logRequest: AbortController | null = null;
     let cases: LocalCase[] = [], allowedBuiltins: string[] = [];
+    let localCaseId = '', runAmount = '1', runUnit = 'rounds', selectedRun = '', localStatus = '';
+    let lookingUp = false;
     const definitionHost = $('board-tests-definition');
     // Older installed HTML includes the former static editor inside this same section.
     definitionHost.replaceChildren();
@@ -402,8 +400,7 @@
     let visualId = '', visualArchive = '', visualBusy = false, visualView = false;
     let historyRuns: VisualHistory[] = [];
     // Older shells already render these sections. Adopt their position without needing new asset routes.
-    function visualMount(id: string, legacy: string) {
-      const section = $('board-tests-visual');
+    function viewMount(id: string, legacy: string, section = $('board-tests-visual')) {
       const existing = section.querySelector<HTMLElement>('#' + id);
       if (existing) return existing;
       const host = document.createElement('div');
@@ -413,13 +410,17 @@
       replaced.forEach(node => node.remove());
       return host;
     }
-    const launchHost = visualMount('board-tests-visual-launch', '.board-tests-visual-controls');
-    const visualManagementHost = visualMount('board-tests-visual-management', '#board-tests-visual > .board-tests-sources');
-    const visualEditorHost = visualMount('board-tests-visual-editor-host', '#board-tests-visual-editor');
-    const visualDefinitionHost = visualMount('board-tests-visual-details', '#board-tests-visual-definition');
-    const loginHost = visualMount('board-tests-visual-feedback',
+    const launchHost = viewMount('board-tests-visual-launch', '.board-tests-visual-controls');
+    const visualManagementHost = viewMount('board-tests-visual-management', '#board-tests-visual > .board-tests-sources');
+    const visualEditorHost = viewMount('board-tests-visual-editor-host', '#board-tests-visual-editor');
+    const visualDefinitionHost = viewMount('board-tests-visual-details', '#board-tests-visual-definition');
+    const loginHost = viewMount('board-tests-visual-feedback',
       '#board-tests-visual-camera-field, #board-tests-visual-login, #board-tests-visual-status, #board-tests-visual-copy-run');
     const visualResults = $('board-tests-visual-results');
+    const localSection = $('board-tests-local'), localRuns = $('board-tests-runs');
+    const localControlsHost = viewMount('board-tests-local-controls', ':scope > .board-tests-form, :scope > .board-tests-actions', localSection);
+    const localHistoryHost = viewMount('board-tests-local-history', ':scope > label.ft-field', localRuns);
+    const localJumpHost = viewMount('board-tests-local-jump', '#board-tests-jump', localRuns);
     let visualStage: VisualStage = 'desktop', visualCaseId = '', visualCamera = false;
     let visualStatus = '', visualCopyId = '', visualCopyLabel = '复制运行编号', definitionOpen = false;
     let loginUser = '', loginMcp = false, loginOpen = false, loginStatus = '';
@@ -912,17 +913,62 @@
       return '&key='+encodeURIComponent(selected.key)+'&serial='+encodeURIComponent(selected.serial);
     }
     function current(gen: number) { return dialog.open && gen === sequence; }
-    function message(value: string) { $('board-tests-status').textContent = value; }
-    function chosen() { return cases.find(item=>item.id === $('board-tests-case').value); }
+    function message(value: string) {
+      localStatus = value;
+      renderLocalControls();
+    }
+    function chosen() { return cases.find(item => item.id === localCaseId); }
     function usable(item?: LocalCase) { return item && (item.kind === 'shell' ? allowedBuiltins.length : allowedBuiltins.includes(item.id)); }
     function populateCases(selectedId?: string) {
-      const select = $('board-tests-case');
-      options(select, cases.map(({id, name}) => ({id, title:name})));
-      const first = cases.find(usable);
-      if (selectedId && cases.some(item => item.id === selectedId)) select.value = selectedId;
-      else if (first) select.value = first.id;
-      else select.selectedIndex = cases.length ? 0 : -1;
+      localCaseId = cases.find(item => item.id === selectedId)?.id || cases.find(usable)?.id || cases[0]?.id || '';
       render();
+    }
+    function blocked() {
+      return !selected || pending || !!requestId || !!runningId || !usable(chosen()) || !!draft || !!task?.flash?.recovery_required;
+    }
+    function changeLocalCase(event: ControlEvent<HTMLSelectElement>) {
+      localCaseId = event.currentTarget.value;
+      if (!definitionHost.hidden && !draft) showDefinition(chosen());
+      else render();
+    }
+    function changeRun(event: ControlEvent<HTMLSelectElement>) {
+      selectedRun = event.currentTarget.value;
+      void follow(selectedRun);
+    }
+    function renderLocalControls() {
+      const item = chosen();
+      const description = item ? (item.description || '在当前板卡运行 Shell 脚本，按退出码判定。')
+        + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
+      mount(h(Fragment, null,
+        h('section', {class:'board-tests-form', 'aria-label':'运行用例'},
+          h('label', {class:'ft-field'}, '用例', h('select', {id:'board-tests-case', value:localCaseId, onChange:changeLocalCase},
+            cases.map(row => h('option', {key:row.id, value:row.id}, row.name)))),
+          h('label', {class:'ft-field'}, '测试量', h('input', {id:'board-tests-count', type:'number', min:1, max:10000, value:runAmount,
+            onInput:event => { runAmount = event.currentTarget.value; }})),
+          h('label', {class:'ft-field'}, '单位', h('select', {id:'board-tests-unit', value:runUnit,
+            onChange:(event: ControlEvent<HTMLSelectElement>) => { runUnit = event.currentTarget.value; }},
+            h('option', {value:'rounds'}, '轮'), h('option', {value:'minutes'}, '分钟'))),
+          h('button', {id:'board-tests-run', class:'pri', type:'button', disabled:blocked(), onClick:launchLocal}, '开始用例'),
+          h('p', {id:'board-tests-description'}, description)),
+        h('div', {class:'board-tests-actions'},
+          h('button', {id:'board-tests-view-case', type:'button', disabled:!item, onClick:() => showDefinition(item)}, '查看用例'),
+          h('button', {id:'board-tests-new-case', type:'button', disabled:!canCreate, onClick:() => editDefinition()}, '新建 Shell 用例'),
+          h('button', {id:'board-tests-retry-connection', type:'button', hidden:!canCreate || !!allowedBuiltins.length,
+            onClick:() => open()}, '重新检测测试连接'),
+          h('button', {id:'board-tests-cancel', type:'button', hidden:!active(), disabled:pending || !!task?.cancel_requested,
+            onClick:cancelLocal}, '停止用例'),
+          h('button', {id:'board-tests-lookup', type:'button', hidden:!requestId, disabled:pending || lookingUp,
+            onClick:lookupLocal}, '查询原任务'),
+          h('button', {id:'board-tests-release', type:'button', hidden:!task?.flash?.recovery_required, disabled:pending,
+            onClick:releaseLocal}, '确认结束并释放板卡'),
+          h('p', {id:'board-tests-status', role:'status'}, localStatus))), localControlsHost);
+      localRuns.hidden = !runHistory.size;
+      mount(h('label', {class:'ft-field'}, '运行记录', h('select', {id:'board-tests-history', value:selectedRun, onChange:changeRun},
+        [...runHistory].map(([id, title]) => h('option', {key:id, value:id}, title)))), localHistoryHost);
+      mount(h('form', {id:'board-tests-jump', hidden:!task?.result?.report_artifact_id || (task.result.completed_rounds || 0) <= 20,
+        onSubmit:jumpToRound}, h('label', {class:'ft-field'}, '轮次',
+        h('input', {id:'board-tests-round-number', name:'round', type:'number', min:1, required:true})),
+        h('button', {type:'submit'}, '查看')), localJumpHost);
     }
     function editorBoardCurrent() {
       const view = getView();
@@ -999,7 +1045,7 @@
         const known = cases.find(item => item.id === result.case.id);
         if (!known || known.revision === revision) {
           cases = cases.filter(item => item.id !== result.case.id).concat(result.case);
-          populateCases(editor === draft ? result.case.id : $('board-tests-case').value);
+          populateCases(editor === draft ? result.case.id : localCaseId);
         }
         if (editor !== draft) return;
         if (changes === editor.changes) { showDefinition(result.case); return; }
@@ -1026,10 +1072,8 @@
     }
     const runHistory = new Map<string, string>();
     function rememberRun(run: BoardTask) {
-      const picker = $('board-tests-history');
       const time = run.created ? new Date(run.created * 1000).toLocaleString(document.documentElement.lang || undefined) + ' · ' : '';
       runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + states[run.state]);
-      options(picker, [...runHistory].map(([id, title]) => ({id, title})));
     }
     function resetInspector() {
       logRequest?.abort();
@@ -1190,19 +1234,7 @@
       } finally { await reader.cancel().catch(()=>{}); }
     }
     function render() {
-      const item = chosen();
-      $('board-tests-run').disabled = !selected || pending || !!requestId || !!runningId
-        || !usable(item) || !!draft || !!task?.flash?.recovery_required;
-      $('board-tests-view-case').disabled = !item;
-      $('board-tests-new-case').disabled = !canCreate;
-      $('board-tests-retry-connection').hidden = !canCreate || !!allowedBuiltins.length;
-      $('board-tests-description').textContent = item ? (item.description || '在当前板卡运行 Shell 脚本，按退出码判定。')
-        + (usable(item) ? '' : ' 当前板卡尚未配置此用例。') : '';
-      $('board-tests-cancel').hidden = !active();
-      $('board-tests-cancel').disabled = pending || !!task?.cancel_requested;
-      $('board-tests-lookup').hidden = !requestId;
-      $('board-tests-release').hidden = !task?.flash?.recovery_required;
-      $('board-tests-runs').hidden = !$('board-tests-history').options.length;
+      renderLocalControls();
       const box = $('board-tests-result');
       if (!task) { mount(null, box); return; }
       const result = task.result || {};
@@ -1235,7 +1267,6 @@
         rows.unshift(issue);
       }
       paintRounds(task.id, rows);
-      $('board-tests-jump').hidden = !result.report_artifact_id || (result.completed_rounds || 0) <= 20;
       if (!logRequest || !round) inspectRound(rows.find(row => row.round === round?.round) || round || rows[0]);
     }
     async function follow(id: string, byRequest=false) {
@@ -1250,9 +1281,10 @@
         rememberRun(task);
         if (active()) runningId = task.id;
         else if (runningId === task.id) runningId = null;
-        $('board-tests-history').value = task.id;
-        trackRequest(null);
-        message('');
+        selectedRun = task.id;
+        // Reading a different historical run cannot resolve an unknown submission.
+        if (byRequest && requestId === id) trackRequest(null);
+        localStatus = '';
         render();
         if(active()) timer=global.setTimeout(()=>follow(result.task.id),1000);
       } catch(error) {
@@ -1281,16 +1313,15 @@
       const retry = existing ? null : linkedRetry(selected.serial);
       selectSource(!!retry);
       window.clearTimeout(timer);
-      task=null; pending=false; requestId=null; runningId=null; round=null;
+      task=null; pending=false; lookingUp=false; requestId=null; runningId=null; round=null;
       cases=[];allowedBuiltins=[];canCreate=false;
+      localCaseId = selectedRun = '';
       hideDefinition();
       resetInspector();
       try { requestId=global.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
       const name = selected.label || selected.key;
       $('board-tests-board').textContent=name+' · SN '+selected.serial;
-      options($('board-tests-case'), []);
       runHistory.clear();
-      options($('board-tests-history'), []);
       mount(null, $('board-tests-rounds'));
       if (!dialog.open) dialog.showModal();
       if (retry) showTeamCase(null, retry);
@@ -1311,7 +1342,9 @@
         const running = runs.find(run=>['queued','running'].includes(run.state));
         runningId = running?.id;
         for(const run of runs) rememberRun(run);
-        if (requestId) await follow(requestId,true);
+        selectedRun = (existing || running || runs[0])?.id || '';
+        render();
+        if (requestId) await lookupLocal();
         else if (existing || runs.length) await follow((existing || running || runs[0]).id);
         if (current(gen) && !allowedBuiltins.length) message(hardware.test_cases_reason || '当前板卡的测试连接暂不可用。');
         else if (current(gen) && !task && !requestId) {
@@ -1323,7 +1356,6 @@
     }
     $('titanx-setup-open').addEventListener('click', () => global.DeckLabTitanX.openBoard(selected));
     $('b-board-tests').addEventListener('click',()=>open());
-    $('board-tests-retry-connection').addEventListener('click',()=>open());
     $('board-tests-close').addEventListener('click',()=>dialog.close());
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
@@ -1335,19 +1367,12 @@
         resetInspector();
       }
     });
-    $('board-tests-history').addEventListener('change',()=>follow($('board-tests-history').value));
-    $('board-tests-case').addEventListener('change',()=>{
-      if (!$('board-tests-definition').hidden && !draft) showDefinition(chosen());
-      else render();
-    });
-    $('board-tests-view-case').addEventListener('click',()=>showDefinition(chosen()));
-    $('board-tests-new-case').addEventListener('click',()=>editDefinition());
     $('board-tests-copy').addEventListener('click',()=>{
       if (copyText && copyText(rawSerial, true)) message('已复制串口日志');
     });
-    $('board-tests-jump').addEventListener('submit',async event=>{
+    async function jumpToRound(event: FormSubmit) {
       event.preventDefault();
-      const number=Number($('board-tests-round-number').value);
+      const number = Number(new FormData(event.currentTarget).get('round'));
       if (!Number.isSafeInteger(number) || number < 1 || !task) return;
       const recent = (task.result?.recent_rounds || []).find(row => row.round === number);
       if (recent) { inspectRound(recent); return; }
@@ -1363,11 +1388,11 @@
       } catch(error) {
         if (request === logRequest && !request.signal.aborted) note.textContent = failure(error).message;
       }
-    });
-    $('board-tests-run').addEventListener('click',async()=>{
-      if ($('board-tests-run').disabled || !dialog.open) return;
-      const amount=Number($('board-tests-count').value);
-      const minutes=$('board-tests-unit').value==='minutes';
+    }
+    async function launchLocal() {
+      if (blocked() || !dialog.open) return;
+      const amount=Number(runAmount);
+      const minutes=runUnit==='minutes';
       if (!Number.isInteger(amount) || amount<1 || amount>10000) { message('请填写 1 到 10000 的整数。'); return; }
       const item=chosen();
       if (!item) return;
@@ -1384,8 +1409,10 @@
           ...(minutes?{seconds:amount*60}:{rounds:amount})});
         if (!current(gen)) return;
         rememberRun(response.task);
-        $('board-tests-history').value=response.task.id;
-        await follow(response.task.id);
+        selectedRun = response.task.id;
+        if (['queued','running'].includes(response.task.state)) runningId = selectedRun;
+        trackRequest(null);
+        await follow(selectedRun);
       } catch(cause) {
         if (!current(gen)) return;
         const error = failure(cause);
@@ -1394,17 +1421,26 @@
       } finally {
         if(current(gen)) {pending=false;render();}
       }
-    });
-    $('board-tests-lookup').addEventListener('click',()=>{if(requestId) follow(requestId,true);});
-    $('board-tests-cancel').addEventListener('click',async()=>{
+    }
+    async function lookupLocal() {
+      if (!requestId || pending || lookingUp) return;
+      const gen = sequence;
+      lookingUp = true;
+      renderLocalControls();
+      try { await follow(requestId, true); }
+      finally {
+        if (current(gen)) { lookingUp = false; renderLocalControls(); }
+      }
+    }
+    async function cancelLocal() {
       if (!task || !active() || pending) return;
       const gen=sequence, id=task.id;
       pending=true;render();
       try { await client.request('/api/task-cancel',{...scope(),id}); if(current(gen)) await follow(id); }
       catch(error) { if(current(gen)) message(failure(error).message); }
       finally { if(current(gen)) {pending=false;render();} }
-    });
-    $('board-tests-release').addEventListener('click',async()=>{
+    }
+    async function releaseLocal() {
       if (!task?.flash?.recovery_required || pending) return;
       const reason = global.prompt(task.kind === 'team-plan'
         ? '核实 TitanX 原计划及板端操作已结束后，填写解除复测限制的依据。'
@@ -1412,13 +1448,14 @@
       if (!reason?.trim()) return;
       const gen=sequence, id=task.id;
       pending=true;
+      renderLocalControls();
       try {
         await client.request('/api/flash-recovery',{key:selected.key,serial:selected.serial,id,attempt_id:task.flash.attempt_id,
           confirm_stopped:true,reason:reason.trim()});
         if(current(gen)) await follow(id);
       } catch(error) { if(current(gen)) message(failure(error).message); }
       finally { if(current(gen)) {pending=false;render();} }
-    });
+    }
     return {open};
   }
   global.DeckLabBoardTests={create};
