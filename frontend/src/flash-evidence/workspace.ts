@@ -148,5 +148,38 @@
       return phase;
     };
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountWorkspace});
+  interface RecoveryBinding {taskId: string; attemptId?: string}
+
+  function mountRecovery(root: HTMLElement, release: (binding: RecoveryBinding, reason: string) => void) {
+    // The older installed pages include the original form inside this fieldset.
+    root.textContent = '';
+    let binding: RecoveryBinding | null = null;
+    let locked = false;
+    let reason = '';
+
+    function paint() {
+      root.hidden = !binding;
+      render(h(Fragment, null,
+        h('legend', null, tr('恢复占用待处理')),
+        h('p', null, tr('执行器退出尚未确认。仅在你已确认外部刷机进程停止后释放占用；释放不表示写入成功，也不改变原任务结果。')),
+        h('label', {class:'ft-field'}, tr('确认依据'),
+          h('input', {id:'fl-recovery-reason', type:'text', maxLength:1000, disabled:locked, value:reason,
+            placeholder:tr('填写已确认进程停止的检查方式和结果'), onInput:event => {
+              reason = event.currentTarget.value;
+              paint();
+            }})),
+        h('button', {id:'fl-release', type:'button', disabled:locked || !binding?.attemptId || !reason.trim(),
+          onClick:() => { if (binding?.attemptId && !locked && reason.trim()) release(binding, reason.trim()); }},
+        tr('确认外部刷机进程已停止，释放占用'))), root);
+    }
+
+    return function show(next: RecoveryBinding | null, busy = false) {
+      if (next?.taskId !== binding?.taskId || next?.attemptId !== binding?.attemptId) reason = '';
+      binding = next;
+      locked = busy;
+      paint();
+    };
+  }
+
+  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountWorkspace, mountRecovery});
 })(window);

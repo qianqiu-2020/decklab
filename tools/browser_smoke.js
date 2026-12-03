@@ -339,6 +339,34 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (process.argv.includes('--flash-recovery-only')) {
+    const task = {id:'fixture-recovery', kind:'flash', state:'failed', actor:'web', created:Date.now()/1000,
+      targets:[], board_targets:[{serial:fixtures[1].serial}], progress:{}, result:{},
+      flash:{attempt_id:'original-attempt', recovery_required:true, write_result:'unknown-or-partial'}};
+    flashRecords.push(task);
+    await evaluate(`document.querySelector('[data-key="riscv-118"]').click();
+      document.querySelector('#b-flash').click();`);
+    for (let n=0; n<40 && await evaluate("document.getElementById('fl-recovery-field').hidden"); n++) await delay(50);
+    assert.deepEqual(await evaluate(`[
+      document.getElementById('fl-recovery-field').hidden,
+      document.getElementById('fl-release').disabled,
+      document.querySelectorAll('#fl-recovery-reason').length]`), [false,true,1]);
+    await evaluate(`const field = document.getElementById('fl-recovery-reason');
+      field.focus(); field.value='  Confirmed original executor stopped  ';
+      field.dispatchEvent(new InputEvent('input', {bubbles:true}));`);
+    assert.ok(await evaluate(`document.activeElement === field && !document.getElementById('fl-release').disabled`));
+    await evaluate(`document.getElementById('fl-release').click(); document.getElementById('fl-release').click();`);
+    for (let n=0; n<40 && !await evaluate("document.getElementById('fl-recovery-field').hidden"); n++) await delay(50);
+    assert.equal(await evaluate("document.getElementById('fl-recovery-field').hidden"), true);
+    assert.equal(flashRecoveryPosts.length, 1);
+    assert.deepEqual([flashRecoveryPosts[0].id, flashRecoveryPosts[0].attempt_id,
+      flashRecoveryPosts[0].reason, flashRecoveryPosts[0].confirm_stopped],
+    ['fixture-recovery','original-attempt','Confirmed original executor stopped',true]);
+    assert.deepEqual([task.state, task.flash.write_result, flashSubmissions.length], ['failed','unknown-or-partial',0]);
+    assert.deepEqual(errors, []);
+    console.log('Flash recovery browser checks passed for original task binding, evidence entry and single release.');
+    return;
+  }
   const visualEditorOnly = process.argv.includes('--visual-editor-only');
   if (visualEditorOnly || process.argv.includes('--visual-launch-only')) {
     const until = async (test, label) => {

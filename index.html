@@ -719,11 +719,7 @@ PasswordAuthentication yes</code></pre>
     <p id="fl-result-firmware" class="fl-hint" data-i18n-ignore hidden></p>
     <div id="fl-result-backup"></div>
   </section>
-  <fieldset id="fl-recovery-field" class="fl-alert" hidden><legend>恢复占用待处理</legend>
-    <p>执行器退出尚未确认。仅在你已确认外部刷机进程停止后释放占用；释放不表示写入成功，也不改变原任务结果。</p>
-    <label class="ft-field">确认依据<input id="fl-recovery-reason" type="text" maxlength="1000" placeholder="填写已确认进程停止的检查方式和结果"></label>
-    <button id="fl-release" type="button" disabled>确认外部刷机进程已停止，释放占用</button>
-  </fieldset>
+  <fieldset id="fl-recovery-field" class="fl-alert" hidden></fieldset>
   <details id="fl-task-details" class="fl-details" hidden></details>
   </div>
   <div class="ft-actions fl-actions"><div class="fl-messages"><p id="fl-status" role="status"></p><p id="fl-task-status" role="status"></p></div><button id="fl-edit" type="button" hidden>返回修改</button><button id="fl-new" type="button" hidden>准备下一次刷写</button><label id="fl-target-storage-field" hidden>目标系统盘 <select id="fl-target-storage"></select></label><div id="fl-confirm-options"><label>回读校验 <select id="fl-verify"><option value="none" selected>关闭</option><option value="if-supported">能力支持时校验</option><option value="required">必须通过</option></select></label><label><input type="checkbox" id="fl-reset-after">刷完自动复位</label></div><button id="fl-fast-start" class="pri" type="button" hidden disabled>确认覆盖并刷写</button><button id="fl-ram-boot" class="pri" type="button" hidden>从镜像内存启动</button><button id="fl-plan" class="pri" type="button">预览写入范围</button><button id="fl-reenter" type="button" hidden>重新进入下载模式</button><button id="fl-stream-use-builtin" class="pri" type="button" hidden>使用内置分区表</button><button id="fl-stream-use-normal" type="button" hidden>下载镜像并改用普通刷机</button><button id="fl-recover" type="button" hidden>查询原任务</button><button id="fl-skip-verify" type="button" hidden>跳过剩余校验</button><button id="fl-cancel" type="button" disabled>取消刷机</button><button id="fl-select" class="pri" type="button" hidden>确认分区并继续</button><button id="fl-start" class="pri" type="button" disabled>开始刷写</button></div>

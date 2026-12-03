@@ -1539,6 +1539,28 @@ test('rare recovery release requires stopped evidence and preserves the original
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
 });
 
+test('reopening recovery with a new attempt discards the old evidence and receipt', async () => {
+  const h = harness();
+  const first = {id:'original-hold', kind:'flash', state:'failed', progress:{},
+    flash:{attempt_id:'attempt-original', recovery_required:true}};
+  const second = {...first, id:'second-hold', flash:{...first.flash, attempt_id:'attempt-second'}};
+  h.api.open(board, first); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  h.get('fl-recovery-reason').value = 'Confirmed original process stopped';
+  h.get('fl-recovery-reason').emit('input');
+  h.get('fl-release').click();
+  assert.equal(h.get('fl-release').disabled, true);
+  h.get('fl-release').click();
+  const pending = h.take('/api/flash-recovery');
+  h.api.open(board, second); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  assert.equal(h.get('fl-recovery-reason').value, '');
+  assert.equal(h.get('fl-release').disabled, true);
+  pending.resolve({task:{...first, flash:{...first.flash, recovery_required:false}}});
+  await drain();
+  assert.match(h.get('fl-task-id').textContent, /second-hold/);
+  assert.equal(h.get('fl-recovery-field').hidden, false);
+  assert.equal(h.requests.some(entry => ['/api/flash-recovery','/api/task-start'].includes(entry.url)), false);
+});
+
 test('failed inspection cleanup opens its retained recovery task without replaying inspection', async () => {
   const h = harness(); await open(h); h.get('fl-plan').click();
   h.take('/api/flash-plan').resolve({ok: false, error: 'cleanup unconfirmed', recovery_required: true, task_id: 'inspect-hold'}, 503); await drain();

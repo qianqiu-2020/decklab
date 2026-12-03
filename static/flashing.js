@@ -67,6 +67,7 @@
       'stream-use-builtin':useStreamBuiltin, 'stream-use-normal':useNormalFlash, recover:recover,
       'skip-verify':skipVerification, cancel:cancelWorkspaceTask, select:submitSelection, start:start
     });
+    var showRecovery = global.DeckLabFlashEvidence.mountRecovery($('fl-recovery-field'), releaseRecovery);
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format, {
       controls:partitionControls, beforeComparison:beforeComparison,
       source:function () {
@@ -809,10 +810,7 @@
       $('fl-partitions-field').hidden = !sourceInspection && $('fl-mode').value !== 'partitions' && (!selecting || fullConfirmation());
       $('fl-target-storage-field').hidden = onlyNOR || !capabilities && !workspace || (sourceInspection ? !sourceInspection.storages.some(function (item) { return item.physical_device; }) : $('fl-mode').value !== 'full' && !workspace);
       var recovery = task && task.flash && task.flash.recovery_required === true;
-      $('fl-recovery-field').hidden = !recovery;
-      $('fl-recovery-reason').disabled = busy || !!active;
-      $('fl-release').disabled = busy || !!active || !recovery || !task.flash.attempt_id
-        || !$('fl-recovery-reason').value.trim();
+      showRecovery(recovery ? {taskId:task.id, attemptId:task.flash.attempt_id} : null, busy || !!active);
       var inlineRead = $('fl-partition-read');
       $('fl-partition-setup').hidden = !partitionSetup;
       $('fl-partition-list').hidden = partitionSetup;
@@ -2282,24 +2280,26 @@
         }
       } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
-    async function releaseRecovery() {
+    async function releaseRecovery(binding, reason) {
       if (busy || !board || !task || !task.flash || !task.flash.recovery_required
-          || !task.flash.attempt_id || ['queued', 'running'].indexOf(task.state) >= 0) return;
-      var reason = $('fl-recovery-reason').value.trim();
-      if (!reason) { status('请填写确认执行器已停止的依据。'); return; }
+          || !binding.attemptId || binding.taskId !== task.id || binding.attemptId !== task.flash.attempt_id
+          || ['queued', 'running'].includes(task.state)) return;
       var selected = board, seq = sequence, current = task;
+      function matches() {
+        return same(selected, seq) && task?.id === binding.taskId && task?.flash?.attempt_id === binding.attemptId;
+      }
       busy = true; updateControls(); status('正在核对并释放恢复占用…');
       try {
         var result = await client.request('/api/flash-recovery', Object.assign(scope(selected), {
-          id: current.id, attempt_id: current.flash.attempt_id, reason: reason, confirm_stopped: true }));
-        if (!same(selected, seq)) return;
+          id: current.id, attempt_id: binding.attemptId, reason: reason, confirm_stopped: true }));
+        if (!matches()) return;
         if (!result.task) result = await client.request('/api/task?id=' + encodeURIComponent(current.id) + query(selected));
-        if (!same(selected, seq)) return;
+        if (!matches()) return;
         if (!result.task || result.task.id !== current.id || !result.task.flash || result.task.flash.recovery_required !== false)
           throw new Error('恢复占用尚未确认释放，请重新查询原任务。');
         observe(result.task, selected, seq);
         status('已释放恢复占用；这不表示写入成功，原任务结果保持不变。');
-      } catch (error) { if (same(selected, seq)) status(error.message); }
+      } catch (error) { if (matches()) status(error.message); }
       finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
     async function watchDownload(selected, seq, current) {
@@ -2514,7 +2514,7 @@
       fastSource.reset(); manualUSBChoices = false; setFastDisks(null);
       $('fl-image-tools').open = false;
       $('fl-image-information-details').open = false;
-      selectors.restoreDestination(''); $('fl-recovery-reason').value = '';
+      selectors.restoreDestination(''); showRecovery(null);
       invalidatePlan(); evidence.clearTask(); $('fl-task-status').textContent = '';
       eeprom.resetBoot();
       $('fl-storage-details').open = false;
@@ -2960,8 +2960,6 @@
         }
       }
     }
-    $('fl-recovery-reason').addEventListener('input', updateControls);
-    $('fl-release').addEventListener('click', releaseRecovery);
     async function skipVerification() {
       if (!board || !task || $('fl-skip-verify').disabled) return;
       var selected = board, seq = sequence, current = task;
