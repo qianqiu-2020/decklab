@@ -15,6 +15,7 @@ import socket
 import ssl
 import struct
 import subprocess
+import sys
 import tarfile
 import threading
 import time
@@ -145,6 +146,28 @@ def image_inputs():
     return 'decklab/hermes-agent:' + tag, data
 
 
+def docker_command():
+    docker = shutil.which('docker')
+    if not docker and sys.platform == 'win32':
+        # An already running DeckLab host does not receive Docker Desktop's
+        # updated PATH after a user installs it.
+        root = Path(os.environ.get('ProgramFiles', ''))
+        candidate = root / 'Docker/Docker/resources/bin/docker.exe'
+        if root.is_absolute() and candidate.is_file():
+            return str(candidate)
+    return docker
+
+
+def docker_runtime_state(docker):
+    check = subprocess.run([docker, 'info', '--format', '{{.OSType}}'], capture_output=True, timeout=15)
+    if check.returncode != 0:
+        message = (check.stdout + check.stderr).lower()
+        if b'permission denied' in message or b'access is denied' in message or b'access denied' in message:
+            return 'docker-permission-denied'
+        return 'docker-unavailable'
+    return 'docker-ready' if check.stdout.strip() == b'linux' else 'docker-linux-required'
+
+
 def configuration():
     image = os.environ.get('DECKLAB_DEVICE_AGENT_IMAGE', '')
     if not image:
@@ -154,7 +177,7 @@ def configuration():
             return None
     model = os.environ.get('DECKLAB_DEVICE_AGENT_MODEL') or DEFAULT_MODEL
     endpoint, key = model_settings()
-    docker = shutil.which('docker')
+    docker = docker_command()
     if docker and key and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9./:_@-]{0,254}', image):
         return docker, image, model, endpoint, key
     return None
@@ -163,8 +186,8 @@ def configuration():
 def _prepare_runtime(docker, image):
     state = 'docker-unavailable'
     try:
-        check = subprocess.run([docker, 'info', '--format', '{{.OSType}}'], capture_output=True, timeout=15)
-        if check.returncode or check.stdout.strip() != b'linux':
+        state = docker_runtime_state(docker)
+        if state != 'docker-ready':
             return
         state = 'image-unavailable'
         found = subprocess.run([docker, 'image', 'inspect', image], stdout=subprocess.DEVNULL,
@@ -195,7 +218,7 @@ def _prepare_runtime(docker, image):
 
 def runtime_state(config, retry=False, *, wait=0):
     if not config:
-        return 'docker-missing' if not shutil.which('docker') else 'image-unavailable'
+        return 'docker-missing' if not docker_command() else 'image-unavailable'
     runtime = config[:2]
     with _runtime_lock:
         state = _runtimes.get(runtime)
@@ -1016,20 +1039,26 @@ class DesktopTurn:
                 time.sleep(.15)
                 task = self.request('/api/task', {'id': task['id']}).get('task') or {}
         except (OSError, ValueError, http.client.HTTPException, AgentError):
-            if not receipt:
+            if not receipt or receipt.get('state') in ('queued', 'running'):
                 with suppress(OSError, ValueError, http.client.HTTPException, AgentError):
                     task = self.request('/api/task', {'request_id': request_id}).get('task') or {}
-                    receipt = {k: task[k] for k in ('id', 'state', 'outcome') if k in task}
+                    if task:
+                        receipt = {k: task[k] for k in ('id', 'state', 'outcome') if k in task}
         safe_input = {k: v for k, v in operation.items() if k not in ('text', 'keys')}
-        reply = {'request_id': request_id, 'frame_id': frame_id, 'input': safe_input, **receipt}
+        reply = {'request_id': request_id, 'frame_id': frame_id, 'session_id': self.session_id,
+                 'input': safe_input, **receipt}
         keys = operation.get('keys')
         if keys:
             chord = any(key in ('Control_L', 'Alt_L', 'Super_L') for key in keys)
             if chord or all(len(key) > 1 and key != 'space' for key in keys):
                 reply['shortcut'] = keys
         if receipt.get('state') != 'completed' or receipt.get('outcome') != 'acknowledged':
-            self.input_unconfirmed = receipt.get('outcome') != 'not-issued'
-            reply.setdefault('outcome', 'unknown')
+            # A queued/running task may send input after its last snapshot.
+            # Only a terminal not-issued receipt establishes that no input ran.
+            unsent = (receipt.get('state') in ('failed', 'cancelled', 'interrupted')
+                      and receipt.get('outcome') == 'not-issued')
+            self.input_unconfirmed = not unsent
+            reply['outcome'] = 'not-issued' if unsent else 'unknown'
             reply['error'] = '桌面输入未获得成功回执，请从任务记录核对，勿重放'
         elif self.include_screenshot:
             # An RDP input receipt confirms transport. The compositor paints
@@ -1117,8 +1146,9 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
             if on_event:
                 on_event({'phase': 'tool-start', 'tool': tool, 'step': index, 'decision': decision})
             answer = tools.call(tool, arguments)
-            trace = {k: answer[k] for k in ('id', 'state', 'outcome', 'request_id', 'frame_id', 'input', 'shortcut',
-                                           'channel', 'exit_code', 'sid', 'controller', 'terminal_access')
+            trace = {k: answer[k] for k in ('id', 'state', 'outcome', 'request_id', 'frame_id', 'session_id',
+                                           'input', 'shortcut', 'channel', 'exit_code', 'sid', 'controller',
+                                           'terminal_access')
                      if k in answer}
             if tool == 'run_board_command':
                 trace['attempts'] = [{key: attempt[key] for key in ('channel', 'outcome', 'id', 'sid') if key in attempt}

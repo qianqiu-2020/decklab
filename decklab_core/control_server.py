@@ -45,7 +45,7 @@ VISUAL_CASE_ROUTES = frozenset(('/api/visual-case-catalog', '/api/visual-case-ru
                                '/api/visual-case-screenshot', '/api/visual-case-replay'))
 VISUAL_CASE_DEFINITION = '/api/visual-case-definition'
 AGENT_GET_ROUTES = VISUAL_CASE_ROUTES | {'/api/device-agent', '/api/device-agent/chats', '/api/device-agent/frame'}
-AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', '/api/device-agent/check',
+AGENT_POST_ROUTES = frozenset(('/api/device-agent', '/api/device-agent/config', '/api/device-agent/runtime', '/api/device-agent/check',
                               '/api/board-agent', '/api/board-visual-test', '/api/visual-case-run', VISUAL_CASE_DEFINITION))
 
 
@@ -538,7 +538,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route == '/api/device-agent/check':
             return self._device_agent_check()
         scope = {'/api/board-agent': 'diagnostics', '/api/board-visual-test': 'visual'}.get(route, 'owner')
-        return self._device_agent_request(write=write, scope=scope, configure=route == '/api/device-agent/config')
+        return self._device_agent_request(write=write, scope=scope, configure=route == '/api/device-agent/config',
+                                          retry=route == '/api/device-agent/runtime')
 
     def _agent_execution_proxy(self, write):
         owner = self._private_web_authorized()
@@ -783,7 +784,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(error.status, {'error': str(error)})
         return self._json(200, {'ready': True, 'runtime': 'ready', 'answer': '已验证图片读取和工具调用'})
 
-    def _device_agent_request(self, write=False, *, scope='owner', configure=False):
+    def _device_agent_request(self, write=False, *, scope='owner', configure=False, retry=False):
         from .device_agent import (AgentError, BoardTools, DESKTOP_MODES, DesktopTurn, ModelServiceError, configuration,
                                    configuration_status, run, runtime_state, save_model_settings)
 
@@ -797,6 +798,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._json(200, {**configuration_status(configuration()), 'board_commands': True, 'terminal_observe': True})
         if self.headers.get('Content-Type', '').split(';')[0].strip().lower() != 'application/json':
             return self._json(400, {'error': '需要 application/json 请求'})
+        if retry:
+            try:
+                if self._small_json_body(128) != {}:
+                    raise ValueError('retry does not accept configuration')
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {'error': '重新准备运行环境时无需提交模型配置'})
         if configure:
             try:
                 save_model_settings(self._small_json_body(8192))
@@ -804,6 +811,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {'error': '请填写有效的 HTTPS 模型地址和 API Key。更换服务时请重新填写 Key。'})
             except OSError:
                 return self._json(500, {'error': '控制机未能保存设备助手配置'})
+        if configure or retry:
             return self._json(200, {**configuration_status(configuration(), retry=True), 'board_commands': True,
                                     'terminal_observe': True})
         config = configuration()

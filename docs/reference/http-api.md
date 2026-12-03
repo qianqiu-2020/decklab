@@ -718,6 +718,9 @@ These endpoints require the main Web credential, or loopback access on an
 instance that has no access credential set. DeckLab prepares the local Linux
 container after configuration.
 
+`POST /api/device-agent/runtime` retries Docker and packaged Hermes image preparation
+for the existing model configuration. It requires primary Web access and an empty
+JSON object (`{}`). It does not accept model credentials or an image path.
 `POST /api/device-agent/check` checks the configured model with a generated
 image and one expected tool call. The main Web credential may send an empty
 JSON object. A device grant supplies its `key` and current `connection_id`.
