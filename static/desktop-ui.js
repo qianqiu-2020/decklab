@@ -515,7 +515,10 @@
     const keys = [['ControlLeft AltLeft Delete', 'Ctrl+Alt+Del'], ['AltLeft Tab', 'Alt+Tab'],
         ['ControlLeft Escape', 'Ctrl+Esc'], ['Escape', 'Esc']];
     function Toolbar({ state, tools, commands }) {
-        return h(Fragment, null, h('span', { id: 'desktop-status', role: 'status', 'aria-live': 'polite' }, translate(state.status)), h('span', { id: 'desktop-system-key-hint', hidden: !state.hint }, translate(state.hint)), h('button', { id: 'desktop-super', type: 'button', title: translate('向远端发送 Windows 或 Super 键'),
+        const status = h('span', { id: 'desktop-status', role: 'status', 'aria-live': 'polite' }, translate(state.status));
+        if (state.viewOnly)
+            return status;
+        return h(Fragment, null, status, h('span', { id: 'desktop-system-key-hint', hidden: !state.hint }, translate(state.hint)), h('button', { id: 'desktop-super', type: 'button', title: translate('向远端发送 Windows 或 Super 键'),
             onClick: () => tools.combination(['MetaLeft']) }, 'Win / Super'), h('details', { class: 'desktop-key-tools' }, h('summary', null, translate('键盘操作')), h('div', null, h('label', null, h('input', { id: 'desktop-f8-super', type: 'checkbox', checked: state.useF8,
             onChange: (event) => { state.useF8 = event.currentTarget.checked; } }), ' ' + translate('用 F8 发送 Win 键')), h('button', { id: 'desktop-release', type: 'button', onClick: tools.release }, translate('释放按键')), h('select', { id: 'desktop-keys', 'aria-label': translate('远程组合键'), value: state.chord,
             onChange: (event) => { state.chord = event.currentTarget.value; } }, keys.map(([value, label]) => h('option', { key: value, value }, label))), h('button', { id: 'desktop-key', type: 'button', onClick: () => tools.combination(state.chord.split(' ')) }, translate('发送组合键')))), h('button', { id: 'desktop-clipboard-toggle', type: 'button', 'aria-expanded': String(state.open),
@@ -528,7 +531,7 @@
     }
     function mount(byId, tools) {
         const toolbar = byId('desktop-input-tools'), panel = byId('desktop-clipboard');
-        const state = { status: '点击画面后控制桌面', hint: '', open: false, canRead: false, canPaste: false,
+        const state = { viewOnly: true, status: '点击画面后控制桌面', hint: '', open: false, canRead: false, canPaste: false,
             remote: '', draft: '', dragCopy: false, useF8: false, chord: keys[0][0] };
         let generation = 0, reading = null;
         function drawToolbar() { render(h(Toolbar, { state, tools, commands }), toolbar); }
@@ -550,6 +553,7 @@
             state.remote = '';
             state.draft = '';
             if (detaching) {
+                state.viewOnly = true;
                 state.dragCopy = false;
                 state.hint = '';
                 state.canRead = false;
@@ -619,6 +623,8 @@
         }
         const commands = {
             toggle() {
+                if (state.viewOnly)
+                    return;
                 if (state.open) {
                     close();
                     tools.resize();
@@ -642,10 +648,11 @@
                     drawToolbar();
                 }
             },
-            capabilities(value) {
-                state.canRead = !!value.clipboard?.read;
-                state.canPaste = !!(value.clipboard?.write || value.text);
-                drawClipboard();
+            capabilities(value, viewOnly) {
+                state.viewOnly = viewOnly;
+                state.canRead = !viewOnly && !!value.clipboard?.read;
+                state.canPaste = !viewOnly && !!(value.clipboard?.write || value.text);
+                draw();
             },
             remote(text, copyLocal, requested) {
                 if (!copyLocal && (requested !== generation || !state.open))

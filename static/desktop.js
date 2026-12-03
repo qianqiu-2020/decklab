@@ -251,7 +251,7 @@
   function create(options) {
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     var selected = '', version = 0, target = null, sid = '', visible = false, previousSession = null;
-    var socket = null, surface = null, ready = false, inputAllowed = false, frame = null;
+    var socket = null, surface = null, ready = false, viewOnly = false, inputAllowed = false, frame = null;
     var queue = [], inflight = null, sequence = 0, ackTimer = null, heartbeat = null;
     var renderPromise = Promise.resolve(), renderPending = 0, lastSequence = 0, mode = '', renderEpoch = 0;
     var clipboardTimer = null;
@@ -284,7 +284,7 @@
       guard: function () {
         var ctx = target, generation = version, connection = socket;
         return ctx && connection && function () {
-          return current(ctx, generation) && socket === connection && panelVisible();
+          return current(ctx, generation) && socket === connection && ready && !viewOnly && panelVisible();
         };
       },
       combination: function (codes) { toolbarIntent({codes:codes}); },
@@ -310,7 +310,7 @@
         finishing:'普通用户已创建。请完成向导最后一步，画面将自动切换到 Debian 登录界面。',
         'no-user':'板上尚无普通用户，未检测到活动的首次设置向导。请在板上显示器完成初始化，或检查 GDM 服务。',
         'usb-unavailable':'USB ADB 未就绪，无法判断板上是否处于首次设置。请检查 USB 数据线和板上的 adbd 服务，再重新连接。'}[stage];
-      chrome.login(text || '', canMove !== false && (stage === 'initial' || stage === 'finishing'));
+      chrome.login(text || '', !viewOnly && canMove !== false && (stage === 'initial' || stage === 'finishing'));
       return text || '';
     }
     function connectionError(error) {
@@ -446,7 +446,7 @@
       sessionDimensions = '';
       if (!presentation.observing()) desktopMeta(scope(options.getView()));
       if (surface) { surface.dispose(); surface = null; }
-      var old = socket; socket = null; ready = false; inputAllowed = false; frame = null;
+      var old = socket; socket = null; ready = false; viewOnly = false; inputAllowed = false; frame = null;
       clearTimers(); queue = []; inflight = null;
       releaseBarrier = ''; pendingIntent = null;
       inputs.close(true);
@@ -477,6 +477,7 @@
       }, ackTimeout);
     }
     function enqueue(event, motion, copyLocal, clipboardGeneration) {
+      if (!ready || viewOnly) return false;
       if (event.type === 'release') {
         // Drop unsent input on focus loss. Release the server-held state after
         // the one in-flight operation; a closed socket also releases server-side.
@@ -525,7 +526,7 @@
       if (enqueue({type:'clipboard', text:text}) && surface) surface.combination(codes, true);
     }
     function toolbarIntent(intent) {
-      if (!target || !current(target, version) || !panelVisible() || !ready || !socket || socket.readyState !== 1) return;
+      if (!target || !current(target, version) || !panelVisible() || !ready || viewOnly || !socket || socket.readyState !== 1) return;
       if (inputAllowed && frame && !releaseBarrier) { dispatchIntent(intent); return; }
       // Only a new, explicit toolbar action may wait for observation. Physical
       // key/pointer events and previously issued input are never retained here.
@@ -588,11 +589,11 @@
     function observeFrame() {
       if (!panelVisible() || !frame || releaseBarrier || needFullFrame || !socket || socket.readyState !== 1) return;
       if (!send({type: 'observed', frame_id: frame.id, sequence: frame.sequence})) throw new Error('画面观察确认未送达');
-      inputAllowed = true; surface.setWritable(true); overlay('');
+      inputAllowed = !viewOnly; surface.setWritable(inputAllowed); overlay('');
       if (!hasObserved) {
         hasObserved = true; handoverAttempts = 0;
-        status('已连接 · 点击画面后控制桌面');
-        if (wizardStage()) watchWizard(target, version, socket);
+        status(viewOnly ? '已连接 · 只读' : '已连接 · 点击画面后控制桌面');
+        if (!viewOnly && wizardStage()) watchWizard(target, version, socket);
       }
       var pending = pendingIntent; pendingIntent = null;
       if (pending && pending.version === version && pending.socket === socket) dispatchIntent(pending.intent);
@@ -652,9 +653,16 @@
       if (!current(ctx, generation) || socket !== connection) return;
       if (message.type === 'ready') {
         if (!message.session || message.session.id !== sid || message.session.serial !== ctx.serial) throw new Error('桌面会话身份不一致');
+        if (ready && viewOnly !== (message.view_only === true)) {
+          viewOnly = true; // Never release or dispatch queued input on a changed policy.
+          throw new Error('桌面权限已变化，请重新连接');
+        }
+        viewOnly = message.view_only === true;
+        $('desktop-image').setAttribute('aria-label', viewOnly ? '只读远程桌面' : '远程桌面，点击画面后使用鼠标和键盘');
+        if (viewOnly) loginGuide(sessionStage, false);
         sessionConnection = connectionLabel(message.session);
         desktopMeta(ctx.serial, sessionConnection);
-        capabilities = message.capabilities || {}; inputs.capabilities(capabilities);
+        capabilities = message.capabilities || {}; inputs.capabilities(capabilities, viewOnly);
         ready = true; status('正在等待桌面画面…');
       } else if (message.type === 'frame') receiveFrame(message, ctx, generation, connection);
       else if (message.type === 'observed' || message.type === 'heartbeat' || message.type === 'bound') {

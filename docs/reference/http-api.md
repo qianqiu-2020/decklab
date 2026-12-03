@@ -1166,6 +1166,16 @@ authorization and the original session owner/client apply. Connection-scoped
 grants are denied. The browser receives neither target credentials nor a target
 TCP socket. The helper provider does not implement this stream.
 
+An observation-only client offers the single subprotocol `decklab-desktop-view-v1`
+and requires the same value in the upgrade response. A collector supporting it
+sends `ready.view_only=true` and accepts only `observed` and `heartbeat` from
+the client. Input, clipboard access, lease binding and key-release requests
+are rejected before any native input call. A gateway exposing observation
+must enforce this protocol on its station connection and restrict other entry
+points to the viewer's permissions. A peer that cannot negotiate observation
+must fail the request. This mode uses the session's live-channel slot. Use
+`GET /api/desktop/preview` for concurrent observation of an existing controller.
+
 The server sends `ready` with capabilities and incremental `frame` messages:
 `sequence`, `frame_id`, `generation`, `width`, `height`, `x`, `y`, `rect_width`,
 `rect_height`, `mime:"image/png"`, `png_base64`, `reset` and `source_updated_at`.

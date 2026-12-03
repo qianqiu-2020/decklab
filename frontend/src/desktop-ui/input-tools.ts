@@ -6,7 +6,7 @@
   const keys = [['ControlLeft AltLeft Delete', 'Ctrl+Alt+Del'], ['AltLeft Tab', 'Alt+Tab'],
     ['ControlLeft Escape', 'Ctrl+Esc'], ['Escape', 'Esc']] as const;
   interface State {
-    status: string; hint: string; open: boolean; canRead: boolean; canPaste: boolean;
+    viewOnly: boolean; status: string; hint: string; open: boolean; canRead: boolean; canPaste: boolean;
     remote: string; draft: string; dragCopy: boolean; useF8: boolean; chord: string;
   }
   interface Transport {
@@ -26,8 +26,9 @@
     edit(text: string): void;
   }
   function Toolbar({state, tools, commands}: {state: State; tools: Transport; commands: Commands}) {
-    return h(Fragment, null,
-      h('span', {id:'desktop-status', role:'status', 'aria-live':'polite'}, translate(state.status)),
+    const status = h('span', {id:'desktop-status', role:'status', 'aria-live':'polite'}, translate(state.status));
+    if (state.viewOnly) return status;
+    return h(Fragment, null, status,
       h('span', {id:'desktop-system-key-hint', hidden:!state.hint}, translate(state.hint)),
       h('button', {id:'desktop-super', type:'button', title:translate('向远端发送 Windows 或 Super 键'),
         onClick:() => tools.combination(['MetaLeft'])}, 'Win / Super'),
@@ -59,7 +60,7 @@
 
   function mount(byId: (id: string) => HTMLElement, tools: Transport) {
     const toolbar = byId('desktop-input-tools'), panel = byId('desktop-clipboard');
-    const state: State = {status:'点击画面后控制桌面', hint:'', open:false, canRead:false, canPaste:false,
+    const state: State = {viewOnly:true, status:'点击画面后控制桌面', hint:'', open:false, canRead:false, canPaste:false,
       remote:'', draft:'', dragCopy:false, useF8:false, chord:keys[0][0]};
     let generation = 0, reading: object | null = null;
     function drawToolbar() { render(h(Toolbar, {state, tools, commands}), toolbar); }
@@ -75,7 +76,7 @@
       generation++;
       reading = null;
       state.open = false; state.remote = ''; state.draft = '';
-      if (detaching) { state.dragCopy = false; state.hint = ''; state.canRead = false; state.canPaste = false; }
+      if (detaching) { state.viewOnly = true; state.dragCopy = false; state.hint = ''; state.canRead = false; state.canPaste = false; }
       draw();
     }
     function reveal(select: boolean) {
@@ -118,6 +119,7 @@
     }
     const commands: Commands = {
       toggle() {
+        if (state.viewOnly) return;
         if (state.open) { close(); tools.resize(); tools.focus(); }
         else { reveal(false); if (state.canRead) tools.readRemote(generation); }
       },
@@ -130,9 +132,11 @@
         const hint = !show ? '' : insecure ? 'HTTP 无法锁定实体 Win 键，可点 Win / Super。' : '当前无法独占 Win 键。可点 Win / Super 发送到远端。';
         if (state.hint !== hint) { state.hint = hint; drawToolbar(); }
       },
-      capabilities(value: {text?: boolean; clipboard?: {read?: boolean; write?: boolean}}) {
-        state.canRead = !!value.clipboard?.read; state.canPaste = !!(value.clipboard?.write || value.text);
-        drawClipboard();
+      capabilities(value: {text?: boolean; clipboard?: {read?: boolean; write?: boolean}}, viewOnly: boolean) {
+        state.viewOnly = viewOnly;
+        state.canRead = !viewOnly && !!value.clipboard?.read;
+        state.canPaste = !viewOnly && !!(value.clipboard?.write || value.text);
+        draw();
       },
       remote(text: string, copyLocal: boolean, requested?: number) {
         if (!copyLocal && (requested !== generation || !state.open)) return false;

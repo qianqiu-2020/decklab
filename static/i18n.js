@@ -389,6 +389,8 @@
     '桌面画面更新不连续，请重新连接': 'Desktop updates are not continuous. Reconnect the viewer.',
     '画面渲染来不及处理，已停止连接，请重新观察': 'Rendering fell behind and the connection has stopped. Observe again.',
     '画面观察确认未送达': 'The display observation was not delivered',
+    '已连接 · 只读': 'Connected · Read-only', '只读远程桌面': 'Read-only remote desktop',
+    '桌面权限已变化，请重新连接': 'Desktop permissions changed. Reconnect to continue.',
     '已连接 · 点击画面后控制桌面': 'Connected · Click the display to control the desktop',
     '桌面会话身份不一致': 'Desktop session identity does not match',
     '正在等待桌面画面…': 'Waiting for the desktop display…',

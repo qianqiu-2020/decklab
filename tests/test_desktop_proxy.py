@@ -13,6 +13,7 @@ from unittest import mock
 from urllib.parse import urlencode
 
 from decklab_core.agent_grants import AgentGrantStore
+from decklab_core.api_contract import desktop_stream_protocol
 from decklab_core.backend_link import BackendLink, server_context
 from decklab_core.control_server import ControlHandler
 from decklab_core.httpd import BoundedThreadingTCPServer
@@ -28,7 +29,7 @@ class Echo(http.server.BaseHTTPRequestHandler):
         self.server.received.append({'path': self.path, 'headers': dict(self.headers)})
         ws = None
         try:
-            ws = WSConnection.accept(self, origins={self.headers['X-DeckLab-Desktop-Origin']}, subprotocol=PROTOCOL)
+            ws = WSConnection.accept(self, origins={self.headers['X-DeckLab-Desktop-Origin']}, subprotocol=(PROTOCOL if self.server.control_only else desktop_stream_protocol(self.headers)))
             ws.send('ready')
             while True:
                 try:
@@ -50,7 +51,7 @@ class Echo(http.server.BaseHTTPRequestHandler):
 
 
 @contextmanager
-def tunnel(tls=False):
+def tunnel(tls=False, control_only=False):
     class Control(ControlHandler):
         auth_token, agent_tokens, collector_link = OWNER, {}, None
     class Upstream(BoundedThreadingTCPServer):
@@ -63,6 +64,7 @@ def tunnel(tls=False):
     grants = AgentGrantStore(':memory:')
     Control.grant_store = grants
     with Upstream(('127.0.0.1', 0), Echo) as backend, BoundedThreadingTCPServer(('127.0.0.1', 0), Control) as control:
+        backend.control_only = control_only
         backend.received, backend.closed = [], threading.Event()
         Control.collector_socket = backend.server_address
         if tls:
@@ -84,7 +86,7 @@ def tunnel(tls=False):
 
 
 class Peer:
-    def __init__(self, server, authorization=None, origin=None, cookie=None, query=None, early=None):
+    def __init__(self, server, authorization=None, origin=None, cookie=None, query=None, early=None, protocols=None):
         module, self.events = _protocol_modules()
         self.peer = module.WSConnection(module.ConnectionType.CLIENT)
         self.socket = socket.create_connection(server.server_address, timeout=3)
@@ -97,7 +99,7 @@ class Peer:
         if cookie:
             headers.append((b'cookie', cookie.encode()))
         target = '/api/desktop/stream?' + urlencode(query or {'key': 'board', 'serial': 'BOARD-A', 'sid': 'desktop-test', 'client_id': 'page'})
-        request = self.peer.send(self.events.Request(host=self.host, target=target, subprotocols=[PROTOCOL], extra_headers=headers))
+        request = self.peer.send(self.events.Request(host=self.host, target=target, subprotocols=protocols or [PROTOCOL], extra_headers=headers))
         if early is not None:
             from wsproto.connection import Connection
             request += Connection(module.ConnectionType.CLIENT).send(self.events.TextMessage(data=early))
@@ -170,6 +172,21 @@ class DesktopProxyTests(unittest.TestCase):
                 self.assertEqual(cookie_peer.receive(cookie_peer.events.TextMessage).data, 'ready')
             finally:
                 cookie_peer.close()
+
+    def test_view_protocol_requires_matching_collector_handshake(self):
+        view = 'decklab-desktop-view-v1'
+        for control_only in (False, True):
+            with self.subTest(control_only=control_only), tunnel(control_only=control_only) as (control, backend, _):
+                # Even if a legacy upstream picks control from a mixed offer,
+                # the Web service must not forward that upgrade as observation.
+                peer = Peer(control, authorization=self.owner(), protocols=[view, PROTOCOL])
+                try:
+                    if control_only:
+                        self.assertEqual(peer.receive(peer.events.RejectConnection).status_code, 502)
+                    else:
+                        self.assertEqual(peer.receive(peer.events.AcceptConnection).subprotocol, view)
+                finally:
+                    peer.close()
 
     def test_authenticated_tls_link_keeps_node_and_browser_credentials_separate(self):
         with tunnel(tls=True) as (control, backend, grants):

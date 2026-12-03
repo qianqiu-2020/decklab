@@ -38,7 +38,7 @@ class TrackingScreen(fixtures.NativeScreen):
 
 
 @contextmanager
-def stream_peer():
+def stream_peer(subprotocol='decklab-desktop-v1'):
     screen = TrackingScreen()
     manager = SimpleNamespace(store=mock.Mock(), boards={}, agent_grants=None)
     manager.store.has_conflict.return_value = False
@@ -69,7 +69,7 @@ def stream_peer():
     protocol, events = _protocol_modules()
     peer = protocol.WSConnection(protocol.ConnectionType.CLIENT)
     client.sendall(peer.send(events.Request(host='desktop.test', target='/api/desktop/stream',
-        subprotocols=['decklab-desktop-v1'], extra_headers=[(b'origin', b'http://desktop.test')])))
+        subprotocols=[subprotocol], extra_headers=[(b'origin', b'http://desktop.test')])))
     def receive(predicate):
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -89,8 +89,8 @@ def stream_peer():
         text = json.dumps(packet) if not isinstance(packet, str) else packet
         return peer.send(events.TextMessage(data=text))
     try:
-        receive(lambda packet: packet.get('type') == 'ready')
-        yield SimpleNamespace(screen=screen, manager=manager, sessions=sessions, sid=sid,
+        ready = receive(lambda packet: packet.get('type') == 'ready')
+        yield SimpleNamespace(ready=ready, screen=screen, manager=manager, sessions=sessions, sid=sid,
             device=device, client=client, worker=worker, failures=failures, receive=receive, send=send)
     finally:
         try:
@@ -104,6 +104,34 @@ def stream_peer():
 
 
 class DesktopStreamWireTests(unittest.TestCase):
+    def test_view_protocol_rejects_mutating_messages_even_after_observation(self):
+        commands = [
+            {'type': 'input', 'event': {'type': 'key', 'keysym': 97, 'code': 'KeyA', 'down': True}},
+            {'type': 'input', 'event': {'type': 'clipboard-read'}},
+            {'type': 'bind', 'execution_lease': {}},
+            {'type': 'release_all'},
+        ]
+        for command in commands:
+            with self.subTest(command=command), stream_peer('decklab-desktop-view-v1') as f:
+                self.assertTrue(f.ready['view_only'])
+                self.assertEqual(f.ready['capabilities'], {'live': True})
+                f.screen.frame()
+                frame = f.receive(lambda packet: packet['type'] == 'frame')
+                f.client.sendall(f.send({'type': 'observed', 'frame_id': frame['frame_id'], 'sequence': frame['sequence']}))
+                self.assertTrue(f.receive(lambda packet: packet['type'] == 'observed')['ok'])
+                f.client.sendall(f.send({'type': 'heartbeat'}))
+                self.assertTrue(f.receive(lambda packet: packet['type'] == 'heartbeat')['ok'])
+                self.assertTrue(f.sessions.sessions[f.sid]['needs_observation'])
+                f.client.sendall(f.send(dict(command, seq=1, frame_id=frame['frame_id'])))
+                self.assertEqual(f.receive(lambda packet: packet['type'] == 'error')['code'], 'desktop-input-rejected')
+                f.worker.join(3)
+                self.assertFalse(f.worker.is_alive())
+                self.assertEqual(f.failures, [])
+                self.assertEqual(f.screen.inputs, [])
+                self.assertNotIn('clipboard_read', f.screen.calls)
+                self.assertNotIn('release_all', f.screen.calls)
+                self.assertIsNone(f.sessions.sessions[f.sid]['ownership'])
+
     def test_bad_json_or_repeated_sequence_releases_held_key_and_fences_buffered_old_input(self):
         key = {'type': 'key', 'keysym': 65507, 'code': 'ControlLeft', 'down': True}
         for failure in ('bad-json', 'duplicate-sequence'):

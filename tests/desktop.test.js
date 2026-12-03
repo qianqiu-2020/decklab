@@ -140,10 +140,10 @@ function fixture(configuration = {}) {
   const frame = (sequence = 1, extra = {}) => Object.assign({type: 'frame', sequence, generation: 'display-1',
     frame_id: 'mode-1', width: 1000, height: 500, x: 0, y: 0, rect_width: 1000, rect_height: 500,
     mime: 'image/png', png_base64: Buffer.from('PNG').toString('base64'), reset: sequence === 1}, extra);
-  async function open() {
+  async function open(readyFields = {}) {
     desktop.refresh(view); await tick(); $('b-desktop').fire('click'); await tick(); await tick();
     const socket = sockets.at(-1); assert.ok(socket, $('desktop-status').textContent); socket.open();
-    socket.server({type: 'ready', session: {id: 'session-' + view.serial, serial: view.serial, ...configuration.liveConnection}, capabilities: {text:true, clipboard:{read:true,write:true,encoding:'utf-8'}}});
+    socket.server({...readyFields, type: 'ready', session: {id: 'session-' + view.serial, serial: view.serial, ...configuration.liveConnection}, capabilities: {text:true, clipboard:{read:true,write:true,encoding:'utf-8'}}});
     socket.server(frame()); await tick(); await tick(); return socket;
   }
   return {nodes, $, calls, sockets, displays, keyboards, desktop, frame, open, window, document, intervals,
@@ -371,6 +371,41 @@ function fixture(configuration = {}) {
   const g = fixture(), ws3 = await g.open();
   ws3.server(g.frame(3)); await tick(); assert.strictEqual(ws3.readyState, 3, 'a missing dirty rectangle requires a fresh observation');
   g.desktop.close();
+  const observer = fixture(), observerSocket = await observer.open({view_only:true});
+  const viewer = observer.$('desktop-image'), tools = observer.$('desktop-input-tools');
+  const controls = () => Array.from(tools.children, el => el.id);
+  assert.deepStrictEqual(controls(), ['desktop-status']);
+  assert.strictEqual(observer.$('desktop-status').textContent, '已连接 · 只读');
+  assert.strictEqual(viewer.getAttribute('aria-label'), '只读远程桌面');
+  assert.strictEqual(observer.$('desktop-clipboard').hidden, true);
+  viewer.focus();
+  viewer.fire('pointerdown', {button:0,clientX:40,clientY:30});
+  observer.keyboards.at(-1).press(65,'KeyA',true);
+  viewer.fire('wheel',{deltaY:10,clientX:40,clientY:30});
+  viewer.fire('paste',{clipboardData:{getData:()=>'not sent'}});
+  observerSocket.server({type:'reset',needs_observation:true});
+  observerSocket.server(observer.frame(2,{reset:true,frame_id:'readonly-new-mode'}));
+  await tick(); await tick();
+  observer.$('desktop-close').fire('click');
+  observer.document.hidden = true; observer.fireGlobal('visibilitychange');
+  observer.intervals.find(x=>x.ms===5000).fn();
+  observer.document.hidden = false; observer.fireGlobal('visibilitychange');
+  observer.$('b-desktop').fire('click'); await tick(); await tick();
+  assert.strictEqual(observer.sockets.length,1);
+  assert.strictEqual(observerSocket.sent.at(-1).frame_id,'readonly-new-mode');
+  assert.strictEqual(observer.$('desktop-status').textContent,'已连接 · 只读');
+  assert.deepStrictEqual(controls(),['desktop-status']);
+  assert.strictEqual(observer.keyboards.at(-1).grabbed,undefined);
+  assert.deepStrictEqual(observer.clipboard(),{reads:0,writes:0,copied:''});
+  observer.desktop.close();
+  assert(observerSocket.sent.some(m=>m.type==='heartbeat'));
+  assert(observerSocket.sent.every(m=>m.type==='observed' || m.type==='heartbeat'),
+    'physical input, focus loss, reset and detach leave the display stream read-only');
+  const nextControl = await observer.open(); // An older station has no view_only field.
+  assert(controls().includes('desktop-super'));
+  observer.$('desktop-image').fire('pointerdown', {button:0,clientX:40,clientY:30});
+  assert.strictEqual(nextControl.inputs().at(-1).event.type,'pointer');
+  observer.desktop.close();
   const reset = fixture(), resetSocket = await reset.open();
   resetSocket.server({type: 'reset', needs_observation: true, reason: 'frame-gap'});
   reset.$('desktop-image').fire('pointerdown', {button: 0, clientX: 20, clientY: 10});

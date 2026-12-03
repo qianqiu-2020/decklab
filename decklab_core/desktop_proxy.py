@@ -10,6 +10,7 @@ import threading
 import time
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from .api_contract import desktop_stream_protocol
 from .compat import BEARER_GRANT_PREFIXES
 
 
@@ -102,7 +103,7 @@ def proxy(handler):
             handler.wfile.write(body)
             return
         if (response.getheader('Upgrade', '').lower() != 'websocket'
-                or response.getheader('Sec-WebSocket-Protocol') != 'decklab-desktop-v1'):
+                or response.getheader('Sec-WebSocket-Protocol') != desktop_stream_protocol(handler.headers)):
             return handler._json(502, {'error': 'backend did not confirm the desktop protocol'})
         upstream = connection.sock
         if upstream is None or response.fp is None:

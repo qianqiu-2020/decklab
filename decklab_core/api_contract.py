@@ -10,10 +10,20 @@ CONTRACT_REVISION = 1
 RESERVED_COMMAND_MAX_SECONDS = 7 * 24 * 60 * 60
 ADB_STDIN_MAX_BYTES = 1024 ** 2
 FILE_TRANSFER_CHANNELS = ('serial', 'adb', 'ssh')
+DESKTOP_STREAM_PROTOCOL = 'decklab-desktop-v1'
+DESKTOP_VIEW_PROTOCOL = 'decklab-desktop-view-v1'
 
 OUTCOMES = ('not-issued', 'issued', 'acknowledged', 'observed', 'verified', 'unknown')
 BASE_TASK_KINDS = ('identify', 'ssh-enable', 'ssh-connect', 'adb-connect', 'file-copy',
                    'file-upload', 'file-download', 'flash', 'nor-backup', 'board-test', 'adb-command', 'ssh-command', 'serial-command')
+
+
+def desktop_stream_protocol(headers):
+    """A client requiring observation only offers DESKTOP_VIEW_PROTOCOL alone."""
+    offered = headers.get('Sec-WebSocket-Protocol', '').split(',')
+    if any(protocol.strip() == DESKTOP_VIEW_PROTOCOL for protocol in offered):
+        return DESKTOP_VIEW_PROTOCOL
+    return DESKTOP_STREAM_PROTOCOL
 
 
 def execution_capabilities(version, hardware_actions, hardware_adapter):
@@ -137,7 +147,8 @@ def execution_capabilities(version, hardware_actions, hardware_adapter):
             'input_actions': ['click', 'drag', 'scroll', 'key', 'text'],
             'requires_identified_board': True, 'requires_configuration': True,
             'fresh_frame_required': True, 'continuous_browser_stream': True,
-            'stream_endpoint': '/api/desktop/stream', 'stream_subprotocol': 'decklab-desktop-v1',
+            'stream_endpoint': '/api/desktop/stream', 'stream_subprotocol': DESKTOP_STREAM_PROTOCOL,
+            'view_stream_subprotocol': DESKTOP_VIEW_PROTOCOL,
             'stream_providers': ['vnc', 'rdp'], 'server_credentials_only': True,
             'stream_input': ['pointer', 'key', 'wheel', 'text', 'clipboard', 'clipboard-read', 'release_all'],
             'cross_platform_exclusive': False,

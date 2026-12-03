@@ -13,6 +13,7 @@ import time
 from urllib.parse import urlsplit
 
 from .agent_grants import GrantRevoked
+from .api_contract import DESKTOP_STREAM_PROTOCOL, DESKTOP_VIEW_PROTOCOL, desktop_stream_protocol
 from .board_ownership import BoardInputOwnership, ownership_for
 from .desktop import check_reservation, checked_image, reservation_activity
 from .desktop_providers import validate_live_input
@@ -22,7 +23,7 @@ from .transactions import TransactionError, transactions_for
 from .websocket_io import WSConnection, WSError, WSTimeout
 
 
-SUBPROTOCOL = 'decklab-desktop-v1'
+SUBPROTOCOL = DESKTOP_STREAM_PROTOCOL
 
 
 def serve(handler, device, sid, actor, client_id):
@@ -44,14 +45,15 @@ def serve(handler, device, sid, actor, client_id):
     origin = handler.headers.get('X-DeckLab-Desktop-Origin', '')
     if not origin or not urlsplit(origin).netloc:
         raise TaskError('validated desktop stream origin is required', 403)
-    channel = LiveChannel(manager, sessions, session, device, actor, client_id)
+    protocol = desktop_stream_protocol(handler.headers)
+    channel = LiveChannel(manager, sessions, session, device, actor, client_id, view_only=protocol == DESKTOP_VIEW_PROTOCOL)
     with session['lock']:
         if session['closed'] or session.get('live_channel') is not None:
             raise TaskError('desktop already has a live controller', 423)
         session['live_channel'] = channel
     try:
         channel.ws = WSConnection.accept(handler, origins={origin}, hosts={urlsplit(origin).netloc},
-            subprotocol=SUBPROTOCOL, max_message=65536, max_send=12 * 1024 ** 2,
+            subprotocol=protocol, max_message=65536, max_send=12 * 1024 ** 2,
             idle_timeout=30, lifetime=24 * 3600, io_timeout=4)
         try:
             channel.run()
@@ -63,9 +65,10 @@ def serve(handler, device, sid, actor, client_id):
 
 
 class LiveChannel:
-    def __init__(self, manager, sessions, session, device, actor, client_id):
+    def __init__(self, manager, sessions, session, device, actor, client_id, *, view_only=False):
         self.manager, self.sessions, self.session = manager, sessions, session
         self.device, self.actor, self.client_id = device, actor, client_id
+        self.view_only = view_only
         self.provider, self.config = session['provider'], session['config']
         self.ws, self.sender, self.proof = None, None, None
         self.lock, self.operation_lock = threading.RLock(), threading.RLock()
@@ -118,16 +121,17 @@ class LiveChannel:
         return self.device
 
     def _release(self, *, resync=False):
-        try:
-            result = self.provider.release_all(timeout=4)
-            if not isinstance(result, dict) or result.get('ok') is not True or result.get('release_confirmed') is not True:
-                raise TaskError('desktop key release was not confirmed', 502)
-        except Exception:
-            self.unknown = True
-            self.cleanup_confirmed = False
-            raise
-        self.sessions.release_input(self.session)
-        self.input_claimed = False
+        if not self.view_only:
+            try:
+                result = self.provider.release_all(timeout=4)
+                if not isinstance(result, dict) or result.get('ok') is not True or result.get('release_confirmed') is not True:
+                    raise TaskError('desktop key release was not confirmed', 502)
+            except Exception:
+                self.unknown = True
+                self.cleanup_confirmed = False
+                raise
+            self.sessions.release_input(self.session)
+            self.input_claimed = False
         with self.lock:
             self.observed_sequence, self.observed_at = -1, 0
             self.session['needs_observation'] = True
@@ -363,6 +367,8 @@ class LiveChannel:
 
     def _packet(self, packet):
         kind = packet.get('type')
+        if self.view_only and kind not in ('heartbeat', 'observed'):
+            raise TaskError('read-only desktop stream', 403)
         if kind == 'heartbeat':
             self._send({'type': 'heartbeat', 'ok': True})
         elif kind == 'observed':
@@ -375,7 +381,8 @@ class LiveChannel:
                         or sequence not in self.sent_sequences):
                     raise TaskError('desktop observation belongs to an old frame', 409)
                 self.observed_sequence, self.observed_at = sequence, time.monotonic()
-                self.session['needs_observation'] = False
+                if not self.view_only:
+                    self.session['needs_observation'] = False
             self._send({'type': 'observed', 'ok': True, 'frame_id': frame_id, 'sequence': sequence})
         elif kind == 'bind':
             with self.operation_lock:
@@ -407,7 +414,8 @@ class LiveChannel:
         result = self._start_live()
         self.started = True
         self._send({'type': 'ready', 'session': self.sessions.public(self.session),
-                    'capabilities': result.get('capabilities', {}), 'heartbeat_seconds': 10,
+                    'view_only': self.view_only, 'heartbeat_seconds': 10,
+                    'capabilities': {'live': True} if self.view_only else result.get('capabilities', {}),
                     'needs_observation': True})
         self.sender = threading.Thread(target=self._pump, name='desktop-live-events', daemon=True)
         self.sender.start()
@@ -479,7 +487,7 @@ class LiveChannel:
             if callable(event) and self.started:
                 try:
                     event(self.session['serial'], self.actor, 'desktop-live-ended', json.dumps({
-                        'session_id': self.session['id'], 'inputs_issued': self.inputs_issued,
+                        'session_id': self.session['id'], 'view_only': self.view_only, 'inputs_issued': self.inputs_issued,
                         'outcome': 'unknown' if self.unknown else 'acknowledged' if self.inputs_issued else 'not-issued',
                         'cleanup_confirmed': self.cleanup_confirmed}, separators=(',', ':')))
                 except Exception:
