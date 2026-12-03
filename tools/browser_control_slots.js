@@ -13,9 +13,19 @@ const boards = [{serial:'A', label:'Alpha', uart:'COM7'}, {serial:'B', label:'Be
   {serial:'C', label:'Replacement', uart:'COM7'}];
 const bindings = new Map();
 const saved = [];
+const savedScopes = [];
 const activated = [];
 let handoff;
+let delayedScan;
 const server = http.createServer(async (req, res) => {
+  if (req.url === '/vendor/preact/preact.umd.js') {
+    res.setHeader('Content-Type','text/javascript; charset=utf-8');
+    return res.end(fs.readFileSync(path.join(__dirname, '../vendor/preact/preact.umd.js')));
+  }
+  if (req.url === '/static/app.css') {
+    res.setHeader('Content-Type','text/css; charset=utf-8');
+    return res.end(fs.readFileSync(path.join(__dirname, '../static/app.css')));
+  }
   if (req.url === '/static/tasks.js') {
     res.setHeader('Content-Type','text/javascript; charset=utf-8');
     return res.end(fs.readFileSync(path.join(__dirname, '../static/tasks.js')));
@@ -26,8 +36,13 @@ const server = http.createServer(async (req, res) => {
   }
   if (req.url !== '/api/control-slots') {
     res.setHeader('Content-Type','text/html; charset=utf-8');
-    return res.end('<meta charset="utf-8"><script>window.DeckLabUI={fetch:window.fetch.bind(window)};window.confirmCalls=0;window.confirm=()=>{window.confirmCalls++;return true}</script>' +
-      '<script src="/static/tasks.js"></script><script src="/static/control-slots.js"></script><button onclick="DeckLabControlSlots.open()">Bulk</button>');
+    return res.end('<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+      '<link rel="stylesheet" href="/static/app.css">' +
+      '<script>window.DeckLabUI={fetch:async(...args)=>{const r=await window.fetch(...args);const json=r.json.bind(r);' +
+      'r.json=async()=>{const data=await json();if(data.slots?.[0]?.key==="Late/9")setTimeout(()=>window.lateScanParsed=true,0);return data};return r}};' +
+      'window.confirmCalls=0;window.confirm=()=>{window.confirmCalls++;return true}</script>' +
+      '<script src="/vendor/preact/preact.umd.js"></script><script src="/static/tasks.js"></script>' +
+      '<script src="/static/control-slots.js"></script><button onclick="DeckLabControlSlots.open()">Bulk</button>');
   }
   let body = '';
   for await (const chunk of req) body += chunk;
@@ -38,12 +53,19 @@ const server = http.createServer(async (req, res) => {
     occupied_online:name==='South' && number===1 && !!bindings.get('South/1'),
     suspended:handoff?.key===name+'/'+number
   })));
+  let visible = slots;
+  if (op.action === 'saved') visible = [{...slots[0], serial:'LEGACY', legacy:true, present:false}];
+  if (op.action === 'discover' && op.origin === 'https://delayed.example.test') {
+    await new Promise(resolve => { delayedScan = resolve; });
+    visible = [{...slots[0], key:'Late/9', name:'Late'}];
+  }
   const data = op.action==='list' ? {revision:'v1',connections:[origin],boards,bindings:[],handoff:op.serial ? handoff : undefined} :
-    op.action==='discover' ? {slots,scan:'scan'} : op.action==='identify-slot'
+    ['discover', 'saved'].includes(op.action) ? {slots:visible,scan:op.action === 'saved' ? 'saved-scan' : 'scan'} : op.action==='identify-slot'
       ? {task:{id:'fixture-identify',state:'completed',result:{serial:'NEW-BOARD'}}} : {ok:true};
   if (op.action==='identify-slot') activated.push(op);
   if (op.action==='save') {
     saved.push(op.changes);
+    savedScopes.push(op.scan);
     for (const [key, value] of Object.entries(op.changes)) bindings.set(key, value);
   }
   res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(data));
@@ -65,13 +87,16 @@ async function test() {
       const msg = JSON.parse(event.data);
       if (pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
     };
-    async function evaluate(expression) {
+    async function command(method, params) {
       const seq = ++id;
       const reply = new Promise(resolve=>pending.set(seq,resolve));
-      ws.send(JSON.stringify({id:seq,method:'Runtime.evaluate',params:{expression,returnByValue:true,awaitPromise:true}}));
+      ws.send(JSON.stringify({id:seq,method,params}));
       const msg = await reply;
-      assert.ok(!msg.error && !msg.result.exceptionDetails, expression);
-      return msg.result.result.value;
+      assert.ok(!msg.error && !msg.result.exceptionDetails, JSON.stringify(msg.error || msg.result.exceptionDetails));
+      return msg.result;
+    }
+    async function evaluate(expression) {
+      return (await command('Runtime.evaluate', {expression,returnByValue:true,awaitPromise:true})).result.value;
     }
     async function wait(expression) {
       for(let i=0;i<100;i++) {
@@ -81,6 +106,7 @@ async function test() {
       throw Error('Timed out waiting for '+expression);
     }
     await wait('typeof DeckLabControlSlots==="object"');
+    await command('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});
     await evaluate('DeckLabControlSlots.open()');
     const rows = 'document.querySelectorAll(".wiring-row")';
     await wait(rows+'.length===4');
@@ -90,13 +116,18 @@ async function test() {
     async function choose(selector,value) {
       await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event("change"));})()`);
     }
+    async function type(selector,value) {
+      await evaluate(`(()=>{ const e=document.querySelector(${JSON.stringify(selector)}); e.focus();
+        e.value=${JSON.stringify(value)}; e.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+    }
     await choose('[aria-label="槽位 0 的板卡"]','A');
     assert.equal(await evaluate(rows+'[0].querySelector("input[type=checkbox]").checked'),true);
     await choose('[aria-label="控制器"]','South');
     assert.deepEqual(await evaluate('Array.from('+rows+', row => row.querySelector("strong").textContent)'),
                      ['槽位 1','槽位 2','槽位 3','槽位 4']);
-    await evaluate('const f=document.querySelector("input[type=search]"); f.value="COM9";f.oninput()');
+    await type('.wiring-dialog input[type=search]', 'COM9');
     assert.equal(await evaluate('document.querySelector("[aria-label=\\"槽位 1 的板卡\\"]").options.length'),2);
+    assert.equal(await evaluate('document.activeElement.matches(".wiring-dialog input[type=search]")'),true);
     await choose('[aria-label="槽位 1 的板卡"]','B');
     await evaluate('document.querySelector(".wiring-footer button").click()');
     await wait('!document.querySelector(".wiring-dialog")');
@@ -142,8 +173,39 @@ async function test() {
     await evaluate('document.querySelector(".wiring-footer button").click()');
     await wait('!document.querySelector(".wiring-dialog")');
     assert.deepEqual(saved[3],{'North/1':{serial:'NEW-BOARD',allow_agent:false}});
-    console.log('Chromium passed slot numbering, board moves, and replacement identification with explicit save');
+
+    await command('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await evaluate('DeckLabControlSlots.open()');
+    await wait(rows+'.length===4');
+    assert.equal(await evaluate(`(() => {
+      const row = document.querySelector('.wiring-row');
+      const dialog = document.querySelector('.wiring-dialog');
+      return getComputedStyle(row).gridTemplateColumns.split(' ').length === 2
+        && dialog.getBoundingClientRect().width <= window.innerWidth;
+    })()`), true);
+    await type('.wiring-dialog input[type=password]', 'transient-fixture-token');
+    await type('.wiring-dialog input[type=url]', 'https://delayed.example.test');
+    assert.equal(await evaluate('document.querySelector(".wiring-dialog input[type=password]").value'), '');
+    await evaluate('document.querySelector(".wiring-source button").click()');
+    await wait('document.querySelector(".wiring-footer").textContent.includes("正在读取接线")');
+    await type('.wiring-dialog input[type=url]', origin);
+    await evaluate('document.querySelectorAll(".wiring-source button")[1].click()');
+    await wait(rows+'.length===1');
+    assert.match(await evaluate(rows+'[0].textContent'), /仅有已存记录.*接管旧接线/);
+    assert.equal(await evaluate(rows+'[0].querySelector("select").value'), 'LEGACY');
+    assert.equal(typeof delayedScan, 'function');
+    delayedScan();
+    await wait('window.lateScanParsed === true');
+    assert.match(await evaluate(rows+'[0].textContent'), /槽位 0.*接管旧接线/);
+    assert.doesNotMatch(await evaluate('document.querySelector(".wiring-body").textContent'), /槽位 9/);
+    await evaluate(rows+'[0].querySelector("button").click()');
+    await evaluate('document.querySelector(".wiring-footer button.pri").click()');
+    await wait('!document.querySelector(".wiring-dialog")');
+    assert.deepEqual(saved[4],{'North/0':{serial:'LEGACY',allow_agent:false}});
+    assert.equal(savedScopes[4], 'saved-scan');
+    console.log('Chromium passed slot numbering, board moves, replacement identification, saved wiring, stale scans and mobile layout');
   } finally {
+    if (delayedScan) delayedScan();
     if(ws) ws.close();
     await stopBrowser(chrome);
     server.close(); fs.rmSync(profile,{recursive:true,force:true,maxRetries:5});
