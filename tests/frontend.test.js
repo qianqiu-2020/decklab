@@ -378,62 +378,76 @@ test('assistant uses literal text when the Markdown renderer is absent', async (
 });
 
 test('TitanX shows only the selected board in the case library and every slot in settings', async () => {
-  const nodes = new Map();
-  function byId(id) {
-    if (!nodes.has(id)) nodes.set(id, new Element());
-    return nodes.get(id);
-  }
-  const dialog = byId('titanx-setup');
+  const dialog = new Element('dialog');
+  const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
+  const byId = id => descendants(dialog).find(node => node.getAttribute?.('id') === id);
   dialog.showModal = () => { dialog.open = true; };
-  const form = byId('titanx-form');
-  form.reset = () => {};
-  form.elements = Object.fromEntries(['lab_id','first_com','api_url','api_token'].map(k => [k, new Element()]));
-  form.elements.lab_id.replaceChildren = () => {};
-  const list = byId('titanx-registered');
-  list.replaceChildren = () => { list.textContent = ''; };
-  list.append = item => list.appendChild(item);
   const data = {configured:true, first_com:4, slots:{1:'BOARD-A',3:'BOARD-C'}, registered:['BOARD-A','BOARD-C']};
   let component = null;
-  const requests = [];
-  const window = {DeckLabUI: {byId, fetch: async (url, options) => {
-    requests.push({url, body: JSON.parse(options.body)});
-    return {ok:true, json:async () => component ? {component} : data};
-  }}};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/titanx-setup.js'), 'utf8'),
-    {window, document:{createElement:tag => new Element(tag)}, Option:class {}});
+  const requests = [], timers = new Map();
+  let nextTimer = 0;
+  const sandbox = {
+    document:{getElementById:id => id === 'titanx-setup' ? dialog : byId(id), createElement:tag => new Element(tag),
+      createElementNS:(_, tag) => new Element(tag)},
+    setTimeout:(fn, delay) => { timers.set(++nextTimer, {fn, delay}); return nextTimer; },
+    clearTimeout:id => timers.delete(id),
+    DeckLabUI:{fetch:async (url, options) => {
+      requests.push({url, body:JSON.parse(options.body)});
+      return {ok:true, json:async () => component ? {component} : data};
+    }},
+    fetch:async (url, options) => {
+      requests.push({url, body:JSON.parse(options.body)});
+      return {ok:true, json:async () => ({})};
+    },
+  };
+  sandbox.window = sandbox;
+  loadPreact(sandbox);
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/titanx-setup.js'), 'utf8'), sandbox);
   async function view(serial) {
     dialog.open = false;
     dialog.emit('close');
-    if (serial) window.DeckLabTitanX.openBoard({serial});
-    else window.DeckLabTitanX.open();
+    if (serial) sandbox.DeckLabTitanX.openBoard({serial});
+    else sandbox.DeckLabTitanX.open();
     await drain();
-    return list.children.map(row => row.children.map(cell => cell.textContent));
+    return (byId('titanx-registered')?.children || []).map(row => row.children.map(cell => cell.textContent));
   }
   assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '已登记']]);
-  byId('titanx-mqtt-auth').open = true;
   byId('titanx-maintain-mqtt-auth').open = true;
   assert.deepEqual(await view('BOARD-B'), []);
-  assert.equal(byId('titanx-mqtt-auth').open, false);
   assert.equal(byId('titanx-maintain-mqtt-auth').open, false);
   assert.match(byId('titanx-scope').textContent, /BOARD-B.*尚未分配/);
   assert.deepEqual(await view(), [['BOARD-A', '槽位 1 · COM 4', '已登记'], ['BOARD-C', '槽位 3 · COM 6', '已登记']]);
   data.registered = ['BOARD-A'];
   data.reported_slots = ['3'];
   assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '已上报，待建档']]);
-  data.enrollment = {state: 'permission-denied', slot: '3', http_status: 403};
+  data.enrollment = {state:'permission-denied', slot:'3', http_status:403};
   assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '登记权限不足']]);
   assert.match(byId('titanx-message').textContent, /槽位 3.*有登记权限的平台凭证/);
   assert.deepEqual(await view('BOARD-A'), [['BOARD-A', '槽位 1 · COM 4', '已登记']]);
-  component = {version: '1.19.116', local_install: false};
+  component = {version:'1.19.116', local_install:false};
   await view();
   assert.equal(byId('titanx-component-install').hidden, true);
   assert.match(byId('titanx-message').textContent, /控制机本机/);
   component.local_install = true;
   await view();
   assert.equal(byId('titanx-component-install').hidden, false);
-  await byId('titanx-component-install').onclick();
+  byId('titanx-component-install').click();
+  await drain();
   assert.deepEqual(requests.filter(request => request.url === '/api/components/titanx/install'),
-    [{url: '/api/components/titanx/install', body: {version: '1.19.116'}}]);
+    [{url:'/api/components/titanx/install', body:{version:'1.19.116'}}]);
+  component = {...component, state:'installing'};
+  await view();
+  assert.equal(byId('titanx-component-install').hidden,true);
+  assert.match(byId('titanx-message').textContent,/正在下载安装/);
+  const [poll] = timers.values();
+  assert.equal(poll.delay,3000);
+  dialog.open = false;
+  dialog.emit('close');
+  assert.equal(timers.size,0);
+  const count = requests.length;
+  poll.fn();
+  await drain();
+  assert.equal(requests.length,count,'an already queued installer poll cannot read a closed dialog');
 });
 
 test('header shows the running Web version from the existing access response', async () => {
