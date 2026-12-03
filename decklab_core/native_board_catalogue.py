@@ -77,6 +77,15 @@ class NativeBoardCatalogue:
             result[row['kind'], row['name']] = row['alias']
         return result
 
+    def record_board_usage(self, serial, sample):
+        self.owner.board_usage('record', serial=serial, sample=sample)
+
+    def board_usage_samples(self, serial, start, end, limit):
+        return self.owner.board_usage('list', serial=serial, start=start, end=end, limit=limit)
+
+    def prune_board_usage(self, cutoff):
+        self.owner.board_usage('prune', cutoff=cutoff)
+
     def set_log_alias(self, serial, kind, name, alias):
         reply = self.owner.board_identity('set-log-alias', serial=serial,
                                           archive_alias=dict(kind=kind, name=name, alias=alias))

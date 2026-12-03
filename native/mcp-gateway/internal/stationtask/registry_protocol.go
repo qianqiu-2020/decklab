@@ -54,6 +54,7 @@ type registryReply struct {
 	Identity   *boardIdentityReply     `json:"identity,omitempty"`
 	Activity   *stationActivity        `json:"activity,omitempty"`
 	Artifact   *artifactJournalReply   `json:"artifact_journal,omitempty"`
+	Usage      *boardUsageReply        `json:"board_usage,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -79,6 +80,7 @@ type boardRegistryHandlers struct {
 	identity  func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
 	activity  func(context.Context) (stationActivity, error)
 	artifact  func(context.Context, artifactJournalRequest) (artifactJournalReply, error)
+	usage     func(context.Context, boardUsageRequest) (boardUsageReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -172,6 +174,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			artifact: func(ctx context.Context, request artifactJournalRequest) (artifactJournalReply, error) {
 				return artifactJournal(ctx, conn, request)
+			},
+			usage: func(ctx context.Context, request boardUsageRequest) (boardUsageReply, error) {
+				return boardUsage(ctx, conn, request)
 			},
 		}
 	}
@@ -506,6 +511,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		id, err := board.match(ctx, req.boardRequestMatch)
 		if err == nil {
 			reply.BoardMatch = &boardRequestMatchReply{TaskID: id}
+		}
+		return mutationReply(ctx, reply, err)
+	case "board-usage":
+		var req struct {
+			registryHeader
+			boardUsageRequest
+		}
+		if board == nil || board.usage == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		result, err := board.usage(ctx, req.boardUsageRequest)
+		if err == nil {
+			reply.Usage = &result
 		}
 		return mutationReply(ctx, reply, err)
 	case "board-directory":

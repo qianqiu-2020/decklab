@@ -441,7 +441,10 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             window = q.get('range', ['hour'])[0]
             if window not in USAGE_WINDOWS:
                 return self._json(400, {'error': 'invalid performance history range'})
-            return self._json(200, self.manager.board_usage.history_window(serial, window))
+            try:
+                return self._json(200, self.manager.board_usage.history_window(serial, window))
+            except (TaskError, sqlite3.Error):
+                return self._json(503, {'error': '性能历史暂不可读取', 'code': 'board-usage-unavailable'})
 
         if route == '/api/devices':
             from .board_links import board_links_many

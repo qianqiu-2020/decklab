@@ -96,7 +96,7 @@ class Manager:
         from .usb_topology import AdbWiringDiscovery
         self.adb_discovery = AdbDiscoveryScans()
         self.adb_wiring_discovery = AdbWiringDiscovery()
-        self.board_usage = BoardUsageSampler(store)
+        self.board_usage = BoardUsageSampler(self.board_registry)
         self.scan_lock = threading.Lock()
         self.stopping = threading.Event()
         self.management_status = {}

@@ -428,6 +428,18 @@ class NativeRegistryOwner:
             raise RegistryOutcomeUnknown(None, 'board-identity')
         return reply
 
+    def board_usage(self, action, **params):
+        self._require_board_runtime()
+        mutates = action in ('record', 'prune')
+        reply = self._call('board-usage', dict(params, action=action), mutates=mutates).get('board_usage')
+        if not mutates and isinstance(reply, dict) and isinstance(reply.get('samples'), list):
+            return reply['samples']
+        if mutates and isinstance(reply, dict) and reply.get('changed') is True:
+            return None
+        if mutates:
+            raise RegistryOutcomeUnknown(None, 'board-usage')
+        raise _unavailable()
+
     def transfer_artifact(self, action, **params):
         self._require_board_runtime()
         mutates = action in ('reserve', 'change')

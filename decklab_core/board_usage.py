@@ -9,6 +9,8 @@ import sys
 from threading import Lock, Thread
 import time
 
+from .tasks import TaskError
+
 
 COMMAND = r"""
 sample_cpu() {
@@ -154,7 +156,6 @@ def sample_over_serial(device, serial, connection, *, read_keys):
 def sample_over_ssh(manager, device, serial, address, identity, check):
     from .board_cases import IDENTITY
     from .ssh_command import board_login, verified_channel
-    from .tasks import TaskError
 
     boot, key_text = identity
     command = (IDENTITY + '\n[ "$serial" = ' + shlex.quote(serial) + ' ] && [ "$(cat /proc/sys/kernel/random/boot_id)" = ' +
@@ -194,7 +195,7 @@ class BoardUsageSampler:
             if self.store is not None:
                 try:
                     self.store.record_board_usage(serial, sample)
-                except sqlite3.Error:
+                except (sqlite3.Error, TaskError):
                     LOGGER.exception('Could not persist a board resource sample')
             if cache and cache[-1]['sampled_at'] == sample['sampled_at']:
                 cache[-1] = sample
@@ -207,7 +208,7 @@ class BoardUsageSampler:
             if self.store is not None:
                 try:
                     samples = self.store.board_usage_samples(serial, now - USAGE_WINDOWS['hour'], now, 64)
-                except sqlite3.Error:
+                except (sqlite3.Error, TaskError):
                     LOGGER.exception('Could not restore board resource samples')
             self.history[serial] = deque(samples, maxlen=64)
         return self.history[serial]
@@ -261,9 +262,12 @@ class BoardUsageSampler:
     def tick(self, manager, devices):
         now = time.monotonic()
         if self.store is not None and now >= self.prune_at:
-            self.store.prune_board_usage(time.time() - USAGE_WINDOWS['week'])
             self.prune_at = now + USAGE_WINDOWS['hour']
-        if (sys.platform != 'linux' or manager.store is None or now < self.next_at
+            try:
+                self.store.prune_board_usage(time.time() - USAGE_WINDOWS['week'])
+            except (sqlite3.Error, TaskError):
+                LOGGER.exception('Could not prune board resource samples')
+        if (sys.platform != 'linux' or self.store is None or now < self.next_at
                 or (self.worker and self.worker.is_alive())):
             return
         if not any(device.present and device.serial for device in devices):
@@ -299,25 +303,28 @@ class BoardUsageSampler:
 
     def collect_fallback(self, manager, device, serial, connection):
         from .session_base import ssh_address
-        from .tasks import TaskError
+        legacy = getattr(manager, 'store', None)
+        registry = getattr(manager, 'board_registry', None) or legacy
+        owner = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+        ssh_available = legacy is not None or callable(getattr(owner, 'board_ssh_login', None))
 
         def check():
             if (manager.stopping.is_set() or device.stop.is_set() or not device.present
                     or device.serial != serial or device.connection_id != connection
                     or getattr(device.board, 'connection', None) is not device
-                    or manager.store.has_conflict(serial)):
+                    or registry.has_conflict(serial)):
                 raise TaskError('板卡连接已变化，跳过资源采样', 409)
 
         try:
             check()
-            address = ssh_address(device.probe_info)
+            address = ssh_address(device.probe_info) if ssh_available else ''
             cached = self.ssh_identity.get(serial)
             identity = cached[2] if cached and cached[:2] == (connection, address) else None
             ssh = sample_over_ssh(manager, device, serial, address, identity, check) if identity else {}
             if not ssh:
                 check()
                 uart, fresh = sample_over_serial(device, serial, connection, read_keys=bool(address))
-                if fresh and fresh != identity:
+                if address and fresh and fresh != identity:
                     ssh = sample_over_ssh(manager, device, serial, address, fresh, check)
                     check()
                     self.remember_ssh(device, serial, connection, fresh)
