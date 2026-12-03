@@ -38,6 +38,7 @@ class AdbPeer:
         self.running = threading.Event()
         self.release_reader = threading.Event()
         self.peer_closed = threading.Event()
+        self.shells_started = threading.Semaphore(0)
         self.modes, self.errors = Queue(), Queue()
         self.requests = []
         self.shells = []
@@ -81,6 +82,7 @@ class AdbPeer:
                     mode = self.modes.get_nowait()
                 except Empty:
                     mode = 'normal'
+                self.shells_started.release()
                 if mode == 'blocked-input':
                     conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
                     conn.sendall(b'OKAY')
@@ -253,7 +255,9 @@ def isolated_suite(gateway):
             with self.fixture.link() as run:
                 upload = BinaryFileTransfer(run, self.fixture.check)
                 upload.start('upload', str(target), size=len(content))
+                self.assertTrue(peer.shells_started.acquire(timeout=3))  # Prepare staging.
                 upload.write(0, content)
+                self.assertTrue(peer.shells_started.acquire(timeout=3))  # Stream has selected its mode.
                 peer.modes.put('lost-receipt')
                 self.assertEqual(upload.finish()['sha256'], hashlib.sha256(content).hexdigest())
             self.assertEqual(target.read_bytes(), content)
