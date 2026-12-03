@@ -1,0 +1,39 @@
+# 工位固定域名和 HTTPS
+
+工位可以保留本机 `http://localhost:8898`，由组织网关为同事、浏览器和外部 Agent 提供固定的 HTTPS 地址。为每台工位分配一个域名，例如 `station.example.test`。组织管理的 DNS 应将它解析到网关。网关的入口证书需受使用者的系统信任。有非受管手机时，使用手机系统默认信任的证书颁发机构，或在组织受管设备上统一分发企业信任根。
+
+## 配置工位和网关
+
+1. 在 Web 的「系统配置 → 访问与共享 → 网页登录」配置主访问凭证，并把「工位对外地址」设为 `https://station.example.test`。对应的启动变量是 `DECKLAB_PUBLIC_ORIGIN`。应用 Web 配置，检查 `/api/access` 的 `public_origin` 和 `share_host_allowed`，并确认本机 HTTP 仍可访问。
+2. 在工位启用原生 HTTPS。让网关用工位证书的 SAN 名称校验上游，例如 `station-node.example.test`。可使用组织颁发的工位证书，或从可信途径取得该工位的公开根证书供网关校验。证书私钥留在工位；部署到网关的是上游的公开 CA 文件。网关按实际工位地址连接，校验时使用证书上的名称。
+3. 在已有 Nginx 网关部署 [工位代理配置](../../packaging/nginx/station-https.conf.example)。替换外部域名、上游地址和证书名称以及证书文件路径。配置在 Nginx 的 `http` 级加载。一个网关代理多台工位时，使用同一个 `map`，每台工位各配置一个 `server`。部署前运行 `nginx -t`。配置变更只需重新加载网关，不需要重启工位采集器。
+
+网关保留客户端的 Host 和 Origin，终端流直接转发，并向工位传递桌面 WebSocket 升级。浏览器和网关分别验证自己连接的一段证书。代理请求带有固定的转发标头，工位继续只允许通过本机直连打开安装器。
+
+### 复用已经部署的 Kubernetes 入口
+
+已有 ingress-nginx 的组织可以用[工位路由模板](../../packaging/kubernetes/station-https/ingress-nginx.yaml.example)连到集群之外的工位。每台工位使用自己的域名、Service、EndpointSlice 和上游 CA 引用。入口证书可沿用组织网关已有的同域证书。已有通配 DNS 时，按组织流程分配新的主机名即可，Ingress 仍须配置该主机名和证书。清单中的域名、地址、端口、命名空间、IngressClass 和 Secret 名称都要替换为实际值。[无 selector 的 Kubernetes Service](https://kubernetes.io/docs/concepts/services-networking/service/#services-without-selectors) · [Ingress 上游证书校验](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#backend-certificate-authentication)
+
+启用组织路由前，先从工位本机确认已配置主访问凭证，然后用通过授权的网络路径让网关连到工位的原生 HTTPS 端口。单独放行网关到该端口的连接。已有局域网代理占用 8443 时，工位可把原生 HTTPS 监听设为 8444。用从网关网络发出的请求，以工位证书名称访问 `/healthz`，校验上游 CA 和名称。入口到备选工位 IP 超时时，先查网关到工位的连接准入。
+
+将工位公开 CA 证书的 PEM 放进上游 Secret 的 `ca.crt`，保持工位私钥留在工位。工位使用自动签发的本机证书时，应用 HTTPS 设置后可从控制机 `/DeckLab-Root-CA.cer` 导出公开证书，并在网关部署前核对指纹。组织入口的 TLS Secret 使用入口证书链和密钥，沿用网关证书管理流程。
+
+## 从另一台电脑验收
+
+在已有授权的测试工位创建单板 Agent 授权。在远端电脑准备两个受保护的文本文件，分别存放 Web 主访问凭证和单板 Agent 令牌。运行：
+
+```sh
+python3 tools/check_station_https.py https://station.example.test \
+  --owner-token-file /path/to/web-owner-token \
+  --device-token-file /path/to/board-agent-token --serial EXAMPLE-001
+```
+
+工具验证证书链与名称、分享地址、MCP 单板范围、串口 SSE 事件以及远程主访问凭证无法开启本机更新。拒绝探测使用空 JSON，无法选择安装版本。工具默认使用运行系统的证书库，也可用 `--ca-file` 指定企业 CA。验收记录保留命令输出的工位地址、版本、时间和证书指纹。完成后撤销临时测试授权。
+
+同一台远端电脑再运行浏览器验收。复制一个确定的历史日志行链接，确认剪贴板能读回该链接。用已有访问凭证打开新页面，确认落在原日志行。打开正在输出的测试板终端，确认页面在同一会话内继续显示新增内容。打开经授权的测试板远程桌面，确认画面和输入正常，并在浏览器 Network 中核对 `/api/desktop/stream` 使用 `wss`、响应为 `101`。
+
+## 用实体手机验收
+
+手机接入访问工位域名所需的组织网络或 VPN。使用手机上的实际浏览器打开工位分享链接，记录手机系统、浏览器版本、是否出现证书提示，以及是否定位到同一页和日志行。再核对复制分享链接、终端新增输出和远程桌面画面。访问凭证和含凭证的分享链接使用原私密渠道，验收记录保留工位域名、时间、日志位置和通过情况。
+
+证书验证失败时先检查远端 DNS、网关入口的证书链及域名 SAN。网关返回 `502` 时检查其上游 TLS 校验错误和工位可达性。如果本机也失败，先从 `http://localhost:8898` 核对工位状态。

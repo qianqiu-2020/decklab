@@ -1,0 +1,64 @@
+# Apply in an existing namespace after the workstation is authenticated and
+# the gateway can verify its native HTTPS listener under the selected name.
+apiVersion: v1
+kind: Service
+metadata:
+  name: decklab-station
+  namespace: decklab
+spec:
+  ports:
+    - name: https
+      port: 443
+      protocol: TCP
+      targetPort: 8444
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: decklab-station-ipv4
+  namespace: decklab
+  labels:
+    kubernetes.io/service-name: decklab-station
+    endpointslice.kubernetes.io/managed-by: decklab-operator
+addressType: IPv4
+ports:
+  - name: https
+    protocol: TCP
+    port: 8444
+endpoints:
+  - addresses: [192.0.2.21]
+    conditions:
+      ready: true
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: decklab-station
+  namespace: decklab
+  annotations:
+    nginx.ingress.kubernetes.io/backend-protocol: HTTPS
+    nginx.ingress.kubernetes.io/proxy-ssl-server-name: "on"
+    nginx.ingress.kubernetes.io/proxy-ssl-name: station.example.test
+    nginx.ingress.kubernetes.io/proxy-ssl-secret: decklab/station-upstream-ca
+    nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"
+    nginx.ingress.kubernetes.io/proxy-ssl-verify-depth: "3"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3700"
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [station.example.test]
+      secretName: organization-ingress-tls
+  rules:
+    - host: station.example.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: decklab-station
+                port:
+                  name: https

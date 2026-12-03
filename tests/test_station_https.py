@@ -1,0 +1,226 @@
+"""Reverse proxy acceptance using two real TLS connections and synthetic devices."""
+from contextlib import ExitStack, closing, contextmanager
+from http.server import BaseHTTPRequestHandler
+import json
+from pathlib import Path
+import shutil
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from decklab_core.agent_grants import AgentGrantStore
+from decklab_core.control_server import ControlHandler
+from decklab_core.httpd import BoundedThreadingTCPServer
+from decklab_core.web_tls import local_certificate
+from decklab_core.websocket_io import WSConnection, _protocol_modules
+from tools.check_station_https import StationProbe
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TEMPLATE = ROOT / 'packaging/nginx/station-https.conf.example'
+NGINX = shutil.which('nginx')
+OWNER = 'fixture-owner'
+SERIAL = 'EXAMPLE-001'
+KEY = 'fixture-board'
+SUBPROTOCOL = 'decklab-desktop-v1'
+
+
+class Fixtures(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        if self.path.startswith('/api/session-events?'):
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(b'data: {"key":"fixture-board","sid":"serial","off":42}\n\n')
+            self.wfile.flush()
+            self.server.stream_done.wait(15)
+        elif self.path.startswith('/api/desktop/stream?'):
+            ws = WSConnection.accept(self, origins={self.headers['X-DeckLab-Desktop-Origin']},
+                                     subprotocol=SUBPROTOCOL)
+            try:
+                ws.send('fixture-display')
+                ws.send(ws.recv(timeout=4))
+            finally:
+                ws.close()
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if request['method'] == 'notifications/initialized':
+            self.send_response(202)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+        if request['method'] == 'initialize':
+            result = {'protocolVersion': '2025-11-25', 'capabilities': {}}
+        else:
+            result = {'structuredContent': {'devices': [{'key': KEY, 'serial': SERIAL, 'alive': True}]}}
+        body = json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'result': result}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class QuietControl(ControlHandler):
+    def log_message(self, *_):
+        pass
+
+
+@contextmanager
+def listening(handler, certificate=None):
+    with BoundedThreadingTCPServer(('127.0.0.1', 0), handler) as server:
+        if certificate:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(certificate)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+            server.https_port = server.server_address[1]
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            worker.join(3)
+
+
+@contextmanager
+def proxy(base, port, station_port, entry_cert, upstream_ca, upstream_name='station-node.example.test'):
+    config = base / 'nginx.conf'
+    content = TEMPLATE.read_text().replace('listen 443 ', f'listen 127.0.0.1:{port} ')
+    content = content.replace('station.example.test', 'localhost')
+    content = content.replace('192.0.2.21:8443', f'127.0.0.1:{station_port}')
+    content = content.replace('station-node.example.test', upstream_name)
+    content = content.replace('/etc/nginx/tls/station-chain.pem', str(entry_cert))
+    content = content.replace('/etc/nginx/tls/station-key.pem', str(entry_cert))
+    content = content.replace('/etc/nginx/tls/station-upstream-ca.pem', str(upstream_ca))
+    config.write_text('pid nginx.pid; daemon off; master_process off; error_log stderr;\n'
+                      'events {}\nhttp { access_log off;\n' + content + '\n}\n')
+    command = [NGINX, '-p', str(base) + '/', '-c', str(config)]
+    subprocess.run(command + ['-t'], check=True, capture_output=True)
+    with (base / 'nginx-errors.log').open('w+b') as logs:
+        process = subprocess.Popen(command, stderr=logs, stdout=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and process.poll() is None:
+                try:
+                    with closing(socket.create_connection(('127.0.0.1', port), .1)):
+                        break
+                except OSError:
+                    time.sleep(.03)
+            else:
+                logs.seek(0)
+                raise AssertionError('proxy did not open its loopback listener: ' + logs.read().decode())
+            yield
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(5)
+
+
+@unittest.skipUnless(NGINX, 'Nginx is required for the reverse proxy integration test')
+class StationProxyTests(unittest.TestCase):
+    def test_two_hop_tls_terminal_mcp_websocket_and_install_boundary(self):
+        with tempfile.TemporaryDirectory(prefix='decklab-https-') as name, ExitStack() as stack:
+            base = Path(name)
+            entry_cert, entry_ca = local_certificate(base / 'entry', ['localhost'])
+            station_cert, station_ca = local_certificate(base / 'station', ['127.0.0.1', 'station-node.example.test'])
+            client_ca, upstream_ca = base / 'client-ca.pem', base / 'upstream-ca.pem'
+            client_ca.write_text(ssl.DER_cert_to_PEM_cert(entry_ca))
+            upstream_ca.write_text(ssl.DER_cert_to_PEM_cert(station_ca))
+            fixtures = stack.enter_context(listening(Fixtures))
+            fixtures.stream_done = threading.Event()
+            stack.callback(fixtures.stream_done.set)
+            grants = AgentGrantStore(':memory:')
+            stack.callback(grants.close)
+            device_token, _ = grants.issue('device', SERIAL)
+
+            class Control(QuietControl):
+                auth_token, agent_tokens, grant_store = OWNER, {}, grants
+                collector_socket = fixtures.server_address
+                trust_loopback = True
+
+            station = stack.enter_context(listening(Control, station_cert))
+            station_port = station.server_address[1]
+            station.open_update_installer = mock.Mock()
+            station.mcp_host = SimpleNamespace(target=fixtures.server_address,
+                snapshot=lambda: {'mcp_enabled': True, 'mcp_url': '/mcp'})
+            with socket.socket() as reservation:
+                reservation.bind(('127.0.0.1', 0))
+                port = reservation.getsockname()[1]
+            origin = f'https://localhost:{port}'
+            stack.enter_context(mock.patch('decklab_core.control_server.PUBLIC_ORIGIN', origin))
+            with proxy(base, port, station_port, entry_cert, upstream_ca):
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    StationProbe(origin).access(OWNER)
+                probe = StationProbe(origin, client_ca)
+                self.assertTrue(probe.access(OWNER))
+                self.assertEqual(probe.scoped_board(device_token, SERIAL), (KEY, '2025-11-25'))
+                probe.terminal(OWNER, KEY, SERIAL)
+                self.assertFalse(fixtures.stream_done.is_set())
+                self.check_websocket(probe, port)
+                with probe.request('/api/share-link', OWNER, {}) as response:
+                    self.assertEqual(response.status, 200)
+                    share_path = json.load(response)['path']
+                with probe.request(share_path) as response:
+                    self.assertEqual(response.status, 303)
+                    self.assertEqual(response.getheader('Location'), '/')
+                    cookie = response.getheader('Set-Cookie')
+                    self.assertTrue(cookie.startswith('decklab_tls_share='))
+                    self.assertIn('; Secure', cookie)
+                with probe.request('/api/access', extra_headers={'Cookie': cookie.split(';', 1)[0]}) as response:
+                    self.assertEqual(response.status, 200)
+                with probe.request('/mcp', OWNER, {'jsonrpc': '2.0', 'method': 'initialize', 'id': 1}) as response:
+                    self.assertEqual(response.status, 200, 'owner MCP requires TLS at the station')
+                with probe.request('/api/access', OWNER, extra_headers={'Host': 'other.example.test'}) as response:
+                    self.assertEqual(response.status, 421)
+
+            direct = StationProbe(f'https://127.0.0.1:{station_port}', upstream_ca)
+            with direct.request('/api/update-install', OWNER, {}) as response:
+                self.assertEqual(response.status, 400, 'direct loopback owner must reach version validation')
+            station.open_update_installer.assert_not_called()
+
+            for ca, hostname in ((client_ca, 'station-node.example.test'), (upstream_ca, 'wrong.example.test')):
+                with self.subTest(ca=ca.name, upstream_name=hostname), proxy(
+                        base, port, station_port, entry_cert, ca, hostname):
+                    with probe.request('/api/access', OWNER) as response:
+                        self.assertEqual(response.status, 502, 'gateway must reject an untrusted or wrong-name upstream')
+
+    def check_websocket(self, probe, port):
+        module, events = _protocol_modules()
+        peer = module.WSConnection(module.ConnectionType.CLIENT)
+        request = events.Request(host=f'localhost:{port}', subprotocols=[SUBPROTOCOL],
+            target=f'/api/desktop/stream?key={KEY}&serial={SERIAL}&sid=fixture&client_id=observer',
+            extra_headers=[(b'authorization', f'Bearer {OWNER}'.encode()), (b'origin', probe.origin.encode())])
+        with socket.create_connection(('127.0.0.1', port), 4) as stream, \
+                probe.context.wrap_socket(stream, server_hostname='localhost') as secured:
+            def next_event(kind):
+                event = next((event for event in peer.events() if isinstance(event, kind)), None)
+                while event is None:
+                    data = secured.recv(4096)
+                    self.assertTrue(data, f'expected {kind.__name__} before websocket close')
+                    peer.receive_data(data)
+                    event = next((event for event in peer.events() if isinstance(event, kind)), None)
+                return event
+
+            secured.sendall(peer.send(request))
+            self.assertEqual(next_event(events.AcceptConnection).subprotocol, SUBPROTOCOL)
+            self.assertEqual(next_event(events.TextMessage).data, 'fixture-display')
+            secured.sendall(peer.send(events.TextMessage(data='fixture-input')))
+            self.assertEqual(next_event(events.TextMessage).data, 'fixture-input')
+            secured.sendall(peer.send(events.CloseConnection(code=1000)))

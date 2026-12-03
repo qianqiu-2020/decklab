@@ -4,6 +4,8 @@
 
 Linux 安装后运行 `sudo decklab-access` 查看访问地址。Windows 使用局域网启动入口；有密码入口打印授权链接。访问凭证使用现有分享机制，详见 [安装](../operations/install-linux.md) 和 [Windows](../operations/install-windows.md)。
 
+同事和外部 Agent 可以通过[组织域名和 HTTPS](../operations/station-https.md)访问独立工位。本机 HTTP 入口继续可用。
+
 控制机空间小时优先配置外部数据盘、日志保留和镜像清理。单独搬走 Web 不会搬走后端串口处理、刷机任务及镜像缓存；分离主要适用于统一入口、网络隔离等明确需求。下面的 Web/硬件后端分离模式作为高级部署继续兼容，已有安装升级保留角色。
 
 ## 配置多机模式
