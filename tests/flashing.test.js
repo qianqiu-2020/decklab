@@ -30,10 +30,19 @@ class Element {
   setAttribute(name, value) {
     (this.attributes ||= {})[name] = value;
     if (name === 'id') this.id = value;
+    if (name === 'class') this.className = String(value);
+    const data = dataKey(name);
+    if (data) this.dataset[data] = String(value);
   }
   getAttribute(name) { return this.attributes?.[name] ?? null; }
-  removeAttribute(name) { if (this.attributes) delete this.attributes[name]; }
+  removeAttribute(name) {
+    if (this.attributes) delete this.attributes[name];
+    if (name === 'class') this.className = '';
+    const data = dataKey(name);
+    if (data) delete this.dataset[data];
+  }
   addEventListener(type, fn) { (this.events[type] ||= []).push(fn); }
+  removeEventListener(type, fn) { this.events[type] = (this.events[type] || []).filter(handler => handler !== fn); }
   emit(type, event = {}) {
     for (const fn of [...(this.events[type] || [])]) fn.call(this, {type, target:this, currentTarget:this, ...event});
   }
@@ -45,6 +54,11 @@ class Element {
   focus() { this.focused = true; }
 }
 prepareElements(Element);
+for (const event of ['mouseenter', 'mouseleave', 'focus', 'blur']) Element.prototype['on' + event] = null;
+
+function dataKey(name) {
+  return name.startsWith('data-') ? name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()) : '';
+}
 
 function harness(storage, controls = {}, now = Date.now) {
   const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;

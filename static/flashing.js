@@ -3,6 +3,7 @@
   'use strict';
   function create(options) {
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
+    var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
     var evidence = global.DeckLabFlashEvidence.mount({
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
       hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
@@ -274,7 +275,7 @@
           var payloads = rows.filter(function (part) { return part.available !== false; }).map(function (part) {
             return {partition:part.name, offset:part.offset, size:part.payload_size || (part.content || {}).size};
           });
-          drawStorageMap(contents, {partitions:partitions}, payloads, [], title, {image:true});
+          review.appendStorageMap(contents, {partitions:partitions}, payloads, [], title, {image:true});
           drawImageRows(contents, rows);
         }
         show(choices[0]);
@@ -354,7 +355,7 @@
         }
         if (part.content || cabDigests.length) {
           var details = text('details', '', facts); text('summary', '详细信息', details);
-          if (part.content) renderContent(text('div', '', details), content, '', true);
+          if (part.content) review.showPayload(text('div', '', details), content, '', true);
           if (cabDigests.length) {
             text('small', 'CAB SHA-256', details);
             cabDigests.forEach(sha => { text('small', sha, details).className = 'fl-hash'; });
@@ -689,7 +690,7 @@
       plan = null; requestId = ''; submissionUnknown = false;
       selectionPlan = null; selectionRequestId = '';
       previewProgress = null; $('fl-preview-stages').textContent = ''; $('fl-preview-overall').hidden = true;
-      $('fl-preview').textContent = '';
+      review.reset();
       $('fl-start').disabled = true;
       status('');
       updateControls();
@@ -781,7 +782,7 @@
       $('fl-keep-field').hidden = !(stage === 'review' && (selecting && flash.temporary_snapshot && flash.nor_before
         || candidate && candidate.can_backup_nor && !flash.nor_before && capabilities && capabilities.nor_workspace_supported));
       keep.disabled = busy || submissionUnknown;
-      $('fl-review').hidden = stage !== 'review' || !$('fl-preview').children.length;
+      $('fl-review').hidden = stage !== 'review' || !review.available();
       $('fl-confirm-options').hidden = flow === 'ram' || stage === 'run' || !!reading || otherPreparation;
       if (previewTask && !['queued','running'].includes(previewTask.state) && !task) $('fl-execution').hidden = true;
       if (readEnded && stage === 'setup') $('fl-execution').hidden = true;
@@ -1123,72 +1124,6 @@
       return !!(capabilities && capabilities.nor_workspace_supported || task && task.flash
         && (task.flash.nor_before || task.flash.operation === 'nor-workspace'));
     }
-    function renderContent(parent, content, fallback, omitSize, hashScope) {
-      parent.textContent = '';
-      if (!content) { text('small', fallback || '尚未读取', parent); return; }
-      var labels = {'unknown': content.format === 'compressed' ? '压缩镜像，未解析内容' : '版本未知',
-        'not-applicable': '配置内容，无软件版本', 'empty': '空白分区', 'invalid-format': '无法解析内容格式',
-        'no-version-files': '未找到版本文件'};
-      var version = text('span', content.version || labels[content.version_state] || '版本未知', parent);
-      version.className = 'fl-content-title';
-      if (content.version) version.dataset.i18nIgnore = '';
-      if (content.description) text('small', content.description, parent).dataset.i18nIgnore = '';
-      if (content.built_at) text('small', translate('构建时间') + ' · ' + content.built_at, parent).dataset.i18nIgnore = '';
-      if (!omitSize && content.size !== undefined) text('small', format(content.size), parent).dataset.i18nIgnore = '';
-      renderSystem(parent, content);
-      var comparison = content.payload_comparison;
-      if (comparison && Number.isSafeInteger(comparison.size) && comparison.size > 0) {
-        var matchLabel = comparison.phase === 'before'
-          ? (comparison.matches ? '与替换文件一致' : '与替换文件不同')
-          : (comparison.matches ? '与本次载荷一致' : '与本次载荷不同');
-        line(parent, matchLabel, comparison.size + ' ' + translate('字节'));
-        var ranges = text('details', '', parent);
-        text('summary', translate(comparison.phase === 'before' ? '按替换文件长度 SHA-256' : '载荷范围 SHA-256')
-          + ' · ' + comparison.size + ' ' + translate('字节'), ranges).dataset.i18nIgnore = '';
-        text('small', translate(comparison.phase === 'before' ? '板上备份' : '板上回读') + ' · ' + comparison.sha256, ranges).className = 'fl-hash';
-        text('small', translate(comparison.phase === 'before' ? '替换文件' : '本次载荷') + ' · ' + comparison.expected_sha256, ranges).className = 'fl-hash';
-      }
-      if (content.sha256) {
-        var details = document.createElement('details');
-        var scope = hashScope || content.sha256_scope;
-        var label = scope === 'partition' ? '整分区 SHA-256' : '载荷 SHA-256';
-        text('summary', translate(label) + (Number.isSafeInteger(content.size) ? ' · ' + content.size + ' ' + translate('字节') : ''), details).dataset.i18nIgnore = '';
-        text('small', content.sha256, details).className = 'fl-hash';
-        parent.appendChild(details);
-      }
-    }
-    // OS image facts come from the payload bytes; every value is data, never markup.
-    function line(parent, label, value) {
-      var node = text('small', translate(label) + ' · ' + value, parent);
-      node.dataset.i18nIgnore = ''; return node;
-    }
-    function systemSummary(content) {
-      var fs = content.filesystem || {};
-      return [fs.type, fs.label].filter(Boolean).join(' · ');
-    }
-    function renderSystem(parent, content) {
-      if (content.sparse) line(parent, 'Android sparse，展开后', format(content.expanded_size || 0));
-      if (content.filesystem) line(parent, '文件系统', systemSummary(content));
-      (content.kernels || []).slice(0, 3).forEach(function (kernel) { line(parent, '内核', kernel.release); });
-      if (!(content.kernels || []).length && (content.kernel_modules || []).length)
-        line(parent, '内核模块', content.kernel_modules.join(', '));
-      var boot = content.boot || {};
-      if (boot.loader && boot.loader !== content.version) line(parent, '引导程序', boot.loader);
-      if ((boot.entries || []).length) line(parent, '引导项', boot.entries.slice(0, 4).join(' ; '));
-      var parts = content.partitions || [];
-      if (!parts.length) return;
-      var details = document.createElement('details');
-      text('summary', translate('磁盘分区') + ' · ' + parts.length, details).dataset.i18nIgnore = '';
-      parts.forEach(function (part) {
-        var inner = part.content || part, facts = [part.name || ('#' + part.index), format(part.size)];
-        if (part.filesystem) facts.push(systemSummary(part));
-        var found = (part.versions || [])[0] || (inner.version ? {value: inner.version} : null);
-        if (found) facts.push(found.value);
-        (part.kernels || []).slice(0, 1).forEach(function (kernel) { facts.push('Linux ' + kernel.release); });
-        text('small', facts.join(' · '), details).dataset.i18nIgnore = '';
-      });
-      parent.appendChild(details);
-    }
     function renderBackups() {
       var box = $('fl-backups'), details = task && task.flash || {};
       var signature = JSON.stringify([details.nor_before, details.nor_after, task && task.state, details.write_result, board && board.serial]);
@@ -1226,7 +1161,7 @@
       if (box.dataset.signature === signature) return;
       box.dataset.signature = signature; box.textContent = '';
       if (!backup) return;
-      drawStorageMap(box, {id:'NOR', size:backup.artifact && backup.artifact.size, partitions:backup.partitions}, [], [], '板上已有布局');
+      review.appendStorageMap(box, {id:'NOR', size:backup.artifact && backup.artifact.size, partitions:backup.partitions}, [], [], '板上已有布局');
       var details = text('details', '', box);
       text('summary', readback ? 'NOR 写后回读内容' : 'NOR 分区与版本', details);
       (backup.partitions || []).forEach(function (part) {
@@ -1235,7 +1170,7 @@
         text('strong', part.name, title).dataset.i18nIgnore = '';
         text('small', format(part.size), title).dataset.i18nIgnore = '';
         var content = text('div', '', row); content.className = 'fl-content';
-        renderContent(content, part.content, undefined, true, 'partition');
+        review.showPayload(content, part.content, undefined, true, 'partition');
       });
     }
     function renderSystemInventory() {
@@ -1244,7 +1179,7 @@
       live.textContent = '';
       if (!inventory && capabilities) (capabilities.storages || []).forEach(function (disk) {
         if (['gpt-header', 'primary-gpt-header'].includes(disk.capacity_source) && (disk.partitions || []).length)
-          drawStorageMap(live, disk, [], [], '板上已有布局');
+          review.appendStorageMap(live, disk, [], [], '板上已有布局');
       });
       live.hidden = !live.children.length;
       var box = $('fl-system');
@@ -1275,7 +1210,7 @@
         text('summary', [names[medium] || medium, disk.id, disk.size ? format(disk.size) : '容量未知',
           versions, preferred === disk.id && matches.length === 1 && matches[0].id === disk.id ? '优先启动' : ''].filter(Boolean).join(' · '), parts);
         if (!disk.size) { text('p', disk.error || '未能读取容量', parts); return; }
-        drawStorageMap(parts, disk, [], [], '板上已有布局');
+        review.appendStorageMap(parts, disk, [], [], '板上已有布局');
         (disk.partitions || []).forEach(function (part) {
           var row = document.createElement('div'); row.className = 'fl-system-part';
           var title = document.createElement('div');
@@ -1283,7 +1218,7 @@
           text('small', format(part.size) + ' · ' + translate('偏移') + ' ' + part.offset, title).dataset.i18nIgnore = '';
           row.appendChild(title);
           var content = document.createElement('div'); content.className = 'fl-content';
-          renderContent(content, part.content, '尚未读取', true); row.appendChild(content); parts.appendChild(row);
+          review.showPayload(content, part.content, '尚未读取', true); row.appendChild(content); parts.appendChild(row);
         });
         if (!(disk.partitions || []).length) text('p', disk.error || '未读取到有效的系统盘分区表。', parts);
       });
@@ -1405,11 +1340,11 @@
         var selected = artifacts.find(function (item) { return item.id === row.artifactSelect.value; });
         var applicable = match && match.content && (row.checkbox.checked || sourceCatalogue && $('fl-mode').value === 'full')
           && (!selected || packageFile(selected) || selected.sha256 === match.sha256);
-        if (applicable) renderContent(row.payloadInfo, match.content); else row.payloadInfo.textContent = '';
+        if (applicable) review.showPayload(row.payloadInfo, match.content); else review.clearPayload(row.payloadInfo);
         var content = row.currentContent;
         var comparison = applicable && beforeComparison(match);
         if (comparison && content) content = Object.assign({}, content, {payload_comparison:comparison});
-        if (row.currentInfo) renderContent(row.currentInfo, content, '尚未读取', true, row.currentHashScope);
+        if (row.currentInfo) review.showPayload(row.currentInfo, content, '尚未读取', true, row.currentHashScope);
       });
     }
     function writeStages(plan) {
@@ -1689,7 +1624,7 @@
       $('fl-current-heading').textContent = after && !diskView ? '写后回读内容' : '板上现有内容';
       var layout = $('fl-current-layout'); layout.textContent = '';
       ((inspection || capabilities || {}).storages || []).forEach(function (storage) {
-        drawStorageMap(layout, storage, [], [], sourceInspection && $('fl-mode').value === 'full' ? '整包拟写入布局' : '分区选择范围');
+        review.appendStorageMap(layout, storage, [], [], sourceInspection && $('fl-mode').value === 'full' ? '整包拟写入布局' : '分区选择范围');
         (storage.partitions || []).forEach(function (partition) {
           var row = document.createElement('div'); row.className = 'fl-partition';
           var label = document.createElement('label');
@@ -1709,7 +1644,7 @@
             snapshot = inventory && (inventory.storages || []).find(function (disk) { return disk.id === storage.physical_device; });
           }
           var old = snapshot && (snapshot.partitions || []).find(function (part) { return part.name === (partition.name || partition.id); });
-          renderContent(current, old && old.content, '尚未读取', true, existing && !storage.physical_device ? 'partition' : undefined); row.appendChild(current);
+          review.showPayload(current, old && old.content, '尚未读取', true, existing && !storage.physical_device ? 'partition' : undefined); row.appendChild(current);
           row.currentInfo = current; row.currentContent = old && old.content;
           row.currentHashScope = existing && !storage.physical_device ? 'partition' : undefined;
           var replacement = document.createElement('div'); replacement.className = 'fl-content'; replacement.dataset.label = translate('将写入的文件');
@@ -2417,304 +2352,11 @@
       } catch (error) { if (same(selected, seq)) status(error.message); }
       finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
-    function drawStorageMap(parent, storage, writes, erases, title, review) {
-      function extent(offset, size) {
-        return Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(size) && size > 0 && Number.isSafeInteger(offset + size);
-      }
-      function parts(rows) {
-        return (rows || []).filter(function (p) { return extent(p.offset, p.size); })
-          .map(function (p) { return {name:p.name || p.id, offset:p.offset, size:p.size}; });
-      }
-      var partitions = parts(storage.partitions), payloads = [], lanes = [];
-      writes.forEach(function (write) {
-        if (write.kind === 'layout') return;
-        var name = write.partition || write.target || translate('完整磁盘'), size = write.write_size || write.size;
-        if (extent(write.offset, size)) payloads.push({name:name, offset:write.offset, size:size});
-        if (review && review.replace && write.capacity === -1 && extent(write.offset, size)) {
-          var remaining = storage.size > write.offset ? storage.size - write.offset : size;
-          partitions.push({name:name, offset:write.offset, size:remaining, remaining:true});
-        }
-        if (extent(write.offset, write.capacity) && !partitions.some(function (p) { return p.offset === write.offset && p.size === write.capacity; }))
-          partitions.push({name:name, offset:write.offset, size:write.capacity});
-      });
-      if (review && review.image) (storage.partitions || []).forEach(function (p) {
-        if (!p.remaining || !extent(p.offset, 1)) return;
-        var payload = payloads.find(function (w) { return w.name === p.name && w.offset === p.offset; });
-        partitions.push({name:p.name, offset:p.offset, size:payload ? payload.size : 1, remaining:true});
-      });
-      function lane(label, kind, rows) {
-        if (rows.length) lanes.push({label:label, kind:kind, rows:rows.sort(function (a,b) { return a.offset-b.offset; })});
-      }
-      if (review && review.replace) lane('原有分区', 'original', parts(review.before && review.before.partitions));
-      if (!review || !review.replace) {
-        var label = review && review.image ? '镜像分区' : storage.capacity_source === 'spacemit-ram-v1' ? '加载器分区映射'
-          : storage.partitions && storage.partitions.length ? '现有分区' : '目标分区';
-        lane(label, 'partition', partitions);
-      }
-      lane('擦除上限', 'erase', parts(erases));
-      if (review && review.replace) lane('新分区', 'partition', partitions);
-      lane(review && review.image ? '包内载荷' : '将写入', 'write', payloads);
-      if (!lanes.length) return;
-      var end = Math.max.apply(null, lanes.flatMap(function (l) { return l.rows.map(function (p) { return p.offset+p.size; }); }));
-      var known = extent(0, storage.size) && storage.size >= end, total = known ? storage.size : end;
-      var box = text('div', '', parent); box.className = 'fl-map';
-      var heading = text('div', '', box); heading.className = 'fl-map-heading';
-      text('strong', review ? title : translate(title) + ' · ' + (storage.physical_device || storage.label || storage.id), heading).dataset.i18nIgnore = '';
-      text('span', (known && storage.capacity_verified !== false ? '' : translate('范围参考') + ' · ') + format(total), heading);
-      var coordinates = document.createElement('details');
-      if (review) {
-        box.className += ' fl-map-review';
-        if (review.source) text('small', review.source, box).className = 'fl-map-source';
-        if (review.replace) text('p', review.tableAction || '重写分区表', box);
-        text('summary', '查看范围坐标', coordinates);
-      }
-      lanes.forEach(function (l) {
-        var row = text('div', '', box); row.className = 'fl-map-lane';
-        if (review) text('span', l.label, row).className = 'fl-lane-label';
-        var track = text('div', '', row); track.className = 'fl-map-track'; track.setAttribute('aria-hidden','true');
-        if (review) text('strong', l.label, coordinates);
-        var legend = text('ul', '', review ? coordinates : box); legend.className = 'fl-map-legend';
-        var edges = new Set();
-        l.rows.forEach(function (p) {
-          var block = text('span', '', track); block.dataset.kind = l.kind;
-          block.style.left = (100*p.offset/total) + '%'; block.style.width = (100*p.size/total) + '%';
-          var range = format(p.offset) + '–' + (p.remaining ? translate('磁盘末尾') : format(p.offset+p.size));
-          var sizeLabel = p.remaining ? translate('磁盘剩余空间') : format(p.size);
-          block.title = [p.name, sizeLabel, range].filter(Boolean).join(' · ');
-          if (p.name && l.kind !== 'erase') text('b', p.name, block).dataset.i18nIgnore = '';
-          edges.add(p.offset); edges.add(p.offset+p.size);
-          var item = text('li', '', legend); item.dataset.kind = l.kind; item.tabIndex = 0;
-          function highlight(on) { block.dataset.highlight = on ? 'true' : 'false'; }
-          item.addEventListener('mouseenter', function () { highlight(true); });
-          item.addEventListener('mouseleave', function () { highlight(document.activeElement === item); });
-          item.addEventListener('focus', function () { highlight(true); });
-          item.addEventListener('blur', function () { highlight(false); });
-          if (p.name) text('strong', p.name, item).dataset.i18nIgnore = '';
-          text('span', sizeLabel + ' · ' + range, item).dataset.i18nIgnore = '';
-        });
-        edges.forEach(function (offset) {
-          if (offset <= 0 || offset >= total) return;
-          var line = text('i', '', track); line.className = 'fl-map-boundary'; line.style.left = (100*offset/total) + '%';
-        });
-      });
-      if (review) box.appendChild(coordinates);
-      return box;
-    }
-    function writeMetadata(value, write) {
-      var matches = (value.payload_metadata || []).filter(function (item) {
-        return item.content && (item.partition || '') === (write.partition || '')
-          && (item.storage === (write.storage || write.storage_id) || write.component === 'Firmware' && item.storage === 'active')
-          && (!item.sha256 || item.sha256 === write.sha256);
-      });
-      return matches.length === 1 ? matches[0] : null;
-    }
-    function drawWriteMaps(box, value) {
-      var groups = new Map();
-      function group(id, component) {
-        var key = (component || '') + '/' + id;
-        if (!groups.has(key)) groups.set(key, {storage:{id:id, component:component, label:[component, id].filter(Boolean).join(' · ')}, writes:[], erases:[]});
-        return groups.get(key);
-      }
-      (value.storage_layouts || []).forEach(function (storage) { group(storage.id, storage.component).storage = storage; });
-      (value.writes || []).forEach(function (write) { group(write.storage || write.storage_id, write.component).writes.push(write); });
-      (value.erase_ranges || []).forEach(function (range) { group(range.storage, range.component).erases.push(range); });
-      var observed = task && task.flash || {};
-      var inventory = observed.storage_inventory || board?.diskInventory;
-      var media = {};
-      function diskTitle(id) {
-        var type = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'}[(id || '').split(':')[0]];
-        return [type || translate('系统盘'), id].filter(Boolean).join(' · ');
-      }
-      function mediumSummary(title, action) {
-        var section = text('section', '', box); section.className = 'fl-projection';
-        var heading = text('div', '', section); heading.className = 'fl-map-heading';
-        text('strong', title, heading);
-        text('span', action, heading);
-        return section;
-      }
-      var touchesNOR = false, touchesDisk = false, writtenDisks = new Set();
-      groups.forEach(function (entry) {
-        if (!entry.writes.length && !entry.erases.length) return;
-        var storage = entry.storage, writes = entry.writes;
-        var layout = writes.find(function (w) { return w.kind === 'layout'; });
-        var replace = !!layout || value.write_layout && groups.size === 1;
-        // A replaced GPT cannot supply the extents of the future partitions.
-        var after = Object.assign({}, storage);
-        if (replace) after.partitions = [];
-        var disk = storage.physical_device || (/^(scsi|mmc|nvme|usb):[0-9]+$/.test(storage.id) ? storage.id : value.physical_storage);
-        var tableFormats = (value.catalogue || []).filter(function (table) { return table.selected; })
-          .map(function (table) { return table.format; });
-        var isNOR = storage.component === 'Firmware' || storage.id === 'NOR' || layout && layout.target === 'mtd'
-          || !disk && (storage.capacity_source === 'spacemit-ram-v1'
-            || groups.size === 1 && tableFormats.includes('mtd') && !tableFormats.includes('gpt'));
-        var isDisk = storage.component === 'OS' || disk || layout && layout.target === 'gpt'
-          || groups.size === 1 && tableFormats.includes('gpt');
-        var medium = storage.id === 'active' ? translate('目标介质') : storage.label || storage.id;
-        if (isNOR) { medium = 'NOR'; touchesNOR = true; }
-        else if (isDisk) { medium = diskTitle(disk); touchesDisk = true; if (disk) writtenDisks.add(disk); }
-        var section = text('section', '', box); section.className = 'fl-projection';
-        if (isNOR) media.Firmware = section;
-        else if (isDisk) media.OS = section;
-        var oldDisk = (inventory?.storages || []).find(function (item) { return item.id === disk; });
-        if (!oldDisk && isDisk && !isNOR && capabilities) {
-          oldDisk = (capabilities.storages || []).find(function (item) {
-            return ['gpt-header', 'primary-gpt-header'].includes(item.capacity_source)
-              && (disk ? item.id === disk || item.physical_device === disk : item.id === storage.id);
-          });
-        }
-        var before = isNOR ? observed.nor_before : oldDisk;
-        if (replace && oldDisk && !isNOR && !after.size) {
-          after.size = oldDisk.size;
-          after.capacity_verified = oldDisk.capacity_verified === true;
-        }
-        var component = (value.components || []).find(function (item) {
-          return item.label === storage.component || !storage.component && item.label === (isNOR ? 'Firmware' : isDisk ? 'OS' : '');
-        });
-        var sourceName = component && [component.name, isNOR && value.firmware_table].filter(Boolean).join(' · ');
-        var tableAction = isNOR ? '按包内布局建立 NOR 映射' : isDisk ? '重写 GPT 分区表' : '重写分区表';
-        if (!drawStorageMap(section, after, writes, entry.erases, medium,
-            {replace:replace, before:before, source:sourceName, tableAction:tableAction})) {
-          text('h4', medium, section);
-          if (component) text('small', sourceName, section).className = 'fl-map-source';
-          if (replace) text('p', tableAction, section);
-        }
-        var changed = writes.filter(function (w) { return w.kind !== 'layout'; });
-        var partitionName = function (p) { return p.partition || p.target || p.partition_id || '完整磁盘'; };
-        if (changed.length) {
-          var table = text('table', '', section); table.className = 'fl-scope-table'; table.dataset.compact = 'true';
-          var header = text('tr', '', table);
-          ['分区','分区容量','写入量','写入版本'].forEach(function (label) { text('th', label, header); });
-          changed.forEach(function (write) {
-            var name = partitionName(write), next = writeMetadata(value, write);
-            var old = ((before || {}).partitions || []).find(function (p) { return p.name === name; });
-            var from = old && old.content && old.content.version, to = next && next.content.version;
-            var existing = !replace && (storage.partitions || []).find(function (p) { return p.name === name; });
-            var capacity = write.capacity || existing && existing.size;
-            var bytes = write.write_size || write.size || write.bytes;
-            var tr = text('tr', '', table);
-            [name, capacity === -1 ? translate('磁盘剩余空间') : capacity > 0 ? format(capacity) : '—',
-              Number.isSafeInteger(bytes) ? format(bytes) : '—', to && from && from !== to ? from + ' → ' + to : to || '—']
-              .forEach(function (cell) { text('td', cell, tr).dataset.i18nIgnore = ''; });
-          });
-        }
-        if (!replace) {
-          var preserved = [], erased = [];
-          (storage.partitions || []).forEach(function (p) {
-            if (!Number.isSafeInteger(p.offset) || !(p.size > 0) || changed.some(function (w) { return partitionName(w) === p.name; })) return;
-            function overlaps(offset, size) { return offset < p.offset + p.size && offset + size > p.offset; }
-            if (entry.erases.some(function (r) { return overlaps(r.offset, r.size); })) erased.push(p.name);
-            else if (changed.every(function (w) { return Number.isSafeInteger(w.offset) && (w.write_size || w.size) > 0 && !overlaps(w.offset, w.write_size || w.size); })) preserved.push(p.name);
-          });
-          if (erased.length) text('p', translate('涉及擦除') + ' · ' + erased.join('、'), section);
-          if (preserved.length) text('p', translate('保留') + ' · ' + preserved.join('、'), section);
-        }
-      });
-      var ec = value.ec, installedEC = inventory?.ec;
-      if (ec || value.skip_ec || installedEC?.state === 'ready') {
-        var action = value.skip_ec || !ec ? '本次保留' : ec.state === 'selected' ? '将更新'
-          : ec.state === 'not-applicable' ? '板型不适用，本次跳过' : '等待核对板型';
-        var section = mediumSummary('EC · ' + translate('控制器固件'), action);
-        var versions = [];
-        if (installedEC?.version) versions.push(translate('当前版本') + ' · ' + installedEC.version);
-        if (ec?.version_text) versions.push(translate('包内版本') + ' · ' + ec.version_text);
-        if (versions.length) text('small', versions.join('　'), section).className = 'fl-map-source';
-      }
-      var disks = inventory?.storages || [];
-      if (writtenDisks.size || touchesNOR && !touchesDisk) disks.forEach(function (disk) {
-        if (!writtenDisks.has(disk.id)) mediumSummary(diskTitle(disk.id), '本次保留');
-      });
-      if (touchesDisk && !touchesNOR && groups.size === 1) mediumSummary('NOR', '本次保留');
-      if (touchesNOR && !touchesDisk && groups.size === 1 && !disks.length) mediumSummary(translate('系统盘'), '本次保留');
-      return media;
-    }
     function renderPlan(value) {
       if (value.reset_after) status('本次写入和所选校验成功后，将自动复位；复位请求不自动重发。');
       renderReplacementInfo(value);
-      var box = $('fl-preview'); box.textContent = '';
-      if (!(value.writes || []).length) (value.components || []).forEach(function (component) {
-        text('p', component.label + ' · ' + component.name, box).dataset.i18nIgnore = '';
-      });
-      if ((value.ram_loaders || []).length) {
-        var source = {builtin:'DeckLab 内置',image:'镜像自带'}[value.loader_source];
-        var loaders = text('details', '', box); loaders.className = 'fl-details';
-        text('summary', translate('临时刷机环境（仅内存）') + (source ? ' · ' + translate(source) : ''), loaders).dataset.i18nIgnore = '';
-        (value.ram_loaders || []).forEach(function (loader) {
-          text('p', loader.name + ' · ' + format(loader.size) + ' · SHA-256 ' + loader.sha256, loaders).dataset.i18nIgnore = '';
-        });
-      }
-      if (prepareOnly(value)) text('p', '此步骤不写入存储。', box);
-      var media = drawWriteMaps(box, value);
-      var table = document.createElement('table');
-      var heading = document.createElement('tr');
-      var showRanges = value.confirm_after_prepare === true || !!(value.erase_ranges || []).length;
-      var compact = norContext() && new Set((value.writes || []).map(function (write) {
-        return write.storage || write.storage_id;
-      })).size === 1;
-      table.dataset.compact = String(compact);
-      var columns = compact ? ['分区', '写入字节'] : ['存储', '分区或范围', '写入字节'];
-      if (showRanges) columns.push('偏移 / 容量');
-      if (!compact) columns.push('写入范围 SHA-256');
-      columns.forEach(function (label) { text('th', label, heading); });
-      table.appendChild(heading);
-      (value.writes || []).forEach(function (write) {
-        var row = document.createElement('tr');
-        var cells = [write.partition || write.target || write.partition_id || '完整磁盘',
-          format(write.write_size || write.size || write.bytes || 0)];
-        if (!compact) cells.unshift((write.component ? write.component + ' · ' : '') + (write.storage || write.storage_id || '未知'));
-        if (showRanges) cells.push(write.kind === 'layout' ? translate(write.target === 'gpt' ? '覆盖系统盘 GPT' : 'MTD 映射 / env 擦除')
-          : (write.offset === undefined ? '未知' : write.offset) + ' / ' + (write.capacity === -1 ? translate('磁盘剩余空间') : format(write.capacity || 0)));
-        if (!compact) cells.push(write.write_sha256 || write.sha256 || '未知');
-        cells.forEach(function (item) { text('td', item, row); });
-        table.appendChild(row);
-        var found = writeMetadata(value, write);
-        if (found) {
-          var infoRow = document.createElement('tr'), cell = document.createElement('td');
-          cell.setAttribute('colspan', String(columns.length)); cell.className = 'fl-content fl-write-content';
-          renderContent(cell, Object.assign({}, found.content, {sha256: '', payload_comparison:beforeComparison(found)}), '', true); infoRow.appendChild(cell); table.appendChild(infoRow);
-        }
-        if (write.write_size > write.size) {
-          var paddingRow = document.createElement('tr');
-          var padding = text('td', '载荷 ' + write.size + ' 字节，扇区尾部补零 ' + (write.write_size - write.size) + ' 字节', paddingRow);
-          padding.setAttribute('colspan', String(columns.length)); table.appendChild(paddingRow);
-        }
-        if (!compact && write.write_sha256 && write.sha256 && write.write_sha256 !== write.sha256) {
-          var sourceRow = document.createElement('tr');
-          text('td', '载荷 SHA-256: ' + write.sha256, sourceRow).setAttribute('colspan', String(columns.length));
-          table.appendChild(sourceRow);
-        }
-      });
-      var list = text('details', '', box); list.className = 'fl-details';
-      text('summary', '逐项写入明细', list); list.appendChild(table);
-      if (compact) (value.writes || []).forEach(function (write) {
-        text('p', (write.partition || write.target) + ' · ' + translate('写入范围 SHA-256'), list).dataset.i18nIgnore = '';
-        text('small', write.write_sha256 || write.sha256 || '未知', list).className = 'fl-hash';
-        if (write.write_sha256 && write.sha256 && write.write_sha256 !== write.sha256)
-          text('p', '载荷 SHA-256: ' + write.sha256, list).dataset.i18nIgnore = '';
-      });
-      if ((value.erase_ranges || []).length) {
-        text('strong', '擦除风险范围（保守上限）', list);
-        value.erase_ranges.forEach(function (range) {
-          text('p', range.storage + ' · ' + range.offset + ' + ' + format(range.size), list).dataset.i18nIgnore = '';
-        });
-      }
-      var notes = {
-        'NOR 使用预备刷机环境的标准分区映射；映射仅在内存中建立，请核对分区偏移与板卡固件布局。':['Firmware','按加载器的临时映射定位 NOR 分区，请核对偏移。'],
-        '本次不写分区表；擦除风险限定在所选 NOR 分区内。':['Firmware','仅擦除所选 NOR 分区。'],
-        'NOR 固件恢复将建立包内 MTD 分区映射，并擦除 env；不能保留原环境设置。':['Firmware','将清除 env 中的原设置。'],
-        '下载固件只提供 MTD 容量，未独立报告 NOR/NAND 类型；请核对当前板卡使用 NOR，不能用于 NAND。':['Firmware','请确认板卡使用 NOR。'],
-        '擦除风险范围按整片 MTD 保守列出；不宣称只影响载荷字节。':['Firmware','擦除可能涉及整片 NOR。'],
-        '将覆盖目标系统盘的 GPT，旧分区可能无法访问。确认新分区表后再写入包内系统分区。':['OS','覆盖 GPT 后，原分区可能无法访问。']
-      };
-      new Set(value.warnings || []).forEach(function (warning) {
-        var prefix = warning.match(/^(Firmware|OS):\s*/);
-        var msg = prefix ? warning.slice(prefix[0].length) : warning;
-        if (msg === '本计划仅恢复 NOR 固件；包内可选 EC 升级不执行。') {
-          text('small',msg,list); return;
-        }
-        var note = notes[msg], section = media[prefix ? prefix[1] : note?.[0]];
-        text('p', note ? note[1] : section ? msg : warning, section || box).className = 'fl-risk-summary';
-      });
-
+      review.show(value, {observed:task && task.flash || {}, inventory:board?.diskInventory, capabilities:capabilities,
+        nor:norContext(), prepareOnly:!!prepareOnly(value), beforeComparison:beforeComparison});
     }
     async function makePlan() {
       if (!board || $('fl-plan').disabled || $('fl-plan').hidden) return;
