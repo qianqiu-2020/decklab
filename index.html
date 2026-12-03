@@ -418,20 +418,13 @@ PasswordAuthentication yes</code></pre>
       <ul id="board-tests-visual-results" class="board-tests-team-list"></ul>
     </section>
     <section id="board-tests-team" hidden>
-      <form id="board-tests-team-search" class="team-search">
-        <label class="ft-field">用例组<select id="board-tests-team-group"><option value="">全部用例</option></select></label>
-        <label class="ft-field">用例名称<input id="board-tests-team-name" type="search" maxlength="200" placeholder="输入用例名称"></label>
-        <button type="submit">搜索</button>
-      </form>
+      <div id="board-tests-team-controls"></div>
       <div class="team-browser">
         <section class="team-results" aria-label="用例列表">
-          <p id="board-tests-team-status" role="status"></p>
-          <ul id="board-tests-team-list" class="board-tests-team-list"></ul>
-          <div class="team-pagination"><button id="board-tests-team-prev" type="button">上一页</button><button id="board-tests-team-next" type="button">下一页</button></div>
+          <div id="board-tests-team-results"></div>
         </section>
         <section class="team-inspector" aria-label="用例详情">
-          <p id="team-detail-prompt">选择用例查看步骤和执行条件。</p>
-          <section id="board-tests-team-detail" hidden></section>
+          <div id="board-tests-team-case"></div>
         </section>
       </div>
     </section>

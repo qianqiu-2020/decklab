@@ -369,7 +369,8 @@ let chrome, ws;
     console.log('Flash recovery browser checks passed for original task binding, evidence entry and single release.');
     return;
   }
-  if (process.argv.includes('--local-case-launch-only')) {
+  const teamCasesOnly = process.argv.includes('--team-cases-only');
+  if (teamCasesOnly || process.argv.includes('--local-case-launch-only')) {
     const {key, serial, connection_id:connection} = fixtures[0];
     const until = async (test, label) => {
       for (let step = 0; step < 100; step++) {
@@ -378,7 +379,8 @@ let chrome, ws;
       }
       throw new Error('Timed out: ' + label);
     };
-    const result = await require('./browser_local_case_launch')({evaluate, rpc, until, boardKey:key, serial, connection});
+    const test = teamCasesOnly ? require('./browser_team_cases') : require('./browser_local_case_launch');
+    const result = await test({evaluate, rpc, until, boardKey:key, serial, connection});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;

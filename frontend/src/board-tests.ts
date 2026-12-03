@@ -77,6 +77,13 @@
     serial_receipts?: TeamReceipt[];
   }
   interface TeamCases {configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]; members?: TeamEntry[]}
+  interface TeamBrowserView {
+    group: string; groups: TeamEntry[] | null; draft: string; query: string;
+    page: number; pages: number; items: TeamEntry[]; picked: number | null; busy: boolean; status: string;
+  }
+  interface TeamCaseView {
+    request: number; generation: number; retry?: RetryTarget; data?: TeamDetails; status: string;
+  }
   interface TeamCommand extends TeamReceipt {
     scope?: string;
     phase?: string;
@@ -247,12 +254,9 @@
     (id: 'b-board-tests' | 'board-tests-close' | 'board-tests-local-tab'
       | 'board-tests-team-tab' | 'board-tests-visual-tab' | 'titanx-setup-open'
       | 'board-tests-visual-history-more'
-      | 'board-tests-team-prev' | 'board-tests-team-next'
       | 'board-tests-copy'): HTMLButtonElement;
     (id: 'board-tests-dialog'): HTMLDialogElement;
-    (id: 'board-tests-team-group'): HTMLSelectElement;
-    (id: 'board-tests-team-search'): HTMLFormElement;
-    (id: 'board-tests-team-name' | 'board-tests-case-name'): HTMLInputElement;
+    (id: 'board-tests-case-name'): HTMLInputElement;
     (id: 'board-tests-log-download'): HTMLAnchorElement;
     (id: string): HTMLElement;
   }
@@ -280,9 +284,11 @@
     let canCreate = false, nextCommandKey = 0, definitionKey = 0;
     let viewedCase: LocalCase | null = null, draft: CaseEditor | null = null;
     const active = () => !!task && ['queued','running'].includes(task.state);
-    let teamPage = 1, teamQuery = '', teamRequest = 0, detailRequest = 0;
-    const groupSelect = $('board-tests-team-group');
-    const teamDetail = $('board-tests-team-detail');
+    let teamRequest = 0, detailRequest = 0, teamView = false;
+    const team: TeamBrowserView = {
+      group:'', groups:null, draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
+    };
+    let teamCase: TeamCaseView | null = null;
     const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
     function linkedRetry(serial: string): RetryTarget | null {
       const params = new URLSearchParams((global.location?.hash || '').slice(1));
@@ -322,7 +328,7 @@
         })));
     }
     async function startTeamCase(item: TeamDetails['case'], form: HTMLFormElement, gen: number, retry?: RetryTarget) {
-      if (active() || pending || requestId) return;
+      if (!current(gen) || taskSubmissionBlocked()) return;
       const count = form.elements.namedItem('rounds') as HTMLInputElement;
       if (!count.reportValidity() || !Number.isInteger(count.valueAsNumber)) return;
       const rounds = count.valueAsNumber;
@@ -333,10 +339,11 @@
       pending = true;
       trackRequest(rid);
       selectSource(false);
+      render();
       try {
         const receipt = await client.request<TaskReply>('/api/task-start',
           {...scope(), kind:'board-test', source:'titanx', case:item.id, rounds, request_id:rid, ...(retry && {retry})});
-        if (current(gen)) { rememberRun(receipt.task); await follow(receipt.task.id); }
+        if (current(gen)) await acknowledgeRun(receipt.task);
       } catch (cause) {
         if (!current(gen)) return;
         const error = failure(cause);
@@ -361,39 +368,49 @@
       }},
       h('label', {class:'ft-field'}, '轮数',
         h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:'100'})),
-      h('button', {class:'pri', type:'submit', disabled:active() || pending || !!requestId},
+      h('button', {class:'pri', type:'submit', disabled:taskSubmissionBlocked()},
         retry ? '在当前板上复测' : '在当前板上执行'));
     }
+    function renderTeamCase() {
+      const view = teamCase;
+      const data = view?.data;
+      const item = data?.case;
+      mount(h(Fragment, null,
+        h('p', {id:'team-detail-prompt', hidden:!!view}, '选择用例查看步骤和执行条件。'),
+        h('section', {id:'board-tests-team-detail', hidden:!view, 'aria-busy':!!view && !view.data && !view.status},
+          data && item && view ? h(Fragment, null,
+            h('h3', {'data-i18n-ignore':''}, item.name),
+            h('small', null, reviewStates[item.review_status ?? -1] || '评审状态未知'),
+            data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
+            item.prerequisite && h(Fragment, null, h('h4', null, '执行条件'),
+              h('p', {'data-i18n-ignore':''}, item.prerequisite)),
+            item.steps.length ? h('h4', null, '执行步骤') : null,
+            h('ol', null, item.steps.map((step, index) => h('li', {key:index},
+              h('span', {'data-i18n-ignore':''}, step.command || ''),
+              step.expected && h('p', null, '预期结果 · ', h('span', {'data-i18n-ignore':''}, step.expected))))),
+            !item.steps.length && h('p', null, '该用例尚未填写步骤。'),
+            h('div', {class:'team-execution'}, h('small', null, '执行板卡'),
+              h('strong', {'data-i18n-ignore':''}, selected.label || selected.key || selected.serial),
+              teamExecution(data, view.generation, view.retry)),
+            originalReceipts(data.adb_receipts, view.generation, view.request, 'adb-command'),
+            originalReceipts(data.ssh_receipts, view.generation, view.request, 'ssh-command'),
+            originalReceipts(data.serial_receipts, view.generation, view.request, 'serial-command'))
+          : view && h('p', {role:'status'}, view.status || '正在读取用例…'))), teamCaseHost);
+    }
+
     async function showTeamCase(id: number | null, retry?: RetryTarget) {
-      const gen = sequence, request = ++detailRequest;
-      $('team-detail-prompt').hidden = true;
-      teamDetail.hidden = false;
-      mount(h(Fragment, null, '正在读取用例…'), teamDetail);
+      const view: TeamCaseView = {generation:sequence, request:++detailRequest, retry, status:''};
+      teamCase = view;
+      renderTeamCase();
       try {
         const query = retry ? {...scope(), view:'retry', ...retry} : {...scope(), view:'detail', id:id === null ? '' : String(id)};
         const data = await client.request<TeamDetails>('/api/team-test-cases?' + new URLSearchParams(query));
-        if (!current(gen) || request !== detailRequest) return;
-        const item = data.case;
-        mount(h(Fragment, null,
-          h('h3', {'data-i18n-ignore':''}, item.name),
-          h('small', null, reviewStates[item.review_status ?? -1] || '评审状态未知'),
-          data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
-          item.prerequisite && h(Fragment, null, h('h4', null, '执行条件'),
-            h('p', {'data-i18n-ignore':''}, item.prerequisite)),
-          item.steps.length ? h('h4', null, '执行步骤') : null,
-          h('ol', null, item.steps.map((step, index) => h('li', {key:index},
-            h('span', {'data-i18n-ignore':''}, step.command || ''),
-            step.expected && h('p', null, '预期结果 · ', h('span', {'data-i18n-ignore':''}, step.expected))))),
-          !item.steps.length && h('p', null, '该用例尚未填写步骤。'),
-          h('div', {class:'team-execution'}, h('small', null, '执行板卡'),
-            h('strong', {'data-i18n-ignore':''}, selected.label || selected.key || selected.serial),
-            teamExecution(data, gen, retry)),
-          originalReceipts(data.adb_receipts, gen, request, 'adb-command'),
-          originalReceipts(data.ssh_receipts, gen, request, 'ssh-command'),
-          originalReceipts(data.serial_receipts, gen, request, 'serial-command')), teamDetail);
+        if (!current(view.generation) || view !== teamCase) return;
+        view.data = data;
       } catch (error) {
-        if (current(gen) && request === detailRequest) mount(h(Fragment, null, failure(error).message), teamDetail);
+        if (current(view.generation) && view === teamCase) view.status = failure(error).message;
       }
+      if (current(view.generation) && view === teamCase) renderTeamCase();
     }
     let visualCatalog: VisualCatalog | null = null;
     let visualTimer: number | undefined;
@@ -417,6 +434,10 @@
     const loginHost = viewMount('board-tests-visual-feedback',
       '#board-tests-visual-camera-field, #board-tests-visual-login, #board-tests-visual-status, #board-tests-visual-copy-run');
     const visualResults = $('board-tests-visual-results');
+    const teamSection = $('board-tests-team');
+    const teamControlsHost = viewMount('board-tests-team-controls', '#board-tests-team-search', teamSection);
+    const teamResultsHost = viewMount('board-tests-team-results', '#board-tests-team-status, #board-tests-team-list, .team-pagination', teamSection);
+    const teamCaseHost = viewMount('board-tests-team-case', '#team-detail-prompt, #board-tests-team-detail', teamSection);
     const localSection = $('board-tests-local'), localRuns = $('board-tests-runs');
     const localControlsHost = viewMount('board-tests-local-controls', ':scope > .board-tests-form, :scope > .board-tests-actions', localSection);
     const localHistoryHost = viewMount('board-tests-local-history', ':scope > label.ft-field', localRuns);
@@ -432,21 +453,21 @@
     let loginAccount: LoginAccount | undefined, loginPending = false, loginRequest = 0;
 
     function selectSource(source: boolean | 'visual') {
-      const team = source === true;
+      teamView = source === true;
       visualView = source === 'visual';
       window.clearTimeout(visualTimer);
-      $('board-tests-team').hidden = !team;
-      $('titanx-setup-open').hidden = !team;
-      $('board-tests-local').hidden = team || visualView;
+      teamSection.hidden = !teamView;
+      $('titanx-setup-open').hidden = !teamView;
+      $('board-tests-local').hidden = teamView || visualView;
       $('board-tests-visual').hidden = !visualView;
-      $('board-tests-team-tab').setAttribute('aria-pressed', String(team));
-      $('board-tests-local-tab').setAttribute('aria-pressed', String(!team && !visualView));
+      $('board-tests-team-tab').setAttribute('aria-pressed', String(teamView));
+      $('board-tests-local-tab').setAttribute('aria-pressed', String(!teamView && !visualView));
       $('board-tests-visual-tab').setAttribute('aria-pressed', String(visualView));
       detailRequest++;
       if (!visualView) clearLoginPassword();
       if (!visualView) closeVisualEditor();
-      teamDetail.hidden = true;
-      if (team) loadTeam(teamPage);
+      teamCase = null;
+      if (teamView) loadTeam(team.page);
       else teamRequest++;
       if (visualView) loadVisual();
     }
@@ -845,67 +866,87 @@
       }
       await followVisual();
     }
-    async function loadTeam(page: number) {
-      const gen = sequence, request = ++teamRequest;
-      const status = $('board-tests-team-status'), list = $('board-tests-team-list');
-      const prev = $('board-tests-team-prev'), next = $('board-tests-team-next');
-      prev.disabled = next.disabled = true;
-      detailRequest++;
-      teamDetail.hidden = true;
-      mount(null, list);
-      $('team-detail-prompt').hidden = false;
-      status.textContent = '正在读取团队用例…';
-      try {
-        const params = new URLSearchParams({page: String(page), name: teamQuery});
-        const group = groupSelect.value;
-        if (groupSelect.options.length === 1) {
-          const groups = await client.request<{groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
-          if (!current(gen) || request !== teamRequest) return;
-          options(groupSelect, [{id:'',title:'全部用例'}, ...(groups.groups || []).map(({id, name}) => ({id,title:name}))]);
-          groupSelect.value = group;
-        }
-        const data = await client.request<TeamCases>('/api/team-test-cases?' +
-          (group ? new URLSearchParams({view:'members', id:group}) : params));
-        if (!current(gen) || request !== teamRequest) return;
-        if (!data.configured) {
-          status.textContent = '请在系统设置中配置团队用例平台地址和令牌。';
-          return;
-        }
-        if (group) {
-          const members = (data.members || []).filter(item => item.name.toLowerCase().includes(teamQuery.toLowerCase()));
-          Object.assign(data, {page, page_size:20, total:members.length, cases:members.slice((page-1)*20, page*20)});
-        }
-        teamPage = data.page;
-        const pages = Math.ceil(data.total / data.page_size);
-        status.textContent = data.total ? '第 ' + teamPage + ' / ' + pages + ' 页 · ' + data.total + ' 项用例' : '没有匹配的团队用例';
-        mount(h(Fragment, null, data.cases.map(item => {
-          const subtitle = group ? item.code + ' · 顺序 ' + item.order + ' · ' + item.times + ' 次'
+    function renderTeamBrowser() {
+      mount(h('form', {id:'board-tests-team-search', class:'team-search', onSubmit:(event: FormSubmit) => {
+        event.preventDefault();
+        team.draft = String(new FormData(event.currentTarget).get('name') || '');
+        team.query = team.draft.trim();
+        loadTeam(1);
+      }},
+      h('label', {class:'ft-field'}, '用例组', h('select', {id:'board-tests-team-group', value:team.group,
+        onChange:(event: ControlEvent<HTMLSelectElement>) => {
+          team.group = event.currentTarget.value;
+          loadTeam(1);
+        }}, h('option', {value:''}, '全部用例'),
+        (team.groups || []).map(group => h('option', {key:group.id, value:String(group.id)}, group.name)))),
+      h('label', {class:'ft-field'}, '用例名称',
+        h('input', {id:'board-tests-team-name', name:'name', type:'search', value:team.draft, maxLength:200, placeholder:'输入用例名称',
+          onInput:event => { team.draft = event.currentTarget.value; }})),
+      h('button', {type:'submit'}, '搜索')), teamControlsHost);
+      mount(h(Fragment, null,
+        h('p', {id:'board-tests-team-status', role:'status'}, team.status),
+        h('ul', {id:'board-tests-team-list', class:'board-tests-team-list', 'aria-busy':team.busy}, team.items.map(item => {
+          const subtitle = team.group ? item.code + ' · 顺序 ' + item.order + ' · ' + item.times + ' 次'
             : [item.code, item.automated ? '已自动化' : '待自动化',
               reviewStates[item.review_status ?? -1] || '评审状态未知'].filter(Boolean).join(' · ');
-          return h('li', {key:item.id}, h('button', {type:'button', onClick:(event: ButtonClick) => {
-            list.querySelector('[aria-current]')?.removeAttribute('aria-current');
-            event.currentTarget.setAttribute('aria-current', 'true');
-            showTeamCase(item.id);
-            if (global.matchMedia('(max-width: 700px)').matches) teamDetail.scrollIntoView({block:'nearest'});
-          }}, h('strong', {'data-i18n-ignore':''}, item.name), h('small', null, subtitle)));
-        })), list);
-        prev.disabled = page <= 1;
-        next.disabled = page >= pages;
+          return h('li', {key:item.id}, h('button', {type:'button', 'aria-current':team.picked === item.id ? 'true' : undefined,
+            onClick:() => {
+              team.picked = item.id;
+              renderTeamBrowser();
+              showTeamCase(item.id);
+              if (global.matchMedia('(max-width: 700px)').matches)
+                teamCaseHost.querySelector('#board-tests-team-detail')?.scrollIntoView({block:'nearest'});
+            }}, h('strong', {'data-i18n-ignore':''}, item.name), h('small', null, subtitle)));
+        })),
+        h('div', {class:'team-pagination'},
+          h('button', {id:'board-tests-team-prev', type:'button', disabled:team.busy || team.page <= 1 || !team.pages,
+            onClick:() => loadTeam(team.page - 1)}, '上一页'),
+          h('button', {id:'board-tests-team-next', type:'button', disabled:team.busy || team.page >= team.pages,
+            onClick:() => loadTeam(team.page + 1)}, '下一页'))), teamResultsHost);
+    }
+
+    async function loadTeam(page: number) {
+      const gen = sequence, request = ++teamRequest, query = team.query;
+      const actual = () => current(gen) && teamView && request === teamRequest;
+      detailRequest++;
+      teamCase = null;
+      team.picked = null;
+      team.items = [];
+      team.pages = 0;
+      team.busy = true;
+      team.status = '正在读取团队用例…';
+      renderTeamBrowser();
+      renderTeamCase();
+      try {
+        if (team.groups === null) {
+          const groups = await client.request<{groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
+          if (!actual()) return;
+          team.groups = groups.groups || [];
+          if (team.group && !team.groups.some(group => String(group.id) === team.group)) team.group = '';
+        }
+        const group = team.group;
+        const params: Record<string, string> = group ? {view:'members', id:group} : {page:String(page), name:query};
+        const data = await client.request<TeamCases>('/api/team-test-cases?' + new URLSearchParams(params));
+        if (!actual()) return;
+        if (!data.configured) {
+          team.status = '请在系统设置中配置团队用例平台地址和令牌。';
+          return;
+        }
+        const members = group && (data.members || []).filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
+        const total = members ? members.length : data.total;
+        team.page = members ? page : data.page;
+        team.pages = Math.ceil(total / (members ? 20 : data.page_size));
+        team.items = members ? members.slice((page - 1) * 20, page * 20) : data.cases;
+        team.status = total ? '第 ' + team.page + ' / ' + team.pages + ' 页 · ' + total + ' 项用例' : '没有匹配的团队用例';
       } catch (error) {
-        if (current(gen) && request === teamRequest) status.textContent = failure(error).message;
+        if (actual()) team.status = failure(error).message;
+      } finally {
+        if (actual()) { team.busy = false; renderTeamBrowser(); }
       }
     }
     $('board-tests-team-tab').addEventListener('click', () => selectSource(true));
     $('board-tests-local-tab').addEventListener('click', () => selectSource(false));
     $('board-tests-visual-tab').addEventListener('click', () => selectSource('visual'));
-    groupSelect.addEventListener('change', () => loadTeam(1));
-    $('board-tests-team-search').addEventListener('submit', event => {
-      event.preventDefault();
-      teamQuery = $('board-tests-team-name').value.trim();
-      loadTeam(1);
-    });
-    $('board-tests-team-prev').addEventListener('click', () => loadTeam(teamPage - 1));
-    $('board-tests-team-next').addEventListener('click', () => loadTeam(teamPage + 1));
     function scope() {
       return {key:selected.key,serial:selected.serial,connection_id:selected.connectionId || ''};
     }
@@ -923,8 +964,11 @@
       localCaseId = cases.find(item => item.id === selectedId)?.id || cases.find(usable)?.id || cases[0]?.id || '';
       render();
     }
+    function taskSubmissionBlocked() {
+      return !selected || pending || active() || !!requestId || !!runningId || !!task?.flash?.recovery_required;
+    }
     function blocked() {
-      return !selected || pending || !!requestId || !!runningId || !usable(chosen()) || !!draft || !!task?.flash?.recovery_required;
+      return taskSubmissionBlocked() || !usable(chosen()) || !!draft;
     }
     function changeLocalCase(event: ControlEvent<HTMLSelectElement>) {
       localCaseId = event.currentTarget.value;
@@ -1235,6 +1279,7 @@
     }
     function render() {
       renderLocalControls();
+      if (teamView && teamCase) renderTeamCase();
       const box = $('board-tests-result');
       if (!task) { mount(null, box); return; }
       const result = task.result || {};
@@ -1311,6 +1356,7 @@
       mount(null, visualResults);
       try { visualId = global.sessionStorage.getItem('decklab-visual-run:' + selected.serial) || ''; } catch (_) {}
       const retry = existing ? null : linkedRetry(selected.serial);
+      team.groups = null;
       selectSource(!!retry);
       window.clearTimeout(timer);
       task=null; pending=false; lookingUp=false; requestId=null; runningId=null; round=null;
@@ -1408,11 +1454,7 @@
           ...(item.kind==='shell'?{case_revision:item.revision}:{}),
           ...(minutes?{seconds:amount*60}:{rounds:amount})});
         if (!current(gen)) return;
-        rememberRun(response.task);
-        selectedRun = response.task.id;
-        if (['queued','running'].includes(response.task.state)) runningId = selectedRun;
-        trackRequest(null);
-        await follow(selectedRun);
+        await acknowledgeRun(response.task);
       } catch(cause) {
         if (!current(gen)) return;
         const error = failure(cause);
@@ -1421,6 +1463,13 @@
       } finally {
         if(current(gen)) {pending=false;render();}
       }
+    }
+    async function acknowledgeRun(run: BoardTask) {
+      rememberRun(run);
+      selectedRun = run.id;
+      if (['queued','running'].includes(run.state)) runningId = run.id;
+      trackRequest(null);
+      await follow(run.id);
     }
     async function lookupLocal() {
       if (!requestId || pending || lookingUp) return;
