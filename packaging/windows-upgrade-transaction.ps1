@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$Scope,
     [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedManifestSHA256,
     [string]$FailureNote,
-    [switch]$RetirePillowAvif
+    [switch]$RetirePillowAvif,
+    [switch]$NativeTerminalWorker
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'windows-transaction-file.cs')
@@ -16,6 +17,13 @@ $planFile = Join-Path $journal 'plan.json'
 $commitFile = Join-Path $journal 'accepted.json'
 $packageManifest = Join-Path $root 'bundle-manifest.json'
 $pillowAvif = '_internal/PIL/_avif.cp312-win_amd64.pyd'
+$nodeTerminalFiles = @('_internal/runtime/node.exe', '_internal/runtime/LICENSE', '_internal/runtime/source.json',
+                       '_internal/decklab_core/terminal_worker.js', '_internal/decklab_core/terminal_snapshot.js')
+$goTerminalFiles = @('decklab-terminal-worker.exe', 'source.json', 'Go-LICENSE', 'Go-PATENTS',
+                     'xterm-go-LICENSE', 'xterm-headless-LICENSE', 'xterm-serialize-LICENSE') |
+    ForEach-Object { '_internal/terminal-worker/' + $_ }
+$terminalFiles = $nodeTerminalFiles + $goTerminalFiles
+$retainedTerminalFiles = if ($NativeTerminalWorker) { $goTerminalFiles } else { $nodeTerminalFiles }
 
 function Hash-Bytes([byte[]]$Data) {
     $provider = [Security.Cryptography.SHA256]::Create()
@@ -54,7 +62,7 @@ $allow = Read-Object $Scope
 if ($allow.schema -ne 1 -or $null -eq $allow.files) { throw 'Invalid installer retirement scope' }
 $approved = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
 foreach ($entry in $allow.files.PSObject.Properties) {
-    if (($entry.Name -cne $pillowAvif -and $entry.Name -cnotmatch '^(?:_internal/(?:decklab_[a-z0-9_]+|decklab_core/[A-Za-z0-9_]+|Cryptodome/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+)[.]pyi?|third-party/native-source/(?:[A-Za-z0-9_+.-]+/)*[A-Za-z0-9_+.-]+)$') -or
+    if (($entry.Name -cne $pillowAvif -and $entry.Name -cnotin $terminalFiles -and $entry.Name -cnotmatch '^(?:_internal/(?:decklab_[a-z0-9_]+|decklab_core/[A-Za-z0-9_]+|Cryptodome/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+)[.]pyi?|third-party/native-source/(?:[A-Za-z0-9_+.-]+/)*[A-Za-z0-9_+.-]+)$') -or
         $entry.Name -match '(?:^|/)[.]{1,2}(?:/|$)' -or
         (($entry.Name -ceq $pillowAvif -or $entry.Value -cne '') -and $entry.Value -cnotmatch '^[a-f0-9]{64}$')) {
         throw 'Invalid installer retirement member'
@@ -94,7 +102,7 @@ function Get-OwnedFiles([byte[]]$Data) {
         throw 'Cannot establish previous package ownership'
     }
     foreach ($entry in $old.files.PSObject.Properties) {
-        if (!$approved.ContainsKey($entry.Name)) { continue }
+        if (!$approved.ContainsKey($entry.Name) -or $entry.Name -cin $retainedTerminalFiles) { continue }
         $digest = [string]$entry.Value.sha256
         # Some packages still ship this codec. Retire only the known old payload when Setup omits it.
         if ($entry.Name -ceq $pillowAvif -and (!$RetirePillowAvif -or $approved[$entry.Name] -cne $digest)) {
@@ -245,10 +253,15 @@ try {
         }
         if (!(Already-Accepted $plan)) {
             $installed = Read-Object $packageManifest
-            foreach ($replacement in @('_internal/decklab-app-sources.zip','_internal/pycryptodomex-sources.zip',
-                                        'third-party/native-source.zip','third-party/native-source-index.html')) {
+            $terminalReplacements = @()
+            if ($NativeTerminalWorker -or @($plan.rows | Where-Object { $_.name -cin $terminalFiles }).Count) {
+                $terminalReplacements = $retainedTerminalFiles
+            }
+            foreach ($replacement in (@('_internal/decklab-app-sources.zip','_internal/pycryptodomex-sources.zip',
+                                         'third-party/native-source.zip','third-party/native-source-index.html') + $terminalReplacements)) {
                 $entry = $installed.files.PSObject.Properties[$replacement]
-                if ($entry -and (Hash-Bytes ([MigrationFile]::Read((Join-Path $root $replacement)))) -cne $entry.Value.sha256) {
+                if ((!$entry -and $replacement -cin $terminalReplacements) -or
+                    ($entry -and (Hash-Bytes ([MigrationFile]::Read((Join-Path $root $replacement)))) -cne $entry.Value.sha256)) {
                     throw ('Installed replacement differs from its compiled manifest: ' + $replacement)
                 }
             }

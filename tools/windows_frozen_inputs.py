@@ -1,24 +1,28 @@
 """Stage current Web resources and cache the frozen Windows Python runtime."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import sys
-
-from bundle_manifest import create, verify
-from windows_app_sources import DISK_SOURCES, application_names, stage_archive
-
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.bundle_manifest import create, verify
+from tools.windows_app_sources import DISK_SOURCES, application_names, stage_archive
+
+
 STATIC_FILES = {
     name: name for name in (
-        'index.html', 'static', 'vendor', 'decklab_core/terminal_worker.js',
-        'decklab_core/terminal_snapshot.js', 'decklab_core/ramboot-root.sh',
+        'index.html', 'static', 'vendor', 'decklab_core/ramboot-root.sh',
         'decklab_core/ramboot-buildroot-init.sh', *sorted(DISK_SOURCES),
         'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py',
     )
 }
-STATIC_FILES['build/terminal-runtime'] = 'runtime'
+NODE_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
+NODE_FILES = ('runtime/node.exe', 'runtime/LICENSE', 'runtime/source.json', *NODE_SCRIPTS)
+NATIVE_TERMINAL = 'terminal-worker'
 
 
 def runtime_key(dependencies, desktop):
@@ -63,15 +67,61 @@ def save(cache, bundle, key):
     temporary.rename(cache)
 
 
-def stage(bundle):
-    stage_archive(ROOT, bundle / '_internal')
+def stage_terminal(internal, terminal_worker=None):
+    destination = internal / NATIVE_TERMINAL
+    if terminal_worker is not None:
+        from tools.build_terminal_worker import stage_worker
+
+        # Freeze/cache only holds the Python runtime. Restage the selected
+        # worker even when the underlying frozen runtime was restored.
+        with TemporaryDirectory(dir=internal, prefix='.terminal-worker-') as temporary:
+            snapshot = Path(temporary) / NATIVE_TERMINAL
+            stage_worker(terminal_worker, snapshot, 'windows-amd64')
+            for name in NODE_FILES:
+                parent = (internal / name).parent
+                if parent.is_symlink() or getattr(parent, 'is_junction', lambda: False)():
+                    raise ValueError('Redirected Windows terminal runtime directory')
+            if os.path.lexists(destination):
+                shutil.rmtree(destination)
+            for name in NODE_FILES:
+                (internal / name).unlink(missing_ok=True)
+            snapshot.rename(destination)
+    else:
+        if os.path.lexists(destination):
+            shutil.rmtree(destination)
+        shutil.copytree(ROOT / 'build/terminal-runtime', internal / 'runtime', dirs_exist_ok=True)
+        for name in NODE_SCRIPTS:
+            (internal / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / name, internal / name)
+
+
+def terminal_worker_receipt(bundle):
+    internal = Path(bundle) / '_internal'
+    worker = internal / NATIVE_TERMINAL
+    if not os.path.lexists(worker):
+        return None
+    from tools.build_terminal_worker import verify_worker
+
+    manifest = verify_worker(worker, 'windows-amd64')
+    if any(os.path.lexists(internal / name) for name in NODE_FILES):
+        raise ValueError('Windows native terminal worker bundle still contains Node runtime files')
+    return {'directory': '_internal/' + NATIVE_TERMINAL,
+            'manifest_sha256': hashlib.sha256((worker / 'source.json').read_bytes()).hexdigest(),
+            'xterm_go_revision': manifest['xterm_go_revision'],
+            'files': manifest['sha256']}
+
+
+def stage(bundle, terminal_worker=None):
+    internal = bundle / '_internal'
+    stage_archive(ROOT, internal)
     for source, target in STATIC_FILES.items():
-        source, target = ROOT / source, bundle / '_internal' / target
+        source, target = ROOT / source, internal / target
         if source.is_dir():
             shutil.copytree(source, target, dirs_exist_ok=True)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
+    stage_terminal(internal, terminal_worker)
 
 
 def main():
@@ -80,6 +130,7 @@ def main():
     parser.add_argument('bundle', type=Path)
     parser.add_argument('--key')
     parser.add_argument('--desktop', type=Path)
+    parser.add_argument('--terminal-worker', type=Path)
     args = parser.parse_args()
     cache = ROOT / 'build/windows-frozen-runtime'
     if args.action == 'key':
@@ -89,7 +140,7 @@ def main():
     elif args.action == 'save':
         save(cache, args.bundle, args.key)
     else:
-        stage(args.bundle)
+        stage(args.bundle, args.terminal_worker)
 
 
 if __name__ == '__main__':

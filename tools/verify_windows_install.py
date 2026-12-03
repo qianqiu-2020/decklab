@@ -55,6 +55,12 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
                              installation / 'third-party/mcp-gateway', require_current_source=True)
     component = installation / 'desktop-component'
     notices = verify_notices(installation / 'third-party')
+    terminal_worker = notices.get('terminal_worker')
+    terminal_engine = 'go' if terminal_worker is not None else 'node'
+    if layout.get('terminal_engine', 'node') != terminal_engine:
+        raise ValueError('Windows terminal engine differs from the installed worker layout')
+    if 'terminal_engine' in layout and terminal_engine == 'node' and not (installation / '_internal/runtime/node.exe').is_file():
+        raise ValueError('Expected the packaged Node terminal runtime')
     if (len(notices.get('native_crypto_providers', [])) != 2
             or len(notices.get('runtime_source_notices', [])) != 3
             or not notices.get('native_source_notices')
@@ -74,6 +80,9 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
               'installer_bytes': installer.stat().st_size,
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
+    report['terminal_engine'] = terminal_engine
+    if terminal_worker is not None:
+        report['terminal_worker'] = terminal_worker
 
     report.update(check_crypto_sources(installation))
     report['native_visual_checks'] = check_pixel_executable(installation / 'decklab-mcp-gateway.exe')

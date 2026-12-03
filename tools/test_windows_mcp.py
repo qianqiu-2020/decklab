@@ -135,11 +135,35 @@ def check_public_control(url):
     return 0
 
 
+def check_packaged_terminal(base, expected_worker, system_root):
+    with urlopen(base + '/api/session?key=demo-k1&sid=serial&screen=1', timeout=5) as response:
+        screen = json.load(response)
+    if not screen['terminal_state']['managed'] or not screen['terminal_snapshot']['data']:
+        raise AssertionError('Installed Go terminal did not produce a managed screen')
+    with urlopen(base + '/healthz', timeout=5) as response:
+        host = int(json.load(response)['pid'])
+    powershell = system_root / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    command = ("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+               f"Get-CimInstance Win32_Process -Filter \"ParentProcessId = {host} AND Name = 'decklab-terminal-worker.exe'\""
+               ' | Select-Object -ExpandProperty ExecutablePath')
+    found = subprocess.check_output([str(powershell), '-NoProfile', '-NonInteractive', '-Command', command],
+                                    encoding='utf-8', timeout=15).splitlines()
+    if len(found) != 1 or Path(found[0]).resolve() != expected_worker:
+        raise AssertionError('Managed screen was not served by the installed Go terminal worker')
+    print('PASS: managed screen uses the installed Go terminal worker with no Node in PATH')
+
+
 def check_packaged_demo(executable):
     with tempfile.TemporaryDirectory(prefix='decklab-frozen-smoke-') as folder:
         log = Path(folder) / 'demo.log'
         environment = dict(os.environ, DECKLAB_MCP_ENABLED='1', TMP=folder, TEMP=folder)
         environment.pop('DECKLAB_MCP_PYTHON', None)
+        worker = executable.resolve().parent / '_internal/terminal-worker/decklab-terminal-worker.exe'
+        check_worker = os.name == 'nt' and worker.is_file()
+        if check_worker:
+            system_root = Path(os.environ['SystemRoot']).resolve()
+            environment.pop('DECKLAB_TERMINAL_GO_WORKER', None)
+            environment['PATH'] = str(system_root / 'System32')
         with log.open('wb') as output, subprocess.Popen(
             [str(executable.resolve()), 'demo', '--port', '0'], stdout=output, stderr=output,
             env=environment,
@@ -150,6 +174,8 @@ def check_packaged_demo(executable):
                     content = log.read_text(errors='replace')
                     match = re.search(r'DeckLab DEMO: (http://127[.]0[.]0[.]1:[0-9]+)/', content)
                     if match:
+                        if check_worker:
+                            check_packaged_terminal(match[1], worker, system_root)
                         return check_public_control(match[1])
                     if process.poll() is not None:
                         break

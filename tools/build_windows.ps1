@@ -2,6 +2,7 @@
 param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [switch]$ValidateRuntime, [string]$ParamikoSource,
       [string]$FlashExecutor, [string]$FlashNotices, [string]$FlashLoaders,
       [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime, [switch]$WithoutDesktop, [string]$NativeGateway,
+      [string]$TerminalWorker,
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
       [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
@@ -19,6 +20,12 @@ if ($env:OS -ne 'Windows_NT') {
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+if ($TerminalWorker) {
+    if (-not (Test-Path -LiteralPath $TerminalWorker -PathType Container)) {
+        throw 'TerminalWorker must be the directory of a verified Windows terminal worker bundle.'
+    }
+    $TerminalWorker = (Resolve-Path -LiteralPath $TerminalWorker).Path
+}
 if ($StationDefaults) { $StationDefaults = (Resolve-Path -LiteralPath $StationDefaults).Path }
 if ($StationDockerInstaller -and (!$StationDefaults -or
     $StationDockerInstaller -notmatch '^\\\\[^\\]+\\[^\\]+\\.+\.bat$' -or
@@ -121,8 +128,15 @@ try {
         }
     } else { Write-Host 'Reusing local packaging dependencies.' }
     Write-Phase 'Packaging dependencies ready'
-    & $python tools/prepare_terminal_runtime.py
-    if ($LASTEXITCODE -ne 0) { throw 'Verified terminal runtime preparation failed.' }
+    $runtimeArguments = @('tools/windows_frozen_inputs.py', 'stage', $bundle)
+    if ($TerminalWorker) {
+        & $python -c 'import sys; from tools.build_terminal_worker import verify_worker; verify_worker(*sys.argv[1:])' $TerminalWorker windows-amd64
+        if ($LASTEXITCODE -ne 0) { throw 'Verified Windows terminal worker input failed validation.' }
+        $runtimeArguments += @('--terminal-worker', $TerminalWorker)
+    } else {
+        & $python tools/prepare_terminal_runtime.py
+        if ($LASTEXITCODE -ne 0) { throw 'Verified terminal runtime preparation failed.' }
+    }
     & $python tools/check_public_docs.py
     if ($LASTEXITCODE -ne 0) { throw 'Public API/configuration documentation inventory failed.' }
     if (-not $LocalFast) { & (Join-Path $PSScriptRoot 'test_windows_regressions.ps1') -Python $python }
@@ -186,7 +200,7 @@ try {
         (Get-ChildItem -LiteralPath $pillowModules -Filter '_avif*.pyd' -File)) {
         throw 'The frozen Windows runtime unexpectedly contains the Pillow AVIF codec.'
     }
-    & $python tools/windows_frozen_inputs.py stage $bundle
+    & $python @runtimeArguments
     if ($LASTEXITCODE -ne 0) { throw 'Could not stage the current application resources.' }
     $updateChannel = Join-Path $bundle '_internal\update-channel.json'
     if ($NexusUpdateBase) {
@@ -320,17 +334,19 @@ if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
     } elseif (Test-Path -LiteralPath $lanProfile) { Remove-Item -LiteralPath $lanProfile }
     & $python tools/package_docs.py $bundle --platform windows
     if ($LASTEXITCODE -ne 0) { throw 'Installed documentation links failed validation.' }
+    $installationPath = Join-Path $bundle 'installation.json'
+    $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
     if ($WithoutDesktop) {
         foreach ($name in @('titanx', 'titanx-component')) {
             if (Test-Path -LiteralPath (Join-Path $bundle $name)) { throw 'Lightweight Windows bundle contains a TitanX runtime.' }
         }
-        $installationPath = Join-Path $bundle 'installation.json'
-        $installation = Get-Content -LiteralPath $installationPath -Raw | ConvertFrom-Json
         $installation.profile = 'station'
         $installation | Add-Member -NotePropertyName process_model -NotePropertyValue 'split'
         if ($TitanXTools) { $installation | Add-Member -NotePropertyName titanx_component -NotePropertyValue $true }
-        $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
     }
+    $terminalEngine = if ($TerminalWorker) { 'go' } else { 'node' }
+    $installation | Add-Member -NotePropertyName terminal_engine -NotePropertyValue $terminalEngine
+    $installation | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $installationPath -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $bundle 'package-version.txt') -Value $version -Encoding ASCII
 
     & (Join-Path $bundle 'decklab.exe') --help | Out-Null

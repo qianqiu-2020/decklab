@@ -62,6 +62,28 @@ try {
     Get-ChildItem -LiteralPath $bundle | Where-Object { $_.Name -ne 'data' } | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $target -Recurse
     }
+    $retiredTerminalFiles = @()
+    if (Test-Path -LiteralPath (Join-Path $bundle '_internal/terminal-worker/decklab-terminal-worker.exe')) {
+        # Exercise the package-owned paths from a prior Node install without
+        # fetching or starting its runtime in the Go package verification.
+        $oldManifest = Join-Path $target 'bundle-manifest.json'
+        $old = Get-Content -LiteralPath $oldManifest -Raw | ConvertFrom-Json
+        foreach ($name in @($old.files.PSObject.Properties.Name)) {
+            if ($name.StartsWith('_internal/terminal-worker/')) { $old.files.PSObject.Properties.Remove($name) }
+        }
+        Remove-Item -LiteralPath (Join-Path $target '_internal/terminal-worker') -Recurse
+        $retiredTerminalFiles = @('_internal/runtime/node.exe', '_internal/runtime/LICENSE', '_internal/runtime/source.json',
+                                  '_internal/decklab_core/terminal_worker.js', '_internal/decklab_core/terminal_snapshot.js')
+        foreach ($name in $retiredTerminalFiles) {
+            $path = Join-Path $target $name
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+            Set-Content -LiteralPath $path -Value 'previous Node terminal file for installer verification' -Encoding ASCII
+            $old.files | Add-Member -NotePropertyName $name -NotePropertyValue @{
+                size=(Get-Item -LiteralPath $path).Length; sha256=(Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+            }
+        }
+        $old | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $oldManifest -Encoding UTF8
+    }
     $retiredHost = Join-Path $target 'seriald.exe'
     Move-Item -LiteralPath (Join-Path $target 'decklab.exe') -Destination $retiredHost
     New-Item -ItemType Directory -Path (Join-Path $target 'data') | Out-Null
@@ -71,6 +93,9 @@ try {
     $tasks = if ($driverAvailable) { 'desktopicon,usbdriver' } else { 'desktopicon' }
     Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english', "/TASKS=$tasks", "/DIR=`"$target`"", "/LOG=`"$installLog`"")
     if (Test-Path -LiteralPath $retiredHost) { throw 'Legacy host executable remained after the rename upgrade.' }
+    foreach ($name in $retiredTerminalFiles) {
+        if (Test-Path -LiteralPath (Join-Path $target $name)) { throw ('Previous Node terminal file was not retired: ' + $name) }
+    }
     $installResult = Get-Content -LiteralPath $installLog -Raw
     if ($driverAvailable -and $installResult -notmatch 'Compatible USB flashing driver detected; skipping driver task\.') {
         throw 'Setup did not skip the driver task when the Windows driver was already installed.'

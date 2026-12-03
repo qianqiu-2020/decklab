@@ -30,6 +30,9 @@
 #if !FileExists(BundleDir + "\_internal\PIL\_avif.cp312-win_amd64.pyd")
   #define RetirePillowAvif
 #endif
+#if FileExists(BundleDir + "\_internal\terminal-worker\decklab-terminal-worker.exe")
+  #define NativeTerminalWorker
+#endif
 
 #ifndef RetirementTransactionSource
   #define RetirementTransactionSource "windows-upgrade-transaction.ps1"
@@ -310,6 +313,9 @@ begin
       ExpandConstant('{tmp}\windows-retirement-scope.json') + '" -ExpectedManifestSHA256 {#RetirementManifest}' +
 #ifdef RetirePillowAvif
       ' -RetirePillowAvif' +
+#endif
+#ifdef NativeTerminalWorker
+      ' -NativeTerminalWorker' +
 #endif
       ' -FailureNote "' + Note + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     begin

@@ -17,6 +17,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from tools import windows_notice_archive
+from tools.windows_frozen_inputs import terminal_worker_receipt
 
 
 FALLBACKS = {('pyserial', '3.5'): (
@@ -279,6 +280,9 @@ def inventory(distributions, destination, python_license, fallbacks=None, native
             desktop = desktop_runtime_notices(native_bundle, temporary)
             if desktop is not None:
                 manifest['desktop_runtime'] = desktop
+            terminal_worker = terminal_worker_receipt(native_bundle)
+            if terminal_worker is not None:
+                manifest['terminal_worker'] = terminal_worker
         (temporary / 'inventory.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         native_source_help = 'native-source/inventory.json records a reviewed source-graph superset and matched provider hashes.\n'
         if 'native_source_archive' in manifest:
@@ -293,6 +297,7 @@ def inventory(distributions, destination, python_license, fallbacks=None, native
             'runtime_source_notices covers a named CPython source baseline, not arbitrary runtime versions.\n'
             f'{native_source_help}'
             'desktop_runtime links the validated native desktop SDK to its reviewed sources and notices.\n'
+            'terminal_worker, when present, records the Go terminal worker and notices in _internal/terminal-worker.\n'
             'This is not a complete native-library SBOM; inspect frozen binaries separately.\n', encoding='utf-8')
         temporary.rename(destination)
         return manifest
@@ -348,6 +353,8 @@ def verify(destination):
     desktop = desktop_runtime_notices(destination.parent)
     if desktop != manifest.get('desktop_runtime'):
         raise ValueError('desktop runtime notice association mismatch')
+    if terminal_worker_receipt(destination.parent) != manifest.get('terminal_worker'):
+        raise ValueError('terminal worker source and notice association mismatch')
     if desktop is not None:
         entries.extend(desktop['notice_files'])
     files = {row['file'] for row in sources} if catalogs is not None else set()
