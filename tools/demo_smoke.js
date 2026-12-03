@@ -109,6 +109,12 @@ async function until(check, description) {
   }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  if (process.argv.includes('--device-agent-model-only')) {
+    const result = await require('./browser_agent_model')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   if (process.argv.includes('--terminal-controls-only')) {
     const evidence = await require('./browser_terminal_controls')({evaluate, rpc, until,
       boardKey:'demo-k1', boardSerial:'DEMO-001'});

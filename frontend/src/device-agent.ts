@@ -103,8 +103,7 @@
     markdownit?: (options: {html: boolean; linkify: boolean; breaks: boolean}) => Markdown;
   }
   type ButtonId = 'b-device-agent' | 'device-agent-new' | 'device-agent-close'
-    | 'device-agent-history-toggle' | 'device-agent-save' | 'device-agent-check'
-    | 'device-agent-runtime-retry'
+    | 'device-agent-history-toggle'
     | 'device-agent-replay-previous' | 'device-agent-replay-next' | 'device-agent-replay-play';
   type InputId = 'device-agent-url' | 'device-agent-key' | 'device-agent-replay-seek';
   interface AgentElement {
@@ -127,9 +126,7 @@
   const heading = $('device-agent-title'), targetLabel = $('device-agent-target'), close = $('device-agent-close');
   const log = $('device-agent-log');
   const history = $('device-agent-history'), historyToggle = $('device-agent-history-toggle');
-  const settings = $('device-agent-config'), url = $('device-agent-url'), key = $('device-agent-key');
-  const runtime = $('device-agent-runtime'), save = $('device-agent-save'), check = $('device-agent-check');
-  const retryRuntime = $('device-agent-runtime-retry');
+  const settings = $('device-agent-config');
   const replay = $('device-agent-replay'), replayCanvas = $('device-agent-replay-image');
   const replayPlaceholder = $('device-agent-replay-placeholder'), seek = $('device-agent-replay-seek');
   const replayPrevious = $('device-agent-replay-previous'), replayNext = $('device-agent-replay-next');
@@ -179,6 +176,9 @@
   }
   const pending = new Map<string, ChatTurn>(), expanded = new Map<string, boolean>();
   let available = false, configured = false, settingsRead: object | null = null, preparing: number | undefined;
+  type ModelAction = 'config' | 'check' | 'runtime';
+  let modelAction: ModelAction | null = null, runtimeState = '', modelStatus = '';
+  let modelGeneration = 0;
   let boardCommandSupport = false;
   let terminalObserveSupport = false;
   let active = '', conversation: ChatHistory | null = null, olderTurns: ChatTurn[] = [], previous = '', lastDisplay = '';
@@ -189,7 +189,7 @@
   let chatReadSeq = 0;
 
   // Installed Web shells may still contain the original controls in these roots.
-  history.textContent = form.textContent = '';
+  history.textContent = form.textContent = settings.textContent = '';
 
   function identity() {
     return Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -849,7 +849,7 @@
       if (!active && remembered()) selectChat(remembered());
       else if (!active || !history.hidden) showHistory(true);
       else { refreshComposer(); loadChat(active); }
-      if (!available && !configured) url.focus();
+      if (!available && !configured) $('device-agent-url').focus();
       if (available && !boardCommandSupport) loadSettings(false);
     } else if (show) {
       close.focus();
@@ -931,6 +931,30 @@
     }
   }
 
+  function ModelSettings() {
+    const busy = modelAction !== null;
+    return h(Fragment, null,
+      h('summary', null, '模型设置'),
+      h('form', {id:'device-agent-config-form', onSubmit:(event: import('preact').TargetedEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        void updateModel('config', {url:$('device-agent-url').value.trim(), key:$('device-agent-key').value.trim()});
+      }},
+      h('label', {htmlFor:'device-agent-url'}, 'DeepSeek API 地址'),
+      h('input', {id:'device-agent-url', type:'url', placeholder:'https://api.deepseek.com', autoComplete:'off',
+        required:true, disabled:modelAction === 'config'}),
+      h('label', {htmlFor:'device-agent-key'}, 'API Key'),
+      h('input', {id:'device-agent-key', type:'password', autoComplete:'new-password', maxLength:4096, required:!configured,
+        disabled:modelAction === 'config', placeholder:configured ? '已保存，留空沿用' : ''}),
+      h('p', {id:'device-agent-runtime', className:'log-note', role:'status'}, modelStatus),
+      h('div', {className:'device-agent-controls'},
+        h('button', {id:'device-agent-runtime-retry', type:'button', disabled:busy,
+          hidden:!configured || available || runtimeState === 'preparing', onClick:() => updateModel('runtime')}, '重新准备环境'),
+        h('button', {id:'device-agent-check', type:'button', disabled:busy || !available, onClick:() => updateModel('check')}, '检查图形模型'),
+        h('button', {id:'device-agent-save', type:'submit', className:'pri', disabled:busy}, '保存'))));
+  }
+
+  function paintModelSettings() { render(h(ModelSettings, null), settings); }
+
   function showRuntime(data: RuntimeSettings, fill: boolean) {
     const wasRestricted = !restricted.hidden;
     restricted.hidden = true;
@@ -939,10 +963,6 @@
     available = data.available === true; configured = data.configured === true;
     boardCommandSupport = data.board_commands === true;
     terminalObserveSupport = data.terminal_observe === true;
-    if (fill) url.value = data.url || '';
-    key.required = !configured;
-    key.placeholder = configured ? '已保存，留空沿用' : '';
-    check.disabled = !available;
     const runtimeLabels: Record<string, string> = {ready: 'Hermes 容器已就绪', unconfigured: '填写模型地址和 API Key 后即可启用',
       'docker-missing': '请在控制机安装 Docker，再重新准备环境。',
       'docker-unavailable': '无法连接控制机的 Docker 引擎，启动后重新准备环境。',
@@ -950,8 +970,10 @@
       'docker-linux-required': '请将 Docker 切换到 Linux 容器模式，再重新准备环境。',
       'image-unavailable': 'Hermes 镜像准备失败。请核对镜像来源，或导入同版离线镜像后重新准备环境。',
       preparing: '正在准备 Hermes 容器，首次启用需要下载镜像…'};
-    runtime.textContent = runtimeLabels[data.runtime || ''] || '';
-    retryRuntime.hidden = !configured || available || data.runtime === 'preparing';
+    runtimeState = data.runtime || '';
+    modelStatus = runtimeLabels[runtimeState] || '';
+    paintModelSettings();
+    if (fill) $('device-agent-url').value = data.url || '';
     if (data.runtime === 'preparing') preparing = setTimeout(() => loadSettings(false), 1500);
     toggle.hidden = false;
     refreshComposer();
@@ -962,8 +984,12 @@
     clearTimeout(preparing);
     clearTimeout(pollTimer);
     available = configured = boardCommandSupport = terminalObserveSupport = false;
+    settingsRead = null;
+    ++modelGeneration;
+    modelAction = null;
     active = ''; conversation = null; olderTurns = []; previous = ''; lastDisplay = '';
-    url.value = key.value = '';
+    runtimeState = modelStatus = '';
+    render(null, settings);
     heading.textContent = executors.web;
     chatNotice = null; chatWarnings = [];
     render(null, history); render(null, log); render(null, form);
@@ -977,6 +1003,7 @@
   }
 
   async function loadSettings(fill: boolean) {
+    if (modelAction) return;
     const request = {};
     settingsRead = request;
     try {
@@ -991,51 +1018,37 @@
 
   $('device-agent-retry').onclick = () => loadSettings(true);
 
-  retryRuntime.onclick = async () => {
-    const request = {};
-    settingsRead = request;
-    retryRuntime.disabled = save.disabled = true;
+  async function updateModel(action: ModelAction, payload: object = {}) {
+    if (modelAction || !restricted.hidden || action === 'check' && !available ||
+        action === 'runtime' && (!configured || available || runtimeState === 'preparing')) return;
+    modelAction = action;
+    const generation = ++modelGeneration;
+    settingsRead = null;
+    clearTimeout(preparing);
+    if (action === 'check') modelStatus = '正在用样图检查已保存的模型…';
+    paintModelSettings();
     try {
-      const data = await api<RuntimeSettings>('/api/device-agent/runtime', {});
-      if (settingsRead === request) showRuntime(data, false);
+      if (action === 'check') {
+        const result = await api<{answer: string}>('/api/device-agent/check', payload);
+        if (generation === modelGeneration) modelStatus = result.answer;
+      } else {
+        const data = await api<RuntimeSettings>('/api/device-agent/' + action, payload);
+        if (generation !== modelGeneration) return;
+        showRuntime(data, action === 'config');
+        if (action === 'config' && data.available) settings.open = false;
+      }
     } catch (error) {
-      if (settingsRead !== request) return;
-      if (error instanceof AgentRequestError && error.status === 403) showRestricted();
-      else runtime.textContent = errorMessage(error);
+      if (generation !== modelGeneration) return;
+      if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) showRestricted();
+      else modelStatus = errorMessage(error);
     } finally {
-      retryRuntime.disabled = save.disabled = false;
+      if (generation === modelGeneration) {
+        modelAction = null;
+        if (action === 'config') $('device-agent-key').value = '';
+        paintModelSettings();
+      }
     }
-  };
-
-  $('device-agent-config-form').onsubmit = async event => {
-    event.preventDefault();
-    settingsRead = null; clearTimeout(preparing); save.disabled = check.disabled = true;
-    try {
-      const data = await api<RuntimeSettings>('/api/device-agent/config', {url: url.value.trim(), key: key.value.trim()});
-      showRuntime(data, true);
-      if (data.available) settings.open = false;
-    } catch (error) {
-      if (error instanceof AgentRequestError && error.status === 403) showRestricted();
-      else runtime.textContent = errorMessage(error);
-    } finally {
-      key.value = ''; save.disabled = false; check.disabled = !available;
-    }
-  };
-
-  check.onclick = async () => {
-    check.disabled = save.disabled = true;
-    runtime.textContent = '正在用样图检查已保存的模型…';
-    try {
-      const data = await api<{answer: string}>('/api/device-agent/check', {});
-      runtime.textContent = data.answer;
-    } catch (error) {
-      if (error instanceof AgentRequestError && error.status === 403) showRestricted();
-      else runtime.textContent = errorMessage(error);
-    } finally {
-      check.disabled = !available;
-      save.disabled = false;
-    }
-  };
+  }
 
   loadSettings(true);
 })(window);

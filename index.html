@@ -333,17 +333,7 @@ PasswordAuthentication yes</code></pre>
       <button id="device-agent-close" class="icon-button" type="button" aria-label="关闭设备助手"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-close"/></svg></button>
     </nav>
   </header>
-  <details id="device-agent-config" class="device-agent-config">
-    <summary>模型设置</summary>
-    <form id="device-agent-config-form">
-      <label for="device-agent-url">DeepSeek API 地址</label>
-      <input id="device-agent-url" type="url" placeholder="https://api.deepseek.com" autocomplete="off" required>
-      <label for="device-agent-key">API Key</label>
-      <input id="device-agent-key" type="password" autocomplete="new-password" maxlength="4096">
-      <p id="device-agent-runtime" class="log-note" role="status"></p>
-      <div class="device-agent-controls"><button id="device-agent-runtime-retry" type="button" hidden>重新准备环境</button><button id="device-agent-check" type="button" disabled>检查图形模型</button><button id="device-agent-save" type="submit" class="pri">保存</button></div>
-    </form>
-  </details>
+  <details id="device-agent-config" class="device-agent-config"></details>
   <section id="device-agent-restricted" class="device-agent-history" aria-label="设备助手访问权限" hidden>
     <p id="device-agent-access-message" class="device-agent-empty" role="status"></p>
     <button id="device-agent-retry" type="button">重新检查</button>
