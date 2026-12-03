@@ -56,7 +56,7 @@ class Element {
   }
   setAttribute(name, value) {
     this.attributes[name] = String(value);
-    if (name === 'data-kind') this.dataset.kind = String(value);
+    if (name.startsWith('data-')) this.dataset[dataKey(name)] = String(value);
     if (this.tagName === 'a' && (name === 'href' || name === 'download')) this[name] = String(value);
   }
   getAttribute(name) { return this.attributes[name] ?? null; }
@@ -75,14 +75,22 @@ class Element {
       this.parentNode = null;
     }
   }
-  removeAttribute(name) { delete this.attributes[name]; }
+  removeAttribute(name) {
+    delete this.attributes[name];
+    if (name.startsWith('data-')) delete this.dataset[dataKey(name)];
+  }
   querySelector() { return this.head ||= new Element(); }
   show() { this.open = true; }
   showModal() { this.open = true; }
   close() { this.open = false; }
 }
 
+function dataKey(name) {
+  return name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+}
+
 prepareElements(Element);
+Element.prototype.title = '';
 
 function harness(options = {}) {
   const elements = new Map();

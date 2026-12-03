@@ -23,9 +23,9 @@
     var ownershipRevision = 0, pollSeq = 0, requestedDevice = '';
     var orderStorageKey = 'decklab.device-order.v1', deviceOrder = [], visibleOrder = [];
     var directoryOrder = [], manualOrder = false;
-    var cardViews = new WeakMap(), emptyMessage = '';
+    var rowViews = new Map(), emptyMessage = '';
     var attachmentIds = new WeakMap(), primaryCounts = new Map(), keyCounts = new Map();
-    var orderCards = {}, draggedId = '', renderAfterDrag = false;
+    var draggedId = '', renderAfterDrag = false;
     var dragPreview = null, dragAnimations = [];
     var press = null, dragLabel = null, suppressClick = false;
     var wiringExpanded = new Set(), wiringChecks = new Map();
@@ -35,6 +35,8 @@
     var sampleFormatters, trendColor;
     global.addEventListener('languagechange', function () { sampleFormatters = null; });
     var grid = $('grid'), edgeTimer = null, dragPoint = null;
+    var deviceCard = global.DeckLabDeviceCard;
+    var renderDirectory = deviceCard.mountDirectory(grid);
     function stopEdgeScroll() {
       if (edgeTimer !== null) global.clearInterval(edgeTimer);
       edgeTimer = null; dragPoint = null;
@@ -174,8 +176,14 @@
       }
       if (changed) saveOrder();
     }
+    function cardAt(id) { return rowViews.get(id)?.node; }
+    function paintDirectory() {
+      var order = dragPreview || visibleOrder;
+      renderDirectory(order.map(function (id) { return rowViews.get(id).props; }),
+        emptyMessage, selKey, draggedId);
+    }
     function focusOrder(id, preventScroll) {
-      orderCards[id]?.focus({preventScroll: Boolean(preventScroll)});
+      cardAt(id)?.focus({preventScroll: Boolean(preventScroll)});
     }
     function applyVisibleOrder(next, id) {
       // Start a manual move from the order on screen, including filtered-out
@@ -205,8 +213,7 @@
     }
     function previewDrag(card, event, animate) {
       if (!draggedId || card.dataset.orderId === draggedId) return;
-      var moving = orderCards[draggedId];
-      if (!moving) return;
+      if (!cardAt(draggedId)) return;
       var next = (dragPreview || visibleOrder).filter(function (id) { return id !== draggedId; });
       var target = next.indexOf(card.dataset.orderId);
       if (target < 0) return;
@@ -214,7 +221,7 @@
       // The sidebar is vertical; overview grids and mobile strips can have
       // several cards on one row. Use the corresponding insertion midpoint.
       var horizontal = visibleOrder.some(function (id) {
-        var other = orderCards[id].getBoundingClientRect();
+        var other = cardAt(id).getBoundingClientRect();
         return id !== card.dataset.orderId && Math.abs(other.top - rect.top) < 2 && Math.abs(other.left - rect.left) > 2;
       });
       var after = horizontal && typeof event.clientX === 'number' && event.clientY >= rect.top && event.clientY <= rect.bottom
@@ -223,14 +230,13 @@
       next.splice(target, 0, draggedId);
       if (JSON.stringify(next) === JSON.stringify(dragPreview || visibleOrder)) return;
       var before = {};
-      if (animate !== false) visibleOrder.forEach(function (id) { before[id] = orderCards[id].getBoundingClientRect(); });
+      if (animate !== false) visibleOrder.forEach(function (id) { before[id] = cardAt(id).getBoundingClientRect(); });
       dragAnimations.forEach(function (animation) { animation.cancel(); }); dragAnimations = [];
-      var following = next[next.indexOf(draggedId) + 1];
-      grid.insertBefore(moving, following ? orderCards[following] : null);
       dragPreview = next;
+      paintDirectory();
       if (animate === false || global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
       visibleOrder.forEach(function (id) {
-        var node = orderCards[id], end = node.getBoundingClientRect(), start = before[id];
+        var node = cardAt(id), end = node.getBoundingClientRect(), start = before[id];
         if (id === draggedId || !node.animate || start.left === end.left && start.top === end.top) return;
         dragAnimations.push(node.animate([
           { transform: 'translate(' + (start.left - end.left) + 'px,' + (start.top - end.top) + 'px)' },
@@ -248,11 +254,11 @@
       applyVisibleOrder(next, moving);
     }
     function previewGrid(event, animate) {
-      if (insideRect(event, orderCards[draggedId].getBoundingClientRect())) return;
+      if (insideRect(event, cardAt(draggedId).getBoundingClientRect())) return;
       var closest = null, distance = Infinity;
       visibleOrder.forEach(function (id) {
         if (id === draggedId) return;
-        var card = orderCards[id], r = card.getBoundingClientRect();
+        var card = cardAt(id), r = card.getBoundingClientRect();
         var dx = Math.max(r.left - event.clientX, 0, event.clientX - r.right);
         var dy = Math.max(r.top - event.clientY, 0, event.clientY - r.bottom);
         if (dx * dx + dy * dy < distance) { closest = card; distance = dx * dx + dy * dy; }
@@ -277,7 +283,7 @@
         draggedId = card.dataset.orderId;
         suppressClick = true;
         grid.classList.toggle('reordering', true);
-        card.classList.toggle('order-dragging', true);
+        paintDirectory();
         dragLabel = document.createElement('div');
         dragLabel.className = 'device-drag-preview';
         dragLabel.dataset.i18nIgnore = '';
@@ -678,19 +684,14 @@
     function reachable(d) { return d.alive || d.management?.reachable; }
     function currentCardBoard(card) {
       // A poll can rename or detach a board while a held pointer defers rendering.
-      var id = card.dataset.orderId;
-      if (orderCards[id] !== card) return;
+      var id = card.dataset.orderId, view = rowViews.get(id);
+      if (view?.node !== card) return;
       var current = lastDevices.find(function (board) { return orderId(board) === id; });
       if (!current || keyCounts.get(current.key) > 1) return;
-      if (!current.serial && current.connection_id !== cardViews.get(card).connection) return;
+      if (!current.serial && current.connection_id !== view.connection) return;
       return current;
     }
-    function createCard(id) {
-      var card = document.createElement('div');
-      card.dataset.orderId = id;
-      card.tabIndex = 0;
-      card.setAttribute('role', 'button');
-      card.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
+    function bindCard(card, id) {
       card.addEventListener('click', function (e) {
         if (suppressClick && e.detail !== 0) { suppressClick = false; e.preventDefault(); return; }
         var selection = global.getSelection?.();
@@ -717,13 +718,19 @@
       card.addEventListener('contextmenu', function (e) {
         if (press?.kind === 'touch' || draggedId) e.preventDefault();
       });
-
-      cardViews.set(card, {activity:global.preact.createRef(), usage:global.preact.createRef(),
-        history:usageHistoryButton(card)});
-      return card;
     }
-    function updateCard(card, d, now, today, language, lightTheme) {
-      var view = cardViews.get(card), health = d.serial_health || {}, inf = d.info || {};
+    function createRow(id) {
+      var view = {activity:global.preact.createRef(), usage:global.preact.createRef()};
+      view.ref = function (card) {
+        view.node = card;
+        if (!card) return;
+        bindCard(card, id);
+        view.history = usageHistoryButton(card);
+      };
+      return view;
+    }
+    function updateRow(view, id, d, language) {
+      var health = d.serial_health || {}, inf = d.info || {};
       var healthFailed = d.alive && health.status === 'error';
       var flashWiring = d.usb_wiring?.flash;
       var flashOnly = !!(d.serial && d.flash_connected && !d.alive
@@ -732,18 +739,9 @@
       // The Web API addresses a terminal by key. Ambiguous legacy rows remain
       // visible until the collector supplies an individually addressable key.
       var ambiguous = keyCounts.get(d.key) > 1;
-      if (view.ambiguous !== ambiguous) {
-        view.ambiguous = ambiguous;
-        card.setAttribute('aria-disabled', String(ambiguous));
-        view.history.disabled = ambiguous;
-      }
-      if (card.dataset.key !== d.key) card.dataset.key = d.key;
-      var style = 'dev' + (!reachable(d) ? ' offline' : '') + (d.key === selKey ? ' sel' : '');
-      if (card.className !== style) card.className = style;
       var title = (d.by_path || d.last_path || '') + (d.alive ? '\n采集检查：' + ago(d.last_health_check)
         + '\n串口收发验证：' + ago(health.last_success) + (health.reason ? '\n' + health.reason : '') : '');
       if (ambiguous) title += '\n' + translate('设备标识重复，请重新识别设备');
-      if (view.title !== title) { view.title = title; card.title = title; }
       var flashAge = d.serial && !d.alive && !flashOnly && d.flash_last_seen ? ago(d.flash_last_seen) : '';
       var identity = JSON.stringify([language, d.key, d.label, d.attachment_label, d.hostname, d.state, d.alive,
         d.serial, d.dev, d.last_dev, d.by_path, !!d.management, d.management?.reachable, d.management?.power_state, flashOnly,
@@ -754,14 +752,14 @@
         view.identity = identity;
         var pending = d.state === 'pending' && !d.attachment_label;
         var name = pending ? d.hostname || (d.dev || '').split('/').pop() : d.attachment_label || d.label;
-        card.dataset.dragLabel = pending ? translate('待识别 · ') + name : name;
-        global.DeckLabDeviceCard.render(card, d, {
+        view.dragLabel = pending ? translate('待识别 · ') + name : name;
+        view.content = deviceCard.cardContent(d, {
           name:name, pending:pending, healthFailed:healthFailed, flashOnly:flashOnly,
           flashAge:flashAge, activity:view.activity, usage:view.usage, translate:translate,
         });
       }
-      updateRecentOutput(view, d, today);
-      updateBoardUsage(view, d, now, language, lightTheme);
+      view.props = {id:id, deviceKey:d.key, reachable:!!reachable(d), title:title, ambiguous:ambiguous,
+        dragLabel:view.dragLabel, ref:view.ref, content:view.content};
     }
     function renderDevices(list) {
       updateOverview(list);
@@ -785,31 +783,24 @@
           .concat(usbPaths).join(' ').toLowerCase().includes(query);
       });
       visibleOrder = list.map(orderId);
-      if (!list.length) {
-        var message = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
-        if (emptyMessage !== message) {
-          emptyMessage = message;
-          var empty = document.createElement('p');
-          empty.className = 'empty'; empty.textContent = message;
-          placeChildren(grid, [empty]);
-        }
-        orderCards = {};
-        return;
-      }
-      emptyMessage = '';
+      emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
       var now = Date.now(), today = new Date(now).toDateString();
       var language = global.DeckLabI18n?.locale, lightTheme = global.matchMedia?.('(prefers-color-scheme: light)').matches;
       trendColor = undefined;
-      var focus = document.activeElement, nextCards = {};
-      var cards = list.map(function (d, index) {
-        var id = visibleOrder[index], card = orderCards[id] || createCard(id);
-        updateCard(card, d, now, today, language, lightTheme);
-        nextCards[id] = card;
-        return card;
+      var previous = rowViews;
+      rowViews = new Map();
+      list.forEach(function (d, index) {
+        var id = visibleOrder[index], view = previous.get(id) || createRow(id);
+        updateRow(view, id, d, language);
+        rowViews.set(id, view);
       });
-      placeChildren(grid, cards);
-      orderCards = nextCards;
-      if (focus && focus !== document.activeElement && grid.contains(focus)) focus.focus({preventScroll:true});
+      paintDirectory();
+      list.forEach(function (d, index) {
+        var view = rowViews.get(visibleOrder[index]);
+        view.history.disabled = view.props.ambiguous;
+        updateRecentOutput(view, d, today);
+        updateBoardUsage(view, d, now, language, lightTheme);
+      });
     }
 
     function showSerialWarnings(rows) {
@@ -895,13 +886,7 @@
     // 选中高亮就地更新 —— 不能等下一次 pollDevices()(3 秒一轮),
     // 否则会出现"终端已经切过去了,卡片高亮还停在上一台"的迟滞感
     function markSelected() {
-      var cards = $('grid').children;
-      for (var i = 0; i < cards.length; i++) {
-        var c = cards[i];
-        if (c.dataset && c.dataset.key) {
-          c.classList.toggle('sel', c.dataset.key === selKey);
-        }
-      }
+      if (rowViews.size) paintDirectory();
     }
 
     function adoptKey(ctx, key, serial, connectionId) {
@@ -941,11 +926,11 @@
     });
     function jump(direction, position) {
       if (draggedId || !visibleOrder.length) return false;
-      var current = visibleOrder.findIndex(function (id) { return orderCards[id].dataset.key === selKey; });
+      var current = visibleOrder.findIndex(function (id) { return cardAt(id).dataset.key === selKey; });
       var count = visibleOrder.length;
       var index = position != null ? position : current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;
       if (index >= count || index === current) return false;
-      var card = orderCards[visibleOrder[index]];
+      var card = cardAt(visibleOrder[index]);
       var board = currentCardBoard(card);
       if (!board) return false;
       options.open(board.key);
