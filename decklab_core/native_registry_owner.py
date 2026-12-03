@@ -278,6 +278,8 @@ class NativeRegistryOwner:
                     self._abort()
                 elif operation == 'desktop-identity-conflict' and type(reply.get('identity_conflict')) is not bool:
                     self._abort()
+                elif operation == 'desktop-activity' and reply.get('changed') is not True:
+                    self._abort()
                 elif operation == 'match-board-request':
                     task_id = reply.get('task_id')
                     if task_id is not None and (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)):
@@ -338,6 +340,11 @@ class NativeRegistryOwner:
         if not self.supports_desktop or not self._runtime_taken:
             raise _unavailable()
         return self._call('desktop-identity-conflict', {'serial': serial})['identity_conflict']
+
+    def record_desktop_activity(self, serial, actor, action, detail):
+        if not self.supports_desktop or not self._runtime_taken:
+            raise _unavailable()
+        self._call('desktop-activity', dict(serial=serial, actor=actor, action=action, detail=detail), mutates=True)
 
     def _require_board_runtime(self):
         if not self.supports_board or not self._runtime_taken:

@@ -61,6 +61,7 @@ type desktopRegistryHandlers struct {
 	change           func(context.Context, desktopTransition) (bool, error)
 	stopped          func(context.Context, string) (bool, error)
 	identityConflict func(context.Context, string) (bool, error)
+	recordActivity   func(context.Context, desktopActivity) (bool, error)
 }
 
 type boardRegistryHandlers struct {
@@ -125,6 +126,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 				err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)",
 					serial).Scan(&conflict)
 				return conflict, err
+			},
+			recordActivity: func(ctx context.Context, activity desktopActivity) (bool, error) {
+				return recordDesktopActivity(ctx, conn, activity)
 			},
 		}
 	}
@@ -326,6 +330,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		}
 		reply.IdentityConflict = &conflict
 		reply.ReceiptReply = ReceiptReply{Status: 200}
+	case "desktop-activity":
+		var req struct {
+			registryHeader
+			desktopActivity
+		}
+		if desktop == nil || desktop.recordActivity == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		changed, err := desktop.recordActivity(ctx, req.desktopActivity)
+		if err == nil {
+			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
 	case "claim", "cancel":
 		var req registryMutation
 		if decoder.Decode(&req) != nil || utf8.RuneCountInString(req.Actor) > 80 ||

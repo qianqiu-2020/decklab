@@ -69,6 +69,33 @@ func desktopJournalTime() float64 {
 	return float64(now.Unix()) + float64(now.Nanosecond())/1e9
 }
 
+type desktopActivity struct {
+	Serial string `json:"serial"`
+	Actor  string `json:"actor"`
+	Action string `json:"action"`
+	Detail string `json:"detail"`
+}
+
+func recordDesktopActivity(ctx context.Context, db *sql.Conn, a desktopActivity) (bool, error) {
+	if a.Serial == "" || len(a.Serial) > 100 || a.Actor == "" || utf8.RuneCountInString(a.Actor) > 80 ||
+		len(a.Detail) > 2048 || (a.Action != "desktop-connection" && a.Action != "desktop-adb") {
+		return false, &QueueFailure{400, "invalid desktop activity"}
+	}
+	row, err := db.ExecContext(ctx, `INSERT INTO events (serial,ts,actor,action,detail)
+		SELECT serial,?,?,?,? FROM boards WHERE serial=?`, desktopJournalTime(), a.Actor, a.Action, a.Detail, a.Serial)
+	if err != nil {
+		return false, err
+	}
+	count, err := row.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if count != 1 {
+		return false, &QueueFailure{404, "board not found"}
+	}
+	return true, nil
+}
+
 func validateDesktopAdmission(a desktopAdmission) error {
 	switch {
 	case a.Actor == "" || utf8.RuneCountInString(a.Actor) > 80:
