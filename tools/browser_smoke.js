@@ -305,6 +305,14 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (process.argv.includes('--terminal-records-only')) {
+    const marker = 'terminal-before-records-sidebar';
+    serialPayload = 'board output: ' + marker + '\r\n';
+    await require('./browser_terminal_records')({evaluate, rpc, out, marker});
+    assert.deepEqual(errors, []);
+    console.log('Terminal records browser checks passed: seven panels, roving focus, one request per refresh, keyboard/pointer resizing and original terminal output.');
+    return;
+  }
   const runIdentityAssociation = () => require('./browser_identity_association')({
     evaluate, rpc, out, fixtures, identifyPosts, identifyReplies
   });
