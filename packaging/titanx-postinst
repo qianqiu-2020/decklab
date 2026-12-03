@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+  install -d -o decklab -g decklab -m 0700 /var/lib/decklab-workbench
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    deb-systemd-helper enable decklab-titanx.path decklab-titanx-boards.path >/dev/null
+    deb-systemd-invoke start decklab-titanx.path decklab-titanx-boards.path
+  fi
+fi

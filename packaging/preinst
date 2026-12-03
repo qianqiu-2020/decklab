@@ -25,6 +25,15 @@ if [ "$1" = upgrade ]; then
     echo 'DeckLab edition mismatch or unknown installation. Use an installer from the original release channel.' >&2
     exit 1
   fi
+  # Older station debs owned the worker files. Installing that station's
+  # successor alone would let dpkg remove the active worker and configuration hooks.
+  if [ -n '@TITANX_VERSION@' ] && [ -x "${DPKG_ROOT:-}/usr/libexec/decklab/titanx/edge" ]; then
+    component_version=$(dpkg-query -W '-f=${Version} ${DeckLab-Edition}' decklab-titanx 2>/dev/null || true)
+    if [ "$component_version" != '@TITANX_VERSION@ internal' ]; then
+      echo 'Install or unpack the matching decklab-titanx component before upgrading this station.' >&2
+      exit 1
+    fi
+  fi
   installed_id_file=${DECKLAB_INSTALLED_BUILD_ID_FILE:-/usr/lib/decklab/.collector-build-id}
   restart_marker=${DECKLAB_RESTART_MARKER:-/run/decklab-collector-restart-required}
   old_id=$(cat "$installed_id_file" 2>/dev/null || true)

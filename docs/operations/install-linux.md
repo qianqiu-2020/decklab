@@ -46,6 +46,12 @@ Ubuntu 单机安装使用默认采集器套接字时，从控制机本机打开 
 
 远程访问、分离部署或自定义采集器套接字时，网页提供安装包下载和命令。控制机运行 `sudo decklab-update <版本号>` 即可升级。网页和命令都使用安装包配置的更新源，核对 SHA-256、包名、版本和架构。仅检查更新可运行 `decklab-update`，无需 sudo。网页安装失败时可用 `journalctl -u 'decklab-update@*.service' -b` 查看系统日志。
 
+### 安装可选的 TitanX 组件
+
+内部轻量工位可以在「用例库 → TitanX」选择安装同版组件，也可在控制机运行 `sudo decklab-update --install-titanx`。完整内部安装包可以随包提供 TitanX。安装或更新组件时，TitanX 工位配置、节点凭据和执行历史留在原数据目录。
+
+从已内置 TitanX 的旧轻量工位升级时，网页更新会先核对同渠道的新版 `decklab-titanx` 和工位包。如果离线升级，在同一次 `dpkg -i` 中先列出同版 `decklab-titanx`，再列出 `decklab-station` 和已经安装的桌面组件。缺少同版组件时，安装器会保留原版本并提示缺项。
+
 ### 独立更新网页资源与服务
 
 在控制机本机网页点击顶部版本号。发布渠道提供与当前工位匹配的组件时，选择「仅更新网页」。网页恢复后可刷新。也可以在控制机运行 `sudo decklab-web-update --version <组件版本>`。使用离线文件时运行 `sudo decklab-web-update --archive <ZIP 路径> --sha256 <发布摘要>`。工具核对工位版本、发布渠道、采集器和 Agent 的构建指纹及每份文件的摘要。

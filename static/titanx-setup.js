@@ -4,15 +4,19 @@
   const dialog = $('titanx-setup'), form = $('titanx-form'), fields = form.elements;
   const all = $('titanx-all'), labs = $('titanx-labs'), message = $('titanx-message');
   const addForm = $('titanx-add-form'), addSerial = $('titanx-add-serial'), addProject = $('titanx-add-project');
+  const install = $('titanx-component-install');
   let station = null;
-  let board = null, rows = [], generation = 0, labRequest = 0, saving = false;
+  let board = null, rows = [], generation = 0, labRequest = 0, saving = false, componentPoll;
 
-  async function request(action, values) {
-    const response = await fetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(Object.assign({action: 'titanx-' + action}, values))});
+  async function post(path, values) {
+    const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(values)});
     const data = await response.json();
     if (!response.ok || data.error) throw new Error(data.error || '工位请求失败');
     return data;
+  }
+  function request(action, values) {
+    return post('/api/settings', Object.assign({action: 'titanx-' + action}, values));
   }
   function refreshSlots() {
     let count = 0;
@@ -219,7 +223,36 @@
     message.dataset.error = 'true';
     message.textContent = text;
   }
+  function showComponent(component) {
+    if (['downloading', 'installing'].includes(component.state)) {
+      message.textContent = '正在下载安装 TitanX 组件…';
+      componentPoll = setTimeout(load, 3000);
+      return;
+    }
+    if (component.state === 'failed') {
+      showError(component.error || 'TitanX 组件安装失败，请重试。');
+    } else {
+      message.textContent = component.local_install ? '安装同版本的 TitanX 组件后即可接入。'
+        : '请在控制机本机打开 DeckLab 安装 TitanX 组件。';
+    }
+    if (!component.local_install) return;
+    install.hidden = false;
+    install.onclick = async () => {
+      const gen = generation;
+      install.disabled = true;
+      try {
+        await post('/api/components/titanx/install', {version: component.version});
+        if (gen === generation) await load();
+      } catch (error) {
+        if (gen === generation) showError(error.message);
+      } finally {
+        install.disabled = false;
+      }
+    };
+  }
   async function load() {
+    if (componentPoll) clearTimeout(componentPoll);
+    install.hidden = true;
     $('titanx-reload').hidden = true;
     message.dataset.error = 'false';
     addForm.hidden = true; $('titanx-add-panel').hidden = true;
@@ -227,7 +260,10 @@
     message.textContent = '正在读取工位…';
     try {
       const data = await request('status');
-      if (dialog.open && gen === generation) display(data);
+      if (dialog.open && gen === generation) {
+        if (data.component) showComponent(data.component);
+        else display(data);
+      }
     } catch (error) {
       if (gen !== generation) return;
       showError(error.message);
@@ -296,6 +332,13 @@
   $('titanx-reload').onclick = $('titanx-refresh').onclick = load;
   $('titanx-close').onclick = () => { if (!saving) dialog.close(); };
   dialog.addEventListener('cancel', event => { if (saving) event.preventDefault(); });
-  dialog.addEventListener('close', () => { if (dialog.open) return; ++generation; ++labRequest; form.reset(); if (connection.reset) connection.reset(); });
+  dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    if (componentPoll) clearTimeout(componentPoll);
+    ++generation;
+    ++labRequest;
+    form.reset();
+    if (connection.reset) connection.reset();
+  });
   global.DeckLabTitanX = {open: () => open(null), openBoard: open};
 })(window);

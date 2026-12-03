@@ -26,6 +26,11 @@ from tools.build_native_gateway import build as build_gateway
 from tools.stage_platform_tools import stage as stage_platform_tools
 
 
+TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
+                'decklab-titanx-enroll.service', 'decklab-titanx.path',
+                'decklab-titanx-boards.path', 'decklab-titanx-boards.service')
+
+
 WEB_AGENT_MODULES = frozenset({'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
                                'visual_login.py', 'visual_fixtures.py', 'visual_frames.py'})
 
@@ -238,13 +243,13 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
     with tempfile.TemporaryDirectory(prefix='decklab-deb-') as folder:
         stage = Path(folder) / 'station'
         desktop_stage = Path(folder) / 'desktop' if separate_desktop else stage
-        def put(source, target, mode=0o644):
-            destination = stage / target
+        def put(source, target, mode=0o644, *, root=stage):
+            destination = root / target
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / source, destination)
             destination.chmod(mode)
-        def write(target, text, mode=0o644):
-            destination = stage / target
+        def write(target, text, mode=0o644, *, root=stage):
+            destination = root / target
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(text)
             destination.chmod(mode)
@@ -256,6 +261,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
         stage_legacy_components(update_dir, edition, legacy_components)
+        titanx_as_addon = bool(titanx_tools and separate_desktop)
+        titanx_stage = Path(folder) / 'titanx' if titanx_as_addon else stage
         if titanx_tools:
             bundle = Path(titanx_tools)
             manifest = json.loads((bundle / 'manifest.json').read_text())
@@ -270,17 +277,15 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                 if expected != metadata['sha256'] or not all(marker in content for marker in markers):
                     raise ValueError('incompatible TitanX component or digest mismatch: ' + name)
                 target = 'usr/libexec/decklab/titanx/' + name
-                put(binary, target, 0o755)
-                if hashlib.sha256((stage / target).read_bytes()).hexdigest() != expected:
+                put(binary, target, 0o755, root=titanx_stage)
+                if hashlib.sha256((titanx_stage / target).read_bytes()).hexdigest() != expected:
                     raise ValueError('TitanX component changed while packaging')
-            for unit in ('decklab-titanx.service', 'decklab-titanx-prepare.service',
-                         'decklab-titanx-enroll.service', 'decklab-titanx.path',
-                         'decklab-titanx-boards.path', 'decklab-titanx-boards.service'):
-                put('packaging/' + unit, 'lib/systemd/system/' + unit)
-            wants = stage / 'lib/systemd/system/decklab.service.wants'
+            for unit in TITANX_UNITS:
+                put('packaging/' + unit, 'lib/systemd/system/' + unit, root=titanx_stage)
+            wants = titanx_stage / 'lib/systemd/system/decklab.service.wants'
             wants.mkdir(exist_ok=True)
             (wants / 'decklab-titanx.service').symlink_to('../decklab-titanx.service')
-            write('usr/share/doc/decklab/titanx-components.json', json.dumps(manifest, indent=2) + '\n')
+            write('usr/share/doc/decklab/titanx-components.json', json.dumps(manifest, indent=2) + '\n', root=titanx_stage)
         if lz4 is not None:
             put(lz4 / 'lz4', 'usr/lib/decklab/ramboot-tools/lz4', 0o755)
             (stage / 'usr/lib/decklab/ramboot-tools/lz4cat').symlink_to('lz4')
@@ -343,7 +348,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         publish_docs(stage / 'usr/share/doc/decklab', 'linux')
         write('usr/lib/decklab/installation.json', json.dumps({
             'profile': ('station' if separate_desktop else 'complete') if complete else 'core',
-            'version': version, 'titanx_worker': bool(titanx_tools),
+            'version': version, 'titanx_worker': bool(titanx_tools and not titanx_as_addon),
+            'titanx_delivery': 'separate' if titanx_as_addon else 'embedded' if titanx_tools else 'none',
             'flash_executor': '/usr/libexec/decklab/decklab-flash' if flash_executor else '',
             'ram_loaders': '/usr/lib/decklab/flash-loaders/manifest.json' if flash_loaders else ''}, indent=2) + '\n')
         if flash_loaders is not None:
@@ -371,7 +377,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                 board['flash']['argv'] = [executor_metadata['installed_path']]
             example.write_text(json.dumps(configuration, indent=2) + '\n')
         preinst = ((ROOT / 'packaging/preinst').read_text().replace('@COLLECTOR_BUILD_ID@', build_id)
-                   .replace('@AGENT_BUILD_ID@', runner_id).replace('@RELEASE_EDITION@', edition))
+                   .replace('@AGENT_BUILD_ID@', runner_id).replace('@RELEASE_EDITION@', edition)
+                   .replace('@TITANX_VERSION@', version if separate_desktop else ''))
         write('DEBIAN/preinst', preinst, 0o755)
         for name in ('postinst', 'prerm', 'postrm'):
             put('packaging/' + name, 'DEBIAN/' + name, 0o755)
@@ -384,10 +391,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             flash_dependency = ', libusb-1.0-0, udev, e2fsprogs, device-tree-compiler, initramfs-tools-core, zstd, xz-utils, bzip2'
             if lz4 is None:
                 flash_dependency += ', lz4'
-        if titanx_tools and not bundled_tools:
+        embeds_titanx = bool(titanx_tools and not titanx_as_addon)
+        if embeds_titanx and not bundled_tools:
             flash_dependency += ', adb'
         desktop_dependency = ', libstdc++6, libgcc-s1' if desktop_runtime.is_dir() and not separate_desktop else ''
-        recommends = '' if bundled_tools or titanx_tools else 'Recommends: adb\n'
+        recommends = '' if bundled_tools or embeds_titanx else 'Recommends: adb\n'
         conflicts = 'seriald, decklab' if separate_desktop else 'seriald, decklab-station, decklab-desktop'
         provides = 'Provides: decklab-station-%s (= %s)\n' % (edition, version) if separate_desktop else ''
         write('DEBIAN/control', (
@@ -416,8 +424,32 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                 addon = Path(package_dir) / ('decklab-desktop_%s_%s.deb' % (version, architecture))
                 build_archive(desktop_stage, addon, local_fast)
                 addon.replace(artifact.parent / addon.name)
+            if titanx_as_addon:
+                build_titanx_addon(titanx_stage, Path(package_dir), output, version, architecture, local_fast,
+                                   requires_system_adb=not bundled_tools)
             candidate.replace(artifact)
     return artifact
+
+
+def build_titanx_addon(stage, package_dir, output, version, architecture, local_fast, *, requires_system_adb=False):
+    control = stage / 'DEBIAN'
+    control.mkdir()
+    dependency = ', adb' if requires_system_adb else ''
+    (control / 'control').write_text(
+        f'Package: decklab-titanx\nVersion: {version}\nInstalled-Size: {installed_kib(stage)}\n'
+        f'Architecture: {architecture}\nDeckLab-Edition: internal\nSection: admin\nPriority: optional\n'
+        'Maintainer: DeckLab contributors <root@localhost>\n'
+        f'Depends: decklab-station (= {version}), decklab-station-internal (= {version}){dependency}\n'
+        f'Replaces: decklab-station (<< {version})\nConflicts: decklab\n'
+        'Description: TitanX execution worker for internal DeckLab stations\n'
+        ' Adds Edge and case-cli to a matching station without replacing the collector.\n')
+    for operation in ('postinst', 'prerm'):
+        target = control / operation
+        shutil.copyfile(ROOT / 'packaging' / ('titanx-' + operation), target)
+        target.chmod(0o755)
+    addon = package_dir / f'decklab-titanx_{version}_{architecture}.deb'
+    build_archive(stage, addon, local_fast)
+    addon.replace(output / addon.name)
 
 
 if __name__ == '__main__':

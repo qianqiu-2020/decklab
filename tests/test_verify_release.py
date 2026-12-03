@@ -48,7 +48,7 @@ class ReleaseVerificationTests(unittest.TestCase):
         (resources / 'release-edition.txt').write_text('community\n')
         package = self.root / 'fixture.deb'
         # Isolate edition inspection; the real dpkg package contains no executable runtime.
-        with patch('tools.verify_release.inspect_complete_install'):
+        with patch('tools.verify_release.inspect_complete_install', return_value={'profile': 'complete'}):
             for directory in (resources, stage / 'etc/decklab'):
                 directory.mkdir(parents=True, exist_ok=True)
                 for relative in ('visual-cases.json', 'visual-fixtures/sample.txt'):
@@ -275,14 +275,14 @@ class ReleaseVerificationTests(unittest.TestCase):
                     shutil.copyfile(ROOT / name, code / name)
             return SimpleNamespace(returncode=0)
         with patch('tools.verify_release.subprocess.run', side_effect=dpkg), \
-             patch('tools.verify_release.inspect_complete_install'), \
+             patch('tools.verify_release.inspect_complete_install', return_value={'profile': 'complete'}), \
              patch('tools.verify_release.inspect_desktop_runtime'), \
              patch('tools.verify_release.inspect_platform_tools') as platform_tools:
             result = inspect_release(self.root, '1.19.0')
         platform_tools.assert_called_once()
         self.assertEqual(result['debian_architectures'], ['amd64'])
         self.assertEqual(result['bundle_files'], 26)
-        with patch('tools.verify_release.inspect_complete_install'), \
+        with patch('tools.verify_release.inspect_complete_install', return_value={'profile': 'complete'}), \
              patch('tools.verify_release.inspect_desktop_runtime'), \
              patch('tools.verify_release.inspect_platform_tools'):
             for name in TARGET_SCRIPTS:

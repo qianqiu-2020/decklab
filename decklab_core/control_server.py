@@ -488,7 +488,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return None
         return self._direct_loopback_origin()
 
-    def _open_update_installer(self, *, desktop=False):
+    def _open_update_installer(self, *, desktop=False, titanx=False):
         origin = self._local_update_origin()
         installer_body_limit = 128
         if origin is None or self.headers.get('Origin') != origin:
@@ -498,7 +498,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
                 raise ValueError('expected JSON')
             payload = self._small_json_body(limit=installer_body_limit)
-            web = (not desktop and payload.keys() == {'version', 'component'}
+            web = (not desktop and not titanx and payload.keys() == {'version', 'component'}
                    and payload['component'] == 'web')
             if not web and payload.keys() != {'version'}:
                 raise ValueError('expected exact version')
@@ -514,6 +514,12 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                         or desktop_installed(platform_name())):
                     raise UpdateError('当前工位无需安装此桌面组件')
                 state = self.server.open_update_installer(payload['version'], desktop=True)
+            elif titanx:
+                from .updates import platform_name, titanx_installed
+                if (payload['version'] != __version__ or not self._titanx_component_pending()
+                        or titanx_installed(platform_name())):
+                    raise UpdateError('当前工位无需安装此 TitanX 组件')
+                state = self.server.open_update_installer(payload['version'], titanx=True)
             elif web:
                 if not self.web_assets_enabled or self.collector_link:
                     raise UpdateError('当前工位未启用独立 Web 更新')
@@ -530,6 +536,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if web:
             result['component'] = 'web'
         return self._json(200, result)
+
+    def _titanx_component_pending(self):
+        from .updates import UpdateError, packaged_update_base, platform_name, station_profile
+        try:
+            return (not self.collector_link and platform_name() in ('linux', 'windows')
+                    and station_profile() and bool(packaged_update_base()))
+        except UpdateError:
+            return False
 
     def _private_web_authorized(self):
         if not self._owner_authorized():
@@ -1059,7 +1073,21 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             if action in ('titanx-status', 'titanx-labs', 'titanx-initialize', 'titanx-add-board', 'titanx-maintain'):
                 from . import titanx_setup
                 runtime = getattr(self.server, 'titanx_runtime', None)
+                if getattr(self.server, 'local_station_link', None) is not None and sys.platform == 'win32':
+                    from .titanx_windows import addon_status
+                    from .updates import installation_root
+                    runtime = addon_status(installation_root(), BASE)
                 if self.collector_link or not titanx_setup.available(runtime):
+                    if action == 'titanx-status' and self._titanx_component_pending():
+                        local = self._local_update_origin() is not None
+                        updater = getattr(self.server, 'linux_update_status', None)
+                        status = updater() if local and updater is not None else {}
+                        component = {'version': __version__, 'local_install': local}
+                        if status.get('component') == 'titanx' and status.get('version') == __version__:
+                            component['state'] = status.get('state')
+                            if status.get('state') == 'failed':
+                                component['error'] = status.get('error')
+                        return self._json(200, {'component': component})
                     raise SettingsError('此入口需要在单机 DeckLab 上安装含 TitanX 组件的工位包', 409)
                 if action == 'titanx-labs':
                     return self._json(200, {'labs': titanx_setup.labs(payload)})
@@ -1656,6 +1684,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         route = urlparse(self.path).path
         if route == '/api/components/desktop/install':
             return self._open_update_installer(desktop=True)
+        if route == '/api/components/titanx/install':
+            return self._open_update_installer(titanx=True)
         if route == '/api/update-install':
             return self._open_update_installer()
         if route == '/api/settings':

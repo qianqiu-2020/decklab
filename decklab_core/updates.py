@@ -190,8 +190,10 @@ def component_name(kind, version):
         'linux-web-assets': f'decklab-web-assets_{version}_amd64.zip',
         'linux-web-assets-metadata': f'decklab-web-assets_{version}_amd64.json',
         'linux-desktop': f'decklab-desktop_{version}_amd64.deb',
+        'linux-titanx': f'decklab-titanx_{version}_amd64.deb',
         'windows-station': f'decklab-{version}-station-windows-x64-setup.exe',
         'windows-desktop': f'decklab-{version}-desktop-windows-amd64.zip',
+        'windows-titanx': f'decklab-{version}-titanx-windows-amd64.zip',
         'windows-web-assets': f'decklab-{version}-web-windows-amd64.zip',
         'windows-web-assets-metadata': f'decklab-{version}-web-windows-amd64.json',
     }[kind]
@@ -217,6 +219,13 @@ def desktop_installed(target):
     if target == 'windows':
         return (installation_root() / 'desktop-component/component-manifest.json').is_file()
     return (installation_root() / 'mcp-runtime/decklab-mcp-worker').is_file()
+
+
+def titanx_installed(target='linux'):
+    if target == 'windows':
+        from .titanx_component import DIRECTORY, EDGE
+        return any((installation_root() / folder / EDGE).is_file() for folder in ('titanx', DIRECTORY))
+    return (installation_root() / '../../libexec/decklab/titanx/edge').is_file()
 
 
 def release_package(data, version, base, target, component=None):
@@ -253,8 +262,8 @@ def release_package(data, version, base, target, component=None):
 def upgrade_package(data, version, base, target):
     if target not in ('linux', 'windows') or not station_profile():
         return release_package(data, version, base, target)
-    if target == 'windows' and desktop_installed(target):
-        # A complete installer preserves an existing Windows desktop runtime.
+    if target == 'windows' and (desktop_installed(target) or titanx_installed(target)):
+        # A complete installer preserves Windows add-ons across native setup.
         return release_package(data, version, base, target)
     package = release_package(data, version, base, target, target + '-station')
     if package and target == 'linux' and desktop_installed(target):
@@ -262,6 +271,11 @@ def upgrade_package(data, version, base, target):
         if not desktop:
             return None
         package['desktop'] = desktop
+    if package and target == 'linux' and titanx_installed():
+        titanx = release_package(data, version, base, target, 'linux-titanx') if base else None
+        if not titanx:
+            return None
+        package['titanx'] = titanx
     return package
 
 
@@ -296,6 +310,17 @@ def desktop_package(version, target):
         package = release_package(data, version, base, target)
     if not package:
         raise UpdateError('此渠道未发布可校验的配套安装包，请使用同渠道同版本的离线安装包')
+    return package
+
+
+def titanx_package(version, target='linux'):
+    version_key(version)
+    base = packaged_update_base()
+    if not base or version != __version__ or not station_profile() or target not in ('linux', 'windows'):
+        raise UpdateError('TitanX 组件须与当前内部工位的版本一致')
+    package = release_package(component_release(version, base), version, base, target, target + '-titanx')
+    if not package:
+        raise UpdateError('内部渠道尚未发布可校验的同版 TitanX 组件')
     return package
 
 
@@ -378,15 +403,15 @@ def download_package(package, destination):
         raise UpdateError('安装包 SHA-256 或大小与发布记录不一致')
 
 
-def install_linux(package, version, *, install_context=nullcontext(), desktop_only=False):
+def install_linux(package, version, *, install_context=nullcontext(), desktop_only=False, titanx_only=False):
     station = station_profile()
     base_name = 'decklab-station' if station else 'decklab'
     installed = subprocess.check_output(
         ['/usr/bin/dpkg-query', '-W', '-f=${Version}', base_name], text=True).strip()
-    if desktop_only:
+    if desktop_only or titanx_only:
         if not station or installed != version or version != __version__:
-            raise UpdateError('桌面组件须与已安装工位的版本一致')
-        packages = [('decklab-desktop', package)]
+            raise UpdateError('组件须与已安装工位的版本一致')
+        packages = [('decklab-titanx' if titanx_only else 'decklab-desktop', package)]
     else:
         subprocess.run(['/usr/bin/dpkg', '--compare-versions', version, 'gt', installed], check=True)
         packages = [(base_name, package)]
@@ -394,7 +419,15 @@ def install_linux(package, version, *, install_context=nullcontext(), desktop_on
             if not package.get('desktop'):
                 raise UpdateError('缺少已安装桌面组件的配套更新')
             packages.append(('decklab-desktop', package['desktop']))
+        if station and titanx_installed():
+            if not package.get('titanx'):
+                raise UpdateError('缺少已安装 TitanX 组件的配套更新')
+            # The matching addon must own the files before the station preinst
+            # runs, including for older stations that included Edge in the deb.
+            packages.insert(0, ('decklab-titanx', package['titanx']))
     edition = 'internal' if packaged_update_base() else 'community'
+    if any(name == 'decklab-titanx' for name, _ in packages) and edition != 'internal':
+        raise UpdateError('仅内部发行版可安装 TitanX 组件')
     with tempfile.TemporaryDirectory(prefix='decklab-update-', dir='/var/tmp') as directory:
         files = []
         for name, item in packages:
@@ -427,6 +460,21 @@ def install_windows_desktop(package, version):
                 raise
             raise UpdateError('桌面组件安装失败，请核对安装目录权限或使用同渠道完整安装器') from error
 
+
+def install_windows_titanx(package, version):
+    from .titanx_component import install_archive
+
+    if package['name'] != component_name('windows-titanx', version):
+        raise UpdateError('安装包与已选组件不符')
+    with tempfile.TemporaryDirectory(prefix='decklab-titanx-') as directory:
+        archive = Path(directory) / package['name']
+        download_package(package, archive)
+        try:
+            install_archive(archive, installation_root(), version=version, sha256=package['sha256'])
+        except (BadZipFile, KeyError, OSError, ValueError) as error:
+            if isinstance(error, (UpdateError, ValueError)):
+                raise UpdateError(str(error)) from error
+            raise UpdateError('TitanX 组件安装失败，请核对安装目录权限或使用同渠道完整安装器') from error
 
 def interactive_windows_desktop():
     if sys.platform != 'win32':
@@ -482,18 +530,47 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version', nargs='?', help='install this exact version, or omit to check')
     parser.add_argument('--desktop-archive', type=Path, help='install an offline Windows desktop component archive')
+    parser.add_argument('--titanx-archive', type=Path, help='install an offline Windows TitanX component archive')
+    parser.add_argument('--install-titanx', action='store_true', help='install the current internal station TitanX component')
     parser.add_argument('--sha256', help='SHA-256 from the official release entry for the offline archive')
     args = parser.parse_args(argv)
-    if args.desktop_archive or args.sha256:
-        if (args.version is not None or not args.desktop_archive or not args.sha256
-                or not re.fullmatch(r'[a-fA-F0-9]{64}', args.sha256) or platform_name() != 'windows'):
-            parser.error('--desktop-archive requires a Windows station and the published --sha256')
-        from .desktop_component import install_windows_archive
+    if args.install_titanx:
+        target = platform_name()
+        if (args.version is not None or args.desktop_archive or args.titanx_archive or args.sha256
+                or target not in ('linux', 'windows')):
+            parser.error('--install-titanx requires a Linux or Windows station and no other arguments')
         try:
-            edition = 'internal' if packaged_update_base() else 'community'
-            install_windows_archive(args.desktop_archive, installation_root(), version=__version__,
-                                    edition=edition, sha256=args.sha256.lower())
-            print('桌面组件已安装')
+            if target == 'linux' and os.geteuid() != 0:
+                raise UpdateError('请在控制机上运行 sudo decklab-update --install-titanx')
+            if titanx_installed(target):
+                print('TitanX 组件已安装')
+                return 0
+            package = titanx_package(__version__, target)
+            if target == 'linux':
+                install_linux(package, __version__, titanx_only=True)
+            else:
+                install_windows_titanx(package, __version__)
+            print('TitanX 组件已安装，可在工位网页配置接入')
+            return 0
+        except (OSError, UpdateError, subprocess.CalledProcessError) as error:
+            print(f'DeckLab: {error}', file=sys.stderr)
+            return 1
+    if args.desktop_archive or args.titanx_archive or args.sha256:
+        archive = args.desktop_archive or args.titanx_archive
+        if (args.version is not None or not archive or not args.sha256 or (args.desktop_archive and args.titanx_archive)
+                or not re.fullmatch(r'[a-fA-F0-9]{64}', args.sha256) or platform_name() != 'windows'):
+            parser.error('offline components require a Windows station, one archive and the published --sha256')
+        try:
+            if args.titanx_archive:
+                from .titanx_component import install_archive
+                install_archive(archive, installation_root(), version=__version__, sha256=args.sha256.lower())
+                print('TitanX 组件已安装')
+            else:
+                from .desktop_component import install_windows_archive
+                edition = 'internal' if packaged_update_base() else 'community'
+                install_windows_archive(archive, installation_root(), version=__version__,
+                                        edition=edition, sha256=args.sha256.lower())
+                print('桌面组件已安装')
             return 0
         except (OSError, KeyError, ValueError, BadZipFile) as error:
             print(f'DeckLab: {error}', file=sys.stderr)

@@ -83,6 +83,78 @@ class PackageTests(unittest.TestCase):
         (runtime / 'runtime-manifest.json').write_text(json.dumps(manifest))
         return runtime
 
+    def test_internal_station_separates_titanx_payload_and_preserves_an_existing_install(self):
+        from test_flash_loaders import FlashLoaderTests
+        from tools.verify_release import inspect_linux_titanx
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = self.prepare_runtime_fixture(root)
+            elf = b'\x7fELF\x02\x01' + bytes(12) + struct.pack('<H', 62)
+            executor = root / 'decklab-flash'
+            executor.write_bytes(elf)
+            notices = root / 'notices'
+            notices.mkdir()
+            (notices / 'LICENSE').write_text('flash component fixture')
+            loaders = FlashLoaderTests().bundle(root / 'loaders').parent
+            workers = root / 'workers'
+            workers.mkdir()
+            (workers / 'edge').write_bytes(elf + b'decklab-bundled-case-cli '
+                                        b'developer-edge/internal/decklab.(*Binder).startDiscoveryScan')
+            (workers / 'case-cli').write_bytes(elf + b'CASE_CLI_BOARD_ENDPOINT')
+            manifest = {name: hashlib.sha256((workers / name).read_bytes()).hexdigest()
+                        for name in ('edge', 'case-cli')}
+            (workers / 'manifest.json').write_text(json.dumps(manifest))
+            version = '1.90.1'
+            with mock.patch.object(mcp_builder, 'notice_module'):
+                options = {'complete': True, 'runtime': runtime, 'flash_executor': executor,
+                           'flash_notices': notices, 'flash_loaders': loaders, 'titanx_tools': workers,
+                           'nexus_update_base': 'https://updates.example.test/repository/software/decklab'}
+                complete = build(root / 'dist', version, **options)
+                station = build(root / 'dist', version, separate_desktop=True, **options)
+
+            addon = station.with_name(f'decklab-titanx_{version}_amd64.deb')
+            for package, mode, embedded in ((complete, 'embedded', True), (station, 'separate', False)):
+                extracted = root / mode
+                subprocess.run(['dpkg-deb', '-x', package, extracted], check=True)
+                code = extracted / 'usr/lib/decklab'
+                info = json.loads((code / 'installation.json').read_text())
+                self.assertEqual((info['titanx_delivery'], info['titanx_worker']), (mode, embedded))
+                self.assertEqual((extracted / 'usr/libexec/decklab/titanx/edge').is_file(), embedded)
+                self.assertEqual((extracted / 'lib/systemd/system/decklab-titanx.service').is_file(), embedded)
+                dependencies = subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True)
+                self.assertEqual('adb' in {item.strip() for item in dependencies.split(',')}, embedded)
+            inspect_linux_titanx(addon, version, 'internal')
+            with self.assertRaisesRegex(ValueError, 'requires an internal station'):
+                inspect_linux_titanx(addon, version, 'community')
+            dependencies = subprocess.check_output(['dpkg-deb', '-f', addon, 'Depends'], text=True)
+            self.assertIn(f'decklab-station-internal (= {version})', dependencies)
+            self.assertIn('adb', {item.strip() for item in dependencies.split(',')})
+
+            installed = root / 'embedded'
+            config = installed / 'var/lib/decklab-workbench/fixture.json'
+            config.parent.mkdir(parents=True)
+            config.write_bytes(b'{"test": "retained"}\n')
+            admin = root / 'dpkg-admin'
+            admin.mkdir()
+            status = admin / 'status'
+            current = ('Package: decklab-station\nStatus: install ok installed\nArchitecture: amd64\n'
+                       'Version: 1.90.0\nDeckLab-Edition: internal\nDescription: fixture\n\n')
+            status.write_text(current)
+            control = root / 'station-control'
+            subprocess.run(['dpkg-deb', '-e', station, control], check=True)
+            env = dict(os.environ, DPKG_ADMINDIR=str(admin), DPKG_ROOT=str(installed),
+                       DPKG_MAINTSCRIPT_PACKAGE='decklab-station',
+                       DECKLAB_RESTART_MARKER=str(root / 'restart'), DECKLAB_AGENT_RESTART_MARKER=str(root / 'agent'))
+            command = ['sh', control / 'preinst', 'upgrade', '1.90.0']
+            blocked = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn('matching decklab-titanx component', blocked.stderr)
+            status.write_text(current + 'Package: decklab-titanx\nStatus: install ok unpacked\nArchitecture: amd64\n'
+                              f'Version: {version}\nDeckLab-Edition: internal\nDescription: fixture\n')
+            subprocess.run(command, env=env, check=True)
+            self.assertEqual(config.read_bytes(), b'{"test": "retained"}\n')
+
     def test_desktop_package_hardlinks_only_matching_library_bytes_and_modes(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / 'source'

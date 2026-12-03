@@ -285,7 +285,12 @@ test('TitanX shows only the selected board in the case library and every slot in
   list.replaceChildren = () => { list.textContent = ''; };
   list.append = item => list.appendChild(item);
   const data = {configured:true, first_com:4, slots:{1:'BOARD-A',3:'BOARD-C'}, registered:['BOARD-A','BOARD-C']};
-  const window = {DeckLabUI: {byId, fetch: async () => ({ok:true, json:async () => data})}};
+  let component = null;
+  const requests = [];
+  const window = {DeckLabUI: {byId, fetch: async (url, options) => {
+    requests.push({url, body: JSON.parse(options.body)});
+    return {ok:true, json:async () => component ? {component} : data};
+  }}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/titanx-setup.js'), 'utf8'),
     {window, document:{createElement:tag => new Element(tag)}, Option:class {}});
   async function view(serial) {
@@ -311,6 +316,16 @@ test('TitanX shows only the selected board in the case library and every slot in
   assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '登记权限不足']]);
   assert.match(byId('titanx-message').textContent, /槽位 3.*有登记权限的平台凭证/);
   assert.deepEqual(await view('BOARD-A'), [['BOARD-A', '槽位 1 · COM 4', '已登记']]);
+  component = {version: '1.19.116', local_install: false};
+  await view();
+  assert.equal(byId('titanx-component-install').hidden, true);
+  assert.match(byId('titanx-message').textContent, /控制机本机/);
+  component.local_install = true;
+  await view();
+  assert.equal(byId('titanx-component-install').hidden, false);
+  await byId('titanx-component-install').onclick();
+  assert.deepEqual(requests.filter(request => request.url === '/api/components/titanx/install'),
+    [{url: '/api/components/titanx/install', body: {version: '1.19.116'}}]);
 });
 
 test('header shows the running Web version from the existing access response', async () => {

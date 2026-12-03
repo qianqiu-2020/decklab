@@ -61,6 +61,45 @@ class UpdateTests(unittest.TestCase):
             nexus.assert_called_once_with(base + '/latest.json', base)
             github.assert_not_called()
 
+    def test_internal_station_upgrade_preserves_the_existing_titanx_component(self):
+        version = '1.90.1'
+        base = 'https://updates.example.test/repository/software/decklab'
+        entries = {name: {'name': updates.component_name(name, version), 'size': 10, 'sha256': 'a' * 64}
+                   for name in ('linux-station', 'linux-titanx', 'linux-desktop')}
+        with patch.object(updates, 'station_profile', return_value=True), \
+                patch.object(updates, 'desktop_installed', return_value=True), \
+                patch.object(updates, 'titanx_installed', return_value=True), \
+                patch.object(updates, 'packaged_update_base', return_value=base):
+            without_addon = {name: desc for name, desc in entries.items() if name != 'linux-titanx'}
+            self.assertIsNone(updates.upgrade_package({'components': without_addon}, version, base, 'linux'))
+            selected = updates.upgrade_package({'components': entries}, version, base, 'linux')
+            self.assertEqual(selected['titanx']['sha256'], entries['linux-titanx']['sha256'])
+
+            def package_field(arguments, **kwargs):
+                if Path(arguments[0]).name == 'dpkg-query':
+                    return '1.90.0\n'
+                package = Path(arguments[-2]).name.split('_', 1)[0]
+                return {'Package': package, 'Version': version, 'Architecture': 'amd64',
+                        'DeckLab-Edition': 'internal'}[arguments[-1]]
+
+            with patch.object(updates, 'download_package') as download, \
+                    patch.object(updates.subprocess, 'check_output', side_effect=package_field), \
+                    patch.object(updates.subprocess, 'run') as run:
+                updates.install_linux(selected, version)
+                self.assertEqual([Path(call.args[1]).name for call in download.call_args_list],
+                                 [entries[name]['name'] for name in ('linux-titanx', 'linux-station', 'linux-desktop')])
+                self.assertEqual(run.call_args.args[0][:2], ['/usr/bin/dpkg', '-i'])
+                self.assertEqual([Path(path).name for path in run.call_args.args[0][2:]],
+                                 [entries[name]['name'] for name in ('linux-titanx', 'linux-station', 'linux-desktop')])
+
+    def test_titanx_component_install_checks_the_channel_before_downloading(self):
+        with patch.object(updates, 'packaged_update_base', return_value=None), \
+                patch.object(updates, 'station_profile', return_value=True), \
+                patch.object(updates, 'component_release') as query:
+            with self.assertRaises(updates.UpdateError):
+                updates.titanx_package(updates.__version__, 'linux')
+            query.assert_not_called()
+
     def test_public_release_notes_are_returned_as_bounded_text(self):
         release = self.release()
         release['body'] = 'a' * (updates.MAX_RELEASE_NOTES + 10)

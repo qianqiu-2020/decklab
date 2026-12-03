@@ -12,7 +12,7 @@ import subprocess
 
 from .settings_restart import idle_collector
 from .updates import (UpdateError, check_update, desktop_installed, desktop_package, install_linux,
-                      package_for_version, version_key)
+                      package_for_version, titanx_installed, titanx_package, version_key)
 from .web_settings import SettingsError, _atomic, _bytes
 
 
@@ -44,14 +44,14 @@ def _record(version, state, **fields):
     _atomic(STATUS_PATH, _bytes({'version': version, 'state': state, **fields}), mode=0o644)
 
 
-def request_install(version, *, desktop=False, web=False):
+def request_install(version, *, desktop=False, titanx=False, web=False):
     version_key(version)
     if status().get('state') in ('downloading', 'installing'):
         raise UpdateError('已有更新正在下载或安装')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(5)
         connection.connect(INSTALLER_SOCKET)
-        component = 'desktop ' if desktop else 'web ' if web else ''
+        component = 'desktop ' if desktop else 'titanx ' if titanx else 'web ' if web else ''
         connection.sendall((component + version + '\n').encode('ascii'))
         with connection.makefile('rb') as reply:
             if reply.readline(32) != b'accepted\n':
@@ -121,7 +121,7 @@ def serve():
                 command = raw[:-1].decode('ascii')
                 if ' ' in command:
                     component, version = command.split(' ', 1)
-                    if component not in ('desktop', 'web'):
+                    if component not in ('desktop', 'titanx', 'web'):
                         raise ValueError('unknown component')
                 else:
                     component, version = '', command
@@ -142,6 +142,11 @@ def serve():
                 raise UpdateError('此工位已安装桌面组件')
             package = desktop_package(version, 'linux')
             install_linux(package, version, desktop_only=True)
+        elif component == 'titanx':
+            if titanx_installed():
+                raise UpdateError('此工位已安装 TitanX 组件')
+            package = titanx_package(version)
+            install_linux(package, version, titanx_only=True)
         elif component == 'web':
             from .web_assets_update import install_web_version
             install_web_version(version, lambda: _record(version, 'installing', **fields))

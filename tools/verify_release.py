@@ -16,6 +16,7 @@ from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deploy
 from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key
 from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, archive_manifest,
                                      release_binding, validate_manifest)
+from tools.build_deb import TITANX_UNITS
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
 from tools.install_components import executor_metadata, tree_inventory
@@ -187,19 +188,59 @@ def check_windows_receipt(path, version, digest, edition):
     return report
 
 
+def inspect_debian_metadata(path, name, version, edition):
+    fields = subprocess.run(['dpkg-deb', '--field', str(path), 'Package', 'Version', 'Architecture',
+                             'DeckLab-Edition'], check=True, capture_output=True, text=True).stdout
+    expected = {'Package': name, 'Version': version, 'Architecture': 'amd64', 'DeckLab-Edition': edition}
+    if dict(line.split(': ', 1) for line in fields.splitlines()) != expected:
+        raise ValueError('Debian package metadata mismatch: ' + str(path))
+
+
+def inspect_station_dependency(addon, version, edition):
+    dependencies = subprocess.check_output(['dpkg-deb', '--field', str(addon), 'Depends'], text=True)
+    required = {f'decklab-station (= {version})', f'decklab-station-{edition} (= {version})'}
+    if not required.issubset(dependency.strip() for dependency in dependencies.split(',')):
+        raise ValueError('Component must depend on its matching station and release channel')
+
+
+def inspect_linux_titanx(addon, version, edition):
+    if edition != 'internal':
+        raise ValueError('TitanX component requires an internal station')
+    inspect_debian_metadata(addon, 'decklab-titanx', version, edition)
+    inspect_station_dependency(addon, version, edition)
+    with tempfile.TemporaryDirectory(prefix='decklab-titanx-inspection-') as temporary:
+        root = Path(temporary)
+        subprocess.run(['dpkg-deb', '--extract', str(addon), str(root)], check=True)
+        directory = root / 'usr/libexec/decklab/titanx'
+        manifest = json.loads((root / 'usr/share/doc/decklab/titanx-components.json').read_text())
+        if (not isinstance(manifest, dict) or set(manifest) != {'edge', 'case-cli'}
+                or {path.name for path in directory.iterdir()} != set(manifest)):
+            raise ValueError('TitanX addon must contain exactly Edge and case-cli')
+        for name, digest in manifest.items():
+            worker = directory / name
+            if executor_metadata(worker, 'linux-amd64')['sha256'] != digest or worker.stat().st_mode & 0o111 != 0o111:
+                raise ValueError('TitanX component executable does not match its manifest: ' + name)
+        unit_root = root / 'lib/systemd/system'
+        units = {unit_root / name for name in TITANX_UNITS}
+        if any(not unit.is_file() or unit.is_symlink() for unit in units):
+            raise ValueError('TitanX addon lacks a required station unit')
+        link = root / 'lib/systemd/system/decklab.service.wants/decklab-titanx.service'
+        if not link.is_symlink() or link.readlink() != Path('../decklab-titanx.service'):
+            raise ValueError('TitanX addon lacks its station service link')
+        expected = units | {link, *(directory / name for name in manifest),
+                            root / 'usr/share/doc/decklab/titanx-components.json'}
+        observed = {path for path in root.rglob('*') if path.is_file() or path.is_symlink()}
+        if observed != expected:
+            raise ValueError('TitanX addon contains files outside its runtime and units')
+
+
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None):
     profile = 'station' if addon else 'complete'
-    def metadata(path, name):
-        fields = subprocess.run(['dpkg-deb', '--field', str(path), 'Package', 'Version', 'Architecture',
-                                 'DeckLab-Edition'], check=True, capture_output=True, text=True).stdout
-        expected = {'Package': name, 'Version': version, 'Architecture': 'amd64', 'DeckLab-Edition': edition}
-        if dict(line.split(': ', 1) for line in fields.splitlines()) != expected:
-            raise ValueError('Debian package metadata mismatch: ' + str(path))
-    metadata(package, 'decklab-station' if addon else 'decklab')
+    inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
         root = Path(temporary)
         subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
-        inspect_complete_install(root, 'linux-amd64', profile=profile)
+        installation = inspect_complete_install(root, 'linux-amd64', profile=profile)
         code = root / 'usr/lib/decklab'
         if inspect_edition(code) != edition:
             raise ValueError('Expected a matching edition in the Debian package')
@@ -207,12 +248,21 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
             verify_installed_markdown(code)
         if version_key(version) > (1, 19, 113) or (code / 'vendor/preact').exists():
             verify_frontend_components(code)
+        delivery = installation.get('titanx_delivery')
+        if delivery is not None:
+            worker = root / 'usr/libexec/decklab/titanx'
+            system = root / 'lib/systemd/system'
+            has_titanx = (worker.exists() or any((system / name).exists() for name in TITANX_UNITS)
+                          or (system / 'decklab.service.wants/decklab-titanx.service').is_symlink())
+            if (delivery not in ('none', 'embedded', 'separate')
+                    or (delivery == 'embedded') != has_titanx
+                    or (delivery == 'embedded') != installation.get('titanx_worker')
+                    or (delivery == 'separate' and (edition != 'internal' or profile != 'station'))
+                    or (delivery == 'embedded' and (edition != 'internal' or profile != 'complete'))):
+                raise ValueError('Debian TitanX payload differs from its delivery profile')
         if addon:
-            metadata(addon, 'decklab-desktop')
-            dependencies = subprocess.check_output(['dpkg-deb', '--field', str(addon), 'Depends'], text=True)
-            required = {f'decklab-station (= {version})', f'decklab-station-{edition} (= {version})'}
-            if not required.issubset(dependency.strip() for dependency in dependencies.split(',')):
-                raise ValueError('Desktop component must depend on its matching station')
+            inspect_debian_metadata(addon, 'decklab-desktop', version, edition)
+            inspect_station_dependency(addon, version, edition)
             if (code / 'mcp-runtime').exists():
                 raise ValueError('Station already contains the separate desktop runtime')
             desktop_root = root / 'addon'
@@ -234,6 +284,7 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
                 raise ValueError('Debian desktop module differs from frozen runtime: ' + name)
         if collect_sources:
             return shipped_station_sources(code)
+        return installation
 
 
 def shipped_station_sources(code):
@@ -373,6 +424,20 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
                             'version': version, 'edition': edition}
                 if not isinstance(info, dict) or any(info.get(key) != value for key, value in expected.items()):
                     raise ValueError('Windows desktop archive metadata differs from its station')
+        titanx_kind = platform + '-titanx'
+        titanx = Path(directory) / component_name(titanx_kind, version)
+        if titanx.is_file():
+            if edition != 'internal':
+                raise ValueError('TitanX component requires an internal station')
+            artifact = release_file(titanx)
+            if platform == 'linux':
+                inspect_linux_titanx(titanx, version, edition)
+            else:
+                from decklab_core.titanx_component import inspect_archive
+                inspect_archive(titanx, version)
+                if report.get('titanx_sha256') != artifact['sha256']:
+                    raise ValueError('Windows station receipt must verify installation of the exact TitanX archive')
+            files[titanx_kind] = artifact
         web_kind = platform + '-web-assets'
         web_assets = Path(directory) / component_name(web_kind, version)
         web_metadata = web_assets.with_suffix('.json')
