@@ -12,6 +12,7 @@ const staticDir = new URL('../static/', import.meta.url);
 const output = mkdtempSync(join(tmpdir(), 'decklab-frontend-'));
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
+  ['flash-evidence.js', ['flash-evidence/progress.js']],
   ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js']],
 ]);

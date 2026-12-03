@@ -1267,6 +1267,7 @@ test('URL flash retains independent archive and partition progress through inter
   assert.match(h.get('fl-stream-read-count').textContent,/40%/);
   assert.match(h.get('fl-stream-write-title').textContent,/rootfs/);
   assert.match(h.get('fl-stream-write-count').textContent,/0 B \/ 500 B/);
+  const readMeter = h.get('fl-stream-read-bar'), writeMeter = h.get('fl-stream-write-bar');
   const poll = Array.from(h.timers.values())[0];
   h.timers.clear(); poll();
   h.take('/api/task?id=active-stream').resolve({task:{...current,progress:{phase:'streaming-image',done:60,total:100,
@@ -1274,6 +1275,8 @@ test('URL flash retains independent archive and partition progress through inter
       write:{phase:'writing',partition:'rootfs',done:200,total:500,bytes_per_second:50}}}}});
   await drain();
   h.take('/api/flash-events').resolve({events:[]}); await drain();
+  assert.equal(h.get('fl-stream-read-bar'),readMeter,'the archive meter is stable across task polls');
+  assert.equal(h.get('fl-stream-write-bar'),writeMeter,'the write meter is stable when the current partition changes');
   assert.match(h.get('fl-stream-read-count').textContent,/60%/);
   assert.match(h.get('fl-stream-write-count').textContent,/200 B \/ 500 B/);
   assert.match(h.get('fl-stream-write-rate').textContent,/50 B\/s.*本分区预计剩余 6 秒/);

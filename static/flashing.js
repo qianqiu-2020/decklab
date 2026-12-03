@@ -3,6 +3,7 @@
   'use strict';
   function create(options) {
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
+    var progressView = global.DeckLabFlashEvidence.mountProgress($, format);
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
     var readout = global.DeckLabFlashEvidence.mountReadout($, format);
     var selectors = global.DeckLabFlashEvidence.mountSelectors($, format);
@@ -18,7 +19,6 @@
     var downloadConsent = null, downloadEpoch = 0;
     var discoveryReason = '', manualUSBChoices = false, fastImage = null, fastMediaURL = '';
     var fastFirmwareTables = new Set();
-    var streamProgress = {};
     var loaderLinkSpeed = null;
     var usbSpeeds = {1:'USB Low Speed · 1.5 Mb/s', 2:'USB Full Speed · 12 Mb/s', 3:'USB 2.0 · 480 Mb/s',
       4:'USB 3.0 · 5 Gb/s', 5:'USB 3.x · 10 Gb/s', 6:'USB 3.x · 20 Gb/s'};
@@ -35,7 +35,7 @@
     var renderedBackup = '', automaticDownloadIdentity = '';
     var identityRead = null, identityTarget = null;
     var bootPriorityRequest = null;
-    var progressSample = null, transferSample = null, writeTiming = null, previewTask = null, previewRequestId = '';
+    var previewTask = null, previewRequestId = '';
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
     var imagePreparations = Object.create(null), imagePreparationCancels = new Set(), rememberedImage = null;
     try { rememberedImage = JSON.parse(global.sessionStorage && global.sessionStorage.getItem('decklab-flash-image') || 'null'); } catch (_) {}
@@ -169,7 +169,7 @@
       var bar = $('fl-image-preparation-progress'); bar.hidden = !active;
       if (timing) {
         bar.max = 100;
-        drawStageProgress(timing, phases, $('fl-image-stages'), bar, $('fl-image-overall-text'), '总体', true);
+        progressView.stageProgress(timing, phases, $('fl-image-stages'), bar, $('fl-image-overall-text'), '总体', true);
       } else {
         bar.max = progress.total || 1;
         if (progress.total) bar.value = Math.min(progress.done || 0, progress.total);
@@ -1021,7 +1021,7 @@
       $('fl-image-transfer').hidden = !uploading;
       $('fl-upload-cancel').hidden = !imageUpload || imageUpload.sealing;
       $('fl-upload-cancel').disabled = !!imageUpload?.controller.signal.aborted;
-      if (!uploading) transferSample = null;
+      if (!uploading) progressView.resetTransfer();
       var ramBoot = $('fl-ram-boot');
       ramBoot.hidden = flow !== 'ram' || !!active || !!(task && task.kind === 'ram-boot');
       ramBoot.disabled = flow !== 'ram' || busy || uploading || preparingBoard || !!active || submissionUnknown
@@ -1254,271 +1254,19 @@
       partitionPreview = value || sourceCatalogue;
       paintPartitionRows();
     }
-    function writeStages(plan) {
-      var selectedTables = (plan.catalogue || []).filter(table => table.selected);
-      var norOnly = selectedTables.some(table => table.format === 'mtd') && !selectedTables.some(table => table.format === 'gpt');
-      var stages = (plan.writes || []).map(function (write) {
-        var layout = (plan.storage_layouts || []).find(s => s.id === write.storage && (!s.component || s.component === write.component));
-        var disk = layout?.physical_device || plan.physical_storage || plan.target_storage;
-        var nor = write.component !== 'OS' && (write.component === 'Firmware' || write.storage === 'NOR'
-          || write.target === 'mtd' || layout?.capacity_source === 'spacemit-ram-v1' || norOnly);
-        var system = write.component === 'OS' || disk || write.target === 'gpt' || selectedTables.some(table => table.format === 'gpt')
-          || /^(nvme|scsi|mmc|usb):\d+$/.test(write.storage);
-        var bytes = write.write_size || write.size || 0;
-        var seconds = write.kind === 'layout' ? 2 : estimateNORWriteSeconds(bytes);
-        return {medium:nor ? 'nor' : system ? 'disk' : '', storage:write.storage, disk:disk, component:write.component || '',
-          name:write.partition || write.target, target:write.target, layout:write.kind === 'layout', size:write.size || 0, seconds:seconds};
-      });
-      if (!plan.skip_ec && plan.ec?.state === 'selected') stages.unshift({medium:'ec', name:'EC', seconds:20});
-      return stages;
-    }
-    function estimateNORWriteSeconds(bytes) {
-      // Measured on K3: about 50 ms per 4 KiB erase sector, plus transfer and write.
-      return 1 + Math.ceil(bytes / 4096) * .05 + bytes / (1024 ** 2);
-    }
-    function writeDuration(seconds) {
-      seconds = Math.ceil(seconds);
-      var minutes = Math.floor(seconds / 60), remainder = seconds % 60;
-      return minutes ? minutes + ' ' + translate('分钟') + (remainder ? ' ' + remainder + ' ' + translate('秒') : '')
-        : seconds + ' ' + translate('秒');
-    }
-    function renderWriteProgress(progress, now) {
-      var stages = writeStages(task?.flash?.plan || {});
-      var report = progress || {};
-      var index = stages.findIndex(function (step) {
-        if (step.medium === 'ec') return report.storage === 'EC' && report.partition === 'EC';
-        return step.component === (report.component || '') && (step.name === report.partition || step.target === report.partition)
-          && (step.storage === report.storage || report.storage === 'active');
-      });
-      if (index < 0) return false;
-      var step = stages[index], mib = 1024 ** 2;
-      if (!writeTiming || writeTiming.taskId !== task.id) writeTiming = {taskId:task.id, diskRates:new Map()};
-      if (writeTiming.index !== index) {
-        writeTiming.index = index; writeTiming.started = now; writeTiming.lastCount = -1;
-      }
-      var elapsed = Math.max(0, now - (report.step_started_ms || writeTiming.started)) / 1000;
-      var size = report.partition_total || step.size;
-      var count = Number(report.partition_done) || 0;
-      var confirmed = size > 0 && count >= size;
-      var firmware = step.medium === 'ec' || step.medium === 'nor';
-      if (step.medium === 'disk' && count !== writeTiming.lastCount && elapsed >= 2 && count >= mib && report.bytes_per_second > 0) {
-        writeTiming.lastCount = count;
-        var key = step.disk || step.storage, lastRate = writeTiming.diskRates.get(key);
-        writeTiming.diskRates.set(key, lastRate ? (lastRate + report.bytes_per_second) / 2 : report.bytes_per_second);
-      }
-      var link = loaderLinkSpeed ?? board?.usb_link_speed;
-      var configuration = capabilities?.flash_configuration;
-      function estimate(stage, left) {
-        if (stage.medium !== 'disk' || stage.layout) return stage.seconds;
-        var measured = writeTiming.diskRates.get(stage.disk || stage.storage);
-        var rate = measured || (link >= 4 ? 100 : link && link < 3 ? 1 : 24) * mib;
-        var calibrated = configuration?.tuning?.write_bps;
-        if (!measured && calibrated > 0 && stage.disk && configuration.system_disk === stage.disk) rate = Math.min(rate, calibrated);
-        return left / rate;
-      }
-      var remaining = stages.slice(index);
-      var overdue = firmware && !confirmed && elapsed >= step.seconds;
-      if (!overdue && remaining.every(stage => stage.medium)) {
-        var estimateCurrent = confirmed ? 0 : firmware ? step.seconds - elapsed : estimate(step, Math.max(0, size - count));
-        var seconds = estimateCurrent + remaining.slice(1).reduce((sum, stage) => sum + estimate(stage, stage.size), 0);
-        if (seconds > 0) $('fl-progress-text').textContent += ' · ' + translate('预计剩余写入时间') + ' ' + writeDuration(seconds);
-      }
-      if (!firmware) return false;
-      var partition = $('fl-write-partition'), bar = $('fl-partition-progress');
-      var title = step.medium === 'ec' ? 'EC' : 'NOR · ' + report.partition;
-      var action = step.medium === 'ec' ? '更新固件' : step.layout ? '准备 NOR 分区映射' : '擦除并写入';
-      var detail = confirmed ? translate('写入已确认') : translate(action) + ' · ' + translate('已用') + ' ' + writeDuration(elapsed)
-        + ' · ' + (overdue ? translate('等待板卡确认') : translate('预计') + ' ' + writeDuration(step.seconds));
-      $('fl-write-target').textContent = title;
-      $('fl-write-count').textContent = detail;
-      partition.hidden = false;
-      partition.dataset.estimated = confirmed ? 'false' : 'true';
-      partition.title = translate('按预计耗时显示，完成以板卡应答为准');
-      bar.max = 1;
-      if (overdue) bar.removeAttribute('value');
-      else bar.value = confirmed ? 1 : Math.min(.95, elapsed / step.seconds);
-      bar.setAttribute('aria-valuetext', title + ' · ' + detail);
-      var list = $('fl-firmware-steps'); list.textContent = ''; list.hidden = false;
-      stages.forEach(function (stage, i) {
-        if (stage.medium !== 'ec' && (stage.medium !== 'nor' || stage.layout)) return;
-        var state = i < index || i === index && confirmed ? 'completed' : i === index ? 'running' : 'pending';
-        var part = text('li', stage.name || stage.target, list);
-        part.dataset.state = state;
-        part.setAttribute('aria-label', part.textContent + ' · ' + translate({completed:'已完成',running:'进行中',pending:'等待开始'}[state]));
-        if (state === 'running') part.setAttribute('aria-current', 'step');
-      });
-      return true;
-    }
-    function remainingTime(sample, done, total, now) {
-      if (!sample || now - sample.time < 3000 || done <= sample.done || total <= done) return '';
-      var seconds = Math.ceil((total - done) * (now - sample.time) / (1000 * (done - sample.done)));
-      return ' · ' + translate('预计剩余') + ' ' + (seconds < 60
-        ? seconds + ' ' + translate('秒') : Math.ceil(seconds / 60) + ' ' + translate('分钟'));
-    }
-    function setImageTransfer(label, done, total) {
-      done = Math.max(0, Number(done) || 0); total = Math.max(0, Number(total) || 0);
-      var bar = $('fl-image-transfer-progress'), now = Date.now();
-      bar.max = Math.max(1, total);
-      if (total) bar.value = Math.min(done, total);
-      else bar.removeAttribute('value');
-      if (!transferSample || transferSample.phase !== label || done < transferSample.done || total !== transferSample.total)
-        transferSample = {phase:label, done:done, total:total, time:now};
-      $('fl-image-transfer-text').textContent = label
-        + (total ? ' · ' + format(done) + ' / ' + format(total) + ' · ' + Math.floor(100 * Math.min(done, total) / total) + '%'
-          : done ? ' · ' + format(done) : '')
-        + remainingTime(transferSample, done, total, now);
-    }
     function renderDownloadProgress() {
       var progress = downloadTask.progress || {};
-      setImageTransfer(translate('下载镜像到控制机'), progress.done, progress.total);
+      progressView.setTransfer(translate('下载镜像到控制机'), progress.done, progress.total);
     }
-    function setProgress(phase, done, total, active, progress) {
-      $('fl-stream-progress').hidden = true;
-      $('fl-firmware-steps').hidden = true;
-      var names = {'checking-upload': '核对上传文件 SHA-256', 'checking-image-sha256': '核对镜像 SHA-256',
-        'expanding-image': '解压镜像（压缩包读取）', 'checking-payloads': '核对包内载荷',
-        'checking-layout': '核对现场布局', 'reading-payload-metadata': '读取分区文件系统信息', 'reading-nor': '读取整片 NOR', 'checking-nor-baseline': '检查备份后板上内容是否变化',
-        'checking-image': '核对写入计划与载荷', 'verifying': '回读校验', 'verifying-nor': '回读整片 NOR 并校验', 'verifying-system': '回读所选系统盘分区', 'writing': '整体写入', 'resetting': '刷写完成，正在复位',
-        'preparing-loader': '加载临时刷机器', 'prepare': '准备临时刷机器', 'calibrating': '实测刷写参数',
-        'awaiting-selection': '等候核对写入范围',
-        'writing-nor': '写入 NOR', 'streaming-image': '压缩包读取', 'reading-zip-directory': '读取 ZIP 目录',
-        'reading-archive-checksum': '读取镜像摘要',
-        'writing-gpt': '写入系统盘分区表',
-        'image-ready': '镜像已准备',
-        'ramboot-identify': '核对板型与内存', 'ramboot-prepare': '准备临时内存镜像',
-        'ramboot-transfer': '传送并核验内存载荷', 'ramboot-handoff': '交接给临时系统',
-        'reading-system-layout': '读取系统盘分区表', 'reading-system-metadata': '读取系统盘版本信息'};
-      var label = names[phase] || phase || '尚未开始', bar = $('fl-progress');
-      bar.hidden = phase === 'awaiting-selection';
-      $('fl-execution').hidden = !phase || phase === 'awaiting-selection';
-      done = Math.max(0, Number(done) || 0); total = Math.max(0, Number(total) || 0);
-      bar.max = Math.max(1, total);
-      if (active && !total && phase !== 'awaiting-selection' && bar.removeAttribute) bar.removeAttribute('value');
-      else bar.value = total ? Math.min(done, total) : 0;
-      var counts = total ? ((phase === 'prepare' || phase === 'preparing-loader' || phase === 'calibrating')
-        ? done + ' / ' + total + ' ' + translate('步骤') : format(done) + ' / ' + format(total)) : done ? format(done) : '';
-      $('fl-progress-text').textContent = translate(label) + (counts ? ' · ' + counts : '')
-        + (total ? ' · ' + Math.floor(Math.min(done, total) / total * 100) + '%' : '');
-      var now = Date.now();
-      if (!active || !progressSample || progressSample.phase !== phase || done < progressSample.done || total !== progressSample.total)
-        progressSample = active ? {phase:phase,done:done,total:total,time:now} : null;
-      if (active && phase !== 'writing') $('fl-progress-text').textContent += remainingTime(progressSample, done, total, now);
-      var partition = $('fl-write-partition');
-      partition.hidden = !(active && phase === 'writing' && progress && progress.partition && progress.partition_total > 0);
-      var estimated = active && phase === 'writing' && renderWriteProgress(progress, now);
-      if (!estimated && !partition.hidden) {
-        partition.dataset.estimated = 'false';
-        var current = progress.partition_done, size = progress.partition_total;
-        $('fl-write-target').textContent = [progress.component || progress.storage, progress.partition].filter(Boolean).join(' · ');
-        var rate = progress.bytes_per_second > 0 ? translate('平均写入速率') + ' ' + format(progress.bytes_per_second) + '/s' : translate('测速中…');
-        $('fl-write-count').textContent = format(current) + ' / ' + format(size) + ' · ' + Math.floor(100 * current / size) + '% · ' + rate;
-        $('fl-partition-progress').max = size;
-        $('fl-partition-progress').value = current;
-        $('fl-partition-progress').setAttribute('aria-valuetext', $('fl-write-target').textContent + ' · ' + $('fl-write-count').textContent);
-        partition.title = translate('按展开载荷字节计算');
-      }
-      bar.setAttribute('aria-valuetext', $('fl-progress-text').textContent);
-      $('fl-execution-title').textContent = translate(previewProgress || previewRequestId ? '预览写入范围'
+    function setProgress(phase, done, total, active, report) {
+      var title = previewProgress || previewRequestId ? '预览写入范围'
         : isStorageRead(task) || task && task.kind === 'nor-backup' && phase !== 'writing' && !/^verifying/.test(phase || '') && phase !== 'resetting'
-          ? '读取设备存储' : flow === 'ram' ? '内存启动' : flow === 'fast' ? 'URL 极速刷机' : '刷写与校验');
-      drawPreviewProgress(names);
-    }
-    function rememberStreamProgress(progress) {
-      if (!progress) return;
-      if (progress.stream) {
-        streamProgress = progress.stream;
-        return;
-      }
-      var done = progress.done ?? 0;
-      if (!Number.isSafeInteger(done) || done < 0) return;
-      if (progress.phase === 'streaming-image' && (!streamProgress.read || done >= streamProgress.read.done))
-        streamProgress.read = {...progress,done};
-      else if (progress.phase === 'writing-gpt' || ['writing','writing-nor'].includes(progress.phase) && progress.partition)
-        streamProgress.write = {...progress,done};
-    }
-    function renderStreamProgress(current) {
-      if (current?.flash?.operation !== 'stream' || !['queued','running'].includes(current.state)
-          || !['streaming-image','writing-gpt','writing','writing-nor'].includes(current.progress?.phase)) return false;
-      $('fl-execution').hidden = false;
-      $('fl-progress').hidden = $('fl-write-partition').hidden = true;
-      $('fl-firmware-steps').hidden = true;
-      $('fl-stream-progress').hidden = false;
-      var write = streamProgress.write;
-      $('fl-progress-text').textContent = translate(write ? '边读边写' : '读取压缩包并准备写入');
-      $('fl-stream-write-title').textContent = write?.phase === 'writing-gpt' ? translate('写入系统盘分区表')
-        : translate(write?.phase === 'writing-nor' ? '写入 NOR' : '当前分区写入')
-          + (write?.partition ? ' · ' + write.partition : '');
-      for (var kind of ['read', 'write']) {
-        var part = streamProgress[kind], bar = $('fl-stream-' + kind + '-bar');
-        var size = part && part.total > 0 ? part.total : 0;
-        bar.max = size || 1;
-        if (size) bar.value = Math.min(part.done, size);
-        else if (part && bar.removeAttribute) bar.removeAttribute('value');
-        else bar.value = 0;
-        $('fl-stream-' + kind + '-count').textContent = part
-          ? size || part.done ? format(part.done) + (size ? ' / ' + format(size) + ' · ' + Math.floor(Math.min(part.done,size) / size * 100) + '%' : '')
-            : translate('进行中')
-          : translate('等待开始');
-      }
-      var timing = $('fl-stream-write-rate');
-      timing.hidden = !(write?.total > 0 && write.done < write.total);
-      if (!timing.hidden && write.phase === 'writing-nor') {
-        var elapsed = write.step_started_ms ? Math.max(0, Date.now() - write.step_started_ms) / 1000 : 0;
-        var remaining = estimateNORWriteSeconds(write.total) - elapsed;
-        timing.textContent = translate('擦除并写入') + ' · ' + translate('已用') + ' ' + writeDuration(elapsed)
-          + ' · ' + (remaining > 0 ? translate('本分区预计剩余') + ' ' + writeDuration(remaining) : translate('等待板卡确认'));
-      } else if (!timing.hidden) {
-        var rate = write.bytes_per_second;
-        var seconds = rate > 0 ? Math.ceil((write.total - write.done) / rate) : 0;
-        timing.textContent = seconds ? translate('平均写入速率') + ' ' + format(rate) + '/s'
-            + ' · ' + translate('本分区预计剩余') + ' ' + (seconds < 60 ? seconds + ' ' + translate('秒')
-              : Math.ceil(seconds / 60) + ' ' + translate('分钟'))
-          : translate('测速中…');
-      }
-      return true;
-    }
-    function drawPreviewProgress(names) {
-      var box = $('fl-preview-stages'), overall = $('fl-preview-overall'); box.textContent = '';
+          ? '读取设备存储' : flow === 'ram' ? '内存启动' : flow === 'fast' ? 'URL 极速刷机' : '刷写与校验';
       var calculating = previewTask ? ['queued','running'].includes(previewTask.state) && !plan
         : !!previewRequestId && busy && !plan || !!(workspaceSelection() && previewProgress && previewProgress.active && !selectionPlan);
-      overall.hidden = !calculating;
-      if (!calculating) return;
-      $('fl-execution').hidden = true;
-      $('fl-preview-phase').textContent = $('fl-progress-text').textContent;
-      $('fl-stage-timing').hidden = !(previewProgress && previewProgress.active);
-      if ($('fl-stage-timing').hidden) {
-        $('fl-overall-text').textContent = '';
-        $('fl-overall-bar').removeAttribute('value');
-        return;
-      }
-      drawStageProgress(previewProgress, names, box, $('fl-overall-bar'), $('fl-overall-text'), '整体预览进度');
-    }
-    function drawStageProgress(model, names, box, bar, labelNode, title, compact) {
-      box.textContent = '';
-      var pending = 0, completed = 0, now = Date.now()/1000;
-      (model.stages || []).forEach(function (step) {
-        var elapsed = Number(step.elapsed_seconds) || 0, estimate = Number(step.estimated_seconds) || 0;
-        if (step.state === 'running' && model.active) elapsed += Math.max(0, now-model.updated);
-        // A quiet hashing/layout stage can outlive its estimate. Recalibrate
-        // instead of leaving the whole preview stuck at "1 second remaining".
-        if (step.state === 'running') estimate = Math.max(estimate, elapsed*1.25);
-        var left = step.state === 'pending' ? estimate : step.state === 'running' ? Math.max(1, estimate-elapsed) : 0;
-        pending += left; completed += ['completed','skipped'].includes(step.state) ? estimate : step.state === 'running' ? Math.min(elapsed,estimate*.98) : 0;
-        var label = {pending:'等待',running:'进行中',completed:'完成',skipped:'无需执行',failed:'未完成'}[step.state];
-        var name = translate(names[step.phase] || step.phase), state = translate(label);
-        var row = text('li', name + (compact ? '' : ' · ' + state
-          + (step.state === 'completed' ? ' · ' + Math.ceil(elapsed) + ' ' + translate('秒') : '')), box);
-        if (compact) {
-          row.setAttribute('aria-label', name + ' · ' + state);
-          if (step.state === 'running') row.setAttribute('aria-current', 'step');
-        }
-        row.dataset.state = step.state;
-      });
-      var percent = model.state === 'completed' ? 100 : Math.min(99, Math.floor(100*completed/Math.max(1,completed+pending)));
-      bar.value = percent;
-      var seconds = Math.ceil(pending), duration = seconds < 60 ? seconds + ' ' + translate('秒') : Math.ceil(seconds/60) + ' ' + translate('分钟');
-      labelNode.textContent = translate(title) + ' · ' + percent + '%'
-        + (model.active ? ' · ' + translate(model.sample_count ? '预计剩余' : '初步估算剩余') + ' ' + duration : '');
+      progressView.setPhase(title, phase, done, total, active, report, task,
+        {link:loaderLinkSpeed ?? board?.usb_link_speed, configuration:capabilities?.flash_configuration},
+        {calculating:calculating, model:previewProgress});
     }
     function partitionSelection(row) { return partitionSelections.get(row.key) || emptyPartitionSelection; }
     function hasPartitionArtifact(row, id) { return row.choices.some(function (choice) { return choice.id === id; }); }
@@ -2370,8 +2118,8 @@
             && !!checked.reset_after === $('fl-reset-after').checked) selectionPlan = checked;
         renderPlan(checked);
       }
-      if (details.operation === 'stream') rememberStreamProgress(p);
-      if (!renderStreamProgress(current))
+      if (details.operation === 'stream') progressView.rememberStream(p);
+      if (!progressView.showStream(current))
         setProgress(p.phase, p.done, p.total, ['queued', 'running'].includes(current.state), p);
       var showingResult = evidence.showTask(current, canUseStreamBuiltinLayout(), fastPreparationBlocks(current));
       if (showingResult && !awaitingSelection(current)) $('fl-execution').hidden = false;
@@ -2448,7 +2196,7 @@
     function resetEventLog() {
       cursor = 0; fastFirmwareTables.clear();
       loaderLinkSpeed = null;
-      streamProgress = {};
+      progressView.resetTask();
       evidence.reset();
     }
     async function loadEvents(selected, seq, current) {
@@ -2462,7 +2210,7 @@
           if (!currentTrace()) return;
           evidence.startPage(!!result.truncated_before);
           (result.events || []).forEach(function (event) {
-            if (current.flash?.operation === 'stream' && !task.progress?.stream && event.event === 'progress') rememberStreamProgress(event);
+            if (current.flash?.operation === 'stream' && !task.progress?.stream && event.event === 'progress') progressView.rememberStream(event);
             if (event.event === 'firmware-skipped') fastFirmwareTables.add(event.partition);
             var speed = event.event === 'usb-link' && Number.isInteger(event.usb_link_speed) && usbSpeeds[event.usb_link_speed];
             if (speed) loaderLinkSpeed = event.usb_link_speed;
@@ -2473,8 +2221,8 @@
           cursor = next;
         } while (result.has_more);
         if (current.flash?.operation === 'stream') {
-          rememberStreamProgress(task.progress);
-          renderStreamProgress(task);
+          progressView.rememberStream(task.progress);
+          progressView.showStream(task);
         }
         evidence.flush(); updateControls();
       } catch (error) {
@@ -2899,7 +2647,7 @@
       automaticDownloadIdentity = identity;
       if (!downloadRequest || downloadRequest.identity !== identity) downloadRequest = { identity: identity, id: id() };
       downloadRetry = false; busy = true; uploading = true; updateControls(); status('');
-      setImageTransfer(translate('正在提交镜像下载任务…'));
+      progressView.setTransfer(translate('正在提交镜像下载任务…'));
       try {
         var payload = Object.assign(imageScope(selected), {
           url: url, sha256: sha, request_id: downloadRequest.id, client_id: options.clientId || '' });
@@ -2938,7 +2686,7 @@
           operation.controller.signal.throwIfAborted();
           operation.sealing = false; updateControls();
           var label = translate('上传镜像文件') + ' · ' + file.name;
-          if (same(selected, seq)) setImageTransfer(label, 0, file.size);
+          if (same(selected, seq)) progressView.setTransfer(label, 0, file.size);
           var artifact = null, sealed = false;
           try {
             var staging = Object.assign({}, binding, { name: file.name, size: file.size });
@@ -2957,11 +2705,11 @@
               operation.controller.signal.throwIfAborted();
               offset += chunk.length;
               if (appended.received !== offset) throw new Error('暂存偏移不匹配');
-              if (same(selected, seq)) setImageTransfer(label, offset, file.size);
+              if (same(selected, seq)) progressView.setTransfer(label, offset, file.size);
             }
             operation.controller.signal.throwIfAborted();
             operation.sealing = true; updateControls();
-            if (same(selected, seq)) setImageTransfer(translate('正在校验镜像') + ' · ' + file.name, file.size, file.size);
+            if (same(selected, seq)) progressView.setTransfer(translate('正在校验镜像') + ' · ' + file.name, file.size, file.size);
             var sealedResult = await client.request('/api/artifact-seal', Object.assign({}, binding, { id: artifact.id, prepare_image: flow === 'normal' }));
             var completed = sealedResult.artifact; completed.preparation_task = sealedResult.preparation_task;
             if (completed.size !== file.size || !/^[a-f0-9]{64}$/.test(completed.sha256)) throw new Error('暂存文件校验失败');

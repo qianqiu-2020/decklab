@@ -764,3 +764,304 @@
     }
     Object.assign(global, { DeckLabFlashEvidence: { mount, mountReview, mountReadout, mountSelectors, mountPartitions } });
 })(window);
+
+"use strict";
+/* Read-only projections of a flash task, its archive stream and its preparation stages. */
+(function (browser) {
+    'use strict';
+    const { h, render, Fragment } = browser.preact;
+    const translate = (label) => browser.DeckLabI18n?.translate(label) ?? label;
+    const mib = 1024 ** 2;
+    const phaseLabels = {
+        'checking-upload': '核对上传文件 SHA-256', 'checking-image-sha256': '核对镜像 SHA-256',
+        'expanding-image': '解压镜像（压缩包读取）', 'checking-payloads': '核对包内载荷', 'checking-layout': '核对现场布局',
+        'reading-payload-metadata': '读取分区文件系统信息', 'reading-nor': '读取整片 NOR', 'checking-nor-baseline': '检查备份后板上内容是否变化',
+        'checking-image': '核对写入计划与载荷', verifying: '回读校验', 'verifying-nor': '回读整片 NOR 并校验',
+        'verifying-system': '回读所选系统盘分区', writing: '整体写入', resetting: '刷写完成，正在复位', 'preparing-loader': '加载临时刷机器',
+        prepare: '准备临时刷机器', calibrating: '实测刷写参数', 'awaiting-selection': '等候核对写入范围', 'writing-nor': '写入 NOR',
+        'streaming-image': '压缩包读取', 'reading-zip-directory': '读取 ZIP 目录', 'reading-archive-checksum': '读取镜像摘要',
+        'writing-gpt': '写入系统盘分区表', 'image-ready': '镜像已准备', 'ramboot-identify': '核对板型与内存', 'ramboot-prepare': '准备临时内存镜像',
+        'ramboot-transfer': '传送并核验内存载荷', 'ramboot-handoff': '交接给临时系统', 'reading-system-layout': '读取系统盘分区表',
+        'reading-system-metadata': '读取系统盘版本信息',
+    };
+    const stepLabels = {
+        pending: '等待', running: '进行中', completed: '完成', skipped: '无需执行', failed: '未完成',
+    };
+    function norSeconds(bytes) {
+        // K3 erase time is approximately 50 ms per 4 KiB sector, plus transfer and write.
+        return 1 + Math.ceil(bytes / 4096) * .05 + bytes / mib;
+    }
+    function duration(value) {
+        const seconds = Math.ceil(value), minutes = Math.floor(seconds / 60), rest = seconds % 60;
+        return minutes ? minutes + ' ' + translate('分钟') + (rest ? ' ' + rest + ' ' + translate('秒') : '')
+            : seconds + ' ' + translate('秒');
+    }
+    function roundedDuration(seconds) {
+        return seconds < 60 ? seconds + ' ' + translate('秒') : Math.ceil(seconds / 60) + ' ' + translate('分钟');
+    }
+    function stagesOf(plan) {
+        const tables = (plan.catalogue || []).filter(t => t.selected);
+        const gpt = tables.some(t => t.format === 'gpt'), norOnly = !gpt && tables.some(t => t.format === 'mtd');
+        const stages = (plan.writes || []).map(write => {
+            const layout = plan.storage_layouts?.find(s => s.id === write.storage && (!s.component || s.component === write.component));
+            const disk = layout?.physical_device || plan.physical_storage || plan.target_storage;
+            const nor = write.component !== 'OS' && (write.component === 'Firmware' || write.storage === 'NOR'
+                || write.target === 'mtd' || layout?.capacity_source === 'spacemit-ram-v1' || norOnly);
+            const system = write.component === 'OS' || disk || write.target === 'gpt' || gpt || /^(nvme|scsi|mmc|usb):\d+$/.test(write.storage || '');
+            return { medium: nor ? 'nor' : system ? 'disk' : '', disk, storage: write.storage, component: write.component || '',
+                name: write.partition || write.target, target: write.target, layout: write.kind === 'layout', size: write.size || 0,
+                seconds: write.kind === 'layout' ? 2 : norSeconds(write.write_size || write.size || 0) };
+        });
+        if (!plan.skip_ec && plan.ec?.state === 'selected')
+            stages.unshift({ medium: 'ec', name: 'EC', seconds: 20, size: 0 });
+        return stages;
+    }
+    function remaining(sample, done, total, now) {
+        if (!sample || now - sample.time < 3000 || done <= sample.done || total <= done)
+            return '';
+        return ' · ' + translate('预计剩余') + ' ' + roundedDuration(Math.ceil((total - done) * (now - sample.time) / (1000 * (done - sample.done))));
+    }
+    function sampleFor(last, phase, done, total, time) {
+        return !last || last.phase !== phase || done < last.done || total !== last.total ? { phase, done, total, time } : last;
+    }
+    function writeTiming(task, report, now, device, timing) {
+        const stages = stagesOf(task.flash?.plan || {});
+        const index = stages.findIndex(step => step.medium === 'ec' ? report.storage === 'EC' && report.partition === 'EC'
+            : step.component === (report.component || '') && (step.name === report.partition || step.target === report.partition)
+                && (step.storage === report.storage || report.storage === 'active'));
+        if (index < 0)
+            return;
+        if (timing.index !== index) {
+            timing.index = index;
+            timing.started = now;
+            timing.count = -1;
+        }
+        const step = stages[index];
+        const elapsed = Math.max(0, now - (report.step_started_ms || timing.started)) / 1000;
+        const size = report.partition_total || step.size, done = Number(report.partition_done) || 0;
+        const confirmed = size > 0 && done >= size, firmware = step.medium === 'ec' || step.medium === 'nor';
+        const measured = report.bytes_per_second || 0;
+        if (step.medium === 'disk' && done !== timing.count && elapsed >= 2 && done >= mib && measured > 0) {
+            timing.count = done;
+            const key = step.disk || step.storage || '', last = timing.rates.get(key);
+            timing.rates.set(key, last ? (last + measured) / 2 : measured);
+        }
+        function estimate(stage, left) {
+            if (stage.medium !== 'disk' || stage.layout)
+                return stage.seconds;
+            const measured = timing.rates.get(stage.disk || stage.storage || '');
+            const link = device.link;
+            let rate = measured || (link && link >= 4 ? 100 : link && link < 3 ? 1 : 24) * mib;
+            const calibrated = device.configuration?.tuning?.write_bps || 0;
+            if (!measured && calibrated > 0 && stage.disk && device.configuration?.system_disk === stage.disk)
+                rate = Math.min(rate, calibrated);
+            return left / rate;
+        }
+        const overdue = firmware && !confirmed && elapsed >= step.seconds;
+        const rest = stages.slice(index);
+        let eta = '';
+        if (!overdue && rest.every(stage => stage.medium)) {
+            const current = confirmed ? 0 : firmware ? step.seconds - elapsed : estimate(step, Math.max(0, size - done));
+            const seconds = rest.slice(1).reduce((sum, stage) => sum + estimate(stage, stage.size), current);
+            if (seconds > 0)
+                eta = ' · ' + translate('预计剩余写入时间') + ' ' + duration(seconds);
+        }
+        return { stages, index, elapsed, confirmed, firmware, overdue, eta };
+    }
+    function FirmwareSteps({ estimate }) {
+        return h(Fragment, null, estimate.stages.map((stage, i) => {
+            if (stage.medium !== 'ec' && (stage.medium !== 'nor' || stage.layout))
+                return null;
+            const state = i < estimate.index || (i === estimate.index && estimate.confirmed) ? 'completed' : i === estimate.index ? 'running' : 'pending';
+            const name = stage.name || stage.target;
+            return h('li', { key: i, 'data-state': state, 'aria-current': state === 'running' ? 'step' : undefined,
+                'aria-label': name + ' · ' + translate({ completed: '已完成', running: '进行中', pending: '等待开始' }[state]) }, name);
+        }));
+    }
+    function Partition({ meter }) {
+        return h(Fragment, null, h('div', { class: 'fl-progress-heading' }, h('strong', { id: 'fl-write-target' }, meter.title), h('span', { id: 'fl-write-count' }, meter.count)), h('progress', { id: 'fl-partition-progress', max: meter.max, value: meter.value, 'aria-label': '当前分区写入进度',
+            'aria-valuetext': meter.title + ' · ' + meter.count }));
+    }
+    function archiveMeter(part, format) {
+        const size = Math.max(0, part?.total || 0), done = part?.done || 0;
+        const count = !part ? translate('等待开始') : size || done
+            ? format(done) + (size ? ' / ' + format(size) + ' · ' + Math.floor(Math.min(done, size) / size * 100) + '%' : '')
+            : translate('进行中');
+        return { max: size || 1, value: size ? Math.min(done, size) : part ? undefined : 0, count };
+    }
+    function Stream({ counters, format, now }) {
+        const write = counters.write;
+        const writeSize = write?.total || 0, written = write?.done || 0;
+        const name = write?.phase === 'writing-gpt' ? translate('写入系统盘分区表')
+            : translate(write?.phase === 'writing-nor' ? '写入 NOR' : '当前分区写入') + (write?.partition ? ' · ' + write.partition : '');
+        let rateText = '';
+        if (write && writeSize > 0 && written < writeSize) {
+            if (write.phase === 'writing-nor') {
+                const elapsed = write.step_started_ms ? Math.max(0, now - write.step_started_ms) / 1000 : 0;
+                const left = norSeconds(writeSize) - elapsed;
+                rateText = translate('擦除并写入') + ' · ' + translate('已用') + ' ' + duration(elapsed) + ' · '
+                    + (left > 0 ? translate('本分区预计剩余') + ' ' + duration(left) : translate('等待板卡确认'));
+            }
+            else {
+                const rate = write.bytes_per_second || 0;
+                const left = rate > 0 ? Math.ceil((writeSize - written) / rate) : 0;
+                rateText = left ? translate('平均写入速率') + ' ' + format(rate) + '/s · ' + translate('本分区预计剩余') + ' ' + roundedDuration(left)
+                    : translate('测速中…');
+            }
+        }
+        return h(Fragment, null, ['read', 'write'].map(kind => {
+            const meter = archiveMeter(counters[kind], format), id = 'fl-stream-' + kind;
+            return h(Fragment, { key: kind }, h('div', { class: 'fl-progress-heading' }, h('strong', { id: kind === 'write' ? id + '-title' : undefined }, kind === 'write' ? name : translate('压缩包读取')), h('span', { id: id + '-count' }, meter.count)), h('progress', { id: id + '-bar', max: meter.max, value: meter.value, 'aria-label': kind === 'read' ? '压缩包读取进度' : '当前分区写入进度' }));
+        }), h('span', { id: 'fl-stream-write-rate', class: 'fl-hint', hidden: !rateText }, rateText));
+    }
+    function stageProgress(model, names, box, bar, labelNode, title, compact = false) {
+        let pending = 0, completed = 0;
+        const now = Date.now() / 1000;
+        const rows = (model.stages || []).map((step, index) => {
+            let elapsed = Number(step.elapsed_seconds) || 0, estimate = Number(step.estimated_seconds) || 0;
+            if (step.state === 'running' && model.active)
+                elapsed += Math.max(0, now - model.updated);
+            // A quiet hashing/layout stage can outlive its initial estimate.
+            if (step.state === 'running')
+                estimate = Math.max(estimate, elapsed * 1.25);
+            pending += step.state === 'pending' ? estimate : step.state === 'running' ? Math.max(1, estimate - elapsed) : 0;
+            completed += ['completed', 'skipped'].includes(step.state) ? estimate : step.state === 'running' ? Math.min(elapsed, estimate * .98) : 0;
+            const name = translate(names[step.phase] || step.phase), state = translate(stepLabels[step.state] || step.state);
+            return h('li', { key: index, 'data-state': step.state, 'aria-label': compact ? name + ' · ' + state : undefined,
+                'aria-current': compact && step.state === 'running' ? 'step' : undefined }, name + (compact ? '' : ' · ' + state + (step.state === 'completed' ? ' · ' + Math.ceil(elapsed) + ' ' + translate('秒') : '')));
+        });
+        render(h(Fragment, null, rows), box);
+        const percent = model.state === 'completed' ? 100 : Math.min(99, Math.floor(100 * completed / Math.max(1, completed + pending)));
+        bar.value = percent;
+        labelNode.textContent = translate(title) + ' · ' + percent + '%' + (model.active ? ' · '
+            + translate(model.sample_count ? '预计剩余' : '初步估算剩余') + ' ' + roundedDuration(Math.ceil(pending)) : '');
+    }
+    function mountProgress(byId, format) {
+        let sample = null, transfer = null, timing;
+        let counters = {};
+        const progress = (id) => byId(id);
+        const streamBox = byId('fl-stream-progress'), partition = byId('fl-write-partition'), steps = byId('fl-firmware-steps');
+        // Each component owns the children of its original host. The execution
+        // heading and durable result receipts still belong to the surrounding flow.
+        function setTransfer(label, done = 0, total = 0) {
+            done = Math.max(0, Number(done) || 0);
+            total = Math.max(0, Number(total) || 0);
+            const bar = progress('fl-image-transfer-progress'), now = Date.now();
+            bar.max = total || 1;
+            if (total)
+                bar.value = Math.min(done, total);
+            else
+                bar.removeAttribute('value');
+            transfer = sampleFor(transfer, label, done, total, now);
+            byId('fl-image-transfer-text').textContent = label
+                + (total ? ' · ' + format(done) + ' / ' + format(total) + ' · ' + Math.floor(100 * Math.min(done, total) / total) + '%'
+                    : done ? ' · ' + format(done) : '') + remaining(transfer, done, total, now);
+        }
+        function setPreview(preview, label) {
+            const list = byId('fl-preview-stages'), overall = byId('fl-preview-overall');
+            overall.hidden = !preview.calculating;
+            if (!preview.calculating) {
+                render(null, list);
+                return;
+            }
+            byId('fl-execution').hidden = true;
+            byId('fl-preview-phase').textContent = label;
+            const model = preview.model, bar = progress('fl-overall-bar'), text = byId('fl-overall-text');
+            byId('fl-stage-timing').hidden = !model?.active;
+            if (model?.active)
+                stageProgress(model, phaseLabels, list, bar, text, '整体预览进度');
+            else {
+                render(null, list);
+                text.textContent = '';
+                bar.removeAttribute('value');
+            }
+        }
+        function setPhase(title, phase, done, total, active, report, task, device, preview) {
+            done = Math.max(0, Number(done) || 0);
+            total = Math.max(0, Number(total) || 0);
+            streamBox.hidden = true;
+            const bar = progress('fl-progress');
+            bar.hidden = phase === 'awaiting-selection';
+            byId('fl-execution').hidden = !phase || bar.hidden;
+            bar.max = Math.max(1, total);
+            if (active && !total && !bar.hidden)
+                bar.removeAttribute('value');
+            else
+                bar.value = total ? Math.min(done, total) : 0;
+            const counts = total ? (['prepare', 'preparing-loader', 'calibrating'].includes(phase)
+                ? done + ' / ' + total + ' ' + translate('步骤') : format(done) + ' / ' + format(total)) : done ? format(done) : '';
+            let label = translate(phaseLabels[phase] || phase || '尚未开始') + (counts ? ' · ' + counts : '')
+                + (total ? ' · ' + Math.floor(Math.min(done, total) / total * 100) + '%' : '');
+            const now = Date.now();
+            sample = active ? sampleFor(sample, phase, done, total, now) : null;
+            if (active && phase !== 'writing')
+                label += remaining(sample, done, total, now);
+            let estimate;
+            if (active && phase === 'writing' && task) {
+                if (timing?.id !== task.id)
+                    timing = { id: task.id, rates: new Map(), index: -1, started: now, count: -1 };
+                estimate = writeTiming(task, report || {}, now, device, timing);
+                if (estimate)
+                    label += estimate.eta;
+            }
+            let meter;
+            if (estimate?.firmware) {
+                const step = estimate.stages[estimate.index];
+                const action = step.medium === 'ec' ? '更新固件' : step.layout ? '准备 NOR 分区映射' : '擦除并写入';
+                const detail = estimate.confirmed ? translate('写入已确认') : translate(action) + ' · ' + translate('已用') + ' ' + duration(estimate.elapsed)
+                    + ' · ' + (estimate.overdue ? translate('等待板卡确认') : translate('预计') + ' ' + duration(step.seconds));
+                meter = { title: step.medium === 'ec' ? 'EC' : 'NOR · ' + report?.partition, count: detail, max: 1,
+                    value: estimate.overdue ? undefined : estimate.confirmed ? 1 : Math.min(.95, estimate.elapsed / step.seconds) };
+            }
+            else if (active && phase === 'writing' && report?.partition && report.partition_total && report.partition_total > 0) {
+                const size = report.partition_total, current = report.partition_done || 0, speed = report.bytes_per_second || 0;
+                meter = { title: [report.component || report.storage, report.partition].filter(Boolean).join(' · '),
+                    count: format(current) + ' / ' + format(size) + ' · ' + Math.floor(100 * current / size) + '% · '
+                        + (speed > 0 ? translate('平均写入速率') + ' ' + format(speed) + '/s' : translate('测速中…')), max: size, value: current };
+            }
+            partition.hidden = !meter;
+            if (meter) {
+                partition.dataset.estimated = String(!!estimate?.firmware && !estimate.confirmed);
+                partition.title = translate(estimate?.firmware ? '按预计耗时显示，完成以板卡应答为准' : '按展开载荷字节计算');
+                render(h(Partition, { meter }), partition);
+            }
+            steps.hidden = !estimate?.firmware;
+            if (estimate?.firmware)
+                render(h(FirmwareSteps, { estimate }), steps);
+            byId('fl-execution-title').textContent = translate(title);
+            byId('fl-progress-text').textContent = label;
+            bar.setAttribute('aria-valuetext', label);
+            setPreview(preview, label);
+        }
+        function rememberStream(report) {
+            if (!report)
+                return;
+            if (report.stream) {
+                counters = { ...report.stream };
+                return;
+            }
+            const done = report.done ?? 0;
+            if (!Number.isSafeInteger(done) || done < 0)
+                return;
+            if (report.phase === 'streaming-image' && (!counters.read || done >= (counters.read.done || 0)))
+                counters.read = { ...report, done };
+            else if (report.phase === 'writing-gpt' || (['writing', 'writing-nor'].includes(report.phase || '') && report.partition)) {
+                counters.write = { ...report, done };
+            }
+        }
+        function showStream(task) {
+            if (task?.flash?.operation !== 'stream' || !['queued', 'running'].includes(task.state)
+                || !['streaming-image', 'writing-gpt', 'writing', 'writing-nor'].includes(task.progress?.phase || ''))
+                return false;
+            byId('fl-execution').hidden = false;
+            byId('fl-progress').hidden = partition.hidden = steps.hidden = true;
+            streamBox.hidden = false;
+            byId('fl-progress-text').textContent = translate(counters.write ? '边读边写' : '读取压缩包并准备写入');
+            render(h(Stream, { counters, format, now: Date.now() }), streamBox);
+            return true;
+        }
+        return { setPhase, setTransfer, stageProgress, rememberStream, showStream,
+            resetTransfer() { transfer = null; }, resetTask() { counters = {}; sample = null; timing = undefined; } };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { mountProgress });
+})(window);
