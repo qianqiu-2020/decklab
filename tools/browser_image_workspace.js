@@ -61,14 +61,14 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
       {storage:'scsi:0',component:'OS',partition:'rootfs',offset:269484032,capacity:48000000000,size:12000000000}]}});}
  throw new Error('unexpected mutation '+url.pathname);
  }catch(e){errors.push(e.stack);res.statusCode=500;json({error:e.message});}});return;}
- if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css"><body><p>SIMULATED · 模拟目录、镜像与板卡，无硬件操作</p>'+dialogs+['tasks','image-store','image-workspaces','flashing'].map(n=>'<script src="/static/'+n+'.js"></script>').join('')+'<script>var $=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";var store=DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt}),workspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});window.ui=DeckLabFlashing.create({byId:$,fetch:fetch,formatBytes:fmt,openImageStore:(choose,picker)=>store.open(choose,picker),openImageWorkspace:(artifact,choose,settings)=>workspace.open(artifact,choose,settings)});ui.open();</script></body></html>');}
+ if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css"><body><p>SIMULATED · 模拟目录、镜像与板卡，无硬件操作</p>'+dialogs+'<script src="/vendor/preact/preact.umd.js"></script>'+['tasks','image-store','image-workspaces','flash-evidence','flashing'].map(n=>'<script src="/static/'+n+'.js"></script>').join('')+'<script>var $=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";var store=DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt}),workspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});window.ui=DeckLabFlashing.create({byId:$,fetch:fetch,formatBytes:fmt,openImageStore:(choose,picker)=>store.open(choose,picker),openImageWorkspace:(artifact,choose,settings)=>workspace.open(artifact,choose,settings)});ui.open();</script></body></html>');}
  if(url.pathname==='/api/flash-discover')return json({targets:scopedTargetOffline?[]:[target]});
  if(url.pathname==='/api/flash-capabilities')return json({supported:false});
  if(url.pathname==='/api/hardware')return json({actions:['enter-download'],wiring:{revision:'simulated-wiring'}});
  if(url.pathname==='/api/tasks')return json({tasks:[]});
  if(url.pathname==='/api/flash-events')return json({events:[],next_after:0});
  if(url.pathname==='/api/image-catalog')return json({entries:[osImage,firmware],sources:[{id:'public'}]});
- if(/^\/(?:static|vendor\/ace)\/[a-z_-]+\.(js|css)$/.test(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
+ if(url.pathname==='/vendor/preact/preact.umd.js'||/^\/(?:static|vendor\/ace)\/[a-z_-]+\.(js|css)$/.test(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
  res.statusCode=404;res.end();
 });
 let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
@@ -118,11 +118,14 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await evaluate('document.querySelector("#fl-directory").click();document.querySelector("#iw-directory").value="/data/simulated";document.querySelector("#iw-browse").click()');
  await wait('document.querySelector("#iw-directories").textContent.includes("Debian-local.tar.gz")');
  assert.equal(await evaluate('document.querySelector("#iw-title").textContent'),'从控制机导入镜像');
- await evaluate('[...document.querySelectorAll("#iw-directories button")].find(b=>b.textContent==="Debian-local.tar.gz").click()');
- assert.equal(await evaluate('document.querySelector("#iw-directory").value'),'/data/simulated/Debian-local.tar.gz');
- await evaluate('document.querySelector("#iw-import").click()');
+ await evaluate('document.querySelector("#iw-directories .iw-directory-archive[title=\'/data/simulated/Debian-local.tar.gz\']").click()');
  await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="archive-fixture"');
- await evaluate('document.querySelector("#fl-directory").click();document.querySelector("#iw-directory").value="/data/simulated";document.querySelector("#iw-browse").click()');await wait('document.querySelector("#iw-directories").textContent.includes("manual-directory/")');await evaluate('[...document.querySelectorAll("#iw-directories button")].find(b=>b.textContent==="manual-directory/").click()');await wait('document.querySelector("#iw-directory").value==="/data/simulated/manual-directory"');await evaluate('document.querySelector("#iw-import").click()');await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="directory-fixture"');
+ await evaluate('document.querySelector("#fl-directory").click();document.querySelector("#iw-directory").value="/data/simulated";document.querySelector("#iw-browse").click()');
+ await wait('document.querySelector("#iw-directories .iw-directory-folder")?.title==="/data/simulated/manual-directory"');
+ await evaluate('document.querySelector("#iw-directories .iw-directory-folder").click()');
+ await wait('document.querySelector("#iw-directories .iw-directory-head span").title==="/data/simulated/manual-directory"');
+ await evaluate('document.querySelector("#iw-directories .iw-use-directory").click()');
+ await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="directory-fixture"');
  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});assert.equal(await evaluate('document.querySelector("#flash-dialog").scrollWidth<=document.querySelector("#flash-dialog").clientWidth+1'),true);await shot('mobile-pair-simulated');
  await evaluate('document.querySelector("#fl-workspace").click()');
  await wait('document.querySelector("#iw-files button") !== null');
@@ -143,7 +146,6 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await evaluate('document.querySelector("#fl-fast-store").click()');
  await wait('[...document.querySelectorAll("#is-list button")].some(b=>b.textContent==="填入 URL")');
  assert.equal(await evaluate('document.querySelector("#is-list").textContent.includes("Firmware")'),true);
- assert.equal(await evaluate('[...document.querySelectorAll("#is-list button")].some(b=>b.textContent==="下载并选用固件")'),true);
  await evaluate('[...document.querySelectorAll("#is-list button")].find(b=>b.textContent==="填入 URL").click()');
  await wait('!document.querySelector("#image-store-dialog").open&&document.querySelector("#fl-fast-url").value==="https://images.example/os.tar.gz"');
  assert.equal(downloads.length,2);
@@ -161,6 +163,9 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await shot('device-first-simulated');
  shortcutTest=true;
  await evaluate('$("fl-prepare-board").click();$("fl-prepare-board").click()');
+ await wait('$("fl-prepare-board").checkVisibility() && !$("fl-prepare-board").disabled && $("fl-prepare-board").textContent.startsWith("读取设备存储")');
+ assert.deepEqual(shortcutTasks,['hardware-enter-download']);
+ await evaluate('$("fl-prepare-board").click()');
  await wait('$("fl-read-status").checkVisibility() && !$("fl-cache").disabled');
  assert.equal(await evaluate('$("fl-reenter-dialog").open'),false);
  assert.equal(await evaluate('$("fl-prepare-board").checkVisibility()'),false);
