@@ -324,6 +324,28 @@ class PackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'links or special'):
                 flash_notice_files(root)
 
+    def test_native_terminal_package_omits_node_scripts_and_dependency(self):
+        def stage_worker_fixture(_bundle, destination, _platform):
+            destination.mkdir()
+            (destination / 'source.json').write_text('{}')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = self.prepare_runtime_fixture(root)
+            with mock.patch('tools.build_deb.stage_worker', side_effect=stage_worker_fixture), \
+                    mock.patch.object(mcp_builder, 'notice_module'):
+                package = build(root / 'dist', '1.7.5~local1', runtime=runtime,
+                                terminal_worker=root / 'native', local_fast=True)
+            extracted = root / 'extract'
+            subprocess.run(['dpkg-deb', '--extract', str(package), str(extracted)], check=True)
+            dependencies = subprocess.check_output(['dpkg-deb', '--field', str(package), 'Depends'], text=True)
+            code = extracted / 'usr/lib/decklab'
+            self.assertNotIn('nodejs', dependencies)
+            self.assertFalse((code / 'decklab_core/terminal_worker.js').exists())
+            self.assertFalse((code / 'decklab_core/terminal_snapshot.js').exists())
+            self.assertTrue((code / 'terminal-worker/source.json').is_file())
+            self.assertTrue((code / 'vendor/xterm.js').is_file())
+
     def test_collector_build_id_ignores_control_but_tracks_collector(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -343,6 +365,11 @@ class PackageTests(unittest.TestCase):
             worker_manifest.write_text('first terminal worker')
             first_worker = collector_build_id(root, terminal_worker_manifest=worker_manifest)
             self.assertNotEqual(first_worker, original)
+            node_worker = root / 'decklab_core/terminal_worker.js'
+            node_worker.write_text('legacy terminal worker')
+            self.assertNotEqual(collector_build_id(root), original)
+            self.assertEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
+            node_worker.unlink()
             worker_manifest.write_text('second terminal worker')
             self.assertNotEqual(collector_build_id(root, terminal_worker_manifest=worker_manifest), first_worker)
             for name in ('fleet_web.py', 'fleet_node.py', 'fleet_defaults.py', 'fleet_node_execution.py', 'native_mcp.py'):

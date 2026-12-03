@@ -34,6 +34,7 @@ TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
 
 WEB_AGENT_MODULES = frozenset({'device_agent.py', 'device_agent_chats.py', 'visual_suites.py',
                                'visual_login.py', 'visual_fixtures.py', 'visual_frames.py'})
+NODE_TERMINAL_SCRIPTS = ('decklab_core/terminal_worker.js', 'decklab_core/terminal_snapshot.js')
 
 
 def agent_build_id(docker_group, root=ROOT):
@@ -59,11 +60,11 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None):
     sources = [path for path in (root / 'decklab_core').glob('*.py')
                if path.name not in excluded]
     sources.append(root / 'packaging/decklab-collector.service')
-    for source in (root / 'decklab_core/terminal_worker.js', root / 'decklab_core/terminal_snapshot.js',
-                   root / 'static/serial-progress.js', root / 'static/root-ssh-policy.sh'):
-        if source.is_file():
-            sources.append(source)
-    sources.extend((root / 'vendor/terminal').glob('*.js'))
+    terminal_sources = ('static/serial-progress.js', 'static/root-ssh-policy.sh')
+    if terminal_worker_manifest is None:
+        terminal_sources += NODE_TERMINAL_SCRIPTS
+        sources.extend((root / 'vendor/terminal').glob('*.js'))
+    sources.extend(root / name for name in terminal_sources if (root / name).is_file())
     # The collector imports these pinned pure-Python protocol implementations.
     sources.extend((root / 'vendor/python').glob('*.whl'))
     # The station worker owns hardware operations and board-lease decisions.
@@ -311,7 +312,10 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         for name in ('decklab_core', 'static', 'vendor'):
             for path in (ROOT / name).rglob('*'):
                 if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc':
-                    put(path.relative_to(ROOT), 'usr/lib/decklab/' + str(path.relative_to(ROOT)))
+                    relative = path.relative_to(ROOT).as_posix()
+                    if worker_manifest is not None and relative in NODE_TERMINAL_SCRIPTS:
+                        continue
+                    put(relative, 'usr/lib/decklab/' + relative)
         if visual_cases is not None:
             from decklab_core.visual_suites import load_catalogue
             put(Path(visual_cases).resolve(), 'usr/lib/decklab/visual-cases.json')
