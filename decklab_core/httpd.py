@@ -8,6 +8,8 @@ import threading
 class _BoundedMixIn:
     daemon_threads = True
     max_workers = 64
+    # Queue bursts of local proxy connections while workers are being scheduled.
+    request_queue_size = max_workers
     request_timeout = 20.0
 
     def _init_workers(self):
