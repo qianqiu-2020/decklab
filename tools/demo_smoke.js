@@ -109,6 +109,11 @@ async function until(check, description) {
   }
   await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'device list');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  if (process.argv.includes('--share-only')) {
+    await require('./browser_share')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (process.argv.includes('--titanx-setup-only')) {
     await require('./browser_titanx_setup')({evaluate, rpc, until});
     assert.deepEqual(errors, []);
