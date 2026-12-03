@@ -27,6 +27,9 @@
 #if FileExists(BundleDir + "\titanx\edge.exe")
   #define BundledTitanX
 #endif
+#if !FileExists(BundleDir + "\_internal\PIL\_avif.cp312-win_amd64.pyd")
+  #define RetirePillowAvif
+#endif
 
 #ifndef RetirementTransactionSource
   #define RetirementTransactionSource "windows-upgrade-transaction.ps1"
@@ -305,6 +308,9 @@ begin
       ExpandConstant('{tmp}\windows-upgrade-transaction.ps1') + '" -Phase ' + Phase +
       ' -InstallDir "' + RetirementRoot + '" -Scope "' +
       ExpandConstant('{tmp}\windows-retirement-scope.json') + '" -ExpectedManifestSHA256 {#RetirementManifest}' +
+#ifdef RetirePillowAvif
+      ' -RetirePillowAvif' +
+#endif
       ' -FailureNote "' + Note + '"', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     begin
       Result := 'DeckLab could not finish ' + Phase + ' for the previous package files.';

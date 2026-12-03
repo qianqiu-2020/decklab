@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$InstallDir,
     [Parameter(Mandatory)][string]$Scope,
     [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ExpectedManifestSHA256,
-    [string]$FailureNote
+    [string]$FailureNote,
+    [switch]$RetirePillowAvif
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -Path (Join-Path $PSScriptRoot 'windows-transaction-file.cs')
@@ -14,6 +15,7 @@ $journal = Join-Path $root '.decklab-retirement-7f0a36e6'
 $planFile = Join-Path $journal 'plan.json'
 $commitFile = Join-Path $journal 'accepted.json'
 $packageManifest = Join-Path $root 'bundle-manifest.json'
+$pillowAvif = '_internal/PIL/_avif.cp312-win_amd64.pyd'
 
 function Hash-Bytes([byte[]]$Data) {
     $provider = [Security.Cryptography.SHA256]::Create()
@@ -52,9 +54,9 @@ $allow = Read-Object $Scope
 if ($allow.schema -ne 1 -or $null -eq $allow.files) { throw 'Invalid installer retirement scope' }
 $approved = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([StringComparer]::Ordinal)
 foreach ($entry in $allow.files.PSObject.Properties) {
-    if ($entry.Name -cnotmatch '^(?:_internal/(?:decklab_[a-z0-9_]+|decklab_core/[A-Za-z0-9_]+|Cryptodome/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+)[.]pyi?|third-party/native-source/(?:[A-Za-z0-9_+.-]+/)*[A-Za-z0-9_+.-]+)$' -or
+    if (($entry.Name -cne $pillowAvif -and $entry.Name -cnotmatch '^(?:_internal/(?:decklab_[a-z0-9_]+|decklab_core/[A-Za-z0-9_]+|Cryptodome/(?:[A-Za-z0-9_]+/)*[A-Za-z0-9_]+)[.]pyi?|third-party/native-source/(?:[A-Za-z0-9_+.-]+/)*[A-Za-z0-9_+.-]+)$') -or
         $entry.Name -match '(?:^|/)[.]{1,2}(?:/|$)' -or
-        ($entry.Value -cne '' -and $entry.Value -cnotmatch '^[a-f0-9]{64}$')) {
+        (($entry.Name -ceq $pillowAvif -or $entry.Value -cne '') -and $entry.Value -cnotmatch '^[a-f0-9]{64}$')) {
         throw 'Invalid installer retirement member'
     }
     $approved.Add($entry.Name, [string]$entry.Value)
@@ -94,6 +96,10 @@ function Get-OwnedFiles([byte[]]$Data) {
     foreach ($entry in $old.files.PSObject.Properties) {
         if (!$approved.ContainsKey($entry.Name)) { continue }
         $digest = [string]$entry.Value.sha256
+        # Some packages still ship this codec. Retire only the known old payload when Setup omits it.
+        if ($entry.Name -ceq $pillowAvif -and (!$RetirePillowAvif -or $approved[$entry.Name] -cne $digest)) {
+            continue
+        }
         if ($digest -cnotmatch '^[a-f0-9]{64}$' -or
             ($approved[$entry.Name] -ne '' -and $approved[$entry.Name] -cne $digest)) {
             throw "Old package checksum outside reviewed scope: $($entry.Name)"
