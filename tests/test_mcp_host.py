@@ -1,5 +1,6 @@
 """MCP worker lifecycle and public single-port access; no real serial devices."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,51 @@ class IsolatedMCPHostTestCase(unittest.TestCase):
 
 
 class MCPHostTests(IsolatedMCPHostTestCase):
+    def test_background_failure_is_shared_by_first_callers(self):
+        release = self.directory / 'finish-startup'
+        program = ('import pathlib,sys,time\n'
+                   'while not pathlib.Path(sys.argv[1]).exists(): time.sleep(.01)\n'
+                   'print("MCP SDK import failed", flush=True)\nsys.exit(23)')
+        host = MCPHost('http://127.0.0.1:9', startup_timeout=8, background_start=True)
+        with mock.patch.object(host, '_native_gateway', return_value=None), mock.patch.object(
+                host, '_command', return_value=[sys.executable, '-c', program, str(release)]) as command, host:
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                target = executor.submit(lambda: host.target)
+                initial_access = executor.submit(host.snapshot)
+                second_target = executor.submit(lambda: host.target)
+                release.touch()
+                self.assertIsNone(target.result(timeout=5))
+                self.assertIsNone(second_target.result(timeout=5))
+                access = initial_access.result(timeout=5)
+            self.assertFalse(access['mcp_enabled'])
+            self.assertIn('依赖加载失败（退出码 23）', access['mcp_error'])
+            self.assertEqual(host.snapshot(), access)
+            command.assert_called_once()
+
+    def test_close_interrupts_initial_readiness_and_reaps_worker(self):
+        spawned = threading.Event()
+        host = MCPHost('http://127.0.0.1:9', startup_timeout=30, background_start=True)
+        with mock.patch.object(host, '_native_gateway', return_value=None), mock.patch.object(
+                host, '_command', return_value=[sys.executable, '-c', 'import time; time.sleep(60)']) as command:
+            # Capture the actual child only after Popen has assigned host.process.
+            original = _WorkerLog.attach
+            def attach(log, stream):
+                spawned.set()
+                return original(log, stream)
+            with mock.patch.object(_WorkerLog, 'attach', attach), host:
+                self.assertTrue(spawned.wait(timeout=4))
+                child = host.process
+                with ThreadPoolExecutor() as executor:
+                    shutdown = executor.submit(host.close)
+                    shutdown.result(timeout=4)
+                self.assertIsNotNone(child.poll())
+                self.assertIsNone(host.target)
+                self.assertFalse(host.snapshot()['mcp_enabled'])
+                self.assertIsNone(host._temporary)
+                self.assertIsNone(host._bridge)
+                self.assertIsNone(host._log)
+                command.assert_called_once()
+
     def test_local_callback_reaches_specific_bind_addresses_and_formats_ipv6(self):
         for address, expected in ((('0.0.0.0', 8898), 'http://127.0.0.1:8898'),
                                   (('127.0.0.2', 9001), 'http://127.0.0.2:9001'),

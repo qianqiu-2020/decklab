@@ -145,7 +145,7 @@ def local_control_url(server):
 
 
 class MCPHost:
-    def __init__(self, control_url, startup_timeout=12):
+    def __init__(self, control_url, startup_timeout=12, *, background_start=False):
         self.control_url = control_url
         self.startup_timeout = startup_timeout
         self.process = None
@@ -159,13 +159,24 @@ class MCPHost:
         self._lock = threading.RLock()
         # Reserve control workers for nested authenticated tool API calls.
         self.requests = threading.BoundedSemaphore(16)
-        self._closed = False
+        self._closed = threading.Event()
+        self._background_start = background_start
+        self._startup_thread = None
         self._retry = False
         self._retry_at = 0
         self.error = '服务端 MCP 尚未启动'
 
     def __enter__(self):
-        self.start()
+        if self._background_start:
+            entered = threading.Event()
+            self._startup_thread = threading.Thread(
+                target=self._start_for_web, args=(entered,), name='mcp-start', daemon=True)
+            self._startup_thread.start()
+            # Publish the host after the worker owns the lifecycle lock. MCP callers
+            # then see the same initial result as synchronous callers.
+            entered.wait()
+        else:
+            self.start()
         return self
 
     def __exit__(self, *_):
@@ -198,12 +209,20 @@ class MCPHost:
                           '--host', '127.0.0.1', '--port', '0', '--ready-file', str(ready),
                           '--parent-pid', str(os.getpid())]
 
+    def _start_for_web(self, entered):
+        with self._lock:
+            entered.set()
+            self._start()
+
     def start(self):
+        if self._startup_thread is not None and self._startup_thread.is_alive():
+            # A concurrent caller shares the initial result, including its failure.
+            return self.snapshot()['mcp_enabled']
         with self._lock:
             return self._start()
 
     def _start(self):
-        if self._closed:
+        if self._closed.is_set():
             return False
         if self.process is not None:
             if self.process.poll() is None and self._target:
@@ -247,11 +266,13 @@ class MCPHost:
                 command = [str(gateway), '--ready-file', str(ready)]
             else:
                 command = self._command(ready)
+            if self._closed.is_set():
+                return False
             self.process = subprocess.Popen(command, **options)
             self._log.attach(self.process.stdout)
             deadline = time.monotonic() + self.startup_timeout
             probe_status = None
-            while time.monotonic() < deadline:
+            while not self._closed.is_set() and time.monotonic() < deadline:
                 code = self.process.poll()
                 if code is not None:
                     self._stop_worker()
@@ -287,7 +308,11 @@ class MCPHost:
                         pass
                     finally:
                         connection.close()
-                time.sleep(.05)
+                self._closed.wait(.05)
+            if self._closed.is_set():
+                return False
+        except ImportError as error:
+            return self._failure('服务端 MCP 依赖加载失败', error)
         except FileNotFoundError as error:
             return self._failure('服务端 MCP 启动程序不存在，请检查安装路径', error)
         except PermissionError as error:
@@ -313,21 +338,23 @@ class MCPHost:
     @property
     def target(self):
         with self._lock:
+            if self._closed.is_set():
+                return None
             if self.process is not None and self.process.poll() is None:
                 return self._target
             if self._target:
                 self._target = None
                 self.error = '服务端 MCP 工作进程已停止；详情见 ' + str(self._log_path)
-            if self._retry and not self._closed and time.monotonic() >= self._retry_at:
+            if self._retry and not self._closed.is_set() and time.monotonic() >= self._retry_at:
                 self._retry_at = time.monotonic() + 10
                 self._start()
             return self._target
 
     def snapshot(self):
-        # Availability checks remain cheap and do not spawn a worker in a GET.
+        # Legacy clients read this once. Return the actual first startup result.
         with self._lock:
             available = bool(self._target and self.process is not None
-                             and self.process.poll() is None and not self._closed)
+                             and self.process.poll() is None and not self._closed.is_set())
             return {'mcp_enabled': available, 'mcp_url': '/mcp',
                     'mcp_error': '' if available else (self.error or '服务端 MCP 工作进程已停止')}
 
@@ -364,7 +391,9 @@ class MCPHost:
             self._temporary = None
 
     def close(self):
+        self._closed.set()
+        if self._startup_thread is not None:
+            self._startup_thread.join()
         with self._lock:
-            self._closed = True
             self._retry = False
             self._stop_worker()

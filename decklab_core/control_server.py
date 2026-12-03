@@ -2028,7 +2028,7 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
             else:
                 from .remote_settings import configure_remote_control
                 configure_remote_control(server, SETTINGS)
-            with MCPHost(local_control_url(server)) as mcp:
+            with MCPHost(local_control_url(server), background_start=True) as mcp:
                 server.mcp_host = mcp
                 signal.signal(signal.SIGTERM,
                     lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
