@@ -379,7 +379,8 @@ test('table choice excludes SD media and binds the selected layout revision to t
   }
   const view=h.get('fl-image-information');
   assert.match(view.textContent,/镜像分区.*包内载荷/);assert.doesNotMatch(view.textContent,/partition_flash/);
-  const field=view.children[0].children.find(x=>x.textContent.includes('刷写分区表')),select=field.children[0];
+  const tablePicker = () => view.children[0].children.find(x=>x.tagName==='label').children.find(x=>x.tagName==='select');
+  const select=tablePicker();
   select.value='1';select.emit('change');
   const r=h.take('/api/image-workspace');
   assert.deepEqual([r.payload.id,r.payload.table_id,r.payload.table,r.payload.path],[fw.id,os.id,'partition_4M.json','partition_nor.json']);
@@ -389,10 +390,36 @@ test('table choice excludes SD media and binds the selected layout revision to t
     layout_version:1,table_choice:{name:'partition_4M.json',destination:'partition_nor.json',original_id:fw.id},
     catalogue:[{name:'partition_nor.json',format:'mtd',selected:true,partitions:[part]}]}}}});
   await drain();
-  const picker=view.children[0].children.find(x=>x.textContent.includes('刷写分区表')).children[0];
+  const picker=tablePicker();
   assert.equal(picker.children[0].textContent,'partition_4M.json');
   picker.value='1';picker.emit('change');assert.equal(h.get('fl-firmware').value,fw.id);
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'||r.url==='/api/image-workspace'),false);
+});
+
+test('a delayed table revision cannot replace the cache selection or report failure on the next board', async () => {
+  for (const failed of [false, true]) {
+    const h = harness(), source = {id:'layout-source', name:'Buildroot.zip'};
+    h.api.open(board);
+    h.take('/api/flash-capabilities').resolve({...capabilities,image_preparation_supported:true});
+    await drain(); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.get('fl-cache').click(); h.chooseImage(source); await drain();
+    const tables = ['partition_universal.json','partition_alt.json'].map((name,i) =>
+      ({name,format:'gpt',selected:i === 0,partitions:[{name:'rootfs'}]}));
+    h.take('/api/image-prepare').resolve({task:{id:'prepared',state:'completed',result:{preparation:{catalogue:tables}}}});
+    await drain();
+    const picker = h.get('fl-image-information').children[0].children.find(n=>n.tagName==='label').children.find(n=>n.tagName==='select');
+    picker.value = '1'; picker.emit('change');
+    const request = h.take('/api/image-workspace');
+    h.api.open({key:'next-board', serial:'SN-2'});
+    h.take('/api/flash-capabilities').resolve(capabilities);
+    await drain(); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    const before = [h.get('fl-artifact').value, h.get('fl-status').textContent];
+    request.resolve(failed ? {error:'obsolete revision'} : {task:{id:'late-revision',state:'completed',
+      result:{artifact:{id:'obsolete-revision',name:'obsolete.directory'}}}});
+    await drain();
+    assert.deepEqual([h.get('fl-artifact').value, h.get('fl-status').textContent],before);
+    assert.equal(h.requests.some(r => ['/api/task-start','/api/flash-selection','/api/flash-plan'].includes(r.url)),false);
+  }
 });
 
 test('readback can be skipped explicitly without cancelling or restarting the original task', async () => {

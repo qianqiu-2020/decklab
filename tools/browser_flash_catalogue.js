@@ -1,0 +1,155 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const primary = {id:'a'.repeat(24), name:'fixture-os.zip', size:16777216};
+const companion = {id:'b'.repeat(24), name:'fixture-firmware.zip', size:1048576};
+const revision = {id:'c'.repeat(24), name:'fixture-os-revised.zip', size:16777216};
+const sha = digit => digit.repeat(64);
+const osLayout = 'partition_universal.json', altLayout = 'partition_usb.json';
+const norLayout = 'partition_nor.json', altNor = 'partition_nor_small.json';
+
+function preparation(image) {
+  const root = {name:'rootfs', offset:1048576, size:4194304, payload:'rootfs.ext4', sha256:sha('1'), payload_size:3145728};
+  const alt = {...root, name:'data', payload:'data.ext4', sha256:sha('2')};
+  const boot = {name:'uboot', offset:131072, size:524288, payload:'u-boot.bin', sha256:sha('3'), payload_size:131072};
+  const firmwareOnly = image.id === companion.id, revised = image.id === revision.id;
+  const table = (name, format, selected, hash, partitions) => ({name, format, selected, sha256:sha(hash), partitions});
+  return {id:'ready-' + image.id, kind:'image-prepare', state:'completed', result:{preparation:{
+    layout_version:2,
+    catalogue:[
+      ...(firmwareOnly ? [] : [
+        table(osLayout,'gpt',true,revised ? '5' : '4',[revised ? alt : root]),
+        table(altLayout,'gpt',false,'5',[alt])
+      ]),
+      table(norLayout,'mtd',firmwareOnly,firmwareOnly ? '6' : '7',[boot]),
+      table(altNor,'mtd',false,'8',[{...boot, name:'rescue', payload:'rescue.bin', sha256:sha('9')}]),
+      table('partition_flash.json','mtd',false,'0',[])
+    ],
+    ...(revised ? {table_choice:{destination:osLayout,name:altLayout,original_id:primary.id}} : {}),
+    payload_metadata:[{partition:'rootfs',sha256:sha('1'),content:{version:'OS fixture 1.0',filesystem:{type:'ext4'}}}],
+    ...(firmwareOnly ? {} : {ec:{member:'factory/fixture-ec.bin',size:16384,sha256:sha('a'),version_text:'EC fixture 2.0'}}),
+    firmware_versions:[
+      {name:'EC',member:'factory/fixture-ec.bin',sha256:sha('a'),version:2,cab_digests:[sha('d')]},
+      {name:'U-Boot',member:'u-boot.bin',sha256:sha('3'),version:firmwareOnly ? 13 : 12,cab_digests:[sha('e')]},
+      {name:'U-Boot',member:'rescue.bin',sha256:sha('f'),version:77}
+    ]
+  }}};
+}
+
+function fixture() {
+  const reads = [], choices = [];
+  const images = [primary,companion];
+  function serve(req, res, url, json) {
+    if (req.method === 'GET' && url.pathname === '/api/flash-capabilities') {
+      json({supported:true,image_preparation_supported:true,board_serial:'26abd51e5bc2dbe1',binding_revision:2,
+        profile:'Fixture',artifacts:images,storages:[],modes:['full','partitions']});
+      return true;
+    }
+    if (req.method === 'GET' && url.pathname === '/api/image-library') {
+      json({artifacts:images,tasks:[]});
+      return true;
+    }
+    if (req.method !== 'POST' || !['/api/image-prepare','/api/image-workspace'].includes(url.pathname)) return false;
+    let body='';
+    req.on('data', chunk => {body += chunk;});
+    req.on('end', () => {
+      const request = JSON.parse(body);
+      if (url.pathname === '/api/image-prepare') {
+        reads.push(request);
+        const image=images.find(item => item.id === request.id);
+        if (image) return json({task:preparation(image)});
+      } else {
+        choices.push(request);
+        if (request.action === 'select-table' && request.id === primary.id && request.path === osLayout
+            && request.table === altLayout && request.table_id === primary.id) {
+          return json({task:{id:'fixture-revision-job',state:'completed',result:{
+            artifact:revision,preparation_task:preparation(revision)}}});
+        }
+      }
+      res.statusCode=400; json({error:'unexpected fixture catalogue operation'});
+    });
+    return true;
+  }
+  return {serve, reads, choices};
+}
+
+async function run({evaluate, rpc, out, catalogue, posts}) {
+  const el = id => 'document.getElementById(' + JSON.stringify(id) + ')';
+  const area = el('fl-image-information');
+  async function wait(expression, name) {
+    for (let i=0; i<100; i++) {
+      if (await evaluate(expression)) return;
+      await new Promise(resolve => setTimeout(resolve,50));
+    }
+    throw new Error(name + ': ' + await evaluate('[' + el('fl-status') + '.textContent,' + area + '.textContent,' + el('is-status') + '.textContent].join(" / ")'));
+  }
+  async function click(id) { await evaluate(el(id) + '.click()'); }
+  const media = title => 'Array.from(' + area + '.querySelectorAll("section")).find(node=>node.querySelector("h4")?.textContent===' + JSON.stringify(title) + ')';
+  const os = media('系统盘（OS）'), nor = media('NOR'), ec = media('EC');
+  async function select(section, label) {
+    const selected = await evaluate(`(() => {
+      const select = (${section}).querySelector('select');
+      const option = [...select.options].find(opt => opt.textContent === ${JSON.stringify(label)});
+      if (!option || select.disabled) return false;
+      select.value = option.value;
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      return true;
+    })()`);
+    assert.ok(selected, 'enabled option ' + label);
+  }
+  const shot = async name => fs.writeFileSync(path.join(out,name+'.png'),Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64'));
+  await evaluate("document.querySelector('#grid [data-key=\"riscv-118\"]').click()");
+  await click('b-flash');
+  await wait(el('flash-dialog')+'.open && !'+el('fl-cache')+'.disabled', 'normal flash workspace');
+  await click('fl-cache');
+  const use = `Array.from(document.querySelectorAll('#is-list .is-row')).find(row=>row.querySelector('strong')?.textContent===${JSON.stringify(primary.name)})?.querySelector('button')`;
+  await wait('('+use+')?.textContent==="使用"','choose OS in downloaded images');
+  await evaluate('('+use+').click()');
+  await wait('('+os+')?.textContent.includes("OS fixture 1.0")','OS catalogue ready');
+  await evaluate(el('fl-image-information-details')+'.querySelector("summary").click()');
+  assert.equal(await evaluate(area+".querySelectorAll('h4').length"),3);
+  assert.equal(await evaluate('('+ec+').textContent.includes("EC fixture 2.0") && ('+ec+').textContent.includes('+JSON.stringify(sha('d'))+')'),true);
+  assert.equal(await evaluate('('+nor+').textContent.includes("CAB 版本 12") && ('+nor+').textContent.includes('+JSON.stringify(sha('e'))+')'),true);
+  assert.equal(await evaluate(area+'.textContent.includes("partition_flash.json")'),false);
+  const ecDetails = '('+ec+').querySelector("table details")';
+  await evaluate(ecDetails+'.querySelector("summary").click()');
+  assert.ok(await evaluate(ecDetails+'.open && '+ecDetails+'.innerText.includes('+JSON.stringify(sha('d'))+')'));
+  await shot('catalogue-primary');
+  assert.equal(await evaluate('('+nor+').querySelector("label").firstChild.textContent'),'查看分区表');
+  await select(nor,altNor);
+  assert.equal(await evaluate('('+nor+').querySelector("table").textContent.includes("rescue.bin")'),true);
+  assert.equal(await evaluate('('+nor+').querySelector("table").textContent.includes("77")'),false,'firmware digest mismatch');
+  assert.deepEqual(catalogue.choices,[]);
+  assert.equal(await evaluate(el('fl-artifact')+'.value'),primary.id);
+
+  await select(os,altLayout);
+  await wait(el('fl-artifact')+'.value==='+JSON.stringify(revision.id)+' && ('+os+')?.querySelector("table")?.textContent.includes("data.ext4")','apply OS table revision');
+  assert.equal(catalogue.choices.length,1);
+  const {request_id, client_id, ...choice} = catalogue.choices[0];
+  assert.match(client_id,/^[a-f0-9]{32}$/);
+  assert.match(request_id,/^[a-f0-9]{32}$/);
+  assert.deepEqual(choice,{action:'select-table',id:primary.id,path:osLayout,table_id:primary.id,table:altLayout});
+  await shot('catalogue-revised');
+  await select(os,osLayout);
+  await wait(el('fl-artifact')+'.value==='+JSON.stringify(primary.id)+' && ('+os+')?.querySelector("table")?.textContent.includes("OS fixture 1.0")','restore original image and layout');
+  assert.equal(catalogue.choices.length,1,'restoring original reuses the original artifact');
+  await evaluate(el('fl-firmware')+'.value='+JSON.stringify(companion.id)+'; '+el('fl-firmware')+'.dispatchEvent(new Event("change",{bubbles:true}))');
+  await wait('('+nor+')?.textContent.includes("CAB 版本 13")','selected companion firmware metadata');
+  assert.equal(await evaluate('('+nor+').textContent.includes('+JSON.stringify(companion.name)+')'),true);
+  assert.equal(await evaluate(el('fl-artifact')+'.value'),primary.id);
+  await shot('catalogue-companion');
+  await evaluate(el('fl-mode')+'.value="partitions"; '+el('fl-mode')+'.dispatchEvent(new Event("change",{bubbles:true}))');
+  await wait('('+os+')?.querySelector("label")?.firstChild.textContent==="查看分区表"','partition mode offers local preview only');
+  await select(os,altLayout);
+  assert.ok(await evaluate('('+os+').querySelector("table").textContent.includes("data.ext4")'));
+  assert.equal(await evaluate(el('fl-artifact')+'.value'),primary.id);
+  assert.equal(catalogue.choices.length,1);
+  assert.deepEqual(catalogue.reads.map(row=>row.id),[primary.id,companion.id]);
+  assert.deepEqual(posts,[],'the only POSTs allowed are the recorded image-store operations');
+  const receipt = {browser:(await rpc('Browser.getVersion')).product, imageIds:{original:primary.id, revision:revision.id, companion:companion.id}, preparations:catalogue.reads, selections:catalogue.choices, otherPosts:posts};
+  fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify(receipt,null,2)+'\n');
+  console.log('Normal flash catalogue passed with OS, NOR, EC and companion metadata, read-only preview, revision and restoration.');
+}
+module.exports={fixture,run};

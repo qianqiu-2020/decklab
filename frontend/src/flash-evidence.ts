@@ -1109,6 +1109,11 @@
       },
       reset() { render(null, host); available = false; },
       available() { return available; },
+      imageMap(partitions: Partition[], payloads: Write[], title: string) {
+        const view = mapModel({partitions}, payloads, [], title, {image:true});
+        return view ? h('div', {class:mapClass(view.review)}, mapBody(view, format)) : null;
+      },
+      imagePayload(content: PayloadFacts) { return payloadFacts(content, format, '', true); },
       appendStorageMap(parent: HTMLElement, storage: Storage, writes: Write[], erases: EraseRange[], title: string, options?: MapReview) {
         appendStorageMap(parent, storage, writes, erases, title, format, options);
       },

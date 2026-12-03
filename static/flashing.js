@@ -5,6 +5,10 @@
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     var progressView = global.DeckLabFlashEvidence.mountProgress($, format);
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
+    var catalogueView = global.DeckLabFlashEvidence.mountCatalogue($('fl-image-information'), $('fl-image-information-details'), {
+      format:format, review:review, client:client, requestId:id, begin:beginTableRevision, apply:useTableRevision, status:status,
+      artifact:function (id) { return artifacts.find(function (item) { return item.id === id; }); }
+    });
     var readout = global.DeckLabFlashEvidence.mountReadout($, format);
     var selectors = global.DeckLabFlashEvidence.mountSelectors($, format);
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format);
@@ -146,7 +150,7 @@
     function renderPreparation() {
       var current = selectedPreparation(), box = $('fl-image-preparation');
       box.hidden = !current;
-      if (!current) return;
+      if (!current) { catalogueView.clear(); return; }
       var catalogueKey = JSON.stringify([$('fl-artifact').value, current.id, current.state]);
       if ($('fl-firmware').dataset.catalogue !== catalogueKey) {
         $('fl-firmware').dataset.catalogue = catalogueKey;
@@ -183,132 +187,21 @@
       $('fl-image-preparation-retry').hidden = active || current.state === 'completed' || !!recovery;
       $('fl-image-preparation-cancel').hidden = !active || !current.id;
       $('fl-image-preparation-cancel').disabled = cancellingImage(current);
-      var info = $('fl-image-information');
       var sources = [$('fl-artifact').value];
       if ($('fl-mode').value === 'full' && !embeddedTable() && $('fl-firmware').value) sources.push($('fl-firmware').value);
-      var locked = busy || uploading || submissionUnknown || task && ['queued','running'].includes(task.state);
-      var signature = JSON.stringify([!!locked, $('fl-mode').value, embeddedTable(), sources.map(function (id) {
-        var job = imagePreparations[id] || {};
-        return [id, job.id, job.state];
-      })]);
-      if (info.dataset.signature === signature) return;
-      info.dataset.signature = signature; info.textContent = '';
-      var groups = {mtd:[], gpt:[]}, ecParts = [];
-      sources.forEach(function (id) {
-        var job = imagePreparations[id], prepared = job && job.result && job.result.preparation;
-        if (!prepared) return;
-        var firmware = prepared.firmware_versions || [];
-        if (prepared.ec) {
-          var ec = prepared.ec;
-          ecParts.push({name:ec.member, payload_size:ec.size, versionText:ec.version_text,
-            firmware:firmware.find(row => row.name === 'EC' && row.member === ec.member && row.sha256 === ec.sha256)});
-        }
-        var metadata = prepared.payload_metadata || [], tables = prepared.catalogue || [];
-        tables.forEach(function (table) {
-          if (groups[table.format] && table.name !== 'partition_flash.json') {
-            groups[table.format].push({id:id, table:table, metadata:metadata, firmware:firmware,
-              tables:tables, choice:prepared.table_choice});
-          }
-        });
-        if (!tables.length && metadata.length) {
-          var section = text('section', '', info);
-          text('h4', '镜像分区', section);
-          drawImageRows(section, metadata.map(function (item) { return {name:item.partition, content:item.content}; }));
-        }
-      });
-      Object.keys(groups).forEach(function (medium) {
-        if (medium === 'gpt' && ecParts.length) {
-          var ecSection = text('section', '', info);
-          text('h4', 'EC', ecSection);
-          drawImageRows(ecSection, ecParts, '固件文件');
-        }
-        var entries = groups[medium];
-        if (medium === 'mtd' && $('fl-mode').value === 'full' && embeddedTable())
-          entries = entries.filter(entry => entry.table.name === embeddedTable());
-        if (!entries.length) return;
-        var canonical = medium === 'mtd' ? 'partition_nor.json' : 'partition_universal.json';
-        var active = entries.find(function (entry) { return entry.table.selected && entry.table.name === canonical; })
-          || entries.find(function (entry) { return entry.table.selected; });
-        var section = text('section', '', info), title = medium === 'mtd' ? 'NOR' : '系统盘（OS）';
-        text('h4', title, section);
-        var ordered = active ? [active].concat(entries.filter(function (entry) {return entry !== active;})) : entries;
-        var choices = ordered.filter(function (entry, index, rows) {
-          return !rows.slice(0,index).some(function (prev) {return prev.table.name === entry.table.name && prev.table.sha256 && prev.table.sha256 === entry.table.sha256;});
-        });
-        if (active && sources.length > 1) {
-          var supplying = artifacts.find(function (item) { return item.id === active.id; });
-          if (supplying) text('small', supplying.name, section).dataset.i18nIgnore = '';
-        }
-        var writable = active && active.table.name === canonical && $('fl-mode').value === 'full';
-        var chosen = active && active.choice && active.choice.destination === active.table.name && active.choice;
-        if (chosen) {
-          choices = choices.filter(function (entry) { return entry === active || entry.table.name !== chosen.name || entry.table.sha256 !== active.table.sha256; });
-          if (writable && chosen.original_id) {
-            choices.splice(1, 0, {table:{name:canonical}, restoreId:chosen.original_id});
-          }
-        }
-        var select;
-        if (choices.length > 1) {
-          var field = text('label', writable ? '刷写分区表' : '查看分区表', section);
-          select = text('select', '', field);
-          choices.forEach(function (entry, i) {
-            var option = text('option', entry === active && chosen ? chosen.name : entry.table.name, select); option.value = String(i); option.dataset.i18nIgnore = '';
-            if (!chosen && choices.some(function (other) { return other !== entry && other.table.name === entry.table.name; })) {
-              var source = artifacts.find(function (item) { return item.id === entry.id; });
-              option.textContent += ' · ' + (source ? source.name : entry.id);
-            }
-          });
-          select.value = '0'; select.disabled = !!locked;
-        } else if (choices[0].table.name) text('small', chosen ? chosen.name : choices[0].table.name, section).dataset.i18nIgnore = '';
-        if (!active) text('small', '随包附带，本次配置未写入此介质', section);
-        var contents = text('div', '', section);
-        function show(entry) {
-          contents.textContent = '';
-          var partitions = entry.table.partitions || [];
-          var rows = partitions.map(function (part) {
-            var matches = entry.metadata.filter(function (item) { return item.partition === part.name; });
-            var sameFiles = entry.tables.every(function (other) {
-              return !(other.partitions || []).some(function (p) { return p.name === part.name && p.payload !== part.payload; });
-            });
-            var hit = part.sha256 ? matches.find(function (item) {return item.sha256 === part.sha256;})
-              : sameFiles && matches.length === 1 && matches[0];
-            var firmware = medium === 'mtd' && part.sha256 && entry.firmware.find(function (item) {
-              return item.member === part.payload && item.sha256 === part.sha256;
-            });
-            return Object.assign({}, part, {content:part.available !== false && hit && hit.content, firmware:firmware});
-          });
-          var payloads = rows.filter(function (part) { return part.available !== false; }).map(function (part) {
-            return {partition:part.name, offset:part.offset, size:part.payload_size || (part.content || {}).size};
-          });
-          review.appendStorageMap(contents, {partitions:partitions}, payloads, [], title, {image:true});
-          drawImageRows(contents, rows);
-        }
-        show(choices[0]);
-        if (select) select.addEventListener('change', function () {
-          var choice = choices[Number(select.value)];
-          if (choice.restoreId) {
-            restoreTableRevision(active.id, choice.restoreId);
-          } else if (writable && choice !== active) applyImageTable(active, choice);
-          else show(choice);
-        });
-      });
-      $('fl-image-information-details').hidden = !info.children.length;
+      catalogueView.show(sources.map(function (id) {
+        return {id:id, name:artifacts.find(item => item.id === id)?.name, job:imagePreparations[id]};
+      }), $('fl-mode').value, embeddedTable(), !!(busy || uploading || submissionUnknown || preparingImage(task)));
     }
-    async function restoreTableRevision(previousId, originalId) {
-      if (busy || uploading) return;
-      var seq = sequence, primary = $('fl-artifact').value, firmware = $('fl-firmware').value;
+    function beginTableRevision() {
+      if (busy || uploading || submissionUnknown || preparingImage(task)) return;
+      var seq = sequence, primary = $('fl-artifact').value, firmware = $('fl-firmware').value, mode = $('fl-mode').value;
       busy = true; invalidatePlan();
-      try {
-        var original = artifacts.find(function (item) { return item.id === originalId; });
-        if (!original) {
-          var library = await client.request('/api/image-library');
-          original = library.artifacts.find(function (item) { return item.id === originalId; });
-        }
-        if (seq !== sequence || primary !== $('fl-artifact').value || firmware !== $('fl-firmware').value) return;
-        if (!original) throw new Error('原镜像已移除，请重新选择');
-        useTableRevision(previousId, original);
-      } catch (error) { if (seq === sequence) status(error.message); }
-      finally { if (seq === sequence) { busy = false; updateControls(); } }
+      return {
+        current:function () { return seq === sequence && primary === $('fl-artifact').value && firmware === $('fl-firmware').value
+          && mode === $('fl-mode').value; },
+        finish:function () { if (seq === sequence) { busy = false; updateControls(); } }
+      };
     }
     function useTableRevision(previousId, revised, preparation) {
       var primary = $('fl-artifact').value, firmware = $('fl-firmware').value;
@@ -321,52 +214,6 @@
       renderFirmwareOptions(previousId === firmware ? revised.id : firmware);
       rememberImage(); renderPartitions(); prepareSource(revised, preparation); updateControls();
       status('分区表已选择，请重新预览写入范围');
-    }
-    async function applyImageTable(active, choice) {
-      if (busy || uploading) return;
-      var seq = sequence, primary = $('fl-artifact').value, firmware = $('fl-firmware').value;
-      busy = true; invalidatePlan(); status('正在准备所选分区表…');
-      try {
-        var response = await client.request('/api/image-workspace', {action:'select-table', id:active.id,
-          path:active.table.name, table_id:choice.id, table:choice.table.name, request_id:id()});
-        var result = await client.watch(response.task, {key:''}, function (job) {
-          var p = job.progress || {};
-          if (seq === sequence && p.total) status(translate('正在准备所选分区表…') + ' ' + format(p.done || 0) + ' / ' + format(p.total));
-        });
-        if (seq !== sequence || primary !== $('fl-artifact').value || firmware !== $('fl-firmware').value) return;
-        useTableRevision(active.id, result.artifact, result.preparation_task);
-      } catch (error) { if (seq === sequence) status(error.message); }
-      finally { if (seq === sequence) { busy = false; updateControls(); } }
-    }
-    function drawImageRows(section, rows, fileLabel) {
-      var table = text('table', '', section); table.className = 'fl-image-table';
-      var head = text('tr', '', table);
-      [fileLabel || '分区 / 文件', '载荷大小', fileLabel ? '版本' : '版本 / 文件系统']
-        .forEach(function (label) { text('th', label, head); });
-      rows.forEach(function (part) {
-        var row = text('tr', '', table), file = text('td', '', row), content = part.content || {};
-        text('strong', part.name || '镜像文件', file).dataset.i18nIgnore = '';
-        if (part.payload) text('small', part.payload, file).dataset.i18nIgnore = '';
-        if (part.remaining) text('small', '分区延伸到磁盘末尾', file);
-        text('td', Number.isSafeInteger(part.payload_size) ? format(part.payload_size) : Number.isSafeInteger(content.size) ? format(content.size) : '—', row);
-        var facts = text('td', '', row);
-        if (part.available === false) { text('span', '未附带载荷', facts); return; }
-        var firmware = part.firmware, cabDigests = firmware && firmware.cab_digests || [];
-        var version = [part.versionText || content.version, content.filesystem && content.filesystem.type].filter(Boolean).join(' · ');
-        if (version || !firmware || firmware.version == null) text('span', version || '—', facts).dataset.i18nIgnore = '';
-        if (firmware && firmware.version != null) {
-          var label = cabDigests.length ? 'CAB 版本' : '发布版本号';
-          text('small', translate(label) + ' ' + firmware.version, facts).dataset.i18nIgnore = '';
-        }
-        if (part.content || cabDigests.length) {
-          var details = text('details', '', facts); text('summary', '详细信息', details);
-          if (part.content) review.showPayload(text('div', '', details), content, '', true);
-          if (cabDigests.length) {
-            text('small', 'CAB SHA-256', details);
-            cabDigests.forEach(sha => { text('small', sha, details).className = 'fl-hash'; });
-          }
-        }
-      });
     }
     async function prepareSource(artifact, supplied, retry) {
       if (flow !== 'normal' || !artifact || capabilities && !capabilities.image_preparation_supported && !supplied) return;
