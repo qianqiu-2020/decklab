@@ -13,7 +13,10 @@
         return value === 'local' || value === 'public' || value === 'internal';
     }
     function create(options) {
-        const $ = (id) => options.byId(id);
+        const $ = options.byId;
+        const dialog = $('image-store-dialog');
+        // Previously installed pages supply the former inline controls.
+        dialog.textContent = '';
         const client = global.DeckLabTasks.createClient(options.fetch);
         let source = 'public', path = '', generation = 0, entries = [];
         let choose = null;
@@ -26,6 +29,10 @@
         let picker = {}, selectionSession = 0;
         let platform = 'k3', operatingSystem = '', channel = 'version', version = '', variant = '';
         let libraryFilters = {};
+        const libraryChoices = {};
+        let osChoices = [], channels = [], versions = [], variantChoices = [];
+        let levels = [];
+        let search = '', notice = '', loading = false, organizationAvailable = false, historyOpen = false;
         let guided = false, directories = new Map();
         let folderChoices = Object.create(null);
         let viewKey = '', restoreScroll = null, views = {};
@@ -37,11 +44,11 @@
         }
         catch (_) { }
         function saveView() {
-            if (!viewKey || !$('image-store-dialog').open)
+            if (!viewKey || !dialog.open)
                 return;
             views[viewKey] = { source: source, path: path, platform: platform, os: operatingSystem, channel: channel,
-                version: version, variant: variant, folders: folderChoices, search: $('is-search').value, library: libraryFilters,
-                scroll: restoreScroll || { dialog: $('image-store-dialog').scrollTop || 0, list: $('is-list').scrollTop || 0 } };
+                version: version, variant: variant, folders: folderChoices, search, library: libraryFilters,
+                scroll: restoreScroll || { dialog: dialog.scrollTop || 0, list: $('is-list').scrollTop || 0 } };
             try {
                 global.localStorage.setItem('decklab-image-store-views', JSON.stringify(views));
             }
@@ -118,16 +125,63 @@
                 return -1;
             return y.localeCompare(x, undefined, { numeric: true, sensitivity: 'base' });
         }
-        function tabs(id, values, current, action) {
-            render(h(Fragment, null, values.map(value => h('button', { type: 'button', key: value.id, 'aria-pressed': String(value.id === current),
-                onClick: () => action(value.id) }, value.name))), $(id));
+        function tabs(values, current, action) {
+            return values.map(value => h('button', { type: 'button', key: value.id, 'aria-pressed': String(value.id === current),
+                onClick: () => action(value.id) }, value.name));
         }
         function choiceOptions(groups, markLatest = false) {
             return groups.map((group, index) => h('option', { key: group.id, value: group.id }, group.name + (index === 0 && markLatest ? ' · 最新' : '')));
         }
-        function selectOptions(node, groups, current, markLatest = true) {
-            render(h(Fragment, null, choiceOptions(groups, markLatest)), node);
-            node.value = current;
+        function paintStore() {
+            const local = source === 'local', streaming = !!picker.streamURL;
+            const title = picker.firmwareOnly ? '选择配套固件'
+                : picker.fileOnly ? '选择分区文件' + (picker.partition ? ' · ' + picker.partition : '') : '镜像商店';
+            const localLabels = { chip: '筛选已下载镜像的芯片', os: '筛选已下载镜像的系统', variant: '筛选已下载镜像的变体' };
+            render(h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'is-title' }, title), h('button', { id: 'is-close', type: 'button', onClick: close }, '关闭')), h('div', { class: 'is-toolbar' }, h('select', { id: 'is-source', 'aria-label': '镜像来源', value: source, onChange: (event) => {
+                    const chosen = event.currentTarget.value;
+                    if (!isSource(chosen) || (streaming && chosen === 'local') || (chosen === 'internal' && !organizationAvailable))
+                        return;
+                    source = chosen;
+                    path = '';
+                    version = '';
+                    directories = new Map();
+                    void load();
+                } }, h('option', { value: 'public' }, '公开镜像'), h('option', { value: 'internal', disabled: !organizationAvailable }, '组织镜像'), h('option', { value: 'local', hidden: streaming, disabled: streaming }, '已下载')), h('input', { id: 'is-search', type: 'text', value: search, placeholder: '搜索当前版本', 'aria-label': '搜索镜像',
+                onInput: event => { search = event.currentTarget.value; editFilters(); } }), h('button', { id: 'is-refresh', type: 'button', disabled: loading,
+                onClick: () => { void load(true); void loadTaskHistory(); } }, '刷新')), h('section', { id: 'is-catalog', 'aria-label': '镜像分类', hidden: !guided }, h('div', { class: 'is-platform' }, h('label', null, '芯片 ', h('select', { id: 'is-platform', 'aria-label': '芯片', value: platform, onChange: (event) => {
+                    platform = event.currentTarget.value === 'k1' ? 'k1' : 'k3';
+                    path = '';
+                    version = '';
+                    operatingSystem = '';
+                    void load();
+                } }, h('option', { value: 'k3' }, 'K3'), h('option', { value: 'k1' }, 'K1')))), h('div', { id: 'is-os', class: 'is-tabs', 'aria-label': '操作系统' }, tabs(osChoices, operatingSystem, value => {
+                operatingSystem = value;
+                version = '';
+                variant = '';
+                folderChoices = Object.create(null);
+                void load();
+            })), h('div', { class: 'is-release-toolbar' }, h('div', { id: 'is-channel', class: 'is-tabs', 'aria-label': '发布类型' }, tabs(channels, channel, value => {
+                channel = value === 'daily' ? 'daily' : 'version';
+                version = '';
+                folderChoices = Object.create(null);
+                void load();
+            })), h('label', { id: 'is-version-label' }, h('span', { id: 'is-version-caption' }, channel === 'daily' ? '日期' : '版本'), ' ', h('select', { id: 'is-version', 'aria-label': '版本或 Daily 日期', value: version, disabled: !versions.length,
+                onChange: (event) => { version = event.currentTarget.value; folderChoices = Object.create(null); void load(); } }, choiceOptions(versions, true)))), h('div', { id: 'is-variants', class: 'is-tabs is-variants', 'aria-label': '镜像变体', hidden: variantChoices.length < 3 }, tabs(variantChoices, variant, value => { variant = value; draw(); }))), h('nav', { id: 'is-path', class: 'is-path', 'aria-label': '镜像目录', hidden: local || (guided && !levels.length) }, local ? null : guided ? levels.map((level, index) => h('label', { key: level.base }, '内容目录 ', h('select', { value: level.value, 'aria-label': '内容目录 ' + (index + 1),
+                onChange: (event) => { folderChoices[level.base] = event.currentTarget.value; void load(); } }, choiceOptions(level.options)))) : breadcrumbItems()), h('div', { id: 'is-local-filters', class: 'is-local-filters', hidden: !local }, libraryFacets.map(([field, label]) => h('select', { key: field, id: 'is-local-' + field,
+                'aria-label': localLabels[field], value: libraryFilters[field] || '', onChange: (event) => {
+                    libraryFilters[field] = event.currentTarget.value;
+                    editFilters();
+                } }, choiceOptions(libraryChoices[field] || [{ id: '', name: label }])))), h('div', { id: 'is-list', class: 'is-list', 'aria-busy': loading }), h('p', { id: 'is-status', class: 'log-note', role: 'status' }, notice), h('div', { id: 'is-downloads', class: 'log-note', role: 'status', hidden: streaming }), h('details', { id: 'is-task-history', class: 'fl-details', open: historyOpen, onToggle: (event) => {
+                    const open = event.currentTarget.open;
+                    if (open === historyOpen)
+                        return;
+                    historyOpen = open;
+                    // Reconcile the native summary interaction without replacing its focused node.
+                    paintStore();
+                    if (open)
+                        return loadTaskHistory();
+                    ++historyRevision;
+                } }, h('summary', null, '镜像任务记录'), h('div', { id: 'is-task-list' })), h('p', { id: 'is-download-note', class: 'log-note', hidden: streaming }, '镜像下载到控制机；刷写前仍需核对板型、预览范围并确认。')), dialog);
         }
         async function directory(current, target, force) {
             const key = current + ':' + target, cache = directories;
@@ -144,24 +198,29 @@
                 throw error;
             }
         }
-        function catalogVisible(value) {
-            $('is-catalog').hidden = !value;
-            $('is-path').hidden = value;
+        function editFilters() {
+            if (loading && !entries.length) {
+                paintStore();
+                saveView();
+            }
+            else
+                draw();
         }
         function draw() {
-            var rows = entries;
+            let rows = entries;
             if (guided && source !== 'local') {
-                var variants = Array.from(new Set(rows.filter(function (row) { return row.kind !== 'directory' && catalogItem(row); })
-                    .map(function (row) { return details(row).variant; }))).sort();
+                const variants = Array.from(new Set(rows.filter(row => row.kind !== 'directory' && catalogItem(row))
+                    .map(row => details(row).variant))).sort();
                 if (variant && !variants.includes(variant))
                     variant = '';
-                $('is-variants').hidden = variants.length < 2;
-                tabs('is-variants', [{ id: '', name: '全部变体' }].concat(variants.map(function (name) { return { id: name, name: name }; })), variant, function (value) { variant = value; draw(); });
-                rows = rows.filter(function (row) { return !variant || row.kind === 'directory' || details(row).variant === variant; });
+                variantChoices = [{ id: '', name: '全部变体' }, ...variants.map(name => ({ id: name, name }))];
+                rows = rows.filter(row => !variant || row.kind === 'directory' || details(row).variant === variant);
             }
-            drawImages(rows, source === 'local');
+            const contents = imageRows(rows, source === 'local');
+            paintStore();
+            render(h(Fragment, null, contents), $('is-list'));
             if (restoreScroll !== null) {
-                $('image-store-dialog').scrollTop = Math.max(0, Number(restoreScroll.dialog) || 0);
+                dialog.scrollTop = Math.max(0, Number(restoreScroll.dialog) || 0);
                 $('is-list').scrollTop = Math.max(0, Number(restoreScroll.list) || 0);
                 restoreScroll = null;
             }
@@ -178,9 +237,7 @@
                 var choices = Array.from(new Set(classified.map(function (entry) { return value(entry.info); }))).sort();
                 if (libraryFilters[field] && !choices.includes(libraryFilters[field]))
                     delete libraryFilters[field];
-                selectOptions($(`is-local-${field}`), [{ id: '', name: label }].concat(choices.map(function (name) {
-                    return { id: name, name: name };
-                })), libraryFilters[field] || '', false);
+                libraryChoices[field] = [{ id: '', name: label }, ...choices.map(name => ({ id: name, name }))];
             });
             return classified.filter(function ({ item, info }) {
                 return libraryFacets.every(function ([field, , value]) {
@@ -212,27 +269,26 @@
             if (!families.length) {
                 // Unconventional administrator layouts stay browsable through the same API.
                 guided = false;
-                catalogVisible(false);
                 path = platform + '/';
-                breadcrumbs();
                 entries = board.entries;
                 draw();
+                status('');
                 return;
             }
             if (!families.includes(operatingSystem))
                 operatingSystem = families.includes('bianbu') ? 'bianbu' : families[0];
             guided = true;
-            catalogVisible(true);
-            tabs('is-os', families.map(function (id) { return { id: id, name: osNames[id] || '其他系统' }; }), operatingSystem, function (value) { operatingSystem = value; version = ''; variant = ''; folderChoices = Object.create(null); load(); });
-            const channels = [];
+            osChoices = families.map(id => ({ id, name: osNames[id] || '其他系统' }));
+            const availableChannels = [];
             var releaseRoots = releases.filter(function (row) { return row.kind === 'directory' && osId(row.name) === operatingSystem; });
             if (releaseRoots.length || releases.some(function (row) { return details(row).os === operatingSystem; }))
-                channels.push({ id: 'version', name: '版本' });
+                availableChannels.push({ id: 'version', name: '版本' });
             if (dailyRoot)
-                channels.push({ id: 'daily', name: 'Daily' });
-            if (!channels.some(function (row) { return row.id === channel; }))
-                channel = channels[0]?.id || 'version';
-            tabs('is-channel', channels, channel, function (value) { channel = value === 'daily' ? 'daily' : 'version'; version = ''; folderChoices = Object.create(null); load(); });
+                availableChannels.push({ id: 'daily', name: 'Daily' });
+            if (!availableChannels.some(row => row.id === channel))
+                channel = availableChannels[0]?.id || 'version';
+            channels = availableChannels;
+            paintStore();
             let groups = [], direct = [];
             if (channel === 'version') {
                 var contents = await Promise.all(releaseRoots.map(function (row) { return directory(current, row.path, force); }));
@@ -299,9 +355,8 @@
             });
             if (!groups.some(function (group) { return group.id === version; }))
                 version = groups.length ? groups[0].id : '';
-            $('is-version-caption').textContent = channel === 'daily' ? '日期' : '版本';
-            selectOptions($('is-version'), groups, version);
-            $('is-version').disabled = !groups.length;
+            versions = groups;
+            paintStore();
             var selectedGroup = groups.find(function (group) { return group.id === version; });
             let rows = [];
             if (selectedGroup) {
@@ -319,9 +374,8 @@
             }
             if (!valid())
                 return;
-            const folders = $('is-path'), levels = [];
-            render(null, folders);
-            folders.hidden = true;
+            levels = [];
+            paintStore();
             var branchFiles = rows.filter(function (row) { return row.kind !== 'directory'; });
             // Traverse only the selected branch, never recursively crawl old versions/days.
             for (var depth = 0; depth < 4; depth++) {
@@ -333,13 +387,11 @@
                 var selectedPath = folderChoices[base];
                 if (!children.some(function (row) { return row.path === selectedPath; }))
                     selectedPath = hasFiles ? '' : children[0].path;
-                folders.hidden = false;
                 var choices = children.map(function (row) { return { id: row.path, name: row.name }; });
                 if (hasFiles)
                     choices.unshift({ id: '', name: '当前目录' });
                 levels.push({ base: base, options: choices, value: selectedPath });
-                render(h(Fragment, null, levels.map((level, index) => h('label', { key: level.base }, '内容目录 ', h('select', { value: level.value, 'aria-label': '内容目录 ' + (index + 1),
-                    onChange: (event) => { folderChoices[level.base] = event.currentTarget.value; load(); } }, choiceOptions(level.options))))), folders);
+                paintStore();
                 if (!picker.firmwareOnly && !picker.fileOnly && !picker.ramBoot && operatingSystem === 'debian') {
                     var firmwarePages = await Promise.all(children.filter(function (row) {
                         return /^firmware$/i.test(row.name) && row.path !== selectedPath;
@@ -368,15 +420,14 @@
         function button(label, action, props = {}) {
             return h('button', { type: 'button', onClick: action, ...props }, label);
         }
-        function status(value) { $('is-status').textContent = value; }
+        function status(value) { notice = value; paintStore(); }
         function selected(item) {
             if (!choose)
                 return;
             ++selectionSession;
             try {
                 choose(item);
-                saveView();
-                $('image-store-dialog').close();
+                close();
                 return true;
             }
             catch (error) {
@@ -406,18 +457,18 @@
             try {
                 // The deletion API also refuses artifacts claimed by an active task.
                 await client.request('/api/artifact-delete', { id: item.id, actor: 'web' });
-                if (source === 'local' && $('image-store-dialog').open) {
+                if (source === 'local' && dialog.open) {
                     status('镜像已从控制机缓存删除。');
                     loadLibrary();
                 }
             }
             catch (error) {
-                if (source === 'local' && $('image-store-dialog').open)
+                if (source === 'local' && dialog.open)
                     status(errorMessage(error));
             }
             finally {
                 removals.delete(item.id);
-                if (source === 'local' && $('image-store-dialog').open)
+                if (source === 'local' && dialog.open)
                     draw();
             }
         }
@@ -470,28 +521,27 @@
             }
             return h('div', { class: 'is-row' }, h('div', { class: 'is-main' }, h('strong', null, item.name), h('small', null, facts.join(' · ')), annotation), action);
         }
-        function drawImages(rows, local) {
-            const filter = $('is-search').value.toLowerCase();
+        function imageRows(rows, local) {
+            const filter = search.toLowerCase();
             let matching = rows.filter(item => (local || (catalogItem(item) && item.name.toLowerCase().includes(filter)))
                 && (!picker.fileOnly || item.kind === 'directory' || !packageFile(item))
                 && (!picker.ramBoot || item.kind === 'directory' || /\.(?:tar\.gz|tgz|tar|zip)$/i.test(item.name) && !/[-_]firmware[-_.]/i.test(item.name))
                 && (!picker.firmwareOnly || item.kind === 'directory' || (/\.(?:tar\.gz|tgz|tar|zip|directory)$/i.test(item.name) && (!picker.excludeId || item.id !== picker.excludeId))));
             if (local)
                 matching = filterLibrary(matching, filter);
-            const contents = matching.length ? matching.map((item, index) => {
+            return matching.length ? matching.map((item, index) => {
                 const key = item.id || item.url || item.path || item.name + index;
                 return item.kind === 'directory' ? h(DirectoryRow, { key, item }) : h(ImageRow, { key, item, local });
             }) : h('p', { class: 'log-note' }, local ? '没有匹配的已下载镜像。'
                 : picker.fileOnly ? '当前目录没有可直接替换的分区文件。' : '当前目录没有匹配的受支持镜像。');
-            render(h(Fragment, null, contents), $('is-list'));
         }
-        function breadcrumbs() {
+        function breadcrumbItems() {
             let prefix = '';
             const parts = path.split('/').filter(Boolean).map(part => {
                 prefix += part + '/';
                 return { name: part, path: prefix };
             });
-            render(h(Fragment, null, button('K1 / K3', () => { path = ''; load(); }), parts.map(part => h(Fragment, { key: part.path }, h('span', null, '/'), button(part.name, () => { path = part.path; load(); })))), $('is-path'));
+            return h(Fragment, null, button('K1 / K3', () => { path = ''; load(); }), parts.map(part => h(Fragment, { key: part.path }, h('span', null, '/'), button(part.name, () => { path = part.path; load(); }))));
         }
         async function load(force = false) {
             const seq = ++generation, current = source;
@@ -500,28 +550,27 @@
                 downloaded = new Map();
             }
             guided = false;
-            catalogVisible(false);
-            $('is-local-filters').hidden = current !== 'local';
-            if (current === 'local')
-                $('is-path').hidden = true;
-            $('is-refresh').disabled = true;
+            osChoices = [];
+            channels = [];
+            versions = [];
+            variantChoices = [];
+            levels = [];
+            loading = true;
             entries = [];
             pairingRows = [];
+            status(current === 'local' ? '正在读取控制机缓存…' : '正在读取镜像目录…');
             render(null, $('is-list'));
             if (current === 'local') {
                 await loadLibrary(seq);
                 return;
             }
-            breadcrumbs();
-            status('正在读取镜像目录…');
             try {
                 const data = await directory(current, path, force);
                 if (seq !== generation || current !== source)
                     return;
                 if (data.sources) {
-                    const organization = Array.from($('is-source').options).find(item => item.value === 'internal');
-                    if (organization)
-                        organization.disabled = !data.sources.some(item => item.id === 'internal');
+                    organizationAvailable = data.sources.some(item => item.id === 'internal');
+                    paintStore();
                 }
                 if (!path && data.entries.some(row => row.kind === 'directory' && row.path === platform + '/')) {
                     await catalogView(seq, current, force);
@@ -540,12 +589,14 @@
                 }
             }
             finally {
-                if (seq === generation)
-                    $('is-refresh').disabled = false;
+                if (seq === generation) {
+                    loading = false;
+                    paintStore();
+                }
             }
         }
         async function loadLibrary(seq = ++generation) {
-            render(null, $('is-path'));
+            loading = true;
             status('正在读取控制机缓存…');
             try {
                 const data = await client.request('/api/image-library');
@@ -562,8 +613,10 @@
                     status(errorMessage(error));
             }
             finally {
-                if (seq === generation)
-                    $('is-refresh').disabled = false;
+                if (seq === generation) {
+                    loading = false;
+                    paintStore();
+                }
             }
         }
         function taskDetails(id) {
@@ -580,11 +633,10 @@
             return h('div', { class: 'activity-row' }, h('strong', { 'data-i18n-ignore': '' }, taskName(task)), h('span', null, taskStates[task.state] || task.state), task.created && task.created > 0 ? h('time', null, new Date(task.created * 1000).toLocaleString()) : null, taskDetails(task.id));
         }
         async function loadTaskHistory() {
-            const history = $('is-task-history');
-            if (!history.open || !$('image-store-dialog').open)
+            if (!historyOpen || !dialog.open)
                 return;
             const revision = ++historyRevision, list = $('is-task-list');
-            const current = () => revision === historyRevision && history.open && $('image-store-dialog').open;
+            const current = () => revision === historyRevision && historyOpen && dialog.open;
             render(h(Fragment, null, '正在读取镜像任务…'), list);
             try {
                 const data = await client.request('/api/image-library?history=1');
@@ -636,7 +688,7 @@
                 drawDownloads();
             }).then(result => {
                 complete = true;
-                if (source === 'local' && $('image-store-dialog').open)
+                if (source === 'local' && dialog.open)
                     loadLibrary();
                 return result;
             }).catch(error => {
@@ -675,7 +727,7 @@
                     return result;
                 }).finally(() => {
                     jobs.delete(url);
-                    if (source !== 'local' && $('image-store-dialog').open)
+                    if (source !== 'local' && dialog.open)
                         draw();
                 });
                 jobs.set(url, job);
@@ -687,13 +739,13 @@
                 const [system, companionResult] = await Promise.all(jobsToWait);
                 if (!system?.artifact || firmware && !companionResult?.artifact)
                     return;
-                if (target && target.session === selectionSession && choose === target.choose && $('image-store-dialog').open) {
+                if (target && target.session === selectionSession && choose === target.choose && dialog.open) {
                     const artifact = { ...system.artifact, preparation_task: system.preparation_task };
                     if (companionResult?.artifact)
                         artifact.firmware = { ...companionResult.artifact, preparation_task: companionResult.preparation_task };
                     selected(artifact);
                 }
-                else if ($('image-store-dialog').open)
+                else if (dialog.open)
                     status('镜像已缓存在控制机。');
             }
             catch (error) {
@@ -701,7 +753,7 @@
                 if (lostSubmission)
                     unknown = true;
                 status(lostSubmission ? '提交结果未知，请打开“已下载”检查原下载任务；不会自动重新提交。' : errorMessage(error));
-                if (source !== 'local' && $('image-store-dialog').open)
+                if (source !== 'local' && dialog.open)
                     draw();
             }
         }
@@ -731,46 +783,28 @@
             variant = saved.variant || '';
             libraryFilters = Object.assign({}, saved.library);
             folderChoices = Object.assign(Object.create(null), saved.folders);
-            $('is-source').value = source;
-            $('is-platform').value = platform;
-            Array.from($('is-source').options).forEach(function (option) {
-                if (option.value === 'local')
-                    option.hidden = option.disabled = !!picker.streamURL;
-            });
-            $('is-downloads').hidden = !!picker.streamURL;
             ++historyRevision;
-            $('is-task-history').open = false;
-            $('is-download-note').hidden = !!picker.streamURL;
-            $('is-search').value = saved.search || '';
+            historyOpen = false;
+            search = saved.search || '';
             restoreScroll = saved.scroll || {};
-            $('is-title').textContent = picker.firmwareOnly ? '选择配套固件' : picker.fileOnly ? '选择分区文件' + (picker.partition ? ' · ' + picker.partition : '') : '镜像商店';
-            if (!$('image-store-dialog').open)
-                $('image-store-dialog').showModal();
-            load();
+            if (!dialog.open)
+                dialog.showModal();
+            void load();
         }
-        $('is-close').addEventListener('click', function () { saveView(); ++generation; ++selectionSession; $('image-store-dialog').close(); });
-        $('image-store-dialog').addEventListener('cancel', function () { saveView(); ++generation; ++selectionSession; });
+        function retireView() {
+            saveView();
+            ++generation;
+            ++selectionSession;
+            ++historyRevision;
+        }
+        function close() {
+            retireView();
+            dialog.close();
+        }
+        dialog.addEventListener('cancel', retireView);
         if (global.addEventListener)
             global.addEventListener('pagehide', saveView);
-        $('is-source').addEventListener('change', function () {
-            const picked = $('is-source').value;
-            if (!isSource(picked))
-                return;
-            source = picked;
-            path = '';
-            version = '';
-            directories = new Map();
-            load();
-        });
-        $('is-task-history').addEventListener('toggle', loadTaskHistory);
-        $('is-refresh').addEventListener('click', function () { load(true); loadTaskHistory(); });
-        $('is-search').addEventListener('input', draw);
-        libraryFacets.forEach(function ([field]) {
-            var select = $(`is-local-${field}`);
-            select.addEventListener('change', function () { libraryFilters[field] = select.value; draw(); });
-        });
-        $('is-platform').addEventListener('change', function () { platform = $('is-platform').value === 'k1' ? 'k1' : 'k3'; path = ''; version = ''; operatingSystem = ''; load(); });
-        $('is-version').addEventListener('change', function () { version = $('is-version').value; folderChoices = Object.create(null); load(); });
+        paintStore();
         return { open: open };
     }
     global.DeckLabImageStore = { create: create };

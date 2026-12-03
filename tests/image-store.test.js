@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
 const {prepareElements, loadPreact}=require('./preact-dom');
 class Element {
-  constructor(tag='div'){this.tagName=tag;this.children=[];this.events={};this.dataset={};this.value='';this.disabled=false;this.open=false;this._text='';this.onclick=this.onchange=null;}
+  constructor(tag='div'){this.tagName=tag;this.children=[];this.events={};this.dataset={};this.value='';this.disabled=false;this.open=false;this.hidden=false;this._text='';this.onclick=this.onchange=this.oninput=this.ontoggle=null;}
   get options(){return this.children;}
   set textContent(value){this._text=value;this.children=[];} get textContent(){return this._text+this.children.map(c=>c.textContent).join('');}
   appendChild(node){return this.insertBefore(node,null);}
@@ -22,8 +22,16 @@ class Element {
 prepareElements(Element);
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function setup(request, storage=new Map()){
-  const ids={};for(const id of ['is-version-caption','is-catalog','is-platform','is-os','is-channel','is-version','is-variants','is-title','image-store-dialog','is-list','is-search','is-path','is-status','is-refresh','is-downloads','is-download-note','is-source','is-close','is-task-history','is-task-list','is-local-filters','is-local-chip','is-local-os','is-local-variant'])ids[id]=new Element();
-  ids['is-source'].value='public';let consent=false;const watches=[],opened=[];
+  const dialog = new Element('dialog');
+  function find(node, id) {
+    if (node.id === id) return node;
+    for (const child of node.children || []) {
+      const found = find(child, id);
+      if (found) return found;
+    }
+  }
+  const ids = new Proxy({'image-store-dialog':dialog}, {get:(target, id) => target[id] || find(dialog,id)});
+  let consent=false;const watches=[],opened=[];
   const window={crypto:{randomUUID:()=> 'fixture-request'}, confirm:()=>consent,
     localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
     DeckLabTasks:{createClient:()=>({request,watch:(task,ctx,update)=>new Promise((resolve,reject)=>watches.push({task,update,resolve,reject}))})}};
@@ -49,10 +57,11 @@ function setup(request, storage=new Map()){
   history.buttons(history.ids['is-task-list'])[0].fire();
   assert.deepEqual(history.opened,['failed-download']);
   const organization=setup(()=>Promise.resolve({sources:[{id:'public'}],entries:[]}));
-  const option=new Element();option.value='internal';organization.ids['is-source'].appendChild(option);
+  const option=organization.ids['is-source'].options.find(option=>option.value==='internal');
   organization.store.open();await flush();assert.equal(option.disabled,true);
   const configured=setup(()=>Promise.resolve({sources:[{id:'public'},{id:'internal'}],entries:[]}));
-  const configuredOption=new Element();configuredOption.value='internal';configuredOption.disabled=true;configured.ids['is-source'].appendChild(configuredOption);
+  const configuredOption=configured.ids['is-source'].options.find(option=>option.value==='internal');
+  assert.equal(configuredOption.disabled,true);
   configured.store.open();await flush();assert.equal(configuredOption.disabled,false);
   const streamImage={name:'Debian-13-GNOME-K1.tar.gz',kind:'package',url:'https://repo.example/os.tar.gz'};
   const streamCalls=[];let streamChoice;
@@ -62,7 +71,7 @@ function setup(request, storage=new Map()){
       {name:'Debian-13-Firmware-K1.tar.gz',kind:'package',url:'https://repo.example/firmware.tar.gz'},
       {name:'Another.zip',kind:'package',url:'https://repo.example/other.zip'}]});
   });
-  const localOption=new Element();localOption.value='local';stream.ids['is-source'].appendChild(localOption);
+  const localOption=stream.ids['is-source'].options.find(option=>option.value==='local');
   stream.store.open(item=>{streamChoice=item;},{streamURL:url=>url.endsWith('.tar.gz'),chip:'k1'});await flush();
   assert.equal(stream.ids['is-platform'].value,'k1');
   assert.equal(localOption.disabled,true);

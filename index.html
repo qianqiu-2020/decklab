@@ -434,31 +434,7 @@ PasswordAuthentication yes</code></pre>
 </dialog>
 <dialog id="file-transfer-dialog" class="file-transfer-dialog" aria-labelledby="ft-title"></dialog>
 <dialog id="ft-review-dialog" class="ft-review-dialog" aria-labelledby="ft-review-title"></dialog>
-<dialog id="image-store-dialog" class="image-store-dialog" aria-labelledby="is-title">
-  <div class="agent-share-head"><strong id="is-title">镜像商店</strong><button id="is-close" type="button">关闭</button></div>
-  <div class="is-toolbar"><select id="is-source" aria-label="镜像来源"><option value="public">公开镜像</option><option value="internal" disabled>组织镜像</option><option value="local">已下载</option></select>
-    <input id="is-search" type="text" placeholder="搜索当前版本" aria-label="搜索镜像"><button id="is-refresh" type="button">刷新</button></div>
-  <section id="is-catalog" aria-label="镜像分类">
-    <div class="is-platform"><label>芯片 <select id="is-platform" aria-label="芯片"><option value="k3">K3</option><option value="k1">K1</option></select></label></div>
-    <div id="is-os" class="is-tabs" aria-label="操作系统"></div>
-    <div class="is-release-toolbar"><div id="is-channel" class="is-tabs" aria-label="发布类型"></div>
-      <label id="is-version-label"><span id="is-version-caption">版本</span> <select id="is-version" aria-label="版本或 Daily 日期"></select></label></div>
-    <div id="is-variants" class="is-tabs is-variants" aria-label="镜像变体"></div>
-  </section>
-  <nav id="is-path" class="is-path" aria-label="镜像目录"></nav>
-  <div id="is-local-filters" class="is-local-filters" hidden>
-    <select id="is-local-chip" aria-label="筛选已下载镜像的芯片"></select>
-    <select id="is-local-os" aria-label="筛选已下载镜像的系统"></select>
-    <select id="is-local-variant" aria-label="筛选已下载镜像的变体"></select>
-  </div>
-  <div id="is-list" class="is-list"></div>
-  <p id="is-status" class="log-note" role="status"></p><div id="is-downloads" class="log-note" role="status"></div>
-  <details id="is-task-history" class="fl-details">
-    <summary>镜像任务记录</summary>
-    <div id="is-task-list"></div>
-  </details>
-  <p id="is-download-note" class="log-note">镜像下载到控制机；刷写前仍需核对板型、预览范围并确认。</p>
-</dialog>
+<dialog id="image-store-dialog" class="image-store-dialog" aria-labelledby="is-title"></dialog>
 <dialog id="flash-dialog" class="flash-dialog" aria-labelledby="fl-title">
   <div class="fl-head"><div><strong id="fl-title">刷机工作区</strong><small id="fl-board" data-i18n-ignore></small>
     <div class="fl-usb-link" id="fl-usb-link" hidden aria-live="polite">

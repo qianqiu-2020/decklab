@@ -127,6 +127,12 @@ async function until(check, description) {
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
+  if (process.argv.includes('--image-store-navigation-only')) {
+    const result = await require('./browser_image_store_navigation')({evaluate, until});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
+    return;
+  }
   if (process.argv.includes('--task-drawer-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
     const {key, serial} = devices.find(device => device.key === 'demo-k3');

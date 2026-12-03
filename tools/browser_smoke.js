@@ -292,7 +292,8 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/api/flash-discover') return json({available:true,targets:flashUsbTargets});
   if (u.pathname === '/api/image-catalog') {
     if(u.searchParams.get('source') === 'internal') {res.statusCode=502;return json({error:'内部镜像源暂不可访问（模拟）'});}
-    return json({entries:u.searchParams.get('path') ? [{name:'模拟固件.tar.gz',path:'fixtures/模拟固件.tar.gz',kind:'package',size:1024,url:'https://example.test/fixture.tar.gz'}] : [{name:'fixtures',path:'fixtures/',kind:'directory'}]});
+    return json({sources:[{id:'public'},{id:'internal'}],
+      entries:u.searchParams.get('path') ? [{name:'模拟固件.tar.gz',path:'fixtures/模拟固件.tar.gz',kind:'package',size:1024,url:'https://example.test/fixture.tar.gz'}] : [{name:'fixtures',path:'fixtures/',kind:'directory'}]});
   }
   if (u.pathname === '/api/image-library') return json({artifacts:[flashArtifact],tasks:[]});
   if (u.pathname === '/api/flash-capabilities') return json({supported:true,board_serial:fixtures[1].serial,
@@ -367,6 +368,19 @@ let chrome, ws;
     assert.deepEqual([task.state, task.flash.write_result, flashSubmissions.length], ['failed','unknown-or-partial',0]);
     assert.deepEqual(errors, []);
     console.log('Flash recovery browser checks passed for original task binding, evidence entry and single release.');
+    return;
+  }
+  if (process.argv.includes('--image-store-navigation-only')) {
+    const until = async (test, label) => {
+      for (let step = 0; step < 100; step++) {
+        if (await test()) return;
+        await delay(100);
+      }
+      throw new Error('Timed out: ' + label);
+    };
+    const result = await require('./browser_image_store_navigation')({evaluate, until});
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
   if (process.argv.includes('--task-drawer-only')) {
