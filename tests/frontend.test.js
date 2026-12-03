@@ -107,6 +107,10 @@ function harness(options = {}) {
     }
   }
   const get = id => {
+    if (id.startsWith('ia-')) {
+      const field = findId(elements.get('identity-association-dialog'), id);
+      if (field) return field;
+    }
     if (id.startsWith('probe-settings-')) {
       const field = findId(elements.get('probe-settings-dialog'), id);
       if (field) return field;
@@ -3368,7 +3372,72 @@ test('archive confirmation failure or lost submission never reopens or replays t
   }
 });
 
-test('archive confirmation copy is translated while board metadata remains literal', () => {
+test('repeated identify clicks share one request and never replace an open offer', async () => {
+  const h = await associationFixture();
+  h.get('b-identify').click(); h.get('b-identify').click();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
+  h.take('/api/task-start').resolve({ok: true, task: associationFailure()});
+  await drain(); verifyAssociation(h);
+  h.get('b-identify').click();
+  assert.equal(h.get('identity-association-dialog').open, true);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
+  h.get('ia-confirm').click();
+  assert.equal(h.take('/api/task-start').body.actor, 'web');
+});
+
+test('a confirmation arriving after a new serial connection cannot promote the new board', async () => {
+  const h = await associationFixture(); await openAssociation(h); verifyAssociation(h);
+  h.get('ia-confirm').click();
+  const submitted = h.take('/api/task-start');
+  h.intervals.find(timer => timer.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices:[{key:'pending', label:'待识别', dev:'COM5',
+    alive:true, serial:'', connection_id:'replacement-at-same-port'}]});
+  await drain();
+  submitted.resolve({ok:true, task:{id:'late-confirm', state:'completed',
+    result:{ok:true, serial:'SN-OLD', device_key:'old-board'}}});
+  await drain();
+  assert.notEqual(h.get('d-name').textContent, 'old-board');
+  assert.ok(!h.get('d-status').textContent.includes('识别完成'));
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 2);
+});
+
+test('confirmed identity uses the live port when the archive sorts before the pending connection', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[
+    {key:'old-board', label:'saved alias', serial:'SN-OLD', alive:false},
+    {key:'pending', label:'待识别', dev:'COM5', alive:true, serial:'', connection_id:'connection-A'}
+  ]});
+  await drain(); h.select('pending'); await openAssociation(h); verifyAssociation(h);
+  h.get('ia-confirm').click();
+  h.take('/api/task-start').resolve({ok:true, task:{id:'confirmed', state:'completed',
+    result:{ok:true, serial:'SN-OLD', device_key:'old-board'}}});
+  await drain();
+  assert.equal(h.get('d-name').textContent, 'saved alias');
+  assert.equal(h.get('d-dev').textContent, 'COM5');
+  h.get('b-probe-settings').click();
+  assert.match(h.take('/api/probe-settings').url, /connection_id=connection-A/);
+});
+
+test('a directory promotion before its task receipt keeps only the matching archive and connection', async () => {
+  for (const returnedSerial of ['SN-OLD', 'unrelated']) {
+    const h = await associationFixture(); await openAssociation(h); verifyAssociation(h);
+    h.get('ia-confirm').click();
+    const submitted = h.take('/api/task-start');
+    h.intervals.find(timer => timer.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[{key:'old-board', label:'saved archive', dev:'COM5',
+      alive:true, serial:'SN-OLD', connection_id:'connection-A'}]});
+    await drain();
+    assert.equal(h.get('d-name').textContent, 'saved archive');
+    submitted.resolve({ok:true, task:{id:'archive-confirmed', state:'completed',
+      result:{ok:true, serial:returnedSerial, device_key:'old-board'}}});
+    await drain();
+    assert.equal(h.get('d-status').textContent.includes('识别完成'), returnedSerial === 'SN-OLD');
+    assert.equal(h.get('identity-association-dialog').open, false);
+    assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 2);
+  }
+});
+
+test('archive confirmation copy is translated while board metadata remains literal', async () => {
   const root = {nodeType: 1, childNodes: [], getAttribute: () => null};
   const translated = {navigator: {language: 'en-US'},
     document: {documentElement: root, querySelectorAll: () => []},
@@ -3379,8 +3448,11 @@ test('archive confirmation copy is translated while board metadata remains liter
   assert.equal(translated.DeckLabI18n.translate('确认关联并重新识别'), 'Confirm link and identify again');
   assert.equal(translated.DeckLabI18n.translate('核实说明'), 'Verification details');
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-  for (const id of ['ia-port', 'ia-board', 'ia-serial', 'ia-last'])
+  const h = await associationFixture(); await openAssociation(h);
+  for (const id of ['ia-port', 'ia-board', 'ia-serial', 'ia-last']) {
     assert.match(html, new RegExp('id="' + id + '" data-i18n-ignore'));
+    assert.equal(h.get(id).getAttribute('data-i18n-ignore'), '');
+  }
 });
 
 test('task history recovers progress on a fresh page and cancels only the selected board', async () => {

@@ -56,7 +56,8 @@
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
-    open: select, renderInfo: function (info, board) { checkIdentityAssociation(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
+    open: select, followArchive: function (view, board) { identity.followArchive(view, board); },
+    renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner: updateInputOwner, showUsage: function (key) {
       select(key); recordsTab = 'usage'; setRecordsOpen(true);
@@ -71,7 +72,7 @@
     takenOver: terminalSessions.takenOver,
     onSelect: function (key, sid) {
       if (diagnostics) diagnostics.selectionChanged();
-      closeIdentityAssociation(); probeSettings.close(); ssh.close(); deviceDirectory.selectionChanged(key); curSid = sid;
+      identity.close(); probeSettings.close(); ssh.close(); deviceDirectory.selectionChanged(key); curSid = sid;
       if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     },
     clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
@@ -224,7 +225,8 @@
 
   function updateInputOwner(ctx, owner) {
     var previous = ctx.inputOwner;
-    ctx.inputOwner = owner || null;
+    owner = owner || null;
+    ctx.inputOwner = owner;
     if (ctx.sid !== 'serial') return;
     ctx.readonly = !!owner && !ownsInput(owner);
     if (ctx.readonly) {
@@ -1133,94 +1135,12 @@
     var visible = window.DeckLabBoardLinks.renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory.describeWiring(selected));
     box.hidden = $('b-info').disabled = !visible;
   }
-  var identityAssociation = null;
-  function closeIdentityAssociation() {
-    identityAssociation = null;
-    var dialog = $('identity-association-dialog');
-    if (dialog.open) dialog.close();
-  }
-  function associationIsCurrent(state) {
-    if (!state || !isCurrent(state.ctx) || state.ctx.connectionId !== state.offer.connection_id) return false;
-    var board = deviceDirectory.find(state.ctx.key);
-    return !!board && board.connection_id === state.offer.connection_id && !board.serial;
-  }
-  function checkIdentityAssociation() {
-    if (identityAssociation && !associationIsCurrent(identityAssociation)) closeIdentityAssociation();
-  }
-  function updateIdentityAssociation() {
-    $('ia-confirm').disabled = !associationIsCurrent(identityAssociation)
-      || !$('ia-verified').checked || !$('ia-reason').value.trim();
-  }
-  function cancelIdentityAssociation() {
-    var state = identityAssociation;
-    closeIdentityAssociation();
-    if (associationIsCurrent(state)) $('d-status').textContent = ' 已取消关联，设备保持待识别';
-  }
-  function openIdentityAssociation(ctx, offer) {
-    closeIdentityAssociation();
-    var state = { ctx: ctx, offer: offer };
-    if (!offer || !offer.nonce || !offer.serial || !offer.connection_id || !associationIsCurrent(state)) return false;
-    identityAssociation = state;
-    var board = deviceDirectory.find(ctx.key);
-    $('ia-port').textContent = board.dev || board.by_path || ctx.key;
-    $('ia-board').textContent = offer.label + (offer.hostname && offer.hostname !== offer.label ? ' · ' + offer.hostname : '');
-    $('ia-serial').textContent = offer.serial;
-    $('ia-last').textContent = (offer.last_seen ? new Date(offer.last_seen * 1000).toLocaleString() : '—')
-      + ' · ' + (offer.last_dev || offer.last_path || '—');
-    $('ia-verified').checked = false;
-    $('ia-reason').value = '';
-    $('ia-status').textContent = '';
-    updateIdentityAssociation();
-    $('identity-association-dialog').showModal();
-    $('ia-cancel').focus();
-    $('d-status').textContent = ' 请核实后确认关联已有档案';
-    return true;
-  }
-  ['ia-close', 'ia-cancel'].forEach(function (id) {
-    $(id).addEventListener('click', cancelIdentityAssociation);
+  var identity = window.DeckLabIdentityAssociation.create({
+    current: function () { return terminalView.current; },
+    currentConnection: connectionCurrent, board: deviceDirectory.find,
+    run: function (view, proof) { return taskUI.run('identify', view, proof ? {association: proof} : undefined); },
+    adopt: adoptKey, showInfo: renderInfo, refreshDevices: pollDevices
   });
-  $('identity-association-dialog').addEventListener('cancel', cancelIdentityAssociation);
-  $('identity-association-dialog').addEventListener('close', function () {
-    if (!$('identity-association-dialog').open) identityAssociation = null;
-  });
-  $('ia-verified').addEventListener('change', updateIdentityAssociation);
-  $('ia-reason').addEventListener('input', updateIdentityAssociation);
-  $('ia-confirm').addEventListener('click', function () {
-    var state = identityAssociation;
-    updateIdentityAssociation();
-    if ($('ia-confirm').disabled) { checkIdentityAssociation(); return; }
-    // Consume the dialog before submission. A lost response never repeats this action.
-    var association = { nonce: state.offer.nonce, serial: state.offer.serial, reason: $('ia-reason').value.trim() };
-    closeIdentityAssociation();
-    postAction('/api/identify', '确认关联并重新识别', state.ctx, { association: association });
-  });
-  function postAction(path, label, ctx, extra) {
-    ctx = ctx || terminalView.current;
-    if (!isCurrent(ctx)) return;
-    var connection = ctx.connectionId;
-    function current() { return isCurrent(ctx) && ctx.connectionId === connection; }
-    $('d-status').textContent = ' ' + label + '…（要往板子控制台打字，最多可能等一两分钟）';
-    taskUI.run(path.replace('/api/', ''), ctx, extra)
-      .then(function (d) {
-        if (!current()) return;
-        if (!d.ok) { $('d-status').textContent = ' 失败：' + (d.error || ''); return; }
-        if (d.serial !== undefined || d.ips !== undefined) {
-          if (d.ok && d.device_key) adoptKey(ctx, d.device_key, d.serial);
-          renderInfo(d); $('d-status').textContent = d.identified === false
-            ? ' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用' : ' 识别完成';
-        } else {
-          $('d-status').textContent = ' 完成：ssh d=' + (d.sshd || '?');
-        }
-        pollDevices();
-      })
-      .catch(function (e) {
-        if (!current()) return;
-        if (!extra && path === '/api/identify' && e.result && e.result.code === 'identity-confirmation-required'
-            && openIdentityAssociation(ctx, e.result.identity_confirmation)) return;
-        $('d-status').textContent = ' 请求失败：' + e.message;
-      });
-  }
-  $('b-identify').addEventListener('click', function () { postAction('/api/identify', '识别设备'); });
   function doRescue() {
     var ctx = terminalView.current;
     if (!isCurrent(ctx) || ctx.reconnecting) return;
@@ -1251,7 +1171,7 @@
     diagnostics.selectionChanged();
     if (boardControl) boardControl.close();
     if (desktop) desktop.close();
-    closeIdentityAssociation(); probeSettings.close(); ssh.close();
+    identity.close(); probeSettings.close(); ssh.close();
     disposeView(); deviceDirectory.selectionChanged(null); $('detail').hidden = true;
     if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     $('workspace').classList.toggle('selected', false);

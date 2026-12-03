@@ -478,3 +478,172 @@
     }
     Object.assign(browser, { DeckLabProbeSettings: { create } });
 })(window);
+
+"use strict";
+/* Human confirmation of a live serial connection's association with an archived device. */
+(function (browser) {
+    'use strict';
+    const { h, Fragment, render } = browser.preact;
+    const ui = browser.DeckLabUI;
+    function detail(label, id, text) {
+        return h('div', null, h('dt', null, label), h('dd', { id, 'data-i18n-ignore': '' }, text));
+    }
+    function ready(prompt) {
+        return prompt.verified && !!prompt.reason.trim();
+    }
+    function AssociationForm({ prompt, actions }) {
+        const { offer } = prompt, name = offer.label || offer.serial;
+        const lastSeen = offer.last_seen ? new Date(offer.last_seen * 1000).toLocaleString() : '—';
+        return h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'ia-title' }, '关联已有设备档案'), h('button', { id: 'ia-close', type: 'button', 'aria-label': '关闭', onClick: () => actions.cancel(prompt) }, '关闭')), h('p', { id: 'ia-intro' }, '当前编号曾发生冲突。请核实此连接对应的开发板与已有档案属于同一块硬件。'), h('dl', { class: 'ia-details' }, detail('当前串口', 'ia-port', prompt.port), detail('已有档案', 'ia-board', name + (offer.hostname && offer.hostname !== name ? ' · ' + offer.hostname : '')), detail('板卡序列号', 'ia-serial', offer.serial), detail('最近连接', 'ia-last', lastSeen + ' · ' + (offer.last_dev || offer.last_path || '—'))), h('p', { id: 'ia-warning' }, '确认后将重新读取板载编号，保留原标签，并把本次连接的日志关联到该档案。仍有其他在线串口报告相同编号时会拒绝关联。'), h('label', { class: 'ia-check' }, h('input', { id: 'ia-verified', type: 'checkbox', checked: prompt.verified,
+            onChange: (event) => actions.verify(prompt, event.currentTarget.checked) }), '我已核实旧日志属于此板，其他重复板已使用独立编号'), h('label', { class: 'ft-field' }, '核实说明', h('input', { id: 'ia-reason', type: 'text', maxLength: 600, autoComplete: 'off',
+            placeholder: '填写如何确认板卡与档案归属', value: prompt.reason,
+            onInput: (event) => actions.explain(prompt, event.currentTarget.value) })), h('p', { id: 'ia-status', role: 'status' }), h('div', { class: 'ft-actions' }, h('button', { id: 'ia-cancel', type: 'button', onClick: () => actions.cancel(prompt) }, '取消'), h('button', { id: 'ia-confirm', class: 'pri', type: 'button', disabled: !ready(prompt),
+            onClick: () => actions.confirm(prompt) }, '确认关联并重新识别')));
+    }
+    function create(options) {
+        const dialog = ui.byId('identity-association-dialog');
+        const status = ui.byId('d-status');
+        let active = null;
+        let request = null;
+        // Older installed shells include the same dialog fields as static HTML.
+        dialog.textContent = '';
+        function clearPrompt() {
+            active = null;
+            render(null, dialog);
+        }
+        function closePrompt() {
+            clearPrompt();
+            if (dialog.open)
+                dialog.close();
+        }
+        function close() {
+            request = null;
+            if (active || dialog.open)
+                closePrompt();
+        }
+        function current(prompt) {
+            return active === prompt && options.currentConnection(prompt.view, prompt.connectionId)
+                && !options.board(prompt.view.key)?.serial;
+        }
+        function draw(prompt) {
+            render(h(AssociationForm, { prompt, actions }), dialog);
+        }
+        function open(selection, offer) {
+            const board = options.board(selection.view.key);
+            if (!board || board.serial || typeof offer?.nonce !== 'string' || !offer.nonce
+                || typeof offer.serial !== 'string' || !offer.serial || !offer.connection_id
+                || offer.connection_id !== selection.connectionId)
+                return false;
+            const prompt = { ...selection, offer, port: board.dev || board.by_path || selection.view.key,
+                verified: false, reason: '' };
+            active = prompt;
+            draw(prompt);
+            dialog.showModal();
+            ui.byId('ia-cancel').focus();
+            status.textContent = ' 请核实后确认关联已有档案';
+            return true;
+        }
+        async function identify(view, proof) {
+            if (!view || !options.currentConnection(view, view.connectionId) || request || active)
+                return;
+            const selection = { view, connectionId: view.connectionId, expectedSerial: proof?.serial };
+            request = selection;
+            const live = () => request === selection && options.currentConnection(selection.view, selection.connectionId);
+            const label = proof ? '确认关联并重新识别' : '识别设备';
+            status.textContent = ' ' + label + '…（要往板子控制台打字，最多可能等一两分钟）';
+            try {
+                const receipt = await options.run(view, proof);
+                if (!live())
+                    return;
+                if (selection.promotedSerial && (receipt.serial !== selection.promotedSerial || receipt.device_key !== selection.view.key))
+                    return;
+                if (!receipt.ok) {
+                    status.textContent = ' 失败：' + (receipt.error || '');
+                    return;
+                }
+                if (receipt.serial !== undefined || receipt.ips !== undefined) {
+                    if (receipt.device_key)
+                        options.adopt(selection.view, receipt.device_key, receipt.serial);
+                    options.showInfo(receipt);
+                    status.textContent = receipt.identified === false
+                        ? ' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用' : ' 识别完成';
+                }
+                else {
+                    status.textContent = ' 完成：ssh d=' + (receipt.sshd || '?');
+                }
+                options.refreshDevices();
+            }
+            catch (error) {
+                if (!live() || selection.promotedSerial)
+                    return;
+                // Only an initial identify failure can offer recovery. A rejected/lost
+                // confirmation must never reopen or silently replay its one-use nonce.
+                const failure = error;
+                if (!proof && failure?.result?.code === 'identity-confirmation-required'
+                    && open(selection, failure.result.identity_confirmation))
+                    return;
+                status.textContent = ' 请求失败：' + (failure?.message || String(error));
+            }
+            finally {
+                if (request === selection)
+                    request = null;
+            }
+        }
+        const actions = {
+            cancel(prompt) {
+                if (active !== prompt)
+                    return;
+                if (current(prompt))
+                    status.textContent = ' 已取消关联，设备保持待识别';
+                closePrompt();
+            },
+            confirm(prompt) {
+                if (!current(prompt) || !ready(prompt))
+                    return;
+                const proof = { nonce: prompt.offer.nonce, serial: prompt.offer.serial, reason: prompt.reason.trim() };
+                closePrompt();
+                void identify(prompt.view, proof);
+            },
+            verify(prompt, value) {
+                if (!current(prompt))
+                    return;
+                prompt.verified = value;
+                draw(prompt);
+            },
+            explain(prompt, value) {
+                if (!current(prompt))
+                    return;
+                prompt.reason = value;
+                draw(prompt);
+            },
+        };
+        dialog.addEventListener('cancel', () => { if (active)
+            actions.cancel(active); });
+        dialog.addEventListener('close', () => { if (!dialog.open)
+            clearPrompt(); });
+        ui.byId('b-identify').addEventListener('click', () => { void identify(options.current()); });
+        function followArchive(view, board) {
+            const submitted = request;
+            const samePort = submitted?.view === view && !view.serial && board.alive && board.serial
+                && submitted.connectionId && submitted.connectionId === board.connection_id
+                && (!submitted.expectedSerial || submitted.expectedSerial === board.serial);
+            options.adopt(view, board.key, board.serial);
+            // Polling can promote a pending port before its identification task returns.
+            // Carry only that task into the new view. Manual navigation still drops it.
+            const selected = options.current();
+            if (submitted && samePort && !request && selected?.key === board.key
+                && options.currentConnection(selected, submitted.connectionId)) {
+                submitted.view = selected;
+                submitted.promotedSerial = board.serial;
+                request = submitted;
+            }
+        }
+        return { close, followArchive, check() {
+                if (active && !current(active))
+                    closePrompt();
+                if (request && !options.currentConnection(request.view, request.connectionId))
+                    request = null;
+            } };
+    }
+    Object.assign(browser, { DeckLabIdentityAssociation: { create } });
+})(window);

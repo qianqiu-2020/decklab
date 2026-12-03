@@ -555,7 +555,10 @@
               });
               if (samePath.length === 1) cur = samePath[0];
             }
-            if (cur && cur.key !== selKey) adoptKey(ctx, cur.key, cur.serial);
+            if (cur && cur.key !== selKey) {
+              if (options.followArchive) options.followArchive(ctx, cur);
+              else adoptKey(ctx, cur.key, cur.serial);
+            }
             ctx = options.getView(); // Identity adoption can replace the terminal.
             if (cur && options.isCurrent(ctx)) {
               if (cur.state === 'pending') $('d-name').textContent = cur.label || cur.key;
@@ -590,9 +593,18 @@
 
     function adoptKey(ctx, key, serial, connectionId) {
       if (!options.isCurrent(ctx) || !key || key === ctx.key) return;
+      // A confirmation receipt can beat discovery. Keep the live connection and
+      // the archive's label even when the offline archive sorted first.
+      var pending = serial && !ctx.serial && lastDevices.find(function (d) {
+        return d.key === ctx.key && d.alive && d.connection_id === ctx.connectionId;
+      });
+      var archive = pending && lastDevices.find(function (d) {
+        return d.key === key && d.serial === serial && !d.alive;
+      });
+      if (archive) lastDevices = lastDevices.filter(function (d) { return d !== archive; });
       lastDevices.forEach(function (d) {
         if (d.key !== ctx.key) return;
-        d.key = key; d.label = key; d.serial = serial;
+        d.key = key; d.label = d === pending && archive && archive.label || key; d.serial = serial;
         if (connectionId) d.connection_id = connectionId;
         if (!serial) {
           // /api/switch-mode detaches the old board immediately.  Clear the
