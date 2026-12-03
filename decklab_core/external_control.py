@@ -195,7 +195,9 @@ class BoundExternal:
     device: object
 
     def run(self, check, cleanup_failed=None, outcome=None, *, progress=None):
+        from .adb_native import supports_external_board_driver
         from .hardware import helper_process
+        from .native_binary import bundled_gateway
 
         route, manager = self.route, self.device.manager
         started = time.monotonic()
@@ -225,7 +227,15 @@ class BoundExternal:
                            for device in manager.devices.values()):
                         raise TaskError('external control port is in use by terminal capture', 423)
             check_time()
-            connection = DriverConnection(helper_process(route.driver.argv, rpc=True), check_time)
+            try:
+                binary = bundled_gateway()
+            except RuntimeError:
+                raise OSError('installed board driver transport is unavailable') from None
+            argv = route.driver.argv
+            if binary is not None and supports_external_board_driver(binary):
+                argv = (str(binary), 'station-board-driver', *argv)
+            check_time()
+            connection = DriverConnection(helper_process(argv, rpc=True), check_time)
             try:
                 description = connection.call('describe', 'driver.describe', {'protocol': PROTOCOL})
                 if (not isinstance(description, dict) or set(description) != {'protocol', 'id', 'actions'}

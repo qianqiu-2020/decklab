@@ -148,6 +148,25 @@ class ExternalControlTests(unittest.TestCase):
         self.assertEqual(outcomes, [])
         self.assertEqual(self.requests(), [])
 
+    def test_bundled_go_transport_uses_existing_process_containment(self):
+        from decklab_core.adb_native import supports_external_board_driver
+        from decklab_core.native_binary import bundled_gateway
+
+        gateway = bundled_gateway()
+        if gateway is None or not supports_external_board_driver(gateway):
+            self.skipTest('requires the bundled gateway with the station board driver')
+        book = HardwareBook({'boards': {'TEST-01': self.route()}})
+        action = book.command('TEST-01', 'reset', 'web').bind(self.board(book))
+        outcomes, progress = [], []
+        with patch('decklab_core.hardware.helper_process', wraps=helper_process) as launch:
+            receipt = action.run(lambda: None, outcome=outcomes.append,
+                                 progress=lambda done, total: progress.append((done, total)))
+        launch.assert_called_once_with((str(gateway), 'station-board-driver', *action.route.driver.argv), rpc=True)
+        self.assertEqual(outcomes, ['issued', 'acknowledged'])
+        self.assertEqual(progress, [(1, 2)])
+        self.assertEqual(receipt['driver_receipt_id'], 'fixture-controller-17')
+        self.assertEqual([request['serial'] for request in self.requests()], ['TEST-01'])
+
     def test_improper_receipt_is_unknown_and_redacts_driver_text(self):
         for mode in ('oversize', 'error', 'timeout'):
             with self.subTest(mode=mode):

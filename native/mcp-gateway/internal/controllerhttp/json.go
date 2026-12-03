@@ -3,27 +3,12 @@ package controllerhttp
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
-	"io"
 	"unicode/utf16"
 	"unicode/utf8"
 )
 
 var errJSON = errors.New("invalid controller JSON")
-
-func parseJSON(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	value, err := jsonValue(decoder, 0)
-	if err != nil {
-		return nil, err
-	}
-	if _, trailing := decoder.Token(); trailing != io.EOF {
-		return nil, errJSON
-	}
-	return value, nil
-}
 
 // Older controller clients used Python's JSON bytes decoder, which detects
 // UTF-16 and UTF-32 as well as UTF-8 before parsing the same JSON grammar.
@@ -86,45 +71,4 @@ func utf32JSON(raw []byte, order binary.ByteOrder) ([]byte, error) {
 		out = utf8.AppendRune(out, rune(value))
 	}
 	return out, nil
-}
-
-func jsonValue(decoder *json.Decoder, depth int) (any, error) {
-	if depth >= 1000 {
-		return nil, errJSON
-	}
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	switch token {
-	case json.Delim('{'):
-		object := make(map[string]any)
-		for decoder.More() {
-			token, err := decoder.Token()
-			key, valid := token.(string)
-			if _, duplicate := object[key]; err != nil || !valid || duplicate {
-				return nil, errJSON
-			}
-			value, err := jsonValue(decoder, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		_, err := decoder.Token()
-		return object, err
-	case json.Delim('['):
-		list := make([]any, 0)
-		for decoder.More() {
-			value, err := jsonValue(decoder, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			list = append(list, value)
-		}
-		_, err := decoder.Token()
-		return list, err
-	default:
-		return token, nil
-	}
 }

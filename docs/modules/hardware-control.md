@@ -70,7 +70,7 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 | `driver.describe` | `protocol: 1` | `protocol`、`id` 和 `actions`，应与清单一致 |
 | `control.execute` | `protocol`、目标板 `serial`、`controller`、`slot`、`port` 和 `action` | `outcome: "acknowledged"`，可附 `receipt_id`，长度不超过 64 个字符 |
 
-执行期间可发 `control.progress` 通知。`params` 包含该次请求的 `id`、递增整数 `done` 和固定整数 `total`，最多 16 条。驱动应校验控制器和槽位，再发硬件指令。回执仅使用供查找的 ID，凭据和原始硬件响应留在驱动端。控制请求超时、驱动退出或回执无效时，DeckLab 保存结果未知，复核原任务后再决定后续动作。Windows 使用原生作业对象，Linux 使用独立进程组处理超时和取消。
+执行期间可发 `control.progress` 通知。`params` 包含该次请求的 `id`、递增整数 `done` 和固定整数 `total`，最多 16 条。驱动应校验控制器和槽位，再发硬件指令。回执仅使用供查找的 ID，凭据和原始硬件响应留在驱动端。随包的 Go 工位组件启动驱动并校验协议消息。采集器核对声明的能力与清单一致，再持久化发出记录并提交原请求。控制请求超时、驱动退出或回执无效时，DeckLab 保存结果未知，复核原任务后再决定后续动作。Windows 使用原生作业对象，Linux 使用独立进程组处理超时和取消。较早的工位组件继续使用原通讯实现。
 
 ## 通过 SpacemiT BMC 控制开发板
 

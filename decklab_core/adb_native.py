@@ -51,6 +51,7 @@ class StationAdbWorker:
         self._task_issue_supported = False
         self._task_recovery_supported = False
         self._maintenance_gate_supported = False
+        self._external_board_driver_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
 
@@ -70,6 +71,7 @@ class StationAdbWorker:
         self._task_issue_supported = False
         self._task_recovery_supported = False
         self._maintenance_gate_supported = False
+        self._external_board_driver_supported = False
         self._relay_supported = False
         self._terminal_control_supported = False
         if process is None:
@@ -123,6 +125,7 @@ class StationAdbWorker:
                 self._task_issue_supported = info.get('task_issue') is True
                 self._task_recovery_supported = info.get('task_recovery') is True
                 self._maintenance_gate_supported = maintenance_gate
+                self._external_board_driver_supported = info.get('external_board_driver') is True
                 self._relay_supported = info.get('serial_relay') is True
                 self._terminal_control_supported = info.get('terminal_control') is True
                 self._binary = binary
@@ -177,6 +180,10 @@ class StationAdbWorker:
     def supports_maintenance_gate(self, binary):
         self.bootstrap(binary)
         return self._maintenance_gate_supported
+
+    def supports_external_board_driver(self, binary):
+        self.bootstrap(binary)
+        return self._external_board_driver_supported
 
     def supports_home_assistant(self, binary):
         self.bootstrap(binary)
@@ -624,3 +631,7 @@ def decide_task_policy(binary, payload):
 
 def decide_flash_snapshot(binary, payload):
     return _policy.evaluate(binary, 'flash-snapshot', payload)
+
+
+def supports_external_board_driver(binary):
+    return _worker.supports_external_board_driver(binary)

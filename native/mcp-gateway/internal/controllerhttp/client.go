@@ -14,6 +14,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/strictjson"
 )
 
 const (
@@ -154,5 +156,5 @@ func readJSON(body io.Reader, decode func([]byte) ([]byte, error)) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	return parseJSON(raw)
+	return strictjson.Decode(raw)
 }

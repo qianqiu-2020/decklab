@@ -377,6 +377,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"flash_snapshot":         true,
 		"task_issue":             true,
 		"task_recovery":          true,
+		"external_board_driver":  true,
 		"maintenance_gate":       true,
 		"serial_relay":           stationuart.RelayAvailable,
 	}); err != nil {
