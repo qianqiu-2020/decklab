@@ -53,6 +53,7 @@ type registryReply struct {
 	Directory  *boardDirectoryReply    `json:"directory,omitempty"`
 	Identity   *boardIdentityReply     `json:"identity,omitempty"`
 	Activity   *stationActivity        `json:"activity,omitempty"`
+	Artifact   *artifactJournalReply   `json:"artifact_journal,omitempty"`
 }
 
 type boardRequestMatchReply struct {
@@ -77,6 +78,7 @@ type boardRegistryHandlers struct {
 	directory func(context.Context, boardDirectoryRequest) (boardDirectoryReply, error)
 	identity  func(context.Context, boardIdentityRequest) (boardIdentityReply, error)
 	activity  func(context.Context) (stationActivity, error)
+	artifact  func(context.Context, artifactJournalRequest) (artifactJournalReply, error)
 }
 
 // ServeRegistry serves typed queries and queue transitions on the sole pinned
@@ -167,6 +169,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			},
 			activity: func(ctx context.Context) (stationActivity, error) {
 				return readStationActivity(ctx, conn)
+			},
+			artifact: func(ctx context.Context, request artifactJournalRequest) (artifactJournalReply, error) {
+				return artifactJournal(ctx, conn, request)
 			},
 		}
 	}
@@ -303,6 +308,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 	decoder := json.NewDecoder(bytes.NewReader(line))
 	decoder.DisallowUnknownFields()
 	switch header.Operation {
+	case "artifact":
+		var request struct {
+			registryHeader
+			artifactJournalRequest
+		}
+		if board == nil || board.artifact == nil || decoder.Decode(&request) != nil {
+			return reply, nil
+		}
+		result, err := board.artifact(ctx, request.artifactJournalRequest)
+		if err == nil {
+			reply.Artifact = &result
+		}
+		return mutationReply(ctx, reply, err)
 	case "query":
 		var req registryQuery
 		if decoder.Decode(&req) != nil {
@@ -545,7 +563,8 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 	}
 	frame, err := json.Marshal(packet)
 	if err != nil || len(frame)+1 > MaxReceiptBytes {
-		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil {
+		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil ||
+			reply.Artifact != nil && reply.Artifact.Mutation {
 			return errors.New("cannot acknowledge registry transition")
 		}
 		failure := readFailure(503, "task receipt unavailable")

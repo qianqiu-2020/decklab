@@ -40,6 +40,15 @@ _BOARD_IDENTITY_ERRORS = frozenset((
     '开发板刷机维护占用尚未释放，不能修改身份', 'invalid board identity document',
     'invalid board attachment path', 'invalid connection identity',
 ))
+_ARTIFACT_ERRORS = {
+    400: ('invalid artifact registry request', 'invalid artifact filename', 'invalid artifact task',
+          'download artifact requires a task'),
+    404: ('artifact not found',),
+    409: ('artifact changed before metadata was committed', 'invalid artifact transition',
+          'artifact is owned by an active task', 'artifact ID already reserved'),
+    413: ('invalid artifact direction or size', 'artifact quota exceeded'),
+    503: ('insufficient free space for artifact',),
+}
 
 
 def _unavailable():
@@ -168,6 +177,10 @@ class NativeRegistryOwner:
     def request_key_path(self):
         return self._base / '.task-request-hmac.key'
 
+    @property
+    def transfer_directory(self):
+        return self._base / 'transfers'
+
     def _same_registry(self):
         try:
             return os.path.samestat(self._path.stat(), self._file_identity)
@@ -270,6 +283,8 @@ class NativeRegistryOwner:
                         or not self._same_registry()):
                     self._abort()
                 status = reply['status']
+                if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
+                    raise TaskError(reply['detail'], status)
                 if status == 423 and operation in ('accept-board', 'board-state', 'board-lease',
                                                     'accept-desktop', 'desktop-state'):
                     detail = reply.get('detail')
@@ -409,6 +424,16 @@ class NativeRegistryOwner:
         reply = self._call('board-identity', dict(params, action=action), mutates=True).get('identity')
         if not isinstance(reply, dict):
             raise RegistryOutcomeUnknown(None, 'board-identity')
+        return reply
+
+    def transfer_artifact(self, action, **params):
+        self._require_board_runtime()
+        mutates = action in ('reserve', 'change')
+        reply = self._call('artifact', dict(params, action=action), mutates=mutates).get('artifact_journal')
+        if not isinstance(reply, dict):
+            if mutates:
+                raise RegistryOutcomeUnknown(None, 'artifact')
+            raise _unavailable()
         return reply
 
     def accept_board(self, **request):

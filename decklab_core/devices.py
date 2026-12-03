@@ -81,6 +81,10 @@ class Manager:
             directory = artifact_dir if artifact_dir is not None else os.path.join(
                 os.path.dirname(os.path.abspath(store.path)), 'transfers')
             self.artifacts = TransferArtifacts(store, directory)
+        elif registry_owner is not None:
+            directory = artifact_dir if artifact_dir is not None else registry_owner.transfer_directory
+            self.artifacts = TransferArtifacts(None, directory, registry_owner=registry_owner)
+        if self.artifacts is not None:
             self.artifacts.recover()
         self.artifacts_checked = 0.0
         self.devices = {}                 # physical by-path -> current connection
@@ -935,8 +939,9 @@ class Manager:
                 self.maintenance.run_due(self, LOG_ROOT)
                 if self.artifacts is not None and time.monotonic() - self.artifacts_checked >= 60:
                     self.artifacts.expire()
-                    from .flash_tasks import FlashActions
-                    FlashActions(self).expire()
+                    if self.store is not None:
+                        from .flash_tasks import FlashActions
+                        FlashActions(self).expire()
                     self.artifacts_checked = time.monotonic()
                 # 启动/重连只被动采集;自动回车或 USB 软拔插会干扰正在使用的控制台。
             except Exception as e:
