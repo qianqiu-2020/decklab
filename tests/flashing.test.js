@@ -3,35 +3,57 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = ['tasks.js', 'flashing.js'].map(name =>
+const {prepareElements, loadPreact} = require('./preact-dom');
+const source = ['tasks.js', 'flash-evidence.js', 'flashing.js'].map(name =>
   fs.readFileSync(path.join(__dirname, '..', 'static', name), 'utf8')).join('\n');
 
 class Element {
-  constructor() { this.children = []; this.events = {}; this.dataset = {}; this.style = {}; this.value = ''; this.files = []; }
+  constructor(tag = 'div', register) {
+    this.tagName = tag; this.register = register; this.children = []; this.events = {}; this.dataset = {}; this.style = {};
+    this.value = ''; this.files = []; this.disabled = false; this.hidden = false; this.onclick = this.ontoggle = null;
+  }
+  get id() { return this.elementId; }
+  set id(value) { this.elementId = value; if (value && this.register) this.register(value, this); }
+  get childElementCount() { return this.children.filter(child => child.nodeType === 1).length; }
   set textContent(value) { this.content = value; this.children = []; }
   get textContent() { return String(this.content || '') + this.children.map(item => item.textContent).join(''); }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { return this.insertBefore(child, null); }
   insertBefore(child, sibling) {
+    if (child === sibling) return child;
+    if (child.parentNode) child.parentNode.removeChild(child);
     this.children = this.children.filter(item => item !== child);
-    this.children.splice(this.children.indexOf(sibling), 0, child);
+    const index = this.children.indexOf(sibling);
+    this.children.splice(index === -1 ? this.children.length : index, 0, child);
+    child.parentNode = this;
+    return child;
   }
-  setAttribute(name, value) { (this.attributes ||= {})[name] = value; }
+  setAttribute(name, value) {
+    (this.attributes ||= {})[name] = value;
+    if (name === 'id') this.id = value;
+  }
+  getAttribute(name) { return this.attributes?.[name] ?? null; }
   removeAttribute(name) { if (this.attributes) delete this.attributes[name]; }
   addEventListener(type, fn) { (this.events[type] ||= []).push(fn); }
-  emit(type, event = {}) { for (const fn of this.events[type] || []) fn(event); }
+  emit(type, event = {}) {
+    for (const fn of [...(this.events[type] || [])]) fn.call(this, {type, target:this, currentTarget:this, ...event});
+  }
+  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
   click() { if (!this.disabled) this.emit('click'); }
   show() { this.open = true; }
   showModal() { this.show(); }
   close() { this.open = false; }
   focus() { this.focused = true; }
 }
+prepareElements(Element);
+
 function harness(storage, controls = {}, now = Date.now) {
   const elements = new Map(), requests = [], timers = new Map(); let timer = 0, imageChoice, imagePicker;
-  const get = id => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  const make = tag => new Element(tag, (id, node) => elements.set(id, node));
+  const get = id => { if (!elements.has(id)) elements.set(id, make('div')); return elements.get(id); };
   get('fl-setup').children = ['fl-preview-overall', 'fl-image-section', 'fl-connect', 'fl-fast'].map(get);
   get('fl-mode').value = 'full'; get('fl-verify').value = 'none';
   const Clock = class extends Date { static now() { return now(); } };
-  const sandbox = {document: {createElement: () => new Element()}, Uint8Array, Date: Clock, Math, URL, AbortController,
+  const sandbox = {document: {createElement: make, createElementNS: (_, tag) => make(tag)}, Uint8Array, Date: Clock, Math, URL, AbortController,
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: fn => { timers.set(++timer, fn); return timer; }, clearTimeout: id => timers.delete(id),
     crypto: {getRandomValues: values => values.fill(++timer)}};
@@ -40,6 +62,7 @@ function harness(storage, controls = {}, now = Date.now) {
     setItem:(key,value) => storage.set(key,value), removeItem:key => storage.delete(key)};
   sandbox.window = sandbox;
   sandbox.confirm = controls.confirm || (() => true);
+  loadPreact(sandbox);
   vm.runInNewContext(source, sandbox);
   const api = sandbox.DeckLabFlashing.create({byId: get, formatBytes: value => value + ' B', ...controls,
     openImageStore: (choose,picker) => {imageChoice=choose;imagePicker=picker;},
@@ -1143,7 +1166,7 @@ test('event cursors resume without replay and untrusted event text remains text'
   const first = h.take('/api/flash-events'); assert.match(first.url, /after=0/);
   first.resolve({events: [{seq: 2, phase: 'writing', message: '<img src=x onerror=bad()>'}], next_after: 2}); await drain();
   assert.match(h.get('fl-events').textContent, /<img src=x onerror=bad\(\)>/);
-  assert.equal(h.get('fl-events').children.length, 0, 'events never become HTML');
+  assert.equal(h.get('fl-events').childElementCount, 0, 'events never become HTML');
   const poll = Array.from(h.timers.values())[0]; h.timers.clear(); poll();
   h.take('/api/task?id=cursor-task').resolve({task: {...current, state: 'completed', result: {write_result: 'written'}}}); await drain();
   assert.match(h.take('/api/flash-events').url, /after=2/);
@@ -1221,7 +1244,8 @@ test('completed URL flash drains all trace pages and shows commands and skipped 
 });
 
 test('current run shows writes in order and keeps bulk probes in the collapsed protocol log', async () => {
-  const h = harness();
+  let copied;
+  const h = harness(null, {copyText(value, silent) { assert.equal(silent, true); copied = value; return true; }});
   h.api.open(board, {id:'current-run',kind:'flash',state:'failed',created:1795500000,
     error:'flashing executor reported failure（诊断 3317962e9872）: protocol-failed',
     progress:{phase:'writing',component:'Firmware',partition:'uboot'},
@@ -1243,6 +1267,10 @@ test('current run shows writes in order and keeps bulk probes in the collapsed p
   assert.match(h.get('fl-events').textContent,/getvar:version/);
   assert.equal(h.get('fl-event-raw').open,false);
   assert.match(h.get('fl-task-status').textContent,/NOR 分区写入未确认.*uboot.*3317962e9872/);
+  h.get('fl-event-raw').open = true;
+  h.get('fl-copy-events').click();
+  assert.match(copied, /任务 ID current-run\n\n1 · Fastboot getvar:version · OKAY/);
+  assert.match(h.get('fl-event-status').textContent, /执行记录已复制/);
 });
 
 test('EC and NOR use timed steps without feeding firmware speed into the system-disk ETA', async () => {
@@ -1252,7 +1280,9 @@ test('EC and NOR use timed steps without feeding firmware speed into the system-
   const firmware={component:'Firmware',storage:'NOR'}, disk={component:'OS',storage:'active'};
   const plan={ec:{state:'selected'},writes:[{...firmware,partition:'bootinfo',size:512},
     {...firmware,partition:'uboot',size:3*mib},{...disk,partition:'rootfs',size:diskSize}]};
-  const current={id:'mixed-write',kind:'flash',state:'running',flash:{write_result:'running',plan},
+  const media_written = {nor:{target:'nor:0', partition_table:'partition_nor.json',
+    writes:[{partition:'uboot', extents:[{offset:4096, size:512}]}]}};
+  const current={id:'mixed-write',kind:'flash',state:'running',flash:{write_result:'running',plan,media_written},
     progress:{phase:'writing',done:0,total,storage:'EC',partition:'EC',step_started_ms:now-5000}};
   h.api.open({...board,usb_link_speed:4}, current);
   h.take('/api/flash-capabilities').resolve(capabilities); await drain();
@@ -1262,6 +1292,11 @@ test('EC and NOR use timed steps without feeding firmware speed into the system-
   assert.equal(h.get('fl-partition-progress').value,.25);
   assert.match(h.get('fl-progress-text').textContent,/预计剩余写入时间 3 分钟/);
   assert.match(h.get('fl-results').textContent,/进行中/);
+  const writeScope = () => h.get('fl-results').children.flatMap(node => node.children || [])
+    .find(node => node.tagName === 'details');
+  const scope = writeScope();
+  scope.open = true;
+  assert.match(scope.textContent, /uboot · 0x1000 · 512 B/);
   async function report(progress) {
     const poll=[...h.timers.values()].at(-1); h.timers.clear(); poll(); await drain();
     h.take('/api/task?id=mixed-write').resolve({task:{...current,progress:{phase:'writing',total,...progress}}});
@@ -1271,6 +1306,8 @@ test('EC and NOR use timed steps without feeding firmware speed into the system-
   const uboot={component:'Firmware',storage:'active',partition:'uboot',done:512,partition_total:3*mib,partition_done:0,
     bytes_per_second:128,step_started_ms:now-10000};
   await report(uboot);
+  assert.equal(writeScope(), scope, 'the same task poll keeps the expanded write receipt');
+  assert.equal(scope.open, true);
   assert.equal(h.get('fl-write-target').textContent,'NOR · uboot');
   assert.match(h.get('fl-write-count').textContent,/擦除并写入.*已用 10 秒/);
   assert.equal(h.get('fl-progress').value,512);
@@ -3051,6 +3088,26 @@ test('flash history shows a disconnected target and its recorded commands withou
   await drain();
   assert.match(row.textContent, /35 · continue · OKAY/);
   assert.equal(h.requests.some(r => /flash-capabilities|task-start|flash-plan/.test(r.url)),false);
+});
+
+test('flash history pagination drops late old command replies', async () => {
+  const h = harness();
+  const task = {kind:'flash', state:'completed', created:1};
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing&limit=11&offset=0').resolve({tasks:Array.from({length:11}, (_, index) => ({...task, id:'old-' + index}))});
+  await drain();
+  const oldRow = h.get('fl-history-list').children[0];
+  oldRow.open = true; oldRow.emit('toggle');
+  const oldEvents = h.take('/api/flash-events?id=old-0');
+  h.get('fl-history-next').click();
+  h.take('/api/tasks?category=flashing&limit=11&offset=10').resolve({tasks:[{...task, id:'second-page'}]});
+  await drain();
+  oldEvents.resolve({error:'late old error'}, 500);
+  await drain();
+  assert.match(h.get('fl-history-list').textContent, /second-page/);
+  assert.equal(h.get('fl-history-status').textContent, '');
+  assert.equal(h.get('fl-history-prev').disabled, false);
+  assert.equal(h.get('fl-history-next').disabled, true);
 });
 
 test('flash history resumes a pending built-in layout only on the same USB connection', async () => {

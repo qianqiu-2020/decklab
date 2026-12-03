@@ -37,6 +37,9 @@ let automaticStorage = false;
 const packageArtifact = {id:'9'.repeat(24),name:'firmware-fixture.tar.gz',size:2<<20,sha256:'a'.repeat(64),state:'ready'};
 const urlArtifact = {id:'8'.repeat(24),name:'url-fixture.itb',size:512,sha256:'b'.repeat(64),state:'ready'};
 const submissions = [], selections = [], errors = [], targetReads = [];
+const history = Array.from({length:11}, (_, index) => ({id:'browser-history-' + index,
+  state:index === 0 ? 'failed' : 'completed', kind:index === 10 ? 'ram-boot' : 'flash', created:1795500000 - index,
+  board_targets:['模拟设备'], error:index === 0 ? 'fixture bootloader disconnected' : ''}));
 const server = http.createServer((req,res) => {
   const url = new URL(req.url,'http://localhost');
   const json = value => {res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));};
@@ -146,11 +149,12 @@ const server = http.createServer((req,res) => {
   if(url.pathname==='/') {
     res.setHeader('Content-Type','text/html');
     return res.end('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/static/app.css"><body>'+dialog+
-      '<script src="/static/i18n.js"></script><script src="/static/tasks.js"></script><script src="/static/flashing.js"></script><script>'+
+      '<script src="/static/i18n.js"></script><script src="/vendor/preact/preact.umd.js"></script><script src="/static/tasks.js"></script><script src="/static/flash-evidence.js"></script><script src="/static/flashing.js"></script><script>'+
       'DeckLabI18n.setLocale("zh-CN");window.ui=DeckLabFlashing.create({byId:id=>document.getElementById(id),fetch:fetch,translate:DeckLabI18n.translate,openImageStore:(choose,picker)=>{window.fixtureChooseFile=choose;window.fixturePicker=picker;},'+
       'formatBytes:n=>n>=1048576?(n/1048576).toFixed(1)+" MiB":n>=1024?(n/1024).toFixed(1)+" KiB":n+" B"});ui.open('+JSON.stringify(target)+');</script></body></html>');
   }
-  if(url.pathname==='/api/tasks') return json({tasks:current?[current]:[]});
+  if(url.pathname==='/api/tasks') return json({tasks:url.searchParams.get('category') === 'flashing'
+    ? history.slice(Number(url.searchParams.get('offset'))) : current ? [current] : []});
   if(url.pathname==='/api/flash-discover') return json({targets:[target]});
   if(url.pathname==='/api/flash-capabilities' && url.searchParams.has('serial') && url.searchParams.get('serial')!==target.serial) {
     res.statusCode=403;return json({error:'USB flash target board identity changed'});
@@ -160,9 +164,16 @@ const server = http.createServer((req,res) => {
   if(url.pathname==='/api/task' && url.searchParams.get('id')==='browser-preview') return json({task:previewTask});
   if(url.pathname==='/api/task') return json({task:url.searchParams.get('id')==='url-fixture-download'
     ? {id:'url-fixture-download',state:'completed',result:{artifact:urlArtifact}} : current});
-  if(url.pathname==='/api/flash-events') return json({events:[],next_after:0});
+  if(url.pathname==='/api/flash-events') {
+    if(url.searchParams.get('id') === history[0].id) {
+      if(url.searchParams.get('after') === '0') return json({truncated_before:20, next_after:35, has_more:true,
+        events:[{cursor:35,event:'command',command:'continue',status:'OKAY'}]});
+      return json({next_after:36,events:[{cursor:36,event:'warning',message:'<b>fixture-only literal</b>'}]});
+    }
+    return json({events:[],next_after:0});
+  }
   if(url.pathname==='/api/artifact-download') {res.setHeader('Content-Type','application/octet-stream');return res.end(before);}
-  if(['/static/app.css','/static/i18n.js','/static/tasks.js','/static/flashing.js'].includes(url.pathname)) {
+  if(['/static/app.css','/static/i18n.js','/static/tasks.js','/static/flash-evidence.js','/static/flashing.js','/vendor/preact/preact.umd.js'].includes(url.pathname)) {
     res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');
     return res.end(fs.readFileSync(path.join(root,url.pathname)));
   }
@@ -388,11 +399,18 @@ let chrome,ws;
   // A previous readback count can be larger than the write receipt.
   current={id:'older-readback',request_id:'old-write',kind:'flash',state:'completed',
     progress:{phase:'verifying-system',done:12*2**30,total:12*2**30},
-    result:{write_result:'completed',verify_result:'verified',written_bytes:1883586158}};
+    result:{write_result:'completed',verify_result:'verified',written_bytes:1883586158,
+      verification_scope:'payloads-and-outside-selected-partitions',readback_bytes:1536,verified_bytes:1024,
+      media_written:{system:{target:'nvme:0',partition_table:'partition_universal.json',
+        writes:[{partition:'rootfs',extents:[{offset:1048576,size:1024}]}]}}}};
   await evaluate('ui.open('+JSON.stringify(target)+','+JSON.stringify(current)+')');
   await wait('document.querySelector("#fl-progress-text").textContent.includes("本次写入")');
   assert.equal(await evaluate('document.querySelector("#fl-progress").hidden'),true);
   assert.equal(await evaluate('document.querySelector("#fl-progress-text").textContent.includes("12.0")'),false);
+  assert.match(await evaluate('document.querySelector("#fl-results").textContent'), /系统盘.*nvme:0.*rootfs · 0x100000 · 1\.0 KiB/);
+  assert.match(await evaluate('document.querySelector("#fl-verification").textContent'), /回读 \/ 比较1\.5 KiB \/ 1\.0 KiB/);
+  await evaluate('document.querySelector("#fl-results details").open=true');
+  await shot('flash-write-receipt-fixture');
   await evaluate('document.querySelector("#fl-close").click();sessionStorage.setItem("decklab-flash-task:'+target.target_id+'","old-write");ui.open('+JSON.stringify(target)+')');
   await wait('document.querySelector("#flash-dialog").dataset.stage==="setup" && !document.querySelector("#fl-files").disabled');
   assert.equal(await evaluate('document.querySelector("#fl-task-id").textContent'),'');
@@ -430,24 +448,50 @@ let chrome,ws;
     flash:{operation:'nor-workspace',write_result:'not-started'}};
   await evaluate('ui.open('+JSON.stringify(target)+','+JSON.stringify(current)+')');
   await wait('!document.querySelector("#fl-cancel").disabled');
+  const readsBeforeCancel = targetReads.length;
   await evaluate('document.querySelector("#fl-cancel").click()');
-  await wait('document.querySelector("#fl-status").textContent.includes("可重新选择镜像")');
+  await wait('document.querySelector("#fl-task-id").textContent === "" && !document.querySelector("#fl-files").disabled');
+  assert.equal(targetReads.length, readsBeforeCancel + 1, 'cancelling a read redetects the same USB endpoint');
+  assert.equal(targetReads.at(-1).target_generation, target.target_generation);
   await evaluate('document.querySelector("#fl-cache").click(); window.fixtureChooseFile('+JSON.stringify(urlArtifact)+')');
   assert.equal(await evaluate('document.querySelector("#fl-artifact").value'),urlArtifact.id);
   assert.equal(submissions.length,submissionsBeforeRedetect);
   current=null;previewTask=null;automaticStorage=true;target.mode='loader';
+  const oldPage = await evaluate('performance.timeOrigin');
   await evaluate('sessionStorage.clear()');await rpc('Page.reload');
+  await wait('performance.timeOrigin !== ' + oldPage + ' && !!window.ui && !document.querySelector("#fl-cache").disabled' +
+    ' && !document.querySelector("#fl-files").disabled && document.querySelector("#fl-device").value === ' + JSON.stringify(target.target_id));
+  assert.equal(submissions.length,submissionsBeforeRedetect);
+  await evaluate('document.querySelector("#fl-cache").click()');
+  await wait('typeof window.fixtureChooseFile === "function"');
+  await evaluate('window.fixtureChooseFile('+JSON.stringify(urlArtifact)+')');
   await wait('document.querySelector("#fl-read-status").checkVisibility() && !document.querySelector("#fl-cache").disabled');
   assert.equal(submissions.length,submissionsBeforeRedetect+1);
   assert.equal(submissions.at(-1).inventory_only,undefined);
   assert.equal(await evaluate('document.querySelector("#fl-read-nor").checkVisibility()'),false);
-  await evaluate('document.querySelector("#fl-cache").click();window.fixtureChooseFile('+JSON.stringify(urlArtifact)+')');
   assert.equal(await evaluate('document.querySelector("#fl-artifact").value'),urlArtifact.id);
   assert.equal(await evaluate('document.querySelector("#fl-plan").disabled'),true);
   await shot('automatic-storage-and-image-fixture');
+  const beforeHistory = {submissions:submissions.length, targetReads:targetReads.length};
+  await evaluate('document.querySelector("#fl-history").click()');
+  await wait('document.querySelectorAll("#fl-history-list > details").length === 10');
+  assert.match(await evaluate('document.querySelector("#fl-history-list > details").textContent'), /失败.*browser-history-0.*fixture bootloader disconnected/);
+  await evaluate('document.querySelector("#fl-history-list > details").open=true');
+  await wait('document.querySelector("#fl-history-list pre").textContent.includes("35 · continue · OKAY")');
+  await evaluate('Array.from(document.querySelectorAll("#fl-history-list > details button")).find(b=>!b.hidden).click()');
+  await wait('document.querySelector("#fl-history-list pre").textContent.includes("<b>fixture-only literal</b>")');
+  assert.equal(await evaluate('document.querySelector("#fl-history-list pre").childElementCount'), 0);
+  await shot('flash-history-read-only-fixture');
+  await evaluate('document.querySelector("#fl-history-next").click()');
+  await wait('document.querySelector("#fl-history-list > details")?.textContent.includes("browser-history-10")');
+  assert.match(await evaluate('document.querySelector("#fl-history-list > details").textContent'), /内存启动.*browser-history-10/);
+  assert.equal(await evaluate('document.querySelector("#fl-history-next").disabled'), true);
+  await evaluate('document.querySelector("#fl-history-close").click()');
+  assert.deepEqual({submissions:submissions.length,targetReads:targetReads.length},beforeHistory);
   assert.deepEqual(errors,[]);
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,unified_storage_read:true,automatic_storage_read:true,eeprom_priority_edit:true,eeprom_serial_fixture:true,full_package_preview:true,preparations,fullWrites,async_preview_progress:true,pasted_url_downloads:urlDownloads,automatic_file_upload:true,persistent_preview_error:true,submissions:submissions.length,selections:selections.length,
     verification_skips:verificationSkips,redetect_after_completed_task:true,redetect_after_failed_storage_read:true,
+    flash_result:true,flash_history:true,
     screenshots:fs.readdirSync(out).filter(name=>name.endsWith('.png')),desktop:[1600,1100],mobile:[390,844]},null,2)+'\n');
-  console.log('NOR browser workflow passed: full package preview, automatic URL/file imports, persistent errors, image-free read, six partition rows, same-task confirmation, byte progress, backups, desktop/mobile and light/dark (simulated data).');
+  console.log('NOR browser workflow passed: full package review, URL/file import, image-free read, progress, write receipts and paginated historical commands (simulated data).');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
