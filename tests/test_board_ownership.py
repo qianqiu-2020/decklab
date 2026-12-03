@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+from queue import Queue
 import tempfile
 import threading
 import time
@@ -47,6 +48,31 @@ class ObservedRegistry:
 
     def __getattr__(self, name):
         return getattr(self.lock, name)
+
+
+class RecontendedRegistry(ObservedRegistry):
+    def __init__(self, lock, maintenance):
+        super().__init__(lock, maintenance)
+        self.probes = []
+        self.waits = Queue()
+        self.first_wait_finished = threading.Event()
+        self.retry = threading.Event()
+
+    def acquire(self, *args, **kwargs):
+        if threading.get_ident() == self.thread:
+            owns_maintenance = self.maintenance._is_owned()
+            if kwargs.get('blocking') is False:
+                self.probes.append(owns_maintenance)
+            else:
+                self.waits.put(owns_maintenance)
+        return self.lock.acquire(*args, **kwargs)
+
+    def __exit__(self, *_):
+        self.lock.release()
+        if threading.get_ident() == self.thread and not self.first_wait_finished.is_set():
+            self.first_wait_finished.set()
+            if not self.retry.wait(3):
+                raise AssertionError('test did not resume the registry retry')
 
 
 class BoardOwnershipTests(unittest.TestCase):
@@ -170,6 +196,56 @@ class BoardOwnershipTests(unittest.TestCase):
 
     def test_web_serial_prewrite_rechecks_expired_owner_after_registry_wait(self):
         self.assert_web_serial_rechecks_expired_owner(check_before_lease=False)
+
+    def test_repeated_web_serial_registry_collision_leaves_maintenance_available(self):
+        serial, client = self.device.serial, 'terminal-fixture'
+        proof = self.owner.claim(serial, 'web', client)['execution_lease']
+        transactions, maintenance = self.device.transactions, self.owner.maintenance
+        registry = RecontendedRegistry(self.store.lock, maintenance._lock)
+        entered, write_ready = threading.Event(), threading.Event()
+        other_entered, other_finish = threading.Event(), threading.Event()
+
+        def run():
+            with self.owner.scope('web', client, proof), transactions.begin('input', 5, 'web', client_id=client):
+                registry.thread = threading.get_ident()
+                entered.set()
+                self.assertTrue(write_ready.wait(3))
+                return self.device._write('echo fixture\r')
+
+        def unrelated_operation():
+            with maintenance.operation('BOARD-B'):
+                other_entered.set()
+                self.assertTrue(other_finish.wait(3))
+
+        with (ThreadPoolExecutor(max_workers=2) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch('decklab_core.device.write_serial') as write):
+            other = callers.submit(unrelated_operation)
+            pending = callers.submit(run)
+            try:
+                self.assertTrue(other_entered.wait(2))
+                self.assertTrue(entered.wait(2))
+                with registry.lock:
+                    write_ready.set()
+                    self.assertFalse(registry.waits.get(timeout=2))
+                self.assertTrue(registry.first_wait_finished.wait(2))
+                with registry.lock:
+                    registry.retry.set()
+                    self.assertFalse(registry.waits.get(timeout=2))
+                    other_finish.set()
+                    other.result(2)
+                    self.assertEqual(maintenance._active, {'board:' + serial: 1})
+                    self.expire()
+            finally:
+                write_ready.set()
+                registry.retry.set()
+                other_finish.set()
+            with self.assertRaises(TransactionError) as denied:
+                pending.result(2)
+            self.assertEqual(denied.exception.code, 'lease-recovery')
+            self.assertEqual(registry.probes, [True, True, True])
+            write.assert_not_called()
+        self.assertFalse(maintenance._active)
+        self.assertEqual(self.owner.current(serial)['state'], 'recovery')
 
     def assert_web_serial_rechecks_expired_owner(self, *, check_before_lease):
         serial, client = self.device.serial, 'terminal-fixture'

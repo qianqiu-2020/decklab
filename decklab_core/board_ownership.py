@@ -175,7 +175,11 @@ class BoardInputOwnership:
 
     @contextmanager
     def _check_locks(self, registry_wait_outside_maintenance):
-        if registry_wait_outside_maintenance:
+        if not registry_wait_outside_maintenance:
+            with self.maintenance._lock, self.store.lock:
+                yield
+            return
+        while True:
             with self.maintenance._lock:
                 if self.store.lock.acquire(blocking=False):
                     try:
@@ -183,12 +187,10 @@ class BoardInputOwnership:
                     finally:
                         self.store.lock.release()
                     return
-            # Let already-admitted operations finish while the registry is busy.
-            # Retry once in the usual order and read the current state there.
+            # Wait without the maintenance gate so an admitted operation can finish.
+            # The registry can be busy again by the time we retry in lock order.
             with self.store.lock:
                 pass
-        with self.maintenance._lock, self.store.lock:
-            yield
 
     def check(self, serial, actor=None, client_id=None, *, required=False,
               registry_wait_outside_maintenance=False):
