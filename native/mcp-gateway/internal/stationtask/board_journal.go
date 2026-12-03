@@ -64,6 +64,7 @@ type boardAdmission struct {
 	CaseRun         *shellCaseAttempt       `json:"case_run,omitempty"`
 	SlotControl     *slotControlAdmission   `json:"slot_control,omitempty"`
 	Identify        *uartIdentifyAttachment `json:"identify_attachment,omitempty"`
+	Association     *uartAssociationRequest `json:"identity_association,omitempty"`
 }
 
 type boardRequestMatch struct {
@@ -102,6 +103,8 @@ type boardTaskBinding struct {
 	SlotEvidence         *slotControlEvidence    `json:"slot_evidence,omitempty"`
 	Identify             *uartIdentifyAttachment `json:"identify_attachment,omitempty"`
 	IdentifiedSerial     string                  `json:"identified_serial,omitempty"`
+	Association          *uartAssociationBinding `json:"identity_association,omitempty"`
+	AssociationSnapshot  string                  `json:"identity_association_snapshot,omitempty"`
 }
 
 func validBoardUSBPort(port, serial string) bool {
@@ -132,10 +135,14 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 			binding.Remote == nil && binding.CaseRun == nil && binding.InputArtifact == "" && binding.SlotControl == nil &&
 			binding.SlotEvidence == nil && binding.USBPort == "" && !binding.Offline && !binding.ResolveDownload &&
 			binding.Download == nil && !binding.ControlCleanupFailed &&
+			(binding.Association == nil && binding.AssociationSnapshot == "" ||
+				serial == "" && kind == uartIdentifyKind &&
+					(binding.Association != nil && binding.AssociationSnapshot == "" && binding.Association.valid() ||
+						binding.Association == nil && binding.Issued && desktopDigest.MatchString(binding.AssociationSnapshot))) &&
 			(binding.IdentifiedSerial == "" || binding.Issued && validRegistrySerial(binding.IdentifiedSerial) &&
 				(serial == "" || binding.IdentifiedSerial == serial))
 	}
-	if binding.IdentifiedSerial != "" {
+	if binding.IdentifiedSerial != "" || binding.Association != nil || binding.AssociationSnapshot != "" {
 		return false
 	}
 	if binding.SlotControl != nil {
@@ -244,6 +251,9 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 	}
 	admission := req.desktopAdmission
+	if req.Association != nil && (req.Kind != uartIdentifyKind || req.Serial != "" || req.Identify == nil) {
+		return desktopAdmissionResult{}, staleUARTAssociation
+	}
 	if req.Identify != nil || req.Kind == uartIdentifyKind {
 		if !validUARTTaskTarget(req.Kind, req.Serial, req.Proof != nil) || req.Actor != "web" ||
 			req.Offline || req.ResolveDownload || req.Remote != nil || req.SlotControl != nil || req.CaseRun != nil ||
@@ -339,6 +349,13 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			client = ""
 		}
 		now := desktopJournalTime()
+		var association *uartAssociationBinding
+		if req.Association != nil {
+			association, err = admitUARTAssociation(ctx, tx, req, now)
+			if err != nil {
+				return reply, err
+			}
+		}
 		// An unidentified UART has no board lease. Its previous slot
 		// occupant's lease was checked along with its identity above.
 		if req.SlotControl == nil && req.Serial != "" {
@@ -368,7 +385,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 					return reply, err
 				}
 			}
-			resources = req.Identify.resources(req.Serial, req.ConnectionID)
+			identified := req.Serial
+			if association != nil {
+				identified = association.Serial
+			}
+			resources = req.Identify.resources(identified, req.ConnectionID)
 		} else if req.SlotControl != nil {
 			resources = req.SlotControl.resources(req.ConnectionID)
 		} else if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {
@@ -399,7 +420,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			}
 		}
 		accepted := boardTaskBinding{Attempt: req.RequestID, USBPort: req.USBPort, Offline: req.Offline, Remote: req.Remote, Identify: req.Identify,
-			ResolveDownload: req.ResolveDownload, CaseRun: caseRun, SlotControl: req.SlotControl}
+			ResolveDownload: req.ResolveDownload, CaseRun: caseRun, SlotControl: req.SlotControl, Association: association}
 		if req.Proof != nil {
 			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
 		}

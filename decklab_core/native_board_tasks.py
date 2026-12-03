@@ -165,7 +165,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
 
     def accept_board(self, kind, actor, client_id, serial, connection_id, resources,
                      request_id, input_digest, active, limit, closing, *, offline=False, remote=None,
-                     resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None):
+                     resolve_flash_target=False, case_run=None, slot_control=None, identify_attachment=None,
+                     identity_association=None):
         if self.ownership is None:
             raise RegistryUnavailable()
         port = ''
@@ -189,6 +190,8 @@ class NativeBoardTaskStore(NativeDesktopTaskStore):
             attachment['slot_control'] = slot_control
         if identify_attachment is not None:
             attachment['identify_attachment'] = identify_attachment
+        if identity_association is not None:
+            attachment['identity_association'] = identity_association
         return self.owner.accept_board(kind=kind, actor=actor, client_id=client_id, serial=serial,
                                        connection_id=connection_id, request_id=request_id, input_digest=input_digest,
                                        active=active, limit=limit, closing=closing,
@@ -284,6 +287,9 @@ class NativeUARTIdentifyTaskStore(NativeDesktopTaskStore):
 
     def record_mismatch(self, task_id):
         return self._state(task_id, 'mismatch')
+
+    def record_association_offer(self, task_id, offer):
+        return self.owner.board_state(task_id, 'association-offer', identify=True, result=offer)
 
     def advance(self, task_id, event, *, result=None, error='', cancelled=False, entered=False):
         # Identity, safe hints and audit were committed by the attachment

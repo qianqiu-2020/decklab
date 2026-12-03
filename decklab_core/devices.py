@@ -313,7 +313,7 @@ class Manager:
                                       'record': json.dumps(record, sort_keys=True)}
         return dict(offer)
 
-    def _confirm_association(self, device, info, association, actor):
+    def check_association_offer(self, device, association, actor):
         if actor != 'web':
             raise IdentityError('只有网页操作者可以确认关联历史档案')
         if not isinstance(association, dict) or set(association) != {'nonce', 'serial', 'reason'}:
@@ -336,6 +336,11 @@ class Manager:
             raise IdentityError('冲突记录已变化，请重新识别并确认')
         if self._other_identity_online(device, serial):
             raise IdentityError('同一序列号仍在另一个串口在线，拒绝关联历史档案')
+        return offer, reason
+
+    def _confirm_association(self, device, info, association, actor):
+        offer, reason = self.check_association_offer(device, association, actor)
+        serial = offer['serial']
         if self._select_identity(device, info, serial)['serial'] != serial:
             raise IdentityError('重新读取的序列号已变化，请重新识别并确认')
         return {'serial': serial, 'reason': reason, 'actor': actor,
@@ -395,7 +400,7 @@ class Manager:
                                     '请管理员用 resolve-conflict 解除冲突')
             if device.serial and device.serial != serial:
                 raise IdentityError('当前连接的序列号改变，请重新连接后识别')
-            if identify_task is not None and (promotion_record is not None or resolution is not None):
+            if identify_task is not None and promotion_record is not None:
                 raise IdentityError('当前探测涉及旧身份合并，请先核实历史档案')
             board = self._bind_identity_archive(device, selected, previous_board, promotion_record, resolution,
                                                 identify_task=identify_task)
@@ -464,8 +469,9 @@ class Manager:
                         record = self.board_registry.bind_slot_control(
                             selected, device.by_path, device.dev, device.connection_id, slot_task)
                     elif identify_task is not None:
+                        bind_options = {'conflict_resolution': resolution} if resolution is not None else {}
                         record = self.board_registry.bind_uart_identify(
-                            selected, device.by_path, device.dev, device.connection_id, identify_task)
+                            selected, device.by_path, device.dev, device.connection_id, identify_task, **bind_options)
                     else:
                         bind_options = {'connection_id': device.connection_id}
                         if resolution is not None:

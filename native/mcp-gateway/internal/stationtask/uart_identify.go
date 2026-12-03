@@ -50,6 +50,9 @@ func (attachment uartIdentifyAttachment) resources(serial, connection string) []
 }
 
 func (binding boardTaskBinding) uartIdentifyResources(serial, connection string) []string {
+	if binding.Association != nil {
+		serial = binding.Association.Serial
+	}
 	if serial == "" {
 		serial = binding.IdentifiedSerial
 	}
@@ -196,6 +199,9 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 		!valid || progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
 		return nil, staleUARTIdentify
 	}
+	if (binding.Association == nil) != (req.ConflictResolution == nil) {
+		return nil, staleUARTAssociation
+	}
 	if err := requireFlashTaskHolds(ctx, tx, id, "active", binding.uartIdentifyResources(row.Serial, row.Connection), staleUARTIdentify); err != nil {
 		return nil, err
 	}
@@ -203,16 +209,30 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 		if err := validateUnboundUART(ctx, tx, row.Connection, id); err != nil {
 			return nil, err
 		}
-		var conflict bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)", req.Serial).
-			Scan(&conflict); err != nil {
-			return nil, err
-		}
-		if conflict {
-			return nil, staleUARTIdentify
-		}
-		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
-			return nil, err
+		if binding.Association != nil {
+			offer, err := verifyUARTAssociation(ctx, tx, binding.Association, *binding.Identify, row.Connection, row.Client, now)
+			if err != nil {
+				return nil, err
+			}
+			if offer.Serial != req.Serial || offer.Conflict != req.ConflictResolution.DetectedAt ||
+				binding.Association.Reason != req.ConflictResolution.Reason {
+				return nil, staleUARTAssociation
+			}
+			if err := checkBoardHoldsExcept(ctx, tx, req.Serial, id); err != nil {
+				return nil, err
+			}
+		} else {
+			var conflict bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)", req.Serial).
+				Scan(&conflict); err != nil {
+				return nil, err
+			}
+			if conflict {
+				return nil, staleUARTIdentify
+			}
+			if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+				return nil, err
+			}
 		}
 		if err := checkControlLease(ctx, tx, req.Serial, "web", "", nil, now); err != nil {
 			return nil, err
@@ -242,8 +262,10 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 		if _, err := tx.ExecContext(ctx, "INSERT INTO task_board_targets(task_id,serial) VALUES(?,?)", id, req.Serial); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", "board:"+req.Serial, id, now); err != nil {
-			return nil, err
+		if binding.Association == nil {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)", "board:"+req.Serial, id, now); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO events(serial,ts,actor,action,detail) VALUES(?,?,'web','identified',?)",
@@ -274,7 +296,8 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 
 func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
 	if !taskReceiptID.MatchString(req.TaskID) || req.Control || req.ShellCase || req.TerminalOpen || req.ArtifactID != "" ||
-		req.Proof != nil && req.Event != "issue" || req.Outcome != "" || req.Result != nil && req.Event != "complete" || req.Error != "" ||
+		req.Proof != nil && req.Event != "issue" || req.Outcome != "" ||
+		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" || req.Error != "" ||
 		req.Event != "fail" && (req.Cancelled || req.Entered) || (req.Event == "update") != (req.Progress != nil) {
 		return false, invalidUARTIdentify
 	}
@@ -308,6 +331,14 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 				}
 				if err := validateUnboundUART(ctx, tx, row.Connection, req.TaskID); err != nil {
 					return false, err
+				}
+				if binding.Association != nil {
+					if _, err := verifyUARTAssociation(ctx, tx, binding.Association, *binding.Identify, row.Connection, row.Client, now); err != nil {
+						return false, err
+					}
+					if err := checkControlLease(ctx, tx, binding.Association.Serial, "web", row.Client, nil, now); err != nil {
+						return false, err
+					}
 				}
 			} else {
 				if req.Proof == nil && binding.LeaseID != "" || req.Proof != nil &&
@@ -344,13 +375,43 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			outcome = "observed"
 			row.Result["code"] = json.RawMessage(`"identity-mismatch"`)
 			row.Result["cleanup_confirmed"] = json.RawMessage("true")
+		case "association-offer":
+			if row.Serial != "" || row.Cancelled || binding.Association != nil || !binding.Issued || outcome != "issued" ||
+				progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
+				return false, staleUARTAssociation
+			}
+			if err := validateUnboundUART(ctx, tx, row.Connection, req.TaskID); err != nil {
+				return false, err
+			}
+			if err := requireFlashTaskHolds(ctx, tx, req.TaskID, "active",
+				binding.uartIdentifyResources(row.Serial, row.Connection), staleUARTAssociation); err != nil {
+				return false, err
+			}
+			offer, err := decodeUARTAssociationOffer(req.Result, row.Connection, now)
+			if err != nil {
+				return false, err
+			}
+			binding.AssociationSnapshot, err = currentUARTAssociationArchive(ctx, tx, offer)
+			if err != nil {
+				return false, err
+			}
+			if err := saveUARTIdentifyBinding(ctx, tx, req.TaskID, binding); err != nil {
+				return false, err
+			}
+			row.Result["identity_confirmation"], err = json.Marshal(offer)
+			if err != nil {
+				return false, err
+			}
+			row.Result["code"] = json.RawMessage(`"identity-confirmation-required"`)
+			row.Result["cleanup_confirmed"] = json.RawMessage("true")
+			outcome = "observed"
 		case "complete":
 			if progress.Phase != "probe-finished" || !binding.Issued || !completeUARTFrame(progress) {
 				return false, staleUARTIdentify
 			}
 			if binding.IdentifiedSerial == "" {
 				var metadata map[string]json.RawMessage
-				if row.Serial != "" || outcome != "issued" || json.Unmarshal(req.Result, &metadata) != nil ||
+				if row.Serial != "" || binding.Association != nil || outcome != "issued" || json.Unmarshal(req.Result, &metadata) != nil ||
 					len(metadata) != 1 || string(metadata["identified"]) != "false" {
 					return false, staleUARTIdentify
 				}
@@ -379,6 +440,10 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			if string(row.Result["code"]) == `"identity-mismatch"` {
 				outcome = "observed"
 				message = "当前串口未核实为已登记板卡，请核对接线后重新识别"
+			}
+			if string(row.Result["code"]) == `"identity-confirmation-required"` {
+				outcome = "observed"
+				message = "该序列号已确认不唯一，请核实后确认关联原档案"
 			}
 			if rowState.Cancelled {
 				message = "task cancelled"

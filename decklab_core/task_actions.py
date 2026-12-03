@@ -3,6 +3,7 @@ import re
 import secrets
 from .actions import DeviceActions, validate_identify_request
 from .results import response
+from .storage import IdentityError
 from .api_contract import BASE_TASK_KINDS
 from .board_links import task_handler
 from .tasks import (BOARD_COMMAND_TASK_KINDS, BOARD_CONTROL_TASK_KINDS, FILE_TRANSFER_TASK_KINDS,
@@ -171,6 +172,7 @@ class TaskActions:
                     or device.board is None or device.board.connection is not device):
                 raise TaskError('终端会话需要已识别且在线的原板卡', 409)
             identify_attachment = None
+            identity_association = None
             if native_identify or pending_ssh:
                 if actor != 'web':
                     raise TaskError('识别串口需要主访问身份', 403)
@@ -180,8 +182,11 @@ class TaskActions:
                         or not device.dev or not device.by_path
                         or device.fd is None or self.manager.devices.get(device.by_path) is not device):
                     raise TaskError('请选择当前在线的原串口连接', 409)
-                if 'association' in payload or payload.get('init_boot_marker') is True:
+                if payload.get('init_boot_marker') is True:
                     raise TaskError('当前识别任务只读取板卡身份', 409)
+                if 'association' in payload:
+                    identity_association = payload['association']
+                    self._check_identity_association(device, identity_association, actor)
                 identify_attachment = {'path': device.by_path, 'device': device.dev}
             transactions = transactions_for(device)
             channel = 'serial'
@@ -280,6 +285,8 @@ class TaskActions:
                             or device.fd is None):
                         raise TaskError('原串口已变化，未执行识别', 409)
                     action_options['identify_task'] = context.id
+                    if identity_association is not None:
+                        self._check_identity_association(device, identity_association, actor)
                 with device.sessions_lock:
                     existing_sessions = set(device.ssh_sessions)
                 try:
@@ -315,16 +322,18 @@ class TaskActions:
                     if native_identify and result.payload.get('code') == 'identity-mismatch':
                         context.store.record_mismatch(context.id)
                     confirmation = result.payload.get('identity_confirmation')
-                    if (kind == 'identify' and not native_identify and actor == 'web' and isinstance(confirmation, dict)
+                    if (kind == 'identify' and actor == 'web' and isinstance(confirmation, dict)
                             and result.payload.get('code') == 'identity-confirmation-required'):
                         # A failed probe can offer human review without claiming it
                         # identified a board. Keep only bounded identity metadata.
                         fields = ('nonce', 'serial', 'label', 'hostname', 'last_seen', 'last_dev',
                                   'last_path', 'detected_at', 'expires_at', 'connection_id')
-                        self.tasks.store.update(context.id, result={
-                            'code': 'identity-confirmation-required',
-                            'identity_confirmation': {key: confirmation[key] for key in fields
-                                                      if key in confirmation}})
+                        offer = {key: confirmation[key] for key in fields if key in confirmation}
+                        if native_identify:
+                            context.store.record_association_offer(context.id, offer)
+                        else:
+                            self.tasks.store.update(context.id, result={'code': 'identity-confirmation-required',
+                                                                       'identity_confirmation': offer})
                     elif (not native_terminal and kind == 'ssh-connect'
                             and result.payload.get('code') == 'ssh-authentication-failed'):
                         # Failed authentication is actionable after a page refresh.
@@ -361,13 +370,22 @@ class TaskActions:
                 return output
             if native_terminal or native_identify:
                 task = self.tasks.start_board(kind, actor, client, source_serial, run, connection_id=connection,
-                                              identify_attachment=identify_attachment, **submission)
+                                              identify_attachment=identify_attachment,
+                                              identity_association=identity_association, **submission)
             else:
                 task = self.tasks.start(kind, actor, client, [
                     {'serial': source_serial, 'connection_id': connection}], run, **submission)
             return response(202, {'ok': True, 'task': task})
         except (TaskError, TransactionError, TransferError, ValueError) as error:
             return response(getattr(error, 'status', 400), {'ok': False, 'error': str(error)})
+
+    @staticmethod
+    def _check_identity_association(device, association, actor):
+        try:
+            with device.manager.lock:
+                device.manager.check_association_offer(device, association, actor)
+        except IdentityError as error:
+            raise TaskError(str(error), 409) from error
 
     @staticmethod
     def _file_runner(run):

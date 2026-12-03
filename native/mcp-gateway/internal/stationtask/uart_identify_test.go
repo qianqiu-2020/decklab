@@ -95,12 +95,8 @@ func TestPendingUARTIdentifyCannotCompleteWithoutTheOriginalFrame(t *testing.T) 
 	}
 }
 
-func TestRegisteredUARTIdentifyChecksLeaseAndOriginalAttachmentBeforeRefresh(t *testing.T) {
-	conn, admission := boardJournalFixture(t)
-	ctx := t.Context()
-	admission.Kind, admission.USBPort = uartIdentifyKind, ""
-	admission.ConnectionID = strings.Repeat("b", 24)
-	admission.Identify = &uartIdentifyAttachment{Path: "/fixture/by-path/u0", Device: "/fixture/tty0"}
+func addUARTIdentityRegistryColumns(t *testing.T, conn *sql.Conn) {
+	t.Helper()
 	for _, stmt := range []string{
 		"ALTER TABLE boards ADD COLUMN label TEXT DEFAULT 'saved-label'",
 		"ALTER TABLE boards ADD COLUMN info TEXT DEFAULT '{\"serial\":\"mock-board\"}'",
@@ -109,10 +105,19 @@ func TestRegisteredUARTIdentifyChecksLeaseAndOriginalAttachmentBeforeRefresh(t *
 		"ALTER TABLE boards ADD COLUMN last_path TEXT DEFAULT ''",
 		"ALTER TABLE boards ADD COLUMN last_dev TEXT DEFAULT ''",
 	} {
-		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+		if _, err := conn.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestRegisteredUARTIdentifyChecksLeaseAndOriginalAttachmentBeforeRefresh(t *testing.T) {
+	conn, admission := boardJournalFixture(t)
+	ctx := t.Context()
+	admission.Kind, admission.USBPort = uartIdentifyKind, ""
+	admission.ConnectionID = strings.Repeat("b", 24)
+	admission.Identify = &uartIdentifyAttachment{Path: "/fixture/by-path/u0", Device: "/fixture/tty0"}
+	addUARTIdentityRegistryColumns(t, conn)
 	if _, err := conn.ExecContext(ctx, "UPDATE connection_identities SET connection_id=?", admission.ConnectionID); err != nil {
 		t.Fatal(err)
 	}

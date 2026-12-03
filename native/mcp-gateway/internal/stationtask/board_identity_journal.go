@@ -59,6 +59,11 @@ func validIdentityPath(path string) bool {
 	return len(path) <= 4096 && !strings.ContainsRune(path, 0)
 }
 
+func validIdentityConflictReason(reason string) bool {
+	return strings.TrimSpace(reason) != "" && len(reason) <= 2048 &&
+		!strings.ContainsFunc(reason, func(ch rune) bool { return ch < 32 || ch >= 127 && ch <= 159 })
+}
+
 func validateBoardIdentity(req boardIdentityRequest) error {
 	if req.Action == "rename" || req.Action == "rename-attachment" {
 		return validateBoardRename(req)
@@ -99,7 +104,7 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 			return &QueueFailure{400, "invalid slot identification task"}
 		}
 		if req.Action == "bind-uart-identify" && (req.IdentifyTaskID == "" || req.ConnectionID == nil ||
-			req.Path == "" || req.Device == "" || req.Label != nil || req.ConflictResolution != nil || req.OldSerial != "") {
+			req.Path == "" || req.Device == "" || req.Label != nil || req.OldSerial != "") {
 			return invalidUARTIdentify
 		}
 	case "touch", "mark-conflict":
@@ -124,11 +129,11 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 		return &QueueFailure{400, "无效的日志别名请求"}
 	}
 	if resolve := req.ConflictResolution; resolve != nil {
-		if req.Action != "bind" || resolve.Serial != req.Serial || resolve.Actor != "web" || resolve.DetectedAt <= 0 {
+		if (req.Action != "bind" && req.Action != "bind-uart-identify") ||
+			resolve.Serial != req.Serial || resolve.Actor != "web" || resolve.DetectedAt <= 0 {
 			return &QueueFailure{400, "无效的档案关联确认"}
 		}
-		if strings.TrimSpace(resolve.Reason) == "" || len(resolve.Reason) > 2048 ||
-			strings.ContainsFunc(resolve.Reason, func(ch rune) bool { return ch < 32 || (ch >= 127 && ch <= 159) }) {
+		if !validIdentityConflictReason(resolve.Reason) {
 			return &QueueFailure{400, "解除冲突须填写核实原因（1–2048 字节，不含控制字符）"}
 		}
 	}

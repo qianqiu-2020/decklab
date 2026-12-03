@@ -771,7 +771,8 @@ class Device:
             if self.manager and not metadata_only:
                 try:
                     if association is not None:
-                        self.manager.identify(self, info, association=association, actor=actor)
+                        bind_options = {'identify_task': identify_task} if identify_task is not None else {}
+                        self.manager.identify(self, info, association=association, actor=actor, **bind_options)
                     elif identify_task is not None:
                         self.manager.identify(self, info, identify_task=identify_task)
                     else:

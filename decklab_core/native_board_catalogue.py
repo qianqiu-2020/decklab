@@ -163,8 +163,10 @@ class NativeBoardCatalogue:
     def bind_slot_control(self, info, path, dev, connection_id, task_id):
         return self._bind('bind-slot-control', info, path, dev, connection_id=connection_id, slot_task_id=task_id)
 
-    def bind_uart_identify(self, info, path, dev, connection_id, task_id):
-        return self._bind('bind-uart-identify', info, path, dev, connection_id=connection_id, identify_task_id=task_id)
+    def bind_uart_identify(self, info, path, dev, connection_id, task_id, *, conflict_resolution=None):
+        resolution = {'conflict_resolution': conflict_resolution} if conflict_resolution is not None else {}
+        return self._bind('bind-uart-identify', info, path, dev, connection_id=connection_id, identify_task_id=task_id,
+                          **resolution)
 
     def promote_eeprom_identity(self, old_serial, info, path, dev, connection_id=None):
         return self._bind('promote', info, path, dev, old_serial=old_serial, connection_id=connection_id)
