@@ -60,14 +60,22 @@ def _source_archive_choice(evidence):
 class Manager:
     """设备发现 + 每个实际 tty 一个采集线程;旧线程退出后才转移所有权。"""
 
-    def __init__(self, store=None, handoff=None, profiles=None, artifact_dir=None, hardware=None):
+    def __init__(self, store=None, handoff=None, profiles=None, artifact_dir=None, hardware=None, *,
+                 registry_owner=None):
+        if registry_owner is not None and (store is not None or not registry_owner.supports_board):
+            raise ValueError('the native board registry requires exclusive ownership')
         self.hardware = hardware if hardware is not None else HardwareBook.from_env()
         from .control_slots import ControlSlots
         self.control_slots = ControlSlots(self)
         self.profiles = profiles if profiles is not None else ProfileBook.from_env()
         self.maintenance = LogMaintenance(MaintenancePolicy.from_env())
         self.store = store
-        self.tasks = TaskManager(store) if store is not None else None
+        self.tasks = (TaskManager(store, registry_owner=registry_owner)
+                      if store is not None or registry_owner is not None else None)
+        self.board_registry = store
+        if registry_owner is not None:
+            from .native_board_catalogue import NativeBoardCatalogue
+            self.board_registry = NativeBoardCatalogue(registry_owner)
         self.artifacts = None
         if store is not None and (artifact_dir is not None or store.path != ':memory:'):
             directory = artifact_dir if artifact_dir is not None else os.path.join(
@@ -92,12 +100,15 @@ class Manager:
         self.handoff = {}
         self.armed_paths = {}
         self._flash_presence = {}
-        self.adb_usb_paths = store.adb_usb_paths() if store is not None else {}
+        if registry_owner is not None:
+            records, self.adb_usb_paths = self.board_registry.snapshot()
+        else:
+            records = store.boards() if store is not None else ()
+            self.adb_usb_paths = store.adb_usb_paths() if store is not None else {}
         from .console_link import ConsoleLinks
         self.console_links = ConsoleLinks()
-        if store:
-            for record in store.boards():
-                self.boards[record['serial']] = Board(record)
+        for record in records:
+            self.boards[record['serial']] = Board(record)
         for entry in handoff or []:
             if (isinstance(entry, dict) and isinstance(entry.get('by_path'), str)
                     and isinstance(entry.get('dev'), str)
@@ -573,11 +584,12 @@ class Manager:
         board = self.boards.get(previous.serial) if record and previous.serial else None
         active = board.connection if board else None
         busy = bool(active is not None and active is not previous and active.present)
-        conflict = bool(record and not armed and not busy and self.store and self.store.has_conflict(previous.serial))
+        registry = self.board_registry
+        conflict = bool(record and not armed and not busy and registry and registry.has_conflict(previous.serial))
         entry = self.handoff.get(key)
-        matches = bool(entry and self.store and not armed and self._handoff_matches(entry, dev, identity))
+        matches = bool(entry and registry and not armed and self._handoff_matches(entry, dev, identity))
         evidence = {'armed': armed, 'previous_record': bool(record), 'previous_busy': busy,
-                    'previous_conflict': conflict, 'handoff_matches': matches, 'registry_available': bool(self.store)}
+                    'previous_conflict': conflict, 'handoff_matches': matches, 'registry_available': bool(registry)}
         choice = (uart_native.choose_attachment_archive(gateway, evidence) if gateway is not None
                   else _source_archive_choice(evidence))
         if choice == 'previous':
@@ -586,7 +598,7 @@ class Manager:
             return record, None
         if choice == 'handoff' and not matches:
             raise uart_native.UartDiscoveryError('本机设备组件没有核实串口交接档案')
-        return (self.store.get(entry['serial']) if choice == 'handoff' else None), entry
+        return (registry.get(entry['serial']) if choice == 'handoff' else None), entry
 
     def scan(self):
         with self.scan_lock:
@@ -814,8 +826,8 @@ class Manager:
                 d.present = False
                 d.close_log()
                 d.terminal.screen.close()
-                if self.store and d.serial:
-                    d.record['last_seen'] = self.store.touch(d.serial)
+                if self.board_registry and d.serial:
+                    d.record['last_seen'] = self.board_registry.touch(d.serial)
 
     @staticmethod
     def _capture_wait(device, seconds):
@@ -922,8 +934,8 @@ class Manager:
                 for d in devices:
                     d.reap_sessions()
                     d.health.tick()
-                    if self.store and d.serial and d.present:
-                        d.record['last_seen'] = self.store.touch(d.serial)
+                    if self.board_registry and d.serial and d.present:
+                        d.record['last_seen'] = self.board_registry.touch(d.serial)
                 self.maintenance.run_due(self, LOG_ROOT)
                 if self.artifacts is not None and time.monotonic() - self.artifacts_checked >= 60:
                     self.artifacts.expire()

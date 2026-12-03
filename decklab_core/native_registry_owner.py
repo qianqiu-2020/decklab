@@ -31,6 +31,13 @@ _BOARD_DENIALS = frozenset((
     'board execution lease no longer matches the accepted task', 'board task no longer owns both resources',
     'board or USB endpoint is reserved by another task',
 ))
+_BOARD_IDENTITY_ERRORS = frozenset((
+    'connection already belongs to another board; prepare a board switch first',
+    '标签已被其他设备使用', '冲突记录已变化，请重新识别并确认',
+    '档案不存在，无法核实冲突归属', '候选档案或 EEPROM 正式身份不满足自动迁移条件',
+    '开发板刷机维护占用尚未释放，不能修改身份', 'invalid board identity document',
+    'invalid board attachment path', 'invalid connection identity',
+))
 
 
 def _unavailable():
@@ -205,7 +212,7 @@ class NativeRegistryOwner:
             frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
         except (TypeError, ValueError):
             raise TaskError(_ERRORS[400], 400) from None
-        limit = MAX_BOARD_STATE if request['operation'] == 'board-state' else MAX_REQUEST
+        limit = MAX_BOARD_STATE if request['operation'] in ('board-state', 'board-identity') else MAX_REQUEST
         if len(frame) > limit:
             raise TaskError(_ERRORS[400], 400)
         if request['operation'] != 'attach':
@@ -256,7 +263,9 @@ class NativeRegistryOwner:
                         'task changed before dispatch', 'operation changed or its worker has not stopped',
                         'task has no operation cleanup recovery', 'operation recovery resources changed',
                         'task recovery resources changed')
-                    if not (known_input or known_conflict):
+                    known_identity = (operation == 'board-identity' and status in (400, 409)
+                                      and isinstance(detail, str) and detail in _BOARD_IDENTITY_ERRORS)
+                    if not (known_input or known_conflict or known_identity):
                         detail = _ERRORS[status]
                     raise TaskError(detail, status)
                 if status == 429 and operation in ('accept-desktop', 'accept-board'):
@@ -357,6 +366,20 @@ class NativeRegistryOwner:
     def _require_board_runtime(self):
         if not self.supports_board or not self._runtime_taken:
             raise _unavailable()
+
+    def board_directory(self, action, **params):
+        self._require_board_runtime()
+        reply = self._call('board-directory', dict(params, action=action)).get('directory')
+        if not isinstance(reply, dict):
+            raise _unavailable()
+        return reply
+
+    def board_identity(self, action, **params):
+        self._require_board_runtime()
+        reply = self._call('board-identity', dict(params, action=action), mutates=True).get('identity')
+        if not isinstance(reply, dict):
+            raise RegistryOutcomeUnknown(None, 'board-identity')
+        return reply
 
     def accept_board(self, **request):
         self._require_board_runtime()

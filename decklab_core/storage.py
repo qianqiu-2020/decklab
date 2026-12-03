@@ -449,8 +449,12 @@ class Store:
             self.db.execute('INSERT OR IGNORE INTO identity_conflicts VALUES(?,?)', (serial, time.time()))
 
     def has_conflict(self, serial):
+        return self.conflict_detected(serial) is not None
+
+    def conflict_detected(self, serial):
         with self.lock:
-            return self.db.execute('SELECT 1 FROM identity_conflicts WHERE serial=?', (serial,)).fetchone() is not None
+            row = self.db.execute('SELECT detected FROM identity_conflicts WHERE serial=?', (serial,)).fetchone()
+            return row[0] if row is not None else None
 
     def resolve_conflict(self, serial, reason):
         """Explicit offline recovery after verifying uniqueness and archive ownership."""

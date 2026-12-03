@@ -54,7 +54,9 @@ class Device:
         self.adb_wiring = {}
         self.by_path = key                    # physical attachment, not board identity
         store = getattr(manager, 'store', None)
-        self.attachment_label = store.attachment_label(key) if isinstance(store, Store) and key else ''
+        registry = store if isinstance(store, Store) else getattr(manager, 'board_registry', None)
+        attachment_label = getattr(registry, 'attachment_label', None)
+        self.attachment_label = attachment_label(key) if key and callable(attachment_label) else ''
         self.temporary_id = hashlib.sha256(key.encode()).hexdigest()[:16] if key else self.connection_id[:16]
         self.dev = dev                    # 当前 /dev/ttyUSBx(会变)
         self.hostname = record['info'].get('hostname', '') if record else ''

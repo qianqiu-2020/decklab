@@ -35,10 +35,17 @@ type boardDirectoryRecord struct {
 	DetectedAt *float64             `json:"detected_at"`
 }
 
+type boardArchiveAlias struct {
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	Alias string `json:"alias"`
+}
+
 type boardDirectoryReply struct {
 	Snapshot *boardDirectorySnapshot `json:"snapshot,omitempty"`
 	Record   *boardDirectoryRecord   `json:"record,omitempty"`
 	Label    *string                 `json:"label,omitempty"`
+	Aliases  *[]boardArchiveAlias    `json:"aliases,omitempty"`
 }
 
 const directoryColumns = "b.serial,b.label,b.info,b.first_seen,b.last_seen,b.last_path,b.last_dev"
@@ -108,6 +115,23 @@ func validDirectoryKey(key *string) bool {
 	return key != nil && len(*key) > 0 && len(*key) <= 2048 && !strings.ContainsRune(*key, 0)
 }
 
+func lookupArchiveAliases(ctx context.Context, conn *sql.Conn, serial string) (*[]boardArchiveAlias, error) {
+	rows, err := conn.QueryContext(ctx, "SELECT kind,name,alias FROM log_aliases WHERE serial=?", serial)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	aliases := []boardArchiveAlias{}
+	for rows.Next() {
+		var item boardArchiveAlias
+		if err := rows.Scan(&item.Kind, &item.Name, &item.Alias); err != nil {
+			return nil, err
+		}
+		aliases = append(aliases, item)
+	}
+	return &aliases, rows.Err()
+}
+
 func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirectoryRequest) (boardDirectoryReply, error) {
 	switch {
 	case request.Action == "snapshot" && request.Serial == nil && request.Port == nil:
@@ -116,6 +140,9 @@ func readBoardDirectory(ctx context.Context, conn *sql.Conn, request boardDirect
 	case request.Action == "lookup" && validDirectoryKey(request.Serial) && request.Port == nil:
 		record, err := lookupBoardDirectory(ctx, conn, *request.Serial)
 		return boardDirectoryReply{Record: record}, err
+	case request.Action == "archive-aliases" && validDirectoryKey(request.Serial) && request.Port == nil:
+		aliases, err := lookupArchiveAliases(ctx, conn, *request.Serial)
+		return boardDirectoryReply{Aliases: aliases}, err
 	case request.Action == "attachment" && request.Serial == nil && validDirectoryKey(request.Port):
 		label := ""
 		err := conn.QueryRowContext(ctx, "SELECT label FROM attachment_labels WHERE port=?", *request.Port).Scan(&label)
