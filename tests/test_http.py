@@ -27,7 +27,7 @@ class HandlerTests(unittest.TestCase):
         self.manager = Manager()
         self.manager.store = mock.Mock()
         self.manager.store.log_aliases.return_value = {}
-        self.device = mock.Mock(key='board-key', serial='SN1', dev='/fake/ttyUSB0', terminal=None)
+        self.device = mock.Mock(key='board-key', serial='SN1', dev='/fake/ttyUSB0', terminal=None, manager=self.manager)
         self.device.sessions_lock = threading.RLock()
         self.device.file_transfer.active = False
         board = Board({'serial': 'SN1', 'label': 'board-key', 'info': {}})
