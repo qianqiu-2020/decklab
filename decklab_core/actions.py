@@ -285,8 +285,9 @@ class DeviceActions:
             if not text:
                 return response(400, {'error': 'data required'})
             if sid == 'serial':
+                web_serial_input = actor == 'web' and payload.get('sid') == 'serial'
                 try:
-                    transactions_for(d).check_owner(actor)
+                    transactions_for(d).check_owner(actor, registry_wait_outside_maintenance=web_serial_input)
                 except TransactionError as error:
                     return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
                 ok, err = d.send(text)

@@ -871,6 +871,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
     def _device_post(self, route, payload, d, actor):
         actions = DeviceActions(self.manager, recover=try_rescue, recovery_binary=RESCUE_BIN)
         expected = self.headers.get('X-DeckLab-Connection') or payload.get('connection_id')
+        web_serial_input = actor == 'web' and route == '/api/session-send' and payload.get('sid') == 'serial'
         if expected:
             try:
                 transactions = transactions_for(d)
@@ -880,10 +881,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                         transactions.check_context(registry_wait_outside_maintenance=True)
                     else:
                         transactions.check_context()
-                    result = actions.execute(route.removeprefix('/api/'), payload, d, actor)
+                    result = actions.execute(route.removeprefix('/api/'), payload, d, actor,
+                                             registry_wait_outside_maintenance=web_serial_input)
             except TransactionError as error:
                 return self._json(error.status, {'error': str(error), 'code': error.code})
-        elif actor == 'web' and route == '/api/session-send' and payload.get('sid') == 'serial':
+        elif web_serial_input:
             # Ordinary browser UART input has no explicit attachment generation.
             result = actions.execute('session-send', payload, d, actor, registry_wait_outside_maintenance=True)
         else:

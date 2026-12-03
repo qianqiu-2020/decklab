@@ -324,6 +324,69 @@ class BoardOwnershipTests(unittest.TestCase):
         self.assertEqual(self.owner.current(self.device.serial)['state'], 'recovery')
         self.assertNotIn('session-send', [row['action'] for row in self.store.events(self.device.serial)])
 
+    def test_pinned_web_serial_action_entry_wait_leaves_another_board_free(self):
+        self.assert_serial_owner_wait_leaves_another_board_free(DeviceActions, 'execute', True)
+
+    def test_pinned_web_serial_dispatch_wait_leaves_another_board_free(self):
+        self.assert_serial_owner_wait_leaves_another_board_free(self.device.transactions, 'check_owner', True)
+
+    def test_browser_serial_dispatch_wait_leaves_another_board_free(self):
+        self.assert_serial_owner_wait_leaves_another_board_free(self.device.transactions, 'check_owner', False)
+
+    def assert_serial_owner_wait_leaves_another_board_free(self, target, method, expected_connection):
+        serial, client = self.device.serial, 'terminal-fixture'
+        proof = self.owner.claim(serial, 'web', client)['execution_lease']
+        maintenance = self.owner.maintenance
+        registry = RecontendedRegistry(self.store.lock, maintenance._lock)
+        registry.retry.set()
+        original = getattr(target, method)
+        entered, proceed = threading.Event(), threading.Event()
+        other_entered, finish_other = threading.Event(), threading.Event()
+        other_can_finish = Queue()
+
+        def intercept(*args, **kwargs):
+            if not entered.is_set():
+                registry.thread = threading.get_ident()
+                entered.set()
+                self.assertTrue(proceed.wait(3))
+            return original(*args, **kwargs)
+
+        def enter_other():
+            with maintenance.operation('BOARD-B'):
+                self.store.record_session_input('BOARD-B', 'serial', 'web', ['echo durable'])
+                other_entered.set()
+                self.assertTrue(finish_other.wait(3))
+                acquired = maintenance._lock.acquire(blocking=False)
+                other_can_finish.put(acquired)
+                if acquired:
+                    maintenance._lock.release()
+
+        with (ThreadPoolExecutor(max_workers=2) as callers, mock.patch.object(self.store, 'lock', registry),
+              mock.patch.object(target, method, intercept), mock.patch('decklab_core.device.write_serial') as write):
+            other = callers.submit(enter_other)
+            try:
+                self.assertTrue(other_entered.wait(2))
+                pending = callers.submit(self.send_via_handler, None, proof, expected_connection=expected_connection)
+                self.assertTrue(entered.wait(2))
+                with registry.lock:
+                    proceed.set()
+                    gate_held = registry.waits.get(timeout=2)
+                    finish_other.set()
+                    self.assertTrue(other_can_finish.get(timeout=2), 'unrelated board cannot finish during ownership check')
+                    self.assertFalse(gate_held)
+                    other.result(2)
+                    self.expire()
+                status, denied = pending.result(2)
+                self.assertEqual((status, denied['code']), (423, 'lease-recovery'))
+                write.assert_not_called()
+            finally:
+                proceed.set()
+                finish_other.set()
+        self.assertEqual(self.owner.current(serial)['state'], 'recovery')
+        self.assertFalse(maintenance._active)
+        self.assertNotIn('session-send', [row['action'] for row in self.store.events(serial)])
+        self.assertEqual([row['action'] for row in self.store.events('BOARD-B')], ['session-send'])
+
     def test_web_serial_admission_rechecks_the_pinned_attachment(self):
         self.assert_serial_admission_during_registry_write('session-send', reconnect=True)
         self.assertNotIn('session-send', [row['action'] for row in self.store.events(self.device.serial)])
