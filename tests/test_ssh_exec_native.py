@@ -20,6 +20,7 @@ from decklab_core.board_maintenance import maintenance_for
 from decklab_core.board_ownership import ownership_for
 from decklab_core.device import Device
 from decklab_core.devices import Manager
+from decklab_core.ssh_command import verified_channel
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.transfer_shell import transfer_shell
@@ -31,12 +32,14 @@ BOOT_ID = Path('/proc/sys/kernel/random/boot_id')
 
 
 class Peer(paramiko.ServerInterface):
-    def __init__(self):
+    def __init__(self, allow_exec=None):
+        self.allow_exec = allow_exec
         self.logins = []
         self.commands = []
         self.pending = Queue()
         self.executing = threading.Event()
         self.channel_closed = threading.Event()
+        self.input_received = threading.Event()
 
     def get_allowed_auths(self, username):
         return 'password'
@@ -53,7 +56,7 @@ class Peer(paramiko.ServerInterface):
         self.commands.append(command)
         self.pending.put(command)
         self.executing.set()
-        return True
+        return self.allow_exec is None or self.allow_exec.wait(4)
 
 
 @unittest.skipUnless(shutil.which('go') and BOOT_ID.is_file(), 'requires Go and a Linux fixture shell')
@@ -99,13 +102,13 @@ class NativeSSHExecTests(unittest.TestCase):
                         'connection_id': self.device.connection_id, 'request_id': 'fixture-ssh-exec',
                         'command': "printf 'native stdout\\n'; printf 'native stderr\\n' >&2; exit 7"}
 
-    def server(self, mode='success', *, known_key=None):
+    def server(self, mode='success', *, known_key=None, allow_exec=None):
         listener = self.context.enter_context(socket.socket())
         listener.bind(('127.0.0.1', 0))
         listener.listen()
         listener.settimeout(5)
         self.context.enter_context(patch('decklab_core.ssh_command.SSH_PORT', listener.getsockname()[1]))
-        peer = Peer()
+        peer = Peer(allow_exec)
         faults = Queue()
 
         def run():
@@ -120,6 +123,10 @@ class NativeSSHExecTests(unittest.TestCase):
                             continue
                         with channel:
                             command = peer.pending.get(timeout=3)
+                            if mode == 'early-exit':
+                                channel.sendall(b'early exit\n')
+                                channel.send_exit_status(0)
+                                continue
                             if mode in ('drop', 'cancel'):
                                 channel.sendall(b'partial stdout\n')
                                 if mode == 'drop':
@@ -134,6 +141,7 @@ class NativeSSHExecTests(unittest.TestCase):
                             channel.settimeout(4)
                             supplied = bytearray()
                             while part := channel.recv(65536):
+                                peer.input_received.set()
                                 supplied.extend(part)
                             serial = 'OTHER-BOARD' if mode == 'replacement' else SERIAL
                             result = subprocess.run(['/bin/sh', '-c', command.decode()], input=supplied, capture_output=True,
@@ -154,6 +162,11 @@ class NativeSSHExecTests(unittest.TestCase):
         for path in ('decklab_core.adb_tasks.serial_ssh_identity', 'decklab_core.transfer_shell.serial_ssh_identity'):
             self.context.enter_context(patch(path, return_value=facts))
         return peer, faults
+
+    def verified_connection(self):
+        key = self.key.get_name() + ' ' + self.key.get_base64()
+        credentials = ('fixture', 'synthetic-fixture-secret', True)
+        return verified_channel('127.0.0.1', key, credentials, lambda: None, use_native=True)
 
     def submit(self):
         owner = ownership_for(self.manager)
@@ -260,4 +273,33 @@ class NativeSSHExecTests(unittest.TestCase):
         self.assertEqual(target.read_bytes(), data)
         self.assertEqual(peer.logins, ['fixture'])
         self.assertGreaterEqual(len(peer.commands), 5)
+        self.assertTrue(faults.empty())
+
+    def test_input_sent_before_ssh_exec_acceptance_is_delivered_after_acknowledgement(self):
+        allow_exec = threading.Event()
+        self.addCleanup(allow_exec.set)
+        peer, _ = self.server(allow_exec=allow_exec)
+        data = bytes(range(256))
+        with self.verified_connection() as channel:
+            process = channel.spawn('cat', subprocess.PIPE)
+            self.assertTrue(peer.executing.wait(3))
+            process.stdin.write(data)
+            process.stdin.close()
+            self.assertFalse(peer.input_received.is_set())
+            allow_exec.set()
+            self.assertEqual(process.wait(timeout=4), 0)
+            self.assertEqual(b''.join(iter(lambda: process.stdout.read1(1024), b'')), data)
+        self.assertEqual(peer.commands, [b'cat'])
+
+    def test_remote_success_with_open_input_leaves_verified_connection_reusable(self):
+        peer, faults = self.server('early-exit')
+        with self.verified_connection() as channel:
+            for command in ('fixture-first', 'fixture-next'):
+                process = channel.spawn(command, subprocess.PIPE)
+                # Leave stdin alone. Receiving the exit must close the local
+                # child socket and its reader without retiring the master.
+                self.assertEqual(process.wait(timeout=4), 0)
+                self.assertEqual(process.stdout.read1(1024), b'early exit\n')
+        self.assertEqual(peer.commands, [b'fixture-first', b'fixture-next'])
+        self.assertEqual(peer.logins, ['fixture'])
         self.assertTrue(faults.empty())

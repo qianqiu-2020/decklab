@@ -222,6 +222,13 @@ func (connection *sshCommandConnection) execute(input io.Reader, local net.Conn,
 func (connection *sshCommandConnection) relayCommandInput(input io.Reader, stdin io.WriteCloser,
 	session *ssh.Session, finished <-chan struct{},
 ) {
+	closeWhileActive := func() {
+		select {
+		case <-finished:
+		default:
+			_ = connection.remote.Close()
+		}
+	}
 	closed, writable := false, true
 	for {
 		part, err := readFrame(input)
@@ -230,7 +237,7 @@ func (connection *sshCommandConnection) relayCommandInput(input io.Reader, stdin
 		}
 		closed = part.channel == closeStdin
 		if writable {
-			timer := time.AfterFunc(30*time.Second, func() { _ = connection.remote.Close() })
+			timer := time.AfterFunc(30*time.Second, closeWhileActive)
 			if closed {
 				err = stdin.Close()
 			} else {
@@ -248,13 +255,7 @@ func (connection *sshCommandConnection) relayCommandInput(input io.Reader, stdin
 	// Prefer closing just the command channel so guarded transfer cleanup can
 	// reuse the verified connection. A peer withholding close cannot leave it
 	// around indefinitely. A failed connection is never reauthenticated here.
-	timer := time.AfterFunc(setupTimeout, func() {
-		select {
-		case <-finished:
-		default:
-			_ = connection.remote.Close()
-		}
-	})
+	timer := time.AfterFunc(setupTimeout, closeWhileActive)
 	_ = session.Close()
 	<-finished
 	timer.Stop()
