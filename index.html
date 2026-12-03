@@ -202,9 +202,7 @@
           <label class="chk"><input type="checkbox" id="d-right-paste" checked> 右键粘贴</label>
           <label class="chk" id="slow-paste-option" title="GRUB/固件接管串口输入后若批量粘贴丢字，可逐字符发送"><input type="checkbox" id="d-slow-paste"> 固件慢速粘贴</label>
         </div>
-        <button id="b-takeover" type="button" hidden title="获得此共享终端会话的输入与尺寸控制权，并记录介入事件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-lock"/></svg>介入此会话</button>
-        <button id="b-release-session" type="button" hidden><svg class="icon" aria-hidden="true"><use id="release-session-icon" href="/static/icons.svg#i-lock-open"/></svg><span id="release-session-label">释放终端控制权</span></button>
-        <span id="terminal-control-owner" class="log-note" role="status" hidden><span id="terminal-control-label">控制者</span> <strong id="terminal-controller"></strong></span>
+        <span id="terminal-session-controls" style="display:contents"></span>
       </div>
       <div class="hint" id="d-hint" hidden></div>
     </div>

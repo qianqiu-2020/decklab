@@ -165,6 +165,10 @@ function harness(options = {}) {
       const field = findId(elements.get('b-input-owner'), id);
       if (field) return field;
     }
+    if (id.startsWith('terminal-control') || id.startsWith('release-session-') || id === 'b-takeover' || id === 'b-release-session') {
+      const field = findId(elements.get('terminal-session-controls'), id);
+      if (field) return field;
+    }
     if (!elements.has(id)) {
       const element = new Element();
       if (id === 'd-slow-paste') element.checked = false;
@@ -3113,6 +3117,9 @@ test('agent SSH activity opens read-only without input or resize writes', async 
   h.get('b-takeover').click();
   const takeover = h.take('/api/session-takeover');
   assert.deepEqual(takeover.body, { key: 'A', sid: 'sshabc', actor: 'web', client_id: h.clientId });
+  assert.equal(h.get('b-takeover').disabled, true);
+  h.get('b-takeover').click();
+  assert.equal(h.requests.filter(request => request.url === '/api/session-takeover').length, 1);
   takeover.resolve({ ok: true, sid: 'sshabc' }); await drain();
   assert.equal(h.get('b-takeover').hidden, true);
   terminal.data('human intervention\r'); await drain();

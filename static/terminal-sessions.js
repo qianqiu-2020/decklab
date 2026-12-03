@@ -5,7 +5,6 @@
     const global = browser;
     const { h, render, Fragment } = global.preact;
     const { byId: $, fetch } = global.DeckLabUI;
-    const button = (id) => $(id);
     function shared(kind) { return kind === 'adb' || kind === 'ssh'; }
     function errorMessage(error) { return error instanceof Error ? error.message : String(error); }
     function owns(controller) {
@@ -31,6 +30,29 @@
     function controllerOn(view, session) {
         return view.sid === session.sid && view.sessionController !== undefined
             ? view.sessionController : session.terminal_state?.controller;
+    }
+    function SessionControls({ state, takeOver, release }) {
+        const { mayTakeOver, mayRelease, busy, owner, returnTo } = state;
+        const icon = (name, id) => h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { id, href: '/static/icons.svg#i-' + name }));
+        return h(Fragment, null, h('button', { id: 'b-takeover', type: 'button', hidden: !mayTakeOver, disabled: busy,
+            title: '获得此共享终端会话的输入与尺寸控制权，并记录介入事件', onClick: takeOver }, icon('lock'), '介入此会话'), h('button', { id: 'b-release-session', type: 'button', hidden: !mayRelease, disabled: busy, onClick: release,
+            title: returnTo ? '将此会话的输入控制权交回原操作者' : '释放此会话的输入控制权，保留会话和输出' }, icon(returnTo ? 'switch' : 'lock-open', 'release-session-icon'), h('span', { id: 'release-session-label' }, returnTo ? returnTo.actor === 'web' ? '交还原操作者' : '交还 Agent' : '释放终端控制权')), h('span', { id: 'terminal-control-owner', className: 'log-note', role: 'status', hidden: !owner }, h('span', { id: 'terminal-control-label' }, owner?.label || '控制者'), ' ', h('strong', { id: 'terminal-controller' }, owner?.name || '')));
+    }
+    function sessionControlsHost() {
+        const existing = $('terminal-session-controls');
+        if (existing)
+            return existing;
+        const host = document.createElement('span');
+        host.id = 'terminal-session-controls';
+        host.style.display = 'contents';
+        const first = $('b-takeover');
+        first.parentNode?.insertBefore(host, first);
+        for (const id of ['b-takeover', 'b-release-session', 'terminal-control-owner'])
+            $(id)?.remove();
+        return host;
+    }
+    function sessionIdentity(view) {
+        return JSON.stringify([view.key, view.serial, view.connectionId, view.sid]);
     }
     function CredentialFields({ message, cancel }) {
         return h(Fragment, null, h('div', { className: 'ssh-credentials-fields' }, h('label', null, 'SSH 用户', h('input', { id: 'ssh-credentials-user', type: 'text', autoComplete: 'username',
@@ -225,7 +247,9 @@
     }
     function create(options) {
         const takenOver = new Set();
+        const pendingControl = new Set();
         const takeoverNotices = new WeakMap();
+        const controls = sessionControlsHost();
         let closing = false;
         function canClose(view, session) {
             if (session.kind === 'log')
@@ -331,9 +355,6 @@
                 render(h(SessionTabs, { view }), $('d-tabs'));
         }
         function renderControls(view) {
-            const takeover = button('b-takeover');
-            takeover.hidden = !view.canTakeover;
-            takeover.disabled = !!view.controlPending;
             const notice = takeoverNotices.get(view);
             if (view.readonly && notice) {
                 const status = $('d-status');
@@ -343,34 +364,46 @@
                 takeoverNotices.delete(view);
             }
             const serial = view.sid === 'serial' && view.inputOwner?.scope !== 'board' ? view.inputOwner : null;
-            const owner = $('terminal-control-owner');
-            owner.hidden = !(shared(view.kind) && view.sessionController !== undefined || serial);
-            if (!owner.hidden) {
-                const label = $('terminal-control-label');
-                const title = serial ? '串口控制者' : view.kind.toUpperCase() + ' 控制者';
-                if (label.textContent !== title)
-                    label.textContent = title;
-                const controller = $('terminal-controller');
-                const name = controllerName(serial || view.sessionController);
-                if (controller.textContent !== name)
-                    controller.textContent = name;
-            }
-            const release = button('b-release-session');
-            release.hidden = !shared(view.kind) || !view.releaseSupported || !owns(view.sessionController);
-            release.disabled = !!view.controlPending;
+            const hasOwner = shared(view.kind) && view.sessionController !== undefined || serial;
+            const owner = hasOwner ? { label: serial ? '串口控制者' : view.kind.toUpperCase() + ' 控制者',
+                name: controllerName(serial || view.sessionController) } : undefined;
             const origin = options.sessions().find(session => session.sid === view.sid)?.actor;
-            const handBack = view.returnController || (view.returnController === undefined && origin && origin !== 'web' ? { actor: origin } : null);
-            $('release-session-label').textContent = handBack ? (handBack.actor === 'web' ? '交还原操作者' : '交还 Agent') : '释放终端控制权';
-            $('release-session-icon').setAttribute('href', '/static/icons.svg#i-' + (handBack ? 'switch' : 'lock-open'));
-            release.title = handBack ? '将此会话的输入控制权交回原操作者' : '释放此会话的输入控制权，保留会话和输出';
+            const returnTo = view.returnController || (view.returnController === undefined && origin && origin !== 'web' ? { actor: origin } : null);
+            render(h(SessionControls, {
+                state: { mayTakeOver: !!view.canTakeover, mayRelease: shared(view.kind) && !!view.releaseSupported && owns(view.sessionController),
+                    busy: pendingControl.has(sessionIdentity(view)), owner, returnTo },
+                takeOver: () => { void takeOverSession(view); }, release: () => { void releaseSession(view); },
+            }), controls);
         }
-        button('b-takeover').addEventListener('click', async () => {
-            const view = options.current();
-            if (!options.isCurrent(view) || !view.canTakeover || view.controlPending)
+        function beginControl(view) {
+            const identity = sessionIdentity(view);
+            if (!options.isCurrent(view) || pendingControl.has(identity))
+                return;
+            pendingControl.add(identity);
+            renderControls(view);
+            return identity;
+        }
+        function controlCurrent(view, identity) {
+            return options.isCurrent(view) && sessionIdentity(view) === identity;
+        }
+        function finishControl(view, identity) {
+            pendingControl.delete(identity);
+            const current = options.current();
+            if (!options.isCurrent(current) || sessionIdentity(current) !== identity)
+                return;
+            renderControls(current);
+            if (current !== view)
+                options.loadSessions();
+        }
+        async function takeOverSession(view) {
+            if (!view.canTakeover)
+                return;
+            const identity = beginControl(view);
+            if (!identity)
                 return;
             try {
                 const { receipt } = await post('/api/session-takeover', { key: view.key, serial: view.serial, sid: view.sid, actor: 'web' });
-                if (!options.isCurrent(view))
+                if (!controlCurrent(view, identity))
                     return;
                 if (!receipt.ok)
                     throw new Error(actionError(receipt));
@@ -393,21 +426,24 @@
                 }
             }
             catch (error) {
-                if (options.isCurrent(view))
+                if (controlCurrent(view, identity))
                     $('d-status').textContent = ' 介入失败：' + errorMessage(error);
             }
-        });
-        button('b-release-session').addEventListener('click', async () => {
-            const view = options.current();
-            if (!options.isCurrent(view) || view.controlPending || !view.releaseSupported || !owns(view.sessionController))
+            finally {
+                finishControl(view, identity);
+            }
+        }
+        async function releaseSession(view) {
+            if (!shared(view.kind) || !view.releaseSupported || !owns(view.sessionController))
                 return;
-            view.controlPending = true;
+            const identity = beginControl(view);
+            if (!identity)
+                return;
             view.inputQueue = [];
-            options.setInputMode(view);
             try {
                 const { receipt } = await post('/api/session-release', { key: view.key, serial: view.serial,
                     connection_id: view.connectionId, sid: view.sid, control_revision: view.controllerRevision });
-                if (!options.isCurrent(view))
+                if (!controlCurrent(view, identity))
                     return;
                 if (!receipt.ok) {
                     options.loadSessions();
@@ -420,15 +456,13 @@
                 $('d-status').textContent = controller ? '已交还输入控制权 · ' + controllerName(controller) : '已释放终端控制权';
             }
             catch (error) {
-                if (options.isCurrent(view))
+                if (controlCurrent(view, identity))
                     $('d-status').textContent = errorMessage(error);
             }
             finally {
-                view.controlPending = false;
-                if (options.isCurrent(view))
-                    options.setInputMode(view);
+                finishControl(view, identity);
             }
-        });
+        }
         return { renderTabs, renderControls, controllerName, takenOver: (sid) => takenOver.has(sid) };
     }
     global.DeckLabTerminalSessions = { create, createSsh };
