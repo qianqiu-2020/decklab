@@ -11,32 +11,41 @@ import (
 const ramBootKind = "ram-boot"
 const ramBootMarker = "native-ready-ram-boot-v1"
 const ramBootModel = "SpacemiT K3 Pico-ITX"
+const k3ReadyRamProtocol = "spacemit-ram-v1"
 
 var ramBootInvalid = &QueueFailure{400, "invalid USB RAM boot request"}
 var ramBootStale = &QueueFailure{409, "USB RAM boot task, artifact or attachment changed"}
 var ramBootBusy = &QueueFailure{423, "USB RAM boot endpoint or workspace is reserved"}
 
 type ramBootBinding struct {
-	Marker       string              `json:"native_ram_boot"`
-	Operation    string              `json:"operation"`
-	Attempt      string              `json:"attempt_id"`
-	Serial       string              `json:"request_serial"`
-	Target       string              `json:"target_id"`
-	Generation   string              `json:"target_generation"`
-	Endpoint     string              `json:"usb_endpoint"`
-	Fingerprint  string              `json:"usb_fingerprint"`
-	Artifact     string              `json:"artifact_id"`
-	Digest       string              `json:"image_sha256"`
-	Revision     int                 `json:"binding_revision"`
-	Workspace    string              `json:"workspace,omitempty"`
-	Prepared     json.RawMessage     `json:"ram_boot,omitempty"`
-	Probing      bool                `json:"dispatch_issued"`
-	Transferring bool                `json:"ram_transfer_issued"`
-	Handoff      bool                `json:"ram_handoff_observed"`
-	WriteResult  string              `json:"write_result"`
-	Cleanup      bool                `json:"cleanup_confirmed"`
-	Recovery     bool                `json:"recovery_required"`
-	Recovered    *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
+	Marker           string              `json:"native_ram_boot"`
+	Operation        string              `json:"operation"`
+	Attempt          string              `json:"attempt_id"`
+	Serial           string              `json:"request_serial"`
+	Target           string              `json:"target_id"`
+	Generation       string              `json:"target_generation"`
+	Endpoint         string              `json:"usb_endpoint"`
+	Fingerprint      string              `json:"usb_fingerprint"`
+	Artifact         string              `json:"artifact_id"`
+	Digest           string              `json:"image_sha256"`
+	Revision         int                 `json:"binding_revision"`
+	BootROM          bool                `json:"bootrom_ram_boot,omitempty"`
+	AdmittedAt       float64             `json:"reserved_at,omitempty"`
+	UARTLink         json.RawMessage     `json:"prepared_uart_link,omitempty"`
+	LoaderIssued     bool                `json:"ram_loader_issued,omitempty"`
+	FinalGeneration  string              `json:"prepared_target_generation,omitempty"`
+	FinalEndpoint    string              `json:"final_usb_endpoint,omitempty"`
+	FinalFingerprint string              `json:"final_usb_fingerprint,omitempty"`
+	ObservedLoader   bool                `json:"prepared_loader_observed,omitempty"`
+	Workspace        string              `json:"workspace,omitempty"`
+	Prepared         json.RawMessage     `json:"ram_boot,omitempty"`
+	Probing          bool                `json:"dispatch_issued"`
+	Transferring     bool                `json:"ram_transfer_issued"`
+	Handoff          bool                `json:"ram_handoff_observed"`
+	WriteResult      string              `json:"write_result"`
+	Cleanup          bool                `json:"cleanup_confirmed"`
+	Recovery         bool                `json:"recovery_required"`
+	Recovered        *flashProbeRecovery `json:"recovery_confirmation,omitempty"`
 }
 
 func (b ramBootBinding) valid(id string) bool {
@@ -44,7 +53,10 @@ func (b ramBootBinding) valid(id string) bool {
 		validRegistrySerial(b.Serial) && taskReceiptID.MatchString(b.Target) && taskReceiptID.MatchString(b.Generation) &&
 		validFlashPrepareEndpoint(b.Endpoint) && desktopDigest.MatchString(b.Fingerprint) &&
 		artifactID.MatchString(b.Artifact) && desktopDigest.MatchString(b.Digest) && b.WriteResult == "not-started" &&
-		validFlashPreviewWorkspace(b.Workspace) && (!b.Transferring || b.Probing && len(b.Prepared) != 0) && (!b.Handoff || b.Transferring)
+		validFlashPreviewWorkspace(b.Workspace) && (!b.Transferring || b.Probing && len(b.Prepared) != 0 &&
+		(!b.BootROM || b.ObservedLoader)) && (!b.Handoff || b.Transferring) &&
+		(!b.BootROM || b.AdmittedAt > 0) && (!b.LoaderIssued || b.BootROM && b.Probing && b.Workspace != "") &&
+		b.preparedBinding().valid(id)
 }
 
 func validRamBootQueueRow(id, document string) bool {
@@ -52,39 +64,53 @@ func validRamBootQueueRow(id, document string) bool {
 	return json.Unmarshal([]byte(document), &b) == nil && b.valid(id)
 }
 
-func (b ramBootBinding) resources() []string {
-	return append(flashProbeResources(flashProbeDetails{Serial: b.Serial, TargetID: b.Target, Endpoint: b.Endpoint}), "flash-cache-pool:local")
+// Reuse the exact passive USB transition and active EEPROM verification used
+// by ordinary flash previews. The backing task and journal still describe RAM boot.
+func (b ramBootBinding) preparedBinding() flashPreviewBinding {
+	return flashPreviewBinding{Marker: flashPreviewMarker, Attempt: b.Attempt, Serial: b.Serial,
+		TargetID: b.Target, Generation: b.Generation, Endpoint: b.Endpoint, Fingerprint: b.Fingerprint,
+		Revision: b.Revision, BootROM: b.BootROM, Chip: "k3", AdmittedAt: b.AdmittedAt, Issued: b.LoaderIssued,
+		UARTLink: b.UARTLink, FinalGeneration: b.FinalGeneration, FinalEndpoint: b.FinalEndpoint,
+		FinalFingerprint: b.FinalFingerprint, ObservedLoader: b.ObservedLoader}
 }
 
-func selectedRamBoot(ctx context.Context, tx *sql.Tx, req flashProbeRequest) (endpoint, fingerprint string, err error) {
+func (b *ramBootBinding) rememberLoader(prepared flashPreviewBinding) {
+	b.FinalGeneration, b.FinalEndpoint, b.FinalFingerprint = prepared.selected()
+	b.ObservedLoader = prepared.ObservedLoader
+}
+
+func (b ramBootBinding) resources() []string {
+	return append(b.preparedBinding().holds().resources(), "flash-cache-pool:local")
+}
+
+func selectedRamBoot(ctx context.Context, tx *sql.Tx, req flashProbeRequest) (endpoint, fingerprint string, target flashPreviewTarget, err error) {
 	row, endpoint, err := probeSelectedTarget(ctx, tx, req)
 	if err != nil {
-		return "", "", err
+		return "", "", target, err
 	}
-	var target flashPreviewTarget
-	var extra struct {
-		Profile struct {
-			Protocol string `json:"ram_loader_protocol"`
-		} `json:"profile"`
-	}
-	if json.Unmarshal(row.Document, &target) != nil || json.Unmarshal(row.Document, &extra) != nil || !target.ready() ||
-		target.Profile.ID != "auto-spacemit-gpt-v1" || target.Profile.Chip != "k3" || extra.Profile.Protocol != "spacemit-ram-v1" {
-		return "", "", ramBootStale
+	if json.Unmarshal(row.Document, &target) != nil || target.Profile.ID != "auto-spacemit-gpt-v1" || target.Profile.Chip != "k3" ||
+		!target.bootROM() && (!target.ready() || target.Profile.RAMProtocol != k3ReadyRamProtocol) {
+		return "", "", target, ramBootStale
 	}
 	fingerprint, err = flashExecuteFingerprint(string(target.Device))
-	return endpoint, fingerprint, err
+	return endpoint, fingerprint, target, err
 }
 
 func (b ramBootBinding) check(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, client string, now float64) error {
-	if req.Generation != b.Generation {
+	prepared := b.preparedBinding()
+	if b.FinalGeneration != "" && !b.ObservedLoader {
+		return checkFlashPreviewAttachment(ctx, tx, flashPreviewRequest{Actor: req.Actor, Generation: req.Generation, Proof: req.Proof}, prepared, client, now)
+	}
+	generation, expectedEndpoint, expectedFingerprint := prepared.selected()
+	if req.Generation != generation {
 		return ramBootStale
 	}
-	probe := flashProbeRequest{Actor: req.Actor, ClientID: client, Serial: b.Serial, TargetID: b.Target, Generation: b.Generation, Proof: req.Proof}
-	endpoint, fingerprint, err := selectedRamBoot(ctx, tx, probe)
+	probe := flashProbeRequest{Actor: req.Actor, ClientID: client, Serial: b.Serial, TargetID: b.Target, Generation: generation, Proof: req.Proof}
+	endpoint, fingerprint, target, err := selectedRamBoot(ctx, tx, probe)
 	if err != nil {
 		return err
 	}
-	if endpoint != b.Endpoint || fingerprint != b.Fingerprint {
+	if endpoint != expectedEndpoint || fingerprint != expectedFingerprint || target.bootROM() != (b.BootROM && b.FinalGeneration == "") {
 		return ramBootStale
 	}
 	return permitProbeBoard(ctx, tx, probe, now)
@@ -124,7 +150,7 @@ func acceptRamBoot(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, now
 		return flashPrepareReply{}, ramBootInvalid
 	}
 	probe := flashProbeRequest{Actor: req.Actor, ClientID: req.ClientID, Serial: req.Serial, TargetID: req.TargetID, Generation: req.Generation, Proof: req.Proof}
-	endpoint, fingerprint, err := selectedRamBoot(ctx, tx, probe)
+	endpoint, fingerprint, target, err := selectedRamBoot(ctx, tx, probe)
 	if err != nil {
 		return flashPrepareReply{}, err
 	}
@@ -154,6 +180,9 @@ func acceptRamBoot(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, now
 	}
 	b := ramBootBinding{Marker: ramBootMarker, Operation: ramBootKind, Attempt: req.TaskID, Serial: req.Serial, Target: req.TargetID,
 		Generation: req.Generation, Endpoint: endpoint, Fingerprint: fingerprint, Artifact: row.ID, Digest: row.SHA256, Revision: req.BindingRevision, WriteResult: "not-started"}
+	if target.bootROM() {
+		b.BootROM, b.AdmittedAt, b.UARTLink = true, now, target.UARTLink
+	}
 	metadata, err := json.Marshal(b)
 	if err != nil {
 		return flashPrepareReply{}, err
@@ -245,7 +274,7 @@ func validRamBootPayload(raw json.RawMessage, imageDigest string) bool {
 
 func finishRamBoot(ctx context.Context, tx *sql.Tx, b ramBootBinding, req flashPrepareRequest, state string, now float64) error {
 	result := map[string]any{"write_result": "not-started", "_task_outcome": "not-issued"}
-	if b.Transferring {
+	if b.Transferring || b.LoaderIssued {
 		result["_task_outcome"] = "unknown"
 	}
 	if state == "completed" {
@@ -279,7 +308,7 @@ func finishRamBoot(ctx context.Context, tx *sql.Tx, b ramBootBinding, req flashP
 func recoverRamBoot(ctx context.Context, tx *sql.Tx, b ramBootBinding, req flashPrepareRequest, state string, now float64) error {
 	reason := strings.TrimSpace(req.Reason)
 	if req.Actor != "web" || !req.Stopped || req.WorkerActive || !terminalForRecovery(state) || req.Attempt != b.Attempt ||
-		req.TargetID != b.Target || req.Generation != "" && req.Generation != b.Generation || reason == "" || len(reason) > 2048 ||
+		req.TargetID != b.Target || req.Generation != "" && req.Generation != b.Generation && req.Generation != b.FinalGeneration || reason == "" || len(reason) > 2048 ||
 		strings.ContainsFunc(reason, func(r rune) bool { return r < 32 || (r >= 127 && r <= 159) }) {
 		return ramBootStale
 	}
@@ -329,7 +358,7 @@ func restartRamBoot(ctx context.Context, tx *sql.Tx, id string, now float64) err
 
 func ramBootJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
 	if req.Actor == "" || len(req.Actor) > 80 || req.Action != "ram-match" && !taskReceiptID.MatchString(req.TaskID) ||
-		len(req.Error) > 2048 || len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Result) > 65536 || !validFlashPreviewWorkspace(req.Workspace) {
+		len(req.Error) > 2048 || len(req.Selector) > 2048 || len(req.Event) > 8192 || len(req.Result) > 65536 || len(req.Observation) > 64<<10 || !validFlashPreviewWorkspace(req.Workspace) {
 		return flashPrepareReply{}, ramBootInvalid
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashPrepareReply, error) {
@@ -361,7 +390,7 @@ func ramBootJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) 
 			return flashPrepareReply{}, &QueueFailure{409, "task cancelled"}
 		}
 		switch req.Action {
-		case "ram-check", "ram-issue", "ram-transfer":
+		case "ram-check", "ram-issue", "ram-loader-issue", "ram-transfer":
 			if err := b.check(ctx, tx, req, client, now); err != nil {
 				return flashPrepareReply{}, err
 			}
@@ -375,14 +404,42 @@ func ramBootJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) 
 				b.Probing = true
 				return reply, saveRamBoot(ctx, tx, b)
 			}
+			if req.Action == "ram-loader-issue" {
+				if !b.BootROM || !b.Probing || b.LoaderIssued || b.Workspace == "" {
+					return flashPrepareReply{}, ramBootStale
+				}
+				b.LoaderIssued = true
+				return reply, saveRamBoot(ctx, tx, b)
+			}
 			if req.Action == "ram-transfer" {
-				if !b.Probing || b.Transferring || b.Workspace == "" || !validRamBootPayload(req.Result, b.Digest) {
+				if !b.Probing || b.Transferring || b.Workspace == "" || b.BootROM && !b.ObservedLoader || !validRamBootPayload(req.Result, b.Digest) {
 					return flashPrepareReply{}, ramBootStale
 				}
 				b.Transferring, b.Prepared = true, req.Result
 				return reply, saveRamBoot(ctx, tx, b)
 			}
 			return reply, nil
+		case "ram-handoff", "ram-loader-observation":
+			if !b.LoaderIssued || b.Transferring || b.Workspace == "" {
+				return flashPrepareReply{}, ramBootStale
+			}
+			if err := verifyRamBootArtifact(ctx, tx, b); err != nil {
+				return flashPrepareReply{}, err
+			}
+			handoff := flashPreviewRequest{Actor: req.Actor, Serial: req.Serial, TargetID: req.TargetID,
+				Generation: req.Generation, Proof: req.Proof, Selector: req.Selector, Observation: req.Observation}
+			var prepared flashPreviewBinding
+			if req.Action == "ram-handoff" {
+				prepared, err = stagePreparedLoader(ctx, tx, handoff, b.preparedBinding(), client, now)
+				reply.Generation = prepared.FinalGeneration
+			} else {
+				prepared, err = publishPreparedLoader(ctx, tx, handoff, b.preparedBinding(), client, now, k3ReadyRamProtocol)
+			}
+			if err != nil {
+				return flashPrepareReply{}, err
+			}
+			b.rememberLoader(prepared)
+			return reply, saveRamBoot(ctx, tx, b)
 		case "ram-workspace":
 			if !b.Probing || req.Workspace == "" || b.Workspace != "" && b.Workspace != req.Workspace {
 				return flashPrepareReply{}, ramBootStale

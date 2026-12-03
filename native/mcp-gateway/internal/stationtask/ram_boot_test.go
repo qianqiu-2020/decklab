@@ -126,3 +126,91 @@ func TestNativeRAMBootRestartKeepsUnknownHandoffAndOriginalClaim(t *testing.T) {
 		t.Fatalf("bad recovery %s %d %v", state, holds, err)
 	}
 }
+
+func ramBootROMFixture(t *testing.T) (*sql.Conn, flashPrepareRequest) {
+	t.Helper()
+	db, req := ramBootFixture(t)
+	if _, err := db.ExecContext(t.Context(), `UPDATE flash_targets SET document=json_remove(json_set(document,
+		 '$.mode','bootrom','$.preparable',json('true'),'$.profile.bootrom_identity',json('{"version-brom":"fixture"}')),
+		 '$.profile.ram_loader_protocol') WHERE id=?`, req.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	return db, req
+}
+
+func ramBootROMNextStage(t *testing.T, db *sql.Conn, req flashPrepareRequest) flashPrepareRequest {
+	t.Helper()
+	for _, phase := range []string{"accept", "issue", "workspace", "loader-issue"} {
+		runRamBootRequest(t, db, req, phase)
+	}
+	req.Selector = fmt.Sprintf(`{"port_path":[2,4,1],"usb_address":8,"usb_serial":%q}`, req.Serial)
+	staged := runRamBootRequest(t, db, req, "handoff")
+	if !taskReceiptID.MatchString(staged.Generation) || staged.Generation == req.Generation {
+		t.Fatalf("invalid staged USB generation %+v", staged)
+	}
+	req.Generation = staged.Generation
+	return req
+}
+
+func TestRAMBootROMRequiresDedicatedLoaderOnVerifiedNewGeneration(t *testing.T) {
+	db, original := ramBootROMFixture(t)
+	req := ramBootROMNextStage(t, db, original)
+	ctx := t.Context()
+	wrong := original
+	wrong.Action, wrong.Result = "ram-transfer", ramBootFixturePayload(`["/soc/mmc"]`)
+	_, err := flashPrepareJournal(ctx, db, wrong)
+	checkDesktopFailure(t, err, 409)
+	req.Action, req.Result = "ram-transfer", wrong.Result
+	_, err = flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+	observation := func(serial, protocol string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"mode":"loader","device":%s,"supported":true,"preparable":false,
+			"identity":{"serialno":%q,"eeprom-serial":%q},"profile":{"id":"auto-spacemit-gpt-v1",
+			"chip_family":"k3","ram_loader_protocol":%q}}`, req.Selector, req.Serial, serial, protocol))
+	}
+	req.Action = "ram-loader-observation"
+	for _, invalid := range []json.RawMessage{observation("another-board", k3ReadyRamProtocol), observation(req.Serial, "stock")} {
+		req.Observation = invalid
+		_, err = flashPrepareJournal(ctx, db, req)
+		checkDesktopFailure(t, err, 409)
+	}
+	req.Observation = observation(req.Serial, k3ReadyRamProtocol)
+	runRamBootRequest(t, db, req, "loader-observation")
+	var holds int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='active'`, req.TaskID).
+		Scan(&holds); err != nil || holds != 5 {
+		t.Fatalf("missing original or prepared USB reservation %d %v", holds, err)
+	}
+	runRamBootRequest(t, db, req, "transfer")
+	req.Cleanup, req.Result = true, json.RawMessage(`{"handoff":"acknowledged"}`)
+	runRamBootRequest(t, db, req, "finish")
+	var generation, prepared, write string
+	if err := db.QueryRowContext(ctx, `SELECT x.generation,json_extract(f.document,'$.prepared_target_generation'),
+		json_extract(t.result,'$.write_result') FROM tasks t JOIN flash_details f ON f.task_id=t.id
+		JOIN task_flash_targets x ON x.task_id=t.id WHERE t.id=?`, req.TaskID).Scan(&generation, &prepared, &write); err != nil || generation != original.Generation || prepared != req.Generation || write != "not-started" {
+		t.Fatalf("wrong RAM metadata %s %s %s %v", generation, prepared, write, err)
+	}
+}
+
+func TestRAMBootROMRestartKeepsBothEndpointsEvenBeforeOSTransfer(t *testing.T) {
+	db, original := ramBootROMFixture(t)
+	req := ramBootROMNextStage(t, db, original)
+	ctx := t.Context()
+	if count, err := RecoverBoard(ctx, db); err != nil || count != 1 {
+		t.Fatalf("restart %d %v", count, err)
+	}
+	var state, outcome, write string
+	var holds int
+	if err := db.QueryRowContext(ctx, `SELECT state,json_extract(result,'$._task_outcome'),json_extract(result,'$.write_result'),
+		(SELECT count(*) FROM flash_resource_holds WHERE task_id=? AND state='recovery') FROM tasks WHERE id=?`, req.TaskID, req.TaskID).
+		Scan(&state, &outcome, &write, &holds); err != nil || state != "interrupted" || outcome != "unknown" || write != "not-started" || holds != 5 {
+		t.Fatalf("wrong intermediate recovery %s %s %s %d %v", state, outcome, write, holds, err)
+	}
+	if resumed := runRamBootRequest(t, db, original, "match"); *resumed.TaskID != req.TaskID {
+		t.Fatalf("lost original attempt %+v", resumed)
+	}
+	req.Attempt, req.Stopped, req.Reason = req.TaskID, true, "verified all loader helpers stopped"
+	if recovered := runRamBootRequest(t, db, req, "recover"); recovered.Workspace != req.Workspace {
+		t.Fatalf("workspace was not retained %+v", recovered)
+	}
+}

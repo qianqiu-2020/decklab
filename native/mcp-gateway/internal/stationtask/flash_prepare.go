@@ -29,6 +29,7 @@ type flashPrepareRequest struct {
 	Selector        string           `json:"selector"`
 	Event           json.RawMessage  `json:"event"`
 	Inventory       json.RawMessage  `json:"inventory"`
+	Observation     json.RawMessage  `json:"observation"`
 	IncludeVersions bool             `json:"include_versions"`
 	Cleanup         bool             `json:"cleanup"`
 	Cancelled       bool             `json:"cancelled"`

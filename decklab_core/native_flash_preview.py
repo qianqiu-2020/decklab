@@ -11,10 +11,9 @@ from .flash_discovery import _diagnostic, _encoded
 from .flash_progress import PreviewProgress
 from .flash_runner import public_plan
 from .flash_store import AUDIT_EVENTS, encode_document, validate_request
-from .native_flash_prepare import _prepared_selector
-from .native_flash_probe import _evidence
+from .native_flash_prepare import adopt_prepared_loader
 from .results import response
-from .tasks import TASK_ID, RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
+from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
 
 
 def fixed_usb_binding(binding):
@@ -61,28 +60,8 @@ class Preview:
         event({'event': 'phase', 'phase': 'preparing-loader'})
         check(force=True)
         prepared = self.executor.prepare(execution, event, checkpoint, task_id=self.task_id, attempt_id=self.task_id)
-        final = _prepared_selector(self.executor, discovery, execution, prepared, checkpoint)
-        checkpoint()
-        accepted = self.call('handoff', **generation, selector=_encoded(final), serial=original.serial)
-        final_generation = accepted.get('generation')
-        if (not isinstance(final_generation, str) or not TASK_ID.fullmatch(final_generation)
-                or final_generation == original.target_generation):
-            raise RegistryOutcomeUnknown(self.task_id, 'flash-preview-handoff')
-        generation['generation'] = final_generation
-        check(force=True)
-
-        row = discovery.get(original.target_id, final_generation)
-        observed = _evidence(discovery, row, final, check)
-        profile = observed.get('profile') or {}
-        identity = observed.get('identity') or {}
-        if (observed.get('mode') != 'loader' or observed.get('supported') is not True
-                or identity.get('serialno') != original.serial or identity.get('eeprom-serial') != original.serial
-                or profile.get('chip_family') != original.profile_data.get('chip_family')
-                or profile.get('bootrom_identity')):
-            raise TaskError('ready loader did not verify the original EEPROM board identity and chip', 409)
-        self.call('loader-observation', **generation, observation=observed)
-        check(force=True)
-        return discovery.binding(original.target_id, final_generation)
+        return adopt_prepared_loader(discovery, self.executor, original, prepared, generation,
+                                     checkpoint, check, self.call, task_id=self.task_id)
 
     def run(self, context):
         from .flash_tasks import _source_ids

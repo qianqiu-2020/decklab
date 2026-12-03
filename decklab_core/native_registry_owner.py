@@ -709,7 +709,7 @@ class NativeRegistryOwner:
             return NativeRegistryOwner._flash_events_ack(prepared.get('events'))
         if prepared.get('changed') is not True:
             return False
-        if action == 'handoff':
+        if action in ('handoff', 'ram-handoff'):
             generation = prepared.get('generation')
             return isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))
         if action in ('recover', 'ram-recover'):

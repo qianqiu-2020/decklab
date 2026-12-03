@@ -44,6 +44,36 @@ def _prepared_selector(executor, discovery, binding, prepared, check):
     return final
 
 
+def adopt_prepared_loader(discovery, executor, original, prepared, generation, checkpoint, check, call,
+                          *, task_id, protocol=None):
+    """Bind a prepared USB generation to the existing task, then verify the EEPROM."""
+    from .native_flash_probe import _evidence
+
+    final = _prepared_selector(executor, discovery, original, prepared, checkpoint)
+    checkpoint()
+    accepted = call('handoff', **generation, selector=_encoded(final), serial=original.serial)
+    final_generation = accepted.get('generation')
+    if (not isinstance(final_generation, str) or not TASK_ID.fullmatch(final_generation)
+            or final_generation == original.target_generation):
+        raise RegistryOutcomeUnknown(task_id, 'prepared-loader-handoff')
+    generation['generation'] = final_generation
+    check(force=True)
+
+    row = discovery.get(original.target_id, final_generation)
+    observed = _evidence(discovery, row, final, check)
+    profile = observed.get('profile') or {}
+    identity = observed.get('identity') or {}
+    if (observed.get('mode') != 'loader' or observed.get('supported') is not True
+            or identity.get('serialno') != original.serial or identity.get('eeprom-serial') != original.serial
+            or profile.get('chip_family') != original.profile_data.get('chip_family') or profile.get('bootrom_identity')):
+        raise TaskError('ready loader did not verify the original EEPROM board identity and chip', 409)
+    if protocol is not None and profile.get('ram_loader_protocol') != protocol:
+        raise TaskError('ready loader did not expose the approved RAM boot protocol', 409)
+    call('loader-observation', **generation, observation=observed)
+    check(force=True)
+    return discovery.binding(original.target_id, final_generation)
+
+
 def _cleanup_workspace(executor, workspace):
     if workspace is not None:
         try:

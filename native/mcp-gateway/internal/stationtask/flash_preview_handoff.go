@@ -16,9 +16,10 @@ type flashPreviewTarget struct {
 	Preparable bool            `json:"preparable"`
 	UARTLink   json.RawMessage `json:"uart_link"`
 	Profile    struct {
-		ID      string          `json:"id"`
-		Chip    string          `json:"chip_family"`
-		BootROM json.RawMessage `json:"bootrom_identity"`
+		ID          string          `json:"id"`
+		Chip        string          `json:"chip_family"`
+		BootROM     json.RawMessage `json:"bootrom_identity"`
+		RAMProtocol string          `json:"ram_loader_protocol"`
 	} `json:"profile"`
 	Identity struct {
 		Serial string `json:"serialno"`
@@ -39,77 +40,86 @@ func (d flashPreviewTarget) bootROM() bool {
 
 func handoffFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
 	fields map[string]json.RawMessage, client string, now float64) (string, error) {
+	prepared, err := stagePreparedLoader(ctx, tx, req, d, client, now)
+	if err != nil {
+		return "", err
+	}
+	return prepared.FinalGeneration, saveFlashPreview(ctx, tx, prepared, fields)
+}
+
+func stagePreparedLoader(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
+	client string, now float64) (flashPreviewBinding, error) {
 	if !d.BootROM || !d.Issued || d.FinalGeneration != "" || req.Serial != d.Serial || req.Generation != d.Generation ||
 		req.TargetID != "" && req.TargetID != d.TargetID {
-		return "", flashPreviewStale
+		return d, flashPreviewStale
 	}
 	selector := flashObservation{Selector: req.Selector}
 	final, err := normalizeObservedFlashDevice(selector)
 	if err != nil {
-		return "", err
+		return d, err
 	}
 	fingerprint, err := flashExecuteFingerprint(req.Selector)
 	if err != nil {
-		return "", err
+		return d, err
 	}
 	var usb flashUSBSelector
 	if json.Unmarshal([]byte(req.Selector), &usb) != nil ||
 		final.Endpoint != d.Endpoint && usb.USBSerial != nil && *usb.USBSerial != d.Serial {
-		return "", flashPreviewStale
+		return d, flashPreviewStale
 	}
 	probe := flashProbeRequest{Actor: req.Actor, ClientID: client, Serial: d.Serial, TargetID: d.TargetID,
 		Generation: d.Generation, Proof: req.Proof}
 	if err := permitProbeBoard(ctx, tx, probe, now); err != nil {
-		return "", err
+		return d, err
 	}
 	var original flashObservationRow
 	err = original.scan(tx.QueryRowContext(ctx, "SELECT "+flashObservedColumns+" FROM flash_targets f WHERE f.id=?", d.TargetID))
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", flashPreviewStale
+		return d, flashPreviewStale
 	}
 	if err != nil {
-		return "", err
+		return d, err
 	}
 	var document map[string]json.RawMessage
 	if json.Unmarshal(original.Document, &document) != nil || document == nil || len(document["superseded_by"]) != 0 {
-		return "", flashPreviewStale
+		return d, flashPreviewStale
 	}
 	var endpoint string
 	currentFingerprint, err := flashExecuteFingerprint(string(document["device"]))
 	if err != nil || json.Unmarshal(document["endpoint"], &endpoint) != nil || endpoint != d.Endpoint {
-		return "", flashPreviewStale
+		return d, flashPreviewStale
 	}
 	// Periodic discovery may already have seen the exact final enumeration
 	// on the same port. It cannot substitute a different attached device.
 	if original.Generation == d.Generation {
 		if currentFingerprint != d.Fingerprint || original.Serial == nil || *original.Serial != d.Serial {
-			return "", flashPreviewStale
+			return d, flashPreviewStale
 		}
 	} else if final.Endpoint != d.Endpoint || currentFingerprint != fingerprint || !original.Present || original.Seen < d.AdmittedAt ||
 		original.Serial != nil && *original.Serial != d.Serial {
-		return "", flashPreviewStale
+		return d, flashPreviewStale
 	}
 	if err := flashEndpointAvailable(ctx, tx, final.Endpoint, d.Attempt); err != nil {
-		return "", err
+		return d, err
 	}
 	if final.Endpoint != d.Endpoint {
 		if err := displaceFlashTargets(ctx, tx, d.holds(), final); err != nil {
-			return "", err
+			return d, err
 		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)",
 			"flash-usb:local:"+final.Endpoint, d.Attempt, now); err != nil {
-			return "", err
+			return d, err
 		}
 	}
 	planned, err := stationflash.Plan(stationflash.Snapshot{Observed: []stationflash.Observation{final},
 		Stored: []stationflash.StoredTarget{{Observation: stationflash.Observation{Endpoint: final.Endpoint},
 			ID: d.TargetID, Generation: original.Generation}}})
 	if err != nil {
-		return "", err
+		return d, err
 	}
 	generation := planned[0].Generation
 	if generation == d.Generation || generation == original.Generation {
-		return "", flashPreviewStale
+		return d, flashPreviewStale
 	}
 	d.FinalEndpoint, d.FinalGeneration, d.FinalFingerprint = final.Endpoint, generation, fingerprint
 	document["device"] = json.RawMessage(req.Selector)
@@ -125,40 +135,47 @@ func handoffFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 		document["uart_link"] = d.UARTLink
 	}
 	if err := saveFlashPreviewTarget(ctx, tx, d, document, now); err != nil {
-		return "", err
+		return d, err
 	}
-	if err := saveFlashPreview(ctx, tx, d, fields); err != nil {
-		return "", err
-	}
-	return generation, nil
+	return d, nil
 }
 
 func recordFlashPreviewLoader(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
 	fields map[string]json.RawMessage, client string, now float64) error {
+	prepared, err := publishPreparedLoader(ctx, tx, req, d, client, now, "")
+	if err != nil {
+		return err
+	}
+	return saveFlashPreview(ctx, tx, prepared, fields)
+}
+
+func publishPreparedLoader(ctx context.Context, tx *sql.Tx, req flashPreviewRequest, d flashPreviewBinding,
+	client string, now float64, requiredProtocol string) (flashPreviewBinding, error) {
 	if !d.BootROM || !d.Issued || d.FinalGeneration == "" || req.Generation != d.FinalGeneration || d.ObservedLoader ||
 		req.TargetID != "" && req.TargetID != d.TargetID {
-		return flashPreviewStale
+		return d, flashPreviewStale
 	}
 	if err := checkFlashPreviewAttachment(ctx, tx, req, d, client, now); err != nil {
-		return err
+		return d, err
 	}
 	var observed flashPreviewTarget
 	if !safeFlashExecuteValue(req.Observation) || json.Unmarshal(req.Observation, &observed) != nil ||
 		observed.Mode != "loader" || !observed.ready() || observed.Preparable || observed.Profile.ID != "auto-spacemit-gpt-v1" ||
-		observed.Profile.Chip != d.Chip || observed.Identity.Serial != d.Serial || observed.Identity.EEPROM != d.Serial {
-		return flashPreviewStale
+		observed.Profile.Chip != d.Chip || requiredProtocol != "" && observed.Profile.RAMProtocol != requiredProtocol ||
+		observed.Identity.Serial != d.Serial || observed.Identity.EEPROM != d.Serial {
+		return d, flashPreviewStale
 	}
 	fingerprint, err := flashExecuteFingerprint(string(observed.Device))
 	if err != nil || fingerprint != d.FinalFingerprint {
-		return flashPreviewStale
+		return d, flashPreviewStale
 	}
 	var raw string
 	if err := tx.QueryRowContext(ctx, "SELECT document FROM flash_targets WHERE id=?", d.TargetID).Scan(&raw); err != nil {
-		return err
+		return d, err
 	}
 	var current, receipt map[string]json.RawMessage
 	if json.Unmarshal([]byte(raw), &current) != nil || current == nil || json.Unmarshal(req.Observation, &receipt) != nil || receipt == nil {
-		return flashPreviewInvalid
+		return d, flashPreviewInvalid
 	}
 	// The endpoint and selector come from the passive proof and the task hold.
 	// The live probe can contribute capabilities and the checked board identity.
@@ -170,9 +187,9 @@ func recordFlashPreviewLoader(ctx context.Context, tx *sql.Tx, req flashPreviewR
 	}
 	d.ObservedLoader = true
 	if err := saveFlashPreviewTarget(ctx, tx, d, current, now); err != nil {
-		return err
+		return d, err
 	}
-	return saveFlashPreview(ctx, tx, d, fields)
+	return d, nil
 }
 
 func saveFlashPreviewTarget(ctx context.Context, tx *sql.Tx, d flashPreviewBinding, document map[string]json.RawMessage,

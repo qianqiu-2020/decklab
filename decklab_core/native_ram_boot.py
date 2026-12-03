@@ -1,4 +1,4 @@
-"""Start an uploaded OS in RAM through the already identified K3 loader."""
+"""Start an uploaded OS in RAM on an identified K3 USB target."""
 from pathlib import Path
 import re
 import secrets
@@ -8,25 +8,40 @@ import time
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded
+from .flash_loaders import k3_dedicated_ram_loader_installed
 from .flash_runner import public_plan
 from .flash_store import AUDIT_EVENTS, encode_document, validate_request
-from .native_flash_prepare import _cleanup_workspace
-from .native_flash_preview import ready_loader
+from .native_flash_prepare import _cleanup_workspace, adopt_prepared_loader
+from .native_flash_preview import bootrom_preview_supported, ready_loader
 from .ramboot_prepare import K3_PICO_MODEL
 from .results import response
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskCancelled, TaskError
+
+
+_K3_RAM_PROTOCOL = 'spacemit-ram-v1'
 
 
 def ready_ram_boot(binding, document):
     profile = binding.profile_data
     return (ready_loader(binding) and document.get('supported') is True and document.get('mode') != 'bootrom'
             and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
-            and profile.get('ram_loader_protocol') == 'spacemit-ram-v1')
+            and profile.get('ram_loader_protocol') == _K3_RAM_PROTOCOL)
+
+
+def ram_boot_reason(binding, document, actor):
+    from .ramboot_tasks import availability
+
+    if ready_ram_boot(binding, document):
+        return availability(binding.profile_data, actor, binding.argv)
+    if (not bootrom_preview_supported(binding, document)
+            or binding.profile_data.get('chip_family') != 'k3'):
+        return None
+    if not k3_dedicated_ram_loader_installed():
+        return '控制机需要安装配套的 K3 临时内存加载器'
+    return availability(binding.profile_data, actor, binding.argv)
 
 
 def start(actions, payload, actor, input_digest):
-    from .ramboot_tasks import availability
-
     manager = actions.manager
     owner = manager.tasks.registry_owner
     request_id = payload.get('request_id')
@@ -42,9 +57,7 @@ def start(actions, payload, actor, input_digest):
         raise TaskError('内存启动需要检测到的 USB 下载目标', 409)
     device = actions._device(None, payload, actor)
     binding, executor = actions._target(device, actor, payload)
-    if not ready_ram_boot(binding, device.row['document']):
-        raise TaskError('内存启动需要已核实的 K3 USB 内存加载器', 409)
-    reason = availability(binding.profile_data, actor, binding.argv)
+    reason = ram_boot_reason(binding, device.row['document'], actor)
     if reason != '':
         raise TaskError(reason or '此平台不支持内存启动', 503 if reason else 409)
     if type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision:
@@ -57,6 +70,11 @@ def start(actions, payload, actor, input_digest):
     artifact_id = payload.get('artifact_id')
 
     def call(phase, **values):
+        if phase == 'loader-observation':
+            # Storage inventory is outside this task's receipt. On large disks
+            # it can exceed the bounded loader verification frame.
+            values['observation'] = {key: value for key, value in values['observation'].items()
+                                     if key != 'inspection'}
         return owner.flash_prepare('ram-' + phase, actor=actor, task_id=task_id, **values)
 
     def accept():
@@ -80,6 +98,7 @@ def start(actions, payload, actor, input_digest):
 
 
 def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
+    from .flash_tasks import _discovery
     from .ramboot_tasks import _prepare
 
     owner = manager.tasks.registry_owner
@@ -106,7 +125,7 @@ def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
 
     def event(value):
         nonlocal handoff_started
-        if (value.get('phase') not in ('ramboot-identify', 'ramboot-prepare', 'ramboot-transfer', 'ramboot-handoff')
+        if (value.get('phase') not in ('preparing-loader', 'ramboot-identify', 'ramboot-prepare', 'ramboot-transfer', 'ramboot-handoff')
                 and value.get('event') not in AUDIT_EVENTS):
             return
         document = public_plan(value)
@@ -127,6 +146,19 @@ def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
         with manager.artifacts.open(artifact_id, actor, artifact_serial, task_id=context.id):
             check(force=True)
             call('issue', **generation)
+            if binding.profile_data.get('bootrom_identity'):
+                phase('preparing-loader')
+                staged = executor.ram_boot_workspace(binding, check)
+                workspace = str(executor._owned_workspace(staged['workspace']))
+                call('workspace', workspace=workspace)
+                execution = executor.execution_binding(binding, staged['execution_profile'], workspace, check)
+                if execution.profile_data.get('ram_loader_protocol') != _K3_RAM_PROTOCOL:
+                    raise TaskError('预备加载器没有提供已审核的 K3 RAM 启动能力', 409)
+                check(force=True)
+                call('loader-issue', **generation)
+                prepared = executor.prepare(execution, event, checkpoint, task_id=context.id, attempt_id=context.id)
+                binding = adopt_prepared_loader(_discovery(manager), executor, execution, prepared, generation,
+                                                checkpoint, check, call, task_id=context.id, protocol=_K3_RAM_PROTOCOL)
             phase('ramboot-identify')
             board = executor.ram_boot(binding, binding.serial, check=check)
             if board.get('serial') != binding.serial or board.get('model') != K3_PICO_MODEL:
@@ -135,9 +167,10 @@ def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
             if type(ram_bytes) is not int or not 4 << 30 <= ram_bytes <= 128 << 30:
                 raise TaskError('无法确认板卡可用内存容量', 409)
             phase('ramboot-prepare')
-            cache = executor._directory(executor.root / 'cache')
-            workspace = str(executor._owned_workspace(tempfile.mkdtemp(prefix='plan-', dir=cache)))
-            call('workspace', workspace=workspace)
+            if workspace is None:
+                cache = executor._directory(executor.root / 'cache')
+                workspace = str(executor._owned_workspace(tempfile.mkdtemp(prefix='plan-', dir=cache)))
+                call('workspace', workspace=workspace)
             output = Path(workspace) / 'ram-payload'
             path = manager.artifacts._path(artifact_id, '.bin')
             receipt = _prepare([str(path), '--board-model', board['model'], '--ram-bytes', str(ram_bytes),
@@ -155,6 +188,12 @@ def _run(manager, executor, binding, actor, call, proof, artifact_id, context):
     except Exception as error:
         cleanup = getattr(error, 'cleanup_confirmed', True) is True
         detail = _diagnostic(str(error)) or 'USB RAM boot failed'
+        if not cleanup and workspace is None and getattr(error, 'workspace', None):
+            try:
+                workspace = str(executor._owned_workspace(error.workspace))
+                call('workspace', workspace=workspace)
+            except (OSError, TaskError):
+                pass
         call('finish', cleanup=cleanup, cancelled=isinstance(error, TaskCancelled) or detail == 'task cancelled',
              error=detail)
         if cleanup:

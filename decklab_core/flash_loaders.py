@@ -202,6 +202,17 @@ def installed_for(family):
         return False
 
 
+def k3_dedicated_ram_loader_installed():
+    try:
+        path, _, families = _manifest()
+        material = families.get('k3', {})
+        return material.get('protocol') == 'spacemit-ram-v1' and all(
+            (path.parent / _loader_entry(material.get(name), frozenset({'training_slots'}))['file']).is_file()
+            for name in ('fsbl', 'uboot'))
+    except (OSError, ValueError, AttributeError, TypeError, TaskError):
+        return False
+
+
 def k1_ram_boot_installed():
     return ram_boot_installed('k1')
 
