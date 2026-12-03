@@ -260,23 +260,25 @@ class AdbCommand(BoardCommand):
         except (OSError, subprocess.TimeoutExpired) as error:
             raise TaskError('控制机暂时无法读取 USB 调试连接', 409) from error
 
+    @contextmanager
     def channel(self, endpoint, context):
         if os.environ.get('DECKLAB_NATIVE_ADB_COMMAND') == '1':
-            return self.native_channel(endpoint)
-        return nullcontext([self.executable, '-t', endpoint, 'shell', '-T'])
+            channel = self.prepare_native_channel(endpoint)
+            if channel is not None:
+                with closing(channel):
+                    yield channel
+                return
+        yield [self.executable, '-t', endpoint, 'shell', '-T']
 
     @staticmethod
-    @contextmanager
-    def native_channel(endpoint):
+    def prepare_native_channel(endpoint):
         try:
             binary = bundled_gateway()
             if binary is None:
                 raise ConnectionError('控制机缺少 ADB 原生命令组件')
-            channel = NativeAdbCommand.prepare(binary, endpoint)
+            return NativeAdbCommand.prepare(binary, endpoint)
         except (OSError, RuntimeError) as error:
             raise TaskError('控制机无法准备 ADB 原生命令通道，命令未执行', 409) from error
-        with closing(channel):
-            yield channel
 
     @staticmethod
     def spawn(channel, command, input_stream):

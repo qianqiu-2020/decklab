@@ -134,6 +134,28 @@ else:
         self.frame(peer, 14)
         return command.decode()
 
+    def test_legacy_adb_falls_back_before_sending_native_command(self):
+        local, peer = socket.socketpair()
+        with (local, peer, patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),
+              patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch.object(NativeAdbTerminal, '_request',
+                           return_value=(NativeAdbTerminal(local), 15, b'')) as connect):
+            task = self.finish()
+            peer.settimeout(1)
+            self.assertEqual(peer.recv(5), b'')
+        connect.assert_called_once_with('fixture-worker', 'run-command', transport_id='9')
+        self.assertEqual((self.root / 'commands').read_text().splitlines(), ['9'])
+        receipt = task['result']['adb_receipt']
+        self.assertEqual((task['outcome'], receipt['exit_code'], receipt['stderr']), ('observed', 7, 'stderr'))
+
+    def test_failed_capability_check_does_not_fall_back(self):
+        with (patch.dict(os.environ, DECKLAB_NATIVE_ADB_COMMAND='1'),
+              patch('decklab_core.adb_tasks.bundled_gateway', return_value='fixture-worker'),
+              patch.object(NativeAdbTerminal, '_request', side_effect=ConnectionError('fixture interrupted'))):
+            task = self.finish()
+        self.assertEqual(task['outcome'], 'not-issued')
+        self.assertFalse((self.root / 'commands').exists())
+
     def test_native_guarded_command_streams_sealed_input_and_records_bounded_output(self):
         data = bytes(range(256)) * (ADB_STDIN_MAX_BYTES // 256)
         spool = self.manager.artifacts

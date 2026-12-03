@@ -28,6 +28,7 @@ _COM_WRITTEN = 11
 _COM_UNSUPPORTED = 12
 _COMMAND_START = 13
 _COMMAND_STARTED = 14
+_COMMAND_UNSUPPORTED = 15
 _MAX_FRAME = 1024 * 1024
 
 
@@ -182,6 +183,9 @@ class NativeAdbCommand:
     @classmethod
     def prepare(cls, binary, endpoint):
         transport, channel, data = NativeAdbTerminal._request(binary, 'run-command', transport_id=endpoint)
+        if channel == _COMMAND_UNSUPPORTED and not data:
+            transport.close()
+            return None
         if channel != _READY or data:
             transport.close()
             raise ConnectionError('本机 ADB 组件未确认命令通道')

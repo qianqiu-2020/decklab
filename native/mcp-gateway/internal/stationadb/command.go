@@ -7,6 +7,8 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -14,12 +16,45 @@ import (
 // The collector sends its existing serial/boot-guarded shell wrapper only
 // after it durably records issuance. The transport is never reopened here.
 const (
-	commandStart   byte = 13
-	commandStarted byte = 14
-	commandLimit        = 0xff00
+	commandStart       byte = 13
+	commandStarted     byte = 14
+	commandUnsupported byte = 15
+	commandLimit            = 0xff00
 )
 
 var rawTerminalType = regexp.MustCompile(`^[A-Za-z0-9_.+\-]{1,64}$`)
+
+func supportsRawCommand(dial func() (net.Conn, error), endpoint string) (bool, error) {
+	adb, err := dial()
+	if err != nil {
+		return false, err
+	}
+	defer adb.Close()
+	if err := adb.SetDeadline(time.Now().Add(setupTimeout)); err != nil {
+		return false, err
+	}
+	if err := smartRequest(adb, "host-transport-id:"+endpoint+":features"); err != nil {
+		return false, err
+	}
+	var length [4]byte
+	if _, err := io.ReadFull(adb, length[:]); err != nil {
+		return false, err
+	}
+	size, err := strconv.ParseUint(string(length[:]), 16, 16)
+	if err != nil {
+		return false, err
+	}
+	features := make([]byte, size)
+	if _, err := io.ReadFull(adb, features); err != nil {
+		return false, err
+	}
+	for _, feature := range strings.Split(string(features), ",") {
+		if feature == "shell_v2" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func serveCommand(input io.Reader, client, adb net.Conn, endpoint string) error {
 	if err := adb.SetDeadline(time.Now().Add(setupTimeout)); err != nil {

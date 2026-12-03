@@ -11,11 +11,12 @@ import (
 	"time"
 )
 
-func commandFixture(t *testing.T) (client, adb net.Conn, stationDone <-chan error) {
+func commandFixture(t *testing.T, features string) (client, adb net.Conn, stationDone <-chan error) {
 	t.Helper()
 	client, local := pair(t)
+	featuresClient, featuresServer := pair(t)
 	driver, adb := pair(t)
-	for _, conn := range []net.Conn{client, adb} {
+	for _, conn := range []net.Conn{client, adb, featuresServer} {
 		if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
 			t.Fatal(err)
 		}
@@ -23,11 +24,30 @@ func commandFixture(t *testing.T) (client, adb net.Conn, stationDone <-chan erro
 	done := make(chan error, 1)
 	go func() {
 		defer local.Close()
-		done <- serve(local, testKey, func() {}, func() (net.Conn, error) { return driver, nil }, nil)
+		next := featuresClient
+		done <- serve(local, testKey, func() {}, func() (net.Conn, error) {
+			if next == nil {
+				return nil, errors.New("unexpected third connection")
+			}
+			conn := next
+			if conn == featuresClient && features == "shell_v2,sync_v2" {
+				next = driver
+			} else {
+				next = nil
+			}
+			return conn, nil
+		}, nil)
 	}()
 	if err := json.NewEncoder(client).Encode(request{Key: testKey, Operation: "run-command", TransportID: "7"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := expectCommandService(featuresServer, "host-transport-id:7:features"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(featuresServer, "%04x%s", len(features), features); err != nil {
+		t.Fatal(err)
+	}
+	_ = featuresServer.Close()
 	return client, adb, done
 }
 
@@ -51,7 +71,7 @@ func expectCommandFrame(reader io.Reader, channel byte, value []byte) error {
 
 func TestRawCommandPassesBinaryInputAndReadsOutputConcurrently(t *testing.T) {
 	t.Setenv("TERM", "xterm-256color")
-	client, adb, station := commandFixture(t)
+	client, adb, station := commandFixture(t, "shell_v2,sync_v2")
 	const command = "serial='serial with quotes'\n[ \"$serial\" = 'serial with quotes' ] || exit 125\nprintf command"
 	artifact := bytes.Repeat([]byte{0, 0xff, 0x80, 0x0a}, frameLimit/4)
 	diagnostic := bytes.Repeat([]byte{'x'}, 64*1024)
@@ -126,11 +146,21 @@ func TestRawCommandPassesBinaryInputAndReadsOutputConcurrently(t *testing.T) {
 	}
 }
 
+func TestLegacyAdbIsReportedBeforeIssuance(t *testing.T) {
+	client, _, station := commandFixture(t, "sync_v2,not_shell_v2")
+	if err := expectCommandFrame(client, commandUnsupported, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-station; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCommandCancellationClosesADBWithoutRetry(t *testing.T) {
 	t.Setenv("TERM", "")
 	for _, stage := range []string{"prepared", "negotiating", "receiving"} {
 		t.Run(stage, func(t *testing.T) {
-			client, adb, station := commandFixture(t)
+			client, adb, station := commandFixture(t, "shell_v2,sync_v2")
 			negotiating := make(chan error, 1)
 			board := make(chan error, 1)
 			stopped := make(chan struct{})

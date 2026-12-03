@@ -230,6 +230,15 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 		}
 		return (frame{usbChannel, data}).write(client)
 	}
+	if req.Operation == "run-command" {
+		supported, err := supportsRawCommand(dial, req.TransportID)
+		if err != nil {
+			return errors.New("控制机无法确认 ADB 命令能力")
+		}
+		if !supported {
+			return (frame{channel: commandUnsupported}).write(client)
+		}
+	}
 	conn, err := dial()
 	if err != nil {
 		return errors.New("控制机暂时无法连接 ADB 服务")
