@@ -98,7 +98,7 @@ class SerialTransactions:
             except GrantRevoked as error:
                 raise TransactionError(error.code, str(error), error.status) from None
 
-    def check_owner(self, actor, client_id=None):
+    def check_owner(self, actor, client_id=None, *, include_uart=True):
         self._check_actor(actor)
         self.check_maintenance()
         client_id = self.client_id if client_id is None else client_id
@@ -106,6 +106,8 @@ class SerialTransactions:
         board_owner = ownership_for(getattr(self.device, 'manager', None))
         if board_owner is not None:
             board_owner.check(self.device.serial, actor, client_id)
+        if not include_uart:
+            return
         with self._state_lock:
             owner = self._owner_locked()
             if owner and not self._same(owner, actor, client_id):
@@ -240,7 +242,7 @@ class SerialTransactions:
 
     @contextmanager
     def begin(self, kind, timeout, actor=None, allow_transfer=False,
-              expected_connection=None, require_open=True, client_id=None):
+              expected_connection=None, require_open=True, client_id=None, *, exclusive_board=False):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError('transaction timeout must be finite and positive')
         if not self.lock.acquire(blocking=False):
@@ -251,7 +253,7 @@ class SerialTransactions:
             from .board_maintenance import maintenance_for
             maintenance = maintenance_for(getattr(self.device, 'manager', None))
             if maintenance is not None:
-                maintenance_scope = maintenance.operation(self.device.serial)
+                maintenance_scope = maintenance.operation(self.device.serial, exclusive=exclusive_board)
                 maintenance_scope.__enter__()
             task = getattr(self._local, 'task', None)
             self.check_context()

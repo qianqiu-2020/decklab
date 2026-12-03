@@ -36,6 +36,8 @@ class BoardMaintenance:
         self.manager, self.store = manager, manager.store
         self._lock = threading.RLock()
         self._active = {}
+        self._independent = {}
+        self._exclusive = {}
         self._local = threading.local()
         with self.store.lock, self.store.db:
             # Persistent holds survive restart. Never assume an external flasher
@@ -174,12 +176,14 @@ class BoardMaintenance:
                 inspections = self._local.inspections = {}
             for resource in selected:
                 self._active[resource] = self._active.get(resource, 0) + 1
+                self._exclusive[resource] = '正在检查开发板存储或 USB 下载连接，请稍后重试'
                 inspections[resource] = inspections.get(resource, 0) + 1
         try:
             yield
         finally:
             with self._lock:
                 for resource in selected:
+                    del self._exclusive[resource]
                     for counts in (inspections, self._active):
                         count = counts[resource] - 1
                         if count:
@@ -249,12 +253,14 @@ class BoardMaintenance:
                 inspections = self._local.inspections = {}
             for resource in selected:
                 self._active[resource] = self._active.get(resource, 0) + 1
+                self._exclusive[resource] = '正在检查开发板存储或 USB 下载连接，请稍后重试'
                 inspections[resource] = inspections.get(resource, 0) + 1
         try:
             yield
         finally:
             with self._lock:
                 for resource in selected:
+                    del self._exclusive[resource]
                     inspected = inspections[resource] - 1
                     if inspected:
                         inspections[resource] = inspected
@@ -398,8 +404,12 @@ class BoardMaintenance:
             self.keep_recovery(task_id)
 
     @contextmanager
-    def operation(self, serial, allow_parallel=False):
-        """Existing UART operations register before any active board IO."""
+    def operation(self, serial, allow_parallel=False, *, independent=False, exclusive=False):
+        """Fence all board I/O against maintenance and device reconfiguration.
+
+        Independent file links coexist with UART. Exclusive operations change
+        the board's power or attachment and require all links to be idle.
+        """
         if not serial:
             yield
             return
@@ -407,25 +417,38 @@ class BoardMaintenance:
         owned = getattr(self._local, 'owned', None)
         if owned is None:
             owned = self._local.owned = set()
-        if resource in owned:
+        key = (resource, independent, exclusive)
+        if key in owned or (resource, False, True) in owned:
             yield
             return
         with self._lock:
             self.check(serial)
-            if not allow_parallel and self._active.get(resource, 0):
-                raise TransactionError('busy', '开发板检查进行中，请稍后重试')
+            if resource in self._exclusive:
+                raise TransactionError('busy', self._exclusive[resource])
+            if exclusive and self._active.get(resource, 0):
+                raise TransactionError('busy', '开发板仍有操作，结束后再更改连接或电源状态')
+            ordinary = self._active.get(resource, 0) - self._independent.get(resource, 0)
+            if not (allow_parallel or independent) and ordinary:
+                raise TransactionError('busy', '本板有其他控制台或设备操作，请稍后重试')
             self._active[resource] = self._active.get(resource, 0) + 1
-            owned.add(resource)
+            if independent:
+                self._independent[resource] = self._independent.get(resource, 0) + 1
+            if exclusive:
+                self._exclusive[resource] = '正在更改开发板连接或电源状态，请稍后重试'
+            owned.add(key)
         try:
             yield
         finally:
             with self._lock:
-                owned.remove(resource)
-                count = self._active[resource] - 1
-                if count:
-                    self._active[resource] = count
-                else:
-                    del self._active[resource]
+                owned.remove(key)
+                if exclusive:
+                    del self._exclusive[resource]
+                for counts in (self._active, self._independent) if independent else (self._active,):
+                    count = counts[resource] - 1
+                    if count:
+                        counts[resource] = count
+                    else:
+                        del counts[resource]
 
     def reserve(self, serial, task_id, resources=(), actor='web', client_id=''):
         with self.admission(serial, resources, actor, client_id) as selected:

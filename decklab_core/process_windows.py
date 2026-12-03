@@ -92,16 +92,17 @@ class NativeKernel:
 
 
 class WindowsProcess:
-    def __init__(self, argv, kernel=None, capture_stdout=False):
+    def __init__(self, argv, kernel=None, capture_stdout=False, pipe_stdin=False):
         self.kernel = kernel if kernel is not None else NativeKernel()
         self.job, self.process, self.returncode = None, None, None
         self.stdout = None
+        self.stdin = None
         command = subprocess.list2cmdline(argv)
         if len(command.encode('utf-16-le')) // 2 >= 32767:
             raise ValueError('hardware command exceeds Windows command-line limit')
         k = self.kernel
         null, attributes, initialized, thread = None, None, False, None
-        pipe_read, pipe_write = HANDLE(), HANDLE()
+        pipe_read, pipe_write, input_read, input_write = HANDLE(), HANDLE(), HANDLE(), HANDLE()
         try:
             self.job = k.CreateJobObjectW(None, None)
             if not self.job:
@@ -117,6 +118,9 @@ class WindowsProcess:
             if capture_stdout:
                 self._require(k.CreatePipe(C.byref(pipe_read), C.byref(pipe_write), C.byref(security), 0), 'CreatePipe')
                 self._require(k.SetHandleInformation(pipe_read, 1, 0), 'SetHandleInformation')
+            if pipe_stdin:
+                self._require(k.CreatePipe(C.byref(input_read), C.byref(input_write), C.byref(security), 0), 'CreatePipe')
+                self._require(k.SetHandleInformation(input_write, 1, 0), 'SetHandleInformation')
             size = SIZE_T()
             k.InitializeProcThreadAttributeList(None, 2, 0, C.byref(size))
             if not size.value:
@@ -125,16 +129,23 @@ class WindowsProcess:
             self._require(k.InitializeProcThreadAttributeList(attributes, 2, 0, C.byref(size)), 'InitializeProcThreadAttributeList')
             initialized = True
             jobs = (HANDLE * 1)(self.job)
-            handles = ((HANDLE * 2)(null, pipe_write.value) if capture_stdout else (HANDLE * 1)(null))
+            inherited = [null]
+            if capture_stdout:
+                inherited.append(pipe_write.value)
+            if pipe_stdin:
+                inherited.append(input_read.value)
+            handles = (HANDLE * len(inherited))(*inherited)
             for name, value in ((0x2000D, jobs), (0x20002, handles)):
                 self._require(k.UpdateProcThreadAttribute(attributes, 0, name, value, C.sizeof(value), None, None),
                               'UpdateProcThreadAttribute')
             startup = StartupInfoEx()
             startup.StartupInfo.cb = C.sizeof(startup)
-            startup.StartupInfo.dwFlags = 0x100  # USESTDHANDLES: only the NUL handle is inherited.
+            startup.StartupInfo.dwFlags = 0x100  # USESTDHANDLES with the explicit handle allowlist.
             startup.StartupInfo.hStdInput = startup.StartupInfo.hStdOutput = startup.StartupInfo.hStdError = null
             if capture_stdout:
                 startup.StartupInfo.hStdOutput = pipe_write.value
+            if pipe_stdin:
+                startup.StartupInfo.hStdInput = input_read.value
             startup.lpAttributeList = C.cast(attributes, HANDLE)
             info = ProcessInfo()
             mutable_command = C.create_unicode_buffer(command)
@@ -153,11 +164,23 @@ class WindowsProcess:
                 except BaseException:
                     os.close(descriptor)
                     raise
+            if pipe_stdin:
+                import msvcrt
+                descriptor = msvcrt.open_osfhandle(input_write.value, os.O_WRONLY | os.O_BINARY)
+                input_write = HANDLE()
+                try:
+                    self.stdin = os.fdopen(descriptor, 'wb', buffering=0)
+                except BaseException:
+                    os.close(descriptor)
+                    raise
         except BaseException:
             try:
                 self.close()
             except OSError:
                 pass  # close() still closes the kill-on-close job and process.
+            for stream in (self.stdin, self.stdout):
+                if stream is not None:
+                    stream.close()
             raise
         finally:
             if thread:
@@ -166,7 +189,7 @@ class WindowsProcess:
                 k.DeleteProcThreadAttributeList(attributes)
             if null:
                 k.CloseHandle(null)
-            for handle in (pipe_read.value, pipe_write.value):
+            for handle in (pipe_read.value, pipe_write.value, input_read.value, input_write.value):
                 if handle:
                     k.CloseHandle(handle)
 

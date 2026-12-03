@@ -13,11 +13,56 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 ## 使用外部控制器
 
-管理员可用硬件配置在指定板卡或工位启用固定动作。进程入口使用固定的程序和参数，执行器把板卡身份、动作及请求编号作为参数或结构化数据接收。配置示例包括 [本机控制](../../examples/hardware.json)、[BMC 控制](../../examples/hardware-bmc.json)及 [Home Assistant 适配器](../../examples/home_assistant_control.py)。
+管理员可在硬件配置的 `boards` 中，按板卡序列号和动作名指定一个外部程序。`argv` 的第一项填写可执行文件的绝对路径。其余参数可使用固定值或三个替换字段。`{serial}` 是板卡序列号，`{device}` 是当前串口设备名，`{port}` 是采集器记录的串口连接位置。后两项需要板卡当前有串口连接。如果程序需要动作名或控制器槽号，将它们作为固定参数写入对应动作的 `argv`。
+
+工位在任务记录中保存请求编号、执行者和结果。外部程序以退出码 0 表示已完成这次控制请求。需要让获授权的 Agent 调用时，在该动作上设置 `allow_agent`。配置示例见[本机控制](../../examples/hardware.json)、[BMC 控制](../../examples/hardware-bmc.json)和 [Home Assistant 适配器](../../examples/home_assistant_control.py)。
 
 控制机检查执行者权限、目标板身份和维护占用，再调用适配器。适配器可返回控制信号已接受、执行失败或结果未知。控制机用新的串口或 USB 状态独立判断实际效果。
 
 操作后可从提示或后台任务打开「任务详情」，查看控制方式、当时的控制器槽位和回执。复位等单独控制动作的回执表示控制器确认。工位首次配对时，任务继续等待新 USB 并核对其串口关联；只有读到相符的板卡身份才记录为已观察到结果。
+
+## 安装独立板控驱动
+
+1. 将可信的驱动程序及其依赖安装到工位上由管理员维护的位置。程序以工位服务账户运行，仅在收到执行请求后操作硬件。Windows 使用本机可执行文件，Linux 使用可执行文件或脚本解释器。[多槽位 Modbus 示例驱动](../../examples/modbus_control_driver.py)需要在自己的 Python 环境安装 `pyserial`，复位使用带硬件定时回弹的槽位。
+2. 保存驱动清单 `manifest.json`。`argv` 的首项是可执行文件绝对路径，后续参数由管理员固定。可用 Go、Rust 或 Python 编写驱动。清单示例适用于 Linux，在 Windows 将 `argv` 中的解释器和脚本路径换成工位实际路径。
+
+   ```json
+   {
+     "protocol": 1,
+     "id": "modbus-relay",
+     "platforms": ["linux", "windows"],
+     "actions": ["reset"],
+     "argv": ["/opt/decklab-driver/bin/python", "/opt/decklab-driver/modbus_control_driver.py", "--controller", "relay-a"]
+   }
+   ```
+
+3. 在 `DECKLAB_HARDWARE` 指定的硬件配置里，按板卡序列号填写 `boards.<serial>.control`。应用硬件配置后，从板卡的「电源与启动」验证动作。外部 Agent 使用原板卡授权和 MCP `start_task`，任务类型如 `hardware-reset`，另需为该绑定启用 `allow_agent`。
+
+   ```json
+   {
+     "provider": "external",
+     "manifest": "/opt/decklab-driver/manifest.json",
+     "controller": "relay-a",
+     "port": "/dev/serial/by-id/usb-example-relay",
+     "slot": 2,
+     "actions": ["reset"],
+     "timeout": 30,
+     "allow_agent": false
+   }
+   ```
+
+`port` 可用于专用串口，例如 Windows 的 `COM12`。工位从板卡串口发现中排除该端口，同一物理口的动作依次执行。网络控制器可省略 `port`，同一驱动和控制器名称下的槽位依次执行。一个槽位归属一块板。动作在 `power-on`、`power-off`、`reset`、`enter-download` 中选择，并且要在驱动清单中声明。
+
+### JSON-RPC 第 1 版
+
+每次控制动作启动一个进程。双方用标准输入和输出交换 UTF-8 JSON-RPC 2.0 对象，每行最多 8 KiB。工位依次发送两次请求。
+
+| 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `driver.describe` | `protocol: 1` | `protocol`、`id` 和 `actions`，应与清单一致 |
+| `control.execute` | `protocol`、目标板 `serial`、`controller`、`slot`、`port` 和 `action` | `outcome: "acknowledged"`，可附 `receipt_id`，长度不超过 64 个字符 |
+
+执行期间可发 `control.progress` 通知。`params` 包含该次请求的 `id`、递增整数 `done` 和固定整数 `total`，最多 16 条。驱动应校验控制器和槽位，再发硬件指令。回执仅使用供查找的 ID，凭据和原始硬件响应留在驱动端。控制请求超时、驱动退出或回执无效时，DeckLab 保存结果未知，复核原任务后再决定后续动作。Windows 使用原生作业对象，Linux 使用独立进程组处理超时和取消。
 
 ## 通过 Redfish 管理机柜服务器
 

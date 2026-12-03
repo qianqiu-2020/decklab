@@ -11,7 +11,8 @@ import time
 
 from .ha_slots import add_slots
 from .profiles import _unique_object
-from .serial_relay import validate_routes
+from .external_control import validate_external_routes
+from .serial_relay import reserved_ports, validate_routes
 from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
 from .board_control import CONTROL_ACTIONS, ControlAction, control_actions
@@ -24,9 +25,11 @@ def host_adapter():
 
 
 class PosixProcess:
-    def __init__(self, argv):
-        self.process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    def __init__(self, argv, *, rpc=False):
+        channel = subprocess.PIPE if rpc else subprocess.DEVNULL
+        self.process = subprocess.Popen(argv, stdin=channel, stdout=channel,
                                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+        self.stdin, self.stdout = self.process.stdin, self.process.stdout
 
     def poll(self):
         return self.process.poll()
@@ -98,12 +101,12 @@ class PosixProcess:
         return not found
 
 
-def helper_process(argv):
+def helper_process(argv, *, rpc=False):
     if os.name == 'nt':
         from .process_windows import WindowsProcess
-        return WindowsProcess(argv)
+        return WindowsProcess(argv, capture_stdout=rpc, pipe_stdin=rpc)
     if os.name == 'posix':
-        return PosixProcess(argv)
+        return PosixProcess(argv, rpc=rpc)
     raise TaskError('unsupported helper process platform', 503)
 
 
@@ -159,6 +162,7 @@ class HardwareBook:
         self.document = document
         self.boards: dict[str, dict[str, ControlAction]] = {}
         self.relay_routes = {}
+        self.external_routes = {}
         self.management_targets = {}
         managed_ids, managed_paths = set(), set()
         for serial, actions in document.get('boards', {}).items():
@@ -172,6 +176,8 @@ class HardwareBook:
                 provider = next(iter(self.boards[serial].values()))
                 if provider.provider == 'serial-relay':
                     self.relay_routes[serial] = provider
+                if provider.provider == 'external':
+                    self.external_routes[serial] = provider
                 if provider.provider == 'redfish':
                     target = provider.target
                     endpoint = (target.origin.lower(), target.system_id)
@@ -193,9 +199,13 @@ class HardwareBook:
                                                             values.get('exclusive_serial', False))
 
         validate_routes(self.relay_routes)
+        validate_external_routes(self.external_routes, self.relay_routes)
         add_slots(self.boards, document.get('home_assistant', {}))
         from .board_cases import config
         self.board_tests = config(document.get('board_tests', {}))
+
+    def control_ports(self):
+        return reserved_ports(self.relay_routes) | reserved_ports(self.external_routes)
 
     @classmethod
     def from_env(cls):
@@ -284,6 +294,8 @@ class HardwareOperation:
         receipt = {'provider': self.command.provider, 'observation': 'not-checked'}
         if self.command.provider == 'serial-relay':
             receipt.update(unit=self.command.unit, slot=self.command.slot)
+        if self.command.provider == 'external':
+            receipt.update(driver=self.command.driver.id, slot=self.command.slot)
         wiring = self.book.wiring(self.serial)
         if wiring and self.command.provider == 'home-assistant':
             receipt.update(controller=wiring['name'], slot=wiring['number'])
@@ -310,7 +322,8 @@ class HardwareOperation:
         guard = slots.using(self.serial, self.action, self.command) if slots else nullcontext()
         with guard, transactions.actor_scope(self.actor, self.client_id), \
                 transactions.task_scope(context.cancelled, self.connection, self.stop), \
-                transactions.begin('hardware-' + self.action, self.command.timeout + 1, require_open=False) as lease:
+                transactions.begin('hardware-' + self.action, self.command.timeout + 1,
+                                   require_open=False, exclusive_board=True) as lease:
             check()
             self.manager.store.event(self.serial, self.actor, 'hardware-start', self.action)
             context.stage('preparing-board-controller')
@@ -334,8 +347,13 @@ class HardwareOperation:
                         if permit is not None:
                             permit.update(resume=False)
                         context.retain_cleanup_failure(self.serial)
-                    result = self.bound.run(check,
-                        cleanup_failed, outcome)
+                    progress = {}
+                    if self.command.provider == 'external':
+                        progress['progress'] = lambda done, total: context.progress(done, total, 'sending-board-control')
+                    result = self.bound.run(check, cleanup_failed, outcome, **progress)
+                if self.command.provider == 'external' and result.get('driver_receipt_id'):
+                    receipt['driver_receipt_id'] = result['driver_receipt_id']
+                    context.store.update(context.id, result={'control': receipt, 'control_result': 'acknowledged'})
                 check()
                 self.manager.store.event(self.serial, self.actor, 'hardware-complete', self.action)
                 context.stage('board-control-finished', done=1, total=1)

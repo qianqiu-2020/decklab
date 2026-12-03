@@ -31,11 +31,16 @@ def _port_key(port):
 
 
 def reserved_ports(routes):
-    return {_port_key(route.port) for route in routes.values()}
+    return {_port_key(route.port) for route in routes.values() if route.port}
 
 
 def is_reserved(port, reserved):
     return bool(reserved) and _port_key(port) in reserved
+
+
+def bus_lock(key):
+    with _lock_guard:
+        return _locks.setdefault(key, threading.Lock())
 
 
 def validate_routes(routes):
@@ -135,9 +140,8 @@ class BoundRelay:
             return remaining
 
         key = _port_key(action.port)
-        with _lock_guard:
-            bus_lock = _locks.setdefault(key, threading.Lock())
-        while not bus_lock.acquire(timeout=min(.1, check_time())):
+        lock = bus_lock(key)
+        while not lock.acquire(timeout=min(.1, check_time())):
             pass
         issued = False
         try:
@@ -181,7 +185,7 @@ class BoundRelay:
                 raise
             raise TaskError('serial relay port or slot unavailable; no command sent', 502) from None
         finally:
-            bus_lock.release()
+            lock.release()
 
 
 def relay_actions(value):

@@ -27,9 +27,13 @@ def document_map(platform):
     pairs['decklabctl.py'] = 'examples/decklabctl.py'
     for path in ('examples/profiles.json', 'examples/hardware.json', 'examples/hardware-bmc.json', 'examples/hardware-redfish.json',
                  'examples/hardware-serial-relay.json', 'examples/home_assistant_control.py', 'examples/flash.json',
+                 'examples/modbus_control_driver.py',
                  'examples/platform_executor.py', 'examples/platform-device.json', 'examples/edge_task_lookup.go',
                  'examples/titanx-gnome-calculator.sh'):
         pairs[path] = path
+    pairs['packaging/nginx/station-https.conf.example'] = 'examples/station-https.conf.example'
+    pairs['packaging/kubernetes/station-https/ingress-nginx.yaml.example'] = (
+        'examples/station-https-ingress-nginx.yaml.example')
     if platform == 'windows':
         pairs['README.md'] = 'README-project.md'
     return pairs

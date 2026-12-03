@@ -29,7 +29,7 @@ from .maintenance import LogMaintenance, MaintenancePolicy
 from .tasks import TaskManager, TaskError
 from .transfer_artifacts import TransferArtifacts
 from .hardware import HardwareBook
-from .serial_relay import is_reserved, reserved_ports
+from .serial_relay import is_reserved
 
 class Manager:
     """设备发现 + 每个实际 tty 一个采集线程;旧线程退出后才转移所有权。"""
@@ -525,8 +525,8 @@ class Manager:
             if self.stopping.is_set():
                 return {}
             found = self._discover()
-            if self.hardware.relay_routes:
-                reserved = reserved_ports(self.hardware.relay_routes)
+            reserved = self.hardware.control_ports()
+            if reserved:
                 found = {key: row for key, row in found.items() if not is_reserved(row[0], reserved)}
             with self.lock:
                 existing = dict(self.devices)
