@@ -1,0 +1,74 @@
+package stationtask
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+)
+
+type imageCacheSnapshot struct {
+	Blocked     bool     `json:"blocked"`
+	Referenced  bool     `json:"referenced"`
+	Digests     []string `json:"digests"`
+	Workspaces  []string `json:"workspaces"`
+	Directories []string `json:"directories"`
+}
+
+// The inherited registry pipe is the only writer. The caller uses the snapshot
+// to detach one inactive cache directory before allowing another request.
+func readImageCache(ctx context.Context, db *sql.Conn, digest string) (imageCacheSnapshot, error) {
+	snapshot := imageCacheSnapshot{Digests: []string{}, Workspaces: []string{}, Directories: []string{}}
+	if digest != "" && !desktopDigest.MatchString(digest) {
+		return snapshot, badImagePrepare
+	}
+	rows, err := db.QueryContext(ctx, `WITH active_tasks AS (
+		SELECT d.task_id,d.document FROM flash_details d JOIN tasks t ON t.id=d.task_id
+		WHERE t.state IN ('queued','running') OR EXISTS (SELECT 1 FROM flash_resource_holds h WHERE h.task_id=d.task_id)
+	), keep_documents AS (
+		SELECT document FROM active_tasks UNION ALL
+		SELECT p.document FROM flash_plans p WHERE p.created>=? OR EXISTS (
+			SELECT 1 FROM active_tasks d WHERE p.id=json_extract(d.document,'$.plan_id')
+			OR d.task_id=json_extract(p.document,'$.selection_task_id'))
+	)
+	SELECT 'pool',resource FROM flash_resource_holds WHERE resource='flash-cache-pool:local'
+		OR (resource LIKE 'flash-image:%' AND state='recovery')
+	UNION ALL SELECT 'digest',substr(resource,length('flash-image:')+1) FROM flash_resource_holds WHERE resource LIKE 'flash-image:%'
+	UNION ALL SELECT 'digest',a.sha256 FROM tasks t JOIN task_targets s ON s.task_id=t.id
+		JOIN transfer_artifacts a ON s.connection_id='image-prepare:' || a.id
+		WHERE t.kind='image-prepare' AND t.state IN ('queued','running')
+	UNION ALL SELECT 'workspace',json_extract(document,'$.workspace') FROM keep_documents
+		WHERE json_type(document,'$.workspace')='text'
+	UNION ALL SELECT 'workspace',v.value FROM keep_documents d, json_each(d.document,'$.source_workspaces') v WHERE v.type='text'
+	UNION ALL SELECT 'directory',id FROM transfer_artifacts WHERE name LIKE '%.directory' AND state IN ('ready','claimed')
+	UNION ALL SELECT 'reference',sha256 FROM transfer_artifacts WHERE sha256=? AND state IN ('ready','claimed')`,
+		desktopJournalTime()-3600, digest)
+	if err != nil {
+		return snapshot, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, value string
+		if err := rows.Scan(&kind, &value); err != nil {
+			return snapshot, err
+		}
+		switch kind {
+		case "pool":
+			snapshot.Blocked = true
+		case "reference":
+			snapshot.Referenced = true
+		case "digest":
+			if desktopDigest.MatchString(value) {
+				snapshot.Digests = append(snapshot.Digests, value)
+			}
+		case "workspace":
+			if strings.TrimSpace(value) != "" {
+				snapshot.Workspaces = append(snapshot.Workspaces, value)
+			}
+		case "directory":
+			if taskReceiptID.MatchString(value) {
+				snapshot.Directories = append(snapshot.Directories, value)
+			}
+		}
+	}
+	return snapshot, rows.Err()
+}

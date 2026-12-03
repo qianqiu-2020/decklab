@@ -59,10 +59,12 @@ class ArtifactActions:
                 elif action == 'delete':
                     sha256 = artifact.get('sha256')
                     self.artifacts.remove(artifact_id, actor, serial)
-                    if sha256 and self.manager.store is not None:
-                        with self.manager.store.lock:
-                            referenced = self.manager.store.db.execute(
-                                "SELECT 1 FROM transfer_artifacts WHERE sha256=? AND state IN ('ready','claimed') LIMIT 1", (sha256,)).fetchone()
+                    if sha256:
+                        referenced = None
+                        if self.manager.store is not None:
+                            with self.manager.store.lock:
+                                referenced = self.manager.store.db.execute(
+                                    "SELECT 1 FROM transfer_artifacts WHERE sha256=? AND state IN ('ready','claimed') LIMIT 1", (sha256,)).fetchone()
                         if not referenced:
                             from .flash_tasks import FlashActions
                             FlashActions(self.manager).expire(image_sha256=sha256)

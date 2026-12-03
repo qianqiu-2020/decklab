@@ -13,7 +13,7 @@ import time
 from .archive_io import open_archive
 from .flash_runner import _json
 from .results import response
-from .tasks import TaskError
+from .tasks import RegistryUnavailable, TaskError
 
 MAX_MEMBERS = 32768
 IMAGE_ARCHIVES = ('.tar.gz', '.tgz', '.tar', '.zip')
@@ -99,7 +99,23 @@ class ImageWorkspaces:
         self.manager = manager
 
     def register(self, directory, name=None, table_choice=None):
+        from .flash_tasks import _services
         from .image_preparation import for_manager
+        _services(self.manager)
+        with self.manager._flash_plans_lock:
+            artifact = self._seal_directory(directory, name, table_choice)
+        try:
+            task = for_manager(self.manager).after_upload(artifact)
+            return {'artifact': artifact, 'preparation_task': task}
+        except RegistryUnavailable:
+            raise
+        except BaseException:
+            # Keep any started job's source; otherwise remove incomplete input.
+            if self.manager.artifacts.get(artifact['id'])['state'] != 'claimed':
+                self.manager.artifacts.remove(artifact['id'])
+            raise
+
+    def _seal_directory(self, directory, name, table_choice):
         root, files = members(directory)
         if not any(Path(item['name']).name == 'fastboot.yaml' for item in files):
             raise TaskError('镜像目录缺少 fastboot.yaml', 409)
@@ -117,20 +133,21 @@ class ImageWorkspaces:
         artifact_id = artifact['id']
         try:
             self.manager.artifacts.append(artifact_id, 0, data)
-            artifact = self.manager.artifacts.seal(artifact_id)
             sidecar = origin_path(self.manager.artifacts._path(artifact_id, '.bin'))
             fd = os.open(sidecar, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'w') as stream:
                 json.dump(document, stream)
-            artifact['directory'] = True
-            artifact['directory_bytes'] = sum(item['size'] for item in files)
-            task = for_manager(self.manager).after_upload(artifact)
-            return {'artifact': artifact, 'preparation_task': task}
-        except BaseException:
-            # Keep any started job's source; otherwise remove incomplete input.
-            if self.manager.artifacts.get(artifact_id)['state'] != 'claimed':
-                self.manager.artifacts.remove(artifact_id)
+                stream.flush()
+                os.fsync(stream.fileno())
+            artifact = self.manager.artifacts.seal(artifact_id)
+        except RegistryUnavailable:
             raise
+        except BaseException:
+            self.manager.artifacts.remove(artifact_id)
+            raise
+        artifact['directory'] = True
+        artifact['directory_bytes'] = sum(item['size'] for item in files)
+        return artifact
 
     def import_archive(self, path, payload):
         from .image_preparation import for_manager

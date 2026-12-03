@@ -888,7 +888,7 @@ class LocalFlashExecutor:
         except (KeyError, OSError, ValueError):
             return False
 
-    def cleanup_image(self, workspace):
+    def cleanup_image(self, workspace, *, detach=None):
         target = Path(workspace).absolute()
         if target.parent != self.root / 'images' or not re.fullmatch(r'[0-9a-f]{64}', target.name):
             raise TaskError('image directory is outside managed cache', 409)
@@ -902,6 +902,10 @@ class LocalFlashExecutor:
                 if target.is_symlink():
                     raise TaskError('image directory changed', 409)
                 if target.exists():
+                    if detach is not None and not target.is_dir():
+                        raise TaskError('image cache is not a managed directory', 409)
+                    if detach is not None:
+                        return detach(target)
                     shutil.rmtree(target)
                     return True
                 return False

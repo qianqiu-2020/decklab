@@ -948,7 +948,7 @@ class Manager:
                 self.maintenance.run_due(self, LOG_ROOT)
                 if self.artifacts is not None and time.monotonic() - self.artifacts_checked >= 60:
                     self.artifacts.expire()
-                    if self.store is not None:
+                    if self.tasks is not None:
                         from .flash_tasks import FlashActions
                         FlashActions(self).expire()
                     self.artifacts_checked = time.monotonic()

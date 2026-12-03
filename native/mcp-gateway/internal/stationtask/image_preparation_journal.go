@@ -24,25 +24,27 @@ var (
 
 type imagePrepareRequest struct {
 	desktopAdmission
-	Action     string          `json:"action"`
-	Event      string          `json:"event"`
-	TaskID     string          `json:"task_id"`
-	ArtifactID string          `json:"artifact_id"`
-	AttemptID  string          `json:"attempt_id"`
-	Workspace  string          `json:"workspace"`
-	Error      string          `json:"error"`
-	Reason     string          `json:"reason"`
-	Cancelled  bool            `json:"cancelled"`
-	Entered    bool            `json:"entered"`
-	Stopped    bool            `json:"stopped"`
-	Result     json.RawMessage `json:"result"`
-	Progress   json.RawMessage `json:"progress"`
+	Action      string          `json:"action"`
+	Event       string          `json:"event"`
+	TaskID      string          `json:"task_id"`
+	ArtifactID  string          `json:"artifact_id"`
+	CacheDigest string          `json:"cache_digest"`
+	AttemptID   string          `json:"attempt_id"`
+	Workspace   string          `json:"workspace"`
+	Error       string          `json:"error"`
+	Reason      string          `json:"reason"`
+	Cancelled   bool            `json:"cancelled"`
+	Entered     bool            `json:"entered"`
+	Stopped     bool            `json:"stopped"`
+	Result      json.RawMessage `json:"result"`
+	Progress    json.RawMessage `json:"progress"`
 }
 
 type imagePrepareReply struct {
-	TaskID   *string `json:"task_id,omitempty"`
-	Replayed bool    `json:"replayed"`
-	Changed  bool    `json:"changed"`
+	TaskID   *string             `json:"task_id,omitempty"`
+	Replayed bool                `json:"replayed"`
+	Changed  bool                `json:"changed"`
+	Cache    *imageCacheSnapshot `json:"cache,omitempty"`
 }
 
 type imagePrepareDetails struct {
@@ -191,6 +193,9 @@ func imagePrepareJournal(ctx context.Context, db *sql.Conn, req imagePrepareRequ
 		return imagePrepareReply{}, badImagePrepare
 	}
 	switch req.Action {
+	case "cache":
+		snapshot, err := readImageCache(ctx, db, req.CacheDigest)
+		return imagePrepareReply{Cache: &snapshot}, err
 	case "accept":
 		return acceptImagePreparation(ctx, db, req)
 	case "match":

@@ -1326,8 +1326,17 @@ class FlashActions:
         executor = getattr(self.manager, 'flash_executor', None)
         if executor is None or not hasattr(executor, 'cleanup_plan'):
             return 0
+        owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+        if owner is not None and owner.supports_board:
+            from .native_image_cache import expire_images
+            return expire_images(self.manager, owner, image_sha256, reclaim_bytes)
         removed = reclaimed = 0
         with self.manager._flash_plans_lock, self.manager.store.lock:
+            if hasattr(executor, 'cleanup_image'):
+                from .native_image_cache import purge_detached_images
+                removed, reclaimed = purge_detached_images(executor, reclaim_bytes)
+                if reclaim_bytes and reclaimed >= reclaim_bytes:
+                    return reclaimed
             rows = self.manager.store.db.execute('SELECT id,document FROM flash_plans WHERE created<?',
                                                  (time.time() - 3600,)).fetchall()
             protected = self.manager.store.db.execute(

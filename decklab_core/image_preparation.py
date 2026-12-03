@@ -155,7 +155,7 @@ class ImagePreparations:
                         result = executor.prepare_image(argv, source, event, context.check)
                     except ImagePreparationQuotaError as error:
                         context.check()
-                        if owner is not None or not error.reclaim_bytes:
+                        if not error.reclaim_bytes:
                             raise
                         context.stage('reclaiming-image-cache')
                         last_progress[0] = ''

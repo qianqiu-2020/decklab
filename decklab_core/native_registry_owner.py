@@ -306,7 +306,7 @@ class NativeRegistryOwner:
             self._abort()
         return reply
 
-    def _call(self, operation, params, *, mutates=False):
+    def _call(self, operation, params, *, mutates=False, consume=None):
         deadline = time.monotonic() + TIMEOUT
         if not self._lock.acquire(timeout=TIMEOUT):
             raise _unavailable()
@@ -400,7 +400,7 @@ class NativeRegistryOwner:
                         self._abort()
                 elif operation == 'flash-prepare' and not self._flash_prepare_ack(reply, params['action']):
                     self._abort()
-                return reply
+                return reply if consume is None else consume(reply)
             except TaskError as error:
                 if isinstance(error, RegistryUnavailable) and mutates:
                     raise RegistryOutcomeUnknown(params.get('task_id'), operation, params.get('request_id')) from None
