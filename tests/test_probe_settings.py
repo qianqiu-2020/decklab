@@ -79,6 +79,15 @@ class ProbeSettingsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.store.set_probe_settings(port, settings)
 
+    def test_ineligible_auto_probe_does_not_read_persistent_preferences(self):
+        with mock.patch.object(self.store, 'get_probe_settings') as preferences:
+            self.assertFalse(self.device.auto_identify)
+            self.device._maybe_auto_identify('root@board:~# ')
+            self.device.auto_identify = True
+            self.device.record = self.store.bind({'serial': 'SAVED-SERIAL'}, 'usb-one', '/fake/tty')
+            self.device._maybe_auto_identify('root@board:~# ')
+            preferences.assert_not_called()
+
 
 if __name__ == '__main__':
     unittest.main()

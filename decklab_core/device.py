@@ -605,8 +605,8 @@ class Device:
 
     def _maybe_auto_identify(self, text):
         """Run one armed probe after the replacement board reaches login or a shell."""
-        if (self.profile.probe == 'manual' or not self.auto_identify or self.auto_identify_started or self.serial
-                or not self.manager or self.stop.is_set()):
+        if (not self.auto_identify or self.auto_identify_started or self.serial
+                or not self.manager or self.stop.is_set() or self.profile.probe == 'manual'):
             return
         if time.monotonic() > self.auto_identify_until:
             self.auto_identify = False
