@@ -91,7 +91,29 @@ class NativeBoardOwnership(BoardInputOwnership):
                                          stopped=stopped, reason=reason)}
 
     def recover(self, serial, actor, expected_generation, *, stopped=False, reason=''):
-        raise self._error('native board recovery requires the original owner', 'lease-worker-unavailable', 503)
+        if actor != 'web':
+            raise self._error('仅人工主访问身份可以恢复其他执行者的占用', 'forbidden', 403)
+        if (type(expected_generation) is not int or not 1 <= expected_generation <= 2**63-1
+                or stopped is not True or not isinstance(reason, str)
+                or not reason.strip() or len(reason.encode()) > 2048):
+            raise self._error('恢复需要原占用代次、停止确认与原因', 'invalid-lease', 400)
+        with self.manager.tasks._lock:
+            board = self.manager.boards.get(serial)
+            device = (board.connection or board.history) if board is not None else None
+            lock = getattr(device, 'operation_lock', None)
+            acquired = lock is not None and lock.acquire(blocking=False)
+            try:
+                transactions = getattr(device, 'transactions', None)
+                local_busy = bool((lock is not None and not acquired)
+                                  or (transactions is not None and transactions.snapshot() is not None)
+                                  or getattr(getattr(device, 'file_transfer', None), 'active', False)
+                                  or getattr(getattr(board, 'sessions', None), 'pending', 0))
+                lease = self._lease('recover', serial, actor, '', expected_generation=expected_generation,
+                                    stopped=True, reason=reason, local_busy=local_busy)
+            finally:
+                if acquired:
+                    lock.release()
+        return {'ok': True, **lease}
 
     def fence_actor(self, actor):
         try:

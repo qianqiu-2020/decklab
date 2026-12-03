@@ -200,3 +200,126 @@ func TestFenceBoardActorKeepsGenerationAndAuditsOnce(t *testing.T) {
 		t.Fatalf("expected one original revocation audit: %d %s %s %s %v", count, serial, actor, detail, err)
 	}
 }
+
+func TestRecoverBoardLeaseFencesBeforeIdleAndReleaseAudit(t *testing.T) {
+	conn, claim := boardLeaseFixture(t)
+	ctx := t.Context()
+	claim.Actor = "shared-agent/" + strings.Repeat("a", 16)
+	original, err := mutateBoardLease(ctx, conn, claim)
+	if err != nil || original.ExecutionLease == nil {
+		t.Fatalf("claim failed: %v", err)
+	}
+	req := boardLeaseRequest{Action: "recover", Serial: claim.Serial, Actor: "web",
+		ExpectedGeneration: original.InputOwner.Generation, Stopped: true, Reason: "physical operation stopped"}
+	invalid := req
+	invalid.Actor = claim.Actor
+	_, err = mutateBoardLease(ctx, conn, invalid)
+	checkDesktopFailure(t, err, 403)
+	for _, edit := range []func(*boardLeaseRequest){
+		func(req *boardLeaseRequest) { req.Stopped = false },
+		func(req *boardLeaseRequest) { req.ExpectedGeneration = 0 },
+		func(req *boardLeaseRequest) { req.Reason = " " },
+		func(req *boardLeaseRequest) { req.Reason = strings.Repeat("a", 2049) },
+		func(req *boardLeaseRequest) { req.Proof = original.ExecutionLease },
+	} {
+		invalid = req
+		edit(&invalid)
+		_, err := mutateBoardLease(ctx, conn, invalid)
+		checkDesktopFailure(t, err, 400)
+	}
+	invalid = req
+	invalid.ExpectedGeneration++
+	_, err = mutateBoardLease(ctx, conn, invalid)
+	checkDesktopFailure(t, err, 423)
+	status := func(want string) {
+		t.Helper()
+		observed, err := mutateBoardLease(ctx, conn, boardLeaseRequest{Action: "status", Serial: claim.Serial, Actor: "web"})
+		if err != nil || observed.InputOwner == nil || observed.InputOwner.State != want ||
+			observed.InputOwner.ID != original.InputOwner.ID || observed.InputOwner.Generation != req.ExpectedGeneration {
+			t.Fatalf("lease status %+v, expected original %s lease: %v", observed.InputOwner, want, err)
+		}
+	}
+	status("active")
+	localBusy := req
+	localBusy.LocalBusy = true
+	_, err = mutateBoardLease(ctx, conn, localBusy)
+	checkDesktopFailure(t, err, 423)
+	status("recovery")
+	for _, statement := range []string{
+		"INSERT INTO tasks(id,kind,state) VALUES ('pending','identify','running')",
+		"INSERT INTO task_targets VALUES ('pending','','mock-connection')",
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 423)
+	status("recovery")
+	for _, statement := range []string{
+		"UPDATE tasks SET state='interrupted' WHERE id='pending'",
+		"INSERT INTO flash_resource_holds VALUES ('board:mock-board','pending','recovery',1)",
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 423)
+	status("recovery")
+	for _, statement := range []string{
+		"DELETE FROM flash_resource_holds",
+		`CREATE TRIGGER fail_release_audit BEFORE INSERT ON events
+			WHEN new.action='input-release-board' BEGIN SELECT RAISE(ABORT,'fixture audit failure'); END`,
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := mutateBoardLease(ctx, conn, req); err == nil {
+		t.Fatal("recover acknowledged a failed audit write")
+	}
+	status("recovery")
+	if _, err := conn.ExecContext(ctx, "DROP TRIGGER fail_release_audit"); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := mutateBoardLease(ctx, conn, req)
+	if err != nil || reply.InputOwner != nil || reply.ExecutionLease != nil {
+		t.Fatalf("recovery did not release the lease: %+v, %v", reply.InputOwner, err)
+	}
+	_, err = mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 423)
+	var count int
+	var actor, detail string
+	if err := conn.QueryRowContext(ctx, "SELECT count(*),actor,detail FROM events WHERE action='input-release-board'").
+		Scan(&count, &actor, &detail); err != nil || count != 1 || actor != "web" ||
+		detail != original.InputOwner.ID+": "+req.Reason || strings.Contains(detail, original.ExecutionLease.Token) {
+		t.Fatalf("incorrect release audit: %d %s %s %v", count, actor, detail, err)
+	}
+}
+
+func TestRecoverBoardLeaseRechecksOriginalIdentityAfterFence(t *testing.T) {
+	conn, claim := boardLeaseFixture(t)
+	ctx := t.Context()
+	original, err := mutateBoardLease(ctx, conn, claim)
+	if err != nil || original.ExecutionLease == nil {
+		t.Fatalf("claim failed: %v", err)
+	}
+	req := boardLeaseRequest{Action: "recover", Serial: claim.Serial, Actor: "web",
+		ExpectedGeneration: original.InputOwner.Generation, Stopped: true, Reason: "physical operation stopped"}
+	id, err := fenceBoardLeaseRecovery(ctx, conn, req)
+	if err != nil || id != original.InputOwner.ID {
+		t.Fatalf("recovery fence lost the lease identity: %v", err)
+	}
+	replacement := strings.Repeat("0", 32)
+	if _, err := conn.ExecContext(ctx, "UPDATE board_input_owners SET id=?", replacement); err != nil {
+		t.Fatal(err)
+	}
+	_, err = releaseRecoveredBoardLease(ctx, conn, req, id)
+	checkDesktopFailure(t, err, 423)
+	var state string
+	if err := conn.QueryRowContext(ctx, "SELECT state FROM board_input_owners WHERE id=?", replacement).Scan(&state); err != nil ||
+		state != "recovery" {
+		t.Fatalf("stale recovery changed the replacement lease: %s, %v", state, err)
+	}
+}

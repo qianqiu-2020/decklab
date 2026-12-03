@@ -180,7 +180,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			request.TracksOutcome = true
 		}
 		return Schedule(ctx, conn, request)
-	}, desktop, board)
+	}, desktop, board, func(ctx context.Context, request manualRecoveryRequest) (bool, error) {
+		return recoverSupportedOperation(ctx, conn, request, desktopEnabled, boardEnabled)
+	})
 }
 
 func verifyBoardQueueTask(ctx context.Context, conn *sql.Conn, taskID string) error {
@@ -203,13 +205,13 @@ func serveRegistry(ctx context.Context, input io.Reader, output io.Writer,
 func serveRegistryWithDesktop(ctx context.Context, input io.Reader, output io.Writer,
 	query func(context.Context, ReceiptQuery) ReceiptReply,
 	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers) error {
-	return serveRegistryWithRuntime(ctx, input, output, query, mutate, desktop, nil)
+	return serveRegistryWithRuntime(ctx, input, output, query, mutate, desktop, nil, nil)
 }
 
 func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Writer,
 	query func(context.Context, ReceiptQuery) ReceiptReply,
 	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers,
-	board *boardRegistryHandlers) error {
+	board *boardRegistryHandlers, recoverOperation func(context.Context, manualRecoveryRequest) (bool, error)) error {
 	frameLimit := MaxRegistryRequestBytes
 	if board != nil {
 		frameLimit = MaxBoardRegistryRequestBytes
@@ -233,7 +235,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 		}
 		previous = header.Sequence
 		requestCtx, cancel := context.WithTimeout(ctx, registryRequestTimeout)
-		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop, board)
+		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop, board, recoverOperation)
 		cancel()
 		if err != nil {
 			return err
@@ -279,7 +281,7 @@ func canonicalRegistryField(name string) bool {
 func handleRegistryRequest(ctx context.Context, header registryHeader, line []byte,
 	query func(context.Context, ReceiptQuery) ReceiptReply,
 	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers,
-	board *boardRegistryHandlers) (registryReply, error) {
+	board *boardRegistryHandlers, recoverOperation func(context.Context, manualRecoveryRequest) (bool, error)) (registryReply, error) {
 	reply := registryReply{Version: RegistryProtocolVersion, Sequence: header.Sequence,
 		ReceiptReply: readFailure(400, "invalid registry request")}
 	decoder := json.NewDecoder(bytes.NewReader(line))
@@ -291,6 +293,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			return reply, nil
 		}
 		reply.ReceiptReply = query(ctx, req.ReceiptQuery)
+	case "recover-operation":
+		var req struct {
+			registryHeader
+			manualRecoveryRequest
+		}
+		if recoverOperation == nil || decoder.Decode(&req) != nil {
+			return reply, nil
+		}
+		changed, err := recoverOperation(ctx, req.manualRecoveryRequest)
+		if err == nil {
+			reply.Changed = &changed
+		}
+		return mutationReply(ctx, reply, err)
 	case "actor-stopped":
 		var req struct {
 			registryHeader

@@ -14,16 +14,18 @@ import (
 type boardLeaseProof = stationlease.Proof
 
 type boardLeaseRequest struct {
-	Action       string           `json:"action"`
-	Serial       string           `json:"serial"`
-	ConnectionID string           `json:"connection_id"`
-	Actor        string           `json:"actor"`
-	ClientID     string           `json:"client_id"`
-	TTL          int              `json:"ttl"`
-	Proof        *boardLeaseProof `json:"proof"`
-	Required     bool             `json:"required"`
-	Stopped      bool             `json:"stopped"`
-	Reason       string           `json:"reason"`
+	Action             string           `json:"action"`
+	Serial             string           `json:"serial"`
+	ConnectionID       string           `json:"connection_id"`
+	Actor              string           `json:"actor"`
+	ClientID           string           `json:"client_id"`
+	TTL                int              `json:"ttl"`
+	Proof              *boardLeaseProof `json:"proof"`
+	Required           bool             `json:"required"`
+	Stopped            bool             `json:"stopped"`
+	Reason             string           `json:"reason"`
+	ExpectedGeneration int64            `json:"expected_generation"`
+	LocalBusy          bool             `json:"local_busy"`
 }
 
 type boardLeasePublic struct {
@@ -96,6 +98,14 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 		if req.TTL < 30 || req.TTL > 3600 {
 			return &QueueFailure{400, "ttl must be an integer from 30 to 3600"}
 		}
+	case "recover":
+		if req.Actor != "web" {
+			return &QueueFailure{403, "only the operator may recover an execution lease"}
+		}
+		if req.ExpectedGeneration < 1 || req.Proof != nil || !req.Stopped ||
+			!utf8.ValidString(req.Reason) || strings.TrimSpace(req.Reason) == "" {
+			return &QueueFailure{400, "recovery requires the lease generation, stop confirmation and reason"}
+		}
 	case "release", "check", "status":
 	default:
 		return &QueueFailure{400, "invalid execution lease action"}
@@ -109,6 +119,9 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 	}
 	if req.Action == "claim" && (req.ConnectionID == "" || req.Proof != nil) {
 		return &QueueFailure{400, "invalid execution lease target"}
+	}
+	if req.LocalBusy && req.Action != "recover" {
+		return &QueueFailure{400, "invalid execution lease action"}
 	}
 	if len(req.Reason) > 2048 || (req.Proof != nil && strings.Contains(req.Reason, req.Proof.Token)) {
 		return &QueueFailure{400, "invalid execution lease reason"}
@@ -284,23 +297,64 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 		row.expires = decision.Expires
 		reply = boardLeaseReply{InputOwner: publicBoardLease(req.Serial, row), ExecutionLease: req.Proof}
 	case "release":
-		if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
-			return boardLeaseReply{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET state='released',updated=? WHERE serial=?`,
-			now, req.Serial); err != nil {
-			return boardLeaseReply{}, err
-		}
-		detail := row.ID
-		if req.Reason != "" {
-			detail += ": " + req.Reason
-		}
-		if err := boardLeaseEvent(ctx, tx, req, now, "input-release-board", detail); err != nil {
-			return boardLeaseReply{}, err
-		}
-		return boardLeaseReply{}, nil
+		return boardLeaseReply{}, releaseBoardLease(ctx, tx, req, row, now)
 	}
 	return reply, nil
+}
+
+func releaseBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row *boardLeaseRow, now float64) error {
+	if err := boardLeaseIdle(ctx, tx, req.Serial); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET state='released',updated=?
+		WHERE serial=? AND id=? AND generation=? AND state=?`, now, req.Serial, row.ID, row.Generation, row.State)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 1 {
+		return deniedBoardLease("stale-lease")
+	}
+	detail := row.ID
+	if req.Reason != "" {
+		detail += ": " + req.Reason
+	}
+	return boardLeaseEvent(ctx, tx, req, now, "input-release-board", detail)
+}
+
+func fenceBoardLeaseRecovery(ctx context.Context, db *sql.Conn, req boardLeaseRequest) (string, error) {
+	return desktopTransaction(ctx, db, func(tx *sql.Tx) (string, error) {
+		var id string
+		err := tx.QueryRowContext(ctx, `UPDATE board_input_owners SET state='recovery',updated=?
+			WHERE serial=? AND generation=? AND state!='released' RETURNING id`,
+			desktopJournalTime(), req.Serial, req.ExpectedGeneration).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", deniedBoardLease("stale-lease")
+		}
+		return id, err
+	})
+}
+
+func releaseRecoveredBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest, id string) (boardLeaseReply, error) {
+	return desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
+		var row boardLeaseRow
+		err := tx.QueryRowContext(ctx, `SELECT id,generation,state FROM board_input_owners
+			WHERE serial=? AND id=? AND generation=? AND state='recovery'`, req.Serial, id, req.ExpectedGeneration).
+			Scan(&row.ID, &row.Generation, &row.State)
+		if errors.Is(err, sql.ErrNoRows) {
+			return boardLeaseReply{}, deniedBoardLease("stale-lease")
+		}
+		if err != nil {
+			return boardLeaseReply{}, err
+		}
+		if req.LocalBusy {
+			return boardLeaseReply{}, &QueueFailure{423, "board operation or recovery hold is active"}
+		}
+		return boardLeaseReply{}, releaseBoardLease(ctx, tx, req, &row, desktopJournalTime())
+	})
 }
 
 func boardLeaseEvent(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, now float64, action, detail string) error {
@@ -312,6 +366,15 @@ func boardLeaseEvent(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, now
 func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) (boardLeaseReply, error) {
 	if err := validateBoardLeaseRequest(req); err != nil {
 		return boardLeaseReply{}, err
+	}
+	if req.Action == "recover" {
+		// Commit the fence before checking that the old operation has ended.
+		// A task hold or failed release audit must leave the old lease fenced.
+		id, err := fenceBoardLeaseRecovery(ctx, db, req)
+		if err != nil {
+			return boardLeaseReply{}, err
+		}
+		return releaseRecoveredBoardLease(ctx, db, req, id)
 	}
 	if req.Actor != "web" {
 		req.ClientID = ""

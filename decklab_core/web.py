@@ -659,7 +659,8 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if registry_owner is not None and registry_owner.supports_board:
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
             desktop = registry_owner.supports_desktop and route in ('/api/desktop/open', '/api/desktop/input', '/api/desktop/close')
-            if not board_lease and not desktop and route not in ('/api/task-start', '/api/task-cancel', '/api/input-renew', '/api/agent-revoke'):
+            if not board_lease and not desktop and route not in (
+                    '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke'):
                 return self._json(503, {'error': 'operation is unavailable with this registry owner'})
         if route == '/api/agent-revoke':
             from .agent_grants import revoke_backend_actor
@@ -709,10 +710,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             return self._json(result.status, result.payload)
         if route == '/api/task-recovery':
             from .board_maintenance import maintenance_for
+            tasks = self.manager.tasks
             try:
-                task = maintenance_for(self.manager).recover_operation(payload.get('id'),
-                    payload.get('actor') or 'web', payload.get('expected_updated'),
-                    payload.get('process_stopped_confirmed'), payload.get('reason'))
+                recover = (tasks.recover_native_operation if getattr(tasks, 'registry_owner', None) is not None
+                           else maintenance_for(self.manager).recover_operation)
+                task = recover(payload.get('id'), payload.get('actor') or 'web', payload.get('expected_updated'),
+                               payload.get('process_stopped_confirmed'), payload.get('reason'))
                 return self._json(200, {'ok': True, 'task': task})
             except TaskError as error:
                 return self._json(error.status, {'ok': False, 'error': str(error)})

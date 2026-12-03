@@ -1220,6 +1220,19 @@ class TaskManager:
                     (actor,)).fetchone()
                 return held is None and pending_cleanup is None
 
+    def recover_native_operation(self, task_id, actor, expected_updated, stopped, reason):
+        if actor != 'web':
+            raise TaskError('only the human owner may confirm operation recovery', 403)
+        if (type(expected_updated) not in (int, float) or stopped is not True or not isinstance(reason, str)
+                or not reason.strip() or len(reason.encode()) > 2048 or any(ord(char) < 32 for char in reason)):
+            raise TaskError('recovery requires the observed task revision, stopped confirmation and reason')
+        if not isinstance(task_id, str):
+            raise TaskError('task not found', 404)
+        with self._lock:
+            self.registry_owner.recover_operation(task_id=task_id, actor=actor, expected_updated=expected_updated,
+                                                  stopped=stopped, reason=reason, worker_active=task_id in self._active)
+            return self.store.get(task_id)
+
     def cancel(self, task_id, actor, *, registry_owner=None):
         # A native transition is acknowledged after commit. Do not hold the
         # local worker lock across IPC or signal a worker with an unknown ACK.

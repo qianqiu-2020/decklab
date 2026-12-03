@@ -253,7 +253,9 @@ class NativeRegistryOwner:
                     known_conflict = status == 409 and detail in (
                         'task cancelled', 'task request ID was already used with different input',
                         'flash request ID was already used with different input', 'board connection identity changed',
-                        'task changed before dispatch')
+                        'task changed before dispatch', 'operation changed or its worker has not stopped',
+                        'task has no operation cleanup recovery', 'operation recovery resources changed',
+                        'task recovery resources changed')
                     if not (known_input or known_conflict):
                         detail = _ERRORS[status]
                     raise TaskError(detail, status)
@@ -271,7 +273,8 @@ class NativeRegistryOwner:
                     if (not isinstance(task_id, str) or not TASK_ID.fullmatch(task_id)
                             or type(reply.get('replayed')) is not bool):
                         self._abort()
-                elif (operation in ('claim', 'cancel', 'desktop-state', 'board-state', 'fence-board-actor')
+                elif (operation in ('claim', 'cancel', 'desktop-state', 'board-state', 'fence-board-actor',
+                                    'recover-operation')
                       and type(reply.get('changed')) is not bool):
                     self._abort()
                 elif operation == 'actor-stopped' and type(reply.get('stopped')) is not bool:
@@ -336,6 +339,11 @@ class NativeRegistryOwner:
             raise _unavailable()
         return self._call('actor-stopped', {'actor': actor})['stopped']
 
+    def recover_operation(self, **request):
+        if not self._runtime_taken:
+            raise _unavailable()
+        self._call('recover-operation', request, mutates=True)
+
     def desktop_identity_conflict(self, serial):
         if not self.supports_desktop or not self._runtime_taken:
             raise _unavailable()
@@ -374,11 +382,14 @@ class NativeRegistryOwner:
         proof = reply.get('execution_lease')
         if action in ('claim', 'renew'):
             return isinstance(proof, dict) and set(proof) == {'id', 'generation', 'token'} and owner is not None
+        if action == 'recover':
+            return 'input_owner' in reply and owner is None and proof is None
         return proof is None
 
     def board_lease(self, action, **document):
         self._require_board_runtime()
-        result = self._call('board-lease', dict(document, action=action), mutates=action in ('claim', 'renew', 'release'))
+        result = self._call('board-lease', dict(document, action=action),
+                            mutates=action in ('claim', 'renew', 'release', 'recover'))
         return {key: result[key] for key in ('input_owner', 'execution_lease') if key in result}
 
     def fence_board_actor(self, actor):

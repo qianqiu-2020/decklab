@@ -1376,6 +1376,13 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(400, {'error': 'bad json'})
             if self.command == 'POST' and route == '/api/task-recovery' and not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问身份可以确认任务恢复'})
+            if self.command == 'POST' and route == '/api/input-release' and not self._owner_authorized():
+                try:
+                    release = load_object(body or b'')
+                except (ValueError, AttributeError):
+                    return self._json(400, {'error': 'bad json'})
+                if release.get('scope') == 'board' and release.get('execution_lease') is None:
+                    return self._json(403, {'error': '只有主访问身份可以确认板卡占用恢复'})
             if self.command == 'POST' and route == '/api/session-release' and not (grant or self._owner_authorized()):
                 return self._json(403, {'error': '释放共享终端需要主访问身份或设备授权'})
             if self.command == 'POST' and route in (
