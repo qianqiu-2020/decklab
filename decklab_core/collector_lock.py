@@ -1,6 +1,7 @@
-"""One hardware owner per data directory, across local and network launch modes."""
+"""One collector or offline administrator per runtime data directory."""
 import os
 from pathlib import Path
+import tempfile
 
 
 class CollectorLock:
@@ -10,7 +11,7 @@ class CollectorLock:
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.file = self.path.open('a+b')
+        self.file = self._open()
         try:
             if os.name == 'nt':
                 import msvcrt
@@ -25,6 +26,35 @@ class CollectorLock:
             self.file.close(); self.file = None
             raise RuntimeError('another collector already owns this runtime data directory') from None
         return self
+
+    def _open(self):
+        if os.name != 'posix' or os.geteuid() != 0:
+            return self.path.open('a+b')
+        try:
+            return self.path.open('r+b')
+        except FileNotFoundError:
+            pass
+        try:
+            owner = (self.path.parent / 'registry.sqlite3').stat()
+        except FileNotFoundError:
+            owner = self.path.parent.stat()
+        if owner.st_uid == 0:
+            return self.path.open('a+b')
+
+        # A sudo maintenance command may be first to create this lock. Set
+        # its service ownership before publishing it without replacing a peer.
+        fd, staged = tempfile.mkstemp(prefix='.collector-lock-', dir=self.path.parent)
+        try:
+            with os.fdopen(fd, 'r+b') as file:
+                os.fchown(file.fileno(), owner.st_uid, owner.st_gid)
+                os.fchmod(file.fileno(), 0o600)
+                try:
+                    os.link(staged, self.path)
+                except FileExistsError:
+                    pass
+            return self.path.open('r+b')
+        finally:
+            os.unlink(staged)
 
     def __exit__(self, *_):
         if self.file:
