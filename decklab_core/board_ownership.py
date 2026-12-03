@@ -20,13 +20,17 @@ def ownership_for(manager):
     maintenance = maintenance_for(manager)
     if maintenance is None:
         return None
+    service = getattr(maintenance, 'input_ownership', None)
+    if service is not None:
+        return service
     with maintenance._lock:
         service = getattr(maintenance, 'input_ownership', None)
         if service is None:
-            service = maintenance.input_ownership = BoardInputOwnership(maintenance)
+            service = BoardInputOwnership(maintenance)
             tasks = getattr(manager, 'tasks', None)
             if tasks is not None:
                 tasks.execution_runner = service.wrap_runner
+            maintenance.input_ownership = service
         return service
 
 
@@ -128,8 +132,11 @@ class BoardInputOwnership:
                     context.check = original_check
         return execute
 
+    def _read_row(self, serial):
+        return self.store.db.execute('SELECT * FROM board_input_owners WHERE serial=?', (serial,)).fetchone()
+
     def _row(self, serial, *, observe=False):
-        row = self.store.db.execute('SELECT * FROM board_input_owners WHERE serial=?', (serial,)).fetchone()
+        row = self._read_row(serial)
         if row is not None and row['state'] == 'active' and row['expires'] <= time.time():
             if observe:
                 # Recheck expiration under a write transaction before promoting the row.
@@ -137,7 +144,7 @@ class BoardInputOwnership:
                     return self._row(serial)
             self.store.db.execute("UPDATE board_input_owners SET state='recovery',updated=? WHERE serial=?",
                                   (time.time(), serial))
-            row = self.store.db.execute('SELECT * FROM board_input_owners WHERE serial=?', (serial,)).fetchone()
+            row = self._read_row(serial)
         return dict(row) if row is not None else None
 
     @staticmethod
@@ -148,8 +155,14 @@ class BoardInputOwnership:
             'scope': 'board', 'execution_scope': 'collector'}
 
     def current(self, serial):
-        with self.maintenance._lock, self.store.lock:
-            return self._public(self._row(serial, observe=True))
+        # Streaming a public snapshot needs the registry lock. Only expiry can
+        # change the lease, so recheck it under the maintenance gate.
+        with self.store.lock:
+            row = self._read_row(serial)
+            if row is None or row['state'] != 'active' or row['expires'] > time.time():
+                return self._public(row)
+        with self.maintenance._lock, self._transaction():
+            return self._public(self._row(serial))
 
     def _matches(self, row, actor, client_id, proof):
         native = self._decision('match', row, 'allow', 'stale-lease', actor=actor, client_id=client_id, proof=proof)

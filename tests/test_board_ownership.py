@@ -97,6 +97,16 @@ class BoardOwnershipTests(unittest.TestCase):
             with self.assertRaises(TransactionError):
                 self.device.transactions.check_owner('web', 'browser-two')
 
+    def test_live_ownership_snapshot_does_not_enter_the_maintenance_gate(self):
+        proof = self.claim()
+        with mock.patch.object(self.owner.maintenance, '_lock') as gate:
+            self.assertIs(ownership_for(self.manager), self.owner)
+            self.assertEqual(self.owner.current('BOARD-A')['id'], proof['id'])
+            gate.__enter__.assert_not_called()
+
+        self.expire()
+        self.assertEqual(self.owner.current('BOARD-A')['state'], 'recovery')
+
     def test_platform_tracker_allows_execution_claim_and_fences_second_plan(self):
         from decklab_core.board_maintenance import maintenance_for
         from decklab_core.tasks import TaskError
