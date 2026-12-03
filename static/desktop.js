@@ -251,7 +251,6 @@
   function create(options) {
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     var selected = '', version = 0, target = null, sid = '', visible = false, previousSession = null;
-    var floating = false, preview = null, floatPosition = null, floatDrag = null;
     var socket = null, surface = null, ready = false, inputAllowed = false, frame = null;
     var queue = [], inflight = null, sequence = 0, ackTimer = null, heartbeat = null;
     var renderPromise = Promise.resolve(), renderPending = 0, lastSequence = 0, mode = '', renderEpoch = 0;
@@ -263,7 +262,6 @@
     var stageTimer = null, handoverAttempts = 0, sessionConnection = '', sessionDimensions = '';
     var componentView = null, installingComponent = '', componentPoll = null, componentDeadline = 0;
     var componentClient = global.DeckLabTasks.createClient(function (url, init) { return global.fetch(url, init); });
-    var statusValue = '点击画面后控制桌面', overlayValue = '连接后显示远程桌面';
     var ackTimeout = options.ackTimeout || 8000;
     var chrome = global.DeckLabDesktopUI.mount($, {
       open: openFromEntry, observe: startPreview, settings: openSettings,
@@ -281,17 +279,12 @@
     function current(ctx, generation) { return version === generation && scope(options.getView()) === scope(ctx); }
     function panelVisible() { return visible && !(global.document && global.document.hidden); }
     function translate(text) { return global.DeckLabI18n ? global.DeckLabI18n.translate(text) : text; }
-    function connectionLabel(session) {
-      if (!['usb', 'network'].includes(session?.transport)) return '';
-      if (session?.provider === 'vnc') return session.transport === 'usb' ? 'WayVNC（USB）' : 'VNC（网络）';
-      if (session?.provider === 'rdp') return session.transport === 'usb' ? 'RDP（USB）' : 'RDP（网络）';
-      return '';
-    }
-    function desktopMeta(serial, label, dimensions) {
-      $('desktop-meta').textContent = [serial, label && translate(label), dimensions].filter(Boolean).join(' · ');
-    }
-    function status(text) { statusValue = text; $('desktop-status').textContent = translate(text); }
-    function overlay(text) { overlayValue = text || ''; $('desktop-overlay').textContent = translate(overlayValue); $('desktop-overlay').hidden = !text; }
+    var presentation = global.DeckLabDesktopUI.mountPresentation($, {
+      request:client.request, getView:options.getView, canPreview:options.canPreview, close:hidePanel,
+      onLayout:function (active, observing) { chrome.entry({active:active, observing:observing}); }
+    });
+    var connectionLabel = global.DeckLabDesktopUI.transportLabel;
+    var desktopMeta = presentation.setMetadata, status = presentation.status, overlay = presentation.overlay;
     function loginGuide(stage, canMove) {
       var text = {'lxqt-initial':'Bianbu 首次设置。请在画面中选择语言并创建用户，进入桌面后可重新连接。',
         'lxqt-finishing':'Bianbu 用户已创建。请在向导中点击「重启系统」，重启后可再次打开桌面。',
@@ -435,7 +428,7 @@
     function detach() {
       sessionConnection = '';
       sessionDimensions = '';
-      if (!preview) desktopMeta(scope(options.getView()));
+      if (!presentation.observing()) desktopMeta(scope(options.getView()));
       $('desktop-drag-copy').checked = false;
       if (surface) { surface.dispose(); surface = null; }
       var old = socket; socket = null; ready = false; inputAllowed = false; frame = null;
@@ -554,107 +547,31 @@
       if (!pendingIntent) pendingIntent = {version: version, socket: socket, intent: intent};
       status('正在等待桌面画面…');
     }
-    function updatePanelLayout() {
-      var show = visible || !!preview;
-      $('desktop-panel').hidden = !show;
-      $('detail').classList.toggle('desktop-active', show && !floating);
-      $('detail').classList.toggle('desktop-floating', show && floating);
-      chrome.entry({active:visible, observing:!!preview});
-      $('desktop-float').setAttribute('aria-pressed', String(floating));
-      $('desktop-float').textContent = translate(floating ? '展开桌面' : '悬浮');
-      placeFloatingPanel();
-    }
-    function placeFloatingPanel() {
-      var panel = $('desktop-panel'), detail = $('detail');
-      if (!floatPosition || !floating || panel.hidden || panel.matches(':fullscreen')) return;
-      var x = Math.max(0, Math.min(floatPosition.x, detail.clientWidth - panel.offsetWidth));
-      var y = Math.max(0, Math.min(floatPosition.y, detail.clientHeight - panel.offsetHeight));
-      panel.style.setProperty('--desktop-left', x + 'px');
-      panel.style.setProperty('--desktop-top', y + 'px');
-      panel.classList.add('desktop-positioned');
-    }
     function showPanel() {
       if (ready) desktopMeta(scope(options.getView()), sessionConnection, sessionDimensions);
-      visible = true; updatePanelLayout();
-    }
-    function stopPreview() {
-      if (!preview) return;
-      preview.controller.abort(); clearTimeout(preview.timer); preview = null;
-      $('desktop-preview').hidden = true;
-      $('desktop-preview-image').hidden = true;
-      $('desktop-preview-image').removeAttribute('src');
-      ['desktop-control-bar', 'desktop-screen', 'desktop-input-tools'].forEach(function (id) { $(id).hidden = false; });
-      $('desktop-title').textContent = translate('远程桌面');
-      loginGuide('');
+      visible = true;
+      presentation.live(true);
     }
     function startPreview() {
       var ctx = options.getView();
       if (!scope(ctx) || !ctx.connectionId || !options.canPreview()) return;
-      if (preview) { hidePanel(); return; }
+      if (presentation.observing()) { hidePanel(); return; }
       dismissSetup(); hidePanel();
-      var request = {key: ctx.key, serial: ctx.serial, connection_id: ctx.connectionId};
-      var view = {connectionId: ctx.connectionId, controller: new AbortController(), timer: null};
-      var image = $('desktop-preview-image'), note = $('desktop-preview-status');
-      preview = view; floating = true;
-      $('desktop-title').textContent = translate('旁观桌面');
-      $('desktop-meta').textContent = ctx.serial;
-      ['desktop-control-bar', 'desktop-screen', 'desktop-input-tools'].forEach(function (id) { $(id).hidden = true; });
       chrome.error(null); chrome.hideLogin();
-      $('desktop-preview').hidden = false;
-      note.textContent = translate('等待此设备的桌面会话…');
-      updatePanelLayout(); $('desktop-close').focus();
-
-      async function poll() {
-        if (preview !== view) return;
-        var currentView = options.getView();
-        if (scope(currentView) !== request.serial || currentView.connectionId !== request.connection_id) { hidePanel(); return; }
-        var started = global.performance.now();
-        try {
-          if (global.document.hidden) return;
-          var data = await client.request('/api/desktop/preview?' + new URLSearchParams(request), undefined,
-            {signal: view.controller.signal});
-          if (preview !== view || options.getView()?.connectionId !== request.connection_id) return;
-          if (data.png_base64) {
-            var src = 'data:image/png;base64,' + data.png_base64;
-            if (image.getAttribute('src') !== src) {
-              var incoming = new global.Image();
-              incoming.src = src;
-              await incoming.decode();
-              if (preview !== view || options.getView()?.connectionId !== request.connection_id) return;
-              image.src = src;
-            }
-            image.hidden = false;
-            desktopMeta(ctx.serial, connectionLabel(data));
-            note.textContent = translate('旁观中 · 鼠标和键盘留在本机');
-          } else if (data.state === 'busy') {
-            note.textContent = translate(image.hidden ? '正在获取桌面首帧…' : '正在获取下一帧 · 显示上一帧');
-          } else {
-            note.textContent = translate(image.hidden ? '等待此设备的桌面会话…' : '等待桌面会话恢复 · 显示上一帧');
-          }
-        } catch (error) {
-          if (preview !== view) return;
-          if ([401, 403, 404, 409].includes(error.status)) {
-            image.hidden = true; image.removeAttribute('src');
-          }
-          note.textContent = error.message;
-        } finally {
-          if (preview === view) view.timer = setTimeout(poll, Math.max(0, 1000 - (global.performance.now() - started)));
-        }
-      }
-      poll();
+      presentation.observe(ctx);
     }
     function hidePanel() {
       clearComponent();
       clearTimeout(seatRetry); seatRetry = null; handoverAttempts = 0;
       if (settingsRead) { settingsRead.abort(); settingsRead = null; }
       var wasVisible = visible;
-      stopPreview();
+      if (presentation.stopObservation()) loginGuide('');
       visible = false; pendingIntent = null;
       if (clipboardTimer) clearTimeout(clipboardTimer); clipboardTimer = null;
       closeClipboard();
       if (wasVisible && surface) surface.release('view-hidden');
       inputAllowed = false;
-      updatePanelLayout();
+      presentation.live(false);
       if (global.document && global.document.fullscreenElement === $('desktop-panel') && global.document.exitFullscreen) {
         Promise.resolve(global.document.exitFullscreen()).catch(function () {});
       }
@@ -668,7 +585,7 @@
     function refresh(ctx) {
       var canPreview = !!(scope(ctx) && ctx.connectionId && options.canPreview());
       chrome.entry({available:!!ctx, identified:!!scope(ctx), previewAllowed:canPreview});
-      if (preview && (ctx?.connectionId !== preview.connectionId || !canPreview)) hidePanel();
+      if (presentation.observing() && (!presentation.matches(ctx) || !canPreview)) hidePanel();
       if (scope(ctx) === selected) return;
       chrome.error(null);
       selected = scope(ctx); sessionStage = ''; seatRetried = false; reconnecting = false; loginGuide(''); closePanel(); target = null; sid = ''; previousSession = null;
@@ -843,11 +760,10 @@
       hidePanel();
       if (options.prepareSetup) options.prepareSetup();
       chrome.connection.show(!!sid); syncSetupBusy();
-      $('desktop-screen').hidden = true;
-      $('desktop-panel').scrollTop = 0; $('desktop-meta').textContent = scope(options.getView());
-      $('desktop-input-tools').hidden = true; $('desktop-clipboard').hidden = true;
+      presentation.screen(false); presentation.inputTools(false);
+      $('desktop-panel').scrollTop = 0; desktopMeta(scope(options.getView()));
+      $('desktop-clipboard').hidden = true;
       chrome.controls({actions:false, settings:true});
-      $('desktop-title').textContent = translate('远程桌面');
       if (automatic && setupValue.os_family !== 'buildroot') detectServices();
     }
     function detectServices(manual) {
@@ -914,7 +830,7 @@
       }
       var quick = !manual && setupValue && setupValue.quick_connect && options.isOwner();
       if (!quick && !availability.supported && setupValue) { showSetup(true); return; }
-      hideSettings(); $('desktop-screen').hidden = false; $('desktop-input-tools').hidden = false;
+      hideSettings(); presentation.screen(true); presentation.inputTools(true);
       chrome.controls({actions:true, settings:!!setupValue});
       if (opening === version) return;
       if (force !== true && visible && ready && surface && target && target.serial === ctx.serial) { surface.focus(); return; }
@@ -933,7 +849,7 @@
         {key: ctx.key, serial: ctx.serial, client_id: options.clientId || ''}).then(function (data) {
         if (!current(ctx, generation)) return;
         if (data.manual) {
-          if (preview) return;
+          if (presentation.observing()) return;
           if (handoverAttempts && scheduleHandover()) return;
           handoverAttempts = 0; showSetup(true);
           connectionMessage(loginGuide(data.login_stage, false) || '暂未能自动取得桌面入口，请选择服务并填写入口凭据。');
@@ -962,41 +878,18 @@
     function dismissSetup(resume) {
       if (!chrome.connection.isOpen()) return;
       if (resume === true && sid && !savingSetup) {
-        hideSettings(); $('desktop-screen').hidden = false;
+        hideSettings(); presentation.screen(true);
         open(); return;
       }
       closePanel(); availability = null; detecting = false; savingSetup = false;
       syncSetupBusy();
     }
     function openFromEntry() {
-      if (preview) hidePanel();
+      if (presentation.observing()) hidePanel();
       if (chrome.connection.isOpen()) { chrome.connection.focus(); return; }
       if (!visible && !sid) availability = null;
       open();
     }
-    $('desktop-float').addEventListener('click', function () { floating = !floating; updatePanelLayout(); });
-    var floatHandle = $('desktop-drag-handle'), floatPanel = $('desktop-panel');
-    floatHandle.addEventListener('pointerdown', function (event) {
-      if (!floating || event.button !== 0 || floatDrag || floatPanel.matches(':fullscreen')) return;
-      var detail = $('detail'), bounds = detail.getBoundingClientRect(), box = floatPanel.getBoundingClientRect();
-      floatDrag = {id:event.pointerId, x:event.clientX, y:event.clientY,
-        left:box.left - bounds.left - detail.clientLeft, top:box.top - bounds.top - detail.clientTop};
-      floatHandle.setPointerCapture(event.pointerId);
-      floatPanel.classList.add('desktop-dragging');
-      event.preventDefault();
-    });
-    floatHandle.addEventListener('pointermove', function (event) {
-      if (floatDrag?.id !== event.pointerId) return;
-      floatPosition = {x:floatDrag.left + event.clientX - floatDrag.x,
-        y:floatDrag.top + event.clientY - floatDrag.y};
-      placeFloatingPanel();
-    });
-    floatHandle.addEventListener('lostpointercapture', function () {
-      floatDrag = null;
-      floatPanel.classList.remove('desktop-dragging');
-    });
-    if (global.ResizeObserver) new global.ResizeObserver(placeFloatingPanel).observe($('detail'));
-    floatPanel.addEventListener('fullscreenchange', placeFloatingPanel);
     function openSettings() {
       if (setupValue) { fillSetup(); showSetup(false); return; }
       var ctx = options.getView(), generation = version;
@@ -1011,10 +904,9 @@
       showSetup(false); saveConnection();
     }
     $('d-tabs').addEventListener('click', function (event) {
-      if ((visible || preview) && !floating) hidePanel();
+      if (presentation.windowOpen() && !presentation.isFloating()) hidePanel();
       if (event.target && event.target.dataset && event.target.dataset.kind && event.target.dataset.kind !== 'serial') dismissSetup();
     }, true);
-    $('desktop-close').addEventListener('click', hidePanel);
     function reconnect() {
       clearTimeout(seatRetry); seatRetry = null;
       if (reconnecting || opening === version) return;
@@ -1121,7 +1013,7 @@
     }
     if (global.addEventListener) {
       global.addEventListener('blur', function () { if (surface) surface.release('window-blur'); });
-      global.addEventListener('decklab-language-change', function () { status(statusValue); overlay(overlayValue); chrome.draw(); fullscreenLabel(); updatePanelLayout(); });
+      global.addEventListener('decklab-language-change', function () { chrome.draw(); fullscreenLabel(); presentation.redraw(); });
     }
     $('desktop-clipboard-toggle').addEventListener('click', function () {
       if (!$('desktop-clipboard').hidden) {
@@ -1153,7 +1045,7 @@
       toolbarIntent({paste:text});
     });
     return {refresh: refresh, close: closePanel, showTerminal: function () {
-      dismissSetup(); if ((visible || preview) && !floating) hidePanel();
+      dismissSetup(); if (presentation.windowOpen() && !presentation.isFloating()) hidePanel();
     }};
   }
   global.DeckLabDesktop = {create: create, createSurface: createSurface};

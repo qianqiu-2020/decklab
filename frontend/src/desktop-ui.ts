@@ -1,5 +1,5 @@
 /* Desktop controls and credentials. The desktop transport owns sessions and frames. */
-(function (global: Window) {
+(function (global: Window & typeof globalThis) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;
@@ -441,5 +441,217 @@
     };
   }
 
-  Object.assign(global, {DeckLabDesktopUI:{mount}});
+  interface ObservationTarget {key: string; serial?: string; connectionId?: string}
+  interface ObservationScope {key: string; serial: string; connection_id: string}
+  interface DesktopTransport {provider?: string; transport?: string}
+  interface PreviewReply extends DesktopTransport {state?: string; png_base64?: string}
+  interface Observation {target: ObservationScope; controller: AbortController; timer?: number}
+  interface PresentationOptions {
+    request<T extends object>(url: string, payload?: object, init?: RequestInit): Promise<T>;
+    getView(): ObservationTarget | null;
+    canPreview(): boolean;
+    close(): void;
+    onLayout(active: boolean, observing: boolean): void;
+  }
+  interface ScreenState {
+    src?: string;
+    note: string;
+    raw?: boolean;
+  }
+  interface Position {x: number; y: number}
+  interface Drag {id: number; start: Position; panel: Position}
+
+  function transportLabel(session?: DesktopTransport) {
+    if (session?.transport !== 'usb' && session?.transport !== 'network') return '';
+    if (session.provider === 'vnc') return session.transport === 'usb' ? 'WayVNC（USB）' : 'VNC（网络）';
+    if (session.provider === 'rdp') return session.transport === 'usb' ? 'RDP（USB）' : 'RDP（网络）';
+    return '';
+  }
+  const waitingForDesktop = '等待此设备的桌面会话…';
+  function DesktopPreview({state}: {state: ScreenState}) {
+    return h(Fragment, null,
+      h('img', {key:state.src ? 'frame' : 'empty', id:'desktop-preview-image',
+        alt:translate('正在旁观的远程桌面画面'), ...(state.src ? {src:state.src} : {hidden:true})}),
+      h('span', {id:'desktop-preview-status', role:'status', ...(state.raw ? {'data-i18n-ignore':''} : {})},
+        state.raw ? state.note : translate(state.note)));
+  }
+  function DesktopHeading({observing, metadata}: {observing: boolean; metadata: string[]}) {
+    return h(Fragment, null,
+      h('strong', {id:'desktop-title'}, translate(observing ? '旁观桌面' : '远程桌面')),
+      h('span', {id:'desktop-meta', 'data-i18n-ignore':''},
+        [metadata[0], metadata[1] && translate(metadata[1]), metadata[2]].filter(Boolean).join(' · ')));
+  }
+  function DesktopWindowActions({floating, toggle, close}: {floating: boolean; toggle(): void; close(): void}) {
+    return h(Fragment, null,
+      h('button', {id:'desktop-float', type:'button', 'aria-pressed':String(floating), onClick:toggle},
+        translate(floating ? '展开桌面' : '悬浮')),
+      h('button', {id:'desktop-close', type:'button', onClick:close}, translate('收起桌面')));
+  }
+
+  function mountPresentation(byId: (id: string) => HTMLElement, options: PresentationOptions) {
+    const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
+    const windowActions = byId('desktop-float').parentElement!;
+    const preview = byId('desktop-preview'), liveStatus = byId('desktop-status'), liveOverlay = byId('desktop-overlay');
+    const controls = byId('desktop-control-bar'), screen = byId('desktop-screen'), input = byId('desktop-input-tools');
+    let live = false, floating = false, liveScreen = true, inputTools = true;
+    let observer: Observation | null = null, position: Position | null = null, drag: Drag | null = null;
+    let metadata: string[] = [], status = '点击画面后控制桌面', overlay = '连接后显示远程桌面';
+    let previewState: ScreenState = {note:waitingForDesktop};
+
+    function setMetadata(serial: string, label = '', dimensions = '') {
+      metadata = [serial, label, dimensions];
+      drawHeading();
+    }
+    function drawHeading() {
+      render(h(DesktopHeading, {observing:!!observer, metadata}), handle);
+    }
+    function drawPreview() {
+      preview.hidden = !observer;
+      render(h(DesktopPreview, {state:previewState}), preview);
+    }
+    function drawStatus() { render(h(Fragment, null, translate(status)), liveStatus); }
+    function drawOverlay() {
+      liveOverlay.hidden = !overlay;
+      render(h(Fragment, null, translate(overlay)), liveOverlay);
+    }
+    function place() {
+      if (!position || !floating || panel.hidden || panel.matches(':fullscreen')) return;
+      const x = Math.max(0, Math.min(position.x, detail.clientWidth - panel.offsetWidth));
+      const y = Math.max(0, Math.min(position.y, detail.clientHeight - panel.offsetHeight));
+      panel.style.setProperty('--desktop-left', x + 'px');
+      panel.style.setProperty('--desktop-top', y + 'px');
+      panel.classList.add('desktop-positioned');
+    }
+    function toggle() {
+      floating = !floating;
+      layout();
+    }
+    function layout() {
+      const show = live || !!observer;
+      panel.hidden = !show;
+      detail.classList.toggle('desktop-active', show && !floating);
+      detail.classList.toggle('desktop-floating', show && floating);
+      controls.hidden = !!observer;
+      screen.hidden = !!observer || !liveScreen;
+      input.hidden = !!observer || !inputTools;
+      render(h(DesktopWindowActions, {floating, toggle, close:options.close}), windowActions);
+      options.onLayout(live, !!observer);
+      place();
+    }
+    function redraw() {
+      drawHeading();
+      drawPreview();
+      drawStatus();
+      drawOverlay();
+      layout();
+    }
+    function sameTarget(target: ObservationTarget | null, active: Observation) {
+      return target?.serial === active.target.serial && target.connectionId === active.target.connection_id;
+    }
+    function stopObservation() {
+      const previous = observer;
+      if (!previous) return false;
+      observer = null;
+      previous.controller.abort();
+      global.clearTimeout(previous.timer);
+      previewState = {note:waitingForDesktop};
+      liveScreen = inputTools = true;
+      drawPreview();
+      drawHeading();
+      return true;
+    }
+    async function poll(active: Observation) {
+      if (observer !== active) return;
+      if (!sameTarget(options.getView(), active) || !options.canPreview()) {
+        options.close();
+        return;
+      }
+      const started = global.performance.now();
+      const stillCurrent = () => observer === active && sameTarget(options.getView(), active) && options.canPreview();
+      try {
+        if (global.document.hidden) return;
+        const reply = await options.request<PreviewReply>('/api/desktop/preview?' + new URLSearchParams({...active.target}),
+          undefined, {signal:active.controller.signal});
+        if (!stillCurrent()) return;
+        if (reply.png_base64) {
+          const src = 'data:image/png;base64,' + reply.png_base64;
+          if (src !== previewState.src) {
+            // A detached element decodes first so a temporary new frame does not blank the displayed one.
+            const incoming = new global.Image();
+            incoming.src = src;
+            await incoming.decode();
+            if (!stillCurrent()) return;
+          }
+          previewState = {src, note:'旁观中 · 鼠标和键盘留在本机'};
+          setMetadata(active.target.serial, transportLabel(reply));
+        } else if (reply.state === 'busy') {
+          previewState = {src:previewState.src, note:previewState.src ? '正在获取下一帧 · 显示上一帧' : '正在获取桌面首帧…'};
+        } else {
+          previewState = {src:previewState.src, note:previewState.src ? '等待桌面会话恢复 · 显示上一帧' : waitingForDesktop};
+        }
+        drawPreview();
+      } catch (error) {
+        if (!stillCurrent()) return;
+        const status = error instanceof Error && 'status' in error ? Number(error.status) : 0;
+        previewState = {src:[401,403,404,409].includes(status) ? undefined : previewState.src,
+          note:error instanceof Error ? error.message : String(error), raw:true};
+        drawPreview();
+      } finally {
+        if (observer === active) active.timer = global.setTimeout(() => poll(active),
+          Math.max(0, 1000 - (global.performance.now() - started)));
+      }
+    }
+    function observe(target: ObservationTarget) {
+      if (!target.serial || !target.connectionId || !options.canPreview() || observer) return;
+      const active: Observation = {target:{key:target.key, serial:target.serial, connection_id:target.connectionId},
+        controller:new AbortController()};
+      observer = active;
+      floating = true;
+      previewState = {note:waitingForDesktop};
+      setMetadata(target.serial);
+      drawPreview();
+      layout();
+      byId('desktop-close').focus();
+      poll(active);
+    }
+
+    // The frame/canvas and input adapters retain their host nodes. Only the window actions,
+    // heading and spectator content are reconciled by Preact.
+    handle.addEventListener('pointerdown', event => {
+      if (!floating || event.button !== 0 || drag || panel.matches(':fullscreen')) return;
+      const bounds = detail.getBoundingClientRect(), box = panel.getBoundingClientRect();
+      drag = {id:event.pointerId, start:{x:event.clientX, y:event.clientY},
+        panel:{x:box.left - bounds.left - detail.clientLeft, y:box.top - bounds.top - detail.clientTop}};
+      handle.setPointerCapture(event.pointerId);
+      panel.classList.add('desktop-dragging');
+      event.preventDefault();
+    });
+    handle.addEventListener('pointermove', event => {
+      if (drag?.id !== event.pointerId) return;
+      position = {x:drag.panel.x + event.clientX - drag.start.x, y:drag.panel.y + event.clientY - drag.start.y};
+      place();
+    });
+    handle.addEventListener('lostpointercapture', () => {
+      drag = null;
+      panel.classList.remove('desktop-dragging');
+    });
+    if (global.ResizeObserver) new global.ResizeObserver(place).observe(detail);
+    panel.addEventListener('fullscreenchange', place);
+
+    redraw();
+    return {
+      setMetadata, redraw, observe, stopObservation,
+      status(text: string) { status = text; drawStatus(); },
+      overlay(text: string) { overlay = text || ''; drawOverlay(); },
+      live(active: boolean) { live = active; layout(); },
+      windowOpen() { return live || !!observer; },
+      isFloating() { return floating; },
+      observing() { return !!observer; },
+      matches(target: ObservationTarget | null) { return observer ? sameTarget(target, observer) : false; },
+      screen(show: boolean) { liveScreen = show; screen.hidden = !!observer || !show; },
+      inputTools(show: boolean) { inputTools = show; input.hidden = !!observer || !show; },
+    };
+  }
+
+  Object.assign(global, {DeckLabDesktopUI:{mount, mountPresentation, transportLabel}});
 })(window);

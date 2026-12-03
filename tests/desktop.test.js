@@ -20,6 +20,7 @@ function fixture(configuration = {}) {
       this.attributes = {}; this.width = 640; this.height = 480; this.clientWidth = 400; this.clientHeight = 200;
       const classes = new Set(); this.classList = {toggle: (x, on) => on ? classes.add(x) : classes.delete(x), contains: x => classes.has(x)};
     }
+    get parentElement() { return this.parentNode || null; }
     get id() { return this._id; }
     set id(value) { this._id = value; if (value) nodes[value] = this; }
     set textContent(value) { this.text = value; this.children = []; }
@@ -55,6 +56,9 @@ function fixture(configuration = {}) {
   }
   prepareElements(Element);
   const $ = id => nodes[id] || new Element('div', id);
+  const desktopActions = new Element('div');
+  desktopActions.appendChild(new Element('button', 'desktop-float'));
+  desktopActions.appendChild(new Element('button', 'desktop-close'));
   $('desktop-keys').value = 'ControlLeft AltLeft Delete';
   class Display {
     constructor(canvas) { this.canvas = canvas; this.rectangles = []; displays.push(this); }
