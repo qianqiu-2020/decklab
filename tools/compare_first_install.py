@@ -58,44 +58,99 @@ def payload_bytes(row):
     return total
 
 
+def physical_uart(row, reader):
+    """Use the platform enumeration for the actual handle, not its assigned display name."""
+    source = reader['source']
+    if row['platform'].startswith(('linux', 'ubuntu')) and source == 'linux-proc-fd':
+        tty = reader['tty']
+        device = Path(reader['sysfs_device'])
+        if (not re.fullmatch(r'/dev/tty[A-Za-z0-9._-]+', tty)
+                or not device.is_relative_to('/sys/devices')
+                or device == Path('/sys/devices') or '..' in device.parts or 'virtual' in device.parts
+                or not re.fullmatch('[0-9]+:[0-9]+', reader['rdev']) or reader.get('exclusive_flock') is not True):
+            raise ValueError('expected a host tty with a hardware device and an observed device number')
+        return source, str(device), tty, reader['rdev']
+    if row['platform'].startswith('windows') and source == 'windows-com-handle':
+        instance = reader['pnp_instance_id']
+        if (not re.fullmatch(r'COM[1-9][0-9]*', reader['com_port'], re.I)
+                or not re.fullmatch(r'(USB|FTDIBUS|PCI|ACPI)\\[^\s]+', instance, re.I)
+                or type(reader.get('share_mode')) is not int or reader['share_mode'] != 0):
+            raise ValueError('expected a native COM handle associated with its hardware instance')
+        return source, instance.upper(), reader['com_port'].upper()
+    raise ValueError('missing platform evidence for a physical serial reader')
+
+
 def verify_live(row, markers):
     if row.get('source_kind') != 'physical-uart':
         raise ValueError('physical UART measurements require a live hardware receipt for every sample')
     receipt = row['live']
-    marker = receipt['marker_sha256']
-    if not SHA256.fullmatch(marker) or marker in markers:
+    challenge = receipt['marker']
+    if not isinstance(challenge, str) or not re.fullmatch(r'DL-LIVE-[0-9a-f]{32}', challenge):
+        raise ValueError("expected a new UART challenge for this installation")
+    raw = challenge.encode('ascii')
+    marker = hashlib.sha256(raw).hexdigest()
+    if receipt['marker_sha256'] != marker or marker in markers:
         raise ValueError('each installation needs a fresh and uniquely measured UART marker')
     markers.add(marker)
-    start, issued, browser_time, mcp_time = (receipt[k] for k in
-                                            ('start_ns', 'issued_ns', 'browser_visible_ns', 'mcp_read_ns'))
-    if (any(type(value) is not int or value < 0 for value in (start, issued, browser_time, mcp_time))
-            or not start < issued <= min(browser_time, mcp_time) or not receipt.get('boot_id')):
-        raise ValueError('live marker and both readers must follow download start on one host clock')
-    reader = receipt['reader_before']
-    reader_fields = ('uart_id', 'connection_id', 'pid', 'process_start_id', 'read_handles')
-    if (any(reader[key] != receipt['reader_after'][key] for key in reader_fields)
-            or reader['connection_id'] != row['connection_id']
-            or not reader.get('uart_id') or not reader.get('process_start_id')
-            or type(reader.get('pid')) is not int or reader['pid'] <= 0
-            or type(reader.get('read_handles')) is not int or reader['read_handles'] != 1):
-        raise ValueError('UART evidence must retain one reader and the same connection')
-    offsets = []
-    for channel, protocol in (('browser', 'serial-sse'), ('mcp', 'streamable-http')):
-        result = receipt[channel]
-        begin, end = result['start_off'], result['end_off']
-        if (result['protocol'] != protocol or result['line_sha256'] != marker
-                or type(begin) is not int or type(end) is not int or not 0 <= begin < end):
-            raise ValueError('both readers must observe the fresh UART marker through their live protocols')
-        offsets.append((begin, end))
-    if offsets[0] != offsets[1]:
-        raise ValueError('browser and MCP read different UART byte ranges')
-    browser = receipt['browser']['version']
-    if not CHROMIUM_VERSION.fullmatch(browser):
-        raise ValueError('live browser evidence must identify Chromium')
+    emitter = receipt['emitter']
+    if (emitter['source'] != 'board-console' or emitter['serial'] != row['serial']
+            or emitter['sha256'] != marker or not emitter['receipt_id']):
+        raise ValueError('missing independent board console emission for this challenge')
+    before, after = receipt['reader_before'], receipt['reader_after']
+    fields = ('uart_id', 'connection_id', 'pid', 'process_start_id', 'read_handles', 'package_sha256')
+    if (any(before[k] != after[k] for k in fields) or before['connection_id'] != row['connection_id']
+            or before['package_sha256'] != row['package_sha256'] or not before['uart_id'] or not before['process_start_id']
+            or type(before['pid']) is not int or before['pid'] <= 0
+            or any(type(r['read_handles']) is not int or r['read_handles'] != 1 for r in (before, after))):
+        raise ValueError('UART evidence must retain one reader for this package and connection')
+    hardware = physical_uart(row, before)
+    if hardware != physical_uart(row, after):
+        raise ValueError('physical serial device changed within the installation')
+    stamps = ('start_ns', 'download_verified_ns', 'installer_exited_ns', 'browser_armed_ns', 'mcp_armed_ns',
+              'issued_ns', 'browser_visible_ns', 'mcp_read_ns')
+    start, verified, installed, browser_armed, mcp_armed, issued, browser_time, mcp_time = [receipt[k] for k in stamps]
+    times = [receipt[k] for k in stamps] + [before['observed_ns'], after['observed_ns']]
+    if (not receipt.get('boot_id') or any(type(n) is not int or n < 0 for n in times)
+            or not start < verified < installed <= min(browser_armed, mcp_armed)
+            or not installed <= before['observed_ns'] <= issued
+            or not max(browser_armed, mcp_armed) <= issued <= min(browser_time, mcp_time)
+            or max(browser_time, mcp_time) > after['observed_ns']):
+        raise ValueError('both readers must be armed after installation and observe the challenge after emission')
+    browser, mcp = receipt['browser'], receipt['mcp']
+    expecting, mcp_arm = receipt['browser_expecting'], receipt['mcp_arm']
+    if (expecting.get('event') != 'expecting' or expecting.get('connection_id') != row['connection_id']
+            or expecting.get('off') != browser.get('armed_off') or mcp_arm.get('tool') != 'read_terminal'
+            or mcp_arm.get('off') != mcp.get('armed_off') or mcp_arm.get('sid') != 'serial'
+            or any(mcp_arm.get(k) != row[k] for k in ('key', 'serial', 'connection_id'))):
+        raise ValueError('initial live cursors must come from this browser and MCP serial session')
+    if (browser.get('source') != 'serial-sse-delta' or browser.get('renderer') != 'visible-xterm-dom'
+            or browser.get('event') != 'visible' or not CHROMIUM_VERSION.fullmatch(browser['browser'])):
+        raise ValueError('expected a visible Chromium terminal receipt for a live serial delta')
+    if (mcp.get('protocol') != 'streamable-http' or mcp.get('tool') != 'read_terminal'
+            or mcp.get('sid') != 'serial' or mcp.get('gap') is not False
+            or type(mcp.get('truncated_bytes')) is not int or mcp['truncated_bytes'] != 0):
+        raise ValueError('expected a contiguous Streamable HTTP read_terminal response')
+    for observed in (browser, mcp):
+        if any(observed.get(k) != row[k] for k in ('key', 'serial', 'connection_id')):
+            raise ValueError('live channel evidence belongs to another board or connection')
+        armed, begin, end, last = [observed[k] for k in ('armed_off', 'start_off', 'end_off', 'frame_end_off')]
+        if (observed['sha256'] != marker or any(type(n) is not int for n in (armed, begin, end, last))
+                or not 0 <= armed <= begin < end <= last or end - begin != len(raw)):
+            raise ValueError('live bytes must match this challenge in full after the armed cursor')
+    if (browser['start_off'] != mcp['start_off'] or browser['end_off'] != mcp['end_off']
+            or type(mcp['request_off']) is not int or not mcp['armed_off'] <= mcp['request_off'] <= mcp['start_off']):
+        raise ValueError('the MCP read and visible event must cover the same UART bytes')
     row.update(start_to_browser_live_s=(browser_time - start) / 1_000_000_000,
-               start_to_mcp_live_s=(mcp_time - start) / 1_000_000_000,
-               browser_version=browser)
-    return reader['uart_id'], offsets[0][1] - offsets[0][0]
+               start_to_mcp_live_s=(mcp_time - start) / 1_000_000_000, browser_version=browser['browser'])
+    # Use the same host clock for the full measurement. Installed and download stages
+    # from another run must not overstate or understate setup and collector startup.
+    stage = 'apt_s' if 'apt_s' in row else 'install_s'
+    for field, elapsed in (('download_and_verify_s', verified - start), (stage, installed - verified)):
+        measured = elapsed / 1_000_000_000
+        if field in row and not math.isclose(row[field], measured, rel_tol=0, abs_tol=.001):
+            raise ValueError('reported installation stages differ from observed timestamps')
+        row[field] = measured
+    return (before['uart_id'], *hardware[:2]), len(raw)
 
 
 def summarize(rows, baseline, candidate, *, require_browser=False, require_physical=False):
@@ -131,8 +186,8 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
             raise ValueError('total download differs from installer, payload and system package receipts')
         if any(row[field] != reference[field] for field in same_input):
             raise ValueError('machine, bandwidth, board or observed log line changed')
-        if any(row.get(field) != reference.get(field) for field in
-               ('install_profile', 'edition', 'dependency_state')):
+        profiles = ('edition', 'dependency_state') if require_physical else ('install_profile', 'edition', 'dependency_state')
+        if any(row.get(field) != reference.get(field) for field in profiles):
             raise ValueError('installer profile, edition or initial dependency state changed')
         if (any(not row[key] for key in ('image_id', 'serial', 'connection_id'))
                 or not SHA256.fullmatch(row['package_sha256'])):
@@ -140,6 +195,9 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
         if require_physical:
             if row.get('edition') not in ('internal', 'community'):
                 raise ValueError('physical samples must identify their release channel')
+            if (not row.get('dependency_state') or not row.get('install_profile')
+                    or 'os_downloaded_bytes' not in row or not row.get('key')):
+                raise ValueError('physical comparison needs the installer profile, dependency state and its download cost')
             live_readers.append(verify_live(row, markers))
             if live_readers[-1][0] != live_readers[0][0] or row['browser_version'] != reference['browser_version']:
                 raise ValueError('all physical samples must identify the same UART and Chromium version')
@@ -175,6 +233,8 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
     if rounds[0] != rounds[1] or not rounds[0] or any(len(group) != len(rounds[0]) for group in groups):
         raise ValueError('both packages need the same paired rounds, once each')
     for group in groups:
+        if require_physical and len({row['install_profile'] for row in group}) != 1:
+            raise ValueError('default installer profile changed between rounds of the same version')
         if len({(row['package_sha256'], row['downloaded_bytes'], row['total_downloaded_bytes']) for row in group}) != 1:
             raise ValueError('installer or dependency downloads changed during the comparison')
         if any(row.get('payload_downloads', {}) != group[0].get('payload_downloads', {}) for row in group):
@@ -197,6 +257,7 @@ def summarize(rows, baseline, candidate, *, require_browser=False, require_physi
                                                   for k in targets),
     }
     if require_physical:
+        report['stimulus'] = 'same fresh board console marker after both clients are ready'
         report['verified_output_bytes_per_sample'] = [length for _, length in live_readers]
     else:
         report['verified_output_bytes'] = reference['utf8_bytes']

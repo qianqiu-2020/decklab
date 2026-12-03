@@ -27,16 +27,32 @@ class FirstInstallComparisonTest(unittest.TestCase):
         for field in ('archive', 'anchor', 'utf8_bytes', 'web_and_mcp_line_sha256',
                       'start_to_web_archive_s', 'start_to_mcp_archive_s'):
             del row[field]
-        marker = hashlib.sha256(name.encode()).hexdigest()
+        challenge = 'DL-LIVE-' + hashlib.sha256(name.encode()).hexdigest()[:32]
+        marker = hashlib.sha256(challenge.encode()).hexdigest()
         reader = {'uart_id': 'example-uart-link', 'pid': 21, 'process_start_id': name,
-                  'connection_id': name, 'read_handles': 1}
-        evidence = {'line_sha256': marker, 'start_off': 20, 'end_off': 40}
+                  'connection_id': name, 'read_handles': 1, 'package_sha256': row['package_sha256'],
+                  'source': 'linux-proc-fd', 'sysfs_device': '/sys/devices/pci0/usb1/1-2/ttyUSB0',
+                  'tty': '/dev/ttyUSB0', 'rdev': '188:0', 'exclusive_flock': True}
+        evidence = dict(key='example-board', serial=row['serial'], connection_id=name, sha256=marker,
+                        armed_off=19, start_off=20, end_off=20 + len(challenge), frame_end_off=61)
         row.update(source_kind='physical-uart', edition='community', platform='linux-amd64', connection_id=name,
-                   live={'marker_sha256': marker, 'boot_id': 'example-boot', 'start_ns': 1_000_000_000,
-                         'issued_ns': 2_000_000_000, 'browser_visible_ns': int((1 + browser) * 1_000_000_000),
-                         'mcp_read_ns': int((1 + mcp) * 1_000_000_000), 'reader_before': reader,
-                         'reader_after': dict(reader), 'browser': dict(evidence, protocol='serial-sse', version='Chrome/123.0.0.0'),
-                         'mcp': dict(evidence, protocol='streamable-http')})
+                   key='example-board', dependency_state='cold', os_downloaded_bytes=0,
+                   install_profile='full' if name == 'old' else 'station',
+                   live=dict(marker=challenge, marker_sha256=marker, boot_id='example-boot', start_ns=1_000_000_000,
+                             download_verified_ns=1_100_000_000, installer_exited_ns=1_300_000_000,
+                             browser_armed_ns=1_600_000_000, mcp_armed_ns=1_500_000_000, issued_ns=2_000_000_000,
+                             browser_visible_ns=int((1 + browser)*1e9), mcp_read_ns=int((1 + mcp)*1e9),
+                             reader_before=dict(reader, observed_ns=1_600_000_000),
+                             reader_after=dict(reader, observed_ns=30_000_000_000),
+                             emitter=dict(source='board-console', serial=row['serial'], sha256=marker,
+                                          receipt_id='independent-output-' + name),
+                             browser_expecting=dict(event='expecting', connection_id=name, off=19),
+                             mcp_arm=dict(tool='read_terminal', key='example-board', sid='serial', serial=row['serial'],
+                                          connection_id=name, off=19),
+                             browser=dict(evidence, source='serial-sse-delta', renderer='visible-xterm-dom',
+                                          event='visible', browser='Chrome/123.0.0.0'),
+                             mcp=dict(evidence, protocol='streamable-http', tool='read_terminal', sid='serial',
+                                      request_off=19, gap=False, truncated_bytes=0)))
         return row
 
     def test_physical_gate_compares_actual_browser_mcp_and_all_downloads(self):
@@ -44,7 +60,7 @@ class FirstInstallComparisonTest(unittest.TestCase):
         new = self.physical_sample('new', 70, 14, 16)
         result = summarize([old, new], 'old', 'new', require_physical=True)
         self.assertEqual(result['source_kind'], 'physical-uart')
-        self.assertEqual(result['verified_output_bytes_per_sample'], [20, 20])
+        self.assertEqual(result['verified_output_bytes_per_sample'], [40, 40])
         self.assertEqual(result['metrics']['start_to_browser_live_s']['candidate'], 14)
         self.assertTrue(result['meets_30_percent_in_this_scenario'])
         new['live']['mcp_read_ns'] = 19_000_000_000
@@ -58,7 +74,7 @@ class FirstInstallComparisonTest(unittest.TestCase):
             lambda row: row.update(edition='internal'),
             lambda row: row['live'].update(marker_sha256=old['live']['marker_sha256']),
             lambda row: row['live'].update(issued_ns=0),
-            lambda row: row['live']['browser'].update(protocol='archive'),
+            lambda row: row['live']['browser'].update(source='archive'),
             lambda row: row['live']['mcp'].update(start_off=21),
             lambda row: row['live']['reader_after'].update(connection_id='fixture-replug'),
         ):
@@ -70,6 +86,50 @@ class FirstInstallComparisonTest(unittest.TestCase):
             new['live'][path]['read_handles'] = 2
         with self.assertRaisesRegex(ValueError, 'one reader'):
             summarize([old, new], 'old', 'new', require_physical=True)
+
+    def test_physical_gate_rejects_unobserved_install_sources_and_stale_cursors(self):
+        old = self.physical_sample('old', 100, 20, 25)
+        new = self.physical_sample('new', 70, 14, 16)
+        for changes in (
+            ('browser', {'armed_off': 21}), ('mcp', {'armed_off': 21}), ('mcp', {'request_off': 0}),
+            ('browser', {'serial': 'OTHER'}), ('browser', {'renderer': 'cached screenshot'}),
+            ('mcp', {'tool': 'read_archive_log'}), ('mcp', {'gap': True}), ('mcp', {'truncated_bytes': 2}),
+            ('mcp', {'frame_end_off': 22}), ('mcp', {'connection_id': 'old-connection'}),
+            ('browser', {'start_off': 4, 'end_off': 44}), ('reader_before', {'tty': '/dev/pts/0'}),
+            ('reader_before', {'sysfs_device': '/sys/devices/virtual/tty/pts/0'}),
+            ('reader_before', {'package_sha256': 'f'*64}), ('reader_after', {'observed_ns': 5_000_000_000}),
+            ('emitter', {'source': 'archive'}), ('emitter', {'serial': 'other'}),
+            ('mcp_arm', {'off': 0}), ('browser_expecting', {'off': 0}),
+            ('reader_before', {'exclusive_flock': False}), ('reader_after', {'rdev': '188:7'}),
+        ):
+            field, change = changes
+            with self.subTest(field=field, change=change):
+                bad = deepcopy(new)
+                bad['live'][field].update(change)
+                with self.assertRaises(ValueError):
+                    summarize([old, bad], 'old', 'new', require_physical=True)
+        for change in (dict(issued_ns=1_400_000_000), dict(installer_exited_ns=18_000_000_000)):
+            with self.subTest(change=change):
+                bad = deepcopy(new)
+                bad['live'].update(change)
+                with self.assertRaises(ValueError):
+                    summarize([old, bad], 'old', 'new', require_physical=True)
+
+    def test_windows_physical_com_uses_its_own_capture_evidence(self):
+        rows = [self.physical_sample('old', 100, 20, 25), self.physical_sample('new', 70, 14, 16)]
+        for row in rows:
+            row['platform'] = 'windows-amd64'
+            for name in ('reader_before', 'reader_after'):
+                reader = row['live'][name]
+                for k in ('rdev', 'tty', 'sysfs_device', 'exclusive_flock'):
+                    del reader[k]
+                reader.update(source='windows-com-handle', com_port='COM3', share_mode=0,
+                              pnp_instance_id=r'USB\VID_1234&PID_0001\EXAMPLE')
+        self.assertTrue(summarize(rows, 'old', 'new', require_physical=True)['meets_30_percent_in_this_scenario'])
+        for name in ('reader_before', 'reader_after'):
+            rows[1]['live'][name]['pnp_instance_id'] = r'ROOT\VIRTUALPORT\0001'
+        with self.assertRaises(ValueError):
+            summarize(rows, 'old', 'new', require_physical=True)
 
     def test_reports_installation_and_post_install_wait_separately_for_each_platform(self):
         for installer in ('install_s', 'apt_s'):
