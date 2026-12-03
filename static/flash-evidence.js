@@ -491,6 +491,44 @@
             },
         };
     }
+    function mountSelectors(byId, format) {
+        return {
+            showTargets(targets) {
+                render(h(Fragment, null, h('option', { value: '' }, '选择下载模式设备'), targets.map(target => h('option', { ...unlocalized, key: target.id, value: target.id }, target.label))), byId('fl-device'));
+            },
+            showDestinations(stores, inspected) {
+                render(h(Fragment, null, h('option', { value: '' }, inspected && stores.length > 1
+                    ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘'), stores.map(storage => {
+                    const id = storage.physical_device || storage.id, medium = diskMedia[id.split(':')[0]];
+                    const name = storage.label || storage.name || (medium ? medium + ' · ' + id : id);
+                    const pending = storage.capacity_verified !== false ? ''
+                        : storage.capacity_source ? translate('（GPT 声明，容量待核验）') : ' · 容量尚未独立核验';
+                    return h('option', { ...unlocalized, key: id, value: id, disabled: inspected && (!storage.size
+                            || storage.capacity_verified === false) }, name + ' · ' + format(storage.size || 0) + pending);
+                })), byId('fl-target-storage'));
+            },
+            showFastDisks(disks, usable, inspected, manual) {
+                const requireChoice = inspected && (disks.length !== 1 || !usable.length);
+                const manualSlots = [];
+                if (manual) {
+                    for (let slot = 0; slot < 4; slot++) {
+                        for (const [medium, name] of [['usb', translate('板载 USB 存储')], ['mmc', 'eMMC / SD']]) {
+                            const id = medium + ':' + slot;
+                            if (!disks.some(disk => disk.id === id))
+                                manualSlots.push(h('option', { key: id, value: id }, name + ' · ' + id));
+                        }
+                    }
+                }
+                render(h(Fragment, null, h('option', { value: 'auto', disabled: requireChoice }, '自动选择（仅在只有一块盘时）'), requireChoice ? h('option', { value: '' }, '请选择要覆盖的磁盘') : null, disks.map(disk => {
+                    const medium = disk.id.split(':')[0];
+                    return h('option', { key: disk.id, value: disk.id, disabled: !usable.includes(disk) }, (diskMedia[medium] || medium) + ' · ' + disk.id + ' · ' +
+                        (disk.size ? format(disk.size) : translate('未能读取容量')));
+                }), manual ? h('optgroup', { label: translate('手动槽位（尚未探测）') }, manualSlots) : null), byId('fl-fast-storage'));
+                render(translate(inspected ? usable.length ? '请确认要覆盖的磁盘。' : '未发现容量已核验的系统盘。'
+                    : '有多块盘时，先读取磁盘列表再选择。'), byId('fl-fast-disk-status'));
+            },
+        };
+    }
     const riskMessages = {
         'NOR 使用预备刷机环境的标准分区映射；映射仅在内存中建立，请核对分区偏移与板卡固件布局。': ['Firmware', '按加载器的临时映射定位 NOR 分区，请核对偏移。'],
         '本次不写分区表；擦除风险限定在所选 NOR 分区内。': ['Firmware', '仅擦除所选 NOR 分区。'],
@@ -701,5 +739,5 @@
             clearPayload(parent) { render(null, parent); },
         };
     }
-    Object.assign(global, { DeckLabFlashEvidence: { mount, mountReview, mountReadout } });
+    Object.assign(global, { DeckLabFlashEvidence: { mount, mountReview, mountReadout, mountSelectors } });
 })(window);

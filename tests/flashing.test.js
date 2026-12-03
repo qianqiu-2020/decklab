@@ -2843,7 +2843,7 @@ test('fast disk picker restores verified disks only for the same USB generation 
     assert.equal(h.requests.length,0, 'the picker does not trigger a hardware read on open');
     h.get('fl-fast-manual-disks').click();
     const manual = select.children[select.children.length-1];
-    assert.match(manual.label,/尚未探测/);
+    assert.match(manual.getAttribute('label'),/尚未探测/);
     assert.equal(manual.children[0].value,'usb:0');
     assert.equal(manual.children[1].value,'mmc:0');
     select.value = 'usb:0';

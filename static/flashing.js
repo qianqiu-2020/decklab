@@ -5,6 +5,7 @@
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
     var readout = global.DeckLabFlashEvidence.mountReadout($, format);
+    var selectors = global.DeckLabFlashEvidence.mountSelectors($, format);
     var evidence = global.DeckLabFlashEvidence.mount({
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
       hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
@@ -1637,18 +1638,7 @@
       var signature = JSON.stringify([!!inventory, stores]);
       if (select.dataset.signature !== signature) {
         select.dataset.signature = signature;
-        select.textContent = '';
-        var prompt = inventory && stores.length > 1 ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘';
-        text('option', prompt, select).value = '';
-        stores.forEach(function (storage) {
-          var value = storage.physical_device || storage.id;
-          var medium = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'}[value.split(':')[0]];
-          var name = storage.label || storage.name || (medium ? medium + ' · ' + value : value);
-          var option = text('option', name + ' · ' + format(storage.size)
-            + (storage.capacity_verified === false ? storage.capacity_source ? translate('（GPT 声明，容量待核验）') : ' · 容量尚未独立核验' : ''), select);
-          option.value = value; option.dataset.i18nIgnore = '';
-          option.disabled = !!inventory && (!storage.size || storage.capacity_verified === false);
-        });
+        selectors.showDestinations(stores, !!inventory);
       }
       var desired = currentNOROnly() || sourceInspection && !actual ? '' : previous || (inventory && board?.recoveryStorage)
         || (inventory && stores.length === 1 ? stores[0].id : !inventory && actual ? actual.physical_device : '');
@@ -1815,17 +1805,12 @@
         target.present === false ? translate('设备未连接，原任务待处理') : ''].filter(Boolean).join(' · ');
     }
     function renderDiscovered() {
-      var select = $('fl-device'); select.textContent = '';
-      text('option', '选择下载模式设备', select).value = '';
-      discovered.forEach(function (target) {
-        if (pageBoard && !manualFlashTarget(target)) return;
-        var option = text('option', targetName(target, true), select);
-        option.value = target.target_id || target.id; option.dataset.i18nIgnore = '';
-      });
-      if (board && board.target_id && !discovered.some(function (target) { return (target.target_id || target.id) === board.target_id; })) {
-        var current = text('option', targetName(board, true), select); current.value = board.target_id; current.dataset.i18nIgnore = '';
-      }
-      select.value = board && board.target_id || '';
+      var targets = discovered.filter(target => !pageBoard || manualFlashTarget(target))
+        .map(target => ({id:target.target_id || target.id, label:targetName(target, true)}));
+      if (board?.target_id && !discovered.some(target => (target.target_id || target.id) === board.target_id))
+        targets.push({id:board.target_id, label:targetName(board, true)});
+      selectors.showTargets(targets);
+      $('fl-device').value = board?.target_id || '';
     }
     function manualFlashTarget(target) {
       var link = target.console_link || {};
@@ -1834,40 +1819,17 @@
         && (!serial || !pageBoard.serial || serial === pageBoard.serial);
     }
     function setFastDisks(inventory, previouslySelected) {
-      var select = $('fl-fast-storage'); select.textContent = '';
+      var select = $('fl-fast-storage');
       var disks = inventory && inventory.storages || [];
       var manual = streamDiskSupported('usb:0') && board?.fastManualDisks === true;
       var usable = disks.filter(function (disk) { return disk.capacity_verified === true && disk.size > 0 && streamDiskSupported(disk.id); });
-      var auto = text('option', '自动选择（仅在只有一块盘时）', select);
-      auto.value = 'auto'; auto.disabled = !!inventory && (disks.length !== 1 || !usable.length);
-      if (auto.disabled) text('option', '请选择要覆盖的磁盘', select).value = '';
-      disks.forEach(function (disk) {
-        var names = {nvme:'SSD / NVMe',scsi:'UFS / SCSI',mmc:'eMMC / SD',usb:'USB'};
-        var option = text('option', names[disk.id.split(':')[0]] + ' · ' + disk.id + ' · '
-          + (disk.size ? format(disk.size) : translate('未能读取容量')), select);
-        option.value = disk.id; option.disabled = !usable.includes(disk);
-      });
-      // The board-side USB host is only started on an explicit USB target.
-      // The executor refreshes the selected index and its geometry before writing.
-      if (manual) {
-        var group = document.createElement('optgroup');
-        group.label = translate('手动槽位（尚未探测）');
-        select.appendChild(group);
-        for (var slot = 0; slot < 4; slot++) {
-          var usb = 'usb:' + slot, mmc = 'mmc:' + slot;
-          if (!disks.some(disk => disk.id === usb))
-            text('option', translate('板载 USB 存储') + ' · ' + usb, group).value = usb;
-          if (!disks.some(disk => disk.id === mmc))
-            text('option', 'eMMC / SD · ' + mmc, group).value = mmc;
-        }
-      }
+      // The executor must still probe a manually specified USB slot before writing.
+      selectors.showFastDisks(disks, usable, !!inventory, manual);
       select.value = !inventory || usable.length === 1 && disks.length === 1 ? 'auto' : '';
       if (inventory && !usable.length) select.value = '';
       if (usable.some(disk => disk.id === previouslySelected)) select.value = previouslySelected;
       if (manual && /^(usb|mmc):[0-3]$/.test(previouslySelected || '') && !disks.some(disk => disk.id === previouslySelected))
         select.value = previouslySelected;
-      $('fl-fast-disk-status').textContent = inventory ? translate(usable.length ? '请确认要覆盖的磁盘。' : '未发现容量已核验的系统盘。')
-        : translate('有多块盘时，先读取磁盘列表再选择。');
     }
     async function loadHistory(selected, seq, existing, fresh) {
       if (existing) {
