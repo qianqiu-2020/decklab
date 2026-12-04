@@ -232,6 +232,8 @@ def candidate_assets(path, version):
     report = json.loads(path.read_text(encoding='utf-8'))
     if report['schema'] != 1 or report['version'] != version:
         raise ValueError('Candidate report does not match the requested version')
+    if report.get('application_matches') is not True:
+        raise ValueError('Candidate report must confirm both editions match the public source')
     required = {'linux', 'windows', 'center', *COMPONENTS}
     for edition in ('community', 'internal'):
         names = set(report['assets'][edition])

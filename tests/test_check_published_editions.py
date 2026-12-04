@@ -142,7 +142,8 @@ class PublishedEditionTests(unittest.TestCase):
             assets['internal'][OFFLINE_ASSETS['manifest']] = {'sha256': 'c' * 64}
 
             def read_candidates():
-                path.write_text(json.dumps({'schema': 1, 'version': self.version, 'assets': assets}))
+                path.write_text(json.dumps({'schema': 1, 'version': self.version, 'application_matches': True,
+                                            'assets': assets}))
                 return candidate_assets(path, self.version)
 
             self.assertEqual(read_candidates(), assets)
@@ -190,11 +191,26 @@ class PublishedEditionTests(unittest.TestCase):
     def test_paired_candidate_version_and_full_asset_set_required(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'report.json'
-            path.write_text(json.dumps({'schema': 1, 'version': self.version, 'assets': {'community': {}, 'internal': {}}}))
+            path.write_text(json.dumps({'schema': 1, 'version': self.version, 'application_matches': True,
+                                        'assets': {'community': {}, 'internal': {}}}))
             with self.assertRaisesRegex(ValueError, 'complete distributions'):
                 candidate_assets(path, self.version)
             with self.assertRaisesRegex(ValueError, 'requested version'):
                 candidate_assets(path, '2.0.0')
+
+    def test_candidate_with_matching_assets_must_pass_public_source_comparison(self):
+        assets = {role: {} for role in ('linux', 'windows', 'center', 'linux-station', 'linux-desktop',
+                                        'windows-station', 'windows-desktop')}
+        report = {'schema': 1, 'version': self.version, 'assets': {'community': assets, 'internal': assets}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            for comparison in ({}, {'application_matches': False}, {'application_matches': 1}):
+                with self.subTest(comparison=comparison):
+                    path.write_text(json.dumps({**report, **comparison}))
+                    with self.assertRaisesRegex(ValueError, 'match the public source'):
+                        candidate_assets(path, self.version)
+            path.write_text(json.dumps({**report, 'application_matches': True}))
+            self.assertEqual(candidate_assets(path, self.version), report['assets'])
 
     def test_only_the_explicit_installation_supplies_the_internal_ca(self):
         with tempfile.TemporaryDirectory() as tmp:
