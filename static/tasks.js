@@ -50,6 +50,7 @@ const deckLabTasks = (function (browser) {
         'sending-board-control': '交付控制请求', 'board-controller-acknowledged': '收到控制器回执',
         'board-control-finished': '控制请求结束', 'recording-existing-usb-targets': '记录操作前的 USB 设备',
         'checking-usb-identity': '等待新 USB 连接并核对串口关联', 'reading-board-serial': '读取板载序列号',
+        'slot-usb-observation-stopped': '已结束 USB 匹配',
         'board-usb-identity-verified': '已核对板卡的 USB 和串口',
         'board-test-round': '正在执行用例轮次', 'board-test-completed': '用例轮次已结束' };
     function phaseLabel(phase) { return lookup(stages, phase); }

@@ -108,10 +108,11 @@ const deckLabBoardControl = (function (browser) {
             }
         }
         function bind(view) {
-            if (!view?.connectionId || scope(options.getView()) !== scope(view) || !owner())
+            const currentView = options.getView();
+            if (!view?.connectionId || scope(currentView) !== scope(view) || !owner())
                 return;
             const details = options.openTaskDetails;
-            global.DeckLabControlSlots.open(view.serial, view.serial ? null : { key: view.key, connection_id: view.connectionId }, details ? id => details(null, id) : null);
+            global.DeckLabControlSlots.open(view.serial, view.serial ? null : { key: view.key, connection_id: view.connectionId }, details ? id => details(null, id) : null, currentView?.uart);
         }
         async function submit(selection, action) {
             const { view, capability } = selection;

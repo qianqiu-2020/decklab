@@ -9,7 +9,7 @@ const deckLabBoardControl = (function (browser: Window) {
     {action:'power-off', label:'断电', icon:'power-off'},
   ] as const;
   type Action = typeof buttons[number]['action'];
-  interface View {key: string; serial?: string; connectionId?: string}
+  interface View {key: string; serial?: string; connectionId?: string; uart?: string}
   interface Wiring {name: string; number: number; revision?: string}
   interface Management {
     provider: string;
@@ -46,7 +46,7 @@ const deckLabBoardControl = (function (browser: Window) {
   const global = browser as Window & {
     DeckLabTasks: {createClient(fetch: typeof browser.fetch): Client};
     DeckLabControlSlots: {open(serial?: string, pending?: {key: string; connection_id: string} | null,
-      details?: ((id: string) => void) | null): void};
+      details?: ((id: string) => void) | null, targetPort?: string): void};
   };
   const {h, Fragment, render} = global.preact;
 
@@ -153,10 +153,11 @@ const deckLabBoardControl = (function (browser: Window) {
       }
     }
     function bind(view: View | null) {
-      if (!view?.connectionId || scope(options.getView()) !== scope(view) || !owner()) return;
+      const currentView = options.getView();
+      if (!view?.connectionId || scope(currentView) !== scope(view) || !owner()) return;
       const details = options.openTaskDetails;
       global.DeckLabControlSlots.open(view.serial, view.serial ? null : {key:view.key, connection_id:view.connectionId},
-        details ? id => details(null, id) : null);
+        details ? id => details(null, id) : null, currentView?.uart);
     }
     async function submit(selection: Selection, action: Action) {
       const {view, capability} = selection;

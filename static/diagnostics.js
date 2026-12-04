@@ -54,12 +54,13 @@ const deckLabDiagnostics = (function (global) {
         anchor.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-    function TaskReportActions({ task, report, copyText, loadSerial, recoverSerial }) {
+    function TaskReportActions({ task, report, copyText, loadSerial, recoverTask }) {
         const log = report.windowLog;
         const raw = log?.data;
         return h(Fragment, null, h('div', { className: 'ft-actions' }, h('button', { type: 'button', onClick: () => copyText(task.summary) }, '复制脱敏摘要'), task.serialUrl ? h('button', { type: 'button', disabled: report.readingWindow || !!log,
             onClick: () => loadSerial(report) }, '查看任务时段串口') : null, raw ? h('button', { type: 'button', onClick: () => downloadSerial(task.id, raw) }, '下载串口片段') : null, task.recovery ? h('button', { type: 'button', disabled: task.recovery.submitted,
-            onClick: () => recoverSerial(report) }, '确认停止并释放板卡') : null), log ? h(Fragment, null, h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
+            onClick: () => recoverTask(report) }, task.recovery.kind === 'serial-rescue'
+            ? '确认停止并释放板卡' : '确认停止并释放控制槽位') : null), log ? h(Fragment, null, h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
             .filter(Boolean).join(' · ')), h('pre', { className: 'diagnostics-serial', 'data-i18n-ignore': '' }, raw || translate('这个时段没有可用串口归档'))) : null);
     }
     function ReportContent(props) {
@@ -223,7 +224,9 @@ const deckLabDiagnostics = (function (global) {
             const result = t.result || {}, dl = result.download || {}, artifact = result.artifact || {};
             const confirmation = result.recovery_confirmation;
             const updated = t.updated;
-            const canRecover = t.kind === 'serial-rescue' && t.outcome === 'unknown' && result.cleanup_confirmed === false
+            const slotIdentification = t.kind === 'hardware-enter-download' && !!t.flash?.slot_control;
+            const serialRescue = t.kind === 'serial-rescue' && t.outcome === 'unknown';
+            const canRecover = (slotIdentification || serialRescue) && result.cleanup_confirmed === false
                 && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
                 && updated != null && Number.isFinite(updated) && options.canRecover();
             if (t.kind === 'serial-rescue') {
@@ -267,15 +270,15 @@ const deckLabDiagnostics = (function (global) {
             ].join('\n');
             const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
                 + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
-            return { sections, task: { id, summary, serialUrl, recovery: canRecover ? { updated } : undefined } };
+            return { sections, task: { id, summary, serialUrl, recovery: canRecover ? { updated, kind: t.kind } : undefined } };
         }
         function current(state) {
             return active === state && dialog.open && (!state.context || options.isCurrent(state.context));
         }
         function renderBody() {
-            render(report ? h(ReportContent, { report, copyText: options.copyText, loadSerial, recoverSerial }) : null, body);
+            render(report ? h(ReportContent, { report, copyText: options.copyText, loadSerial, recoverTask }) : null, body);
         }
-        async function recoverSerial(view) {
+        async function recoverTask(view) {
             const state = active, task = view.task, recovery = task?.recovery;
             if (!state || !task || !recovery || recovery.submitted || refreshButton.disabled || !options.canRecover()
                 || !current(state) || report !== view)
@@ -296,7 +299,7 @@ const deckLabDiagnostics = (function (global) {
                 });
                 if (!latest())
                     return;
-                if (receipt?.id !== task.id || receipt.kind !== 'serial-rescue'
+                if (receipt?.id !== task.id || receipt.kind !== recovery.kind
                     || receipt.result?.recovery_confirmation?.confirmed_stopped !== true) {
                     throw new Error(translate('任务响应与请求不匹配'));
                 }

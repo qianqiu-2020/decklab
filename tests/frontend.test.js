@@ -364,6 +364,10 @@ function harness(options = {}) {
     const bootCompare = fs.readFileSync(path.join(__dirname, '..', 'static', 'boot-compare.js'), 'utf8');
     vm.runInNewContext(bootCompare, sandbox);
   }
+  if (options.wiring) {
+    sandbox.dispatchEvent = () => {};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/control-slots.js'), 'utf8'), sandbox);
+  }
   if (options.transfer) vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static', 'file-transfer.js'), 'utf8'), sandbox);
   if (options.agent) {
     get('device-agent').hidden = get('device-agent-history').hidden = get('device-agent-restricted').hidden = true;
@@ -388,7 +392,7 @@ function harness(options = {}) {
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     clientId: sandbox.DeckLabUI.clientId, transfer: sandbox.DeckLabFileTransfer,
-    agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare, taskOptions, flashCalls };
+    wiring: sandbox.DeckLabControlSlots, agent: sandbox.DeckLabDeviceAgent, bootCompare: sandbox.DeckLabBootCompare, taskOptions, flashCalls };
 }
 
 async function drain() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
@@ -5003,6 +5007,77 @@ async function rescueDetails(task, options = {}) {
     .find(child => child.textContent === '确认停止并释放板卡');
   return {h, row, body, recovery};
 }
+
+test('slot identification recovery releases only the exact reviewed hardware task', async () => {
+  const task = {id:'3'.repeat(24), kind:'hardware-enter-download', state:'failed', outcome:'acknowledged',
+    updated:1700000000, flash:{slot_control:{slot_number:0}}, result:{cleanup_confirmed:false}};
+  const reason = '原识别任务和读端均已停止';
+  const {h, body} = await rescueDetails(task, {confirm:true, prompt:() => reason});
+  const recovery = () => body.children.find(child => child.className === 'ft-actions').children
+    .find(child => child.textContent === '确认停止并释放控制槽位');
+  recovery().click();
+  const post = h.take('/api/task-recovery');
+  assert.deepEqual(post.body, {id:task.id, expected_updated:task.updated, process_stopped_confirmed:true,
+    reason, client_id:h.clientId});
+  post.resolve({ok:true, task:{...task, result:{...task.result, recovery_confirmation:{confirmed_stopped:true}}}});
+  await drain();
+  assert.equal(recovery(), undefined);
+  assert.match(h.get('diagnostics-status').textContent, /原任务结果保持不变/);
+  const {body:notOnboarding} = await rescueDetails({...task, flash:undefined}, {confirm:true});
+  assert.doesNotMatch(notOnboarding.textContent, /确认停止并释放控制槽位/);
+});
+
+test('wiring scopes tokens to the chosen controller and opens the task blocking a slot', async () => {
+  const h = harness({wiring:true, confirm:true});
+  const origin = 'https://ha.example.test', revision = 'fixture-revision';
+  const controller = (id, credential_saved) => ({id, origin, name:'Controller '+id, area:'Desk', credential_saved});
+  const controllers = [controller('A', false), controller('B', true)];
+  const scan = (id, ...slots) => ({origin, scan:id, controllers, slots});
+  const row = (id, number) => ({key:id+'/'+number, name:'Controller '+id, area:'Desk',
+    entities:{'enter-download':'button.fixture'}, present:true, serial:'', allow_agent:false});
+  const blocking = 'f'.repeat(24), details = [];
+  void h.wiring.open(null, {key:'fixture-key', connection_id:'fixture-uart'}, id => details.push(id), 'COM13');
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  request('list').resolve({revision, connections:[origin], controllers, boards:[], bindings:[]});
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  assert.match(dialog.textContent, /COM13.*串口接的是目标板/);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const select = () => children(dialog).find(node => node.tagName === 'select');
+  const token = () => children(dialog).find(node => node.tagName === 'input' && node.getAttribute('type') === 'password');
+  token().value = 'fixture-token-a'; token().emit('input');
+  button('检测控制器').click();
+  const preview = request('discover');
+  assert.deepEqual([preview.body.controller, preview.body.token], ['', 'fixture-token-a']);
+  preview.resolve(scan(''));
+  await drain();
+  assert.ok(button('保存接线').disabled, 'preview cannot be saved');
+  select().value = 'A'; select().emit('change');
+  const first = request('discover');
+  assert.deepEqual([first.body.controller, first.body.token], ['A', 'fixture-token-a']);
+  first.resolve(scan('scope-a', row('A',1)));
+  await drain();
+  assert.match(dialog.textContent, /槽位 1/);
+  select().value = 'B'; select().emit('change');
+  const second = request('discover');
+  assert.deepEqual([second.body.controller, second.body.token], ['B', '']);
+  assert.equal(token().value, '');
+  second.resolve(scan('scope-b', row('B',2)));
+  await drain();
+  assert.doesNotMatch(dialog.textContent, /槽位 1/);
+  button('进入下载模式并识别').click();
+  const start = request('identify-slot');
+  assert.deepEqual([start.body.scan, start.body.slot, start.body.key, start.body.connection_id],
+    ['scope-b', 'B/2', 'fixture-key', 'fixture-uart']);
+  assert.match(h.dialogs.at(-1).text, /目标板串口：COM13/);
+  start.resolve({error:'原槽位任务仍占用', blocking_task_id:blocking}, 423);
+  await drain();
+  assert.match(dialog.textContent, /原槽位任务仍占用/);
+  button('任务详情').click();
+  assert.deepEqual(details, [blocking]);
+  assert.equal(h.requests.filter(req => req.body?.action === 'identify-slot').length, 1);
+});
 
 test('authorized serial rescue diagnostics release only the reviewed task and display the saved acknowledgment', async () => {
   let confirmed = false, reason = '  ';

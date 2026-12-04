@@ -102,6 +102,7 @@ const deckLabDiagnostics = (function (global: Window) {
     progress?: {phase?: string; done?: number; total?: number; stages?: {phase: string; at_ms: number; endpoint?: string}[]};
     targets?: {resolved_serial?: string; serial?: string; connection_id?: string}[];
     flash_targets?: {target_id?: string; generation?: string}[];
+    flash?: {slot_control?: object};
     result?: {
       code?: string;
       artifact?: {name?: string; size?: number; sha256?: string};
@@ -125,7 +126,7 @@ const deckLabDiagnostics = (function (global: Window) {
     id: string;
     summary: string;
     serialUrl?: string;
-    recovery?: {updated: number; submitted?: boolean};
+    recovery?: {updated: number; kind: string; submitted?: boolean};
   }
   interface Report {
     sections: Section[];
@@ -152,7 +153,7 @@ const deckLabDiagnostics = (function (global: Window) {
     report: Report;
     copyText: DiagnosticsOptions['copyText'];
     loadSerial: (report: Report) => void;
-    recoverSerial: (report: Report) => void;
+    recoverTask: (report: Report) => void;
   }
 
   const taskStates = {queued:'等待执行', running:'执行中', completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'};
@@ -215,7 +216,7 @@ const deckLabDiagnostics = (function (global: Window) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function TaskReportActions({task, report, copyText, loadSerial, recoverSerial}: ReportProps & {task: TaskActions}) {
+  function TaskReportActions({task, report, copyText, loadSerial, recoverTask}: ReportProps & {task: TaskActions}) {
     const log = report.windowLog;
     const raw = log?.data;
     return h(Fragment, null,
@@ -225,7 +226,8 @@ const deckLabDiagnostics = (function (global: Window) {
           onClick: () => loadSerial(report)}, '查看任务时段串口') : null,
         raw ? h('button', {type:'button', onClick: () => downloadSerial(task.id, raw)}, '下载串口片段') : null,
         task.recovery ? h('button', {type:'button', disabled:task.recovery.submitted,
-          onClick: () => recoverSerial(report)}, '确认停止并释放板卡') : null),
+          onClick: () => recoverTask(report)}, task.recovery.kind === 'serial-rescue'
+            ? '确认停止并释放板卡' : '确认停止并释放控制槽位') : null),
       log ? h(Fragment, null,
         h('p', null, [time(log.from), time(log.to), log.limited ? translate('只显示可读取的末段日志') : '']
           .filter(Boolean).join(' · ')),
@@ -404,7 +406,9 @@ const deckLabDiagnostics = (function (global: Window) {
       const result = t.result || {}, dl = result.download || {}, artifact = result.artifact || {};
       const confirmation = result.recovery_confirmation;
       const updated = t.updated;
-      const canRecover = t.kind === 'serial-rescue' && t.outcome === 'unknown' && result.cleanup_confirmed === false
+      const slotIdentification = t.kind === 'hardware-enter-download' && !!t.flash?.slot_control;
+      const serialRescue = t.kind === 'serial-rescue' && t.outcome === 'unknown';
+      const canRecover = (slotIdentification || serialRescue) && result.cleanup_confirmed === false
         && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
         && updated != null && Number.isFinite(updated) && options.canRecover();
       if (t.kind === 'serial-rescue') {
@@ -448,7 +452,7 @@ const deckLabDiagnostics = (function (global: Window) {
       ].join('\n');
       const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
         + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
-      return {sections, task:{id, summary, serialUrl, recovery:canRecover ? {updated} : undefined}};
+      return {sections, task:{id, summary, serialUrl, recovery:canRecover ? {updated, kind:t.kind} : undefined}};
     }
 
     function current(state: OpenReport): boolean {
@@ -456,10 +460,10 @@ const deckLabDiagnostics = (function (global: Window) {
     }
 
     function renderBody() {
-      render(report ? h(ReportContent, {report, copyText:options.copyText, loadSerial, recoverSerial}) : null, body);
+      render(report ? h(ReportContent, {report, copyText:options.copyText, loadSerial, recoverTask}) : null, body);
     }
 
-    async function recoverSerial(view: Report) {
+    async function recoverTask(view: Report) {
       const state = active, task = view.task, recovery = task?.recovery;
       if (!state || !task || !recovery || recovery.submitted || refreshButton.disabled || !options.canRecover()
           || !current(state) || report !== view) return;
@@ -476,7 +480,7 @@ const deckLabDiagnostics = (function (global: Window) {
           id:task.id, expected_updated:recovery.updated, process_stopped_confirmed:true, reason,
         });
         if (!latest()) return;
-        if (receipt?.id !== task.id || receipt.kind !== 'serial-rescue'
+        if (receipt?.id !== task.id || receipt.kind !== recovery.kind
             || receipt.result?.recovery_confirmation?.confirmed_stopped !== true) {
           throw new Error(translate('任务响应与请求不匹配'));
         }

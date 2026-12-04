@@ -19,9 +19,7 @@
                 groups.set(id, []);
             groups.get(id)?.push(row);
         }
-        return [...groups]
-            .sort(([, left], [, right]) => (left[0].area + left[0].name).localeCompare(right[0].area + right[0].name))
-            .map(([id, slots]) => ({ id, rows: slots, label: [slots[0].area, slots[0].name].filter(Boolean).join(' · ') }));
+        return [...groups].map(([id, slots]) => ({ id, rows: slots }));
     }
     function slotCaption(row, inventory) {
         if (row.suspended)
@@ -32,10 +30,13 @@
     }
     function SlotSource({ state, actions }) {
         const origins = state.inventory?.connections || [];
+        const controller = state.controllers.find(item => item.id === state.controller);
         return h('fieldset', { className: 'wiring-source', disabled: !state.inventory }, h('label', { className: 'ft-field' }, 'Home Assistant 地址', h('input', { type: 'url', placeholder: 'https://ha.example.com', list: 'wiring-origins', value: state.origin,
-            onInput: event => actions.origin(event.currentTarget.value) })), h('datalist', { id: 'wiring-origins' }, origins.map(value => h('option', { key: value, value }, value))), h('label', { className: 'ft-field' }, '访问令牌', h('input', { type: 'password', autocomplete: 'off', value: state.token,
-            placeholder: origins.includes(state.origin.trim()) ? '已保存，留空沿用' : '首次连接时填写',
-            onInput: event => actions.token(event.currentTarget.value) })), h('button', { type: 'button', onClick: () => actions.scan('discover') }, '检测槽位'), h('button', { type: 'button', onClick: () => actions.scan('saved') }, '查看已存接线'));
+            onChange: event => actions.origin(event.currentTarget.value) })), h('datalist', { id: 'wiring-origins' }, origins.map(value => h('option', { key: value, value }, value))), h('label', { className: 'ft-field' }, '板卡控制器', h('select', { value: state.controller, disabled: !state.controllers.length,
+            onChange: (event) => actions.controller(event.currentTarget.value) }, h('option', { value: '' }, state.controllers.length ? '请选择控制器' : '检测后选择控制器'), state.controllers.map(item => h('option', { key: item.id, value: item.id, 'data-i18n-ignore': '' }, [item.area, item.name || item.id].filter(Boolean).join(' · '))))), h('label', { className: 'ft-field' }, controller ? '此控制器的访问令牌' : '用于检测的访问令牌', h('input', { type: 'password', autocomplete: 'new-password', value: state.token,
+            placeholder: controller?.credential_saved ? '已保存，留空沿用' : '填写此控制器所属账号的令牌',
+            onInput: event => actions.token(event.currentTarget.value) })), h('button', { type: 'button', onClick: () => actions.scan('discover') }, controller ? '读取槽位' : '检测控制器'), h('button', { type: 'button', disabled: !state.controller || !!state.token || !origins.includes(state.origin),
+            onClick: () => actions.scan('saved') }, '查看已存接线'), !controller && state.controllers.length ? h('small', { className: 'wiring-source-help' }, '请选择要绑定的控制器。Home Assistant 单独校验每次控制操作的权限。') : null);
     }
     function SlotRow({ row, inventory, state, actions, unrecognized }) {
         const delta = state.changes.get(row.key);
@@ -80,16 +81,15 @@
         if (!groups || !inventory)
             return null;
         if (!groups.length)
-            return h('p', null, '未发现板控槽位');
+            return state.controller ? h('p', null, '未发现板控槽位') : null;
         const rows = groups.find(group => group.id === state.controller)?.rows || [];
         const showHandoff = handoff && confirmingHandoff(state) && rows.includes(handoff);
-        return h(Fragment, null, h('select', { 'aria-label': '控制器', value: state.controller,
-            onChange: (event) => actions.controller(event.currentTarget.value) }, groups.map(group => h('option', { key: group.id, value: group.id, 'data-i18n-ignore': '' }, group.label))), state.serial || unrecognized ? null : h('label', { className: 'ft-field' }, '查找板卡', h('input', { type: 'search', placeholder: '标签、序列号、串口或刷机 USB',
+        return h(Fragment, null, state.serial || unrecognized ? null : h('label', { className: 'ft-field' }, '查找板卡', h('input', { type: 'search', placeholder: '标签、序列号、串口或刷机 USB',
             onInput: event => actions.filter(event.currentTarget.value) })), h('div', null, showHandoff ? h('p', { className: 'wiring-handoff' }, '已选槽位 ' + number(handoff) + '。请核对新板接在同一控制槽位。', h('small', { 'data-i18n-ignore': '' }, handoff.serial + ' → ' + state.serial)) : null, rows.map(row => h(SlotRow, { key: row.key, row, inventory, state, actions, unrecognized }))));
     }
-    function WiringDialog({ title, state, actions, unrecognized }) {
+    function WiringDialog({ title, state, actions, unrecognized, targetPort }) {
         const taskId = state.details, details = actions.details;
-        return h(Fragment, null, h('div', { className: 'agent-share-head' }, h('strong', { id: 'wiring-title' }, title), h('button', { type: 'button', onClick: actions.close }, '关闭')), h('div', { className: 'wiring-body', inert: state.busy }, unrecognized ? h('p', null, '确认串口、刷机 USB 和控制线都接到同一块板，然后选择接线槽位。DeckLab 会让该槽位进入下载模式并读取序列号。') : null, h(SlotSource, { state, actions }), h('div', null, h(SlotInventory, { state, actions, unrecognized }))), h('div', { className: 'ft-actions wiring-footer' }, h('span', { role: 'status' }, state.status, taskId && details ? h('button', { type: 'button', onClick: () => details(taskId) }, '任务详情') : null), h('button', { type: 'button', className: 'pri', disabled: state.busy || !state.scanId || (unrecognized && !state.serial),
+        return h(Fragment, null, h('div', { className: 'agent-share-head' }, h('strong', { id: 'wiring-title' }, title), h('button', { type: 'button', onClick: actions.close }, '关闭')), h('div', { className: 'wiring-body', inert: state.busy }, unrecognized ? h('p', null, targetPort ? h('strong', { 'data-i18n-ignore': '' }, targetPort + ' · ') : null, '请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。') : null, h(SlotSource, { state, actions }), h('div', null, h(SlotInventory, { state, actions, unrecognized }))), h('div', { className: 'ft-actions wiring-footer' }, h('span', { role: 'status' }, state.status, taskId && details ? h('button', { type: 'button', onClick: () => details(taskId) }, '任务详情') : null), h('button', { type: 'button', className: 'pri', disabled: state.busy || !state.scanId || (unrecognized && !state.serial),
             onClick: actions.save }, confirmingHandoff(state) ? '确认换板接线' : '保存接线')));
     }
     function errorText(error) {
@@ -99,11 +99,14 @@
         const response = await global.DeckLabUI.fetch('/api/control-slots', { method: 'POST',
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
         const result = await response.json();
-        if (!response.ok)
-            throw Object.assign(new Error(result.error || '工位请求失败'), { status: response.status });
+        if (!response.ok) {
+            throw Object.assign(new Error(result.error || '工位请求失败'), {
+                status: response.status, blockingTask: result.blocking_task_id,
+            });
+        }
         return result;
     }
-    async function open(serial, unrecognized, openTaskDetails) {
+    async function open(serial, unrecognized, openTaskDetails, targetPort) {
         if (active)
             return;
         const dialog = document.createElement('dialog');
@@ -113,7 +116,7 @@
         document.body.appendChild(dialog);
         const title = serial ? '绑定控制槽位 · ' + serial : '工位接线';
         const state = { inventory: null, serial: serial || '', origin: '', token: '', scanId: '',
-            groups: null, changes: new Map(), controller: '', query: '', handoff: null, busy: false, status: '' };
+            groups: null, changes: new Map(), controller: '', controllers: [], query: '', handoff: null, busy: false, status: '' };
         let sequence = 0;
         const present = () => active === dialog && dialog.open;
         const allRows = () => state.groups?.flatMap(group => group.rows) || [];
@@ -156,9 +159,16 @@
             state.status = '正在读取接线…';
             draw();
             try {
-                const result = await api({ action, revision: state.inventory.revision, origin: state.origin.trim(), token: state.token });
+                const result = await api({ action, revision: state.inventory.revision, origin: state.origin.trim(),
+                    token: state.token, controller: state.controller });
                 if (!present() || generation !== sequence)
                     return;
+                state.origin = result.origin;
+                const controllers = new Map(state.controllers.map(item => [item.id, item]));
+                // A scoped response can contain just the selected controller.
+                for (const item of result.controllers)
+                    controllers.set(item.id, item);
+                state.controllers = [...controllers.values()].sort((left, right) => (left.area + left.name).localeCompare(right.area + right.name));
                 state.groups = groupSlots(result.slots);
                 state.scanId = result.scan;
                 const handoff = state.inventory.handoff;
@@ -166,11 +176,6 @@
                     ? result.slots.find(row => row.key === handoff.key && row.present && row.suspended) || null : null;
                 if (state.handoff)
                     bind(state.handoff);
-                const own = state.handoff || result.slots.find(row => state.serial && row.serial === state.serial)
-                    || result.slots.find(row => row.serial);
-                if (!state.groups.some(group => group.id === state.controller)) {
-                    state.controller = own ? controllerId(own) : state.groups[0]?.id || '';
-                }
                 updateDraft();
             }
             catch (error) {
@@ -186,7 +191,9 @@
             if (!present() || state.busy || !state.inventory || !unrecognized || state.serial
                 || !state.scanId || row.occupied_online || !row.entities['enter-download'])
                 return;
-            if (!global.confirm('确认让 ' + row.name + ' · 槽位 ' + number(row) + ' 进入下载模式？板卡会复位。'))
+            const slot = row.name + ' · 槽位 ' + number(row);
+            if (!global.confirm('确认让 ' + slot + ' 进入下载模式？板卡会复位。'
+                + (targetPort ? '\n目标板串口：' + targetPort : '')))
                 return;
             const client = global.DeckLabTasks.createClient(global.DeckLabUI.fetch);
             const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -226,8 +233,12 @@
                 state.status = '已识别 ' + state.serial + '。核对槽位后点击保存接线。';
             }
             catch (error) {
-                if (present())
+                if (present()) {
+                    const blocker = error?.blockingTask;
+                    if (blocker && /^[a-f0-9]{24}$/.test(blocker))
+                        id = blocker;
                     state.status = errorText(error);
+                }
             }
             finally {
                 state.busy = false;
@@ -265,10 +276,34 @@
         }
         const actions = {
             close: () => dialog.close(),
-            origin: value => { state.origin = value; state.token = ''; clearScan(); state.status = ''; draw(); },
+            origin: value => {
+                if (state.origin === value.trim())
+                    return;
+                state.origin = value.trim();
+                state.token = '';
+                state.controller = '';
+                state.controllers = (state.inventory?.controllers || []).filter(item => item.origin === state.origin);
+                clearScan();
+                state.status = '';
+                draw();
+            },
             token: value => { state.token = value; clearScan(); state.status = ''; draw(); },
             scan,
-            controller: value => { state.controller = value; draw(); },
+            controller: value => {
+                if (state.controller === value)
+                    return;
+                // The token entered for the first discovery must be explicitly assigned.
+                // Switching from an already selected controller never carries its token.
+                if (state.controller)
+                    state.token = '';
+                state.controller = value;
+                clearScan();
+                state.status = '';
+                draw();
+                if (value && (state.token || state.controllers.some(item => item.id === value && item.credential_saved))) {
+                    void scan('discover');
+                }
+            },
             filter: value => { state.query = value.trim().toLowerCase(); draw(); },
             pending: (row, selected, allowed) => { pending(row, selected, allowed); updateDraft(); draw(); },
             bind: row => { bind(row); updateDraft(); draw(); },
@@ -278,7 +313,7 @@
             details: openTaskDetails,
         };
         function draw() {
-            render(h(WiringDialog, { title, state, actions, unrecognized: !!unrecognized }), dialog);
+            render(h(WiringDialog, { title, state, actions, unrecognized: !!unrecognized, targetPort }), dialog);
         }
         dialog.addEventListener('close', () => {
             state.token = '';
@@ -294,12 +329,14 @@
             if (!present())
                 return;
             state.inventory = inventory;
-            const bound = inventory.bindings.find(row => state.serial && row.serial === state.serial);
-            state.origin = (bound || inventory.handoff)?.origin || inventory.connections[0] || '';
-            if (state.origin)
+            const bound = inventory.bindings.find(row => state.serial && row.serial === state.serial)
+                || inventory.handoff;
+            state.origin = bound?.origin || inventory.connections[0] || '';
+            state.controller = bound?.key.split('/')[0] || '';
+            state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
+            draw();
+            if (state.origin && (state.controller || !state.controllers.length))
                 await scan('discover');
-            else
-                draw();
         }
         catch (error) {
             if (present()) {
