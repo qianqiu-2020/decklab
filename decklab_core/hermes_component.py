@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryFile
 
@@ -12,6 +14,38 @@ from tempfile import TemporaryFile
 MAX_ARCHIVE = 8 * 1024 ** 3
 SMALL_MEMBER = 1024 * 1024
 CONFIG_FILE = re.compile(r'(?:blobs/sha256/[0-9a-f]{64}|[0-9a-f]{64}\.json)')
+
+
+def image_inputs():
+    """Select the packaged worker for new runs. Started runs already pin an image tag."""
+    from .config import STATIC
+    files = {'Dockerfile': 'packaging/device-agent.Dockerfile',
+             'tools/device_agent_worker.py': 'tools/device_agent_worker.py'}
+    data = {name: (Path(STATIC) / source).read_bytes() for name, source in files.items()}
+    tag = hashlib.sha256(b'\0'.join(data.values())).hexdigest()[:12]
+    return 'decklab/hermes-agent:' + tag, data
+
+
+def docker_command():
+    docker = shutil.which('docker')
+    if not docker and sys.platform == 'win32':
+        # An already running DeckLab host does not receive Docker Desktop's
+        # updated PATH after a user installs it.
+        root = Path(os.environ.get('ProgramFiles', ''))
+        candidate = root / 'Docker/Docker/resources/bin/docker.exe'
+        if root.is_absolute() and candidate.is_file():
+            return str(candidate)
+    return docker
+
+
+def docker_runtime_state(docker):
+    check = subprocess.run([docker, 'info', '--format', '{{.OSType}}'], capture_output=True, timeout=15)
+    if check.returncode != 0:
+        message = (check.stdout + check.stderr).lower()
+        if b'permission denied' in message or b'access is denied' in message or b'access denied' in message:
+            return 'docker-permission-denied'
+        return 'docker-unavailable'
+    return 'docker-ready' if check.stdout.strip() == b'linux' else 'docker-linux-required'
 
 
 def image_archive_id(source, name):
@@ -102,8 +136,6 @@ def engine_image_id(docker, image):
 
 
 def load(archive, sha256, *, docker=None, image=None):
-    from .device_agent import docker_command, docker_runtime_state, image_inputs
-
     docker = docker or docker_command()
     if not docker:
         raise ValueError('请先在控制机安装 Docker')

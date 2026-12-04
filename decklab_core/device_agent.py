@@ -10,12 +10,10 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import socket
 import ssl
 import struct
 import subprocess
-import sys
 import tarfile
 import threading
 import time
@@ -24,6 +22,8 @@ import zlib
 from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from .hermes_component import docker_command, docker_runtime_state, image_inputs
 
 
 LIMIT = 1024 * 1024
@@ -134,38 +134,6 @@ def save_model_settings(payload):
         if not model_key(key):
             raise ValueError('invalid model key')
         _atomic(settings_path(), json.dumps({'url': url, 'key': key}).encode())
-
-
-def image_inputs():
-    """Select the packaged worker for new runs. Started runs already pin an image tag."""
-    from .config import STATIC
-    files = {'Dockerfile': 'packaging/device-agent.Dockerfile',
-             'tools/device_agent_worker.py': 'tools/device_agent_worker.py'}
-    data = {name: (Path(STATIC) / source).read_bytes() for name, source in files.items()}
-    tag = hashlib.sha256(b'\0'.join(data.values())).hexdigest()[:12]
-    return 'decklab/hermes-agent:' + tag, data
-
-
-def docker_command():
-    docker = shutil.which('docker')
-    if not docker and sys.platform == 'win32':
-        # An already running DeckLab host does not receive Docker Desktop's
-        # updated PATH after a user installs it.
-        root = Path(os.environ.get('ProgramFiles', ''))
-        candidate = root / 'Docker/Docker/resources/bin/docker.exe'
-        if root.is_absolute() and candidate.is_file():
-            return str(candidate)
-    return docker
-
-
-def docker_runtime_state(docker):
-    check = subprocess.run([docker, 'info', '--format', '{{.OSType}}'], capture_output=True, timeout=15)
-    if check.returncode != 0:
-        message = (check.stdout + check.stderr).lower()
-        if b'permission denied' in message or b'access is denied' in message or b'access denied' in message:
-            return 'docker-permission-denied'
-        return 'docker-unavailable'
-    return 'docker-ready' if check.stdout.strip() == b'linux' else 'docker-linux-required'
 
 
 def configuration():

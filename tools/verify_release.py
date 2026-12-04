@@ -12,8 +12,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from decklab_core.device_agent import image_inputs
-from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE, image_archive_id
+from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE, image_archive_id, image_inputs
 from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, read_legacy_components
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key

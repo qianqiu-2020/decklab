@@ -120,7 +120,7 @@ class SandboxTests(unittest.TestCase):
     def test_worker_update_selects_a_new_image_without_changing_a_started_run(self):
         with TemporaryDirectory() as folder, patch('decklab_core.config.STATIC', folder), \
              patch.dict(os.environ, {'DECKLAB_DEVICE_AGENT_IMAGE': ''}), \
-             patch('decklab_core.device_agent.shutil.which', return_value='/path/to/docker'), \
+             patch('decklab_core.device_agent.docker_command', return_value='/path/to/docker'), \
              patch('decklab_core.device_agent.model_settings', return_value=('https://example.test', 'fixture-key')):
             root = Path(folder)
             dockerfile = root / 'packaging/device-agent.Dockerfile'

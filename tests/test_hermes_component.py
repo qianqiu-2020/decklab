@@ -41,7 +41,7 @@ class HermesComponentTests(unittest.TestCase):
                     self.assertEqual(args, ['docker', 'info', '--format', '{{.Architecture}}'])
                     path.write_bytes(b'unrelated bytes written after the digest check')
                 return subprocess.CompletedProcess(args, 0, b'x86_64\n', b'')
-            with patch.object(device_agent, 'docker_runtime_state', return_value='docker-ready'), \
+            with patch.object(hermes_component, 'docker_runtime_state', return_value='docker-ready'), \
                  patch.object(hermes_component, 'engine_image_id', side_effect=[None, expected]), \
                  patch.object(hermes_component.subprocess, 'run', side_effect=engine) as docker:
                 self.assertEqual(hermes_component.load(path, digest, docker='docker', image=self.image), expected)
@@ -53,7 +53,7 @@ class HermesComponentTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'worker.tar.gz'
             path.write_bytes(archive)
-            with patch.object(device_agent, 'docker_runtime_state', return_value='docker-ready'), \
+            with patch.object(hermes_component, 'docker_runtime_state', return_value='docker-ready'), \
                  patch.object(hermes_component.subprocess, 'run') as docker:
                 with self.assertRaisesRegex(ValueError, 'SHA-256'):
                     hermes_component.load(path, '0' * 64, docker='docker', image=self.image)
@@ -74,7 +74,7 @@ class HermesComponentTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'worker.tar.gz'
             path.write_bytes(archive)
-            with patch.object(device_agent, 'docker_runtime_state', return_value='docker-ready'), \
+            with patch.object(hermes_component, 'docker_runtime_state', return_value='docker-ready'), \
                  patch.object(hermes_component.subprocess, 'run',
                               return_value=subprocess.CompletedProcess([], 0, b'amd64', b'')) as docker, \
                  patch.object(hermes_component, 'engine_image_id', side_effect=[expected, 'sha256:' + 'b' * 64]):
@@ -143,8 +143,8 @@ class HermesComponentTests(unittest.TestCase):
 
     def test_docker_desktop_can_be_discovered_without_a_process_path_refresh(self):
         with TemporaryDirectory() as directory, \
-                patch.object(device_agent.sys, 'platform', 'win32'), \
-                patch.object(device_agent.shutil, 'which', return_value=None), \
+                patch.object(hermes_component.sys, 'platform', 'win32'), \
+                patch.object(hermes_component.shutil, 'which', return_value=None), \
                 patch.dict(device_agent.os.environ, {'ProgramFiles': directory}):
             path = Path(directory) / 'Docker/Docker/resources/bin/docker.exe'
             self.assertIsNone(device_agent.docker_command())

@@ -42,7 +42,7 @@ NATIVE_COLLECTOR_PACKAGES = (
 
 
 def agent_build_id(docker_group, root=ROOT):
-    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'httpd.py'}
+    modules = WEB_AGENT_MODULES | {'agent_grants.py', 'control_server.py', 'httpd.py', 'hermes_component.py'}
     sources = [root / 'decklab_core' / name for name in modules]
     sources.extend(root / name for name in ('decklabctl.py', 'packaging/decklab-agent-runner.service',
                                             'packaging/device-agent.Dockerfile', 'tools/device_agent_worker.py'))
