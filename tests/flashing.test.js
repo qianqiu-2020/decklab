@@ -703,6 +703,31 @@ test('recovering a completed preview without write scope leaves Confirm disabled
   assert.equal(h.requests.some(request => ['/api/flash-plan', '/api/task-start'].includes(request.url)), false);
 });
 
+test('loader previews for a different USB attachment cannot enable confirmation', async () => {
+  const target = {target_id:'direct-target', target_generation:'confirmed-loader'};
+  for (const recover of [false, true]) {
+    const h = harness();
+    h.api.open(target);
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({target, capabilities}); await drain();
+    h.get('fl-cache').click(); h.chooseImage(artifact);
+    h.get('fl-plan').click(); const request = h.take('/api/flash-plan');
+    assert.equal(request.payload.target_generation, target.target_generation);
+    const result = {plan:{id:'other-loader-plan', target_id:target.target_id, target_generation:'previous-loader',
+      writes:[{storage:'disk-a', partition:'rootfs', size:32}]}};
+    if (recover) {
+      request.reject(new Error('lost preview acknowledgment')); await drain();
+      h.get('fl-recover').click();
+      h.take('/api/task?request_id=').resolve({task:{id:'original-preview', state:'completed', result}});
+    } else request.resolve(result);
+    await drain();
+    assert.match(h.get('fl-status').textContent, /USB 刷机连接已变化/);
+    assert.equal(h.get('fl-start').disabled,true);
+    h.get('fl-start').click();
+    assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+  }
+});
+
 test('selection timeout has a persistent recovery entry which only detects devices', async () => {
   const h=harness(),expired={...norReady,state:'failed',error:'flash partition selection timed out; storage was not written'};
   h.api.open(norTarget,expired);await drain();

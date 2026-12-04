@@ -395,8 +395,8 @@
       evidence.showLabel(current.id + ' · ' + current.state);
       notices.task(current.error || '');
     }
-    function usePreview(result) {
-      var value = planPreview.normalizePreview(result, {action:'resume'});
+    function usePreview(result, selected) {
+      var value = planPreview.normalizePreview(result, {action:'resume'}, selected);
       if (value.mode) imageInputs.setMode(value.mode);
       if (value.loader_source) firmwareInputs.restoreLoader(value.loader_source);
       if (value.firmware_table) renderFirmwareOptions('table:' + value.firmware_table);
@@ -454,7 +454,7 @@
         }, function () { return same(selected, seq); });
         if (same(selected, seq)) {
           if (nativeBootrom && !await adoptPreparedPreview(result, previewTask, selected, seq, originalRequest)) return;
-          usePreview(result);
+          usePreview(result, selected);
           if (!nativeBootrom && continuePreview && needsDevicePreparation(plan, intent.mode)) await writeConfirmation.submitPlan(plan, true);
         }
       } catch (error) { if (same(selected, seq)) {
@@ -1255,10 +1255,10 @@
         }, function () { return same(selected, seq); });
         if (!same(selected, seq)) return;
         if (nativeBootrom) {
-          if (await adoptPreparedPreview(result, previewTask, selected, seq, payload.request_id)) usePreview(result);
+          if (await adoptPreparedPreview(result, previewTask, selected, seq, payload.request_id)) usePreview(result, selected);
           return;
         }
-        var value = planPreview.normalizePreview(result, {action:'request', mode:payload.mode, preparing:preparing});
+        var value = planPreview.normalizePreview(result, {action:'request', mode:payload.mode, preparing:preparing}, selected);
         if (result.inspection && Array.isArray(result.inspection.storages)) {
           inspection = result.inspection; renderPartitions(); renderStorages();
         }
@@ -1486,7 +1486,7 @@
           });
           if (!same(selected, seq)) return;
           if (recovered.plan) {
-            plan = planPreview.normalizePreview(recovered, {action:'resume'});
+            plan = planPreview.normalizePreview(recovered, {action:'resume'}, selected);
             requestId = id(); renderPlan(plan);
             if (recovered.inspection) { inspection = recovered.inspection; renderPartitions(); renderStorages(); }
             previewRequestId = ''; status('计划已准备，请核对板卡和全部写入范围后开始。');

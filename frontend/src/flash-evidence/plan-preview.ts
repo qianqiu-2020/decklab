@@ -45,13 +45,18 @@
   }
   interface CapabilitiesReply extends Capabilities {capabilities?: Capabilities}
   type Review = {action: 'request'; mode: string; preparing: boolean} | {action: 'resume'};
+  const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
 
   function prepareOnly(value: Plan | null, mode: string): boolean {
     return !!value && value.ready === false && mode === 'partitions' && !(value.writes || []).length;
   }
 
-  function normalizePreview(result: Result, review: Review): Plan & {id: string} {
+  function normalizePreview(result: Result, review: Review, selected: Target): Plan & {id: string} {
     const value = result.plan || result;
+    const generation = selected.target_generation || selected.generation;
+    if (selected.target_id && ((value.target_id && value.target_id !== selected.target_id)
+        || (generation && value.target_generation && value.target_generation !== generation)))
+      throw new Error(changed);
     if (result.requires_prepare || value.requires_prepare) {
       value.requires_prepare = true;
       value.ready = false;
@@ -74,7 +79,6 @@
     const generation = selected.target_generation || selected.generation;
     const sameBoard = selected.target_id ? selected.target_id === targetId && (!selected.serial || selected.serial === serial)
       : selected.serial === serial;
-    const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
     if (task?.kind !== 'flash-preview' || task.state !== 'completed' || details.bootrom_preview !== true
         || !request || (task.request_id || details.request_id) !== request
         || !targetId || !original || !prepared || original === prepared || !serial

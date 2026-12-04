@@ -3911,11 +3911,16 @@
 "use strict";
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
 (function (browser) {
+    const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
     function prepareOnly(value, mode) {
         return !!value && value.ready === false && mode === 'partitions' && !(value.writes || []).length;
     }
-    function normalizePreview(result, review) {
+    function normalizePreview(result, review, selected) {
         const value = result.plan || result;
+        const generation = selected.target_generation || selected.generation;
+        if (selected.target_id && ((value.target_id && value.target_id !== selected.target_id)
+            || (generation && value.target_generation && value.target_generation !== generation)))
+            throw new Error(changed);
         if (result.requires_prepare || value.requires_prepare) {
             value.requires_prepare = true;
             value.ready = false;
@@ -3935,7 +3940,6 @@
         const generation = selected.target_generation || selected.generation;
         const sameBoard = selected.target_id ? selected.target_id === targetId && (!selected.serial || selected.serial === serial)
             : selected.serial === serial;
-        const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
         if (task?.kind !== 'flash-preview' || task.state !== 'completed' || details.bootrom_preview !== true
             || !request || (task.request_id || details.request_id) !== request
             || !targetId || !original || !prepared || original === prepared || !serial
