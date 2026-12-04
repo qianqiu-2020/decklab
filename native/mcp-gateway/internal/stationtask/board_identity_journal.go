@@ -44,6 +44,7 @@ type boardIdentityReply struct {
 }
 
 var boardRegistryLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+var observedBMCResource = regexp.MustCompile(`^bmc:[0-9a-f]{64}$`)
 
 func validRegistryLabel(label string) bool {
 	return boardRegistryLabel.MatchString(label) && !strings.HasPrefix(label, "pending-") &&
@@ -87,6 +88,20 @@ func validateBoardIdentity(req boardIdentityRequest) error {
 		return invalidUARTIdentify
 	}
 	switch req.Action {
+	case "register-observed-bmc":
+		var observation struct {
+			Serial       string `json:"serial"`
+			SerialSource string `json:"serial_source"`
+			Status       string `json:"identity_status"`
+			ManagementID string `json:"management_id"`
+		}
+		if len(req.Info) > 32768 || json.Unmarshal(req.Info, &observation) != nil ||
+			observation.Serial != req.Serial || observation.SerialSource != "bmc" ||
+			observation.Status != "provisional" || !observedBMCResource.MatchString(observation.ManagementID) ||
+			req.Path != "" || req.Device != "" || req.Label != nil || req.ConnectionID != nil ||
+			req.OldSerial != "" || req.SourceEvent != "" {
+			return &QueueFailure{400, "invalid BMC observation identity"}
+		}
 	case "bind", "promote", "bind-slot-control", "bind-uart-identify":
 		var identity struct {
 			Serial string `json:"serial"`
@@ -382,6 +397,31 @@ func upsertBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityReque
 	return readBoardRegistryRow(ctx, tx, req.Serial)
 }
 
+func registerObservedBMC(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, error) {
+	var conflicted bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)`,
+		req.Serial).Scan(&conflicted); err != nil {
+		return nil, err
+	}
+	if conflicted {
+		return nil, &QueueFailure{409, "BMC observation cannot resolve a board identity conflict"}
+	}
+	old, err := readBoardRegistryRow(ctx, tx, req.Serial)
+	if old != nil || err != nil {
+		return old, err
+	}
+	label, err := selectBoardRegistryLabel(ctx, tx, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO boards(serial,label,info,first_seen,last_seen,last_path,last_dev)
+		VALUES(?,?,?,?,?,'','') ON CONFLICT(serial) DO NOTHING`,
+		req.Serial, label, string(req.Info), now, now); err != nil {
+		return nil, err
+	}
+	return readBoardRegistryRow(ctx, tx, req.Serial)
+}
+
 func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, now float64) (*boardRegistryRecord, error) {
 	old, err := readBoardRegistryRow(ctx, tx, req.OldSerial)
 	if err != nil {
@@ -450,6 +490,8 @@ func mutateBoardIdentity(ctx context.Context, db *sql.Conn, req boardIdentityReq
 		switch req.Action {
 		case "bind":
 			reply.Board, err = upsertBoardIdentity(ctx, tx, req, now)
+		case "register-observed-bmc":
+			reply.Board, err = registerObservedBMC(ctx, tx, req, now)
 		case "bind-slot-control":
 			reply.Board, err = bindSlotControl(ctx, tx, req, now)
 		case "bind-uart-identify":

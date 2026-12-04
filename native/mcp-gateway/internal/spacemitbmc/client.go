@@ -22,15 +22,16 @@ var (
 )
 
 type Target struct {
-	Origin      string `json:"origin"`
-	Board       string `json:"board"`
-	ModuleIndex int    `json:"module_index"`
-	USBPort     string `json:"usb_port"`
-	CAFile      string `json:"ca_file"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	Action      string `json:"action"`
-	TimeoutMS   int    `json:"timeout_ms"`
+	Origin         string `json:"origin"`
+	Board          string `json:"board"`
+	ModuleIndex    int    `json:"module_index"`
+	USBPort        string `json:"usb_port"`
+	ExpectedSerial string `json:"expected_serial,omitempty"`
+	CAFile         string `json:"ca_file"`
+	Username       string `json:"username"`
+	Password       string `json:"password"`
+	Action         string `json:"action"`
+	TimeoutMS      int    `json:"timeout_ms"`
 }
 
 type Session struct {
@@ -44,14 +45,19 @@ type Observation struct {
 	Reachable        bool   `json:"reachable"`
 	IdentityVerified bool   `json:"identity_verified"`
 	Availability     string `json:"availability"`
+	SerialVerified   bool   `json:"serial_verified,omitempty"`
 }
 
 func (target Target) Valid() bool {
-	return target.validIdentity() && (target.Action == "enter-download" || resetTypes[target.Action] != "")
+	return target.validIdentity() && target.ExpectedSerial == "" &&
+		(target.Action == "enter-download" || resetTypes[target.Action] != "")
 }
 
 func (target Target) ValidObservation() bool {
-	return target.validIdentity() && target.Action == "" && !strings.Contains(target.Username, ":")
+	serial := target.ExpectedSerial
+	return target.validIdentity() && target.Action == "" && !strings.Contains(target.Username, ":") &&
+		len(serial) <= 100 && strings.TrimSpace(serial) == serial &&
+		!strings.ContainsFunc(serial, func(ch rune) bool { return ch < 32 })
 }
 
 func (target Target) validIdentity() bool {
@@ -132,6 +138,12 @@ func Observe(ctx context.Context, target Target) Observation {
 	observation.Reachable = true
 	if !target.matchesIdentity(board) {
 		return observation
+	}
+	if expected := target.ExpectedSerial; expected != "" {
+		if serial, ok := board["serial"].(string); !ok || strings.TrimSpace(serial) != expected {
+			return observation
+		}
+		observation.SerialVerified = true
 	}
 	observation.IdentityVerified = true
 	if status, ok := board["status"].(string); ok && (status == "online" || status == "offline") {

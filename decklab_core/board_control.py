@@ -4,6 +4,7 @@ Providers bind to administrator-configured targets. A mutating request is sent
 once; an absent/invalid receipt is an unknown outcome, never a retry signal.
 """
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
 from .bmc_native import bmc_session, observe_bmc
+from .identity import usable_serial
 from .profiles import _unique_object
 from .external_control import external_actions
 from .redfish import redfish_actions
@@ -76,23 +78,22 @@ def _credentials(path):
 
 
 @dataclass(frozen=True)
-class BmcAction:
+class BmcTarget:
     """SpacemiT BMC HTTP provider; credentials and tokens stay server-side."""
     origin: str
     board: str
     module_index: int
     usb_port: str
     credentials_file: str
-    action: str
-    timeout: int = 30
-    allow_agent: bool = False
-    ca_file: str = ''
-    provider: str = 'bmc'
-    exclusive_serial: bool = False
+    timeout: int
+    ca_file: str
+    expected_serial: str
+    provider = 'bmc'
 
-    def bind(self, device):
-        # This provider never opens a serial device or depends on its COM/tty.
-        return self
+    @property
+    def resource_id(self):
+        address = json.dumps([self.origin.lower(), self.board, self.module_index, self.usb_port]).encode()
+        return 'bmc:' + sha256(address).hexdigest()
 
     def inspect(self, check):
         deadline = time.monotonic() + min(5, self.timeout)
@@ -109,7 +110,20 @@ class BmcAction:
             status = observe_bmc(self, _credentials(self.credentials_file), check_time)
         except (OSError, ValueError):
             raise TaskError('BMC observation failed', 502) from None
+        if self.expected_serial:
+            status['source'] = 'bmc-inventory'
         return {'provider': self.provider, **status, 'checked_at': time.time()}
+
+
+@dataclass(frozen=True)
+class BmcAction(BmcTarget):
+    action: str
+    allow_agent: bool
+    exclusive_serial = False
+
+    def bind(self, device):
+        # This provider never opens a serial device or depends on its COM/tty.
+        return self
 
     def _legacy(self, credentials, check_time, issue):
         tls = ssl.create_default_context(cafile=self.ca_file or None)
@@ -212,9 +226,9 @@ class BmcAction:
             raise TaskError('BMC control preflight failed; no control request sent', 502) from None
 
 
-def bmc_actions(value):
+def bmc_control(value, serial=''):
     allowed = {'provider', 'url', 'board', 'module_index', 'usb_port', 'credentials_file',
-               'actions', 'timeout', 'allow_agent', 'ca_file'}
+               'actions', 'timeout', 'allow_agent', 'ca_file', 'observe_only'}
     if not isinstance(value, dict) or set(value) - allowed or value.get('provider') != 'bmc':
         raise ValueError('invalid BMC control configuration')
     origin = value.get('url')
@@ -228,18 +242,27 @@ def bmc_actions(value):
         valid = False
     board, module, usb = value.get('board'), value.get('module_index'), value.get('usb_port')
     credentials, ca = value.get('credentials_file'), value.get('ca_file', '')
-    actions, timeout, agent = value.get('actions'), value.get('timeout', 30), value.get('allow_agent', False)
+    observe_only = value.get('observe_only', False)
+    actions = value.get('actions', [] if observe_only else None)
+    timeout, agent = value.get('timeout', 30), value.get('allow_agent', False)
     if (not valid or not isinstance(board, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', board)
             or type(module) is not int or not 0 <= module <= 65535
             or not isinstance(usb, str) or not re.fullmatch(r'[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*', usb)
             or not isinstance(credentials, str) or not os.path.isabs(credentials) or '\x00' in credentials
             or not isinstance(ca, str) or ca and (not os.path.isabs(ca) or '\x00' in ca)
-            or not isinstance(actions, list) or not actions or any(a not in CONTROL_ACTIONS for a in actions)
+            or not isinstance(actions, list) or any(a not in CONTROL_ACTIONS for a in actions)
             or len(set(actions)) != len(actions)
-            or type(timeout) is not int or not 1 <= timeout <= 3600 or type(agent) is not bool):
-        raise ValueError('BMC control requires a fixed URL, board mapping, private credentials file and explicit actions')
-    return {action: BmcAction(origin.rstrip('/'), board, module, usb, credentials, action, timeout, agent, ca)
-            for action in actions}
+            or type(timeout) is not int or not 1 <= timeout <= 3600 or type(agent) is not bool
+            or type(observe_only) is not bool or observe_only == bool(actions)):
+        raise ValueError('BMC configuration requires a fixed URL, board mapping, private credentials file and explicit access')
+    if observe_only and (agent or not usable_serial(serial) or serial != serial.strip()):
+        raise ValueError('BMC observation-only registration requires the expected board serial and no agent actions')
+    target_args = (origin.rstrip('/'), board, module, usb, credentials, timeout, ca, serial if observe_only else '')
+    return {action: BmcAction(*target_args, action, agent) for action in actions}, BmcTarget(*target_args)
+
+
+def bmc_actions(value):
+    return bmc_control(value)[0]
 
 
 # New integrations implement bind(device) -> run(check, cleanup_failed), keeping

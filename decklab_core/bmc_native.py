@@ -31,6 +31,8 @@ def observe_bmc(target, credentials, check_time):
     parameters = dict(origin=target.origin, board=target.board, module_index=target.module_index,
                       usb_port=target.usb_port, ca_file=target.ca_file,
                       timeout_ms=math.ceil(remaining * 1000), **credentials)
+    if target.expected_serial:
+        parameters['expected_serial'] = target.expected_serial
     transport = NativeAdbTerminal._connect(binary, 'bmc-observe', timeout=remaining, bmc=parameters)
     try:
         channel, data = transport._checked_frame(check_time)
@@ -38,8 +40,13 @@ def observe_bmc(target, credentials, check_time):
         if channel != _BMC_OBSERVATION:
             raise ConnectionError('BMC observation receipt unavailable')
         status = json.loads(data)
-        if (not isinstance(status, dict) or set(status) != {'reachable', 'identity_verified', 'availability'}
+        if not isinstance(status, dict):
+            raise ValueError('invalid BMC observation receipt')
+        serial_verified = status.pop('serial_verified', False)
+        if (set(status) != {'reachable', 'identity_verified', 'availability'}
                 or type(status['reachable']) is not bool or type(status['identity_verified']) is not bool
+                or type(serial_verified) is not bool
+                or serial_verified != bool(target.expected_serial and status['identity_verified'])
                 or status['availability'] not in ('unknown', 'online', 'offline')
                 or (not status['reachable'] and status['identity_verified'])
                 or (not status['identity_verified'] and status['availability'] != 'unknown')):

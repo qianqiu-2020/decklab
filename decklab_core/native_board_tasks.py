@@ -4,7 +4,7 @@ import threading
 
 from .agent_grants import GrantRevoked
 from .board_maintenance import check_local_attachment
-from .board_ownership import BoardInputOwnership
+from .board_ownership import BoardInputOwnership, inventory_only_board
 from .native_desktop_tasks import NativeDesktopTaskStore
 from .tasks import BOARD_CONTROL_TASK_KINDS, TERMINAL_OPEN_TASK_KINDS, RegistryUnavailable, TASK_ID, TaskError
 from .transactions import TransactionError
@@ -109,7 +109,7 @@ class NativeBoardOwnership(BoardInputOwnership):
         return {'ok': True, **lease}
 
     def _claim_target(self, board):
-        if board is None:
+        if board is None or inventory_only_board(board):
             return None
         device = board.connection
         if device is not None and device.present and not device.stop.is_set():

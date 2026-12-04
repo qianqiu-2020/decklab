@@ -15,7 +15,7 @@ from .external_control import validate_external_routes
 from .serial_relay import reserved_ports, validate_routes
 from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
-from .board_control import CONTROL_ACTIONS, ControlAction, control_actions
+from .board_control import CONTROL_ACTIONS, ControlAction, bmc_control, control_actions
 
 ACTIONS = CONTROL_ACTIONS + ('flash',)
 
@@ -164,6 +164,7 @@ class HardwareBook:
         self.relay_routes = {}
         self.external_routes = {}
         self.management_targets = {}
+        bmc_routes = {}
         managed_ids, managed_paths, managed_processor_serials = set(), set(), set()
         for serial, actions in document.get('boards', {}).items():
             if not isinstance(serial, str) or not serial or len(serial.encode()) > 100:
@@ -172,15 +173,23 @@ class HardwareBook:
                 raise ValueError('invalid hardware action')
             self.boards[serial] = {}
             if 'control' in actions:
-                self.boards[serial].update(control_actions(actions['control']))
-                provider = next(iter(self.boards[serial].values()))
-                if provider.provider == 'serial-relay':
+                control = actions['control']
+                if isinstance(control, dict) and control.get('provider') == 'bmc':
+                    commands, target = bmc_control(control, serial)
+                    endpoint = (target.origin.lower(), target.module_index)
+                    if endpoint in bmc_routes and (target.expected_serial or bmc_routes[endpoint]):
+                        raise ValueError('duplicate observation-only BMC module mapping')
+                    bmc_routes[endpoint] = bool(target.expected_serial)
+                    self.boards[serial].update(commands)
+                    self.management_targets[serial] = target
+                else:
+                    self.boards[serial].update(control_actions(control))
+                provider = next(iter(self.boards[serial].values()), None)
+                if provider is not None and provider.provider == 'serial-relay':
                     self.relay_routes[serial] = provider
-                if provider.provider == 'external':
+                if provider is not None and provider.provider == 'external':
                     self.external_routes[serial] = provider
-                if provider.provider == 'bmc':
-                    self.management_targets[serial] = provider
-                if provider.provider == 'redfish':
+                if provider is not None and provider.provider == 'redfish':
                     target = provider.target
                     endpoint = (target.origin.lower(), target.system_id)
                     if target.resource_id in managed_ids or endpoint in managed_paths:
@@ -208,6 +217,9 @@ class HardwareBook:
         validate_routes(self.relay_routes)
         validate_external_routes(self.external_routes, self.relay_routes)
         add_slots(self.boards, document.get('home_assistant', {}))
+        for serial, target in self.management_targets.items():
+            if getattr(target, 'expected_serial', '') and self.boards[serial]:
+                raise ValueError('observation-only BMC board cannot have configured control actions')
         from .board_cases import config
         self.board_tests = config(document.get('board_tests', {}))
 

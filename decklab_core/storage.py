@@ -343,11 +343,16 @@ class Store:
                             (port, json.dumps(settings, ensure_ascii=False)))
         return settings
 
-    def bind(self, info, path, dev, label=None, connection_id=None, conflict_resolution=None):
+    def bind(self, info, path, dev, label=None, connection_id=None, conflict_resolution=None,
+             *, _if_missing=False):
         serial = str(info.get('serial') or '').strip()
         serial_component(serial)
         explicit_label = label is not None
         with self.lock, self.db:
+            if _if_missing:
+                self.db.execute('BEGIN IMMEDIATE')
+                if self.conflict_detected(serial) is not None:
+                    raise IdentityError('BMC observation cannot resolve a board identity conflict')
             if conflict_resolution is not None:
                 self.db.execute('BEGIN IMMEDIATE')
                 conflict = self.db.execute('SELECT detected FROM identity_conflicts WHERE serial=?',
@@ -357,6 +362,8 @@ class Store:
                 self._resolve_conflict(serial, conflict_resolution['reason'],
                                        conflict_resolution['actor'])
             old = self.get(serial)
+            if _if_missing and old is not None:
+                return old
             if old:
                 label = old['label'] if label is None else validate_label(label)
             else:
@@ -383,6 +390,9 @@ class Store:
             if connection_id is not None:
                 self._bind_connection(connection_id, serial)
             return self.get(serial)
+
+    def register_observed_bmc(self, info):
+        return self.bind(info, '', '', _if_missing=True)
 
     def _bind_connection(self, connection_id, serial):
         """Called inside the identity transaction; a generation cannot change boards."""

@@ -30,7 +30,7 @@ from .maintenance import LogMaintenance, MaintenancePolicy
 from .tasks import RegistryUnavailable, TaskManager, TaskError
 from .transfer_artifacts import TransferArtifacts
 from .hardware import HardwareBook
-from .board_control import BmcAction
+from .board_control import BmcTarget
 from .serial_relay import is_reserved
 from . import uart_native
 
@@ -167,7 +167,7 @@ class Manager:
         def check():
             if self.stopping.is_set():
                 raise TaskError('collector stopping', 503)
-        bmc = isinstance(target, BmcAction)
+        bmc = isinstance(target, BmcTarget)
         try:
             try:
                 status = target.inspect(check)
@@ -182,6 +182,12 @@ class Manager:
                 if self.stopping.is_set() or self.hardware.management_targets.get(serial) != target:
                     return
                 if bmc:
+                    if target.expected_serial and status['identity_verified']:
+                        try:
+                            self._register_observed_bmc(serial, target)
+                        except (IdentityError, TaskError):
+                            status.update(identity_verified=False, availability='unknown',
+                                          error='configured BMC module could not be associated with the registered board')
                     self.management_status[serial] = status
                     return
                 board = self.boards.get(serial)
@@ -198,6 +204,20 @@ class Manager:
         finally:
             with self.lock:
                 self._management_polling.discard(serial)
+
+    def _register_observed_bmc(self, serial, target):
+        registry = self.board_registry
+        if registry is None:
+            return
+        # The provider can retain the last reported serial when its agent is offline.
+        info = {'serial': serial, 'serial_source': 'bmc', 'identity_status': 'provisional',
+                'management_id': target.resource_id, 'hostname': target.board}
+        record = registry.register_observed_bmc(info)
+        management_id = record['info'].get('management_id')
+        if management_id and management_id != info['management_id']:
+            raise IdentityError('configured BMC module does not match the registered board')
+        if serial not in self.boards:
+            self.boards[serial] = Board(record)
 
     def refresh_flash_presence(self):
         """Cache recent USB observations without changing UART connection state."""

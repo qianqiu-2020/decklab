@@ -16,6 +16,11 @@ from .native_binary import bundled_gateway
 from .maintenance_policy import MaintenancePolicyUnavailable
 
 
+def inventory_only_board(board):
+    info = (getattr(board, 'record', None) or {}).get('info', {})
+    return info.get('serial_source') == 'bmc' and info.get('identity_status') == 'provisional'
+
+
 def ownership_for(manager):
     from .board_maintenance import maintenance_for
     tasks = getattr(manager, 'tasks', None)
@@ -252,8 +257,11 @@ class BoardInputOwnership:
 
     def claim(self, serial, actor, client_id='', ttl=300, *, fleet_claim=None, connection_id=''):
         self._ttl(ttl)
-        if serial not in getattr(self.manager, 'boards', {}):
+        boards = getattr(self.manager, 'boards', {})
+        if serial not in boards:
             raise self._error('执行占用需要已登记的板卡身份', 'not-found', 404)
+        if inventory_only_board(boards[serial]):
+            raise self._error('执行占用需要当前板卡已核实的身份', 'not-found', 404)
         if fleet_claim is not None:
             if (not actor.startswith('fleet/') or not connection_id or not isinstance(fleet_claim, dict)
                     or set(fleet_claim) != {'id', 'token', 'expires_before'}

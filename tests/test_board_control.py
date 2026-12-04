@@ -20,7 +20,7 @@ def bmc_fixture(*, tls=False):
     state = {'requests': [], 'mapping': 47, 'board': 'test-board-b', 'usb_port': 'usb:1-8.3',
              'token': 'private-token', 'redirect': False, 'broken': False, 'reject': False,
              'mutation_status': 200, 'mutation_body': None, 'mutation_redirect': '', 'on_mutation': None,
-             'availability': 'offline'}
+             'availability': 'offline', 'serial': 'FIXTURE-BOARD'}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -44,6 +44,7 @@ def bmc_fixture(*, tls=False):
             elif self.path.startswith('/api/v1/devices/name/'):
                 result = {'code': 0, 'data': {'name': state['board'], 'module_index': state['mapping'],
                                               'adb_port': state['usb_port'], 'status': state['availability'],
+                                              'serial': state['serial'],
                                               'power_state': 'On'}}
             else:
                 if state['on_mutation']:
@@ -125,6 +126,22 @@ class BoardControlTests(unittest.TestCase):
                        {'timeout': True}, {'timeout': 0}, {'allow_agent': 1}, {'ca_file': 'relative'}):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 control_actions(dict(self.config, **change))
+
+    def test_observation_only_cannot_share_control_or_omit_identity(self):
+        read_only = dict(self.config, observe_only=True, actions=[])
+        book = HardwareBook({'boards': {'SN': {'control': read_only}}})
+        self.assertEqual(book.available('SN', 'web')['actions'], [])
+        for boards in (
+                {'SN': {'control': dict(read_only, actions=['reset'])}},
+                {'SN': {'control': dict(read_only, allow_agent=True)}},
+                {'SN ': {'control': read_only}},
+                {'unknown': {'control': read_only}},
+                {'000000': {'control': read_only}},
+                {'SN': {'control': read_only, 'reset': {'argv': [os.path.abspath(__file__)]}}},
+                {'SN': {'control': read_only}, 'other': {'control': self.config}},
+                {'other': {'control': self.config}, 'SN': {'control': read_only}}):
+            with self.subTest(boards=tuple(boards)), self.assertRaises(ValueError):
+                HardwareBook({'boards': boards})
 
     def test_actions_pin_mapping_and_send_exactly_one_mutation(self):
         with bmc_fixture() as (origin, state):

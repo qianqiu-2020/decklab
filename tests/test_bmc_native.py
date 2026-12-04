@@ -1,24 +1,27 @@
 """Exercise the built-in BMC provider through the compiled station gateway."""
 import asyncio
 import base64
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from decklab_core import adb_native
 from decklab_core.board_control import BmcAction, control_actions
+from decklab_core.board_ownership import ownership_for
 from decklab_core.devices import Manager
 from decklab_core.hardware import HardwareBook
 from decklab_core.models import Board
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.tasks import TaskCancelled, TaskError
+from decklab_core.transactions import TransactionError
 from decklab_mcp import MCPServer
 from test_connection_access import api_request, protected_connection
 import test_board_control
@@ -36,7 +39,8 @@ class NativeBmcTests(test_board_control.BoardControlTests):
         directory = tempfile.TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         cls.gateway = Path(directory.name) / ('decklab-mcp-gateway.exe' if os.name == 'nt' else 'decklab-mcp-gateway')
-        subprocess.run(['go', 'build', '-trimpath', '-o', str(cls.gateway), '.'],
+        subprocess.run(['go', 'build', '-trimpath', '-mod=readonly', '-modfile=registry-slice.mod',
+                        '-tags', 'decklab_registry_slice', '-o', str(cls.gateway), '.'],
                        cwd=ROOT / 'native/mcp-gateway', check=True)
 
     def setUp(self):
@@ -107,6 +111,101 @@ class NativeBmcTests(test_board_control.BoardControlTests):
             self.assertEqual({k: v for k, v in changed.items() if k != 'checked_at'}, {
                 'provider': 'bmc', 'reachable': True, 'identity_verified': False, 'availability': 'unknown'})
             self.assertEqual(bmc['requests'], [('/api/v1/devices/name/test-board-b', None, basic)] * 2)
+
+    def test_observation_only_registers_one_verified_board_and_exposes_no_control(self):
+        serial = 'FIXTURE-BOARD'
+        with test_board_control.bmc_fixture() as (origin, bmc), protected_connection() as fixture:
+            manager = fixture.manager
+            manager.hardware = HardwareBook({'boards': {serial: {
+                'control': dict(self.config, url=origin, observe_only=True, actions=[])}}})
+            target = manager.hardware.management_targets[serial]
+            bmc['serial'] = 'ANOTHER-BOARD'
+            manager._poll_management_target(serial, target)
+            self.assertNotIn(serial, manager.boards)
+            self.assertFalse(manager.management_status[serial]['identity_verified'])
+            self.assertEqual(manager.management_status[serial]['availability'], 'unknown')
+            bmc['serial'] = serial
+            manager._poll_management_target(serial, target)
+            board = manager.boards[serial]
+            self.assertEqual(board.record['info']['management_id'], target.resource_id)
+            self.assertEqual(board.record['info']['serial_source'], 'bmc')
+            self.assertEqual(board.record['info']['identity_status'], 'provisional')
+            self.assertIsNone(board.connection)
+            device = manager.resolve(board.label)
+            scope = {'key': device.key, 'connection_id': device.connection_id}
+            status, payload = api_request(fixture.url, '/api/hardware', fixture.owner_token, query=scope)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload['actions'], [])
+            self.assertEqual(payload['providers'], {})
+            self.assertEqual(payload['management'], manager.management_status[serial])
+            self.assertTrue(payload['management']['identity_verified'])
+            self.assertEqual(payload['management']['source'], 'bmc-inventory')
+            self.assertNotIn('serial_verified', payload['management'])
+            self.assertEqual(api_request(fixture.url, '/api/hardware', fixture.token, query=scope)[0], 404)
+            with self.assertRaises(TransactionError) as denied:
+                ownership_for(manager).claim(serial, 'web')
+            self.assertEqual(denied.exception.status, 404)
+            for action in self.config['actions']:
+                with self.assertRaises(TaskError) as refused:
+                    manager.hardware.command(serial, action, 'web')
+                self.assertEqual(refused.exception.status, 404)
+            if MCPServer is not None:
+                from mcp_http_client import mcp_client
+
+                token, _ = fixture.grant_store.issue('device', serial=serial)
+
+                async def check():
+                    async with mcp_client(fixture.url, token) as client:
+                        own = await client.call_tool('hardware_actions', {'device': device.key})
+                        self.assertFalse(own.is_error, repr(own))
+                        self.assertEqual(own.structured_content['management'], payload['management'])
+                        self.assertEqual(own.structured_content['actions'], [])
+                        other = await client.call_tool('hardware_actions', {'device': fixture.device.key})
+                        self.assertTrue(other.is_error, repr(other))
+
+                asyncio.run(check())
+            manager.board_registry.mark_conflict(serial)
+            manager._poll_management_target(serial, target)
+            self.assertFalse(manager.management_status[serial]['identity_verified'])
+            self.assertIs(manager.boards[serial], board)
+            basic = 'Basic ' + base64.b64encode(b'tester:private-password').decode()
+            self.assertEqual(bmc['requests'], [('/api/v1/devices/name/test-board-b', None, basic)] * 3)
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'requires the station registry guard')
+    def test_observation_only_persists_the_binding_through_the_go_station_registry(self):
+        from decklab_core.collector_lock import CollectorLock
+        from decklab_core.collector_runtime import station_registry
+
+        serial = 'FIXTURE-BOARD'
+        with test_board_control.bmc_fixture() as (origin, bmc), tempfile.TemporaryDirectory() as directory:
+            hardware = HardwareBook({'boards': {serial: {
+                'control': dict(self.config, url=origin, observe_only=True, actions=[])}}})
+            with CollectorLock(directory, native_attachment=True) as lock, \
+                    station_registry(lock, gateway=self.gateway) as (_, owner):
+                manager = Manager(hardware=hardware, registry_owner=owner)
+                try:
+                    self.assertIsNone(manager.board_registry.get(serial))
+                    target = hardware.management_targets[serial]
+                    manager._poll_management_target(serial, target)
+                    receipt = manager.board_registry.get(serial)
+                    self.assertEqual(receipt['serial'], serial)
+                    self.assertEqual(receipt['info']['management_id'], target.resource_id)
+                    self.assertEqual(receipt['info']['identity_status'], 'provisional')
+                    self.assertEqual(receipt['last_dev'], '')
+                    self.assertEqual(receipt['last_path'], '')
+                    self.assertIsNone(manager.boards[serial].connection)
+                    changed = dict(receipt['info'], management_id='bmc:' + 'a' * 64)
+                    self.assertEqual(manager.board_registry.register_observed_bmc(changed), receipt)
+                    self.assertEqual(manager.board_registry.get(serial), receipt)
+                    with self.assertRaises(TransactionError) as denied:
+                        ownership_for(manager).claim(serial, 'web')
+                    self.assertEqual(denied.exception.status, 404)
+                    self.assertEqual(len(bmc['requests']), 1)
+                    self.assertIsNone(bmc['requests'][0][1])
+                finally:
+                    manager.close()
+            with closing(Store(Path(directory) / 'registry.sqlite3')) as reopened:
+                self.assertEqual(reopened.get(serial), receipt)
 
     def test_custom_tls_ca_keeps_json_credentials_and_bearer_scoped_to_controller(self):
         login = {'username': 'fixture:用户', 'password': 'fixture password'}

@@ -43,18 +43,18 @@ func TestObserveUsesOneBasicReadAndReportsOnlyVerifiedAvailability(t *testing.T)
 		responseCode int
 		want         Observation
 	}{
-		{"online", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2","status":"online","power_state":"secret"}`, 200, 0, Observation{true, true, "online"}},
-		{"offline", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2","status":"offline"}`, 200, 0, Observation{true, true, "offline"}},
-		{"unknown status", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2","status":"elsewhere"}`, 200, 0, Observation{true, true, "unknown"}},
-		{"absent status", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2"}`, 200, 0, Observation{true, true, "unknown"}},
-		{"other board", `{"name":"other","module_index":2,"adb_port":"usb:3-4.2","status":"online"}`, 200, 0, Observation{true, false, "unknown"}},
-		{"other module", `{"name":"board-1","module_index":1,"adb_port":"usb:3-4.2","status":"online"}`, 200, 0, Observation{true, false, "unknown"}},
-		{"other USB path", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.3","status":"online"}`, 200, 0, Observation{true, false, "unknown"}},
-		{"non-integer module", `{"name":"board-1","module_index":"2","adb_port":"usb:3-4.2","status":"online"}`, 200, 0, Observation{true, false, "unknown"}},
-		{"absent identity", `null`, 200, 0, Observation{true, false, "unknown"}},
-		{"rejected credentials", `null`, 401, 0, Observation{false, false, "unknown"}},
-		{"application error", `null`, 200, 1, Observation{false, false, "unknown"}},
-		{"redirect", `null`, 307, 0, Observation{false, false, "unknown"}},
+		{"online", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2","status":"online","power_state":"secret"}`, 200, 0, Observation{Reachable: true, IdentityVerified: true, Availability: "online"}},
+		{"offline", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2","status":"offline"}`, 200, 0, Observation{Reachable: true, IdentityVerified: true, Availability: "offline"}},
+		{"unknown status", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2","status":"elsewhere"}`, 200, 0, Observation{Reachable: true, IdentityVerified: true, Availability: "unknown"}},
+		{"absent status", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.2"}`, 200, 0, Observation{Reachable: true, IdentityVerified: true, Availability: "unknown"}},
+		{"other board", `{"name":"other","module_index":2,"adb_port":"usb:3-4.2","status":"online"}`, 200, 0, Observation{Reachable: true, Availability: "unknown"}},
+		{"other module", `{"name":"board-1","module_index":1,"adb_port":"usb:3-4.2","status":"online"}`, 200, 0, Observation{Reachable: true, Availability: "unknown"}},
+		{"other USB path", `{"name":"board-1","module_index":2,"adb_port":"usb:3-4.3","status":"online"}`, 200, 0, Observation{Reachable: true, Availability: "unknown"}},
+		{"non-integer module", `{"name":"board-1","module_index":"2","adb_port":"usb:3-4.2","status":"online"}`, 200, 0, Observation{Reachable: true, Availability: "unknown"}},
+		{"absent identity", `null`, 200, 0, Observation{Reachable: true, Availability: "unknown"}},
+		{"rejected credentials", `null`, 401, 0, Observation{Availability: "unknown"}},
+		{"application error", `null`, 200, 1, Observation{Availability: "unknown"}},
+		{"redirect", `null`, 307, 0, Observation{Availability: "unknown"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
