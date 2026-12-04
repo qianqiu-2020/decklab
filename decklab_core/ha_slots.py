@@ -1,5 +1,5 @@
 """Home Assistant controller inventory and fixed board actions."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from contextlib import ExitStack
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
 import json
@@ -211,6 +211,8 @@ def controller_token(config, controller):
 
 
 def add_slots(boards, connections):
+    from .esphome_control import SerialControllerAction
+
     if not isinstance(connections, dict):
         raise ValueError('工位配置无效')
     bound = set()
@@ -251,11 +253,16 @@ def add_slots(boards, connections):
             actions = boards.setdefault(serial, {})
             for action, entity in entities.items():
                 match = SUFFIX.fullmatch(entity) if isinstance(entity, str) else None
-                if (not match or match[2] != key[-1] or action in actions
+                primary = actions.get(action)
+                if (not match or match[2] != key[-1] or primary is not None and not isinstance(primary, SerialControllerAction)
                         or action != ('reset' if match[3] == 'reset' else 'enter-download')):
                     raise ValueError('槽位动作重复或实体不匹配')
                 assigned_entities.add((url, entity))
                 if s.get('suspended_on'):
                     continue
-                actions[action] = SlotAction(url, token, key, action, entity, agent)
+                fallback = SlotAction(url, token, key, action, entity, agent)
+                if primary is None:
+                    actions[action] = fallback
+                elif primary.fallback_key == (url, key):
+                    actions[action] = replace(primary, fallback=fallback)
             bound.add(serial)

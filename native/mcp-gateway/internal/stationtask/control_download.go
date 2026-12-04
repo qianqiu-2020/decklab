@@ -520,8 +520,8 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 			return controlDownloadReply{}, err
 		}
 		var receipt controlReceipt
-		if !binding.Issued || binding.Download == nil || binding.Download.IssuedAt == 0 || journalOutcome(value) != "acknowledged" ||
-			json.Unmarshal(value["control"], &receipt) != nil || !receipt.Acknowledged {
+		if !binding.Issued || binding.Download == nil || binding.Download.IssuedAt == 0 ||
+			json.Unmarshal(value["control"], &receipt) != nil || !receipt.dispatched(journalOutcome(value)) {
 			return controlDownloadReply{}, controlDownloadStale
 		}
 		download := *binding.Download

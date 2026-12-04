@@ -81,7 +81,7 @@ class ControlledDownload:
                 if row is not None:
                     break
                 if expired:
-                    raise TaskError('控制器已确认请求，但未发现唯一的新下载设备', 409)
+                    raise TaskError('控制请求已发出，但未发现唯一的新下载设备', 409)
                 self.context.cancelled.wait(.25)
             selected = row['document']['device']
             observation, strong = _evidence(self.discovery, row, selected, check, controlled_serial=self.serial,

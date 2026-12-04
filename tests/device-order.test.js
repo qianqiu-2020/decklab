@@ -432,6 +432,20 @@ test('a powered-off Redfish system remains discoverable without claiming an acti
   assert.equal(h.byId('count-history').textContent, '1');
 });
 
+test('a recognized ESPHome controller moves from pending to online with its attachment preserved', async () => {
+  const h = harness(), port = pending('controller', {dev:'COM7', needs_provisioning:true});
+  await h.poll([port]);
+  const row = h.card(port.key);
+  assert.equal(h.byId('count-pending').textContent, '1');
+  await h.poll([{...port, label:'ESPHome · COM7', state:'online', needs_provisioning:false,
+    controller:{provider:'esphome-board', slots:[0,1,2,3], power_slots:[0]}}]);
+  assert.equal(h.card(port.key), row);
+  assert.match(row.textContent, /ESPHome · COM7.*板卡控制器/);
+  assert.doesNotMatch(row.textContent, /待识别|USB 临时身份|EEPROM/);
+  assert.equal(h.byId('count-online').textContent, '1');
+  assert.equal(h.byId('count-pending').textContent, '0');
+});
+
 test('USB wiring labels distinguish a live path from registered and historical paths and are searchable', async () => {
   const h = harness(), pico = board('Pico', {connection_id:'attached', usb_wiring:{
     serial:{state:'identified',device:'/dev/ttyUSB0',path:'3-4.2',speed_mbps:12},

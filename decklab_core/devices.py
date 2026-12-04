@@ -18,6 +18,7 @@ import time
 from .archive import finish_staged, stage_logs
 from .config import BY_PATH, LOG_ROOT
 from .device import Device
+from .esphome_detection import linux_candidate
 from .identity import eeprom_serial, hardware_serial, select_identity
 from .storage import (CONFIRMED_IDENTITY_SOURCES, IdentityConfirmationRequired, IdentityError, IdentityMismatch,
                       archive_component, validate_conflict_reason)
@@ -945,6 +946,8 @@ class Manager:
                         d.capture_event('serial-capture-started')
                         d._say('decklab 已接入 %s' % d.dev)
                         d.flush_capture_events()
+                        if not d.serial:
+                            d.set_controller_candidate(linux_candidate(d.dev))
                     except (OSError, termios.error) as e:
                         self._close_reader(d)
                         d.fail_count += 1
@@ -974,6 +977,7 @@ class Manager:
                         d.flush_capture_events()
                     if checked:
                         d.last_health_check = time.time()
+                    d.probe_controller()
                 except (BlockingIOError, InterruptedError):
                     continue
                 except (OSError, ValueError, termios.error) as e:

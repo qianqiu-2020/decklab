@@ -136,6 +136,11 @@ function harness({owner = false} = {}) {
     assert.equal(slots.get('board-control-power-off').hidden, true);
   }
   assert.equal(slots.requests.length, 4, 'each slot only queries its own capabilities');
+  slots.get('board-control-reset').click();
+  slots.requests[4].reply({task:{id:'uart-write', state:'completed', result:{control_result:'written'}}});
+  await drain();
+  assert.deepEqual(slots.notices, ['串口命令已写入，尚未收到控制器确认。']);
+
   const binding = harness({owner:true});
   binding.control.refresh(binding.ctx);
   binding.requests[0].reply({supported:true, actions:['reset'], slot_handoff:true,

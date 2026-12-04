@@ -163,6 +163,7 @@ class HardwareBook:
         self.boards: dict[str, dict[str, ControlAction]] = {}
         self.relay_routes = {}
         self.external_routes = {}
+        self.serial_controller_routes = {}
         self.management_targets = {}
         bmc_routes = {}
         managed_ids, managed_paths, managed_processor_serials = set(), set(), set()
@@ -182,6 +183,14 @@ class HardwareBook:
                     bmc_routes[endpoint] = bool(target.expected_serial)
                     self.boards[serial].update(commands)
                     self.management_targets[serial] = target
+                elif isinstance(control, dict) and control.get('provider') == 'esphome-board':
+                    from .esphome_control import actions as controller_actions
+                    self.boards[serial].update(controller_actions(control))
+                    route = self.boards[serial]['reset']
+                    if any(other.controller_identity == route.controller_identity and other.slot == route.slot
+                           for other in self.serial_controller_routes.values()):
+                        raise ValueError('串口控制器槽位已绑定其他板卡')
+                    self.serial_controller_routes[serial] = route
                 else:
                     self.boards[serial].update(control_actions(control))
                 provider = next(iter(self.boards[serial].values()), None)
@@ -248,6 +257,11 @@ class HardwareBook:
         return command
 
     def wiring(self, serial):
+        if serial in self.serial_controller_routes:
+            from hashlib import sha256
+            controller = self.serial_controller_routes[serial]
+            binding = json.dumps(self.document['boards'][serial]['control'], sort_keys=True).encode()
+            return {'name': 'USB 串口控制器', 'number': controller.slot, 'revision': sha256(binding).hexdigest()}
         for url, cfg in self.document.get('home_assistant', {}).items():
             for key, row in cfg['slots'].items():
                 if row['serial'] == serial:
@@ -320,6 +334,8 @@ class HardwareOperation:
             receipt.update(unit=self.command.unit, slot=self.command.slot)
         if self.command.provider == 'external':
             receipt.update(driver=self.command.driver.id, slot=self.command.slot)
+        if self.command.provider == 'esphome-board':
+            receipt.update(controller=self.command.controller_identity, slot=self.command.slot)
         wiring = self.book.wiring(self.serial)
         if wiring and self.command.provider == 'home-assistant':
             receipt.update(controller=wiring['name'], slot=wiring['number'])
@@ -339,6 +355,10 @@ class HardwareOperation:
                 raise TaskError('hardware target has a new connection', 409)
             transactions.check_owner(self.actor, self.client_id)
         def outcome(value):
+            if value == 'written':
+                receipt['serial_written'] = True
+                context.store.update(context.id, result={'control': receipt, 'control_result': 'written'})
+                return
             if value == 'issued':
                 check()
                 if controlled is not None:
@@ -350,6 +370,9 @@ class HardwareOperation:
                 context.stage('board-controller-acknowledged')
             else:
                 record_control_outcome(context, value, receipt)
+        def transport(name):
+            receipt['transport'] = name
+            context.store.update(context.id, result={'control': receipt})
         slots = getattr(self.manager, 'control_slots', None)
         guard = slots.using(self.serial, self.action, self.command) if slots else nullcontext()
         with guard, transactions.actor_scope(self.actor, self.client_id), \
@@ -385,6 +408,8 @@ class HardwareOperation:
                     progress = {}
                     if self.command.provider == 'external':
                         progress['progress'] = lambda done, total: context.progress(done, total, 'sending-board-control')
+                    elif self.command.provider == 'esphome-board':
+                        progress.update(actor=self.actor, transport=transport)
                     result = self.bound.run(check, cleanup_failed, outcome, **progress)
                 if self.command.provider == 'external' and result.get('driver_receipt_id'):
                     receipt['driver_receipt_id'] = result['driver_receipt_id']
@@ -396,6 +421,8 @@ class HardwareOperation:
                 output = dict(result, ok=True, action=self.action, control=receipt)
                 if receipt.get('acknowledged'):
                     output['control_result'] = 'acknowledged'
+                elif receipt.get('serial_written'):
+                    output['control_result'] = 'written'
             except Exception as error:
                 if controlled is not None and getattr(error, 'cleanup_confirmed', True) is False:
                     context.retain_cleanup_failure(self.serial)

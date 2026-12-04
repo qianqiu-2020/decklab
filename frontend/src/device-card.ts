@@ -12,6 +12,7 @@
     identity_error?: string;
     needs_provisioning?: boolean;
     reported_serial?: string;
+    controller?: {provider: string} | null;
     hostname?: string;
     label?: string;
     serial?: string;
@@ -89,6 +90,7 @@
     var status: string, tone: CardProps['tone'];
     if (props.healthFailed) { status = '探测异常'; tone = 'dead'; }
     else if (props.flashOnly) { status = 'USB 下载模式'; tone = 'flash'; }
+    else if (d.controller) { status = '板卡控制器'; tone = d.alive ? 'live' : 'dead'; }
     else if (d.management && !d.alive) {
       status = d.management.reachable ? 'BMC 在线' : 'BMC 离线';
       tone = d.management.reachable ? 'live' : 'dead';
@@ -99,7 +101,7 @@
     if (props.flashOnly) connection = '串口离线，刷机 USB 已连接';
     else if (d.management && !d.dev) connection = 'Redfish · ' + translate('电源状态') + ' ' + d.management.power_state;
     var identityWarning = '';
-    if (d.identity_error || (d.needs_provisioning && Object.keys(inf).length) || inf.identity_status === 'provisional') {
+    if (!d.controller && (d.identity_error || (d.needs_provisioning && Object.keys(inf).length) || inf.identity_status === 'provisional')) {
       identityWarning = (d.reported_serial ? 'SN ' + d.reported_serial + '：' : '') +
         (d.identity_error || (d.needs_provisioning
           ? 'EEPROM 尚未写入序列号；当前身份仅作过渡，请写入 ONIE TLV 0x23'
@@ -108,7 +110,7 @@
     return {
       name:props.name, pending:props.pending, status:translate(status), tone, connection,
       hostname:d.hostname !== d.label ? d.hostname : '',
-      serial:d.serial ? 'SN ' + d.serial : d.by_path || '尚未绑定开发板序列号',
+      serial:d.serial ? 'SN ' + d.serial : d.by_path || (d.controller ? '' : '尚未绑定开发板序列号'),
       boardId:d.serial && d.key !== d.label ? d.key : '', flashAge:props.flashAge,
       addresses:(inf.ips || []).map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' '),
       rescueNote:d.rescue_note, logError:d.log_error, healthError:props.healthFailed ? d.serial_health?.reason || '' : null,

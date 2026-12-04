@@ -36,6 +36,7 @@ const deckLabDevices = (function (global: Window) {
     identity_error?: string;
     reported_serial?: string;
     needs_provisioning?: boolean;
+    controller?: {provider: string} | null;
     input_owner?: InputOwner | null;
     management?: {reachable: boolean; power_state?: string};
     flash_connected?: boolean;
@@ -238,7 +239,7 @@ const deckLabDevices = (function (global: Window) {
       const view: Overview = {query: searchText, filter: statusFilter, sort: manualOrder ? 'manual' : 'status',
         online: 0, offline: 0, pending: 0};
       for (const device of list) {
-        if (device.serial) {
+        if (device.serial || device.controller) {
           if (reachable(device)) view.online++;
           else view.offline++;
         }
@@ -441,6 +442,7 @@ const deckLabDevices = (function (global: Window) {
         !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
         device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed,
         device.identity_error, device.reported_serial, device.needs_provisioning && Object.keys(info).length > 0,
+        device.controller?.provider,
         info.identity_status, info.ips]);
       let content = view.props?.content, dragLabel = view.props?.dragLabel ?? '';
       if (!content || view.identity !== identity) {

@@ -63,9 +63,13 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 ### 四槽位 ESPHome 控制器
 
-使用网络控制时，在「工位接线」连接 Home Assistant，选择 ESPHome 控制器和槽位。DeckLab 通过 `board_N_reset` 和 `board_N_fastboot_mode` 实体识别复位与下载模式能力，按实体实际可用的动作显示按钮。
+Windows 和 Linux 工位都可以直接使用控制器的 USB 串口。DeckLab 通过只读的 `help` 核对固件，把匹配的串口标为「板卡控制器」。打开被控板的「电源与启动 → 工位接线」，选「USB 串口」，再按物理接线选择控制器和槽位。板卡需有已核实的序列号，控制器需提供可用于持久绑定的 USB 序列号。
 
-无网工位可安装同版独立 ESPHome 板控驱动，将 USB 控制串口绑定到板卡。驱动支持 Linux 与 Windows。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。控制器的槽位编号是 `0` 至 `3`。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由板控驱动独占，板卡自己的日志串口继续由采集器读取。
+槽位 0–3 支持复位和进入下载模式，只有槽位 0 支持电源按键。开机按 3 秒，长按关机按 8 秒。操作前 DeckLab 读取控制器的 `status` 来确认协议。任务记录显示命令是否写入、是否收到控制器回执。实际复位或开关机可通过板卡日志核对，下载模式通过 USB 枚举核对。
+
+需要网络兜底时，先在「工位接线」绑定 Home Assistant 的同一控制器、同一槽位和同一块板，再在 USB 接线中启用兜底。DeckLab 通过 `board_N_reset` 和 `board_N_fastboot_mode` 实体识别网络动作。串口确定无法下发动作时，才会尝试网络兜底。已开始写串口或结果未知时，先查看原任务和板卡状态再决定是否重试。
+
+需要独立部署时，也可安装同版 ESPHome 板控驱动。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
 
 ```json
 {
@@ -98,7 +102,7 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
      & 'C:\ProgramData\DeckLab\drivers\esphome\decklab-esphome-board-driver.exe' --controller controller-a
    ```
 
-   回复应包含 `id: "esphome-board"`、协议 `1` 和动作 `reset`。协议里的 `status` 用于在复位前核对控制器类型，其返回位没有被用作目标板电源状态。此版串口驱动只开放复位。固件帮助中列出的 `fastboot` 和 `power` 需先确认实板的作用和回执，再开放相应动作。
+   默认配置返回 `id: "esphome-board"`、协议 `1` 和动作 `reset`。明确配置四槽位固件的 `--profile four-slot` 时，也会声明进入下载模式和电源动作。驱动使用 `status` 核对协议。
 3. 以主访问身份打开「系统配置 → 刷机与接线 → 高级刷机设置 → 硬件动作（JSON）」。沿用上面的配置结构，在原有 `boards` 下添加或更新目标板的 `control`，保留其余配置。`manifest` 填 `C:\\ProgramData\\DeckLab\\drivers\\esphome\\manifest.json`，`port` 填控制器的 `COM12`。目标板 `COM13` 仍是日志口。
 4. 点「查看改动」和「保存配置」，等工位空闲后重启并应用。回到设备列表确认 `COM12` 已退出板卡发现，目标板仍以原序列号保留并继续采集 `COM13`。打开「电源与启动」确认有复位动作即可结束这次接线核对。实际按下复位是后续独立的硬件验收。
 

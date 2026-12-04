@@ -1717,6 +1717,14 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-source { border: 0; padding: 0; margin: 0 0 1rem; display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; }
 .wiring-source label { flex: 1 1 12rem; }
 .wiring-source-help { flex-basis: 100%; color: var(--ink-2); }
+.wiring-local { padding-bottom: .8rem; }
+.wiring-local h3 { margin: 0 0 .7rem; font-size: 1rem; }
+.wiring-local .wiring-source { margin-bottom: .5rem; }
+.wiring-local .log-note { margin: .4rem 0; }
+.wiring-local-options { display: flex; align-items: baseline; flex-wrap: wrap; gap: .4rem 1rem; }
+.wiring-local-options small { display: block; margin-inline-start: 1.2rem; overflow-wrap: anywhere; }
+.wiring-network { border-top: 1px solid var(--line); }
+.wiring-network summary { padding: .65rem 0; cursor: pointer; }
 .wiring-row { display: grid; grid-template-columns: minmax(6rem,1fr) minmax(9rem,3fr) auto auto; align-items: center; gap: .6rem; padding: .75rem 0; border-bottom: 1px solid var(--line); }
 .wiring-row small { display: block; }
 .wiring-row select { min-width: 0; }

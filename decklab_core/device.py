@@ -34,7 +34,8 @@ from .log_archive import boot_epochs
 from .command_archive import CommandArchive, reusable_command
 from .archive_io import open_archive
 from .file_transfer import SerialFileTransfer
-from .profiles import ProfileBook, validate_probe_settings
+from .profiles import ProfileBook, SerialSettings, validate_probe_settings
+from .esphome_detection import HELP_LINE, usb_identity
 from .models import Board, SessionRegistry
 from .transactions import SerialTransactions, TransactionError
 from .session_base import SSHAuthenticationError, SSHTargetUnidentified, valid_ssh_user, valid_ssh_password
@@ -104,6 +105,11 @@ class Device:
         self.identity = None
         self.present = False
         self.console_tail = ''
+        self.controller_role = None
+        self._controller_candidate = None
+        self._controller_probe_until = 0.0
+        self._controller_probed = False
+        self._controller_input_attempted = False
         self.terminal = SerialTerminalState(self)
         self.visibility = ConsoleVisibility(self)
         self.newline = None            # 收到新提示符后才确认本连接的 CR/LF 策略
@@ -306,6 +312,8 @@ class Device:
 
     @property
     def label(self):
+        if self.controller_role:
+            return self.attachment_label or 'ESPHome · ' + os.path.basename(self.dev)
         return self.key if self.serial else self.attachment_label or self.key
 
     def stable_dir(self):
@@ -329,6 +337,9 @@ class Device:
         self.connection_id = connection_id or secrets.token_hex(12)
         self.transactions.interrupt_guarded_write()
         self.adb_wiring = {}
+        self.controller_role = None
+        self._controller_candidate = None
+        self._controller_probe_until = 0.0
         self.log.clear_preview()
         self.terminal.screen.close()
         self.terminal = SerialTerminalState(self)
@@ -496,6 +507,7 @@ class Device:
                     self.bytes += len(b)
                     self.last_rx = time.time()
                     self.console_tail = (self.console_tail + text)[-4096:]
+                    self.observe_controller()
                     self.sniff(self.console_tail)
                     links = getattr(self.manager, 'console_links', None)
                     if links is not None:
@@ -586,9 +598,11 @@ class Device:
         self.visibility.finish(self.visibility.token)
         self.log.close()
 
-    def _write(self, text, *, guarded_com=False):
+    def _write(self, text, *, guarded_com=False, controller_probe=False):
         with self.cv:
-            self.terminal.input_pending = True
+            if not controller_probe:
+                self._controller_input_attempted = True
+                self.terminal.input_pending = True
         with self.write_lock:
             lease = self.transactions.current
             if lease:
@@ -613,6 +627,40 @@ class Device:
                     return False, str(error)
             return write_serial(os.path.join(BY_PATH, self.by_path), text,
                                 identity=self.identity, cancel=lease or self.stop)
+
+    def set_controller_candidate(self, usb_serial):
+        self._controller_candidate = None if self.serial or self.auto_identify else usb_serial
+        if self._controller_candidate is not None and not self._controller_probed:
+            self._controller_probe_until = time.monotonic() + 3
+
+    def observe_controller(self):
+        if (self._controller_candidate is not None and not self.controller_role and not self.serial
+                and HELP_LINE.search(self.console_tail)):
+            self.controller_role = {'provider': 'esphome-board', 'slots': [0, 1, 2, 3], 'power_slots': [0],
+                                    'controller_identity': usb_identity(self._controller_candidate)}
+            self._controller_probe_until = 0.0
+
+    def probe_controller(self):
+        if (not self._controller_probe_until or time.monotonic() >= self._controller_probe_until
+                or self._controller_candidate is None or self.controller_role or self._controller_input_attempted
+                or self.serial or self.auto_identify or self.serial_settings != SerialSettings()):
+            return
+        connection = self.connection_id
+        try:
+            with self.transactions.begin('controller-identify', 2, expected_connection=connection) as lease:
+                if (self.serial or self.auto_identify or self._controller_input_attempted
+                        or self.terminal.input_pending or self.capture_paused.is_set()):
+                    return
+                text = ANSI.sub('', self.console_tail)
+                if re.search(RE_PROMPT, text, re.M) or re.search(RE_LOGIN, text, re.I):
+                    self._controller_probe_until = 0.0
+                    return
+                self._controller_probe_until = 0.0
+                self._controller_probed = True
+                lease.input_written, _ = self._write('help\n', controller_probe=True)
+        except (TransactionError, RegistryUnavailable):
+            # Never supersede a user or operation holding this UART.
+            pass
 
     def send(self, text, *, after_write=None, guarded_com=False):
         # probing 布尔值的检查/赋值并不原子;所有写入口共用事务锁才不会串话。
@@ -650,7 +698,7 @@ class Device:
 
     def _maybe_auto_identify(self, text):
         """Run one armed probe after the replacement board reaches login or a shell."""
-        if (not self.auto_identify or self.auto_identify_started or self.serial
+        if (not self.auto_identify or self.auto_identify_started or self.serial or self.controller_role
                 or not self.manager or self.stop.is_set() or self.profile.probe == 'manual'):
             return
         if time.monotonic() > self.auto_identify_until:
@@ -723,6 +771,8 @@ class Device:
     def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None,
                   identify_task=None, marker_attempt=None):
         """Read identity metadata; create a /boot marker only on explicit request."""
+        if self.controller_role:
+            return {'ok': False, 'error': '此串口是 ESPHome 板卡控制器'}
         profile = self.profile
         if profile.probe == 'manual':
             return {'ok': False, 'error': '当前配置仅提供原始串口，未启用 Linux shell 探测'}
@@ -1172,7 +1222,9 @@ class Device:
                 'last_dev': self.record['last_dev'] if self.record else self.dev,
                 'last_path': self.record['last_path'] if self.record else self.by_path,
                 'last_seen': self.record['last_seen'] if self.record else self.last_rx,
-                'state': ('online' if self.fd is not None and self.present else 'offline') if self.serial else 'pending',
+                'state': ('online' if self.fd is not None and self.present else 'offline')
+                         if self.serial or self.controller_role else 'pending',
+                'controller': self.controller_role,
                 'label': self.label,
                 'attachment_label': self.attachment_label if not self.serial else '',
                 'hostname': self.hostname, 'alive': self.fd is not None and self.present,
@@ -1191,5 +1243,5 @@ class Device:
                 'probes': self.probed, 'fail_count': self.fail_count,
                 'rescue_note': self.rescue_note, 'busy': self.probing,
                 'identity_error': self.identity_error, 'reported_serial': self.reported_serial,
-                'needs_provisioning': bool(self.probe_info.get('needs_provisioning') or not self.serial),
+                'needs_provisioning': not self.controller_role and bool(self.probe_info.get('needs_provisioning') or not self.serial),
                 'info': self.probe_info}

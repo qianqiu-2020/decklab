@@ -55,14 +55,16 @@ func checkControlLease(ctx context.Context, tx *sql.Tx, serial, actor, client st
 }
 
 type controlReceipt struct {
-	Provider     string `json:"provider"`
-	Observation  string `json:"observation"`
-	Unit         *int   `json:"unit"`
-	Slot         *int   `json:"slot"`
-	Controller   string `json:"controller"`
-	Driver       string `json:"driver"`
-	Acknowledged bool   `json:"acknowledged"`
-	DriverID     string `json:"driver_receipt_id"`
+	Provider      string `json:"provider"`
+	Observation   string `json:"observation"`
+	Unit          *int   `json:"unit"`
+	Slot          *int   `json:"slot"`
+	Controller    string `json:"controller"`
+	Driver        string `json:"driver"`
+	Acknowledged  bool   `json:"acknowledged"`
+	DriverID      string `json:"driver_receipt_id"`
+	Transport     string `json:"transport,omitempty"`
+	SerialWritten bool   `json:"serial_written,omitempty"`
 }
 
 type controlResult struct {
@@ -90,11 +92,17 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 		return result, false
 	}
 	r := result.Control
+	expectedResult := ""
+	if r.Acknowledged {
+		expectedResult = "acknowledged"
+	} else if r.SerialWritten {
+		expectedResult = "written"
+	}
 	if r.Observation != "not-checked" || strings.ContainsFunc(r.Controller, unicode.IsControl) ||
 		utf8.RuneCountInString(r.Controller) > 2048 ||
 		(r.DriverID != "" && (!r.Acknowledged || r.Provider != "external" || !controlIdentifier.MatchString(r.DriverID))) ||
-		(result.ControlResult == "acknowledged") != r.Acknowledged ||
-		(!r.Acknowledged && result.ControlResult != "") {
+		result.ControlResult != expectedResult ||
+		(r.Provider != "esphome-board" && (r.Transport != "" || r.SerialWritten)) {
 		return result, false
 	}
 	switch r.Provider {
@@ -110,6 +118,13 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 		}
 	case "home-assistant":
 		if r.Unit != nil || r.Driver != "" || (r.Slot != nil && (*r.Slot < 0 || *r.Slot > 65535)) {
+			return result, false
+		}
+	case "esphome-board":
+		if r.Unit != nil || r.Driver != "" || r.Slot == nil || *r.Slot < 0 || *r.Slot > 3 ||
+			!controlIdentifier.MatchString(r.Controller) ||
+			(r.Transport != "" && r.Transport != "serial" && r.Transport != "home-assistant") ||
+			(r.SerialWritten && r.Transport != "serial") || (r.Acknowledged && r.Transport == "") {
 			return result, false
 		}
 	case "command", "bmc", "redfish":
@@ -138,12 +153,18 @@ func canonicalRegistryFields(raw json.RawMessage, nested string) bool {
 func sameControlBinding(before, after controlReceipt) bool {
 	before.Acknowledged, after.Acknowledged = false, false
 	before.DriverID, after.DriverID = "", ""
+	before.Transport, after.Transport = "", ""
+	before.SerialWritten, after.SerialWritten = false, false
 	return reflect.DeepEqual(before, after)
+}
+
+func (r controlReceipt) dispatched(outcome string) bool {
+	return r.Acknowledged && outcome == "acknowledged" || r.SerialWritten && outcome == "issued"
 }
 
 func (value controlResult) completed(action string) bool {
 	receipt := value.Control
-	return value.OK && value.Action == action && receipt.Acknowledged &&
+	return value.OK && value.Action == action && (receipt.Acknowledged || receipt.SerialWritten) &&
 		(value.Provider == "" || value.Provider == receipt.Provider) &&
 		(value.Driver == "" || value.Driver == receipt.Driver) &&
 		(value.DriverID == "" || value.DriverID == receipt.DriverID) &&
@@ -254,7 +275,9 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			return false, invalid
 		}
 		if req.Result != nil && hasControl && (!sameControlBinding(before, after.Control) ||
-			before.Acknowledged && !after.Control.Acknowledged || before.DriverID != "" && before.DriverID != after.Control.DriverID) {
+			before.Acknowledged && !after.Control.Acknowledged || before.DriverID != "" && before.DriverID != after.Control.DriverID ||
+			before.SerialWritten && !after.Control.SerialWritten ||
+			(before.Transport != "" || binding.Issued) && before.Transport != after.Control.Transport) {
 			return false, &QueueFailure{409, "hardware controller receipt changed"}
 		}
 		action := strings.TrimPrefix(row.Kind, "hardware-")
@@ -269,6 +292,9 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			}
 			if !hasControl || req.Result != nil || req.Outcome != "" || binding.Issued || binding.ControlCleanupFailed || outcome != "not-issued" {
 				return false, &QueueFailure{409, "hardware task cannot be dispatched again"}
+			}
+			if before.Provider == "esphome-board" && before.Transport == "" {
+				return false, invalid
 			}
 			if binding.LeaseID == "" && req.Proof != nil || binding.LeaseID != "" &&
 				(req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision) {
@@ -320,7 +346,8 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 		case "update":
 			switch req.Outcome {
 			case "acknowledged":
-				if outcome != "issued" || req.Result == nil || !after.Control.Acknowledged {
+				if outcome != "issued" || req.Result == nil || !after.Control.Acknowledged ||
+					after.Control.Provider == "esphome-board" && after.Control.Transport == "serial" && !before.SerialWritten {
 					return false, invalid
 				}
 				outcome = "acknowledged"
@@ -331,6 +358,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				outcome = "unknown"
 			case "":
 				if req.Result == nil || (!hasControl && after.Control.Acknowledged) ||
+					(after.Control.SerialWritten && !before.SerialWritten && (!binding.Issued || outcome != "issued")) ||
 					(hasControl && before.Acknowledged != after.Control.Acknowledged) {
 					return false, invalid
 				}
@@ -353,9 +381,10 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				return false, err
 			}
 		case "complete":
-			if binding.SlotControl != nil || req.Result == nil || req.Outcome != "" || outcome != "acknowledged" || !before.Acknowledged ||
-				binding.ControlCleanupFailed || !after.completed(action) {
-				return false, &QueueFailure{409, "hardware task has no matching controller acknowledgement"}
+			if binding.SlotControl != nil || req.Result == nil || req.Outcome != "" || !before.dispatched(outcome) ||
+				binding.ControlCleanupFailed || !after.completed(action) || before.SerialWritten != after.Control.SerialWritten ||
+				before.Acknowledged != after.Control.Acknowledged {
+				return false, &QueueFailure{409, "hardware task has no matching dispatch receipt"}
 			}
 			if binding.ResolveDownload {
 				var target controlDownloadTarget

@@ -13,6 +13,10 @@ const mockControlAck = `{"control":{"provider":"command","observation":"not-chec
 const mockControlComplete = `{"control":{"provider":"command","observation":"not-checked","acknowledged":true},"control_result":"acknowledged","action":"reset","ok":true,"exit_code":0}`
 
 func prepareControlTask(t *testing.T, conn *sql.Conn, req boardAdmission) (string, func(event, result, outcome string) (bool, error)) {
+	return prepareControlTaskWithReceipt(t, conn, req, mockControlPrepared)
+}
+
+func prepareControlTaskWithReceipt(t *testing.T, conn *sql.Conn, req boardAdmission, receipt string) (string, func(event, result, outcome string) (bool, error)) {
 	t.Helper()
 	id := claimBoardJournalTask(t, conn, req)
 	transition := func(event, result, outcome string) (bool, error) {
@@ -27,10 +31,45 @@ func prepareControlTask(t *testing.T, conn *sql.Conn, req boardAdmission) (strin
 		}
 		return changeBoard(t.Context(), conn, change)
 	}
-	if changed, err := transition("update", mockControlPrepared, ""); err != nil || !changed {
+	if changed, err := transition("update", receipt, ""); err != nil || !changed {
 		t.Fatalf("cannot save hardware preflight: %v", err)
 	}
 	return id, transition
+}
+
+func TestNativeUSBControllerCompletesWithoutFalselyAcknowledging(t *testing.T) {
+	const base = `"provider":"esphome-board","observation":"not-checked","controller":"controller-id","slot":0`
+	const prepared = `{"control":{` + base + `}}`
+	const serial = `{"control":{` + base + `,"transport":"serial"}}`
+	const written = `"control":{` + base + `,"transport":"serial","serial_written":true},"control_result":"written"`
+	const claimedAck = `"control":{` + base + `,"transport":"serial","serial_written":true,"acknowledged":true},"control_result":"acknowledged"`
+	const ha = `{"control":{` + base + `,"transport":"home-assistant"}}`
+	const complete = `,"action":"reset","ok":true}`
+
+	conn, req := boardJournalFixture(t)
+	req.Kind, req.USBPort = "hardware-reset", ""
+	id, change := prepareControlTaskWithReceipt(t, conn, req, prepared)
+	for _, step := range []struct {
+		event, result, outcome string
+		accepted               bool
+	}{
+		{"issue", "", "", false},
+		{"update", serial, "", true},
+		{"update", "{" + written + "}", "", false},
+		{"issue", "", "", true},
+		{"update", "{" + claimedAck + "}", "acknowledged", false},
+		{"update", "{" + written + "}", "", true},
+		{"update", ha, "", false},
+		{"issue", "", "", false},
+		{"complete", "{" + claimedAck + complete, "", false},
+		{"complete", "{" + written + complete, "", true},
+	} {
+		changed, err := change(step.event, step.result, step.outcome)
+		if changed != step.accepted || (err == nil) != step.accepted {
+			t.Fatalf("transition %q with result %s: accepted=%t, error=%v", step.event, step.result, changed, err)
+		}
+	}
+	assertControlRecord(t, conn, id, "completed", "issued", "")
 }
 
 func assertControlRecord(t *testing.T, conn *sql.Conn, id, state, outcome, hold string) {

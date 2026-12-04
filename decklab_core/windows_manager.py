@@ -9,6 +9,7 @@ from serial.tools import list_ports
 
 from . import uart_native
 from .devices import Manager
+from .esphome_detection import windows_candidate
 
 
 def port_key(port):
@@ -157,6 +158,11 @@ class WindowsManager(Manager):
                 device.capture_event('serial-capture-started')
                 device._say('decklab 已接入 %s' % device.dev)
                 device.flush_capture_events()
+                if not device.serial:
+                    try:
+                        device.set_controller_candidate(windows_candidate(device.dev, list_ports.comports()))
+                    except (OSError, serial.SerialException):
+                        device.set_controller_candidate(None)
             except (OSError, serial.SerialException) as error:
                 device.fail_count += 1
                 device._say('打不开 %s: %s' % (device.dev, error))
@@ -180,6 +186,7 @@ class WindowsManager(Manager):
                             device._say('%s 串口已断开，等待重新枚举' % device.dev)
                             break
                         device.last_health_check = time.time()
+                    device.probe_controller()
                 except (OSError, serial.SerialException) as error:
                     if not device.stop.is_set() and not device.capture_paused.is_set():
                         device._say('%s 读取中断: %s' % (device.dev, error))

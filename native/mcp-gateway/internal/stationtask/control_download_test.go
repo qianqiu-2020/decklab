@@ -14,6 +14,10 @@ const controlledDownloadComplete = `{"control":{"provider":"command","observatio
 	"control_result":"acknowledged","action":"enter-download","ok":true,"exit_code":0}`
 
 func controlledDownloadFixture(t *testing.T, ports [][]int) (*sql.Conn, controlDownloadRequest, func(string, string, string) (bool, error)) {
+	return controlledDownloadWithReceipt(t, ports, mockControlPrepared)
+}
+
+func controlledDownloadWithReceipt(t *testing.T, ports [][]int, receipt string) (*sql.Conn, controlDownloadRequest, func(string, string, string) (bool, error)) {
 	t.Helper()
 	db, probe := flashProbeFixture(t)
 	var connection string
@@ -24,7 +28,7 @@ func controlledDownloadFixture(t *testing.T, ports [][]int) (*sql.Conn, controlD
 	admission := boardAdmission{desktopAdmission: desktopAdmission{Actor: probe.Actor, ClientID: probe.ClientID, Serial: probe.Serial,
 		ConnectionID: connection, RequestID: "controlled-download-fixture", InputDigest: strings.Repeat("a", 64), Limit: 4},
 		Kind: controlDownloadKind, ResolveDownload: true, Proof: probe.Proof}
-	id, transition := prepareControlTask(t, db, admission)
+	id, transition := prepareControlTaskWithReceipt(t, db, admission, receipt)
 	return db, controlDownloadRequest{Action: "prepare", TaskID: id, Actor: probe.Actor, Serial: probe.Serial,
 		Connection: connection, Proof: probe.Proof, Ports: ports}, transition
 }
@@ -40,8 +44,23 @@ func controlledDownloadProbe(req controlDownloadRequest, selector, identity, eep
 	return raw
 }
 
-func TestControlledDownloadPublishesOnlyOriginalFreshPeerAfterAcknowledgement(t *testing.T) {
-	db, req, transition := controlledDownloadFixture(t, [][]int{{1, 2, 3}, {2, 2, 3}})
+func TestControlledDownloadPublishesOnlyOriginalFreshPeerAfterDispatch(t *testing.T) {
+	const base = `"provider":"esphome-board","observation":"not-checked","controller":"controller-id","slot":0,"transport":"serial"`
+	const written = `"control":{` + base + `,"serial_written":true},"control_result":"written"`
+	for _, tc := range []struct{ name, prepared, dispatched, outcome, completed string }{
+		{"controller acknowledgement", mockControlPrepared, mockControlAck, "acknowledged", controlledDownloadComplete},
+		{"serial write without acknowledgement", `{"control":{` + base + `}}`, "{" + written + "}", "",
+			"{" + written + `,"action":"enter-download","ok":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkControlledDownloadObservesFreshPeer(t, tc.prepared, tc.dispatched, tc.outcome, tc.completed)
+		})
+	}
+}
+
+func checkControlledDownloadObservesFreshPeer(t *testing.T, prepared, dispatched, outcome, completed string) {
+	t.Helper()
+	db, req, transition := controlledDownloadWithReceipt(t, [][]int{{1, 2, 3}, {2, 2, 3}}, prepared)
 	ctx := t.Context()
 	call := func(action string) controlDownloadReply {
 		t.Helper()
@@ -65,8 +84,8 @@ func TestControlledDownloadPublishesOnlyOriginalFreshPeerAfterAcknowledgement(t 
 	req.Action = "candidate"
 	_, err = controlDownloadJournal(ctx, db, req)
 	checkManualRecoveryFailure(t, err, 409, controlDownloadStale.Detail)
-	if changed, err := transition("update", mockControlAck, "acknowledged"); err != nil || !changed {
-		t.Fatalf("acknowledgement: %t %v", changed, err)
+	if changed, err := transition("update", dispatched, outcome); err != nil || !changed {
+		t.Fatalf("dispatch receipt: %t %v", changed, err)
 	}
 	if _, err := commitFlashSnapshot(ctx, db, []flashObservation{before}); err != nil {
 		t.Fatal(err)
@@ -105,7 +124,7 @@ func TestControlledDownloadPublishesOnlyOriginalFreshPeerAfterAcknowledgement(t 
 	if target == nil || target.Serial != req.Serial || target.TargetID != req.TargetID || target.Generation != req.Generation {
 		t.Fatalf("incorrect verified download result: %+v", target)
 	}
-	if changed, err := transition("complete", controlledDownloadComplete, ""); err != nil || !changed {
+	if changed, err := transition("complete", completed, ""); err != nil || !changed {
 		t.Fatalf("completion: %t %v", changed, err)
 	}
 	var result string

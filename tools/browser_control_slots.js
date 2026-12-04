@@ -1,5 +1,5 @@
 'use strict';
-// Exercise the production editor with two four-way controllers and no hardware.
+// Exercise the production wiring editor without connected hardware.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -9,12 +9,19 @@ const {launchBrowser, stopBrowser} = require('./browser_launch');
 const source = fs.readFileSync(path.join(__dirname, '../static/control-slots.js'));
 const origin = 'https://fixture.invalid';
 const groups = ['North', 'South'];
+const controllers = groups.map(id => ({id, origin, name:id, area:'Lab', credential_saved:true}));
 const boards = [{serial:'A', label:'Alpha', uart:'COM7'}, {serial:'B', label:'Beta', uart:'COM9'},
   {serial:'C', label:'Replacement', uart:'COM7'}];
 const bindings = new Map();
 const saved = [];
 const savedScopes = [];
 const activated = [];
+const usbOnly = process.argv.includes('--usb-serial-only');
+const usbController = {key:'fixture-controller', connection_id:'fixture-usb-connection', label:'USB controller',
+  port:'COM14', slots:[0,1,2,3], power_slots:[0]};
+const usbBindings = new Map([['B', {serial:'B', controller_key:usbController.key, slot:3, allow_agent:false, fallback:false}]]);
+const usbRequests = [];
+let usbNetworkAvailable = false;
 let handoff;
 let delayedScan;
 const server = http.createServer(async (req, res) => {
@@ -47,20 +54,37 @@ const server = http.createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
   const op = JSON.parse(body);
+  if (usbOnly) {
+    usbRequests.push(op);
+    if (op.action === 'save-serial') {
+      const {serial, controller_key, slot, allow_agent, fallback} = op;
+      usbBindings.set(serial, {serial, controller_key, slot, allow_agent, fallback});
+    }
+    if (op.action === 'remove-serial') usbBindings.delete(op.serial);
+    res.setHeader('Content-Type','application/json');
+    return res.end(JSON.stringify(op.action === 'list' ? {revision:'v1', boards,
+      connections:usbNetworkAvailable ? [origin] : [], controllers:[],
+      bindings:usbNetworkAvailable ? [{origin, key:'North/0', serial:'A'}] : [],
+      serial_controllers:[usbController], serial_bindings:[...usbBindings.values()],
+    } : {ok:true}));
+  }
   const slots = groups.flatMap(name => (name === 'North' ? [0,1,2,3] : [1,2,3,4]).map(number => ({
     key:name+'/'+number, name, area:'Lab', entities:{reset:'reset','enter-download':'download'}, present:true,
-    serial:bindings.get(name+'/'+number)?.serial || '', allow_agent:false,
-    occupied_online:name==='South' && number===1 && !!bindings.get('South/1'),
+    serial:bindings.get(name+'/'+number)?.serial || '', allow_agent:!!bindings.get(name+'/'+number)?.allow_agent,
+    occupied_online:name==='South' && number===1 && !!bindings.get('South/1')?.serial,
     suspended:handoff?.key===name+'/'+number
   })));
-  let visible = slots;
+  let visible = slots.filter(slot => slot.name === op.controller);
   if (op.action === 'saved') visible = [{...slots[0], serial:'LEGACY', legacy:true, present:false}];
   if (op.action === 'discover' && op.origin === 'https://delayed.example.test') {
     await new Promise(resolve => { delayedScan = resolve; });
     visible = [{...slots[0], key:'Late/9', name:'Late'}];
   }
-  const data = op.action==='list' ? {revision:'v1',connections:[origin],boards,bindings:[],handoff:op.serial ? handoff : undefined} :
-    ['discover', 'saved'].includes(op.action) ? {slots:visible,scan:op.action === 'saved' ? 'saved-scan' : 'scan'} : op.action==='identify-slot'
+  const data = op.action==='list' ? {revision:'v1', connections:[origin], controllers, boards,
+    bindings:[...bindings].filter(([,binding]) => binding.serial).map(([key,binding]) => ({origin,key,...binding})),
+    handoff:op.serial ? handoff : undefined} : ['discover', 'saved'].includes(op.action) ? {
+      slots:visible, controllers, origin:op.origin, scan:op.action === 'saved' ? 'saved-scan' : op.controller ? 'scan' : '',
+    } : op.action==='identify-slot'
       ? {task:{id:'fixture-identify',state:'completed',result:{serial:'NEW-BOARD'}}} : {ok:true};
   if (op.action==='identify-slot') activated.push(op);
   if (op.action==='save') {
@@ -105,24 +129,84 @@ async function test() {
       }
       throw Error('Timed out waiting for '+expression);
     }
+    async function choose(selector,value) {
+      await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event("change"));})()`);
+    }
     await wait('typeof DeckLabControlSlots==="object"');
+    if (usbOnly) {
+      await command('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+      await evaluate(`window.wiringSaved = 0;
+        window.addEventListener('decklab-wiring-saved', () => window.wiringSaved++);
+        DeckLabControlSlots.open()`);
+      const select = id => `document.querySelector('#wiring-local-${id}')`;
+      const save = `document.querySelector('.wiring-local button.pri')`;
+      const closed = '!document.querySelector(".wiring-dialog")';
+      assert.equal(await evaluate(select('controller') + '.value'), usbController.key);
+      assert.match(await evaluate(select('controller') + '.selectedOptions[0].textContent'), /USB controller · COM14/);
+      assert.deepEqual(await evaluate(`Array.from(${select('slot')}.options).slice(1).map(option => [option.value, option.disabled])`),
+        [['0',false], ['1',false], ['2',false], ['3',true]]);
+      assert.equal(await evaluate(save + '.disabled'), true);
+      assert.equal(await evaluate('document.querySelector(".wiring-network").open'), false);
+      assert.match(await evaluate('document.querySelector(".wiring-local").textContent'), /仅槽位 0.*3 秒.*8 秒/);
+      assert.equal(await evaluate(`(() => {
+        const dialog = document.querySelector('.wiring-dialog');
+        const body = document.querySelector('.wiring-body');
+        return dialog.getBoundingClientRect().width <= window.innerWidth && body.scrollWidth <= body.clientWidth;
+      })()`), true);
+      await choose('#wiring-local-board','A');
+      assert.equal(await evaluate(save + '.disabled'), true);
+      await choose('#wiring-local-slot','0');
+      assert.equal(await evaluate(select('fallback')), null);
+      await evaluate('document.querySelector(".wiring-local-options input").click()');
+      await evaluate(save + '.click()');
+      await wait(closed);
+      const serialSave = {action:'save-serial', revision:'v1', controller_key:usbController.key,
+        connection_id:usbController.connection_id, serial:'A', slot:0, allow_agent:true, fallback:false};
+      assert.deepEqual(usbRequests, [{action:'list', serial:''}, serialSave]);
+
+      usbNetworkAvailable = true;
+      await evaluate('DeckLabControlSlots.open("A")');
+      assert.equal(await evaluate(select('fallback') + '.checked'), false);
+      await choose('#wiring-local-slot','1');
+      assert.equal(await evaluate(select('fallback')), null);
+      await choose('#wiring-local-slot','0');
+      await evaluate(select('fallback') + '.click()');
+      await evaluate(save + '.click()');
+      await wait(closed);
+      assert.deepEqual(usbRequests.slice(2), [{action:'list', serial:'A'}, {...serialSave, fallback:true}]);
+
+      await evaluate('DeckLabControlSlots.open("A")');
+      assert.equal(await evaluate(select('fallback') + '.checked'), true);
+      await evaluate('document.querySelector(".wiring-local .ft-actions button").click()');
+      await wait(closed);
+      assert.deepEqual(usbRequests.slice(4), [{action:'list', serial:'A'}, {action:'remove-serial', revision:'v1', serial:'A'}]);
+      assert.equal(await evaluate('window.wiringSaved'), 3);
+      assert.equal(await evaluate('window.confirmCalls'), 1);
+      console.log('Chromium passed USB-only wiring, zero-based slots, mobile layout and explicit HA fallback');
+      return;
+    }
     await command('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});
     await evaluate('DeckLabControlSlots.open()');
     const rows = 'document.querySelectorAll(".wiring-row")';
+    const controllerSelect = '.wiring-source select';
+    await choose(controllerSelect,'North');
     await wait(rows+'.length===4');
     assert.equal(await evaluate(rows+'.length'),4, await evaluate('document.querySelector(".wiring-footer").textContent'));
     assert.deepEqual(await evaluate('Array.from('+rows+', row => row.querySelector("strong").textContent)'),
                      ['槽位 0','槽位 1','槽位 2','槽位 3']);
-    async function choose(selector,value) {
-      await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event("change"));})()`);
-    }
     async function type(selector,value) {
       await evaluate(`(()=>{ const e=document.querySelector(${JSON.stringify(selector)}); e.focus();
         e.value=${JSON.stringify(value)}; e.dispatchEvent(new Event('input', {bubbles:true})); })()`);
     }
     await choose('[aria-label="槽位 0 的板卡"]','A');
     assert.equal(await evaluate(rows+'[0].querySelector("input[type=checkbox]").checked'),true);
-    await choose('[aria-label="控制器"]','South');
+    await evaluate('document.querySelector(".wiring-footer button").click()');
+    await wait('!document.querySelector(".wiring-dialog")');
+    assert.deepEqual(saved[0],{'North/0':{serial:'A',allow_agent:true}});
+
+    await evaluate('DeckLabControlSlots.open()');
+    await choose(controllerSelect,'South');
+    await wait(rows+'.length===4');
     assert.deepEqual(await evaluate('Array.from('+rows+', row => row.querySelector("strong").textContent)'),
                      ['槽位 1','槽位 2','槽位 3','槽位 4']);
     await type('.wiring-dialog input[type=search]', 'COM9');
@@ -131,51 +215,52 @@ async function test() {
     await choose('[aria-label="槽位 1 的板卡"]','B');
     await evaluate('document.querySelector(".wiring-footer button").click()');
     await wait('!document.querySelector(".wiring-dialog")');
-    assert.deepEqual(saved[0],{'North/0':{serial:'A',allow_agent:true},'South/1':{serial:'B',allow_agent:true}});
+    assert.deepEqual(saved[1],{'South/1':{serial:'B',allow_agent:true}});
     await evaluate('DeckLabControlSlots.open("A")');
     await wait(rows+'.length===4');
-    await choose('[aria-label="控制器"]','South');
-    await evaluate(rows+'[1].querySelector("button").click()');
+    await evaluate(rows+'[2].querySelector("button").click()');
     await evaluate('document.querySelector(".wiring-footer button").click()');
     await wait('!document.querySelector(".wiring-dialog")');
-    assert.deepEqual(saved[1],{'North/0':{serial:'',allow_agent:false},'South/2':{serial:'A',allow_agent:true}});
-    handoff = {key:'South/2', origin};
+    assert.deepEqual(saved[2],{'North/0':{serial:'',allow_agent:false},'North/2':{serial:'A',allow_agent:true}});
+    handoff = {key:'North/2', origin};
     const confirmations = await evaluate('window.confirmCalls');
     await evaluate('DeckLabControlSlots.open("C")');
     await wait('!!document.querySelector(".wiring-handoff")');
     assert.match(await evaluate('document.querySelector(".wiring-handoff").textContent'),/已选槽位 2.*A → C/);
     assert.equal(await evaluate('document.querySelector(".wiring-footer button").textContent'),'确认换板接线');
     assert.equal(await evaluate('document.querySelector(".wiring-row[data-current] select").value'),'C');
-    assert.equal(saved.length,2);
+    assert.equal(saved.length,3);
     await evaluate('document.querySelector(".wiring-footer button").click()');
     await wait('!document.querySelector(".wiring-dialog")');
-    assert.deepEqual(saved[2],{'South/2':{serial:'C',allow_agent:true}});
+    assert.deepEqual(saved[3],{'North/2':{serial:'C',allow_agent:true}});
     assert.equal(await evaluate('window.confirmCalls'),confirmations);
     handoff = undefined;
     bindings.set('North/1',{serial:'A'});
     await evaluate('DeckLabControlSlots.open(null,{key:"pending-uart",connection_id:"fixture-connection"})');
-    await wait(rows+'.length===4');
     assert.equal(await evaluate('document.querySelector(".wiring-footer button").disabled'),true);
-    await choose('[aria-label="控制器"]','South');
+    await choose(controllerSelect,'South');
+    await wait(rows+'.length===4');
     assert.match(await evaluate(rows+'[0].textContent'),/原板卡在线/);
     assert.equal(await evaluate('Boolean('+rows+'[0].querySelector("button"))'),false);
-    await choose('[aria-label="控制器"]','North');
+    await choose(controllerSelect,'North');
+    await wait(rows+'.length===4');
     assert.equal(await evaluate(rows+'[1].querySelector("button").disabled'),false);
     await evaluate(rows+'[1].querySelector("button").click()');
     await wait('document.querySelector(".wiring-footer").textContent.includes("NEW-BOARD")');
     assert.equal(activated.length,1);
     assert.equal(activated[0].slot,'North/1');
     assert.equal(activated[0].connection_id,'fixture-connection');
-    assert.equal(saved.length,3);
+    assert.equal(saved.length,4);
     const allowAgent = rows+'[1].querySelector("input[type=checkbox]")';
     assert.equal(await evaluate(allowAgent+'.checked'),true);
     await evaluate(allowAgent+'.click()');
     await evaluate('document.querySelector(".wiring-footer button").click()');
     await wait('!document.querySelector(".wiring-dialog")');
-    assert.deepEqual(saved[3],{'North/1':{serial:'NEW-BOARD',allow_agent:false}});
+    assert.deepEqual(saved[4],{'North/1':{serial:'NEW-BOARD',allow_agent:false}});
 
     await command('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
     await evaluate('DeckLabControlSlots.open()');
+    await choose(controllerSelect,'North');
     await wait(rows+'.length===4');
     assert.equal(await evaluate(`(() => {
       const row = document.querySelector('.wiring-row');
@@ -184,11 +269,12 @@ async function test() {
         && dialog.getBoundingClientRect().width <= window.innerWidth;
     })()`), true);
     await type('.wiring-dialog input[type=password]', 'transient-fixture-token');
-    await type('.wiring-dialog input[type=url]', 'https://delayed.example.test');
+    await choose('.wiring-dialog input[type=url]', 'https://delayed.example.test');
     assert.equal(await evaluate('document.querySelector(".wiring-dialog input[type=password]").value'), '');
     await evaluate('document.querySelector(".wiring-source button").click()');
     await wait('document.querySelector(".wiring-footer").textContent.includes("正在读取接线")');
-    await type('.wiring-dialog input[type=url]', origin);
+    await choose('.wiring-dialog input[type=url]', origin);
+    await choose(controllerSelect,'North');
     await evaluate('document.querySelectorAll(".wiring-source button")[1].click()');
     await wait(rows+'.length===1');
     assert.match(await evaluate(rows+'[0].textContent'), /仅有已存记录.*接管旧接线/);
@@ -201,8 +287,8 @@ async function test() {
     await evaluate(rows+'[0].querySelector("button").click()');
     await evaluate('document.querySelector(".wiring-footer button.pri").click()');
     await wait('!document.querySelector(".wiring-dialog")');
-    assert.deepEqual(saved[4],{'North/0':{serial:'LEGACY',allow_agent:false}});
-    assert.equal(savedScopes[4], 'saved-scan');
+    assert.deepEqual(saved[5],{'North/0':{serial:'LEGACY',allow_agent:false}});
+    assert.equal(savedScopes[5], 'saved-scan');
     console.log('Chromium passed slot numbering, board moves, replacement identification, saved wiring, stale scans and mobile layout');
   } finally {
     if (delayedScan) delayedScan();

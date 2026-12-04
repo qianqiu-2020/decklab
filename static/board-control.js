@@ -134,8 +134,12 @@ const deckLabBoardControl = (function (browser) {
                 if (!present(selection))
                     return;
                 close();
-                options.notice?.(receipt.control_result === 'acknowledged'
-                    ? '控制请求已确认，请查看终端启动输出。' : '操作已完成。', options.getView(), selection.taskId);
+                let message = '操作已完成。';
+                if (receipt.control_result === 'acknowledged')
+                    message = '控制请求已确认，请查看终端启动输出。';
+                if (receipt.control_result === 'written')
+                    message = '串口命令已写入，尚未收到控制器确认。';
+                options.notice?.(message, options.getView(), selection.taskId);
             }
             catch (error) {
                 if (!present(selection))

@@ -8,6 +8,29 @@
     let active = null;
     function controllerId(row) { return row.key.split('/')[0]; }
     function number(row) { return row.key.split('/')[1]; }
+    function savedLocal(inventory, serial) {
+        return inventory.serial_bindings?.find(binding => binding.serial === serial);
+    }
+    function localDraft(inventory, serial) {
+        const binding = inventory && savedLocal(inventory, serial);
+        const controllers = inventory?.serial_controllers;
+        return { serial, controller: binding?.controller_key || (controllers?.length === 1 ? controllers[0].key : ''),
+            slot: binding?.slot ?? null, allowAgent: binding?.allow_agent || false, fallback: binding?.fallback || false };
+    }
+    function networkFallback(inventory, draft) {
+        const matches = inventory.bindings.filter(binding => binding.serial === draft.serial && !binding.suspended_on
+            && draft.slot !== null && binding.key.slice(binding.key.lastIndexOf('/') + 1) === String(draft.slot));
+        return matches.length === 1 ? matches[0] : null;
+    }
+    function localSlotAvailable(inventory, draft, slot) {
+        return !inventory.serial_bindings?.some(binding => binding.controller_key === draft.controller && binding.slot === slot && binding.serial !== draft.serial);
+    }
+    function canSaveLocal(inventory, draft) {
+        const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
+        const board = inventory.boards.find(item => item.serial === draft.serial);
+        return !!(controller?.connection_id && board && (board.uart || board.flash_usb) && draft.slot !== null
+            && controller.slots.includes(draft.slot) && localSlotAvailable(inventory, draft, draft.slot));
+    }
     function confirmingHandoff(state) {
         return !!state.handoff && state.changes.get(state.handoff.key)?.serial === state.serial;
     }
@@ -37,6 +60,33 @@
             placeholder: controller?.credential_saved ? '已保存，留空沿用' : '填写此控制器所属账号的令牌',
             onInput: event => actions.token(event.currentTarget.value) })), h('button', { type: 'button', onClick: () => actions.scan('discover') }, controller ? '读取槽位' : '检测控制器'), h('button', { type: 'button', disabled: !state.controller || !!state.token || !origins.includes(state.origin),
             onClick: () => actions.scan('saved') }, '查看已存接线'), !controller && state.controllers.length ? h('small', { className: 'wiring-source-help' }, '请选择要绑定的控制器。Home Assistant 单独校验每次控制操作的权限。') : null);
+    }
+    function SerialSource({ state, actions, unrecognized }) {
+        const inventory = state.inventory;
+        const controllers = inventory?.serial_controllers;
+        if (!inventory || !controllers)
+            return null;
+        const draft = state.local;
+        const binding = savedLocal(inventory, draft.serial);
+        const controller = controllers.find(item => item.key === draft.controller);
+        const fallback = networkFallback(inventory, draft);
+        const fallbackController = fallback && inventory.controllers?.find(item => item.origin === fallback.origin && item.id === fallback.key.split('/')[0]);
+        const recognizing = unrecognized && !state.serial;
+        return h('section', { className: 'wiring-local', 'aria-labelledby': 'wiring-local-title' }, h('h3', { id: 'wiring-local-title' }, 'USB 串口接线'), recognizing ? h('p', null, '先识别开发板，再绑定串口控制器。') :
+            h(Fragment, null, h('fieldset', { className: 'wiring-source' }, !state.serial ? h('label', { className: 'ft-field' }, '开发板', h('select', { id: 'wiring-local-board', value: draft.serial,
+                onChange: (event) => actions.local({ serial: event.currentTarget.value }) }, h('option', { value: '' }, '请选择开发板'), inventory.boards.filter(board => board.uart || board.flash_usb || savedLocal(inventory, board.serial))
+                .map(board => h('option', { key: board.serial, value: board.serial, 'data-i18n-ignore': '' }, [board.label, board.serial, board.uart].filter(Boolean).join(' · '))))) : null, h('label', { className: 'ft-field' }, '串口控制器', h('select', { id: 'wiring-local-controller', value: draft.controller,
+                disabled: !controllers.length,
+                onChange: (event) => actions.local({ controller: event.currentTarget.value, slot: null, fallback: false }) }, h('option', { value: '' }, '请选择控制器'), draft.controller && !controller ? h('option', { value: draft.controller, disabled: true }, '已绑定的控制器未连接') : null, controllers.map(item => h('option', { key: item.key, value: item.key, 'data-i18n-ignore': '' }, [item.label || item.key, item.port].filter(Boolean).join(' · '))))), h('label', { className: 'ft-field' }, '槽位', h('select', { id: 'wiring-local-slot', value: draft.slot === null ? '' : String(draft.slot), disabled: !controller,
+                onChange: (event) => {
+                    const value = event.currentTarget.value;
+                    actions.local({ slot: value === '' ? null : Number(value), fallback: false });
+                } }, h('option', { value: '' }, '请选择槽位'), !controller && draft.slot !== null ? h('option', { value: String(draft.slot) }, '槽位 ' + draft.slot) : null, (controller?.slots || []).map(slot => h('option', { key: slot, value: String(slot),
+                disabled: !localSlotAvailable(inventory, draft, slot) }, '槽位 ' + slot))))), !controllers.length ? h('p', { className: 'log-note' }, '未检测到可绑定的 USB 串口控制器。') : null, controller?.power_slots.includes(0) ? h('p', { className: 'log-note' }, '仅槽位 0 支持电源控制，开机按住 3 秒，关机按住 8 秒。') : null, h('div', { className: 'wiring-local-options' }, h('label', null, h('input', { type: 'checkbox', checked: draft.allowAgent, disabled: !draft.serial || !controller,
+                onChange: event => actions.local({ allowAgent: event.currentTarget.checked }) }), ' 允许 AI'), fallback && controller ? h('label', null, h('input', { id: 'wiring-local-fallback', type: 'checkbox', checked: draft.fallback,
+                onChange: event => actions.local({ fallback: event.currentTarget.checked }) }), ' 确认为同一控制器并启用 Home Assistant 兜底', h('small', { className: 'log-note', 'data-i18n-ignore': '' }, [fallbackController?.area, fallbackController?.name || fallback.key, fallback.origin].filter(Boolean).join(' · '))) : null), h('div', { className: 'ft-actions' }, binding ? h('button', { type: 'button', disabled: !!state.changes.size,
+                onClick: actions.removeLocal }, '移除串口接线') : null, h('button', { type: 'button', className: 'pri', disabled: !canSaveLocal(inventory, draft) || !!state.changes.size,
+                onClick: actions.saveLocal }, '保存串口接线'))));
     }
     function SlotRow({ row, inventory, state, actions, unrecognized }) {
         const delta = state.changes.get(row.key);
@@ -89,8 +139,12 @@
     }
     function WiringDialog({ title, state, actions, unrecognized, targetPort }) {
         const taskId = state.details, details = actions.details;
-        return h(Fragment, null, h('div', { className: 'agent-share-head' }, h('strong', { id: 'wiring-title' }, title), h('button', { type: 'button', onClick: actions.close }, '关闭')), h('div', { className: 'wiring-body', inert: state.busy }, unrecognized ? h('p', null, targetPort ? h('strong', { 'data-i18n-ignore': '' }, targetPort + ' · ') : null, '请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。') : null, h(SlotSource, { state, actions }), h('div', null, h(SlotInventory, { state, actions, unrecognized }))), h('div', { className: 'ft-actions wiring-footer' }, h('span', { role: 'status' }, state.status, taskId && details ? h('button', { type: 'button', onClick: () => details(taskId) }, '任务详情') : null), h('button', { type: 'button', className: 'pri', disabled: state.busy || !state.scanId || (unrecognized && !state.serial),
-            onClick: actions.save }, confirmingHandoff(state) ? '确认换板接线' : '保存接线')));
+        return h(Fragment, null, h('div', { className: 'agent-share-head' }, h('strong', { id: 'wiring-title' }, title), h('button', { type: 'button', onClick: actions.close }, '关闭')), h('div', { className: 'wiring-body', inert: state.busy }, unrecognized ? h('p', null, targetPort ? h('strong', { 'data-i18n-ignore': '' }, targetPort + ' · ') : null, '请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。') : null, h(SerialSource, { state, actions, unrecognized }), state.inventory?.serial_controllers
+            ? h('details', { className: 'wiring-network', open: state.networkOpen,
+                onToggle: (event) => actions.network(event.currentTarget.open) }, h('summary', null, 'Home Assistant 网络接线'), h(SlotSource, { state, actions }), h(SlotInventory, { state, actions, unrecognized }))
+            : h(Fragment, null, h(SlotSource, { state, actions }), h(SlotInventory, { state, actions, unrecognized }))), h('div', { className: 'ft-actions wiring-footer' }, h('span', { role: 'status' }, state.status, taskId && details ? h('button', { type: 'button', onClick: () => details(taskId) }, '任务详情') : null), state.networkOpen ? h('button', { type: 'button', className: 'pri',
+            disabled: state.busy || !state.scanId || (unrecognized && !state.serial),
+            onClick: actions.save }, confirmingHandoff(state) ? '确认换板接线' : '保存接线') : null));
     }
     function errorText(error) {
         return error instanceof Error ? error.message : String(error);
@@ -116,7 +170,8 @@
         document.body.appendChild(dialog);
         const title = serial ? '绑定控制槽位 · ' + serial : '工位接线';
         const state = { inventory: null, serial: serial || '', origin: '', token: '', scanId: '',
-            groups: null, changes: new Map(), controller: '', controllers: [], query: '', handoff: null, busy: false, status: '' };
+            groups: null, changes: new Map(), controller: '', controllers: [], query: '', handoff: null, busy: false, status: '',
+            local: localDraft(null, serial || ''), networkOpen: true };
         let sequence = 0;
         const present = () => active === dialog && dialog.open;
         const allRows = () => state.groups?.flatMap(group => group.rows) || [];
@@ -227,8 +282,10 @@
                 if (!result?.serial)
                     throw new Error('未取得已核验的板卡序列号');
                 state.serial = result.serial;
-                if (!state.inventory.boards.some(board => board.serial === state.serial))
-                    state.inventory.boards.push({ serial: state.serial });
+                if (!state.inventory.boards.some(board => board.serial === state.serial)) {
+                    state.inventory.boards.push({ serial: state.serial, uart: targetPort });
+                }
+                state.local = localDraft(state.inventory, state.serial);
                 bind(row);
                 state.status = '已识别 ' + state.serial + '。核对槽位后点击保存接线。';
             }
@@ -274,6 +331,50 @@
                     draw();
             }
         }
+        async function applyLocal(remove) {
+            const { inventory, local: draft } = state;
+            if (!present() || !inventory || state.busy || state.changes.size)
+                return;
+            let payload;
+            if (remove) {
+                if (!savedLocal(inventory, draft.serial) || !global.confirm('移除开发板 ' + draft.serial + ' 的串口接线？'))
+                    return;
+                payload = { action: 'remove-serial', revision: inventory.revision, serial: draft.serial };
+            }
+            else {
+                if (!canSaveLocal(inventory, draft))
+                    return;
+                const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
+                if (!controller)
+                    return;
+                payload = { action: 'save-serial', revision: inventory.revision, controller_key: controller.key,
+                    connection_id: controller.connection_id, serial: draft.serial, slot: draft.slot, allow_agent: draft.allowAgent,
+                    fallback: !!networkFallback(inventory, draft) && draft.fallback };
+            }
+            sequence++;
+            state.busy = true;
+            state.status = '';
+            draw();
+            try {
+                await api(payload);
+                global.dispatchEvent(new Event('decklab-wiring-saved'));
+                if (present())
+                    dialog.close();
+            }
+            catch (error) {
+                if (present())
+                    state.status = errorText(error);
+            }
+            finally {
+                state.busy = false;
+                if (present())
+                    draw();
+            }
+        }
+        function autoScan() {
+            if (state.origin && (state.controller || !state.controllers.length))
+                return scan('discover');
+        }
         const actions = {
             close: () => dialog.close(),
             origin: value => {
@@ -310,6 +411,21 @@
             undo: () => { state.changes.clear(); updateDraft(); draw(); },
             identify,
             save,
+            local: patch => {
+                state.local = patch.serial === undefined ? { ...state.local, ...patch } : localDraft(state.inventory, patch.serial);
+                state.status = '';
+                draw();
+            },
+            saveLocal: () => applyLocal(false),
+            removeLocal: () => applyLocal(true),
+            network: open => {
+                if (open === state.networkOpen)
+                    return;
+                state.networkOpen = open;
+                draw();
+                if (open && !state.scanId)
+                    void autoScan();
+            },
             details: openTaskDetails,
         };
         function draw() {
@@ -329,14 +445,16 @@
             if (!present())
                 return;
             state.inventory = inventory;
+            state.local = localDraft(inventory, state.serial);
+            state.networkOpen = !!unrecognized || !(inventory.serial_controllers?.length || inventory.serial_bindings?.length);
             const bound = inventory.bindings.find(row => state.serial && row.serial === state.serial)
                 || inventory.handoff;
             state.origin = bound?.origin || inventory.connections[0] || '';
             state.controller = bound?.key.split('/')[0] || '';
             state.controllers = (inventory.controllers || []).filter(item => item.origin === state.origin);
             draw();
-            if (state.origin && (state.controller || !state.controllers.length))
-                await scan('discover');
+            if (state.networkOpen)
+                await autoScan();
         }
         catch (error) {
             if (present()) {

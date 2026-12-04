@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from decklab_core.control_slots import ControlSlots, _slot_digest
+from decklab_core.control_slots import ControlSlots, _serial_slot_digest, _slot_digest
 from decklab_core.ha_slots import SlotAction, inventory
 from decklab_core.hardware import HardwareBook
 from decklab_core.native_slot_control import _wait_for_new_target
@@ -37,7 +37,7 @@ class ControlSlotsTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.settings = WebSettings(Path(tmp.name)/'settings.json', {})
         self.manager = SimpleNamespace(lock=threading.RLock(), hardware=HardwareBook(), _flash_presence={},
-            boards={sn: SimpleNamespace(serial=sn, label=sn) for sn in ['A','B']},
+            boards={sn: SimpleNamespace(serial=sn, label=sn) for sn in ['A','B']}, devices={},
             store=Mock(has_conflict=Mock(return_value=False)))
         self.slots = ControlSlots(self.manager)
         self.slots.settings = self.settings
@@ -53,6 +53,125 @@ class ControlSlotsTests(unittest.TestCase):
     def save(self, scan, changes):
         return self.slots.execute(dict(action='save', scan=scan['scan'], revision=scan['revision'],
                                        changes={k:{'serial':sn, 'allow_agent':True} for k,sn in changes.items()}))
+
+    def controller(self, key='controller-usb', identity='fixture-unit', generation='fixture-connection', port='COM7'):
+        device = SimpleNamespace(key=key, label='ESPHome · ' + port, dev=port, serial='', present=True, fd=object(),
+                                 connection_id=generation, stop=threading.Event(),
+                                 controller_role={'provider': 'esphome-board', 'controller_identity': identity})
+        self.manager.devices[port] = device
+        return device
+
+    def connect_board(self, serial='A'):
+        self.manager.boards[serial].connection = SimpleNamespace(present=True, dev='COM8', by_path='fixture-board',
+                                                                connection_id='fixture-board-' + serial)
+
+    def serial_payload(self, serial='A', **changes):
+        return dict({'action':'save-serial', 'revision':self.slots.execute({})['revision'], 'serial':serial,
+                     'controller_key':'controller-usb', 'connection_id':'fixture-connection',
+                     'slot':1, 'allow_agent':False, 'fallback':False}, **changes)
+
+    def test_serial_binding_uses_stable_identity_and_requires_the_current_distinct_controller(self):
+        self.connect_board()
+        self.connect_board('B')
+        first = self.controller()
+        self.controller(key='no-usb-serial', identity='', port='COM9')
+        self.assertEqual(self.slots.execute({})['serial_controllers'], [
+            {'key':first.key, 'label':first.label, 'port':'COM7', 'connection_id':first.connection_id,
+             'slots':[0,1,2,3], 'power_slots':[0]}])
+        self.slots.execute(self.serial_payload(slot=0))
+        self.assertEqual(set(self.manager.hardware.available('A', 'web')['actions']),
+                         {'reset','enter-download','power-on','power-off'})
+        self.assertEqual(self.manager.hardware.available('A', 'agent')['actions'], [])
+        with self.assertRaisesRegex(TaskError, '槽位已绑定其他板卡'):
+            self.slots.execute(self.serial_payload('B', slot=0))
+
+        del self.manager.devices['COM7']
+        renamed = self.controller(key='controller-moved', generation='moved-connection', port='COM11')
+        self.assertEqual(self.slots.execute({})['serial_bindings'], [
+            {'serial':'A', 'controller_key':renamed.key, 'slot':0, 'allow_agent':False, 'fallback':False}])
+        with self.assertRaisesRegex(TaskError, '连接已变化'):
+            self.slots.execute(self.serial_payload(controller_key=renamed.key, slot=0))
+        duplicated = self.controller(key='duplicate-usb', generation='duplicate-connection', port='COM10')
+        self.assertEqual(self.slots.execute({})['serial_controllers'], [])
+        with self.assertRaisesRegex(TaskError, '身份重复'):
+            self.slots.execute(self.serial_payload(controller_key=renamed.key, connection_id=renamed.connection_id))
+        duplicated.controller_role['controller_identity'] = 'second-verified-device'
+        self.slots.execute(self.serial_payload('B', controller_key=duplicated.key,
+                                               connection_id=duplicated.connection_id, slot=0))
+
+    def test_fallback_is_opt_in_same_board_same_slot_and_remove_keeps_home_assistant(self):
+        self.connect_board()
+        self.connect_board('B')
+        self.controller()
+        self.save(self.scan(), {ONE:'A'})
+        with self.assertRaisesRegex(TaskError, '同一块板卡和同一槽位'):
+            self.slots.execute(self.serial_payload('B', fallback=True))
+        self.slots.execute(self.serial_payload())
+        self.assertIsNone(self.manager.hardware.command('A', 'reset', 'web').fallback)
+        with self.assertRaisesRegex(TaskError, '同一块板卡和同一槽位'):
+            self.slots.execute(self.serial_payload(slot=0, fallback=True))
+        self.slots.execute(self.serial_payload(fallback=True, allow_agent=True))
+        route = self.manager.hardware.command('A', 'reset', 'agent')
+        self.assertEqual((route.provider, route.fallback.key), ('esphome-board', ONE))
+        self.assertTrue(self.slots.execute({})['serial_bindings'][0]['fallback'])
+        self.save(self.scan(), {ONE:''})
+        self.assertIsNone(self.manager.hardware.command('A', 'reset', 'agent').fallback)
+        self.save(self.scan(), {ONE:'A'})
+        self.assertIsNone(self.manager.hardware.command('A', 'reset', 'agent').fallback)
+        self.slots.execute(self.serial_payload(fallback=True))
+
+        self.manager.boards['A'].connection = None
+        self.manager.devices.clear()
+        self.slots.execute({'action':'remove-serial', 'serial':'A', 'revision':self.slots.execute({})['revision']})
+        self.assertEqual(self.slots.execute({})['serial_bindings'], [])
+        self.assertEqual(self.manager.hardware.command('A', 'reset', 'agent').key, ONE)
+
+    def test_serial_wiring_checks_live_and_persisted_admission_and_preserves_state_on_rejection(self):
+        self.controller()
+        with self.assertRaisesRegex(TaskError, '先连接'):
+            self.slots.execute(self.serial_payload())
+        self.connect_board()
+        self.save(self.scan(), {ONE:'A'})
+        owner = Mock(supports_board=True)
+        self.manager.tasks = SimpleNamespace(registry_owner=owner)
+        owner.commit_control_wiring.side_effect = TaskError('durable hold', 423)
+        request = self.serial_payload(fallback=True)
+        with self.assertRaisesRegex(TaskError, 'durable hold'):
+            self.slots.execute(request)
+        self.assertEqual(self.settings.snapshot()['revision'], request['revision'])
+        self.assertEqual(self.manager.hardware.command('A', 'reset', 'web').key, ONE)
+        binding = {'controller_identity':'fixture-unit', 'slot':1}
+        native_slots = sorted([_slot_digest(URL, ONE), _serial_slot_digest(binding)])
+        self.assertEqual(owner.commit_control_wiring.call_args.args[:2], ({'A':True}, native_slots))
+        owner.commit_control_wiring.side_effect = lambda targets, slots, persist: persist()
+        with self.slots.using('A', 'reset', self.manager.hardware.command('A', 'reset', 'web')):
+            with self.assertRaisesRegex(TaskError, '仍被任务占用'):
+                self.slots.execute(request)
+        self.slots.onboarding.add((URL, ONE, 'fixture-onboarding'))
+        with self.assertRaisesRegex(TaskError, '正在识别新板'):
+            self.slots.execute(request)
+        self.slots.onboarding.clear()
+        self.slots.execute(request)
+        with self.assertRaisesRegex(TaskError, '已更新'):
+            self.slots.execute(request)
+        pending = {'boards':{'A':{'power-off':{'argv':['/bin/false']}}}}
+        self.settings.save({'version':1,'documents':{'hardware':pending}}, self.slots.execute({})['revision'])
+        with self.assertRaisesRegex(TaskError, '另有待应用'):
+            self.slots.execute(self.serial_payload())
+
+    def test_swap_unbinds_both_routes_and_can_restore_settings_if_rejected(self):
+        self.connect_board()
+        self.controller()
+        self.save(self.scan(), {ONE:'A'})
+        self.slots.execute(self.serial_payload(fallback=True))
+        before = self.manager.hardware.document
+        restore = self.slots.unbind('A', restore_on_rejection=True)
+        result = self.slots.execute({})
+        self.assertEqual(result['bindings'], [])
+        self.assertEqual(result['serial_bindings'], [])
+        restore()
+        self.assertEqual(self.manager.hardware.document, before)
+        self.assertEqual(self.settings.snapshot(secrets=True)['configuration']['documents']['hardware'], before)
 
     def test_first_use_pulses_only_selected_empty_slot_and_requires_the_current_uart(self):
         self.check_slot_identification()
