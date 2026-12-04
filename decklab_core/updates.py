@@ -543,9 +543,23 @@ def main(argv=None):
     parser.add_argument('version', nargs='?', help='install this exact version, or omit to check')
     parser.add_argument('--desktop-archive', type=Path, help='install an offline Windows desktop component archive')
     parser.add_argument('--titanx-archive', type=Path, help='install an offline Windows TitanX component archive')
+    parser.add_argument('--hermes-image', type=Path, help='load the verified offline Hermes Docker image')
     parser.add_argument('--install-titanx', action='store_true', help='install the current internal station TitanX component')
     parser.add_argument('--sha256', help='SHA-256 from the official release entry for the offline archive')
     args = parser.parse_args(argv)
+    if args.hermes_image:
+        if (args.version is not None or args.desktop_archive or args.titanx_archive or args.install_titanx
+                or not args.sha256 or not re.fullmatch(r'[a-fA-F0-9]{64}', args.sha256)):
+            parser.error('--hermes-image requires one offline archive and its published --sha256')
+        from tarfile import TarError
+        from .hermes_component import load
+        try:
+            image_id = load(args.hermes_image, args.sha256.lower())
+            print('Hermes 镜像已就绪 ' + image_id)
+            return 0
+        except (OSError, ValueError, TarError, subprocess.SubprocessError) as error:
+            print(f'DeckLab: {error}', file=sys.stderr)
+            return 1
     if args.install_titanx:
         target = platform_name()
         if (args.version is not None or args.desktop_archive or args.titanx_archive or args.sha256

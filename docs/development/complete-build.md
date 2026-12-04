@@ -31,6 +31,18 @@ Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和
 
 要复现归档字节，请固定构建工具与组件输入。在 CI 中可用 `export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` 将归档内文件时间限制到源码提交时间。更早的文件保留原时间。省略此变量时构建器默认取 Unix 时间 0。正式包的外层 `ar` 成员时间统一为 0。各包先在输出目录下的临时目录构建，压缩成功才替换同名产物。
 
+### 独立 Hermes 离线镜像
+
+先在构建机准备当前版本的 Hermes 镜像。下列命令从选定 Docker 引擎导出与随包 worker 匹配的 Linux amd64 镜像。第一条命令输出镜像标签、编号、大小和 SHA-256。第二条命令无需 Docker，用同版本工作树核对成品和发布摘要。
+
+```sh
+python3 tools/build_hermes_component.py dist/decklab-1.19.117-hermes-linux-amd64.tar.gz
+python3 tools/verify_release.py dist/decklab-1.19.117-hermes-linux-amd64.tar.gz \
+  --version 1.19.117 --hermes-image --sha256 <发布摘要>
+```
+
+Windows 和 Ubuntu 工位可以共用这份可选归档。发布包含此组件时，记录归档及其摘要，并在断网工位验证本地导入和 worker 启动。[工位导入步骤](../modules/agent-access.md#从离线镜像启用设备助手)
+
 ## 组件清单
 
 `manifest.json` 示例：

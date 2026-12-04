@@ -407,6 +407,7 @@ class PackageTests(unittest.TestCase):
             (root / 'decklab_core/static_assets.py').write_text('updated Web asset negotiation')
             (root / 'decklab_core/mcp_host.py').write_text('new control-owned MCP worker')
             (root / 'decklab_core/version.py').write_text("__version__ = 'next'")
+            (root / 'decklab_core/hermes_component.py').write_text('offline image import CLI')
             (root / 'decklab_core/desktop_proxy.py').write_text('new control-owned desktop proxy')
             for name in WEB_AGENT_MODULES:
                 (root / 'decklab_core' / name).write_text('new Web Agent code')

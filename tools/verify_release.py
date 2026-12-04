@@ -12,6 +12,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from decklab_core.device_agent import image_inputs
+from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE, image_archive_id
 from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, read_legacy_components
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key
@@ -413,6 +415,23 @@ def release_file(path):
         return {'name': path.name, **fingerprint(stream)}
 
 
+def inspect_hermes_archive(path, version, sha256):
+    if version != __version__ or path.name != f'decklab-{version}-hermes-linux-amd64.tar.gz':
+        raise ValueError('Hermes archive filename and checkout must match the release version')
+    if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_HERMES_ARCHIVE:
+        raise ValueError('Invalid Hermes archive file or size')
+    image, _ = image_inputs()
+    with path.open('rb') as source:
+        file = fingerprint(source)
+        if not sha256 or not re.fullmatch(r'[a-fA-F0-9]{64}', sha256) or file['sha256'] != sha256.lower():
+            raise ValueError('Hermes archive differs from the published SHA-256')
+        source.seek(0)
+        image_id, architecture = image_archive_id(source, image)
+    if architecture != 'amd64':
+        raise ValueError('The shared Windows and Ubuntu Hermes archive must be linux/amd64')
+    return {'name': path.name, **file, 'image': image, 'image_id': image_id, 'platform': 'linux/' + architecture}
+
+
 STATION_RECEIPT = 'windows-station-install-verification.json'
 
 
@@ -622,7 +641,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--version', required=True)
-    parser.add_argument('--linux-package', action='store_true', help='verify just the supplied amd64 deb')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--linux-package', action='store_true', help='verify just the supplied amd64 deb')
+    mode.add_argument('--hermes-image', action='store_true', help='verify the shared offline Hermes image archive')
+    parser.add_argument('--sha256', help='published SHA-256 for the supplied --hermes-image')
     parser.add_argument('--require-components', action='store_true', help='require both station and desktop packages on both platforms')
     parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
     parser.add_argument('--require-modbus-driver', action='store_true',
@@ -634,9 +656,17 @@ def main():
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
+    if bool(args.sha256) != args.hermes_image:
+        parser.error('--hermes-image and its published --sha256 are required together')
     if args.windows_terminal_manifest and (not args.require_go_terminal or args.linux_package):
         parser.error('--windows-terminal-manifest requires Windows release verification with --require-go-terminal')
     try:
+        if args.hermes_image:
+            if (args.desktop_component or args.edition != 'community' or args.require_go_terminal
+                    or args.require_components or args.require_center or args.require_modbus_driver):
+                parser.error('--hermes-image verifies a shared asset independently of the station packages')
+            print(json.dumps(inspect_hermes_archive(args.directory, args.version, args.sha256), indent=2))
+            return
         terminal_sources = terminal_source_digests() if args.require_go_terminal else None
         if args.linux_package:
             inspect_linux_packages(args.directory, args.version, args.edition, args.desktop_component,

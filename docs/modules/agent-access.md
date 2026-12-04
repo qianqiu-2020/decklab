@@ -251,6 +251,20 @@ Debian 包的 `decklab-agent-runner.service` 以 `decklab` 系统账号运行。
 
 选中配置了 `allow_agent` 的板卡，可在发送前给本轮授权截图，或授权截图、点击和按键。截图将交给配置的视觉模型，点击坐标使用原图像素。助手只使用当前连接和自己的桌面会话，已有会话冲突由原操作者处理。输入使用 DeckLab 的任务回执，本轮结束后撤销临时授权并关闭会话。
 
+### 从离线镜像启用设备助手
+
+Ubuntu 和 Windows x64 可以使用同一个与当前版本匹配的 Hermes 镜像归档。准备好 Docker 的 Linux 引擎后，用可访问执行服务所用引擎的账号导入归档及发布摘要。
+
+```sh
+decklab-update --hermes-image decklab-1.19.117-hermes-linux-amd64.tar.gz --sha256 <发布摘要>
+```
+
+```powershell
+.\decklab.exe update --hermes-image decklab-1.19.117-hermes-linux-amd64.tar.gz --sha256 <发布摘要>
+```
+
+导入会核对归档 SHA-256、当前版本内置 worker 对应的标签，以及引擎的 CPU 架构。完成后在「设备助手 → 模型设置」选择「重新准备环境」。镜像可由本地文件导入，模型请求仍使用配置的模型服务。
+
 ### 其他 Agent 调用 DeckLab
 
 侧栏直接调用 DeckLab。TitanX 和外部 Agent 可以通过 Streamable HTTP 调用 `/mcp`。DeckLab 核对板卡身份、连接和操作权限。`diagnose_board` 使用网页配置的模型，读取缓存的板卡状态，可按本次请求共享近期串口输出。 [接口与参数](../reference/http-api.md#browser-device-assistant)
