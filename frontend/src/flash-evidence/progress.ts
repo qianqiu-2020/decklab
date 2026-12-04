@@ -1,4 +1,6 @@
 /* Read-only projections of a flash task, its archive stream and its preparation stages. */
+interface FlashTransferView {visible: boolean; canCancel: boolean; cancelling: boolean}
+
 (function (browser: Window) {
   'use strict';
 
@@ -198,7 +200,7 @@
       : h('h3', {id:'fl-execution-title'}, props.title),
     h('span', {id:props.preview ? 'fl-overall-text' : 'fl-progress-text', role:props.preview ? undefined : 'status'}, props.text));
   }
-  interface TransferView {visible: boolean; canCancel: boolean; cancelling: boolean}
+  type TransferView = FlashTransferView;
   interface TransferMeter {text: string; max: number; value?: number}
   function ImageTransfer({meter, view, cancel}: {meter: TransferMeter; view: TransferView; cancel(): void}) {
     return h(Fragment, null,

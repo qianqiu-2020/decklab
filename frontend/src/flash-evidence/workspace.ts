@@ -1,34 +1,37 @@
 /* Shared stage navigation and actions for regular flashing, URL flashing and RAM boot. */
+type FlashWorkspaceFlow = 'normal' | 'fast' | 'ram';
+interface FlashWorkspacePlan {
+  ready?: boolean; requires_prepare?: boolean; confirm_after_prepare?: boolean;
+  id?: string; plan_id?: string; can_backup_nor?: boolean;
+}
+interface FlashWorkspaceTaskView extends FlashWorkspaceTask {
+  cancel_requested?: boolean;
+  flash?: NonNullable<FlashWorkspaceTask['flash']> & {write_result?: string; selection_request?: object; plan?: FlashWorkspacePlan;
+    prepared_plan?: FlashWorkspacePlan; recovery_required?: boolean; can_skip_verification?: boolean; verify_skip_requested?: boolean;
+    temporary_snapshot?: boolean; nor_before?: object};
+}
+interface FlashWorkspaceView {
+  flow: FlashWorkspaceFlow; task: FlashWorkspaceTaskView | null; preview: FlashWorkspaceTaskView | null; plan: FlashWorkspacePlan | null; hasSelectionPlan: boolean;
+  active: boolean; selecting: boolean; fullConfirmation: boolean; otherPreparation: boolean; expired: boolean;
+  confirmedTaskId: string; preparingReviewId: string; storageRead: boolean;
+  busy: boolean; uploading: boolean; preparingBoard: boolean; submissionUnknown: boolean; cancelPending: boolean;
+  retryBeforeWriting: boolean; mediaMismatch: boolean; reenter: boolean;
+  fallback: boolean; builtinLayout: boolean;
+  fastReady: boolean; fastPrepare: boolean; fastPrepared: boolean; ramReady: boolean; ramReason: string;
+  previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; preparable: boolean;
+  fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
+  nor: boolean; chooseDisk: boolean; needsCatalogue: boolean; packageReview: boolean; selectionReady: boolean;
+  reviewedSelection: FlashWorkspacePlan | null; reviewAvailable: boolean; previewInSelection: boolean; norBackupSupported: boolean;
+}
+interface FlashRecoveryBinding {taskId: string; attemptId?: string}
+
 (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
 
-  type Flow = 'normal' | 'fast' | 'ram';
   type Stage = 'setup' | 'review' | 'run';
-  interface Plan {
-    ready?: boolean; requires_prepare?: boolean; confirm_after_prepare?: boolean;
-    id?: string; plan_id?: string; can_backup_nor?: boolean;
-  }
-  interface Task extends FlashWorkspaceTask {
-    cancel_requested?: boolean;
-    flash?: NonNullable<FlashWorkspaceTask['flash']> & {write_result?: string; selection_request?: object; plan?: Plan;
-      prepared_plan?: Plan; recovery_required?: boolean; can_skip_verification?: boolean; verify_skip_requested?: boolean;
-      temporary_snapshot?: boolean; nor_before?: object};
-  }
-  interface View {
-    flow: Flow; task: Task | null; preview: Task | null; plan: Plan | null; hasSelectionPlan: boolean;
-    active: boolean; selecting: boolean; fullConfirmation: boolean; otherPreparation: boolean; expired: boolean;
-    confirmedTaskId: string; preparingReviewId: string; storageRead: boolean;
-    busy: boolean; uploading: boolean; preparingBoard: boolean; submissionUnknown: boolean; cancelPending: boolean;
-    retryBeforeWriting: boolean; mediaMismatch: boolean; reenter: boolean;
-    fallback: boolean; builtinLayout: boolean;
-    fastReady: boolean; fastPrepare: boolean; fastPrepared: boolean; ramReady: boolean; ramReason: string;
-    previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; preparable: boolean;
-    fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
-    nor: boolean; chooseDisk: boolean; needsCatalogue: boolean; packageReview: boolean; selectionReady: boolean;
-    reviewedSelection: Plan | null; reviewAvailable: boolean; previewInSelection: boolean; norBackupSupported: boolean;
-  }
+  type View = FlashWorkspaceView;
 
   function workspacePhase(v: View) {
     const {task, active, selecting} = v, flash = task?.flash;
@@ -177,7 +180,7 @@
       showPanels(v, phase);
     };
   }
-  interface RecoveryBinding {taskId: string; attemptId?: string}
+  type RecoveryBinding = FlashRecoveryBinding;
   function mountFlashNotices($: (id: string) => HTMLElement) {
     const status = $('fl-status'), task = $('fl-task-status'), skipped = $('fl-result-firmware');
     for (const host of [status, task, skipped]) host.textContent = '';

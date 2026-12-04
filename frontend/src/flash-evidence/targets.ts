@@ -1,4 +1,12 @@
 /* Target identity, USB attachment and selection shared by all flash workspace modes. */
+interface FlashStorageView {
+  flow: FlashWorkspaceView['flow']; devicePage: boolean; targetPresent: boolean; canResolve: boolean; enterDownload: boolean;
+  preparing: boolean; targetMissing: boolean; probeReason?: string; preparable: boolean;
+  partitionSetup: boolean; readPartitions: boolean; inventorySupported: boolean; preferBackup: boolean; k1: boolean; norUnavailable: boolean;
+  normal: {available: boolean; prepareLocked: boolean; readLocked: boolean; reading: boolean; readout: boolean};
+  fast: {system: boolean; locked: boolean; ready: boolean; manualSupported: boolean; manualOpen: boolean; readout: boolean};
+}
+
 (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
@@ -347,14 +355,7 @@
     return {show, targetName, portLabel, eligible, linkedSerial, inventoryKey, speedLabel};
   }
 
-  type Flow = 'normal' | 'fast' | 'ram';
-  interface StorageView {
-    flow: Flow; devicePage: boolean; targetPresent: boolean; canResolve: boolean; enterDownload: boolean;
-    preparing: boolean; targetMissing: boolean; probeReason?: string; preparable: boolean;
-    partitionSetup: boolean; readPartitions: boolean; inventorySupported: boolean; preferBackup: boolean; k1: boolean; norUnavailable: boolean;
-    normal: {available: boolean; prepareLocked: boolean; readLocked: boolean; reading: boolean; readout: boolean};
-    fast: {system: boolean; locked: boolean; ready: boolean; manualSupported: boolean; manualOpen: boolean; readout: boolean};
-  }
+  type StorageView = FlashStorageView;
   interface StorageActions {
     prepare(inline: boolean): void;
     readNormal(): void;

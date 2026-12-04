@@ -1,9 +1,16 @@
 /* Native file and text inputs keep their drafts while the workspace polls tasks and USB. */
+interface FlashImageInputView {
+  flow: FlashWorkspaceFlow; source?: string; sourceLocked: boolean; directoryLocked: boolean; uploading: boolean;
+  retry: boolean; downloading: boolean; cancelPending: boolean; clearable: boolean; clearLocked: boolean;
+  verifyLocked: boolean; resetLocked: boolean; requiredSupported: boolean; verifyTitle: string;
+  artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
+  modeLocked: boolean; allWriteModes: boolean;
+}
+
 (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
-  type Mode = 'normal' | 'fast' | 'ram';
   type Verify = 'none' | 'if-supported' | 'required';
   interface Artifact {id?: string; artifact_id?: string; name: string; size?: number}
   interface ImageModel {name: string; families?: string[]}
@@ -13,13 +20,7 @@
     writeOption(verify: boolean): void; writeMode(): void; format(size?: number): string;
     select(artifactId: string): void; openWorkspace(): void;
   }
-  interface View {
-    flow: Mode; source?: string; sourceLocked: boolean; directoryLocked: boolean; uploading: boolean;
-    retry: boolean; downloading: boolean; cancelPending: boolean; clearable: boolean; clearLocked: boolean;
-    verifyLocked: boolean; resetLocked: boolean; requiredSupported: boolean; verifyTitle: string;
-    artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
-    modeLocked: boolean; allWriteModes: boolean;
-  }
+  type View = FlashImageInputView;
   interface Props {view: View; options: Options}
   function SourceMenu({view, options, urlOpen, toggle}: Props & {urlOpen: boolean; toggle(): void}) {
     const locked = view.sourceLocked, upload = tr('上传镜像文件');

@@ -1,11 +1,14 @@
 /* Confirmation and receipt for removing a cached image from the flash workspace. */
+interface FlashImageDeleteView {board: object | null; sequence: number; visible: boolean; locked: boolean; artifact?: FlashImageDeleteArtifact}
+interface FlashImageDeleteArtifact {id: string; name: string; size: number; sha256: string; serial?: string}
+
 (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
 
-  interface Artifact {id: string; name: string; size: number; sha256: string; serial?: string}
-  interface View {board: object | null; sequence: number; visible: boolean; locked: boolean; artifact?: Artifact}
+  type Artifact = FlashImageDeleteArtifact;
+  type View = FlashImageDeleteView;
   interface Removal {
     current(): boolean;
     request(): Promise<{artifact?: {id: string; state: string}}>;

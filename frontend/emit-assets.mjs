@@ -9,7 +9,7 @@ const companionModules = new Map([
     'flash-evidence/task-restore.js', 'flash-evidence/write-confirmation.js', 'flash-evidence/device-launch.js',
     'flash-evidence/image-inputs.js', 'flash-evidence/firmware-inputs.js', 'flash-evidence/image-preparation.js',
     'flash-evidence/image-delete.js', 'flash-evidence/image-transfer.js', 'flash-evidence/plan-preview.js',
-    'flash-evidence/storage-inventory.js', 'flash-evidence/controlled-download.js', 'flash-evidence/task-observation.js',
+    'flash-evidence/storage-inventory.js', 'flash-evidence/controlled-download.js', 'flash-evidence/task-observation.js', 'flash-evidence/workspace-controls.js',
     'flash-evidence/target-entry.js', 'flash-evidence/package-source.js',
   ]],
   ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],

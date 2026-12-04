@@ -1,12 +1,21 @@
 /* Companion firmware, temporary loader and embedded controller choices for a flash plan. */
+interface FlashFirmwareInputView {
+  flow: FlashWorkspaceFlow; mode: 'full' | 'partitions'; primary?: FlashFirmwareArtifact; packaged: boolean; norOnly: boolean; k1NorUnavailable: boolean;
+  loaderSources: string[]; active: boolean; selecting: boolean; pending: boolean;
+  workspace: boolean; observing: boolean; pickingImage: boolean; retryLocked: boolean;
+  companionNor: boolean; preparation?: FlashFirmwareJob; cancelling: boolean; ecSource?: string; ec?: {version_text: string};
+}
+interface FlashFirmwareArtifact {id: string; name: string}
+interface FlashFirmwareJob {id?: string; state: string; error?: string}
+
 (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   type Mode = 'full' | 'partitions';
-  interface Artifact {id: string; name: string}
+  type Artifact = FlashFirmwareArtifact;
   interface Table {name: string; format: string; partitions?: {name: string; payload?: string; available?: boolean}[]}
-  interface Job {id?: string; state: string; error?: string}
+  type Job = FlashFirmwareJob;
   interface PickScope {primary: string; serial: string; current(): boolean}
   type Choose = (artifact: Artifact) => void;
   interface Options {
@@ -24,12 +33,7 @@
     ecChanged(): void;
     error(message: string): void;
   }
-  interface View {
-    flow: 'normal' | 'fast' | 'ram'; mode: Mode; primary?: Artifact; packaged: boolean; norOnly: boolean; k1NorUnavailable: boolean;
-    loaderSources: string[]; active: boolean; selecting: boolean; pending: boolean;
-    workspace: boolean; observing: boolean; pickingImage: boolean; retryLocked: boolean;
-    companionNor: boolean; preparation?: Job; cancelling: boolean; ecSource?: string; ec?: {version_text: string};
-  }
+  type View = FlashFirmwareInputView;
   const accepts = (name: string) => /\.(?:tar\.gz|tgz|tar|zip|directory)$/i.test(name);
   const loaders: Record<string, string> = {builtin:'DeckLab 内置', image:'镜像自带'};
   function firmwareStatus(value: string, job: Job | undefined, cancelling: boolean) {

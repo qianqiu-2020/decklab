@@ -347,6 +347,40 @@
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
       hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
     });
+    var workspaceControls = global.DeckLabFlashEvidence.createWorkspaceControls({
+      view:function () {
+        return {board:board, pageBoard:pageBoard, capabilities:capabilities, flow:flow, sequence:sequence, artifacts:artifacts,
+          task:task, previewTask:previewTask, plan:plan, selectionPlan:selectionPlan, busy:busy, preparingBoard:preparingBoard,
+          submissionUnknown:submissionUnknown, unresolvedControl:downloadControl.unresolved, wired:!!downloadWiring,
+          confirmedTaskId:confirmedTaskId, preparingReviewId:preparingReviewTaskId, previewRequestId:previewRequestId,
+          previewProgress:previewProgress};
+      },
+      byId:$, hasTarget:hasDownloadTarget, format:format, fastDisk:function () { return $('fl-fast-storage').value; },
+      streamDiskSupported:streamDiskSupported, streamSource:fastSource, image:imageInputs, firmware:firmwareInputs,
+      preparation:imagePreparation, packages:packageSource, transfer:imageTransfer, eeprom:eeprom, storage:storage, progress:progressView,
+      storageView:showStorageControls, workspaceView:showWorkspace, recoveryView:showRecovery, deleteView:imageDelete.show,
+      renderTarget:renderTarget, renderPreparation:renderPreparation, renderCurrentNor:renderCurrentNOR,
+      showSkippedFirmware:function () { notices.skippedFirmware(fastFirmwareTables); },
+      hasLiveLayout:readout.hasLiveLayout, destination:selectors.destination, lockDestination:selectors.lockDestination,
+      workspaceAvailable:function () { return !!options.openImageWorkspace; },
+      partitionCount:function () { return partitionView.count; }, paintPartitionRows:paintPartitionRows,
+      selectionProgress:function (value) {
+        previewProgress = value;
+        if (value) setProgress(value.phase, value.done, value.total, true);
+        else setProgress('awaiting-selection', 0, 0, false);
+      },
+      isPackage:function (artifact) { return !!packageFile(artifact); },
+      isRamImage:function (artifact) { return !!ramSource(artifact); },
+      isNorOnly:function (artifact) { return !!norOnlySource(artifact); },
+      currentNorOnly:function () { return !!currentNOROnly(); },
+      preparedStream:function (current, selected) { return !!preparedStream(current, selected); },
+      prepareOnly:function (candidate) { return !!prepareOnly(candidate); },
+      reviewAvailable:review.available, cancellingTask:function () { return taskObservation.cancelling; },
+      streamLayoutFallback:function () { return !!streamLayoutFallback(); },
+      streamMediaMismatch:function () { return !!streamMediaMismatch(); },
+      canUseStreamBuiltinLayout:function () { return !!canUseStreamBuiltinLayout(); },
+      canReenter:function () { return !!canReenter(); }
+    });
     var board = null, capabilities = null, artifacts = [], plan = null, task = null;
     var flow = 'normal';
     var openingView = null;
@@ -389,12 +423,7 @@
     }
     function selectedPreparation() { return imagePreparation.get(imageInputs.artifactId); }
     function preparationSelected(artifactId) { return [imageInputs.artifactId, firmwareInputs.choice].includes(artifactId); }
-    function imageReady() {
-      if (!(capabilities && capabilities.image_preparation_supported)) return true;
-      return [imageInputs.artifactId, imageInputs.mode() === 'full' && !firmwareInputs.table && firmwareInputs.choice].filter(Boolean).every(function (artifactId) {
-        return imagePreparation.get(artifactId)?.state === 'completed';
-      });
-    }
+    function imageReady() { return workspaceControls.imageReady(); }
     function ramSource(item) {
       return packageSource.isRamImage(item);
     }
@@ -541,7 +570,7 @@
       } }
       finally { if (same(selected, seq)) { busy = false; previewTask = null; updateControls(); } }
     }
-    function workspaceSelection() { return task && ['queued','running'].includes(task.state) && task.flash && task.flash.operation === 'nor-workspace' && awaitingSelection(task); }
+    function workspaceSelection() { return workspaceControls.workspaceSelection(task); }
     function changeMode() {
       rememberImage(); invalidatePlan();
       $('fl-storage-details').open = imageInputs.mode() === 'partitions' && !task;
@@ -666,184 +695,20 @@
     function needsDevicePreparation(value, mode) {
       return mode === 'full' && value.requires_prepare === true && value.ready === false && value.confirm_after_prepare === true;
     }
-    function fullConfirmation() { return task && task.flash && task.flash.confirmation_mode === 'full'; }
-    function systemPlan(value) {
-      return value && ((value.catalogue || []).some(function (table) { return table.selected && table.format === 'gpt'; })
-        || (value.components || []).some(function (component) { return component.label === 'OS'; }));
-    }
-    function selectionExpired(current) {
-      return current && current.state === 'failed'
-        && current.error === 'flash partition selection timed out; storage was not written';
-    }
-    function failedBeforeWriting(current) {
-      var flash = current && current.flash;
-      return flash && current.state === 'failed' && flash.write_result === 'not-started' && !flash.recovery_required;
-    }
-    function preparationPending() {
-      // Supported BootROM targets still need an image-provided loader before
-      // they expose a live layout. Readiness is separate from support.
-      return capabilities
-        && (capabilities.can_prepare_from_image === true || capabilities.preparable === true);
-    }
+    function fullConfirmation() { return workspaceControls.fullConfirmation(task); }
+    function systemPlan(value) { return workspaceControls.systemPlan(value); }
+    function selectionExpired(current) { return workspaceControls.selectionExpired(current); }
+    function failedBeforeWriting(current) { return workspaceControls.failedBeforeWriting(current); }
+    function preparationPending() { return workspaceControls.preparationPending(capabilities); }
     function taskWriteOptions(current) {
       var details = current.flash || {};
       return current.result?.stream_preparation
         || (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
     }
-    function updateControls() {
-      var available = capabilities && capabilities.supported !== false && !(board && board.observingTask);
-      var preparable = preparationPending();
-      var active = task && ['queued', 'running'].indexOf(task.state) !== -1;
-      eeprom.showIdentity();
-      var selecting = active && awaitingSelection(task) && task.id !== confirmedTaskId && !(task.flash || {}).selection_request;
-      var readingStorage = flow === 'normal' && storage.isStorageRead(task);
-      var fastInventoryTask = flow === 'fast' && task?.flash?.operation === 'storage-inventory';
-      var readingFastInventory = fastInventoryTask && storage.isStorageRead(task);
-      var pickingImage = readingStorage || flow === 'normal' && task?.flash?.operation === 'storage-inventory'
-        && task.state === 'completed';
-      var uploadAvailable = board && (!board.observingTask || pickingImage);
-      var nor = norContext() && !(packageSource.inspection && packageSource.inspection.storages.some(function (item) { return item.physical_device; })), workspace = workspaceSelection();
-      var canResolve = pageBoard && pageBoard.serial && !hasDownloadTarget();
-      var fast = !!(board && board.target_id && capabilities && capabilities.stream_flash_supported && !board.observingTask);
-      var storageReadable = storage.canRead();
-      var k1NorUnavailable = capabilities?.chip === 'k1' && capabilities.nor_workspace_supported === false;
-      var k1NorOnly = task?.flash?.k1_nor_only === true && !!active;
-      if (k1NorOnly) {
-        imageInputs.setMode('partitions');
-        imageInputs.applyWrite('required');
-      }
-      var partitionSetup = flow === 'normal' && imageInputs.mode() === 'partitions'
-        && (!partitionView.count || nor && !selecting && !active);
-      var canReadPartitions = partitionSetup && (canResolve || storageReadable);
-      var targetMissing = task?.state === 'failed' && missingFlashTarget(task);
-      var storageReadAction = storageReadable && !active && !targetMissing;
-      var readNORWorkspace = capabilities?.storage_inventory_preferred === true && !storage.preferred();
-      var enterDownload = canResolve && !!downloadWiring;
-      $('fl-fast').hidden = flow !== 'fast';
-      renderTarget();
-      var fastLocked = busy || preparingBoard || !!task || submissionUnknown;
-      var fastInventoryDraft = readingFastInventory
-        || fastInventoryTask && task.state === 'completed' && !task.flash.recovery_required
-        || flow === 'fast' && !task && board?.fastDraft?.refreshing;
-      var fastSourceView = fastSource.show({locked:!!fastLocked && !(fastInventoryDraft && !submissionUnknown),
-        diskSupported:streamDiskSupported($('fl-fast-storage').value), chipKnown:!!(capabilities || board?.target_id)});
-      notices.skippedFirmware(fastFirmwareTables);
-      renderPreparation();
-      var primary = artifacts.find(function(item){return item.id===imageInputs.artifactId;});
-      var chip = (capabilities && capabilities.chip) || (board && board.chip);
-      var selectedFirmware = imageInputs.mode() === 'full' && firmwareInputs.choice;
-      var compatible = imageInputs.showCompatibility(chip, artifacts
-        .filter(function (item) { return item === primary || item.id === selectedFirmware; })
-        .map(function (item) {
-          return {name:item.name, families:imagePreparation.get(item.id)?.result?.preparation?.chip_families};
-        }));
-      var onlyNOR = norOnlySource(primary), companion = artifacts.find(function (item) { return item.id === selectedFirmware; });
-      var ecSource = companion || primary, firmwarePreparation = imagePreparation.get(firmwareInputs.choice);
-      var unsupportedK1NOR = firmwareInputs.show({flow:flow, mode:imageInputs.mode(), primary:primary, packaged:!!packageFile(primary),
-        norOnly:!!onlyNOR, k1NorUnavailable:k1NorUnavailable, loaderSources:preparable && capabilities.loader_sources || [],
-        pending:!!(busy || preparingBoard || imageTransfer.active || submissionUnknown), active:!!active, selecting:!!selecting,
-        workspace:!!workspace, observing:!!board?.observingTask, pickingImage:!!pickingImage, retryLocked:!!(busy || imageTransfer.active || active),
-        preparation:firmwarePreparation, cancelling:!!imagePreparation.isCancelling(firmwarePreparation), companionNor:!!norOnlySource(companion),
-        ecSource:ecSource?.id, ec:imagePreparation.get(ecSource?.id)?.result?.preparation?.ec});
-      renderCurrentNOR();
-      eeprom.showBoot();
-      $('fl-task-details').hidden = !task;
-      var storageTask = task && task.flash;
-      showStorageControls({
-        flow:flow, devicePage:!!pageBoard, targetPresent:!!board?.target_id, canResolve:!!canResolve, enterDownload:enterDownload,
-        preparing:preparingBoard, targetMissing:targetMissing, probeReason:capabilities?.reason, preparable:!!preparable,
-        partitionSetup:partitionSetup, readPartitions:canReadPartitions, inventorySupported:!!capabilities?.storage_inventory_supported,
-        preferBackup:readNORWorkspace, k1:capabilities?.chip === 'k1', norUnavailable:k1NorUnavailable,
-        normal:{
-          available:storageReadAction, reading:readingStorage,
-          prepareLocked:busy || imageTransfer.active || preparingBoard || submissionUnknown || !!active || downloadControl.unresolved || !!previewTask
-            || !!board?.observingTask || !!task?.flash?.recovery_required,
-          readLocked:busy || imageTransfer.active || !!active || submissionUnknown || !!board?.observingTask || !storageReadable,
-          readout:readout.hasLiveLayout() || !!board?.diskInventory || !!(storageTask &&
-            (storageTask.storage_inventory || storageTask.nor_before || storageTask.nor_after
-              || ['nor-workspace', 'storage-inventory'].includes(storageTask.operation)))
-        },
-        fast:{system:fastSourceView.system, locked:fastLocked, ready:fast, manualSupported:streamDiskSupported('usb:0'),
-          manualOpen:board?.fastManualDisks === true, readout:!!board?.diskDetails}
-      });
-      var deleteVisible = !!imageInputs.artifactId;
-      var deleteLocked = imageDelete.show({board:board, sequence:sequence, visible:deleteVisible, artifact:primary,
-        locked:busy || preparingBoard || imageTransfer.active || submissionUnknown || !!active || !!board?.observingTask || !board});
-      if (selecting) uploadAvailable = true;
-      selectors.lockDestination(!!(busy || submissionUnknown || (workspace ? imageTransfer.active : preparingBoard || active)));
-      var requiredSupported = !capabilities || capabilities.nor_workspace_supported || (capabilities.verification?.required !== false
-        && capabilities.readback_supported !== false && !(capabilities.storages || []).some(function (store) { return store.verify === false; }));
-      imageInputs.show({flow:flow, source:primary ? primary.name + ' · ' + format(primary.directory_bytes || primary.size) : '',
-        sourceLocked:busy || preparingBoard || submissionUnknown || !!active && !selecting && !pickingImage || !uploadAvailable,
-        directoryLocked:busy || preparingBoard || imageTransfer.active || !!active && !pickingImage || !options.openImageWorkspace,
-        uploading:imageTransfer.active, retry:imageTransfer.retry, downloading:imageTransfer.downloading,
-        cancelPending:imageTransfer.cancelPending,
-        clearable:deleteVisible, clearLocked:deleteLocked,
-        artifactLocked:busy || preparingBoard || submissionUnknown || !!active,
-        modeLocked:k1NorOnly || busy || preparingBoard || submissionUnknown || !!active && !workspace
-          || !workspace && !!preparable && !(capabilities.modes || []).includes('full'),
-        allWriteModes:!!workspace,
-        workspaceVisible:!!primary, workspaceLocked:busy || preparingBoard || imageTransfer.active || !!active || !options.openImageWorkspace
-          || !(primary && /\.directory$/i.test(primary.name)) && (!capabilities || capabilities.image_preparation_supported)
-            && selectedPreparation()?.state !== 'completed',
-        verifyLocked:!!k1NorOnly || busy || submissionUnknown || (selecting ? imageTransfer.active : preparingBoard || !!active),
-        resetLocked:busy || preparingBoard || imageTransfer.active || submissionUnknown || !!preparedStream(task, board) || !!active && !selecting
-          || (capabilities ? !capabilities.reset_after_supported : !!active),
-        requiredSupported:!!requiredSupported, verifyTitle:requiredSupported ? '' : capabilities.supported === false || preparable
-          ? '回读支持待确认' : '当前下载环境不支持写后回读校验。'});
-      progressView.showTransfer({visible:imageTransfer.active, canCancel:imageTransfer.canCancelUpload,
-        cancelling:imageTransfer.cancellingUpload});
-      if (nor && selecting && !imageTransfer.active) {
-        var preview = task.flash && task.flash.preview_progress;
-        previewProgress = preview && preview.active && !selectionPlan && preview.stages ? preview : null;
-        if (previewProgress) setProgress(preview.phase, preview.done, preview.total, true);
-        else setProgress('awaiting-selection', 0, 0, false);
-      }
-      $('fl-partitions-field').hidden = !packageSource.inspection && imageInputs.mode() !== 'partitions' && (!selecting || fullConfirmation());
-      $('fl-target-storage-field').hidden = onlyNOR || !capabilities && !workspace || (packageSource.inspection ? !packageSource.inspection.storages.some(function (item) { return item.physical_device; }) : imageInputs.mode() !== 'full' && !workspace);
-      var recovery = task && task.flash && task.flash.recovery_required === true;
-      showRecovery(recovery ? {taskId:task.id, attemptId:task.flash.attempt_id} : null, busy || !!active);
-      paintPartitionRows();
-      var missingDisk = diskSelectionMessage(primary), fullMode = imageInputs.mode() === 'full';
-      var readyImage = imageReady(), chooseDisk = !!needsWorkspaceDisk();
-      showWorkspace({
-        flow:flow, task:task, preview:previewTask, plan:plan, hasSelectionPlan:!!selectionPlan,
-        active:!!active, selecting:!!selecting, fullConfirmation:!!fullConfirmation(), otherPreparation:!!fastPreparationBlocks(task),
-        expired:!!selectionExpired(task), confirmedTaskId:confirmedTaskId, preparingReviewId:preparingReviewTaskId,
-        storageRead:!!storage.isStorageRead(task), busy:busy, uploading:imageTransfer.active, preparingBoard:preparingBoard,
-        submissionUnknown:submissionUnknown, cancelPending:taskObservation.cancelling,
-        retryBeforeWriting:!!failedBeforeWriting(task), mediaMismatch:!!streamMediaMismatch(), reenter:!!canReenter(),
-        fallback:!!streamLayoutFallback(), builtinLayout:!!canUseStreamBuiltinLayout(),
-        fastReady:!!(fast || canResolve) && fastSourceView.ready && (!fastSourceView.system || !!$('fl-fast-storage').value),
-        fastPrepare:capabilities?.stream_prepare_only === true && !task, fastPrepared:!!preparedStream(task, board),
-        ramReady:!!(canResolve || capabilities?.ram_boot_supported) && !!ramSource(primary) && compatible,
-        ramReason:capabilities?.ram_boot_reason || '', previewPending:!!previewRequestId && busy,
-        hidePlan:!!(targetMissing || canReadPartitions || readingStorage),
-        planReady:!targetMissing && !unsupportedK1NOR && !missingDisk && !board?.observingTask
-          && !!(available || preparable || canResolve) && !!imageInputs.artifactId && readyImage && compatible
-          && !(nor && imageInputs.mode() === 'partitions' && !active),
-        hasImage:!!primary, preparable:!!preparable, fullMode:fullMode, unsupportedK1NOR:!!unsupportedK1NOR,
-        missingDisk:missingDisk || '', systemPlan:!!(plan && systemPlan(plan)), prepareOnly:!!prepareOnly(plan),
-        nor:!!nor, chooseDisk:chooseDisk, needsCatalogue:!!(workspace && packageFile(primary) && !packageSource.catalogue),
-        packageReview:!!(workspace && packageSource.catalogue && fullMode || fullConfirmation() && systemPlan(task.flash.prepared_plan)),
-        selectionReady:readyImage && compatible && !chooseDisk,
-        reviewedSelection:selectionPlan, reviewAvailable:review.available(),
-        previewInSelection:!!(selecting && previewProgress?.active), norBackupSupported:!!capabilities?.nor_workspace_supported
-      });
-    }
-    function awaitingSelection(current) {
-      return (current.progress || {}).phase === 'awaiting-selection'
-        || (current.flash || {}).phase === 'awaiting-selection';
-    }
-    function fastPreparationBlocks(current) {
-      return flow === 'fast' && current?.state === 'running' && awaitingSelection(current)
-        && current.flash?.operation !== 'stream' && current.flash?.write_result === 'not-started'
-        && !current.flash.selection_request;
-    }
-    function norContext() {
-      return !!(capabilities && capabilities.nor_workspace_supported || task && task.flash
-        && (task.flash.nor_before || task.flash.operation === 'nor-workspace'));
-    }
+    function updateControls() { workspaceControls.update(); }
+    function awaitingSelection(current) { return workspaceControls.awaitingSelection(current); }
+    function fastPreparationBlocks(current) { return workspaceControls.fastPreparationBlocks(flow, current); }
+    function norContext() { return workspaceControls.norContext(task, capabilities); }
     function renderBackups() {
       var box = $('fl-backups'), details = task?.flash || {};
       var signature = JSON.stringify([details.nor_before, details.nor_after, task?.state, details.write_result,
@@ -967,19 +832,8 @@
       if (inventory && board?.recoveryStorage) delete board.recoveryStorage;
     }
 
-    function diskSelectionMessage(artifact) {
-      if (!artifact || !board?.diskInventory || imageInputs.mode() !== 'full'
-          || norOnlySource(artifact) || selectors.destination()) return '';
-      return board.diskInventory.storages.length ? '请选择目标系统盘' : '未发现可读取的系统盘。';
-    }
-
-    function needsWorkspaceDisk() {
-      var disks = workspaceSelection() && task.flash.storage_inventory?.storages;
-      var tables = selectedPreparation()?.result?.preparation?.catalogue || [];
-      return disks && disks.length > 1 && !selectors.destination() && !currentNOROnly()
-        && (tables.some(t => t.format === 'gpt' && t.name !== 'partition_flash.json')
-          || packageSource.inspection?.storages.some(s => s.physical_device));
-    }
+    function diskSelectionMessage(artifact) { return workspaceControls.diskSelectionMessage(board, artifact); }
+    function needsWorkspaceDisk() { return workspaceControls.needsWorkspaceDisk(); }
 
     function clearSource() {
       rememberedImage = null;
@@ -1234,9 +1088,7 @@
       updateControls();
       packageSource.inspectIfNeeded();
     }
-    function missingFlashTarget(current) {
-      return (current.error || '').endsWith(': target-not-found');
-    }
+    function missingFlashTarget(current) { return workspaceControls.missingFlashTarget(current); }
     function taskError(current) {
       var error = current.error || '', progress = current.progress || {};
       var flash = current.flash || {}, written = current.result?.write_result || flash.write_result;

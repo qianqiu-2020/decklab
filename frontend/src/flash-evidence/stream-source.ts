@@ -1,4 +1,8 @@
 /* Image and media choices for URL flashing; the workspace owns the target generation and submission. */
+interface FlashStreamSourceView {
+  locked: boolean; chipKnown: boolean; diskSupported: boolean;
+}
+
 (function (browser: Window) {
   'use strict';
 
@@ -19,9 +23,7 @@
     openStore?: (choose: (image: Image) => void, configuration: Catalogue) => void;
     change(): void;
   }
-  interface View {
-    locked: boolean; chipKnown: boolean; diskSupported: boolean;
-  }
+  type View = FlashStreamSourceView;
 
   function validURL(value: string) {
     if (value.length > 8192 || /[\s\\]/.test(value) || !/^https?:\/\//i.test(value)) return false;
