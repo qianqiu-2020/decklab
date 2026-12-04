@@ -30,6 +30,11 @@ def serial_command(action, slot):
     raise ValueError('串口控制器不支持该槽位或动作')
 
 
+def command_acknowledged(command, line):
+    receipt = 'ok: ' + command
+    return line == receipt or (command.startswith('power ') and line == receipt + '.0s')
+
+
 def actions(config):
     allowed = {'provider', 'controller_key', 'controller_identity', 'slot', 'allow_agent', 'fallback'}
     key, identity, slot, agent = (config.get(k) for k in ('controller_key', 'controller_identity', 'slot', 'allow_agent'))
@@ -150,6 +155,7 @@ class BoundSerialController:
                 raise TaskError('串口写入结果未知，请核对原任务和设备', 502)
             lease.input_written = True
             outcome('written')
-            if wait_line(device, offset, confirm_timeout, verify_link, lambda line: line == 'ok: ' + command, action=True):
+            if wait_line(device, offset, confirm_timeout, verify_link,
+                         lambda line: command_acknowledged(command, line), action=True):
                 outcome('acknowledged')
             return {}

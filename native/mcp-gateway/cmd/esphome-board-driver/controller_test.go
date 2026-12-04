@@ -144,7 +144,11 @@ func TestFourSlotProfileReportsOnlyVerifiedAcknowledgements(t *testing.T) {
 	}{
 		{"fastboot on last slot", "enter-download", "3", "fastboot 3\n", "ok: fastboot 3\r\n", 0},
 		{"power on sends three seconds", "power-on", "0", "power 0 3\n", "ok: power 0 3\r\n", 0},
-		{"power off sends eight seconds", "power-off", "0", "power 0 8\n", "ok: power 0 8\r\n", 0},
+		{"power on accepts the firmware duration", "power-on", "0", "power 0 3\n", "ok: power 0 3.0s\r\n", 0},
+		{"power off accepts the firmware duration", "power-off", "0", "power 0 8\n", "ok: power 0 8.0s\r\n", 0},
+		{"other duration is not a receipt", "power-off", "0", "power 0 8\n", "ok: power 0 3.0s\r\n", 1},
+		{"other slot is not a receipt", "power-off", "0", "power 0 8\n", "ok: power 1 8.0s\r\n", 1},
+		{"echo is not a receipt", "power-off", "0", "power 0 8\n", "power 0 8\r\n", 1},
 		{"power cannot run on slot one", "power-off", "1", "", "", 2},
 		{"local write without acknowledgement", "enter-download", "0", "fastboot 0\n", "", 1},
 	} {

@@ -86,6 +86,31 @@ class SerialControllerTests(unittest.TestCase):
         self.assertEqual(self.trace.outcome.call_args_list, [call('issued'), call('written'), call('acknowledged')])
         self.fallback.run.assert_not_called()
 
+    def test_power_ack_accepts_board_duration_and_rejects_other_actions(self):
+        cases = (
+            ('power-on', 'power 0 3', 'ok: power 0 3.0s', True),
+            ('power-off', 'power 0 8', 'ok: power 0 8.0s', True),
+            ('power-off', 'power 0 8', 'ok: power 0 3.0s', False),
+            ('power-off', 'power 0 8', 'ok: power 1 8.0s', False),
+            ('power-off', 'power 0 8', 'power 0 8', False),
+        )
+        for action, command, receipt, confirmed in cases:
+            with self.subTest(receipt=receipt):
+                def write(text):
+                    if text == command + '\n':
+                        self.device.append((receipt + '\r\n').encode())
+                    return self.write(text)
+
+                self.trace.reset_mock()
+                with patch.object(self.device, '_write', side_effect=write) as uart:
+                    self.run_route(self.route(action, fallback=self.fallback))
+                self.assertEqual(uart.call_args_list, [call('status\n'), call(command + '\n')])
+                expected = [call('issued'), call('written')]
+                if confirmed:
+                    expected.append(call('acknowledged'))
+                self.assertEqual(self.trace.outcome.call_args_list, expected)
+        self.fallback.run.assert_not_called()
+
     def test_preflight_without_status_uses_only_an_explicitly_authorized_fallback(self):
         with patch.object(self.device, '_write', return_value=(True, '')) as write:
             with self.assertRaises(SerialUnavailable):

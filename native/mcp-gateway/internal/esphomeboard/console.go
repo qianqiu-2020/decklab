@@ -167,7 +167,10 @@ func dispatch(c console, reader *bufio.Reader, command string) (Outcome, error) 
 	if err := c.command(command); err != nil {
 		return Unknown, err
 	}
-	if err := awaitLine(reader, func(line string) bool { return line == "ok: "+command }); err != nil {
+	receipt := "ok: " + command
+	if err := awaitLine(reader, func(line string) bool {
+		return line == receipt || (strings.HasPrefix(command, "power ") && line == receipt+".0s")
+	}); err != nil {
 		return Written, err
 	}
 	return Acknowledged, nil
