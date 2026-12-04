@@ -360,7 +360,8 @@
             }
             ctx = options.getView(); // Identity adoption can replace the terminal.
             if (cur && options.isCurrent(ctx)) {
-              if (cur.state === 'pending') $('d-name').textContent = cur.label || cur.key;
+              if (options.updateBoardHeading) options.updateBoardHeading(ctx, cur);
+              else if (cur.state === 'pending') $('d-name').textContent = cur.label || cur.key;
               if (ownerRevision === ownershipRevision && !ctx.ownerPending) options.updateInputOwner(ctx, cur.input_owner);
               else cur.input_owner = ctx.inputOwner;
             }

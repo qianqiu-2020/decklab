@@ -710,6 +710,7 @@
 (function (browser) {
     'use strict';
     const { byId, fetch } = browser.DeckLabUI;
+    const { h, render, Fragment } = browser.preact;
     const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
     const describe = (error) => error instanceof Error ? error.message : String(error);
     const changed = '设备连接已变化，请重新选择设备';
@@ -744,16 +745,76 @@
         } while (current());
         return { task, finished: false };
     }
+    function actionKey(action, view) {
+        return JSON.stringify([action, view.key, view.serial, view.connectionId]);
+    }
+    const icon = (name) => h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
+    function mountSlot(id, ...legacyIds) {
+        const existing = byId(id);
+        if (existing)
+            return existing;
+        // Adopt the original controls in previously installed Web shells.
+        const legacy = legacyIds.map(byId);
+        const host = document.createElement('span');
+        host.id = id;
+        host.style.display = 'contents';
+        legacy[0].parentNode?.insertBefore(host, legacy[0]);
+        legacy.forEach(node => node.remove());
+        return host;
+    }
     function bind(options) {
-        const name = byId('d-name'), status = byId('d-status'), hint = byId('d-hint');
-        const reconnect = byId('b-rescue');
+        const status = byId('d-status'), hint = byId('d-hint');
+        const identityHost = mountSlot('terminal-board-identity', 'd-name', 'd-dev', 'd-key');
+        const switchHost = mountSlot('terminal-board-switch', 'b-switch');
+        const reconnectHost = mountSlot('terminal-board-reconnect', 'b-rescue');
         const pending = new Set();
+        let heading = null;
+        const matchesHeading = (view) => heading?.key === view.key && heading.serial === view.serial
+            && heading.connectionId === view.connectionId;
+        function paint() {
+            const board = heading;
+            const busy = (action) => !board || pending.has(actionKey(action, board));
+            render(h(Fragment, null, h('button', { id: 'd-name', className: 'nm', type: 'button', title: '点击修改设备名称',
+                disabled: busy('label'), onClick: rename }, board?.label || '—'), h('span', { id: 'd-dev', className: 'k' }, board ? board.port : '—'), h('span', { id: 'd-key', className: 'k' }, board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);
+            render(h('button', { id: 'b-switch', type: 'button', hidden: !board?.serial || !board.alive, disabled: busy('switch-mode'),
+                title: '在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录', onClick: switchBoard }, icon('switch'), '换板'), switchHost);
+            render(h('button', { id: 'b-rescue', type: 'button', disabled: busy('rescue'),
+                title: '执行 USB 软解绑与重新绑定，会暂时中断该设备连接', onClick: rescueSerial }, icon('plug-connected'), '重新连接串口'), reconnectHost);
+        }
+        function show(view, board) {
+            if (!options.isCurrent(view))
+                return;
+            const { key, serial, connectionId } = view;
+            heading = { key, serial, connectionId, label: board?.label || key, port: board?.dev || '', alive: !!board?.alive };
+            paint();
+        }
+        function updateBoard(view, board) {
+            if (!heading || !matchesHeading(view) || !options.isCurrent(view) || board.key !== view.key
+                || board.serial !== view.serial || board.connection_id !== view.connectionId)
+                return;
+            const label = board.label || board.key, alive = !!board.alive;
+            if (heading.label === label && heading.alive === alive)
+                return;
+            heading.label = label;
+            heading.alive = alive;
+            paint();
+        }
+        function updatePort(view, port) {
+            if (!heading || !matchesHeading(view) || !options.isCurrent(view) || heading.port === port)
+                return;
+            heading.port = port;
+            paint();
+        }
+        function clear() {
+            heading = null;
+            paint();
+        }
         function snapshot(action) {
             const view = options.current();
             if (!view || !options.isCurrent(view))
                 return;
             const { key, serial, connectionId } = view;
-            const lock = JSON.stringify([action, key, serial, connectionId]);
+            const lock = actionKey(action, view);
             if (pending.has(lock))
                 return;
             const matches = () => {
@@ -771,7 +832,7 @@
             const response = await fetch(route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
             return response.json();
         }
-        name.addEventListener('click', async () => {
+        async function rename() {
             // A confirmed archive may be renamed even while its board is offline.
             const target = snapshot('label');
             if (!target)
@@ -779,10 +840,11 @@
             const { view, key, serial, connectionId, lock } = target;
             const question = serial ? '修改设备标签（日志目录仍为设备序列号）'
                 : '修改串口标签（1–64 位字母、数字、点、下划线或连字符，不改变设备身份）';
-            const label = browser.prompt(translate(question), name.textContent || '');
+            const label = browser.prompt(translate(question), heading?.label || options.board(key)?.label || '');
             if (!label || !target.matches())
                 return;
             pending.add(lock);
+            paint();
             try {
                 const result = await post('/api/label', { key, serial, connection_id: connectionId, label });
                 if (!target.matches())
@@ -795,8 +857,9 @@
                     const board = options.board(key);
                     if (!board)
                         return;
-                    name.textContent = board.label = result.label;
+                    board.label = result.label;
                     board.attachment_label = result.attachment_label || result.label;
+                    updateBoard(view, board);
                 }
                 else {
                     const nextKey = result.device_key || result.label;
@@ -811,17 +874,19 @@
             }
             finally {
                 pending.delete(lock);
+                paint();
             }
-        });
-        byId('b-switch').addEventListener('click', async () => {
+        }
+        async function switchBoard() {
             const target = snapshot('switch-mode');
             if (!target?.serial)
                 return;
             const { view, key, serial, connectionId, lock } = target;
             const question = translate('确认换板？当前板卡的串口和刷机关联将解除。');
-            if (!browser.confirm(question + '\n' + name.textContent + ' · SN ' + serial) || !target.matches())
+            if (!browser.confirm(question + '\n' + (heading?.label || options.board(key)?.label || key) + ' · SN ' + serial) || !target.matches())
                 return;
             pending.add(lock);
+            paint();
             status.textContent = ' 正在解除串口和刷机关联…';
             const waiting = status.firstChild;
             try {
@@ -862,18 +927,19 @@
             }
             finally {
                 pending.delete(lock);
+                paint();
                 if (options.isCurrent(view) && status.firstChild === waiting)
                     status.textContent = changed;
             }
-        });
-        reconnect.addEventListener('click', async () => {
+        }
+        async function rescueSerial() {
             // A present adapter can need recovery before the collector has an open file descriptor.
             const target = snapshot('rescue');
             if (!target)
                 return;
             const { view, key, serial, connectionId, lock } = target;
             pending.add(lock);
-            reconnect.disabled = true;
+            paint();
             status.textContent = ' 正在重新连接串口（USB 软拔插）…';
             const waiting = status.firstChild;
             const requestId = Array.from(browser.crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
@@ -925,13 +991,15 @@
             finally {
                 options.refreshDevices();
                 pending.delete(lock);
+                paint();
                 if (options.isCurrent(view)) {
-                    reconnect.disabled = false;
                     if (status.firstChild === waiting)
                         status.textContent = changed;
                 }
             }
-        });
+        }
+        paint();
+        return { show, updateBoard, updatePort, clear };
     }
     Object.assign(browser, { DeckLabBoardActions: { bind } });
 })(window);

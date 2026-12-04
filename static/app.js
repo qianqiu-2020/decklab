@@ -78,7 +78,8 @@
     },
     renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
-    updateInputOwner: updateInputOwner, showUsage: function (key) {
+    updateInputOwner: updateInputOwner,
+    updateBoardHeading: function (view, board) { boardActions.updateBoard(view, board); }, showUsage: function (key) {
       select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
   });
@@ -100,6 +101,7 @@
     renderCommandNav: function (ctx) { renderCommandNav(ctx); },
     scheduleCommandNav: function (ctx) { scheduleCommandNav(ctx); },
     searchTerminal: function (direction) { workspace.search(direction); }, loadCommands: function () { commandLists.frequent(); },
+    updatePortLabel: function (ctx, label) { boardActions.updatePort(ctx, label); },
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: function (ctx, owner) {
       if (ctx.ownerPending) return;
@@ -296,10 +298,7 @@
     var ctx = createView(key, archived ? archived.sid : 'serial');
     workspace.showDetail(true);
     clearTerminalSearch(false);
-    $('d-name').textContent = d ? d.label : key;
-    $('d-dev').textContent = d ? d.dev : '';
-    $('d-key').textContent = d && d.serial ? 'SN ' + d.serial : key;
-    $('b-switch').hidden = !(d && d.serial && d.alive);
+    boardActions.show(ctx, d);
     $('d-status').textContent = '';
     $('d-hint').hidden = true;
     if (archives.clearCatalog) archives.clearCatalog();
@@ -504,7 +503,7 @@
     if (selected) DeckLabBootCompare.open(selected, deviceDirectory.items);
   });
   /* ---------- 动作 ---------- */
-  window.DeckLabBoardActions.bind({
+  var boardActions = window.DeckLabBoardActions.bind({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     board: deviceDirectory.find, adopt: adoptKey, select: select, refreshDevices: pollDevices
   });
@@ -540,7 +539,7 @@
     if (boardControl) boardControl.close();
     if (desktop) desktop.close();
     identity.close(); probeSettings.close(); ssh.close();
-    disposeView(); deviceDirectory.selectionChanged(null);
+    disposeView(); boardActions.clear(); deviceDirectory.selectionChanged(null);
     workspace.showDetail(false);
     if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     markSelected(); pollDevices();

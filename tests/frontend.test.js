@@ -168,6 +168,12 @@ function harness(options = {}) {
       const field = findId(elements.get('device-agent-replay'), id);
       if (field) return field;
     }
+    const boardActionHosts = {'d-name':'terminal-board-identity', 'd-dev':'terminal-board-identity',
+      'd-key':'terminal-board-identity', 'b-switch':'terminal-board-switch', 'b-rescue':'terminal-board-reconnect'};
+    if (boardActionHosts[id]) {
+      const field = findId(elements.get(boardActionHosts[id]), id);
+      if (field) return field;
+    }
     if (id.startsWith('boot-search-') && id !== 'boot-search-results') {
       const field = findId(elements.get('boot-search-results'), id);
       if (field) return field;

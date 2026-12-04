@@ -48,12 +48,16 @@ module.exports = async function boardActions({evaluate, rpc, ws, fixtures, posts
   const reply = (n, data) => evaluate('boardActions[' + n + '].reply(' + JSON.stringify(data) + ')');
   const pending = fixtures.find(board => !board.serial);
   await select(pending.key);
+  assert.match(await evaluate(id('d-name') + '.parentElement.id'), /^terminal-board-identity$/);
+  assert.equal(await evaluate(id('d-dev') + '.textContent'), pending.dev);
+  assert.equal(await evaluate(id('b-switch') + '.hidden'), true);
   const rename = await dialog('d-name', false);
   assert.equal(rename.type, 'prompt');
   assert.ok(rename.message.includes('串口标签'));
   assert.equal(rename.defaultPrompt, pending.label);
   assert.equal(await evaluate('boardActions.length'), 0);
   await dialog('d-name', true, 'fixture-port');
+  assert.equal(await evaluate(id('d-name') + '.disabled'), true);
   const submitted = await evaluate('boardActions[0].payload');
   assert.deepEqual([submitted.key, submitted.serial, submitted.connection_id, submitted.label],
     [pending.key, '', pending.connection_id, 'fixture-port']);
@@ -61,6 +65,7 @@ module.exports = async function boardActions({evaluate, rpc, ws, fixtures, posts
   await reply(0, {ok:true,label:pending.label,attachment_label:pending.label,serial:'',device_key:pending.key});
   await wait(id('d-name') + '.textContent === "fixture-port"');
   assert.equal(await evaluate(id('d-key') + '.textContent'), pending.key);
+  assert.equal(await evaluate(id('d-name') + '.disabled'), false);
 
   const known = fixtures.find(board => board.key === 'milkv2');
   await select(known.key);
@@ -69,6 +74,7 @@ module.exports = async function boardActions({evaluate, rpc, ws, fixtures, posts
   assert.ok(switchQuestion.message.includes(known.key + ' · SN ' + known.serial));
   assert.equal(await evaluate('boardActions.length'), 1);
   await dialog('b-switch', true);
+  assert.equal(await evaluate(id('b-switch') + '.disabled'), true);
   assert.equal(await evaluate('boardActions[1].payload.connection_id'), known.connection_id);
   await reply(1, {ok:false,error:'fixture busy'});
   await wait(id('d-status') + '.textContent.includes("fixture busy")');
@@ -81,10 +87,33 @@ module.exports = async function boardActions({evaluate, rpc, ws, fixtures, posts
   await wait(id('d-status') + '.textContent.includes("尚未确认采集恢复")');
   assert.equal(await evaluate(id('b-rescue') + '.disabled'), false);
 
-  await click('b-rescue'); await select('musepi2');
+  await click('b-rescue');
+  assert.equal(await evaluate(id('b-rescue') + '.disabled'), true);
+  await wait(`!!document.querySelector('#d-tabs button[data-kind="ssh"]')`);
+  await evaluate(`document.querySelector('#d-tabs button[data-kind="ssh"]').click()`);
+  assert.equal(await evaluate(id('b-rescue') + '.disabled'), true, 'tab changes preserve pending board action');
+  await select('musepi2');
+  assert.equal(await evaluate(id('b-rescue') + '.disabled'), false);
+  await select(known.key);
+  assert.equal(await evaluate(id('b-rescue') + '.disabled'), true, 'returning to the original board preserves pending state');
+  await select('musepi2');
+  await evaluate(`window.headingBeforeReply = ${id('d-name')}; headingBeforeReply.focus()`);
   await reply(3, {ok:true,recovered:true,note:'old device',hint:'retired hint'});
+  await wait(`window.headingBeforeReply === document.activeElement && ${id('d-dev')}.textContent === '/dev/ttyUSB0'`);
   assert.ok(!await evaluate(id('d-status') + '.textContent.includes("old device")'));
   assert.equal(await evaluate(id('d-name') + '.textContent'), 'musepi2');
   assert.equal(await evaluate(id('d-hint') + '.hidden'), true);
+
+  await select(pending.key);
+  await dialog('d-name', true, 'late-label');
+  await select('musepi2');
+  await reply(4, {ok:true,label:'late-label',attachment_label:'late-label',serial:'',device_key:pending.key});
+  assert.equal(await evaluate(id('d-name') + '.textContent'), 'musepi2');
+  assert.equal(await evaluate(id('d-key') + '.textContent'), 'SN ' + fixtures[0].serial);
+  assert.equal(await evaluate(id('d-name') + '.disabled'), false);
+  await click('b-close');
+  assert.equal(await evaluate(id('b-switch') + '.hidden'), true);
+  await select(pending.key);
+  assert.equal(await evaluate(id('d-name') + '.textContent'), pending.label);
   assert.deepEqual(posts, [], 'no board mutation reaches any station');
 };

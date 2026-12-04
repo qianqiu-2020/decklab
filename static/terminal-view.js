@@ -207,7 +207,8 @@
         function createView(key, sid) {
             disposeView();
             options.onSelect(key, sid);
-            $('b-rescue').disabled = false;
+            if (!options.updatePortLabel)
+                $('b-rescue').disabled = false;
             var board = options.board(key) || {};
             var selectedSession = options.session(sid) || {};
             var control = selectedSession.terminal_state;
@@ -1133,6 +1134,13 @@
             else
                 refresh();
         }
+        function showPort(ctx, packet) {
+            const label = packet.dev || packet.ip || '';
+            if (options.updatePortLabel)
+                options.updatePortLabel(ctx, label);
+            else
+                $('d-dev').textContent = label;
+        }
         function startStream(ctx) {
             if (!isCurrent(ctx))
                 return;
@@ -1181,7 +1189,7 @@
                 if (d.off === ctx.off && ctx.off > 0 && !d.terminal_snapshot && d.alive !== false)
                     return;
                 ctx.off = d.off;
-                $('d-dev').textContent = d.dev || d.ip || '';
+                showPort(ctx, d);
                 writeTerminalPayload(ctx, d);
                 if (d.alive === false) {
                     stream.close();
@@ -1213,7 +1221,7 @@
                     ctx.off = d.off;
                 updateTerminalState(ctx, d, true);
                 nextDelay = d.alive === false ? 500 : 10;
-                $('d-dev').textContent = d.dev || d.ip || '';
+                showPort(ctx, d);
                 // 原始字节直接交给 xterm —— 光标定位、颜色、备用屏幕缓冲都由它处理,
                 // vim/htop 这类全屏程序才能正确重画(剥 ANSI 再追加会糊成一团)
                 // JSON 每块先转字符串会截断跨块 UTF-8（中文尤其明显）。传原始字节，

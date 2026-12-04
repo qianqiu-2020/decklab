@@ -70,9 +70,7 @@
     <div class="hd">
       <div class="board-heading">
       <button id="b-device-pane" class="icon-button" type="button" aria-controls="device-pane" aria-expanded="true" aria-label="收起设备列表" title="收起设备列表"><svg class="icon" aria-hidden="true"><use id="device-pane-icon" href="/static/icons.svg#i-layout-sidebar-left-collapse"/></svg></button>
-      <button class="nm" id="d-name" type="button" title="点击修改设备名称">—</button>
-      <span class="k" id="d-dev">—</span>
-      <span class="k" id="d-key">—</span>
+      <span id="terminal-board-identity" style="display:contents"></span>
       </div>
       <div class="sp">
         <button type="button" class="menu-trigger" popovertarget="device-menu" aria-controls="device-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-devices"/></svg>设备</button>
@@ -82,10 +80,10 @@
           <button id="b-device-share" type="button" hidden title="链接默认打开此设备；网页授权仍可访问全部设备"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-link"/></svg>此设备链接（全站权限）</button>
           <hr>
           <button id="b-probe-settings" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-adjustments-horizontal"/></svg>探测设置</button>
-          <button id="b-rescue" type="button" title="执行 USB 软解绑与重新绑定，会暂时中断该设备连接"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>重新连接串口</button>
+          <span id="terminal-board-reconnect" style="display:contents"></span>
           <button id="b-device-diagnostics" type="button" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-radar"/></svg>设备诊断</button>
         </div>
-        <button id="b-switch" type="button" title="在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-switch"/></svg>换板</button>
+        <span id="terminal-board-switch" style="display:contents"></span>
         <div class="board-operations">
           <button type="button" class="menu-trigger" popovertarget="flash-menu" aria-controls="flash-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-tools"/></svg>刷机与启动</button>
           <div id="flash-menu" class="action-menu" popover aria-label="刷机与启动">
