@@ -955,8 +955,9 @@ evidence when its frame ID matches. The MCP tool
 `get_visual_case_replay` returns the same step data and sends a requested
 PNG as image content. The primary credential and device-scoped grants for the
 recorded board can review a registered case, including runs started in the
-Web UI. A case result is readable once archived. This endpoint reads stored
-data and has no desktop or board side effects.
+Web UI. Steps and frames are readable as the runner saves them, including
+evidence saved before an interruption. The case result appears after the
+runner saves it. This endpoint only reads stored data.
 With `frame_id` and `format=png`, the HTTP endpoint returns the archived PNG directly.
 
 `GET /api/visual-login-account?key=…&connection_id=…` returns the configured

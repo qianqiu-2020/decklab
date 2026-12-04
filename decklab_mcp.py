@@ -885,7 +885,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=False)
     def get_visual_case_replay(run_id: str, case_id: str, ctx: Context, frame_id: str | None = None):
-        """Review one registered GUI case using the owner credential or a grant for that physical board. Returns the expected result, archived steps, user-facing decisions and input receipts. Pass a replay_frame ID to retrieve its original screenshot. Never opens a desktop or replays inputs."""
+        """Review a running or archived GUI case with the owner credential or a grant for its board. Returns recorded steps, decisions and input receipts as they become available, plus the result once saved. Pass a replay_frame ID to retrieve its original screenshot. Reads evidence without interacting with the desktop."""
         return image_result(call(ctx, adapter.visual_case_replay, run_id=run_id, case_id=case_id, frame_id=frame_id))
 
     @server.tool(annotations=read_only, structured_output=True)

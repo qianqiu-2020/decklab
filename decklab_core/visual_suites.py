@@ -256,13 +256,18 @@ class VisualSuites:
             raise ChatError('找不到图形测试运行', 404)
         return directory, data
 
-    def status(self, run_id, principal):
+    def _status(self, run_id, principal):
         with self.lock:
             _, result = self._read(run_id, principal)
             if result['state'] == 'running' and run_id not in self.active:
                 result['state'] = 'interrupted'
                 result['error'] = '控制服务已重启，请核对原板卡占用'
         result.pop('principal', None)
+        return result
+
+    def status(self, run_id, principal):
+        result = self._status(run_id, principal)
+        result.pop('case_turns', None)
         return result
 
     def history(self, serial, before, *, archived=False):
@@ -327,7 +332,7 @@ class VisualSuites:
         return run['state'], {row['turn_id']: recorded_images(row) for row in run['results'] if row.get('turn_id')}
 
     def replay(self, run_id, case_id, serial, frame_id=None, *, raw=False):
-        run = self.status(run_id, 'web')
+        run = self._status(run_id, 'web')
         case = next((row for row in run['cases'] if row['id'] == case_id), None)
         if not case or serial is not None and serial != run['board']['serial']:
             raise ChatError('找不到图形测试回放', 404)
@@ -340,9 +345,18 @@ class VisualSuites:
             replay['agent_runtime'] = run['agent_runtime']
         chats = chat_store(str(self.base))
         archives = recorded_images(result)
-        turn_id = result.get('turn_id')
+        finished_turn = result.get('turn_id')
+        turn_id = finished_turn or run.get('case_turns', {}).get(case_id)
+        turn = None
         if turn_id:
-            turn = chats.turn(run_id, turn_id)
+            try:
+                turn = chats.turn(run_id, turn_id)
+            except ChatError as error:
+                # The binding is written before Chats.begin. An early read or an
+                # interruption between those writes can find no turn yet.
+                if finished_turn or error.status != 404:
+                    raise
+        if turn is not None:
             replay['steps'] = list({event['step']: event for event in turn['events']}.values())
             replay['started'], replay['completed'] = turn['started'], turn['completed']
         else:
@@ -418,6 +432,7 @@ class VisualSuites:
                         principal, identity, stage, selection, request.get('revision'), camera, lease_identity):
                     raise ChatError('运行编号已用于另一份图形测试')
                 previous.pop('principal')
+                previous.pop('case_turns', None)
                 if previous['state'] == 'running' and run_id not in self.active:
                     previous.update(state='interrupted', error='控制服务已重启，请核对原板卡占用')
                 return previous
@@ -627,15 +642,22 @@ class VisualSuites:
                     self.active.discard(run_id)
                     self.active_boards.discard(identity['serial'])
 
+    def _begin_case_turn(self, directory, record, board, case, grant, chats):
+        turn = uuid.uuid4().hex
+        record.setdefault('case_turns', {})[case['id']] = turn
+        # Commit the case reference before the runner can record any steps or frames.
+        self._write(directory, record)
+        chats.begin(record['run_id'], turn, 'visual', board.get('label') or board['key'],
+                    board['serial'] + ':' + grant['actor'], case['title'] + '\n' + case['steps'],
+                    title=record['title'])
+        return turn
+
     def _run_login(self, directory, record, board, grant, login):
         chats = chat_store(str(self.base))
         for case in (row for row in record['cases'] if row['session'] == 'login'):
-            case_id, turn = case['id'], uuid.uuid4().hex
+            case_id = case['id']
             record['current_case'] = case_id
-            self._write(directory, record)
-            chats.begin(record['run_id'], turn, 'visual', board.get('label') or board['key'],
-                        board['serial'] + ':' + grant['actor'], case['title'] + '\n' + case['steps'],
-                        title=record['title'])
+            turn = self._begin_case_turn(directory, record, board, case, grant, chats)
             login.event = lambda event: chats.event(turn, event)
             login.observe = lambda capture, decision: archive_login_frame(chats, turn, capture, decision)
             login.event(dict(tool='gnome_login', step='login', phase='tool-start'))
@@ -663,10 +685,8 @@ class VisualSuites:
 
     def _run_case(self, directory, record, board, tools, case, grant, proof, config, session_id):
         chats = chat_store(str(self.base))
-        turn = uuid.uuid4().hex
+        turn = self._begin_case_turn(directory, record, board, case, grant, chats)
         message = case['steps']
-        chats.begin(record['run_id'], turn, 'visual', board.get('label') or board['key'],
-                    board['serial'] + ':' + grant['actor'], case['title'] + '\n' + message, title=record['title'])
         tools.events = []
         desktop = tools.desktop = DesktopTurn(tools, case['desktop'], None, None, grant=grant,
                                               execution_lease=proof, include_screenshot=True)

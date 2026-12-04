@@ -1,11 +1,10 @@
-from base64 import b64encode
+from base64 import b64decode, b64encode
 import importlib.util
 from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
 import threading
-import time
 import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
@@ -14,7 +13,7 @@ from test_desktop import setup
 from test_flash_discovery_integration import api_request, automatic_flashing
 from decklab_core.device_agent_chats import ChatError
 from decklab_core.visual_login import LoginRun
-from decklab_core.visual_suites import VisualSuites, catalogue, draft_case, load_catalogue
+from decklab_core.visual_suites import VisualSuites, catalogue, draft_case, load_catalogue, visual_suites
 
 
 def write_desktop_catalogue(directory):
@@ -172,24 +171,40 @@ class VisualSuiteTests(unittest.TestCase):
     def test_background_run_and_reconciliation_use_one_lease_and_one_archive(self):
         cases = [dict(id=key, title=key, session='desktop', desktop='observe',
                       steps='Inspect desktop', assertion='It is visible') for key in ('FIRST', 'SECOND')]
+        cases[0]['desktop'] = 'interact'
         cases[1].update(fixture='release-image.png', steps='Open {sample}')
         fixture_path = '/home/fixture/Music/DeckLabReleaseSelftest/release-image.png'
         board = {'key': 'fixture', 'serial': 'fixture-serial', 'connection_id': 'generation'}
         proof = {'id': 'fixture-lease', 'generation': 1, 'token': 'fixture-proof'}
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII='
         with tempfile.TemporaryDirectory() as directory, automatic_flashing([]) as f:
             (Path(directory) / 'visual-cases.json').write_text(
                 json.dumps({'gui_checks': cases, 'media_test_user': 'fixture'}))
             token, _ = f.grants.issue('device', 'fixture-serial')
             other, _ = f.grants.issue('device', 'fixture-serial')
             different_board, _ = f.grants.issue('device', 'another-serial')
+            traced, release_case, worker_exited = (threading.Event() for _ in range(3))
+            suite = visual_suites(directory)
+            execute_run = suite._execute
+
+            def track_worker(*args):
+                try:
+                    execute_run(*args)
+                finally:
+                    worker_exited.set()
 
             def execute(config, message, tools, assertion, *, on_event, on_frame):
-                frame = {'id': 'fixture-frame' if message == 'Inspect desktop' else 'second-frame',
-                         'width': 1280, 'height': 800}
-                self.assertTrue(on_frame(frame, 'iVBORw0KGgo='))
+                first = message == 'Inspect desktop'
+                frame = {'id': 'fixture-frame' if first else 'second-frame', 'width': 1, 'height': 1}
+                self.assertTrue(on_frame(frame, png))
                 on_event(dict(tool='capture_desktop', phase='tool-end', step=0, ok=True,
                               frame=frame, replay_frame=frame['id'], decision='Inspect the current screen'))
-                tools.desktop.screenshot = {'frame': frame, 'png_base64': 'iVBORw0KGgo='}
+                if first:
+                    on_event(dict(tool='click_desktop', phase='tool-end', step=1, ok=True, frame_id=frame['id'],
+                                  id='original-click-receipt', outcome='acknowledged', input={'x': 0, 'y': 0}))
+                    traced.set()
+                    self.assertTrue(release_case.wait(8))
+                tools.desktop.screenshot = {'frame': frame, 'png_base64': png}
                 return {'verdict': 'PASS', 'answer': 'Desktop is visible', 'tools': []}
 
             with (
@@ -204,6 +219,7 @@ class VisualSuiteTests(unittest.TestCase):
                       return_value=({'release-image.png': fixture_path}, {})) as prepare,
                 patch('decklab_core.visual_suites.DesktopTurn.open_reserved'),
                 patch('decklab_core.visual_suites.DesktopTurn.close', return_value=True),
+                patch.object(suite, '_execute', side_effect=track_worker),
                 patch('decklab_core.visual_suites.run', side_effect=execute) as runner,
             ):
                 code, catalog = api_request(f.url, '/api/visual-case-catalog', token)
@@ -212,15 +228,38 @@ class VisualSuiteTests(unittest.TestCase):
                 request = dict(board, stage='desktop', run_id=ident, revision=catalog['revision'])
                 path = '/api/visual-case-run'
                 code, accepted = api_request(f.url, path, token, request)
-                self.assertEqual((code, accepted['state']), (202, 'running'))
-                deadline = time.monotonic() + 3
-                while True:
-                    code, status = api_request(f.url, path, token, query={'run_id': ident})
-                    self.assertEqual(code, 200)
-                    if status['state'] != 'running':
-                        break
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(.02)
+                replay_path = '/api/visual-case-replay'
+                query = {'run_id': ident, 'case_id': 'FIRST'}
+                try:
+                    self.assertEqual((code, accepted['state']), (202, 'running'))
+                    self.assertTrue(traced.wait(3))
+                    code, live = api_request(f.url, replay_path, other, query=query)
+                    self.assertEqual((code, live['run_state'], live['result']), (200, 'running', {}))
+                    self.assertEqual([step['tool'] for step in live['steps']], ['capture_desktop', 'click_desktop'])
+                    self.assertEqual(live['steps'][1]['id'], 'original-click-receipt')
+                    self.assertEqual(live['steps'][1]['frame_id'], 'fixture-frame')
+                    self.assertEqual(live['frames'], {'fixture-frame': {'id': 'fixture-frame', 'width': 1, 'height': 1}})
+                    self.assertEqual(api_request(f.url, replay_path, other, query=dict(query, case_id='SECOND'))[1]['steps'], [])
+                    self.assertEqual(api_request(f.url, replay_path, different_board, query=query)[0], 404)
+                    frame_url = f'{f.url}{replay_path}?run_id={ident}&case_id=FIRST&frame_id=fixture-frame&format=png'
+                    with urlopen(Request(frame_url, headers={'Authorization': 'Bearer ' + other}), timeout=4) as reply:
+                        self.assertEqual(reply.headers.get_content_type(), 'image/png')
+                        self.assertEqual(reply.read(), b64decode(png))
+                    self.assertEqual(api_request(f.url, path, other, query={'run_id': ident})[0], 404)
+                    self.assertNotIn('case_turns', api_request(f.url, path, token, query={'run_id': ident})[1])
+                    self.assertNotIn('case_turns', api_request(f.url, path, token, request)[1])
+                    with patch('decklab_core.visual_suites.visual_suites', return_value=VisualSuites(directory)):
+                        code, after_restart = api_request(f.url, replay_path, other, query=query)
+                        self.assertEqual((code, after_restart['run_state']), (200, 'interrupted'))
+                        self.assertEqual(after_restart['steps'], live['steps'])
+                        self.assertEqual(after_restart['frames'], live['frames'])
+                        code, capture = api_request(f.url, replay_path, other, query=dict(query, frame_id='fixture-frame'))
+                        self.assertEqual((code, capture['png_base64']), (200, png))
+                finally:
+                    release_case.set()
+                    self.assertTrue(worker_exited.wait(5))
+                code, status = api_request(f.url, path, token, query={'run_id': ident})
+                self.assertEqual(code, 200)
                 self.assertEqual(status['state'], 'completed')
                 self.assertTrue(status['lease_released'])
                 self.assertEqual([result['verdict'] for result in status['results']], ['PASS', 'PASS'])
@@ -234,19 +273,18 @@ class VisualSuiteTests(unittest.TestCase):
                 self.assertEqual(api_request(f.url, path, different_board, query={'serial': 'fixture-serial'})[0], 403)
                 self.assertEqual(api_request(f.url, '/api/visual-case-definition', other,
                     {'action': 'save', 'title': 'Denied', 'steps': 'observe', 'assertion': 'visible'})[0], 403)
-                replay_path = '/api/visual-case-replay'
-                query = {'run_id': ident, 'case_id': 'FIRST'}
                 code, evidence = api_request(f.url, replay_path, other, query=query)
                 self.assertEqual(code, 200)
                 self.assertEqual(evidence['assertion'], 'It is visible')
                 self.assertEqual(evidence['result']['verdict'], 'PASS')
                 self.assertEqual(evidence['steps'][0]['decision'], 'Inspect the current screen')
-                self.assertEqual(evidence['frames']['fixture-frame']['width'], 1280)
+                self.assertEqual(evidence['steps'], live['steps'])
+                self.assertEqual(evidence['frames'], live['frames'])
                 self.assertNotIn('png_base64', evidence)
                 self.assertEqual(api_request(f.url, replay_path, different_board, query=query)[0], 404)
                 self.assertEqual(api_request(f.url, replay_path, other, query=dict(query, frame_id='second-frame'))[0], 404)
                 code, capture = api_request(f.url, replay_path, other, query=dict(query, frame_id='fixture-frame'))
-                self.assertEqual((code, capture['png_base64']), (200, 'iVBORw0KGgo='))
+                self.assertEqual((code, capture['png_base64']), (200, png))
                 self.assertEqual(api_request(f.url, path, token, request)[1]['state'], 'completed')
                 self.assertEqual(api_request(f.url, path, token, dict(request, case_id='SECOND'))[0], 409)
                 self.assertEqual(runner.call_count, 2)
@@ -257,6 +295,25 @@ class VisualSuiteTests(unittest.TestCase):
                 _, archive = api_request(f.url, '/api/device-agent/chats', f.token, query={'chat_id': ident})
                 self.assertEqual(len(archive['turns']), 2)
                 self.assertEqual(archive['visual_run_state'], 'completed')
+                run_file = suite.root / ident / 'run.json'
+                legacy = json.loads(run_file.read_bytes())
+                self.assertEqual(set(legacy.pop('case_turns')), {'FIRST', 'SECOND'})
+                suite._write(run_file.parent, legacy)
+                self.assertEqual(api_request(f.url, replay_path, other, query=query), (200, evidence))
+
+    def test_visual_replay_before_the_case_chat_is_created_has_no_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            suite = VisualSuites(directory)
+            run_id = 'a' * 32
+            run_dir = suite.root / run_id
+            run_dir.mkdir(parents=True)
+            case = dict(id='SCREEN', title='Desktop', session='desktop', steps='Inspect', assertion='Visible')
+            suite._write(run_dir, {'principal': 'web', 'state': 'running', 'board': {'serial': 'fixture-serial'},
+                'cases': [case], 'results': [], 'case_turns': {'SCREEN': 'b' * 32}})
+            replay = suite.replay(run_id, 'SCREEN', 'fixture-serial')
+            self.assertEqual(replay['run_state'], 'interrupted')
+            self.assertEqual((replay['steps'], replay['frames'], replay['result']), ([], {}, {}))
+            self.assertNotIn('case_turns', suite.status(run_id, 'web'))
 
     @unittest.skipUnless(importlib.util.find_spec('PIL'), 'optional desktop image dependency not installed')
     def test_registered_gnome_login_uses_reserved_desktop_and_never_exports_password(self):
