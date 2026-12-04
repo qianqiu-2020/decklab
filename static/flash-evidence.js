@@ -2178,6 +2178,8 @@
                     return null;
                 if (!probe.target)
                     continue;
+                if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
+                    throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
                 if (conflicts(probe.target))
                     throw identityConflict();
                 if (linkedSerial(probe.target) === context.serial)
@@ -4413,7 +4415,163 @@
                 state = reference(board); }
         };
     }
-    Object.assign(browser.DeckLabFlashEvidence, { createControlledDownload });
+    const generationOf = (entry) => entry.target_generation || entry.generation;
+    const knowNoWrite = /\b(?:loader-fsbl-timeout|loader-training-mismatch|loader-superspeed-failed|device-ram-unstable)$/;
+    const uncertain = (error) => !!(error && typeof error === 'object' && 'submissionUnknown' in error && error.submissionUnknown);
+    function createDownloadPreparation(options) {
+        const { control, targets } = options;
+        let offer = null, checkedTask = '';
+        function matchesRetry(retry, view) {
+            const task = view.task;
+            return view.open && view.page === retry.page && view.board === retry.selected && view.sequence === retry.sequence
+                && !!task && task.id === retry.taskId && task.flash?.attempt_id === retry.attempt
+                && options.failedBeforeWriting(task) && knowNoWrite.test(task.error || '');
+        }
+        function canReenter() {
+            const view = options.view();
+            return !!offer && !view.preparing && !control.unresolved && !view.uncertain && matchesRetry(offer, view);
+        }
+        async function waitForLegacyUSB(page, previous, current, requestId) {
+            if (!current())
+                return false;
+            options.status('正在等待当前开发板的 USB 下载连接…');
+            const attempted = new Set(), deadline = Date.now() + 20000;
+            do {
+                const result = await targets.enumerate();
+                if (!current())
+                    return false;
+                const fresh = previous ? result.targets.filter(target => !previous.has(generationOf(target))) : result.targets;
+                const match = await targets.findBoard(fresh, page, attempted, current);
+                if (!current())
+                    return false;
+                if (match) {
+                    targets.replace(result.targets);
+                    await options.select(match.target, true, match.probe);
+                    if (!current() || !options.hasTarget() || options.view().task)
+                        return false;
+                    control.clearLegacy(requestId);
+                    return true;
+                }
+                await new Promise(resolve => setTimeout(resolve, 700));
+            } while (current() && Date.now() < deadline);
+            throw new Error(options.translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
+        }
+        async function prepare(operation, description, retry) {
+            const { page, epoch, capabilities, preparing } = options.view();
+            if (!retry && options.hasTarget())
+                return true;
+            if (!page)
+                return !!capabilities;
+            if (preparing || control.recoverable)
+                return false;
+            const controlled = page.controlled_download_supported === true;
+            const current = () => {
+                const view = options.view();
+                return view.open && view.page === page && view.flow === operation && view.epoch === epoch;
+            };
+            options.preparing(true);
+            options.paint();
+            try {
+                let previous = null;
+                if (retry) {
+                    if (!controlled) {
+                        const before = await targets.enumerate();
+                        if (!current())
+                            return false;
+                        previous = new Set(before.targets.map(generationOf));
+                        previous.add(generationOf(retry.selected));
+                    }
+                    if (!current() || !matchesRetry(retry, options.view()))
+                        return false;
+                }
+                else {
+                    if (!await options.discover() || !current() || options.view().task || options.view().uncertain)
+                        return false;
+                    if (options.hasTarget()) {
+                        control.reset();
+                        return true;
+                    }
+                }
+                const wiring = retry?.wiring || options.view().wiring;
+                if (!wiring)
+                    throw new Error(options.translate(targets.manualMessage()));
+                if (control.unresolved)
+                    throw new Error(options.translate(unmatched));
+                if (!retry && (description || controlled)) {
+                    const confirmed = await options.confirm('进入下载模式？', description || '确认后将重启此板、核对 USB 连接。', '进入下载模式并继续');
+                    if (confirmed === null || !current() || options.view().task || options.view().uncertain)
+                        return false;
+                }
+                options.status('正在让当前开发板进入下载模式…');
+                const details = { request_id: options.requestId(), wiring_revision: wiring.revision || '' };
+                if (controlled)
+                    return await control.submit(page, details, current);
+                control.setLegacy(details.request_id);
+                try {
+                    await options.start({ ...control.scope(page), ...details, kind: 'hardware-enter-download', actor: 'web' }, value => {
+                        if (!['queued', 'running', 'completed'].includes(value.state) && value.outcome === 'not-issued')
+                            control.clearLegacy(details.request_id);
+                    });
+                }
+                catch (error) {
+                    const status = responseStatus(error) || 0;
+                    if (!uncertain(error) && status >= 400 && status < 500)
+                        control.clearLegacy(details.request_id);
+                    throw error;
+                }
+                return await waitForLegacyUSB(page, previous, current, details.request_id);
+            }
+            catch (error) {
+                if (current())
+                    options.status(uncertain(error) ? '控制请求结果未确认，请先查看原任务。' : errorText(error), true);
+                return false;
+            }
+            finally {
+                options.preparing(false);
+                options.paint();
+            }
+        }
+        async function showReenter() {
+            const retry = offer, operation = options.view().flow;
+            if (!retry || !canReenter() || options.confirming())
+                return;
+            const confirmed = await options.confirm('重新进入下载模式？', '原任务尚未写入。确认后将重启此板并等待 USB 重新连接，镜像选择会保留。', '立即进入下载模式');
+            if (confirmed === null || offer !== retry || !canReenter() || !await prepare(operation, '', retry))
+                return;
+            const { board, capabilities } = options.view();
+            if (operation === 'normal' && board && options.canRead()
+                && (capabilities?.storage_inventory_supported || retry.operation === 'nor-workspace')) {
+                board.recoveryStorage = retry.storage;
+                await options.readStorage(retry.operation !== 'nor-workspace');
+            }
+            else
+                options.status('已重新进入下载模式，可以重试原操作。');
+        }
+        async function offerReenter(task, selected, sequence) {
+            const { page, open } = options.view();
+            if (!page?.connection_id || !open || checkedTask === task.id
+                || !options.failedBeforeWriting(task) || !knowNoWrite.test(task.error || ''))
+                return;
+            checkedTask = task.id;
+            const wiring = await control.readWiring(page).catch(() => null);
+            if (!wiring)
+                return;
+            const retry = { taskId: task.id, attempt: task.flash?.attempt_id, selected, sequence, page, wiring,
+                operation: task.flash?.operation, storage: options.destination() || task.flash?.plan?.target_storage
+                    || task.flash?.preview_intent?.target_storage || '' };
+            if (!matchesRetry(retry, options.view()))
+                return;
+            offer = retry;
+            options.paint();
+            void showReenter();
+        }
+        return { prepare, canReenter, showReenter, offerReenter, reset(recheck = false) {
+                offer = null;
+                if (recheck)
+                    checkedTask = '';
+            } };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { createControlledDownload, createDownloadPreparation });
 })(window);
 
 "use strict";

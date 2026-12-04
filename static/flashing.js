@@ -114,6 +114,15 @@
       status:status, paint:updateControls, remember:downloadTargets.remember,
       select:function (target, capabilities) { return selectTarget(target, true, {target:target, capabilities:capabilities}); }
     });
+    var downloadPreparation = global.DeckLabFlashEvidence.createDownloadPreparation({
+      control:downloadControl, targets:downloadTargets, discover:discover, hasTarget:hasDownloadTarget,
+      select:selectTarget, start:client.start, confirm:showDownloadDialog, confirming:function () { return downloadReview.isOpen(); },
+      view:function () { return {page:pageBoard, board:board, sequence:sequence, epoch:downloadEpoch, flow:flow, task:task,
+        preparing:preparingBoard, open:$('flash-dialog').open, uncertain:submissionUnknown, wiring:downloadWiring, capabilities:capabilities}; },
+      failedBeforeWriting:failedBeforeWriting, destination:selectors.destination,
+      canRead:function () { return storage.canRead(); }, readStorage:function (inventoryOnly) { return storage.read(inventoryOnly); },
+      requestId:id, preparing:function (value) { preparingBoard = value; }, paint:updateControls, status:status, translate:translate
+    });
     var flashTasks = global.DeckLabFlashEvidence.createTaskRestore({
       request:client.request, query:query, taskQuery:taskQuery, scope:scope, current:same,
       flow:function () { return flow; }, validURL:function (url) { return fastSource.validURL(url); },
@@ -345,7 +354,6 @@
     var downloadEpoch = 0;
     var fastFirmwareTables = new Set();
     var loaderLinkSpeed = null;
-    var reenterOffer = null, reenterCheckedTask = '';
     var sequence = 0, busy = false, requestId = '';
     var workspaceSession = {};
     var selectionRequestId = '', selectionPlan = null, payloadCandidates = [], inspection = null;
@@ -1066,127 +1074,19 @@
     function hasDownloadTarget() {
       return !!(board && board.target_id && board.present !== false && capabilities);
     }
-    function canReenter() {
-      return reenterOffer && task && task.id === reenterOffer.taskId
-        && same(reenterOffer.selected, reenterOffer.seq) && pageBoard === reenterOffer.context
-        && !preparingBoard && !downloadControl.unresolved && !submissionUnknown;
-    }
     function showDownloadDialog(title, description, label, choices) {
       return downloadReview.ask({title:title, description:description, label:label, board:pageBoardName(), choices:choices});
     }
-    async function showReenter() {
-      if (!canReenter() || !$('flash-dialog').open || downloadReview.isOpen()) return;
-      var recovery = reenterOffer, operation = flow;
-      var confirmed = await showDownloadDialog('重新进入下载模式？',
-        '原任务尚未写入。确认后将重启此板并等待 USB 重新连接，镜像选择会保留。', '立即进入下载模式');
-      if (confirmed === null || reenterOffer !== recovery || !canReenter()) return;
-      if (!await prepareDevice(operation, '', recovery)) return;
-      if (operation === 'normal' && storage.canRead()
-          && (capabilities.storage_inventory_supported || recovery.operation === 'nor-workspace')) {
-        board.recoveryStorage = recovery.storage;
-        await storage.read(recovery.operation !== 'nor-workspace');
-      } else {
-        status('已重新进入下载模式，可以重试原操作。');
-      }
-    }
-    async function offerReenter(current, selected, seq) {
-      if (!failedBeforeWriting(current)
-          || !/\b(?:loader-fsbl-timeout|loader-training-mismatch|loader-superspeed-failed|device-ram-unstable)$/.test(current.error || '')
-          || !pageBoard || !pageBoard.connection_id || !$('flash-dialog').open || reenterCheckedTask === current.id) return;
-      var context = pageBoard;
-      reenterCheckedTask = current.id;
-      var wiring = await downloadControl.readWiring(context).catch(function () { return null; });
-      if (!wiring || !same(selected, seq) || !task || task.id !== current.id
-          || !$('flash-dialog').open || pageBoard !== context) return;
-      reenterOffer = {taskId:current.id, selected:selected, seq:seq, context:context, wiring:wiring,
-        operation:current.flash.operation, storage:selectors.destination()
-          || current.flash.plan?.target_storage || current.flash.preview_intent?.target_storage || ''};
-      updateControls(); showReenter();
-    }
-    async function prepareDevice(operation, action, reenter) {
-      if (!reenter && hasDownloadTarget()) return true;
-      if (!pageBoard) return !!capabilities;
-      if (preparingBoard || downloadControl.recoverable) return false;
-      var context = pageBoard, epoch = downloadEpoch;
-      var controlled = context.controlled_download_supported === true;
-      var currentView = function () {
-        return $('flash-dialog').open && pageBoard === context && flow === operation && downloadEpoch === epoch;
-      };
-      preparingBoard = true; updateControls();
-      try {
-        var previous;
-        if (reenter) {
-          if (!controlled) {
-            // Legacy stations identify the new connection in the browser.
-            var before = await downloadTargets.enumerate();
-            if (!currentView()) return false;
-            previous = new Set(before.targets.map(function (target) { return target.target_generation || target.generation; }));
-            previous.add(reenter.selected.target_generation);
-          }
-          if (!currentView() || !same(reenter.selected, reenter.seq) || !task || task.id !== reenter.taskId) return false;
-        } else {
-          if (!await discover() || !currentView() || task || submissionUnknown) return false;
-          if (hasDownloadTarget()) { downloadControl.reset(); return true; }
-        }
-        var wiring = reenter ? reenter.wiring : downloadWiring;
-        if (!wiring) throw new Error(translate(downloadTargets.manualMessage()));
-        if (downloadControl.unresolved) throw new Error(translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
-        if (!reenter && (action || controlled)) {
-          var confirmed = await showDownloadDialog('进入下载模式？',
-            action || '确认后将重启此板、核对 USB 连接。', '进入下载模式并继续');
-          if (confirmed === null || !currentView()) return false;
-        }
-        status('正在让当前开发板进入下载模式…');
-        var details = Object.assign(downloadControl.scope(context), {
-          kind:'hardware-enter-download', actor:'web', wiring_revision:wiring.revision || '', request_id:id()
-        });
-        if (controlled) return await downloadControl.submit(context, details, currentView);
-        downloadControl.setLegacy(details.request_id);
-        try { await client.start(details, function (current) {
-          if (!['queued','running','completed'].includes(current.state) && current.outcome === 'not-issued')
-            downloadControl.clearLegacy(details.request_id);
-        }); }
-        catch (error) {
-          if (!error.submissionUnknown && error.status >= 400 && error.status < 500)
-            downloadControl.clearLegacy(details.request_id);
-          throw error;
-        }
-        if (!currentView()) return false;
-        status('正在等待当前开发板的 USB 下载连接…');
-        var attempted = new Set(), deadline = Date.now() + 20000;
-        do {
-          var result = await downloadTargets.enumerate();
-          if (!currentView()) return false;
-          var fresh = previous ? result.targets.filter(function (target) {
-            return !previous.has(target.target_generation || target.generation);
-          }) : result.targets;
-          var match = await downloadTargets.findBoard(fresh, context, attempted, currentView);
-          if (!currentView()) return false;
-          if (match) {
-            downloadTargets.replace(result.targets);
-            await selectTarget(match.target, true, match.probe);
-            if (hasDownloadTarget() && !task) {
-              downloadControl.clearLegacy(details.request_id);
-              return currentView();
-            }
-            return false;
-          }
-          await new Promise(function (resolve) { setTimeout(resolve, 700); });
-        } while (currentView() && Date.now() < deadline);
-        throw new Error(translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
-      } catch (error) {
-        if (currentView()) status(error.submissionUnknown ? '控制请求结果未确认，请先查看原任务。' : error.message, true);
-        return false;
-      } finally {
-        preparingBoard = false; updateControls();
-      }
-    }
+    function canReenter() { return downloadPreparation.canReenter(); }
+    function showReenter() { return downloadPreparation.showReenter(); }
+    function offerReenter(current, selected, seq) { return downloadPreparation.offerReenter(current, selected, seq); }
+    function prepareDevice(operation, action) { return downloadPreparation.prepare(operation, action); }
     function resetDiscovery() {
       rememberImage();
       taskObservation.stopPolling(); ++sequence;
       board = pageBoard ? Object.assign({}, pageBoard) : {};
       capabilities = null; task = null; inspection = null; payloadCandidates = [];
-      previewTask = null; previewRequestId = ''; reenterOffer = null;
+      previewTask = null; previewRequestId = ''; downloadPreparation.reset();
       downloadWiring = null; downloadTargets.resetHints();
       if (flow === 'fast') storage.setFastDisks(null);
       packageSource.clear();
@@ -1558,7 +1458,7 @@
       }
       downloadTargets.prefer(selected?.target_id || '');
       workspaceSession = {};
-      reenterOffer = null; reenterCheckedTask = '';
+      downloadPreparation.reset(true);
       downloadReview.close();
       applyFlow(requestedFlow || (existing && existing.kind === 'ram-boot' ? 'ram'
         : existing && (existing.flash?.operation === 'stream' || streamPreparation(existing)) ? 'fast' : 'normal'));

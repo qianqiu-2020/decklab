@@ -151,6 +151,8 @@
         }
         if (!stillWaiting() || options.view().page !== context) return null;
         if (!probe.target) continue;
+        if (idOf(probe.target) !== id || generationOf(probe.target) !== generation)
+          throw new Error(tr('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
         if (conflicts(probe.target)) throw identityConflict();
         if (linkedSerial(probe.target) === context.serial) return {target:probe.target, probe};
         Object.assign(candidate, probe.target);

@@ -3607,6 +3607,23 @@ test('closing after download confirmation prevents a delayed control receipt fro
   assert.equal(h.requests.length,0);
 });
 
+test('legacy download preparation rejects a serial match returned for a different enumerated USB attachment', async () => {
+  const h = harness(); await openWithoutUSB(h,'normal');
+  h.get('fl-prepare-board').click();
+  h.take('/api/flash-discover').resolve({targets:[otherUSB]}); await drain();
+  h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'legacy-wiring'}}); await drain();
+  h.take('/api/task-start').resolve({task:{id:'legacy-download',state:'completed'}}); await drain();
+  const anonymous = {...scopedUSB,serial:'',mode:'bootrom',console_link:null};
+  h.take('/api/flash-discover').resolve({targets:[anonymous]}); await drain();
+  const inspected = h.take('/api/flash-target');
+  assert.equal(inspected.payload.target_id,anonymous.target_id);
+  assert.equal(inspected.payload.target_generation,anonymous.target_generation);
+  inspected.resolve({target:{...scopedUSB,target_generation:'unrelated-loader'},capabilities:usbCapabilities}); await drain();
+  assert.match(h.get('fl-status').textContent,/原 USB 刷机连接已变化/);
+  assert.equal(h.requests.some(r=>r.url.startsWith('/api/tasks') || r.url==='/api/task-start'),false);
+  assert.equal(h.get('fl-start').disabled,true);
+});
+
 test('ordinary flash without remote control exposes binding and starts no board action', async () => {
   const bindings = [], h = harness(new Map(), {canBind:()=>true,bindControl:value=>bindings.push(value.serial)});
   h.api.open(controlledBoard);
