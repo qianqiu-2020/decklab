@@ -198,6 +198,7 @@ class UsbTopologyTests(unittest.TestCase):
             self.assertEqual(tree['physical'], [
                 {'kind': 'dock', 'connector': 'port0', 'paths': ['4-2', '9-5'], 'network': ['enxdock']},
                 {'kind': 'hub', 'connector': 'port1', 'paths': ['4-4', '9-9'], 'network': [], 'downstream_ports': 10},
+                {'kind': 'hub', 'connector': '', 'paths': ['4-5'], 'network': [], 'downstream_ports': 4},
                 {'kind': 'direct_serial', 'paths': ['9-7']},
             ])
 

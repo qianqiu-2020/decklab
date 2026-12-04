@@ -126,7 +126,9 @@ def _physical_connections(buses, single_hubs=False):
         for node in root['children']:
             if node['connector']:
                 groups.setdefault(node['connector'], []).append(node)
-            elif any(binding['kind'] == 'serial' for binding in node['bindings']):
+            elif node['hub_ports'] or any(binding['kind'] == 'serial' for binding in node['bindings']):
+                # The host can identify a USB hub without mapping its Type-C connector.
+                # Keep that branch visible without inferring a companion from its speed or product.
                 groups[node['path']] = [node]
     connections = []
     for branches in groups.values():

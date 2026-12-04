@@ -338,7 +338,16 @@ const deckLabBoardLinks = (function () {
             }
             return ports;
         }
-        function physicalLinks(snapshot) {
+        function physicalGroups(snapshot) {
+            const groups = snapshot.physical || [];
+            const placed = new Set(groups.flatMap(group => group.paths));
+            // An older collector can report an active hub in the bus tree but omit its physical card.
+            const independent = snapshot.buses.flatMap(bus => bus.children
+                .filter(node => node.hub_ports && !placed.has(node.path))
+                .map(node => ({ kind: 'hub', paths: [node.path] })));
+            return groups.concat(independent);
+        }
+        function physicalLinks(snapshot, groups) {
             const roots = snapshot.buses.flatMap(bus => bus.children);
             const byPath = new Map();
             function indexNode(node) {
@@ -349,7 +358,7 @@ const deckLabBoardLinks = (function () {
             const placed = new Set();
             const titles = { dock: '带网口的 USB 扩展坞', hub: 'USB 集线器', direct_serial: '直连串口',
                 typec: snapshot.platform === 'windows' ? 'USB 设备' : 'USB-C 设备' };
-            const cards = (snapshot.physical || []).flatMap(group => {
+            const cards = groups.flatMap(group => {
                 const branches = group.paths.map(path => byPath.get(path)).filter((node) => Boolean(node));
                 if (!branches.length)
                     return [];
@@ -392,9 +401,9 @@ const deckLabBoardLinks = (function () {
                 return h('li', { key: bus.bus, class: 'usb-topology-card' }, cardHeading(label, undefined, bus.driver ? h('small', raw, bus.driver) : null, bus.speed_mbps ? linkRate(bus.speed_mbps) : null), children.length || ports.length ? h('ul', { class: 'usb-topology-card-body' }, children.map(node => branch(node, true)), ports) : null);
             }));
         }
-        function indexBindings(snapshot) {
+        function indexBindings(snapshot, physical) {
             const roots = new Map(snapshot.buses.flatMap(bus => bus.children.map(node => [node.path, node])));
-            for (const [index, group] of (snapshot.physical || []).entries()) {
+            for (const [index, group] of physical.entries()) {
                 group.paths.forEach(path => groupTones.set(path, index % 4));
                 if (group.paths.some(path => {
                     const root = roots.get(path);
@@ -441,11 +450,12 @@ const deckLabBoardLinks = (function () {
             hoveredBoard = focusedBoard = '';
             layout = { session };
             if (data?.available) {
-                indexBindings(data);
+                const physical = physicalGroups(data);
+                indexBindings(data, physical);
                 if (showBus)
                     layout.bus = busTree(data);
                 else
-                    layout.physical = physicalLinks(data);
+                    layout.physical = physicalLinks(data, physical);
             }
             draw();
         }

@@ -58,7 +58,8 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
     await rpc('Input.dispatchKeyEvent', {type:'keyDown', ...input, ...text});
     await rpc('Input.dispatchKeyEvent', {type:'keyUp', ...input});
   };
-  const fixtures = JSON.stringify({linux, windows}, (field, value) =>
+  const legacyLinux = {...linux, physical:[]};
+  const fixtures = JSON.stringify({linux, legacyLinux, windows}, (field, value) =>
     field === 'key' && value === uart.key ? boardKey : field === 'serial' && value === uart.serial ? boardSerial : value);
   const open = () => evaluate(`(() => {
     const button = document.querySelector('#b-usb-topology'); button.focus(); button.click();
@@ -239,6 +240,23 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
       !document.getElementById('detail').hidden && document.getElementById('d-key').textContent === ${JSON.stringify('SN ' + boardSerial)}`),
       'USB binding opens the matching demo board');
     await click('b-home');
+
+    await evaluate("usbTopologyFixture.platform = 'legacyLinux'");
+    await open();
+    await until(() => evaluate(`document.querySelector('#usb-topology-connections').textContent.includes('Historical board')`),
+      'independent hub cards even when the collector omits physical groups');
+    const unpaired = await evaluate(`(() => {
+      const cards = document.querySelector('#usb-topology-connections');
+      const headings = [...cards.querySelectorAll('.usb-topology-card-head')].map(node => node.textContent);
+      return {headings, managed:cards.textContent, other:document.querySelector('#usb-topology-other-devices').textContent};
+    })()`);
+    assert.equal(unpaired.headings.length, 2);
+    assert.match(unpaired.headings[0], /^2-3USB 集线器.*480 Mb\/s/);
+    assert.match(unpaired.headings[1], /^3-4USB 集线器.*5 Gb\/s/);
+    assert.match(unpaired.managed, /Fixture Pico.*Historical board/);
+    assert.match(unpaired.other, /Unmanaged disk/);
+    assert.doesNotMatch(unpaired.other, /Fixture Pico|Historical board/);
+    await click('usb-topology-close');
   } finally {
     await evaluate(`window.fetch = usbTopologyFixture.original; delete window.usbTopologyFixture;`);
   }

@@ -500,7 +500,16 @@ const deckLabBoardLinks = (function () {
       }
       return ports;
     }
-    function physicalLinks(snapshot: UsbSnapshot): PhysicalLinks {
+    function physicalGroups(snapshot: UsbSnapshot): UsbGroup[] {
+      const groups = snapshot.physical || [];
+      const placed = new Set(groups.flatMap(group => group.paths));
+      // An older collector can report an active hub in the bus tree but omit its physical card.
+      const independent = snapshot.buses.flatMap(bus => bus.children
+        .filter(node => node.hub_ports && !placed.has(node.path))
+        .map(node => ({kind:'hub' as const, paths:[node.path]})));
+      return groups.concat(independent);
+    }
+    function physicalLinks(snapshot: UsbSnapshot, groups: UsbGroup[]): PhysicalLinks {
       const roots = snapshot.buses.flatMap(bus => bus.children);
       const byPath = new Map<string, UsbNode>();
       function indexNode(node: UsbNode) {
@@ -511,7 +520,7 @@ const deckLabBoardLinks = (function () {
       const placed = new Set<string>();
       const titles: Record<UsbGroup['kind'], string> = {dock:'带网口的 USB 扩展坞', hub:'USB 集线器', direct_serial:'直连串口',
         typec:snapshot.platform === 'windows' ? 'USB 设备' : 'USB-C 设备'};
-      const cards: Child[] = (snapshot.physical || []).flatMap(group => {
+      const cards: Child[] = groups.flatMap(group => {
         const branches = group.paths.map(path => byPath.get(path)).filter((node): node is UsbNode => Boolean(node));
         if (!branches.length) return [];
         branches.forEach(node => placed.add(node.path));
@@ -560,9 +569,9 @@ const deckLabBoardLinks = (function () {
             children.map(node => branch(node, true)), ports) : null);
       }));
     }
-    function indexBindings(snapshot: UsbSnapshot) {
+    function indexBindings(snapshot: UsbSnapshot, physical: UsbGroup[]) {
       const roots = new Map(snapshot.buses.flatMap(bus => bus.children.map(node => [node.path, node] as const)));
-      for (const [index, group] of (snapshot.physical || []).entries()) {
+      for (const [index, group] of physical.entries()) {
         group.paths.forEach(path => groupTones.set(path, index % 4));
         if (group.paths.some(path => {
           const root = roots.get(path);
@@ -600,9 +609,10 @@ const deckLabBoardLinks = (function () {
       hoveredBoard = focusedBoard = '';
       layout = {session};
       if (data?.available) {
-        indexBindings(data);
+        const physical = physicalGroups(data);
+        indexBindings(data, physical);
         if (showBus) layout.bus = busTree(data);
-        else layout.physical = physicalLinks(data);
+        else layout.physical = physicalLinks(data, physical);
       }
       draw();
     }
