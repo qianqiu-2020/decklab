@@ -146,6 +146,8 @@ func TestFourSlotProfileReportsOnlyVerifiedAcknowledgements(t *testing.T) {
 		{"power on sends three seconds", "power-on", "0", "power 0 3\n", "ok: power 0 3\r\n", 0},
 		{"power on accepts the firmware duration", "power-on", "0", "power 0 3\n", "ok: power 0 3.0s\r\n", 0},
 		{"power off accepts the firmware duration", "power-off", "0", "power 0 8\n", "ok: power 0 8.0s\r\n", 0},
+		{"wake accepts a one-second receipt", "wake", "0", "power 0 1\n", "ok: power 0 1.0s\r\n", 0},
+		{"wake only works on slot zero", "wake", "1", "", "", 2},
 		{"other duration is not a receipt", "power-off", "0", "power 0 8\n", "ok: power 0 3.0s\r\n", 1},
 		{"other slot is not a receipt", "power-off", "0", "power 0 8\n", "ok: power 1 8.0s\r\n", 1},
 		{"echo is not a receipt", "power-off", "0", "power 0 8\n", "power 0 8\r\n", 1},
@@ -172,7 +174,7 @@ func TestFourSlotProfileReportsOnlyVerifiedAcknowledgements(t *testing.T) {
 				strings.Contains(output.String(), `"outcome":"acknowledged"`) != (tc.exit == 0) {
 				t.Fatalf("exit %d, sent %q, replies %s", code, console.commands, output.String())
 			}
-			if !strings.Contains(output.String(), `"actions":["reset","enter-download","power-on","power-off"]`) {
+			if !strings.Contains(output.String(), `"actions":["reset","enter-download","power-on","power-off","wake"]`) {
 				t.Fatalf("unrecognized four-slot capabilities: %s", output.String())
 			}
 		})

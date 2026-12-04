@@ -7,6 +7,7 @@ const deckLabBoardControl = (function (browser: Window) {
     {action:'enter-download', label:'进入下载模式', icon:'device-usb'},
     {action:'power-on', label:'上电', icon:'power'},
     {action:'power-off', label:'断电', icon:'power-off'},
+    {action:'wake', label:'唤醒', icon:'bolt'},
   ] as const;
   type Action = typeof buttons[number]['action'];
   interface View {key: string; serial?: string; connectionId?: string; uart?: string}

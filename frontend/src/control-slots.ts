@@ -265,7 +265,7 @@
                 disabled:!localSlotAvailable(inventory, draft, slot)}, '槽位 ' + slot))))),
           !controllers.length ? h('p', {className:'log-note'}, '未检测到可绑定的 USB 串口控制器。') : null,
           controller?.power_slots.includes(0) ? h('p', {className:'log-note'},
-            '仅槽位 0 支持电源控制，开机按住 3 秒，关机按住 8 秒。') : null,
+            '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。') : null,
           h('div', {className:'wiring-local-options'},
             h('label', null, h('input', {type:'checkbox', checked:draft.allowAgent, disabled:!draft.serial || !controller,
               onChange:event => actions.local({allowAgent:event.currentTarget.checked})}), ' 允许 AI'),

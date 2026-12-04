@@ -47,7 +47,7 @@ func (target Target) Valid() bool {
 		return false
 	}
 	if powerKey.MatchString(target.Entity) {
-		return target.Key[len(target.Key)-1:] == "0" && (target.Action == "power-on" || target.Action == "power-off")
+		return target.Key[len(target.Key)-1:] == "0" && powerDuration(target.Action) > 0
 	}
 	match := entityAction.FindStringSubmatch(target.Entity)
 	if match == nil || match[2] != target.Key[len(target.Key)-1:] {
@@ -57,6 +57,19 @@ func (target Target) Valid() bool {
 		(match[3] == "fastboot_mode" && target.Action == "enter-download") ||
 		(match[2] == "0" && ((match[3] == "power_on" && target.Action == "power-on") ||
 			(match[3] == "power_off" && target.Action == "power-off")))
+}
+
+func powerDuration(action string) int {
+	switch action {
+	case "wake":
+		return 1
+	case "power-on":
+		return 3
+	case "power-off":
+		return 8
+	default:
+		return 0
+	}
 }
 
 func (target Target) validAuth() bool {
@@ -88,11 +101,7 @@ func Prepare(ctx context.Context, target Target) (*Session, error) {
 		return nil, ErrState
 	}
 	if power != nil {
-		seconds := 8
-		if target.Action == "power-on" {
-			seconds = 3
-		}
-		if err := session.prepareDuration(ctx, "number."+power[1]+"_duration", seconds); err != nil {
+		if err := session.prepareDuration(ctx, "number."+power[1]+"_duration", powerDuration(target.Action)); err != nil {
 			return nil, err
 		}
 	}

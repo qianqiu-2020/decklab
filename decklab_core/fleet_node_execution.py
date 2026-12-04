@@ -26,7 +26,7 @@ TASK_FIELDS = {
     'serial-command': {'command', 'timeout'},
     'ssh-command': {'command', 'timeout'},
     'adb-command': {'command', 'timeout'},
-    'hardware-reset': set(), 'hardware-power-on': set(), 'hardware-power-off': set(),
+    'hardware-reset': set(), 'hardware-power-on': set(), 'hardware-power-off': set(), 'hardware-wake': set(),
     'hardware-enter-download': set(),
     'flash-preview': {'artifact_id', 'mode', 'selections', 'verify', 'target_storage', 'reset_after',
                       'skip_ec', 'firmware_artifact_id', 'firmware_table', 'loader_source', 'binding_revision'},

@@ -109,7 +109,7 @@ class NativeHomeAssistantTests(unittest.TestCase):
                 if legacy:
                     stack.enter_context(patch.object(self.worker, 'supports_home_assistant_timed_power', return_value=False))
                     stack.enter_context(patch('decklab_core.ha_slots.request', wraps=request))
-                for action, seconds in (('power-on', 3), ('power-off', 8)):
+                for action, seconds in (('wake', 1), ('power-on', 3), ('power-off', 8)):
                     state['requests'].clear()
                     outcomes = []
                     def observe(value):

@@ -29,6 +29,8 @@ func TestPowerActionsRequireMatchingEntityOnSlotZero(t *testing.T) {
 		{"fixture/1", "power-on", "button.fixture_board_0_power_on", false},
 		{"fixture/0", "power-on", "button.fixture_board_0_power_key", true},
 		{"fixture/0", "power-off", "button.fixture_board_0_power_key", true},
+		{"fixture/0", "wake", "button.fixture_board_0_power_key", true},
+		{"fixture/1", "wake", "button.fixture_board_0_power_key", false},
 		{"fixture/0", "reset", "button.fixture_board_0_power_key", false},
 		{"fixture/1", "power-off", "button.fixture_board_0_power_key", false},
 		{"fixture/0", "power-on", "switch.fixture_board_0_power_key", false},

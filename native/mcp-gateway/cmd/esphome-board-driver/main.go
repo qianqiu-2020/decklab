@@ -32,7 +32,7 @@ type options struct {
 
 func (o options) actions() []string {
 	if o.profile == fourSlotProfile {
-		return []string{"reset", "enter-download", "power-on", "power-off"}
+		return []string{"reset", "enter-download", "power-on", "power-off", "wake"}
 	}
 	return []string{"reset"}
 }

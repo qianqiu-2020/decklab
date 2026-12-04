@@ -83,6 +83,8 @@ func TestControllerUsesZeroBasedSlotsAndFixedPowerDuration(t *testing.T) {
 		{"enter-download", 3, "fastboot 3"},
 		{"power-on", 0, "power 0 3"},
 		{"power-off", 0, "power 0 8"},
+		{"wake", 0, "power 0 1"},
+		{"wake", 1, ""},
 		{"power-on", 1, ""},
 		{"power-off", 3, ""},
 		{"reset", 4, ""},

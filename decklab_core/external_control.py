@@ -89,7 +89,7 @@ def external_actions(value):
     allowed = {'provider', 'manifest', 'controller', 'slot', 'port', 'actions', 'timeout', 'allow_agent'}
     if set(value) - allowed:
         raise ValueError('unknown external board control configuration field')
-    driver = ExternalDriver.load(value.get('manifest'), CONTROL_ACTIONS)
+    driver = ExternalDriver.load(value.get('manifest'), CONTROL_ACTIONS + ('wake',))
     controller, slot, port = value.get('controller'), value.get('slot'), value.get('port', '')
     actions, timeout, agent = value.get('actions'), value.get('timeout', 30), value.get('allow_agent', False)
     if (not isinstance(controller, str) or not NAME.fullmatch(controller)

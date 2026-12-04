@@ -16,7 +16,7 @@ import (
 
 func controlTaskKind(kind string) bool {
 	switch kind {
-	case "hardware-reset", "hardware-power-on", "hardware-power-off", "hardware-enter-download", "hardware-flash":
+	case "hardware-reset", "hardware-power-on", "hardware-power-off", "hardware-wake", "hardware-enter-download", "hardware-flash":
 		return true
 	default:
 		return false

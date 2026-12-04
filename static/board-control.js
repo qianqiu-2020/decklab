@@ -8,6 +8,7 @@ const deckLabBoardControl = (function (browser) {
         { action: 'enter-download', label: '进入下载模式', icon: 'device-usb' },
         { action: 'power-on', label: '上电', icon: 'power' },
         { action: 'power-off', label: '断电', icon: 'power-off' },
+        { action: 'wake', label: '唤醒', icon: 'bolt' },
     ];
     const global = browser;
     const { h, Fragment, render } = global.preact;

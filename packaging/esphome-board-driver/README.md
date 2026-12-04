@@ -15,10 +15,10 @@ The default `reset-only` profile checks the controller's status before
 sending `reset <slot>`. The optional `four-slot` profile checks both the `help` and
 `status` responses. To use it, append `"--profile", "four-slot"` to `argv`
 and set the manifest's `actions` to
-`["reset", "enter-download", "power-on", "power-off"]`. Slot numbering starts
+`["reset", "enter-download", "power-on", "power-off", "wake"]`. Slot numbering starts
 at 0. `enter-download` sends `fastboot <slot>` for slots 0 through 3. Power
-control is available for slot 0, with a three-second press for power on and
-an eight-second press for power off. Set the hardware binding timeout to
+control is available for slot 0. It presses for one second to wake, three
+to turn on, and eight to turn off. Set the hardware binding timeout to
 at least 20 seconds for power operations.
 
 Both profiles require the controller's matching acknowledgement. If a write

@@ -9,6 +9,7 @@ from .tasks import TaskError
 PROVIDER = 'esphome-board'
 SLOTS = (0, 1, 2, 3)
 POWER_SLOTS = (0,)
+POWER_DURATIONS = {'wake': 1, 'power-on': 3, 'power-off': 8}
 STATUS = re.compile(r'b0=[01] b1=[01] b2=[01] b3=[01]')
 IDENTITY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}')
 
@@ -24,8 +25,8 @@ def serial_command(action, slot):
             return f'reset {slot}', 1.0
         if action == 'enter-download':
             return f'fastboot {slot}', 1.0
-        if slot in POWER_SLOTS and action in ('power-on', 'power-off'):
-            duration = 3 if action == 'power-on' else 8
+        if slot in POWER_SLOTS and action in POWER_DURATIONS:
+            duration = POWER_DURATIONS[action]
             return f'power {slot} {duration}', duration + 1.0
     raise ValueError('串口控制器不支持该槽位或动作')
 
@@ -51,7 +52,7 @@ def actions(config):
                 or not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}/' + str(slot), fallback['key'])):
             raise ValueError('请选择同一个控制器的 Home Assistant 槽位兜底')
         fallback = (fallback['origin'], fallback['key'])
-    supported = ('reset', 'enter-download', 'power-on', 'power-off') if slot == 0 else ('reset', 'enter-download')
+    supported = ('reset', 'enter-download', *POWER_DURATIONS) if slot == 0 else ('reset', 'enter-download')
     return {action: SerialControllerAction(key, identity, slot, action, agent, fallback) for action in supported}
 
 

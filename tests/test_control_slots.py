@@ -80,7 +80,7 @@ class ControlSlotsTests(unittest.TestCase):
              'slots':[0,1,2,3], 'power_slots':[0]}])
         self.slots.execute(self.serial_payload(slot=0))
         self.assertEqual(set(self.manager.hardware.available('A', 'web')['actions']),
-                         {'reset','enter-download','power-on','power-off'})
+                         {'reset','enter-download','power-on','power-off','wake'})
         self.assertEqual(self.manager.hardware.available('A', 'agent')['actions'], [])
         with self.assertRaisesRegex(TaskError, '槽位已绑定其他板卡'):
             self.slots.execute(self.serial_payload('B', slot=0))

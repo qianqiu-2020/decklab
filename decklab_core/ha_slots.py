@@ -9,6 +9,7 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
+from .esphome_control import POWER_DURATIONS
 from .ha_native import home_assistant_registries, home_assistant_session, http_error
 from .websocket_io import _protocol_modules
 
@@ -16,7 +17,6 @@ from .tasks import TaskError
 
 SUFFIX = re.compile(r'(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode|power_on|power_off)\Z')
 POWER_KEY = re.compile(r'button\.([a-z0-9_]*board_0_power_key)\Z')
-POWER_DURATION = {'power-on': 3, 'power-off': 8}
 CONTROLLER_ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
 
 
@@ -213,7 +213,7 @@ class SlotAction:
         check()
         slot = inventory(self.url, self.token).get(self.key, {})
         entity = slot.get('entities', {}).get(self.action)
-        if not entity and self.key.endswith('/0') and self.action in POWER_DURATION:
+        if not entity and self.key.endswith('/0') and self.action in POWER_DURATIONS:
             entity = slot.get('power_key')
         if not entity or self.entity and self.entity != entity:
             raise TaskError('槽位离线或实体已变化，请重新检测接线', 409)
@@ -226,7 +226,7 @@ class SlotAction:
                 power_key = POWER_KEY.fullmatch(entity)
                 if power_key:
                     prepare_timed_power(self.url, self.token, 'number.' + power_key[1] + '_duration',
-                                        POWER_DURATION[self.action], check)
+                                        POWER_DURATIONS[self.action], check)
             check()
             if outcome:
                 outcome('issued')
@@ -323,7 +323,7 @@ def add_slots(boards, connections):
             if key.endswith('/0') and not s.get('suspended_on'):
                 # Resolve new power capabilities from the bound HA device at
                 # dispatch so an older release can still read saved wiring.
-                for action in ('power-on', 'power-off'):
+                for action in POWER_DURATIONS:
                     primary = actions.get(action)
                     if (isinstance(primary, SerialControllerAction) and primary.fallback_key == (url, key)
                             and primary.fallback is None):

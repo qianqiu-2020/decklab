@@ -91,6 +91,10 @@ func commandFor(action string, slot int) (string, time.Duration) {
 		return fmt.Sprintf("reset %d", slot), ackLimit
 	case "enter-download":
 		return fmt.Sprintf("fastboot %d", slot), ackLimit
+	case "wake":
+		if slot == 0 {
+			return "power 0 1", time.Second + ackLimit
+		}
 	case "power-on":
 		if slot == 0 {
 			return "power 0 3", 3*time.Second + ackLimit

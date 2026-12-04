@@ -1273,8 +1273,9 @@
     '请选择开发板': 'Select a board', '请选择槽位': 'Select a slot', '槽位': 'Slot',
     '已绑定的控制器未连接': 'The bound controller is disconnected',
     '未检测到可绑定的 USB 串口控制器。': 'No USB serial controller is available to bind.',
-    '仅槽位 0 支持电源控制，开机按住 3 秒，关机按住 8 秒。':
-      'Only slot 0 supports power control. Hold for 3 seconds to turn on, or 8 seconds to turn off.',
+    '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。':
+      'Hold the slot 0 power button for 1 second to wake, 3 to turn on, or 8 to turn off.',
+    '唤醒': 'Wake', '硬件唤醒': 'Hardware wake',
     '允许 AI': 'Allow AI', '确认为同一控制器并启用 Home Assistant 兜底':
       'Confirm the same controller and enable Home Assistant fallback',
     '保存串口接线': 'Save serial wiring', '移除串口接线': 'Remove serial wiring',

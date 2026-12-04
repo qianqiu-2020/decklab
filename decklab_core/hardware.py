@@ -17,7 +17,7 @@ from .tasks import TaskError, TaskCancelled
 from .transactions import transactions_for, TransactionError
 from .board_control import CONTROL_ACTIONS, ControlAction, bmc_control, control_actions
 
-ACTIONS = CONTROL_ACTIONS + ('flash',)
+ACTIONS = CONTROL_ACTIONS + ('wake', 'flash')
 
 
 def host_adapter():

@@ -280,7 +280,7 @@ long-poll for up to 15 seconds while the stream is alive; there is no public
 expected `serial`, like session routes. `/api/commands` returns at most 20 frequent entries by default.
 
 Board controls use existing `POST /api/task-start` kinds `hardware-reset`,
-`hardware-power-on`, `hardware-power-off` and `hardware-enter-download`.
+`hardware-power-on`, `hardware-power-off`, `hardware-wake` and `hardware-enter-download`.
 Only administrator-configured actions are accepted; clients cannot supply a BMC
 address, target mapping, credential, reset type or helper arguments. The BMC
 provider's outbound `/api/v1/login` belongs to the configured BMC service, not
