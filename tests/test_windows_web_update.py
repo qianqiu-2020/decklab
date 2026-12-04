@@ -18,7 +18,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlencode
-from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from decklab_core.updates import UpdateError
@@ -223,15 +222,19 @@ import time
 from unittest.mock import patch
 from decklab_core.windows_station import child_main
 
-def run(_config, _message, _tools, _assertion, *, on_output, **_kwargs):
-    base = Path(os.environ['DECKLAB_BASE'])
-    on_output('The same Agent is working')
-    (base / 'agent-turn-started').touch()
-    deadline = time.monotonic() + 15
+def wait_for_release(base):
+    # Staging a component and the supervisor's bounded reload can outlast an HTTP health check.
+    deadline = time.monotonic() + 60
     while not (base / 'agent-turn-finish').exists():
         if time.monotonic() > deadline:
             raise RuntimeError('test Agent continuation was never released')
         time.sleep(.05)
+
+def run(_config, _message, _tools, _assertion, *, on_output, **_kwargs):
+    base = Path(os.environ['DECKLAB_BASE'])
+    on_output('The same Agent is working')
+    (base / 'agent-turn-started').touch()
+    wait_for_release(base)
     return {'answer': 'The original Agent finished', 'tools': []}
 
 def run_suite(service, directory, record, *_args):
@@ -241,12 +244,9 @@ def run_suite(service, directory, record, *_args):
     board = record['board']
     archive.begin(record['run_id'], case_turn, 'visual', board['key'], board['serial'], 'Fixture case')
     archive.finish(case_turn, {'answer': 'The fixture passed'}, 200)
-    (Path(os.environ['DECKLAB_BASE']) / 'agent-suite-started').touch()
-    deadline = time.monotonic() + 15
-    while not (Path(os.environ['DECKLAB_BASE']) / 'agent-turn-finish').exists():
-        if time.monotonic() > deadline:
-            raise RuntimeError('test Agent continuation was never released')
-        time.sleep(.05)
+    base = Path(os.environ['DECKLAB_BASE'])
+    (base / 'agent-suite-started').touch()
+    wait_for_release(base)
     with service.lock:
         service._write(directory, dict(record, state='completed', lease_released=True))
         service.active.discard(record['run_id'])
@@ -305,11 +305,11 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                     finally:
                         with_agent.close()
 
-                    def call(path, payload=None):
+                    def call(path, payload=None, *, timeout=5):
                         data = json.dumps(payload).encode() if payload is not None else None
                         request = Request(origin + path, data=data, headers={
                             'Authorization': 'Bearer ' + OWNER, 'Content-Type': 'application/json'})
-                        with urlopen(request, timeout=5) as response:
+                        with urlopen(request, timeout=timeout) as response:
                             return json.load(response) if response.headers.get_content_type() == 'application/json' else response.read()
 
                     board = next(row for row in call('/api/devices')['devices'] if row['serial'] == 'DEMO-001')
@@ -321,7 +321,8 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                     revision = call('/api/visual-case-catalog')['revision']
                     call('/api/visual-case-run', dict(scope, run_id=run_id, stage='desktop', revision=revision))
                     pending_chat = workers.submit(call, '/api/device-agent', dict(
-                        message='Inspect the fixture', chat_id=chat_id, request_id=turn_id, stream_answer=True, **scope))
+                        message='Inspect the fixture', chat_id=chat_id, request_id=turn_id, stream_answer=True, **scope),
+                        timeout=60)
                     deadline = time.monotonic() + 5
                     while not all((base / name).exists() for name in ('agent-turn-started', 'agent-suite-started')):
                         if pending_chat.done():
@@ -330,6 +331,7 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                         if time.monotonic() >= deadline:
                             self.fail('Agent did not start')
                         time.sleep(.05)
+                    self.assertFalse(pending_chat.done(), 'the original Web request must still be waiting for the Agent')
                     apply = Namespace(status=False, rollback=False, archive=None, sha256=None, version='1.19.118')
                     endpoint = 'https://github.com/qianqiu-2020/decklab/releases/download/v1.19.118/'
                     offers = {}
@@ -349,6 +351,10 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                     self.assertNotEqual(before['web_pid'], after['web_pid'])
                     self.assertEqual(before['backend_pid'], after['backend_pid'])
                     self.assertEqual(before['agent_pid'], after['agent_pid'])
+                    # The old Web process stopped, but the Agent is still waiting for release.
+                    # Require a transport close, so a client timeout cannot count as a handoff.
+                    with self.assertRaises((ConnectionResetError, ConnectionAbortedError)):
+                        pending_chat.result(timeout=6)
                     chat = '/api/device-agent/chats?chat_id=' + chat_id
                     self.assertEqual(call(chat)['turns'][0]['answer'], 'The same Agent is working')
                     self.assertEqual(call(chat)['turns'][0]['id'], turn_id)
@@ -357,10 +363,6 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                     self.assertEqual(call(run)['state'], 'running')
                     self.assertEqual(call('/api/device-agent/chats?chat_id=' + run_id)['turns'][0]['id'], 'e' * 32)
                     (base / 'agent-turn-finish').touch()
-                    try:
-                        pending_chat.result(timeout=6)
-                    except (HTTPError, URLError, http.client.RemoteDisconnected):
-                        pass  # The caller's old Web connection is intentionally replaced.
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
                         turn = call(chat)['turns'][0]
@@ -387,11 +389,13 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                         change(apply, assets, base)
                     self.assertEqual(assets.selection()['active'], sha256)
                     self.assertEqual(receipt()['backend_pid'], before['backend_pid'])
+                    self.assertEqual(receipt()['agent_pid'], before['agent_pid'])
                     self.assertEqual(call('/healthz')['windows_update_proof'], 'verified-source')
 
                     apply.rollback = True
                     self.assertEqual(change(apply, assets, base), {'active': None})
                     self.assertEqual(receipt()['backend_pid'], before['backend_pid'])
+                    self.assertEqual(receipt()['agent_pid'], before['agent_pid'])
                     self.assertEqual(call('/healthz')['web_assets'], None)
                     self.assertNotIn('windows_update_proof', call('/healthz'))
                 finally:
