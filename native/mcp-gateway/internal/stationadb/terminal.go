@@ -135,6 +135,9 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 	if req.Operation == "home-assistant-control" && req.HomeAssistant != nil && req.HomeAssistant.Valid() {
 		return req, nil
 	}
+	if req.Operation == "home-assistant-inventory" && req.HomeAssistant != nil && req.HomeAssistant.ValidInventory() {
+		return req, nil
+	}
 	if req.Operation == "bmc-control" && req.BMC != nil && req.BMC.Valid() {
 		return req, nil
 	}
@@ -282,6 +285,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "home-assistant-control" {
 		return serveHomeAssistant(input, client, *req.HomeAssistant)
 	}
+	if req.Operation == "home-assistant-inventory" {
+		return serveHomeAssistantInventory(input, client, *req.HomeAssistant)
+	}
 	if req.Operation == "bmc-control" {
 		return serveBMC(input, client, *req.BMC)
 	}
@@ -395,12 +401,14 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"bmc_control":            true,
 		"bmc_observe":            true,
 		"home_assistant_control": true,
-		"flash_snapshot":         true,
-		"task_issue":             true,
-		"task_recovery":          true,
-		"external_board_driver":  true,
-		"maintenance_gate":       true,
-		"serial_relay":           stationuart.RelayAvailable,
+		// This optional capability keeps the banner inside old readers' 512-byte limit.
+		"ha":                    1,
+		"flash_snapshot":        true,
+		"task_issue":            true,
+		"task_recovery":         true,
+		"external_board_driver": true,
+		"maintenance_gate":      true,
+		"serial_relay":          stationuart.RelayAvailable,
 	}); err != nil {
 		return err
 	}

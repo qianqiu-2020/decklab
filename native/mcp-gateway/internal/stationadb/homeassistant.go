@@ -3,6 +3,7 @@ package stationadb
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"strconv"
@@ -12,6 +13,33 @@ import (
 )
 
 const homeAssistantHTTPStatus byte = 19
+const homeAssistantInventory byte = 24
+
+func serveHomeAssistantInventory(input *bufio.Reader, local net.Conn, target homeassistant.Target) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := local.SetReadDeadline(time.Time{}); err != nil {
+		return err
+	}
+	newActionGate(input, cancel, false)
+	err := homeassistant.ReadRegistries(ctx, target, func(result json.RawMessage) error {
+		for len(result) > 0 {
+			size := min(len(result), frameLimit)
+			if err := writeUARTFrame(local, frame{channel: homeAssistantInventory, data: result[:size]}); err != nil {
+				return err
+			}
+			result = result[size:]
+		}
+		return writeUARTFrame(local, frame{channel: readyChannel})
+	})
+	if errors.Is(err, homeassistant.ErrRegistryDenied) {
+		return writeUARTFrame(local, frame{channel: errorChannel, data: []byte("registry-denied")})
+	}
+	if err != nil {
+		return errors.New("Home Assistant registry request failed")
+	}
+	return writeUARTFrame(local, frame{channel: exitChannel})
+}
 
 func reportHomeAssistantError(local net.Conn, err error) error {
 	var status homeassistant.HTTPStatusError

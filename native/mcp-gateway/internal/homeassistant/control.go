@@ -41,8 +41,7 @@ type Session struct {
 }
 
 func (target Target) Valid() bool {
-	if !controllerhttp.ValidOrigin(target.Origin, true) || utf8.RuneCountInString(target.Origin) > 500 ||
-		len(target.Token) > 4096 || !tokenPattern.MatchString(target.Token) || !slotKey.MatchString(target.Key) {
+	if !target.validAuth() || !slotKey.MatchString(target.Key) {
 		return false
 	}
 	match := entityAction.FindStringSubmatch(target.Entity)
@@ -51,6 +50,11 @@ func (target Target) Valid() bool {
 	}
 	return (match[3] == "reset" && target.Action == "reset") ||
 		(match[3] == "fastboot_mode" && target.Action == "enter-download")
+}
+
+func (target Target) validAuth() bool {
+	return controllerhttp.ValidOrigin(target.Origin, true) && utf8.RuneCountInString(target.Origin) <= 500 &&
+		len(target.Token) <= 4096 && tokenPattern.MatchString(target.Token)
 }
 
 func Prepare(ctx context.Context, target Target) (*Session, error) {

@@ -1,5 +1,6 @@
-"""Private client for the compiled Home Assistant state and service transport."""
+"""Private client for the compiled Home Assistant discovery and control transport."""
 from contextlib import contextmanager
+import json
 import time
 
 from . import adb_native
@@ -9,6 +10,9 @@ from .tasks import TaskError
 
 
 _HTTP_STATUS = 19
+_INVENTORY_DATA = 24
+_MAX_REGISTRY = 8 * 1024 * 1024
+_REGISTRY_ERROR = '无法读取 Home Assistant 控制器清单，请检查地址和连接'
 
 
 def http_error(status):
@@ -27,6 +31,53 @@ def _require_frame(channel, data, expected):
     if channel == _ERROR and data == b'invalid-receipt':
         raise TaskError('Home Assistant 回执无效', 502)
     raise TaskError('Home Assistant 连接失败或回执无效', 502)
+
+
+def home_assistant_registries(origin, token):
+    """Return None only if an older worker cannot handle discovery."""
+    try:
+        binary = bundled_gateway()
+        if binary is None or not adb_native._worker.supports_home_assistant_inventory(binary):
+            return None
+        transport = NativeAdbTerminal._connect(binary, 'home-assistant-inventory', timeout=5,
+                                                 home_assistant={'origin': origin, 'token': token})
+    except (RuntimeError, OSError):
+        raise TaskError(_REGISTRY_ERROR, 502) from None
+
+    deadline = time.monotonic() + 13  # The worker's discovery deadline is 12 seconds.
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError()
+        return seconds
+
+    try:
+        results, raw = [], bytearray()
+        while True:
+            channel, data = transport._checked_frame(remaining)
+            if channel == _ERROR and data == b'registry-denied':
+                raise TaskError('Home Assistant 拒绝认证或读取注册表，请检查令牌权限', 502)
+            if channel == _EXIT and not data and len(results) == 3 and not raw:
+                return results
+            if len(results) >= 3:
+                raise ValueError()
+            if channel == _INVENTORY_DATA and data and len(raw) + len(data) <= _MAX_REGISTRY:
+                raw.extend(data)
+                continue
+            if channel != _READY or data or not raw:
+                raise ValueError()
+            registry = json.loads(raw)
+            if not isinstance(registry, list):
+                raise ValueError()
+            results.append(registry)
+            raw.clear()
+    except TaskError:
+        raise
+    except (OSError, ValueError, RecursionError):
+        raise TaskError(_REGISTRY_ERROR, 502) from None
+    finally:
+        transport.close()
 
 
 class HomeAssistantSession:

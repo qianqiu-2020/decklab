@@ -9,7 +9,7 @@ import ssl
 import time
 from urllib.parse import urlsplit
 
-from .ha_native import home_assistant_session, http_error
+from .ha_native import home_assistant_registries, home_assistant_session, http_error
 from .websocket_io import _protocol_modules
 
 from .tasks import TaskError
@@ -57,7 +57,10 @@ def request(url, token, path, payload):
 
 
 def registries(url, token):
-    """Use the same registry API as BoardLab; wsproto handles framing and masking."""
+    """Read the controller registries through the worker when supported."""
+    result = home_assistant_registries(url, token)
+    if result is not None:
+        return result
     parts = urlsplit(url)
     deadline = time.monotonic() + 12
     commands = ('config/area_registry/list', 'config/device_registry/list', 'config/entity_registry/list')
