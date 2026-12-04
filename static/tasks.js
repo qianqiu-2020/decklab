@@ -134,7 +134,8 @@ const deckLabTasks = (function (browser) {
                     if (dismissed())
                         return;
                     request('/api/task?id=' + encodeURIComponent(id) + '&key=' + encodeURIComponent(ctx.key)
-                        + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '')).then(function (data) {
+                        + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '')
+                        + (ctx.targetId ? '&target_id=' + encodeURIComponent(ctx.targetId) : '')).then(function (data) {
                         if (!dismissed() && !inspect(data.task))
                             setTimeout(monitor, 1000);
                     }).catch(function (error) {

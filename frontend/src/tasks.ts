@@ -2,7 +2,7 @@
 const deckLabTasks = (function (browser: Window) {
   'use strict';
 
-  interface TaskContext {key: string; serial?: string; connectionId?: string}
+  interface TaskContext {key: string; serial?: string; connectionId?: string; targetId?: string}
   interface BoardContext extends TaskContext {serial: string}
   interface TransferRoute {channel?: string; source_channel?: string; destination_channel?: string}
   interface SerialWindow {connection_id: string; start_off: number}
@@ -231,7 +231,8 @@ const deckLabTasks = (function (browser: Window) {
         function monitor() {
           if (dismissed()) return;
           request<{task: Task}>('/api/task?id=' + encodeURIComponent(id) + '&key=' + encodeURIComponent(ctx.key)
-            + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '')).then(function (data) {
+            + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '')
+            + (ctx.targetId ? '&target_id=' + encodeURIComponent(ctx.targetId) : '')).then(function (data) {
             if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1000);
           }).catch(function (error: unknown) {
             if (dismissed()) return;

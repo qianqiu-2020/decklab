@@ -760,6 +760,34 @@ test('recovering a completed preview without write scope leaves Confirm disabled
   assert.equal(h.requests.some(request => ['/api/flash-plan', '/api/task-start'].includes(request.url)), false);
 });
 
+test('recovering an original preview with no plan explains why confirmation is unavailable', async () => {
+  const h = harness(); await open(h); h.get('fl-plan').click();
+  const lost = h.take('/api/flash-plan');
+  lost.reject(new Error('network response lost')); await drain();
+  h.get('fl-recover').click();
+  h.take('/api/task?request_id=').resolve({task:{id:'incomplete-preview', kind:'flash-preview',
+    request_id:lost.payload.request_id, state:'completed', result:{inspection:{storages:[]}}}});
+  await drain();
+  assert.match(h.get('fl-status').textContent, /缺少写入范围/);
+  assert.equal(h.get('fl-start').disabled, true);
+  assert.equal(h.requests.some(request => ['/api/flash-plan', '/api/task-start'].includes(request.url)), false);
+});
+
+test('original loader preview recovery restores a held device without another preview', async () => {
+  const h = harness(); await open(h); h.get('fl-plan').click();
+  const lost = h.take('/api/flash-plan');
+  lost.reject(new Error('network response lost')); await drain();
+  h.get('fl-recover').click();
+  h.take('/api/task?request_id=').resolve({task:{id:'loader-preview-hold', kind:'flash-preview',
+    request_id:lost.payload.request_id, state:'interrupted', error:'loader cleanup unconfirmed',
+    flash:{attempt_id:'loader-preview-attempt', recovery_required:true}}});
+  await drain();
+  assert.match(h.get('fl-task-id').textContent,/loader-preview-hold/);
+  assert.equal(h.get('fl-recovery-field').hidden, false);
+  assert.equal(h.get('fl-start').disabled, true);
+  assert.equal(h.requests.some(request => ['/api/flash-plan', '/api/task-start'].includes(request.url)), false);
+});
+
 test('loader previews for a different USB attachment cannot enable confirmation', async () => {
   const target = {target_id:'direct-target', target_generation:'confirmed-loader'};
   for (const recover of [false, true]) {
@@ -2213,7 +2241,9 @@ async function submitBootromPreview(h) {
 test('native BootROM preview verifies its loader before offering a separate confirmed write', async () => {
   const h = harness(), preview = await submitBootromPreview(h), current = bootromPreview(preview.payload.request_id);
   preview.resolve({task:current},202); await drain();
-  h.take('/api/task?id=').resolve({task:completedBootromPreview(current)}); await drain();
+  const poll = h.take('/api/task?id=');
+  assert.equal(new URL(poll.url,'http://test').searchParams.get('target_id'),nativeBootromTarget.target_id);
+  poll.resolve({task:completedBootromPreview(current)}); await drain();
   assert.equal(h.get('fl-start').disabled,true);
   const capabilities = h.take('/api/flash-capabilities?');
   assert.equal(new URL(capabilities.url,'http://test').searchParams.get('target_generation'),nativeLoader.target_generation);

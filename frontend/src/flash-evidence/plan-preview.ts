@@ -1,6 +1,17 @@
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
 (function (browser: Window) {
-  interface Plan {
+  interface Draft {
+    mode?: string;
+    verify?: 'none' | 'if-supported' | 'required';
+    reset_after?: boolean;
+    loader_source?: string;
+    artifact_id?: string;
+    firmware_table?: string;
+    firmware_artifact_id?: string;
+    target_storage?: string;
+  }
+  interface Artifact {id: string; name: string; size?: number}
+  interface Plan extends Draft {
     id?: string;
     plan_id?: string;
     target_id?: string;
@@ -11,14 +22,19 @@
     writes?: unknown[];
     write_layout?: boolean;
     confirm_after_prepare?: boolean;
+    components?: (Artifact | {id?: undefined})[];
   }
-  interface Result extends Plan {plan?: Plan}
+  interface Result extends Plan {plan?: Plan; inspection?: {storages?: unknown[]}}
+  interface PreviewProgress {phase?: string; done?: number; total?: number}
   interface Target {
     key?: string;
     target_id?: string;
     target_generation?: string;
     generation?: string;
     serial?: string;
+    label?: string;
+    chip?: string;
+    serialIdentity?: string;
   }
   interface PreparedTarget {target_id: string; target_generation: string; serial: string}
   interface Task {
@@ -26,6 +42,8 @@
     kind?: string;
     state: string;
     request_id?: string;
+    progress?: PreviewProgress;
+    error?: string;
     flash_targets?: Target[];
     flash?: {
       bootrom_preview?: boolean;
@@ -34,11 +52,16 @@
       target_id?: string;
       target_generation?: string;
       prepared_target_generation?: string;
+      recovery_required?: boolean;
+      preview_intent?: Draft;
+      preview_source?: Artifact;
+      preview_firmware?: Artifact;
+      preview_progress?: PreviewProgress;
     };
   }
   interface Client {
     request<T extends object>(url: string, payload?: object): Promise<T>;
-    watch(task: Task, scope: {key: string; serial: string}, update: (current: Task) => void,
+    watch(task: Task, scope: {key: string; serial: string; targetId?: string}, update: (current: Task) => void,
       current: () => boolean): Promise<Result | null>;
   }
   interface Failure {
@@ -55,6 +78,13 @@
     present?: boolean;
     supported?: boolean;
     mode?: string;
+    label?: string;
+    chip?: string;
+    console_link?: unknown;
+    usb?: unknown;
+    device?: string;
+    usb_location?: string;
+    usb_link_speed?: number;
   }
   interface CapabilitiesReply extends Capabilities {capabilities?: Capabilities}
   type Review = {action: 'request'; mode: string; preparing: boolean} | {action: 'resume'};
@@ -62,7 +92,7 @@
 
   function createPreviewRequest(client: Client, selected: Target, query: string, requestId: string | undefined,
     isCurrent: () => boolean, update: (task: Task) => void) {
-    const scope = {key: selected.key || '', serial: selected.serial || ''};
+    const scope = {key: selected.key || '', serial: selected.serial || '', targetId: selected.target_id};
     let responseReceived = false;
     let latest: Task | null = null;
 
@@ -111,7 +141,7 @@
         task: details.task};
     }
 
-    return {submit, watch, lookup, readRetained, failure, receipt: () => latest};
+    return {submit, watch, lookup, readRetained, failure, validate:checked, receipt: () => latest};
   }
 
   function prepareOnly(value: Plan | null, mode: string): boolean {
@@ -166,6 +196,122 @@
     return {target, capabilities: latest};
   }
 
+  interface RestoreOptions {
+    client: Client;
+    query(target: Target): string;
+    current(target: Target, sequence: number): boolean;
+    reference(target: Target, value?: null): string | null;
+    pendingId(): string;
+    enqueue(id: string): void;
+    finish(): void;
+    clearUnknown(): void;
+    showProgress(task: Task, progress: PreviewProgress | null, active: boolean): void;
+    restoreDraft(intent: Draft, source?: Artifact, companion?: Artifact): void;
+    restorePlan(value: Plan & {id: string}, inspection?: Result['inspection']): void;
+    needsDevicePreparation(value: Plan, mode?: string): boolean;
+    prepareForReview(value: Plan): Promise<void>;
+    hasCapabilities(): boolean;
+    useCapabilities(value: Capabilities, target?: string): void;
+    observe(task: Task, target: Target, sequence: number): void;
+    status(message: string, failed?: boolean): void;
+  }
+
+  const running = (task: Task) => task.state === 'queued' || task.state === 'running';
+  const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+  function createPreviewRestore(options: RestoreOptions) {
+    function request(selected: Target, sequence: number, id?: string, wait?: string) {
+      return createPreviewRequest(options.client, selected, options.query(selected), id,
+        () => options.current(selected, sequence), task => {
+          if (task.state === 'cancelled') {
+            const original = options.pendingId();
+            if (original && options.reference(selected) === original) options.reference(selected, null);
+          }
+          options.showProgress(task, running(task) ? task.flash?.preview_progress || null : null, running(task));
+          if (wait) options.status(wait);
+        });
+    }
+
+    function readCapabilities(selected: Target) {
+      return options.client.request<CapabilitiesReply>('/api/flash-capabilities?' + options.query(selected).slice(1));
+    }
+
+    async function adopt(result: Result, task: Task | null, selected: Target, sequence: number, id: string) {
+      const verified = await verifyPreparedTarget(result, task, selected, id, readCapabilities,
+        () => options.current(selected, sequence));
+      if (!verified || !options.current(selected, sequence)) return false;
+      const {target, capabilities} = verified;
+      if (!selected.target_id) selected.serialIdentity = selected.serial || selected.key;
+      Object.assign(selected, target, {generation:target.target_generation, present:true, observingTask:false,
+        mode:capabilities.mode, label:capabilities.label || selected.label, chip:capabilities.chip || selected.chip,
+        console_link:capabilities.console_link, usb:capabilities.usb, device:capabilities.device,
+        usb_location:capabilities.usb_location, usb_link_speed:capabilities.usb_link_speed});
+      options.useCapabilities(capabilities, target.target_id);
+      return true;
+    }
+
+    function show(result: Result, selected: Target) {
+      const value = normalizePreview(result, {action:'resume'}, selected);
+      options.restorePlan(value, result.inspection);
+      return value;
+    }
+
+    function failed(error: unknown, selected: Target, sequence: number) {
+      if (!options.current(selected, sequence)) return;
+      const task = (error as Failure | null)?.task;
+      if (task?.flash?.recovery_required) options.observe(task, selected, sequence);
+      options.status(message(error), true);
+    }
+
+    async function restore(task: Task, selected: Target, sequence: number, pending: ReturnType<typeof request>,
+      original?: string, continuing = false) {
+      const details = pending.validate(task).flash;
+      if (details?.recovery_required && !running(task)) {
+        options.observe(task, selected, sequence);
+        return;
+      }
+      const native = details?.bootrom_preview === true;
+      const intent = details?.preview_intent || {};
+      if (continuing || native || details?.preview_intent || details?.preview_source || details?.preview_firmware)
+        options.restoreDraft(intent, details?.preview_source, details?.preview_firmware);
+      if (!options.hasCapabilities() && !native) {
+        const reply = await readCapabilities(selected);
+        if (!options.current(selected, sequence)) return;
+        options.useCapabilities(reply.capabilities || reply);
+      }
+      const result = await pending.watch(task);
+      if (!result || !options.current(selected, sequence)) return;
+      if (native && !await adopt(result, pending.receipt(), selected, sequence, original || '')) return;
+      const plan = show(result, selected);
+      if (!native && continuing && options.needsDevicePreparation(plan, intent.mode)) await options.prepareForReview(plan);
+    }
+
+    async function resume(task: Task, selected: Target, sequence: number, requested?: string) {
+      if (!options.current(selected, sequence)) return;
+      const reference = options.reference(selected);
+      const original = requested || task.request_id || task.flash?.request_id;
+      const continuing = running(task) && !!task.request_id && reference === task.request_id;
+      options.enqueue(task.request_id || reference || '');
+      try { await restore(task, selected, sequence, request(selected, sequence, original), original, continuing); }
+      catch (error) { failed(error, selected, sequence); }
+      finally { if (options.current(selected, sequence)) options.finish(); }
+    }
+
+    async function recover(requestId: string, selected: Target, sequence: number) {
+      options.enqueue(requestId);
+      const pending = request(selected, sequence, requestId);
+      try {
+        const original = await pending.lookup();
+        if (!original || !options.current(selected, sequence)) return;
+        options.clearUnknown();
+        await restore(original, selected, sequence, pending, requestId);
+      } catch (error) { failed(error, selected, sequence); }
+      finally { if (options.current(selected, sequence)) options.finish(); }
+    }
+
+    return {request, adopt, show, resume, recover};
+  }
+
   const evidence = (browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence;
-  Object.assign(evidence, {planPreview: {prepareOnly, normalizePreview, verifyPreparedTarget, createPreviewRequest}});
+  Object.assign(evidence, {planPreview: {prepareOnly, normalizePreview, createPreviewRestore}});
 })(window);

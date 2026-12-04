@@ -4031,7 +4031,7 @@
 (function (browser) {
     const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
     function createPreviewRequest(client, selected, query, requestId, isCurrent, update) {
-        const scope = { key: selected.key || '', serial: selected.serial || '' };
+        const scope = { key: selected.key || '', serial: selected.serial || '', targetId: selected.target_id };
         let responseReceived = false;
         let latest = null;
         function checked(task) {
@@ -4079,7 +4079,7 @@
                 retained: details.result?.recovery_required ? details.result.task_id : undefined,
                 task: details.task };
         }
-        return { submit, watch, lookup, readRetained, failure, receipt: () => latest };
+        return { submit, watch, lookup, readRetained, failure, validate: checked, receipt: () => latest };
     }
     function prepareOnly(value, mode) {
         return !!value && value.ready === false && mode === 'partitions' && !(value.writes || []).length;
@@ -4130,8 +4130,116 @@
             throw new Error(changed);
         return { target, capabilities: latest };
     }
+    const running = (task) => task.state === 'queued' || task.state === 'running';
+    const message = (error) => error instanceof Error ? error.message : String(error);
+    function createPreviewRestore(options) {
+        function request(selected, sequence, id, wait) {
+            return createPreviewRequest(options.client, selected, options.query(selected), id, () => options.current(selected, sequence), task => {
+                if (task.state === 'cancelled') {
+                    const original = options.pendingId();
+                    if (original && options.reference(selected) === original)
+                        options.reference(selected, null);
+                }
+                options.showProgress(task, running(task) ? task.flash?.preview_progress || null : null, running(task));
+                if (wait)
+                    options.status(wait);
+            });
+        }
+        function readCapabilities(selected) {
+            return options.client.request('/api/flash-capabilities?' + options.query(selected).slice(1));
+        }
+        async function adopt(result, task, selected, sequence, id) {
+            const verified = await verifyPreparedTarget(result, task, selected, id, readCapabilities, () => options.current(selected, sequence));
+            if (!verified || !options.current(selected, sequence))
+                return false;
+            const { target, capabilities } = verified;
+            if (!selected.target_id)
+                selected.serialIdentity = selected.serial || selected.key;
+            Object.assign(selected, target, { generation: target.target_generation, present: true, observingTask: false,
+                mode: capabilities.mode, label: capabilities.label || selected.label, chip: capabilities.chip || selected.chip,
+                console_link: capabilities.console_link, usb: capabilities.usb, device: capabilities.device,
+                usb_location: capabilities.usb_location, usb_link_speed: capabilities.usb_link_speed });
+            options.useCapabilities(capabilities, target.target_id);
+            return true;
+        }
+        function show(result, selected) {
+            const value = normalizePreview(result, { action: 'resume' }, selected);
+            options.restorePlan(value, result.inspection);
+            return value;
+        }
+        function failed(error, selected, sequence) {
+            if (!options.current(selected, sequence))
+                return;
+            const task = error?.task;
+            if (task?.flash?.recovery_required)
+                options.observe(task, selected, sequence);
+            options.status(message(error), true);
+        }
+        async function restore(task, selected, sequence, pending, original, continuing = false) {
+            const details = pending.validate(task).flash;
+            if (details?.recovery_required && !running(task)) {
+                options.observe(task, selected, sequence);
+                return;
+            }
+            const native = details?.bootrom_preview === true;
+            const intent = details?.preview_intent || {};
+            if (continuing || native || details?.preview_intent || details?.preview_source || details?.preview_firmware)
+                options.restoreDraft(intent, details?.preview_source, details?.preview_firmware);
+            if (!options.hasCapabilities() && !native) {
+                const reply = await readCapabilities(selected);
+                if (!options.current(selected, sequence))
+                    return;
+                options.useCapabilities(reply.capabilities || reply);
+            }
+            const result = await pending.watch(task);
+            if (!result || !options.current(selected, sequence))
+                return;
+            if (native && !await adopt(result, pending.receipt(), selected, sequence, original || ''))
+                return;
+            const plan = show(result, selected);
+            if (!native && continuing && options.needsDevicePreparation(plan, intent.mode))
+                await options.prepareForReview(plan);
+        }
+        async function resume(task, selected, sequence, requested) {
+            if (!options.current(selected, sequence))
+                return;
+            const reference = options.reference(selected);
+            const original = requested || task.request_id || task.flash?.request_id;
+            const continuing = running(task) && !!task.request_id && reference === task.request_id;
+            options.enqueue(task.request_id || reference || '');
+            try {
+                await restore(task, selected, sequence, request(selected, sequence, original), original, continuing);
+            }
+            catch (error) {
+                failed(error, selected, sequence);
+            }
+            finally {
+                if (options.current(selected, sequence))
+                    options.finish();
+            }
+        }
+        async function recover(requestId, selected, sequence) {
+            options.enqueue(requestId);
+            const pending = request(selected, sequence, requestId);
+            try {
+                const original = await pending.lookup();
+                if (!original || !options.current(selected, sequence))
+                    return;
+                options.clearUnknown();
+                await restore(original, selected, sequence, pending, requestId);
+            }
+            catch (error) {
+                failed(error, selected, sequence);
+            }
+            finally {
+                if (options.current(selected, sequence))
+                    options.finish();
+            }
+        }
+        return { request, adopt, show, resume, recover };
+    }
     const evidence = browser.DeckLabFlashEvidence;
-    Object.assign(evidence, { planPreview: { prepareOnly, normalizePreview, verifyPreparedTarget, createPreviewRequest } });
+    Object.assign(evidence, { planPreview: { prepareOnly, normalizePreview, createPreviewRestore } });
 })(window);
 
 "use strict";
