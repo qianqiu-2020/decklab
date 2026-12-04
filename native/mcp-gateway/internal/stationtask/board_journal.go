@@ -136,6 +136,8 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 	if binding.Identify != nil || kind == uartIdentifyKind {
 		return validUARTTaskTarget(kind, serial, binding.LeaseID != "" || binding.LeaseRevision != 0) &&
 			binding.Identify != nil && binding.Identify.valid() && requestIDPattern.MatchString(binding.Attempt) &&
+			(!binding.provisionsBootMarker() || kind == uartIdentifyKind && binding.Association == nil &&
+				binding.AssociationSnapshot == "" && (serial == "" || binding.Identify.BootMarker == serial)) &&
 			(binding.LeaseID == "" && binding.LeaseRevision == 0 ||
 				boardLeaseID.MatchString(binding.LeaseID) && binding.LeaseRevision > 0) &&
 			binding.Remote == nil && binding.CaseRun == nil && binding.InputArtifact == "" && binding.SlotControl == nil &&
@@ -274,6 +276,10 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			req.Identify == nil || !req.Identify.valid() || !taskReceiptID.MatchString(req.ConnectionID) {
 			return desktopAdmissionResult{}, invalidUARTIdentify
 		}
+		if req.Identify.BootMarker != "" && (req.Kind != uartIdentifyKind || req.Association != nil ||
+			req.Serial != "" && req.Identify.BootMarker != req.Serial) {
+			return desktopAdmissionResult{}, invalidUARTIdentify
+		}
 		if req.Serial == "" {
 			admission.Serial = req.ConnectionID
 		}
@@ -332,6 +338,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 					return reply, boardRequestConflict()
 				}
 			}
+			if req.Kind == uartIdentifyKind && req.Identify != nil {
+				if err := matchBootMarkerReplay(ctx, tx, plan.TaskID, req); err != nil {
+					return reply, err
+				}
+			}
 			if req.SerialRescue != nil {
 				if err := matchSerialRescueReplay(ctx, tx, plan.TaskID, req); err != nil {
 					return reply, err
@@ -355,6 +366,11 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			}
 		} else if err := validateControlAttachment(ctx, tx, req.Serial, req.ConnectionID, req.Offline); err != nil {
 			return reply, err
+		}
+		if req.Identify != nil && req.Identify.BootMarker != "" {
+			if err := validateBootMarkerBoard(ctx, tx, req.Serial, req.Identify.BootMarker); err != nil {
+				return reply, err
+			}
 		}
 		var caseRun *shellCaseRunBinding
 		if shell {

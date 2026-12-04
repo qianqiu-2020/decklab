@@ -30,14 +30,16 @@ var invalidUARTIdentify = &QueueFailure{400, "invalid UART identification"}
 var staleUARTIdentify = &QueueFailure{409, "UART identification attachment changed"}
 
 type uartIdentifyAttachment struct {
-	Path   string `json:"path"`
-	Device string `json:"device"`
+	Path       string `json:"path"`
+	Device     string `json:"device"`
+	BootMarker string `json:"boot_marker,omitempty"`
 }
 
 func (attachment uartIdentifyAttachment) valid() bool {
 	return attachment.Path != "" && attachment.Device != "" && validIdentityPath(attachment.Path) &&
 		validIdentityPath(attachment.Device) && !strings.ContainsFunc(attachment.Path, unicode.IsControl) &&
-		!strings.ContainsFunc(attachment.Device, unicode.IsControl)
+		!strings.ContainsFunc(attachment.Device, unicode.IsControl) &&
+		(attachment.BootMarker == "" || bootMarkerPattern.MatchString(attachment.BootMarker))
 }
 
 func (attachment uartIdentifyAttachment) pathResource() string {
@@ -203,6 +205,9 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 		!valid || progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
 		return nil, staleUARTIdentify
 	}
+	if binding.provisionsBootMarker() && !bootMarkerMatchesIdentity(row, req.Info) {
+		return nil, staleUARTIdentify
+	}
 	if (binding.Association == nil) != (req.ConflictResolution == nil) {
 		return nil, staleUARTAssociation
 	}
@@ -276,6 +281,11 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 		req.Serial, now, req.Path); err != nil {
 		return nil, err
 	}
+	if binding.provisionsBootMarker() {
+		if err := writeBootMarkerAudit(ctx, tx, req.Serial, now); err != nil {
+			return nil, err
+		}
+	}
 	var facts map[string]json.RawMessage
 	if err := json.Unmarshal(req.Info, &facts); err != nil {
 		return nil, err
@@ -299,9 +309,10 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 }
 
 func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) (bool, error) {
-	if !taskReceiptID.MatchString(req.TaskID) || req.Control || req.ShellCase || req.TerminalOpen || req.ArtifactID != "" ||
+	if !taskReceiptID.MatchString(req.TaskID) || req.Control || req.ShellCase || req.TerminalOpen || req.SerialRescue || req.ArtifactID != "" ||
 		req.Proof != nil && req.Event != "issue" || req.Outcome != "" ||
-		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" || req.Error != "" ||
+		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" &&
+			req.Event != "boot-marker-observed" && req.Event != "boot-marker-refused" || req.Error != "" ||
 		req.Event != "fail" && (req.Cancelled || req.Entered) || (req.Event == "update") != (req.Progress != nil) {
 		return false, invalidUARTIdentify
 	}
@@ -326,7 +337,14 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			if row.Cancelled {
 				return false, &QueueFailure{409, "task cancelled"}
 			}
-			if binding.Issued || outcome != "not-issued" || progress.Phase != "checking-probe-settings" {
+			expectedPhase := "checking-probe-settings"
+			if binding.provisionsBootMarker() {
+				expectedPhase = "sending-probe"
+				if err := validateBootMarkerBoard(ctx, tx, row.Serial, binding.Identify.BootMarker); err != nil {
+					return false, err
+				}
+			}
+			if binding.Issued || outcome != "not-issued" || progress.Phase != expectedPhase {
 				return false, &QueueFailure{409, "task changed before dispatch"}
 			}
 			if row.Serial == "" {
@@ -366,13 +384,25 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			outcome, row.Result["cleanup_confirmed"] = "issued", json.RawMessage("false")
 		case "update":
 			progress, valid := readUARTIdentifyProgress(req.Progress)
-			if !valid || !binding.Issued && progress.Phase != "checking-probe-settings" {
+			beforeIssue := progress.Phase == "checking-probe-settings"
+			if binding.provisionsBootMarker() {
+				switch progress.Phase {
+				case "acquiring-console", "checking-shell", "sending-probe":
+					beforeIssue = true
+				}
+			}
+			if !valid || !binding.Issued && !beforeIssue {
 				return false, invalidUARTIdentify
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE tasks SET progress=?,updated=? WHERE id=?", string(req.Progress), now, req.TaskID)
 			return err == nil, err
+		case "boot-marker-observed", "boot-marker-refused":
+			outcome, err = recordBootMarkerReceipt(ctx, tx, row, req, progress)
+			if err != nil {
+				return false, err
+			}
 		case "mismatch":
-			if row.Serial == "" || row.Cancelled || !binding.Issued || outcome != "issued" ||
+			if binding.provisionsBootMarker() || row.Serial == "" || row.Cancelled || !binding.Issued || outcome != "issued" ||
 				progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
 				return false, staleUARTIdentify
 			}
@@ -380,7 +410,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			row.Result["code"] = json.RawMessage(`"identity-mismatch"`)
 			row.Result["cleanup_confirmed"] = json.RawMessage("true")
 		case "association-offer":
-			if row.Serial != "" || row.Cancelled || binding.Association != nil || !binding.Issued || outcome != "issued" ||
+			if binding.provisionsBootMarker() || row.Serial != "" || row.Cancelled || binding.Association != nil || !binding.Issued || outcome != "issued" ||
 				progress.Phase != "applying-probe-result" || !completeUARTFrame(progress) {
 				return false, staleUARTAssociation
 			}
@@ -415,7 +445,8 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			}
 			if binding.IdentifiedSerial == "" {
 				var metadata map[string]json.RawMessage
-				if row.Serial != "" || binding.Association != nil || outcome != "issued" || json.Unmarshal(req.Result, &metadata) != nil ||
+				if binding.provisionsBootMarker() || row.Serial != "" || binding.Association != nil || outcome != "issued" ||
+					json.Unmarshal(req.Result, &metadata) != nil ||
 					len(metadata) != 1 || string(metadata["identified"]) != "false" {
 					return false, staleUARTIdentify
 				}
@@ -432,6 +463,9 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			clean = !binding.Issued || progress.Phase == "checking-probe-settings" || progress.Phase == "acquiring-console" ||
 				completeUARTFrame(progress) ||
 				binding.IdentifiedSerial != ""
+			if binding.provisionsBootMarker() {
+				clean = !binding.Issued || binding.IdentifiedSerial != "" || row.Result["boot_marker_refusal"] != nil
+			}
 			decision, err := decide(rowState)
 			if err != nil {
 				return false, err
@@ -448,6 +482,13 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			if string(row.Result["code"]) == `"identity-confirmation-required"` {
 				outcome = "observed"
 				message = "该序列号已确认不唯一，请核实后确认关联原档案"
+			}
+			if binding.provisionsBootMarker() {
+				if row.Result["boot_marker_refusal"] != nil {
+					message = "原串口确认未写入 /boot 标记"
+				} else if binding.Issued && !clean {
+					message = "无法确认原串口 /boot 标记写入或设备身份，请核对后恢复"
+				}
 			}
 			if rowState.Cancelled {
 				message = "task cancelled"

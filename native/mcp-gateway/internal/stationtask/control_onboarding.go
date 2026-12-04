@@ -103,17 +103,22 @@ func checkPendingSlotUART(ctx context.Context, tx *sql.Tx, connection, taskID, u
 	}
 	var held bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds h
-		WHERE (h.resource=? OR h.resource=? AND EXISTS(SELECT 1 FROM tasks owner WHERE owner.id=h.task_id AND owner.kind=?))
+		WHERE (h.resource=? OR h.resource=? AND EXISTS(
+			SELECT 1 FROM tasks owner JOIN flash_details d ON d.task_id=owner.id WHERE owner.id=h.task_id AND
+				(owner.kind=? OR owner.kind=? AND json_type(d.document,'$.identify_attachment.boot_marker')='text')))
 		AND NOT (h.task_id=? AND h.state='active' AND EXISTS(
 			SELECT 1 FROM tasks t JOIN flash_details d ON d.task_id=t.id
 			WHERE t.id=h.task_id AND t.state='running' AND
 			((t.kind=? AND json_type(d.document,'$.slot_control')='object') OR
-			 (t.kind IN (?,?) AND json_type(d.document,'$.identify_attachment')='object') OR
+			 (t.kind IN (?,?) AND json_type(d.document,'$.identify_attachment')='object' AND
+				(json_type(d.document,'$.identify_attachment.boot_marker') IS NULL OR
+					((?='' OR json_extract(d.document,'$.identify_attachment.path')=?) AND
+						EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=?)))) OR
 			 (t.kind=? AND json_type(d.document,'$.serial_rescue')='object' AND
 				(?='' OR json_extract(d.document,'$.serial_rescue.path')=?) AND
 				EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=?)))
-		)))`, "control-uart:"+connection, pathResource, serialRescueKind, taskID, controlDownloadKind,
-		uartIdentifyKind, sshOpenTask, serialRescueKind, uartPath, uartPath, connection).Scan(&held)
+		)))`, "control-uart:"+connection, pathResource, serialRescueKind, uartIdentifyKind, taskID, controlDownloadKind,
+		uartIdentifyKind, sshOpenTask, uartPath, uartPath, connection, serialRescueKind, uartPath, uartPath, connection).Scan(&held)
 	if err != nil {
 		return err
 	}

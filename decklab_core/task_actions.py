@@ -1,6 +1,8 @@
 """Async operation adapters; all hardware work still uses DeviceActions."""
+import hashlib
 import re
 import secrets
+import uuid
 from .actions import DeviceActions, validate_identify_request
 from .results import response
 from .storage import IdentityError
@@ -44,9 +46,11 @@ class TaskActions:
     def pending_attachment_replay(self, payload, actor):
         """A pending attachment may have received its stable label already."""
         request_id = payload.get('request_id')
-        if request_id is None:
-            return None
         try:
+            if request_id is None and payload.get('kind') == 'identify' and payload.get('init_boot_marker') is True:
+                request_id = self._marker_request_id(payload.get('serial', ''), payload.get('connection_id'))
+            if request_id is None:
+                return None
             from .flash_store import validate_request
             validate_request(request_id, '0' * 64)
             store = self.tasks.store
@@ -57,6 +61,52 @@ class TaskActions:
         except TaskError as error:
             return response(error.status, {'ok': False, 'error': str(error)})
         return None
+
+    @staticmethod
+    def _marker_request_id(serial, connection):
+        if (not isinstance(serial, str) or len(serial.encode()) > 100
+                or not isinstance(connection, str) or not re.fullmatch(r'[0-9a-f]{24}', connection)):
+            raise TaskError('创建 /boot 标记需要原设备和连接编号')
+        digest = hashlib.sha256(serial.encode()).hexdigest()[:16]
+        return f'boot-marker-{connection}-{digest}'
+
+    def start_legacy_marker(self, payload):
+        """Keep the existing synchronous CLI but journal each original UART request."""
+        serial = payload.get('serial', '')
+        connection = payload.get('connection_id', '')
+        if not isinstance(payload.get('key'), str) or not payload['key'] or 'kind' in payload:
+            return response(400, {'ok': False, 'error': '创建 /boot 标记需要原设备和连接编号'})
+        try:
+            reference = self._marker_request_id(serial, connection)
+        except TaskError as error:
+            return response(error.status, {'ok': False, 'error': str(error)})
+        request_id = payload.get('request_id', reference)
+        request = dict(payload, kind='identify', actor='web', serial=serial, request_id=request_id)
+        admitted = self.pending_attachment_replay(request, 'web')
+        if admitted is None:
+            device = self.manager.resolve(request['key'])
+            if device is None or device.connection_id != connection or device.serial != serial:
+                return response(409, {'ok': False, 'error': '原串口已变化，未创建 /boot 标记'})
+            admitted = self.start(request, device, 'web')
+        if admitted.status != 202:
+            return admitted
+        task = admitted.payload['task']
+        with self.tasks._lock:
+            active = self.tasks._active.get(task['id'])
+        if active:
+            active[1].join(timeout=34)
+        task = self.tasks.store.get(task['id'])
+        reference = {'task_id': task['id'], 'request_id': request_id}
+        if task['state'] == 'completed':
+            return response(200, dict(task.get('result') or {}, **reference))
+        if task['state'] in ('queued', 'running') or task.get('outcome') in ('issued', 'unknown'):
+            return response(503, dict(reference, ok=False, code='boot-marker-outcome-unknown',
+                                      error='原 /boot 标记结果待核对。任务编号 ' + task['id']))
+        refusal = (task.get('result') or {}).get('boot_marker_refusal')
+        if refusal:
+            return response(502, dict(reference, ok=False,
+                                      error='/boot 标记初始化失败: ' + refusal['reason']))
+        return response(502, dict(reference, ok=False, error=task.get('error') or '/boot 标记初始化失败'))
 
     def start(self, payload, device, actor):
         try:
@@ -110,6 +160,8 @@ class TaskActions:
                 return response(202, {'ok': True, 'task': start(self.manager, device, payload, actor)})
             self.tasks._check_actor(actor)
             request_id, input_digest = payload.get('request_id'), None
+            if request_id is None and native_identify and payload.get('init_boot_marker') is True:
+                request_id = self._marker_request_id(payload.get('serial', ''), payload.get('connection_id'))
             if request_id is None and (native_terminal or native_identify or native_ssh_enable
                                        or native_control and payload.get('resolve_flash_target') is not True):
                 request_id = secrets.token_hex(16)
@@ -150,8 +202,8 @@ class TaskActions:
                 invalid = validate_identify_request(payload, actor)
                 if invalid is not None:
                     return invalid
-            elif 'association' in payload:
-                raise TaskError('identity association requires an identify task')
+            elif 'association' in payload or payload.get('init_boot_marker') is True:
+                raise TaskError('identity association or marker initialization requires an identify task')
             client = payload.get('client_id', '') if actor == 'web' else ''
             if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):
                 raise TaskError('invalid task client')
@@ -173,6 +225,7 @@ class TaskActions:
                 raise TaskError('终端会话需要已识别且在线的原板卡', 409)
             identify_attachment = None
             identity_association = None
+            marker = None
             if native_identify or pending_ssh:
                 if actor != 'web':
                     raise TaskError('识别串口需要主访问身份', 403)
@@ -183,11 +236,22 @@ class TaskActions:
                         or device.fd is None or self.manager.devices.get(device.by_path) is not device):
                     raise TaskError('请选择当前在线的原串口连接', 409)
                 if payload.get('init_boot_marker') is True:
-                    raise TaskError('当前识别任务只读取板卡身份', 409)
+                    from .boot_marker import marker_serial
+                    if set(payload) - {'kind', 'key', 'serial', 'connection_id', 'actor', 'client_id',
+                                       'request_id', 'execution_lease', 'init_boot_marker'}:
+                        raise TaskError('invalid boot marker request')
+                    if device.profile.probe != 'linux':
+                        raise TaskError('仅默认 Linux 探测支持创建 /boot 软件标记', 409)
+                    if source_serial and (marker_serial({'boot_marker': source_serial}) != source_serial
+                                          or device.probe_info.get('serial_source') != 'boot-marker'):
+                        raise TaskError('设备已有身份，无需创建 /boot 软件标记', 409)
+                    marker = source_serial or 'boot-' + str(uuid.uuid4())
                 if 'association' in payload:
                     identity_association = payload['association']
                     self._check_identity_association(device, identity_association, actor)
                 identify_attachment = {'path': device.by_path, 'device': device.dev}
+                if marker:
+                    identify_attachment['boot_marker'] = marker
             transactions = transactions_for(device)
             channel = 'serial'
             if kind in ('file-upload', 'file-download'):
@@ -287,12 +351,22 @@ class TaskActions:
                     action_options['identify_task'] = context.id
                     if identity_association is not None:
                         self._check_identity_association(device, identity_association, actor)
+                    if marker:
+                        def marker_stage(phase, endpoint=None):
+                            context.stage(phase, endpoint, total=1)
+                            if phase == 'sending-probe':
+                                if not self.manager._matches(device):
+                                    raise TaskError('原串口已变化，未创建 /boot 标记', 409)
+                                context.issued()
+                        action_options.update(on_stage=marker_stage, marker_attempt=(marker,
+                            lambda event, receipt: context.store.record_marker_receipt(context.id, event, receipt)))
                 with device.sessions_lock:
                     existing_sessions = set(device.ssh_sessions)
                 try:
                     with transactions.task_scope(context.cancelled, connection, stop,
                                                  task_id=context.id if native_terminal or native_identify else None):
-                        context.issued()
+                        if not marker:
+                            context.issued()
                         if recovery_boot:
                             action_options['recovery_boot'] = recovery_boot
                         result = DeviceActions(self.manager).execute(kind, request, device, actor, **action_options)
@@ -319,10 +393,10 @@ class TaskActions:
                         if fields:
                             context.store.update(context.id, result=fields)
                     context.check()
-                    if native_identify and result.payload.get('code') == 'identity-mismatch':
+                    if native_identify and not marker and result.payload.get('code') == 'identity-mismatch':
                         context.store.record_mismatch(context.id)
                     confirmation = result.payload.get('identity_confirmation')
-                    if (kind == 'identify' and actor == 'web' and isinstance(confirmation, dict)
+                    if (kind == 'identify' and not marker and actor == 'web' and isinstance(confirmation, dict)
                             and result.payload.get('code') == 'identity-confirmation-required'):
                         # A failed probe can offer human review without claiming it
                         # identified a board. Keep only bounded identity metadata.

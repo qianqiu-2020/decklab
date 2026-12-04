@@ -300,6 +300,10 @@ class NativeUARTIdentifyTaskStore(NativeDesktopTaskStore):
     def record_association_offer(self, task_id, offer):
         return self.owner.board_state(task_id, 'association-offer', identify=True, result=offer)
 
+    def record_marker_receipt(self, task_id, event, receipt):
+        if not self.owner.board_state(task_id, event, identify=True, result=receipt):
+            raise TaskError('无法保存原 /boot 标记回执', 409)
+
     def advance(self, task_id, event, *, result=None, error='', cancelled=False, entered=False):
         # Identity, safe hints and audit were committed by the attachment
         # binder. A raw parse or transport failure does not enter the journal.

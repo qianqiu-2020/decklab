@@ -29,7 +29,7 @@ else:
     from .sessions import SshSession, check_password_login
 from .storage import IdentityConfirmationRequired, IdentityError, IdentityMismatch, Store
 from .identity import eeprom_serial, hardware_serial, usable_serial
-from .boot_marker import init_command, marker_serial
+from .boot_marker import attempt_receipt, init_command, marker_serial
 from .log_archive import boot_epochs
 from .command_archive import CommandArchive, reusable_command
 from .archive_io import open_archive
@@ -706,7 +706,8 @@ class Device:
     def _run_cmd_locked(self, cmd, timeout, ensure_shell=True, *, on_stage=None):
         return self.console.run_locked(cmd, timeout, ensure_shell, on_stage=on_stage)
 
-    def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None, identify_task=None):
+    def run_probe(self, init_boot_marker=False, association=None, actor='web', *, on_stage=None,
+                  identify_task=None, marker_attempt=None):
         """Read identity metadata; create a /boot marker only on explicit request."""
         profile = self.profile
         if profile.probe == 'manual':
@@ -725,7 +726,11 @@ class Device:
                              + '; __sd_probe_status=$?; '
                              + "printf '\\n__SD_PROBE_EXIT=%s\\n' \"$__sd_probe_status\"; "
                              + 'unset __sd_probe_status')
-        cmd = (init_command() + ' && { ' + probe_command + '; }') if init_boot_marker else probe_command
+        cmd = probe_command
+        if init_boot_marker:
+            marker = marker_attempt[0] if marker_attempt is not None else None
+            cmd = init_command(marker=marker, allow_create=marker_attempt is None or not self.serial)
+            cmd += ' && { ' + probe_command + '; }'
         progress = {'on_stage': on_stage} if on_stage is not None else {}
         ok, raw = self._run_cmd(cmd, timeout=30, expected_connection=origin_connection, **progress)
         if not ok:
@@ -743,11 +748,20 @@ class Device:
                         'exit_code': exit_code, 'raw': raw[-1200:]}
         error = re.search(r'^BOOT_MARKER_ERROR=(.*)$', raw, re.M)
         if error:
-            return {'ok': False, 'error': '/boot 标记初始化失败: ' + error.group(1)}
+            reason = error.group(1).rstrip('\r')
+            if (marker_attempt is not None and reason in (
+                    'not-a-regular-file', 'registered-marker-missing', 'invalid-existing-marker')
+                    and raw.strip() == 'BOOT_MARKER_ERROR=' + reason):
+                marker_attempt[1]('boot-marker-refused', {'reason': reason})
+            return {'ok': False, 'error': '/boot 标记初始化失败: ' + reason}
         try:
             info = parse_probe(raw, strict=profile.probe != 'custom')
+            if marker_attempt is not None:
+                receipt = attempt_receipt(raw, marker_attempt[0], marker_serial(info))
         except ValueError as e:
             return {'ok': False, 'error': str(e)}
+        if marker_attempt is not None:
+            marker_attempt[1]('boot-marker-observed', receipt)
         info['ok'] = True
         if profile.probe == 'custom':
             info['exit_code'] = 0

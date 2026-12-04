@@ -492,6 +492,11 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
 		if req.Action == "serial-access" || req.Action == "serial-write-access" {
+			if req.TaskID != "" {
+				if err := checkBootMarkerSerialAccess(ctx, tx, req); err != nil {
+					return boardLeaseReply{}, err
+				}
+			}
 			if err := checkPendingSlotUART(ctx, tx, req.ConnectionID, req.TaskID, req.UARTPath); err != nil || req.Serial == "" {
 				return boardLeaseReply{}, err
 			}

@@ -684,7 +684,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                                  '/api/session-close', '/api/session-takeover', '/api/session-release',
                                  '/api/session-resize', '/api/input-claim', '/api/input-release',
                                  '/api/operation-cancel', '/api/session-send', '/api/send', '/api/probe')
-            if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal) and route not in (
+            marker_init = route == '/api/identify' and payload.get('init_boot_marker') is True
+            if not (board_lease or desktop or staging or flash_probe or host_image or flash_review or terminal
+                    or marker_init) and route not in (
                     '/api/task-start', '/api/task-cancel', '/api/task-recovery', '/api/input-renew', '/api/agent-revoke',
                     '/api/log-alias', '/api/label', '/api/board-test-cases',
                     '/api/device-preferences', '/api/probe-settings', '/api/control-slots', '/api/switch-mode', '/api/rescue'):
@@ -697,6 +699,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except (ValueError, TransactionError, TaskError) as error:
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
         actor = str(payload.get('actor') or 'web')[:80]
+        if route == '/api/identify' and payload.get('init_boot_marker') is True and (
+                registry_owner is not None and registry_owner.supports_board):
+            if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
+                    or self.headers.get('X-DeckLab-Owner', '1') != '1'):
+                return self._json(403, {'ok': False, 'error': '创建 /boot 标记需要主访问身份'})
+            actor = 'web'
         from .agent_grants import actor_request, GrantRevoked
         from .board_ownership import ownership_for
         from contextlib import nullcontext
@@ -722,6 +730,16 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
 
     def _post_payload(self, route, payload):
         kind = payload.get('kind')
+        if route == '/api/identify' and payload.get('init_boot_marker') is True:
+            owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+            if owner is not None and owner.supports_board:
+                try:
+                    result = TaskActions(self.manager).start_legacy_marker(payload)
+                except RegistryUnavailable:
+                    raise
+                except TaskError as error:
+                    return self._json(error.status, {'ok': False, 'error': str(error)})
+                return self._json(result.status, result.payload)
         if route == '/api/task-start' and (kind == 'identify' or
                                          kind == 'ssh-connect' and payload.get('serial') in ('', None)):
             registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
