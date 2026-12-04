@@ -30,13 +30,14 @@
     var imageInputs = global.DeckLabFlashEvidence.mountImageInputs({
       byId:$, upload:upload, directory:function () { openWorkspace(true); }, download:downloadImage,
       store:function (local) { chooseSource(local ? {source:'local'} : undefined); },
-      cancelDownload:cancelDownload, clear:clearSource, writeOption:changeWriteOption
+      cancelDownload:cancelDownload, clear:clearSource, writeOption:changeWriteOption,
+      format:format, select:selectArtifact, openWorkspace:function () { openWorkspace(false); }
     });
     var imageDelete = global.DeckLabFlashEvidence.mountImageDelete({byId:$, format:format, begin:beginImageDelete, status:status});
     var firmwareInputs = global.DeckLabFlashEvidence.mountFirmwareInputs({
       byId:$, scope:firmwarePickScope, store:options.openImageStore, upload:upload, accept:setFirmware, select:setFirmware,
       selectTable:function () {
-        var main = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+        var main = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
         if (main) delete main.firmware;
         rememberImage(); invalidatePlan();
         if (workspaceSelection()) inspectSource();
@@ -77,7 +78,7 @@
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format, {
       controls:partitionControls, beforeComparison:beforeComparison,
       source:function () {
-        var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+        var source = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
         return source && {id:source.id, packaged:packageFile(source)};
       },
       matchesPreview:function (id, match) {
@@ -125,7 +126,7 @@
     }
     imageInputs.applyWrite(writeOptions.verify);
     function rememberImage() {
-      var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+      var source = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
       if (!source) return;
       rememberedImage = source ? {id:source.id, mode:$('fl-mode').value, firmware:firmwareInputs.choice,
         loader_source:firmwareInputs.loader} : null;
@@ -136,12 +137,12 @@
         }
       } catch (_) {}
     }
-    function selectedPreparation() { return imagePreparations[$('fl-artifact').value]; }
+    function selectedPreparation() { return imagePreparations[imageInputs.artifactId]; }
     function preparingImage(job) { return !!job && ['queued','running'].includes(job.state); }
     function cancellingImage(job) { return !!job && (job.cancel_requested || imagePreparationCancels.has(job.id)); }
     function imageReady() {
       if (!(capabilities && capabilities.image_preparation_supported)) return true;
-      return [$('fl-artifact').value, $('fl-mode').value === 'full' && !firmwareInputs.table && firmwareInputs.choice].filter(Boolean).every(function (artifactId) {
+      return [imageInputs.artifactId, $('fl-mode').value === 'full' && !firmwareInputs.table && firmwareInputs.choice].filter(Boolean).every(function (artifactId) {
         return imagePreparations[artifactId] && imagePreparations[artifactId].state === 'completed';
       });
     }
@@ -157,10 +158,10 @@
     }
     function renderFirmwareOptions(selected) {
       var catalogue = selectedPreparation()?.result?.preparation?.catalogue || [];
-      firmwareInputs.sources($('fl-artifact').value, artifacts, catalogue, selected);
+      firmwareInputs.sources(imageInputs.artifactId, artifacts, catalogue, selected);
     }
     function renderPreparation() {
-      var current = selectedPreparation(), artifactId = $('fl-artifact').value;
+      var current = selectedPreparation(), artifactId = imageInputs.artifactId;
       // The executor can report a catalogue when the cached image has no preparation metadata.
       showInspectedCatalogue(workspaceSelection() && !current?.result?.preparation?.catalogue?.length
         ? sourceCatalogue?.catalogue : undefined);
@@ -170,7 +171,7 @@
       var catalogueKey = JSON.stringify([artifactId, current.id, current.state]);
       if (firmwareCatalogue !== catalogueKey) {
         firmwareCatalogue = catalogueKey;
-        var saved = rememberedImage && rememberedImage.id === $('fl-artifact').value && rememberedImage.firmware;
+        var saved = rememberedImage && rememberedImage.id === imageInputs.artifactId && rememberedImage.firmware;
         renderFirmwareOptions(firmwareInputs.choice || saved || '');
         if (firmwareInputs.table) rememberImage();
       }
@@ -182,21 +183,21 @@
     }
     function beginTableRevision() {
       if (busy || uploading || submissionUnknown || preparingImage(task)) return;
-      var seq = sequence, primary = $('fl-artifact').value, firmware = firmwareInputs.choice, mode = $('fl-mode').value;
+      var seq = sequence, primary = imageInputs.artifactId, firmware = firmwareInputs.choice, mode = $('fl-mode').value;
       busy = true; invalidatePlan();
       return {
-        current:function () { return seq === sequence && primary === $('fl-artifact').value && firmware === firmwareInputs.choice
+        current:function () { return seq === sequence && primary === imageInputs.artifactId && firmware === firmwareInputs.choice
           && mode === $('fl-mode').value; },
         finish:function () { if (seq === sequence) { busy = false; updateControls(); } }
       };
     }
     function useTableRevision(previousId, revised, preparation) {
-      var primary = $('fl-artifact').value, firmware = firmwareInputs.choice;
+      var primary = imageInputs.artifactId, firmware = firmwareInputs.choice;
       invalidatePlan();
       artifacts = artifacts.filter(function (item) {return item.id !== revised.id;}).concat([revised]);
       if (previousId === primary) {
         sourceCatalogue = null; sourceInspection = null; sourceAnalysedId = '';
-        artifactOptions($('fl-artifact'), revised.id);
+        imageInputs.setArtifacts(artifacts, revised.id);
       }
       renderFirmwareOptions(previousId === firmware ? revised.id : firmware);
       rememberImage(); renderPartitions(); prepareSource(revised, preparation); updateControls();
@@ -222,7 +223,7 @@
             if (known.cancel_requested) value.cancel_requested = true;
           }
           marker = value; imagePreparations[artifact.id] = value;
-          if ([$('fl-artifact').value, firmwareInputs.choice].includes(artifact.id)) updateControls();
+          if ([imageInputs.artifactId, firmwareInputs.choice].includes(artifact.id)) updateControls();
         });
       } catch (error) {
         var latest = imagePreparations[artifact.id];
@@ -231,7 +232,7 @@
         marker = error.task || Object.assign({}, latest, {state:'failed', error:error.message});
         imagePreparations[artifact.id] = marker;
       }
-      if ([$('fl-artifact').value, firmwareInputs.choice].includes(artifact.id)) {
+      if ([imageInputs.artifactId, firmwareInputs.choice].includes(artifact.id)) {
         updateControls();
         if (marker.state === 'completed' && workspaceSelection() && packageFile(artifact)) inspectSource();
       }
@@ -247,7 +248,7 @@
         if (latest?.id === current.id && preparingImage(latest) && result.task?.id === current.id)
           imagePreparations[artifactId] = result.task;
       } catch (error) {
-        if (flow === 'normal' && [$('fl-artifact').value, firmwareInputs.choice].includes(artifactId))
+        if (flow === 'normal' && [imageInputs.artifactId, firmwareInputs.choice].includes(artifactId))
           status(error.message, true);
       } finally {
         imagePreparationCancels.delete(current.id);
@@ -266,9 +267,9 @@
           throw new Error(translate('恢复占用尚未确认释放，请重新查询原任务。'));
         var latest = imagePreparations[artifactId];
         if (latest?.id === current.id && latest.flash?.attempt_id === attempt) imagePreparations[artifactId] = result.task;
-        if ($('flash-dialog').open && flow === 'normal' && [$('fl-artifact').value, firmwareInputs.choice].includes(artifactId)) updateControls();
+        if ($('flash-dialog').open && flow === 'normal' && [imageInputs.artifactId, firmwareInputs.choice].includes(artifactId)) updateControls();
       } catch (error) {
-        if (same(selected, seq) && artifactId === $('fl-artifact').value) status(error.message, true);
+        if (same(selected, seq) && artifactId === imageInputs.artifactId) status(error.message, true);
       }
     }
     function operationReference(selected, value) {
@@ -375,7 +376,7 @@
       if (intent.mode) $('fl-mode').value = intent.mode;
       imageInputs.applyWrite(intent.verify || undefined, !!intent.reset_after);
       if (intent.loader_source) firmwareInputs.restoreLoader(intent.loader_source);
-      if (intent.artifact_id) artifactOptions($('fl-artifact'), intent.artifact_id);
+      if (intent.artifact_id) imageInputs.setArtifacts(artifacts, intent.artifact_id);
       if (intent.firmware_table) renderFirmwareOptions('table:' + intent.firmware_table);
       if(intent.firmware_artifact_id)renderFirmwareOptions(intent.firmware_artifact_id);
       if (intent.target_storage) selectors.restoreDestination(intent.target_storage);
@@ -494,21 +495,6 @@
       var node = document.createElement(tag); node.textContent = value;
       if (parent) parent.appendChild(node); return node;
     }
-    function artifactOptions(select, selected, candidates) {
-      select.textContent = '';
-      text('option', '选择已准备镜像', select).value = '';
-      var seen = Object.create(null);
-      artifacts.concat(candidates || []).forEach(function (artifact) {
-        if (!artifact || !(artifact.id || artifact.artifact_id)) return;
-        var artifactId = artifact.id || artifact.artifact_id;
-        if (seen[artifactId]) return;
-        seen[artifactId] = true;
-        var option = text('option', artifact.name + ' · ' + format(artifact.size), select);
-        option.value = artifactId;
-        option.dataset.i18nIgnore = '';
-      });
-      select.value = selected || '';
-    }
     function selectPayloadMode(artifact) {
       if (artifact && /\.(itb|ext[234]|f2fs|squashfs|ubifs|dtb)$/i.test(artifact.name || '')
           && !(task && ['queued', 'running'].includes(task.state))) {
@@ -527,7 +513,7 @@
         && !tables.some(function (table) { return table.format === 'gpt' && table.name !== 'partition_flash.json'; });
     }
     function currentNOROnly() {
-      return norOnlySource(artifacts.find(function (item) { return item.id === $('fl-artifact').value; }));
+      return norOnlySource(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }));
     }
     function selectFirmwareOnly(artifact) {
       if (flow === 'fast') applyFlow('normal');
@@ -540,7 +526,7 @@
     }
     function partitionOptions(storage, partition) {
       var choices = [];
-      var seen = Object.create(null), source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+      var seen = Object.create(null), source = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
       function add(item, mapped) {
         var key = item.id || item.artifact_id;
         if (!key || seen[key]) return;
@@ -562,7 +548,7 @@
       return choices;
     }
     function addSource(artifact, target) {
-      var source = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+      var source = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
       var replacingPartition = target || partitionView.chosen().length;
       artifacts = artifacts.filter(function (item) { return item.id !== artifact.id; }).concat([artifact]);
       selectPayloadMode(artifact);
@@ -573,7 +559,7 @@
         sourceCatalogue=null;sourceInspection=null;sourceAnalysedId='';
         if (workspaceSelection()) inspection=task.flash.inspection;
       }
-      artifactOptions($('fl-artifact'), anchor); renderPartitions();
+      imageInputs.setArtifacts(artifacts, anchor); renderPartitions();
       partitionView.assign(artifact.id, packageFile(artifact), target);
       if (artifact.firmware) artifacts = artifacts.filter(function (item) { return item.id !== artifact.firmware.id; }).concat([artifact.firmware]);
       renderFirmwareOptions(artifact.firmware ? artifact.firmware.id : source && source.id !== anchor ? '' : undefined);
@@ -684,20 +670,14 @@
       manualDisks.setAttribute('aria-expanded', board?.fastManualDisks ? 'true' : 'false');
       setMessage('fl-fast-manual-disks', board?.fastManualDisks ? '收起手动槽位' : '手动指定槽位');
       renderPreparation();
-      var primary = artifacts.find(function(item){return item.id===$('fl-artifact').value;});
+      var primary = artifacts.find(function(item){return item.id===imageInputs.artifactId;});
       var chip = (capabilities && capabilities.chip) || (board && board.chip);
       var selectedFirmware = $('fl-mode').value === 'full' && firmwareInputs.choice;
-      var mismatched = artifacts.filter(function (item) {
-        if ((chip !== 'k1' && chip !== 'k3') || (item !== primary && item.id !== selectedFirmware)) return false;
-        var job = imagePreparations[item.id], families = job && job.result && job.result.preparation && job.result.preparation.chip_families;
-        if (families && families.length) return !families.includes(chip);
-        var declared = /^Debian-[0-9]+-[a-z0-9]+-(K[13])(?:-v[a-z0-9.]+)?(?:-[0-9]{8,14})?\.(?:tar\.gz|tgz|zip)$/i.exec(item.name);
-        return declared && declared[1].toLowerCase() !== chip;
-      });
-      var chipWarning = $('fl-chip-warning');
-      chipWarning.hidden = !mismatched.length;
-      chipWarning.textContent = mismatched.length ? translate('设备型号') + ' ' + chip.toUpperCase() + ' · '
-        + translate('请更换型号不匹配的镜像') + '：' + mismatched.map(function (item) { return item.name; }).join('、') : '';
+      var compatible = imageInputs.showCompatibility(chip, artifacts
+        .filter(function (item) { return item === primary || item.id === selectedFirmware; })
+        .map(function (item) {
+          return {name:item.name, families:imagePreparations[item.id]?.result?.preparation?.chip_families};
+        }));
       var onlyNOR = norOnlySource(primary), companion = artifacts.find(function (item) { return item.id === selectedFirmware; });
       var ecSource = companion || primary, firmwarePreparation = imagePreparations[firmwareInputs.choice];
       var unsupportedK1NOR = firmwareInputs.show({flow:flow, mode:$('fl-mode').value, primary:primary, packaged:!!packageFile(primary),
@@ -706,8 +686,6 @@
         workspace:!!workspace, observing:!!board?.observingTask, pickingImage:!!pickingImage, retryLocked:!!(busy || uploading || active),
         preparation:firmwarePreparation, cancelling:!!cancellingImage(firmwarePreparation), companionNor:!!norOnlySource(companion),
         ecSource:ecSource?.id, ec:imagePreparations[ecSource?.id]?.result?.preparation?.ec});
-      $('fl-workspace').hidden = !$('fl-artifact').value;
-      $('fl-workspace').disabled = busy || preparingBoard || uploading || !!active || !options.openImageWorkspace || !(primary && /\.directory$/i.test(primary.name)) && (!capabilities || capabilities.image_preparation_supported) && !(selectedPreparation() && selectedPreparation().state === 'completed');
       renderCurrentNOR();
       eeprom.showBoot();
       $('fl-task-details').hidden = !task;
@@ -724,13 +702,10 @@
       setMessage('fl-read-nor', fastRead ? '读取设备存储与系统版本'
         : capabilities?.storage_inventory_supported && !readNORWorkspace ? '读取设备存储' : '读取并备份 NOR');
       setMessage('fl-storage-summary', fastRead ? '板上分区与系统版本' : '板上已有内容与备份');
-      var deleteVisible = !!$('fl-artifact').value;
+      var deleteVisible = !!imageInputs.artifactId;
       var deleteLocked = imageDelete.show({board:board, sequence:sequence, visible:deleteVisible, artifact:primary,
         locked:busy || preparingBoard || uploading || submissionUnknown || !!active || !!board?.observingTask || !board});
       if (selecting) uploadAvailable = true;
-      ['fl-mode', 'fl-artifact'].forEach(function (name) {
-        $(name).disabled = busy || preparingBoard || submissionUnknown || !!active;
-      });
       $('fl-mode').disabled = busy || preparingBoard || submissionUnknown || !!active && !workspace || !workspace && !!preparable && !(capabilities.modes || []).includes('full');
       if (k1NorOnly) $('fl-mode').disabled = true;
       selectors.lockDestination(!!(busy || submissionUnknown || (workspace ? uploading : preparingBoard || active)));
@@ -744,6 +719,10 @@
         uploading:uploading, retry:downloadRetry, downloading:!!downloadTask && ['queued', 'running'].includes(downloadTask.state),
         cancelPending:!!cancellingDownload && same(cancellingDownload.board, cancellingDownload.seq) && downloadTask?.id === cancellingDownload.id,
         clearable:deleteVisible, clearLocked:deleteLocked,
+        artifactLocked:busy || preparingBoard || submissionUnknown || !!active,
+        workspaceVisible:!!primary, workspaceLocked:busy || preparingBoard || uploading || !!active || !options.openImageWorkspace
+          || !(primary && /\.directory$/i.test(primary.name)) && (!capabilities || capabilities.image_preparation_supported)
+            && selectedPreparation()?.state !== 'completed',
         verifyLocked:!!k1NorOnly || busy || submissionUnknown || (selecting ? uploading : preparingBoard || !!active),
         resetLocked:busy || preparingBoard || uploading || submissionUnknown || !!preparedStream(task, board) || !!active && !selecting
           || (capabilities ? !capabilities.reset_after_supported : !!active),
@@ -796,17 +775,17 @@
         fallback:!!streamLayoutFallback(), builtinLayout:!!canUseStreamBuiltinLayout(),
         fastReady:!!(fast || canResolve) && fastSourceView.ready && (!fastSourceView.system || !!$('fl-fast-storage').value),
         fastPrepare:capabilities?.stream_prepare_only === true && !task, fastPrepared:!!preparedStream(task, board),
-        ramReady:!!(canResolve || capabilities?.ram_boot_supported) && !!ramSource(primary) && !mismatched.length,
+        ramReady:!!(canResolve || capabilities?.ram_boot_supported) && !!ramSource(primary) && compatible,
         ramReason:capabilities?.ram_boot_reason || '', previewPending:!!previewRequestId && busy,
         hidePlan:!!(targetMissing || canReadPartitions || readingStorage),
         planReady:!targetMissing && !unsupportedK1NOR && !missingDisk && !board?.observingTask
-          && !!(available || preparable || canResolve) && !!$('fl-artifact').value && readyImage && !mismatched.length
+          && !!(available || preparable || canResolve) && !!imageInputs.artifactId && readyImage && compatible
           && !(nor && $('fl-mode').value === 'partitions' && !active),
         hasImage:!!primary, preparable:!!preparable, fullMode:fullMode, unsupportedK1NOR:!!unsupportedK1NOR,
         missingDisk:missingDisk || '', systemPlan:!!(plan && systemPlan(plan)), prepareOnly:!!prepareOnly(plan),
         nor:!!nor, chooseDisk:chooseDisk, needsCatalogue:!!(workspace && packageFile(primary) && !sourceCatalogue),
         packageReview:!!(workspace && sourceCatalogue && fullMode || fullConfirmation() && systemPlan(task.flash.prepared_plan)),
-        selectionReady:readyImage && !mismatched.length && !chooseDisk,
+        selectionReady:readyImage && compatible && !chooseDisk,
         reviewedSelection:selectionPlan, reviewAvailable:review.available(),
         previewInSelection:!!(selecting && previewProgress?.active), norBackupSupported:!!capabilities?.nor_workspace_supported
       });
@@ -970,11 +949,11 @@
       try { if (global.sessionStorage) global.sessionStorage.removeItem('decklab-flash-image'); } catch (_) {}
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = ''; payloadCandidates = [];
       inspection = task && task.flash && task.flash.inspection || null;
-      artifactOptions($('fl-artifact')); renderFirmwareOptions('');
+      imageInputs.setArtifacts(artifacts); renderFirmwareOptions('');
       renderPartitions(); invalidatePlan();
     }
     function beginImageDelete(artifact) {
-      if (!$('flash-dialog').open || $('fl-artifact').value !== artifact.id) return null;
+      if (!$('flash-dialog').open || imageInputs.artifactId !== artifact.id) return null;
       var selected = board, seq = sequence, payload = Object.assign(scope(selected), {id:artifact.id});
       if (typeof artifact.serial === 'string') payload.serial = artifact.serial;
       invalidatePlan(); busy = true; updateControls();
@@ -986,13 +965,8 @@
           if (!artifacts.some(function (item) { return item.id === artifact.id; })) return;
           artifacts = artifacts.filter(function (item) { return item.id !== artifact.id; });
           if (capabilities) capabilities.artifacts = artifacts.slice();
-          var source = $('fl-artifact');
-          if (source.value === artifact.id) {
-            clearSource();
-          } else {
-            Array.from(source.options).find(function (option) { return option.value === artifact.id; })?.remove();
-            updateControls();
-          }
+          if (imageInputs.artifactId === artifact.id) clearSource();
+          else { imageInputs.setArtifacts(artifacts, imageInputs.artifactId); updateControls(); }
         },
         finish:function () { if (same(selected, seq)) { busy = false; updateControls(); } }
       };
@@ -1023,7 +997,7 @@
       imageInputs.applyWrite(writeOptions.verify, capabilities.reset_after_supported === true && writeOptions.reset_after);
       var saved = rememberedImage;
       artifacts = (capabilities.artifacts || []).slice();
-      artifactOptions($('fl-artifact'), saved && saved.id);
+      imageInputs.setArtifacts(artifacts, saved && saved.id);
       renderFirmwareOptions(saved && saved.firmware);
       var retainedFirmware = artifacts.find(function (item) { return item.id === firmwareInputs.choice; });
       if (retainedFirmware) prepareSource(retainedFirmware);
@@ -1032,10 +1006,10 @@
       var modes = preparationPending() ? capabilities.modes || ['partitions'] : capabilities.modes || ['full', 'partitions'];
       Array.from($('fl-mode').children).forEach(function (option) { option.disabled = modes.indexOf(option.value) < 0; });
       $('fl-mode').value = saved && modes.includes(saved.mode) ? saved.mode : modes.indexOf('full') >= 0 ? 'full' : modes[0] || 'full';
-      if (saved && $('fl-artifact').value === saved.id) {
+      if (saved && imageInputs.artifactId === saved.id) {
         firmwareInputs.restoreLoader(saved.loader_source || '');
       }
-      var retainedSource = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+      var retainedSource = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
       if (retainedSource) prepareSource(retainedSource);
       $('fl-storage-details').open = $('fl-mode').value === 'partitions';
       status(capabilities.supported === false && !preparationPending() ? capabilityReason()
@@ -1619,7 +1593,7 @@
       setProgress('checking-upload', 0, 0, true); status('正在核对镜像和现场布局…');
       try {
         var payload = Object.assign(scope(selected), {
-          artifact_id: $('fl-artifact').value, mode: $('fl-mode').value, selections: chosen,
+          artifact_id: imageInputs.artifactId, mode: $('fl-mode').value, selections: chosen,
           binding_revision: capabilities.binding_revision, verify: $('fl-verify').value,
           reset_after: !!(capabilities && capabilities.reset_after_supported && $('fl-reset-after').checked) });
         if (payload.mode === 'full' && !currentNOROnly() && selectors.destination()) payload.target_storage = selectors.destination();
@@ -1727,7 +1701,7 @@
             ? '新刷写请先重新检测设备。' : ''));
       updateControls();
       if (workspaceSelection() && !busy && !uploading && !sourceCatalogue && sourceAnalysedId !== sourceIdentity() && imageReady()
-          && packageFile(artifacts.find(function (item) { return item.id === $('fl-artifact').value; }))) { inspectSource(); }
+          && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) { inspectSource(); }
     }
     function missingFlashTarget(current) {
       return (current.error || '').endsWith(': target-not-found');
@@ -2050,11 +2024,11 @@
     }
     async function startRamBoot() {
       if (!board || $('fl-ram-boot').disabled) return;
-      var artifactId = $('fl-artifact').value;
+      var artifactId = imageInputs.artifactId;
       if (pageBoard && !hasDownloadTarget()
           && !await prepareDevice('ram', '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再从所选镜像内存启动。')) return;
       if (!capabilities || !capabilities.ram_boot_supported || $('fl-ram-boot').disabled
-          || artifactId !== $('fl-artifact').value) {
+          || artifactId !== imageInputs.artifactId) {
         status(ramImageStatus(), true); return;
       }
       var selected = board, seq = sequence;
@@ -2162,7 +2136,7 @@
     }
     async function submitSelection(previewOnly) {
       if (busy || uploading || submissionUnknown || !task || !awaitingSelection(task) || !inspection) return;
-      if (workspaceSelection() && !sourceCatalogue && packageFile(artifacts.find(function (item) { return item.id === $('fl-artifact').value; }))) {
+      if (workspaceSelection() && !sourceCatalogue && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) {
         var selectedBoard = board, seq = sequence, taskId = task.id;
         await inspectSource();
         if (!same(selectedBoard, seq) || !workspaceSelection() || task.id !== taskId || !sourceCatalogue) return;
@@ -2184,7 +2158,7 @@
             payload.reset_after = !!(capabilities && capabilities.reset_after_supported && $('fl-reset-after').checked);
           payload.verify = $('fl-verify').value;
           if (workspaceSelection() && sourceCatalogue) {
-            payload.artifact_id = $('fl-artifact').value; payload.mode = $('fl-mode').value; payload.verify = $('fl-verify').value;
+            payload.artifact_id = imageInputs.artifactId; payload.mode = $('fl-mode').value; payload.verify = $('fl-verify').value;
             Object.assign(payload, firmwareInputs.intent(payload.mode));
             var disk = currentNOROnly() || !sourceInspection?.storages.some(item => item.physical_device)
               ? '' : selectors.destination();
@@ -2378,7 +2352,7 @@
         }
       } catch (error) {
         if (same(selected, seq)) {
-          artifactOptions($('fl-artifact'), $('fl-artifact').value);
+          imageInputs.setArtifacts(artifacts, imageInputs.artifactId);
           status(operation.controller.signal.aborted ? (operation.cleanupFailed
             ? '已取消上传，控制机尚未确认清理暂存文件。' : '已取消上传。') : error.message);
         }
@@ -2386,7 +2360,7 @@
       finally { if (same(selected, seq)) {
         imageUpload = null; input.value = ''; busy = false; uploading = false; updateControls();
         if (!operation.controller.signal.aborted && !task && canAutoReadStorage()) await readNOR();
-        else if (!operation.controller.signal.aborted && !companion && files.length === 1 && workspaceSelection() && packageFile(artifacts.find(function (item) { return item.id === $('fl-artifact').value; }))) {
+        else if (!operation.controller.signal.aborted && !companion && files.length === 1 && workspaceSelection() && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) {
           $('fl-mode').value='full'; await inspectSource();
         }
       } }
@@ -2473,14 +2447,14 @@
         return;
       }
       if (!selected.key && !selected.serial && !selected.target_id && !detect) {
-        artifactOptions($('fl-artifact')); renderFirmwareOptions('');
+        imageInputs.setArtifacts(artifacts); renderFirmwareOptions('');
         status('请选择下载模式设备。');
         updateControls(); resumeDownload(selected, seq);
         var saved = rememberedImage;
         if (saved) {
           try {
             var library = await client.request('/api/image-library');
-            if (!same(selected, seq) || uploading || $('fl-artifact').value) return;
+            if (!same(selected, seq) || uploading || imageInputs.artifactId) return;
             var main = library.artifacts.find(function (item) { return item.id === saved.id; });
             if (main) {
               main.firmware = library.artifacts.find(function (item) { return item.id === saved.firmware; });
@@ -2489,7 +2463,7 @@
               if (saved.firmware && saved.firmware.startsWith('table:')) { rememberedImage = saved; renderFirmwareOptions(saved.firmware); }
               status(flow === 'ram' ? ramImageStatus() : imageWaitingForBoard());
             }
-          } catch (error) { if (same(selected, seq) && !$('fl-artifact').value) status(error.message, true); }
+          } catch (error) { if (same(selected, seq) && !imageInputs.artifactId) status(error.message, true); }
         }
         return;
       }
@@ -2518,7 +2492,7 @@
       } catch (error) { if (same(selected, seq)) status(error.message); }
     }
     function setFirmware(firmware) {
-      var main = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+      var main = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
       if (!main || firmware && (!firmwareInputs.accepts(firmware.name) || firmware.id === main.id))
         throw new Error(translate('请选择与主镜像不同的固件包。'));
       if (firmware) {
@@ -2531,10 +2505,10 @@
       updateControls();
     }
     function firmwarePickScope() {
-      var selected = board, seq = sequence, mainId = $('fl-artifact').value, generation = board?.target_generation || board?.generation;
+      var selected = board, seq = sequence, mainId = imageInputs.artifactId, generation = board?.target_generation || board?.generation;
       return {primary:mainId, serial:board?.serial || '', current:function () {
         return same(selected, seq) && generation === (board?.target_generation || board?.generation)
-          && mainId === $('fl-artifact').value && flow === 'normal' && $('fl-mode').value === 'full'
+          && mainId === imageInputs.artifactId && flow === 'normal' && $('fl-mode').value === 'full'
           && !(task && ['queued','running'].includes(task.state) && !workspaceSelection() && !isStorageRead(task));
       }};
     }
@@ -2542,7 +2516,7 @@
       if (!options.openImageWorkspace) return;
       var selected=board,seq=sequence,firmware=artifacts.find(function(item){return item.id===firmwareInputs.choice;});
       var session=workspaceSession, entry=pageBoard, currentTask=task?.id;
-      options.openImageWorkspace(empty ? null : artifacts.find(function(item){return item.id===$('fl-artifact').value;}),function(artifact){
+      options.openImageWorkspace(empty ? null : artifacts.find(function(item){return item.id===imageInputs.artifactId;}),function(artifact){
         // Importing selects a host-side image. USB discovery can replace the
         // provisional target while the same workspace is waiting for its board.
         var sameWorkspace = $('flash-dialog').open && workspaceSession === session && pageBoard === entry
@@ -2552,7 +2526,6 @@
         if (firmware) artifact.firmware=firmware; addSource(artifact);
       }, {archiveOnly:flow === 'ram'});
     }
-    $('fl-workspace').addEventListener('click',function(){openWorkspace(false);});
     $('fl-read-nor').addEventListener('click', function () {
       if ($('fl-read-nor').disabled) return;
       if (flow === 'fast') return fastReadStorage(true);
@@ -2626,10 +2599,10 @@
       }
     }
     $('fl-mode').addEventListener('change', changeMode);
-    $('fl-artifact').addEventListener('change', function () {
-      var selected = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+    function selectArtifact(id) {
+      var selected = artifacts.find(function (item) { return item.id === id; });
       if (selected) addSource(selected); else { renderPartitions(); invalidatePlan(); }
-    });
+    }
     function changeWriteOption(verify) {
       if (verify) writeOptions.verify = $('fl-verify').value;
       else writeOptions.reset_after = $('fl-reset-after').checked;
@@ -2647,9 +2620,9 @@
       $('fl-image-transfer-text').textContent = '正在取消上传…';
     });
     // Disk changes explicitly request inspection. Polls must not replay a failed inspection.
-    function sourceIdentity() { return [task && task.id, $('fl-artifact').value, firmwareInputs.choice, $('fl-mode').value, $('fl-verify').value, firmwareInputs.ecChecked].join('/'); }
+    function sourceIdentity() { return [task && task.id, imageInputs.artifactId, firmwareInputs.choice, $('fl-mode').value, $('fl-verify').value, firmwareInputs.ecChecked].join('/'); }
     async function inspectSource() {
-      var artifact = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
+      var artifact = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
       if (!workspaceSelection() || busy || uploading || !packageFile(artifact) || !imageReady()) return;
       sourceAnalysedId = sourceIdentity();
       var selected = board, seq = sequence, current = task, artifactId = artifact.id;
@@ -2680,7 +2653,7 @@
         Object.assign(payload, firmwareInputs.intent(payload.mode));
         var result = await client.request('/api/flash-selection', payload);
         if (!same(selected, seq) || !workspaceSelection() || task.id !== current.id
-            || $('fl-artifact').value !== artifactId || targetStorage && selectors.destination() !== targetStorage) return;
+            || imageInputs.artifactId !== artifactId || targetStorage && selectors.destination() !== targetStorage) return;
         if (!result.inspection || !Array.isArray(result.inspection.storages) || !result.plan)
           throw new Error('镜像目标布局响应不完整');
         sourceCatalogue = Object.assign({}, result.plan, {requestedStorage: targetStorage}); sourceInspection = result.inspection; inspection = result.inspection;

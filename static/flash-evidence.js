@@ -2177,6 +2177,9 @@
             onClick: () => { if (view.clearable && !view.clearLocked)
                 options.clear(); } }, tr('清除选择')));
     }
+    function ImageOptions({ artifacts, format }) {
+        return h(Fragment, null, h('option', { value: '' }, tr('选择已准备镜像')), [...artifacts].map(([id, artifact]) => h('option', { key: id, value: id, 'data-i18n-ignore': '' }, artifact.name + ' · ' + format(artifact.size))));
+    }
     const verifyChoices = { none: '关闭', 'if-supported': '能力支持时校验', required: '必须通过' };
     function WriteOptions({ view, options }) {
         return h(Fragment, null, h('label', null, tr('回读校验') + ' ', h('select', { id: 'fl-verify', disabled: view.verifyLocked, title: tr(view.verifyTitle),
@@ -2188,12 +2191,51 @@
     function mountImageInputs(options) {
         const $ = options.byId, menu = $('fl-local').parentNode, panel = $('fl-url-panel');
         const summary = $('fl-source-summary').parentNode, confirmation = $('fl-confirm-options');
+        const artifact = $('fl-artifact'), warning = $('fl-chip-warning');
+        const original = $('fl-workspace'), workspace = document.createElement('span');
+        workspace.style.display = 'contents';
+        original.parentNode.insertBefore(workspace, original);
+        original.remove();
         const field = (id) => $(id);
         let urlOpen = !panel.hidden;
+        let selected = '';
+        let choices = new Map();
         let view = { flow: 'normal', sourceLocked: true, directoryLocked: true, uploading: false, retry: false, downloading: false,
-            cancelPending: false, clearable: false, clearLocked: true, verifyLocked: true, resetLocked: true, requiredSupported: true, verifyTitle: '' };
+            cancelPending: false, clearable: false, clearLocked: true, verifyLocked: true, resetLocked: true, requiredSupported: true, verifyTitle: '',
+            artifactLocked: true, workspaceVisible: false, workspaceLocked: true };
         for (const host of [menu, panel, summary, confirmation])
             host.textContent = '';
+        artifact.textContent = '';
+        // Keep the existing native field for installed page shells and their integration hooks.
+        // The typed selection is the source of the image bound to the preview and its receipts.
+        artifact.addEventListener('change', () => {
+            selected = choices.has(artifact.value) ? artifact.value : '';
+            artifact.value = selected;
+            options.select(selected);
+        });
+        function setArtifacts(available, preferred = '') {
+            choices = new Map();
+            for (const item of available) {
+                const id = item?.id || item?.artifact_id;
+                if (id && !choices.has(id))
+                    choices.set(id, item);
+            }
+            selected = choices.has(preferred) ? preferred : '';
+            render(h(ImageOptions, { artifacts: choices, format: options.format }), artifact);
+            artifact.value = selected;
+        }
+        function showCompatibility(chip, items) {
+            const mismatched = chip === 'k1' || chip === 'k3' ? items.filter(item => {
+                if (item.families?.length)
+                    return !item.families.includes(chip);
+                const declared = /^Debian-[0-9]+-[a-z0-9]+-(K[13])(?:-v[a-z0-9.]+)?(?:-[0-9]{8,14})?\.(?:tar\.gz|tgz|zip)$/i.exec(item.name);
+                return declared && declared[1].toLowerCase() !== chip;
+            }) : [];
+            warning.hidden = !mismatched.length;
+            render(mismatched.length ? h('span', { 'data-i18n-ignore': '' }, tr('设备型号') + ' ' + chip?.toUpperCase() + ' · '
+                + tr('请更换型号不匹配的镜像') + '：' + mismatched.map(item => item.name).join('、')) : null, warning);
+            return !mismatched.length;
+        }
         function paintMenu() {
             panel.hidden = !urlOpen;
             render(h(SourceMenu, { view, options, urlOpen, toggle: () => {
@@ -2209,7 +2251,12 @@
             render(h(DownloadFields, { view, options }), panel);
             render(h(SourceSelection, { view, options }), summary);
             render(h(WriteOptions, { view, options }), confirmation);
+            artifact.disabled = view.artifactLocked;
+            render(h('button', { id: 'fl-workspace', type: 'button', hidden: !view.workspaceVisible, disabled: view.workspaceLocked,
+                onClick: () => { if (view.workspaceVisible && !view.workspaceLocked)
+                    options.openWorkspace(); } }, tr('打开工作目录')), workspace);
         }
+        setArtifacts([]);
         show(view);
         function reset() {
             field('fl-files').value = '';
@@ -2235,7 +2282,8 @@
             if (resetAfter !== undefined)
                 field('fl-reset-after').checked = resetAfter;
         }
-        return { show, reset, downloadDraft, restoreDownload, applyWrite, showConfirmation: (visible) => { confirmation.hidden = !visible; } };
+        return { show, reset, downloadDraft, restoreDownload, applyWrite, setArtifacts, showCompatibility,
+            get artifactId() { return selected; }, showConfirmation: (visible) => { confirmation.hidden = !visible; } };
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountImageInputs });
 })(window);

@@ -69,6 +69,7 @@ function harness(storage, controls = {}, now = Date.now) {
   const get = id => { if (!elements.has(id)) elements.set(id, make('div')); return elements.get(id); };
   const sources = make('div'), summary = make('div');
   sources.appendChild(get('fl-local')); summary.appendChild(get('fl-source-summary'));
+  get('fl-image-tools').appendChild(get('fl-workspace'));
   get('fl-url-panel').hidden = true;
   const identity = make('div');
   for (const name of ['name', 'identity', 'link']) identity.appendChild(get('fl-board-' + name));

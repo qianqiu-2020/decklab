@@ -3,6 +3,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const cache = [
+  {id:'cached-k1-fixture',name:'Debian-13-GNOME-K1-v1.zip',size:65536,state:'ready'},
+  {id:'cached-k3-fixture',name:'Debian-13-GNOME-K3-v1.zip',size:65536,state:'ready'},
+];
+
 function fixture() {
   const targets = ['a','b'].map((suffix,index) => ({target_id:'usb-'+suffix,target_generation:'attachment-'+suffix,
     label:'Fixture '+suffix,chip:'k3',mode:'loader',present:true,usb:{port_path:[1,index+2]},stream_flash_extended:true}));
@@ -14,7 +19,7 @@ function fixture() {
       if (route==='/api/flash-discover') json({available:true,targets});
       else if (route==='/api/tasks') json({tasks:[]});
       else if (route==='/api/flash-events') json({events:[],next_after:0});
-      else if (route==='/api/image-library') json({tasks:[],artifacts:[]});
+      else if (route==='/api/image-library') json({tasks:[],artifacts:cache});
       else if (route==='/api/image-catalog') json({entries:[]});
       else if (route==='/api/task') {
         const task=tasks.get(url.searchParams.get('id'));
@@ -41,7 +46,7 @@ function fixture() {
       if (route==='/api/flash-target') {
         probes.push(body);
         const reply=()=>json({target,capabilities:{supported:true,chip:'k3',binding_revision:7,can_upload:true,
-          target_id:target.target_id,target_generation:target.target_generation,modes:['full','partitions'],artifacts:[],storages:[],
+          target_id:target.target_id,target_generation:target.target_generation,modes:['full','partitions'],artifacts:cache,storages:[],
           ram_boot_supported:true,stream_flash_supported:true,stream_flash_extended:true,
           nor_workspace_supported:supports,storage_inventory_supported:supports,readback_supported:supports,reset_after_supported:supports}});
         if (nextProbe?.id===target.target_id) {nextProbe.release=reply;nextProbe=null;}
@@ -120,6 +125,16 @@ async function run({evaluate,rpc,out,mock,posts}) {
       await wait('!'+el('fl-url-panel')+'.hidden && document.activeElement==='+el('fl-url'),'URL toggle transfers focus');
     }
   }
+  async function cachedImage(image) {
+    await click('fl-cache');
+    const name = JSON.stringify(image.name);
+    const use = `[...document.querySelectorAll('#is-list .is-row')]
+      .find(row=>row.querySelector('strong')?.textContent===${name})?.querySelector('button')`;
+    await wait('(' + use + ')?.textContent === "使用"', 'choose the downloaded image ' + image.id);
+    await evaluate('(' + use + ').click()');
+    await wait(el('fl-source-summary') + '.textContent.includes(' + name + ')', 'bound image source');
+    assert.equal(await evaluate(el('fl-artifact') + '.value'), image.id);
+  }
   async function filePicker(multiple,accept) {
     const v=await options();assert.equal(v.multiple,multiple);assert.equal(v.accept,accept);
     await evaluate(`window.__fileInputClicks=0;${el('fl-files')}.addEventListener('click',e=>{
@@ -139,6 +154,17 @@ async function run({evaluate,rpc,out,mock,posts}) {
     if (source) assert.equal(await evaluate(el('is-source')+'.value'),source);
     await click('is-close');
   }
+  await evaluate(`window.cachedSelect=${el('fl-artifact')};window.cachedOption=${el('fl-artifact')}.options[1];`);
+  await cachedImage(cache[0]);
+  assert.ok(await evaluate('!' + el('fl-chip-warning') + '.hidden && ' + el('fl-plan') + '.disabled'));
+  assert.match(await evaluate(el('fl-chip-warning') + '.textContent'), /K3.*Debian-13-GNOME-K1/);
+  await frame('00-incompatible-image');
+  await cachedImage(cache[1]);
+  assert.ok(await evaluate(el('fl-chip-warning') + '.hidden && !' + el('fl-plan') + '.disabled'));
+  assert.deepEqual(await evaluate(`[window.cachedSelect===${el('fl-artifact')},window.cachedOption.isConnected,
+    ${el('fl-workspace')}.hidden,${el('fl-workspace')}.disabled]`), [true,true,false,false]);
+  await click('fl-source-clear');
+  assert.deepEqual(await evaluate(`[${el('fl-artifact')}.value,${el('fl-workspace')}.hidden,${el('fl-plan')}.disabled]`), ['',true,true]);
   await toggleMore();await click('fl-directory');
   await wait(el('image-workspace-dialog')+'.open');
   await until(()=>mock.directories.length===1,'opening control-host import reads the directory listing');
@@ -227,6 +253,6 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await frame('05-fast-options-after-old-receipt');
   assert.deepEqual(posts,[]);
   persist({passed:true});
-  console.log('Image source inputs, download events, preserved drafts and scoped write options passed.');
+  console.log('Image binding, model mismatch, source inputs, download events, preserved drafts and scoped write options passed.');
 }
 module.exports={fixture,run};

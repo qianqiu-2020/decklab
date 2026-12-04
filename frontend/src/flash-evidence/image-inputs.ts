@@ -5,15 +5,19 @@
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   type Mode = 'normal' | 'fast' | 'ram';
   type Verify = 'none' | 'if-supported' | 'required';
+  interface Artifact {id?: string; artifact_id?: string; name: string; size?: number}
+  interface ImageModel {name: string; families?: string[]}
   interface Options {
     byId(id: string): HTMLElement; upload(input: HTMLInputElement): void; store(local: boolean): void;
     directory(): void; download(automatic: boolean): void; cancelDownload(): void; clear(): void;
-    writeOption(verify: boolean): void;
+    writeOption(verify: boolean): void; format(size?: number): string;
+    select(artifactId: string): void; openWorkspace(): void;
   }
   interface View {
     flow: Mode; source?: string; sourceLocked: boolean; directoryLocked: boolean; uploading: boolean;
     retry: boolean; downloading: boolean; cancelPending: boolean; clearable: boolean; clearLocked: boolean;
     verifyLocked: boolean; resetLocked: boolean; requiredSupported: boolean; verifyTitle: string;
+    artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
   }
   interface Props {view: View; options: Options}
   function SourceMenu({view, options, urlOpen, toggle}: Props & {urlOpen: boolean; toggle(): void}) {
@@ -64,6 +68,11 @@
       h('button', {id:'fl-source-clear', type:'button', hidden:!view.clearable, disabled:view.clearLocked,
         onClick:() => { if (view.clearable && !view.clearLocked) options.clear(); }}, tr('清除选择')));
   }
+  function ImageOptions({artifacts, format}: {artifacts: Map<string, Artifact>; format: Options['format']}) {
+    return h(Fragment, null, h('option', {value:''}, tr('选择已准备镜像')),
+      [...artifacts].map(([id, artifact]) =>
+        h('option', {key:id, value:id, 'data-i18n-ignore':''}, artifact.name + ' · ' + format(artifact.size))));
+  }
   const verifyChoices: Record<Verify, string> = {none:'关闭', 'if-supported':'能力支持时校验', required:'必须通过'};
   function WriteOptions({view, options}: Props) {
     return h(Fragment, null,
@@ -76,11 +85,48 @@
   function mountImageInputs(options: Options) {
     const $ = options.byId, menu = $('fl-local').parentNode as HTMLElement, panel = $('fl-url-panel');
     const summary = $('fl-source-summary').parentNode as HTMLElement, confirmation = $('fl-confirm-options');
+    const artifact = $('fl-artifact') as HTMLSelectElement, warning = $('fl-chip-warning');
+    const original = $('fl-workspace'), workspace = document.createElement('span');
+    workspace.style.display = 'contents';
+    original.parentNode!.insertBefore(workspace, original);
+    original.remove();
     const field = (id: string) => $(id) as HTMLInputElement;
     let urlOpen = !panel.hidden;
+    let selected = '';
+    let choices = new Map<string, Artifact>();
     let view: View = {flow:'normal', sourceLocked:true, directoryLocked:true, uploading:false, retry:false, downloading:false,
-      cancelPending:false, clearable:false, clearLocked:true, verifyLocked:true, resetLocked:true, requiredSupported:true, verifyTitle:''};
+      cancelPending:false, clearable:false, clearLocked:true, verifyLocked:true, resetLocked:true, requiredSupported:true, verifyTitle:'',
+      artifactLocked:true, workspaceVisible:false, workspaceLocked:true};
     for (const host of [menu, panel, summary, confirmation]) host.textContent = '';
+    artifact.textContent = '';
+    // Keep the existing native field for installed page shells and their integration hooks.
+    // The typed selection is the source of the image bound to the preview and its receipts.
+    artifact.addEventListener('change', () => {
+      selected = choices.has(artifact.value) ? artifact.value : '';
+      artifact.value = selected;
+      options.select(selected);
+    });
+    function setArtifacts(available: Artifact[], preferred = '') {
+      choices = new Map();
+      for (const item of available) {
+        const id = item?.id || item?.artifact_id;
+        if (id && !choices.has(id)) choices.set(id, item);
+      }
+      selected = choices.has(preferred) ? preferred : '';
+      render(h(ImageOptions, {artifacts:choices, format:options.format}), artifact);
+      artifact.value = selected;
+    }
+    function showCompatibility(chip: string | undefined, items: ImageModel[]) {
+      const mismatched = chip === 'k1' || chip === 'k3' ? items.filter(item => {
+        if (item.families?.length) return !item.families.includes(chip);
+        const declared = /^Debian-[0-9]+-[a-z0-9]+-(K[13])(?:-v[a-z0-9.]+)?(?:-[0-9]{8,14})?\.(?:tar\.gz|tgz|zip)$/i.exec(item.name);
+        return declared && declared[1].toLowerCase() !== chip;
+      }) : [];
+      warning.hidden = !mismatched.length;
+      render(mismatched.length ? h('span', {'data-i18n-ignore':''}, tr('设备型号') + ' ' + chip?.toUpperCase() + ' · '
+        + tr('请更换型号不匹配的镜像') + '：' + mismatched.map(item => item.name).join('、')) : null, warning);
+      return !mismatched.length;
+    }
     function paintMenu() {
       panel.hidden = !urlOpen;
       render(h(SourceMenu, {view, options, urlOpen, toggle:() => {
@@ -94,7 +140,11 @@
       render(h(DownloadFields, {view, options}), panel);
       render(h(SourceSelection, {view, options}), summary);
       render(h(WriteOptions, {view, options}), confirmation);
+      artifact.disabled = view.artifactLocked;
+      render(h('button', {id:'fl-workspace', type:'button', hidden:!view.workspaceVisible, disabled:view.workspaceLocked,
+        onClick:() => { if (view.workspaceVisible && !view.workspaceLocked) options.openWorkspace(); }}, tr('打开工作目录')), workspace);
     }
+    setArtifacts([]);
     show(view);
     function reset() {
       field('fl-files').value = ''; field('fl-url').value = ''; field('fl-url-sha256').value = '';
@@ -113,7 +163,8 @@
       if (verify !== undefined) ($('fl-verify') as HTMLSelectElement).value = verify;
       if (resetAfter !== undefined) field('fl-reset-after').checked = resetAfter;
     }
-    return {show, reset, downloadDraft, restoreDownload, applyWrite, showConfirmation:(visible: boolean) => { confirmation.hidden = !visible; }};
+    return {show, reset, downloadDraft, restoreDownload, applyWrite, setArtifacts, showCompatibility,
+      get artifactId() { return selected; }, showConfirmation:(visible: boolean) => { confirmation.hidden = !visible; }};
   }
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountImageInputs});
 })(window);
