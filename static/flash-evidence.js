@@ -2236,7 +2236,7 @@ const deckLabFlashTargets = (function (browser) {
     const tr = (label) => browser.DeckLabI18n?.translate(label) ?? label;
     const speeds = { 1: 'USB Low Speed · 1.5 Mb/s', 2: 'USB Full Speed · 12 Mb/s',
         3: 'USB 2.0 · 480 Mb/s', 4: 'USB 3.0 · 5 Gb/s', 5: 'USB 3.x · 10 Gb/s', 6: 'USB 3.x · 20 Gb/s' };
-    const speedLabel = (speed) => speed === undefined ? undefined : speeds[speed];
+    const speedLabel = (speed) => speed == null ? undefined : speeds[speed];
     const idOf = (target) => target.target_id || target.id;
     const chipLabel = (chip) => chip && /^(k1|k3)$/i.test(chip) ? chip.toUpperCase() : '';
     function portOf(target) {
@@ -2533,7 +2533,7 @@ const deckLabFlashTargets = (function (browser) {
     function Link({ view }) {
         const initial = view.loaderSpeed == null && view.board?.mode === 'bootrom';
         const speed = view.loaderSpeed ?? view.board?.usb_link_speed;
-        const fast = !initial && !view.ram && speed !== undefined && speed >= 4 && speed <= 6;
+        const fast = !initial && !view.ram && speed != null && speed >= 4 && speed <= 6;
         return h(Fragment, null, h('span', { id: 'fl-usb-speed' }, tr(speedLabel(speed) || 'USB 速率待确认')), h('span', { id: 'fl-usb-fast', hidden: !fast || !linkVisible(view) }, tr('不压缩传输')), h('span', { id: 'fl-usb-hint' }, [initial && 'BootROM', view.pageBoard && portLabel(view.board)].filter(Boolean).join(' · ')));
     }
     function linkVisible(v) { return v.loaderSpeed != null || !!v.board?.target_id && v.board.present !== false; }

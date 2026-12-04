@@ -3,112 +3,85 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'ram' | 'fast';
-  interface ConsoleLink {
-    state?: string; serial?: string; serial_label?: string; usb_serial?: string; usb_label?: string; reason?: string;
-  }
-  interface Target {
-    id?: string; target_id?: string; target_generation?: string; generation?: string;
-    discoveryGeneration?: string; serialIdentity?: string | null;
-    key?: string; connection_id?: string; serial?: string; label?: string; product?: string; present?: boolean; chip?: string; mode?: string;
-    usb?: {port_path?: number[]}; device?: {port_path?: number[]}; usb_location?: string | number; usb_link_speed?: number;
-    console_link?: ConsoleLink;
-    stream_flash_extended?: boolean; eeprom_identity_supported?: boolean; eeprom_identity_write_supported?: boolean;
-    controlled_download_supported?: boolean;
-  }
-  interface Capabilities {
-    target_id?: string; target_generation?: string;
-    chip?: string; supported?: boolean; reason?: string; diagnostic?: string; controlled_download_supported?: boolean;
-    board_serial?: string; stream_flash_extended?: boolean; eeprom_identity_supported?: boolean;
-    reset_after_supported?: boolean; stream_flash_supported?: boolean; nor_workspace_supported?: boolean;
-    modes?: string[]; artifacts?: CapabilityArtifact[];
-  }
-  interface Probe extends Capabilities {target?: Target; capabilities?: Capabilities}
   interface Task {id: string; state: string}
-  interface Artifact {id: string; firmware?: Artifact}
-  interface CapabilityArtifact extends Artifact {name: string}
   interface RememberedImage {id?: string; firmware?: string; mode?: string; loader_source?: string}
   interface View {
-    page: Target | null; flow: Flow; task: Task | null; busy: boolean; preparing: boolean; uncertain: boolean;
+    page: FlashBoard | null; flow: Flow; task: Task | null; busy: boolean; preparing: boolean; uncertain: boolean;
     transferring: boolean; open: boolean;
   }
   interface Options {
     request<T extends object>(path: string, payload?: object): Promise<T>;
-    scope(target: Target): object;
+    scope(target: FlashBoard): object;
     view(): View;
-    current(target: Target, sequence: number): boolean;
-    loadHistory(target: Target, sequence: number, existing?: Task | null, fresh?: boolean): Promise<boolean>;
-    begin(target: Target): number;
+    current(target: FlashBoard, sequence: number): boolean;
+    loadHistory(target: FlashBoard, sequence: number, existing?: Task | null, fresh?: boolean): Promise<boolean>;
+    begin(target: FlashBoard): number;
     release(): void;
-    restorePage(page: Target | null, original?: Target | null): void;
+    restorePage(page: FlashBoard | null, original?: FlashBoard | null): void;
     detachManualPage(): void;
     beginManualChoice(): void;
     clearManualChoice(): void;
     manualAllowed(): boolean;
-    eligible(target: Target, board: Target | null): boolean;
-    linkedSerial(target: Target): string;
-    showCapabilities(capabilities: Capabilities): void;
-    showAttachment(target: Target): void;
+    eligible(target: FlashBoard, board: FlashBoard | null): boolean;
+    linkedSerial(target: FlashBoard): string;
+    showCapabilities(capabilities: FlashCapabilities): void;
+    showAttachment(target: FlashBoard): void;
     discover(): Promise<unknown>;
     paint(): void;
-    readWiring(page: Target): Promise<object | null>;
+    readWiring(page: FlashBoard): Promise<object | null>;
     showWiring(wiring: object | null): void;
     hasTarget(): boolean;
-    showUnselectedImage(target: Target, sequence: number): RememberedImage | null;
+    showUnselectedImage(target: FlashBoard, sequence: number): RememberedImage | null;
     selectedImage(): string;
-    restoreImage(image: Artifact, saved: RememberedImage): void;
+    restoreImage(image: FlashCapabilityArtifact, saved: RememberedImage): void;
     status(message: string, error?: boolean): void;
     translate(message: string): string;
   }
   interface ConnectedView {
-    board: Target | null; page: Target | null; capabilities: Capabilities | null; flow: Flow; sequence: number;
+    board: FlashBoard | null; page: FlashBoard | null; capabilities: FlashCapabilities | null; flow: Flow; sequence: number;
     task: Task | null; busy: boolean; preparing: boolean; uncertain: boolean; transferring: boolean;
     loaderSpeed: number | null; wired: boolean;
-  }
-  interface TargetPickerView {
-    board: Target | null; pageBoard: Target | null; discovered: Target[]; manual: boolean; linked: boolean;
-    chip?: string; loaderSpeed: number | null; ram: boolean; busy: boolean; preparing: boolean;
-    locked: boolean; canDiscover: boolean; offerBinding: boolean; bindLocked: boolean;
   }
   type Verification = 'none' | 'if-supported' | 'required';
   interface ConnectedOptions {
     byId(id: string): HTMLElement;
     view(): ConnectedView;
-    picker(view: TargetPickerView): void;
-    targets: {targets: Target[]; manual: boolean; prefer(id: string): void; update(id: string, details: Partial<Target>): void};
+    picker(view: FlashTargetPickerView): void;
+    targets: {targets: FlashBoard[]; manual: boolean; prefer(id: string): void; update(id: string, details: Partial<FlashBoard>): void};
     canBind?(): boolean;
     preparationPending(): boolean;
     capabilityReason(): string;
     ramStatus(): string;
     writeOptions: {verify: Verification; reset_after: boolean};
     savedImage(): RememberedImage | null;
-    image: {artifactId: string; mode(): string; setArtifacts(items: CapabilityArtifact[], preferred?: string): void;
+    image: {artifactId: string; mode(): string; setArtifacts(items: FlashCapabilityArtifact[], preferred?: string): void;
       applyWrite(verify: Verification, resetAfter: boolean): void; setWriteModes(modes: string[], value: string): void};
     firmware: {choice: string; restoreLoader(source: string): void};
-    setArtifacts(items: CapabilityArtifact[]): void;
+    setArtifacts(items: FlashCapabilityArtifact[]): void;
     showFirmware(selected?: string): void;
-    prepareImage(artifact: CapabilityArtifact): void;
-    resumeDownload(board: Target, sequence: number): void;
+    prepareImage(artifact: FlashCapabilityArtifact): void;
+    resumeDownload(board: FlashBoard, sequence: number): void;
     renderSystem(): void;
     renderPartitions(): void;
     renderStorages(): void;
     clearDestination(): void;
-    replaceBoard(board: Target): number;
+    replaceBoard(board: FlashBoard): number;
     stopPolling(): void;
     clearFastDisks(): void;
     clearPackage(): void;
     clearAttachmentEvidence(): void;
-    restoreFastDisks(board: Target): void;
+    restoreFastDisks(board: FlashBoard): void;
     paint(): void;
     status(message: string, error?: boolean): void;
   }
 
-  const idOf = (target: Target) => target.target_id || target.id;
-  const generationOf = (target: Target) => target.target_generation || target.generation;
+  const idOf = (target: FlashBoard) => target.target_id || target.id;
+  const generationOf = (target: FlashBoard) => target.target_generation || target.generation;
   const active = (task: Task | null) => task?.state === 'queued' || task?.state === 'running';
   const errorText = (error: unknown) => error && typeof error === 'object' && 'message' in error
     ? String(error.message) : String(error);
   const errorStatus = (error: unknown) => error && typeof error === 'object' && 'status' in error ? error.status : undefined;
-  const linkConflicts = (link?: ConsoleLink) => link?.state === 'mismatch' || link?.state === 'ambiguous';
+  const linkConflicts = (link?: FlashConsoleLink | null) => link?.state === 'mismatch' || link?.state === 'ambiguous';
   function connectionChanged(targetId: string, generation: string | undefined, id?: string, received?: string) {
     return !!(id && id !== targetId || generation && received && received !== generation);
   }
@@ -125,7 +98,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
   function createTargetEntry(options: Options) {
     const {translate, status} = options;
 
-    function capabilityReason(capabilities: Capabilities | null) {
+    function capabilityReason(capabilities: FlashCapabilities | null) {
       const reason = capabilities?.reason;
       const message = translate(reason ? reasons[reason] || reason : '此设备尚未配置刷机执行器。');
       return (reason === 'probe-protocol-failed' || reason === 'target-unavailable') && capabilities?.diagnostic
@@ -133,7 +106,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
     }
 
     // A unique UART echo verifies the connection. Only pairing problems need a separate notice.
-    function linkStatus(link?: ConsoleLink) {
+    function linkStatus(link?: FlashConsoleLink | null) {
       const name = (serial?: string, label?: string) => (label ? label + ' · ' : '') + 'SN ' + serial;
       if (link?.state === 'mismatch') {
         status(translate('该 USB 口对应的串口记录为') + ' ' + name(link.serial, link.serial_label) + '，'
@@ -146,10 +119,10 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
       }
     }
 
-    async function select(target?: Target, fresh = false, probed?: Probe | null, manualPage?: Target | null, automatic = false) {
+    async function select(target?: FlashBoard, fresh = false, probed?: FlashTargetProbe | null, manualPage?: FlashBoard | null, automatic = false) {
       const view = options.view(), targetId = target && idOf(target), generation = target && generationOf(target);
       if (!target || !targetId || view.busy || view.transferring || active(view.task)) return;
-      const selected: Target = {target_id:targetId, target_generation:generation, discoveryGeneration:generation,
+      const selected: FlashBoard = {target_id:targetId, target_generation:generation, discoveryGeneration:generation,
         serial:target.serial || '', serialIdentity:view.page && view.page.serial, label:target.label, present:target.present,
         product:target.product, usb:target.usb, chip:target.chip, mode:target.mode, device:target.device,
         usb_location:target.usb_location, console_link:target.console_link, usb_link_speed:target.usb_link_speed,
@@ -162,7 +135,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
         // A running task owns the USB endpoint; avoid a competing capability probe after refresh.
         if (await history() || !current()) return;
         if (selected.present === false) { status('设备未连接，原任务待处理'); return; }
-        const result = probed || await options.request<Probe>('/api/flash-target', options.scope(selected));
+        const result = probed || await options.request<FlashTargetProbe>('/api/flash-target', options.scope(selected));
         if (!current()) return;
         const resolved = result.target || target, resolvedGeneration = generationOf(resolved);
         const capabilities = result.capabilities || result;
@@ -199,7 +172,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
       }
     }
 
-    function choose(target?: Target) {
+    function choose(target?: FlashBoard) {
       const v = options.view();
       if (v.page) {
         if (!target || !options.manualAllowed() || !options.eligible(target, v.page) || v.busy || v.preparing || v.uncertain) return;
@@ -210,14 +183,14 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
       else if (!v.busy && !active(v.task)) options.clearManualChoice();
     }
 
-    async function loadOpened(target: Target, sequence: number, existing?: Task | null, detect = false) {
+    async function loadOpened(target: FlashBoard, sequence: number, existing?: Task | null, detect = false) {
       const current = () => options.current(target, sequence);
       if (target.target_id && existing) { await options.loadHistory(target, sequence, existing); return; }
       if (!target.key && !target.serial && !target.target_id && !detect) {
         const saved = options.showUnselectedImage(target, sequence);
         if (!saved) return;
         try {
-          const library = await options.request<{artifacts: Artifact[]}>('/api/image-library');
+          const library = await options.request<{artifacts: FlashCapabilityArtifact[]}>('/api/image-library');
           if (!current() || options.view().transferring || options.selectedImage()) return;
           const image = library.artifacts.find(item => item.id === saved.id);
           if (image) {
@@ -234,7 +207,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
         return;
       }
       try {
-        const result = await options.request<Probe>('/api/flash-capabilities?key=' + encodeURIComponent(String(target.key)));
+        const result = await options.request<FlashTargetProbe>('/api/flash-capabilities?key=' + encodeURIComponent(String(target.key)));
         const page = options.view().page;
         if (!current() || !page) return;
         const capabilities = result.capabilities || result;
@@ -273,13 +246,13 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
         offerBinding:!!page?.connection_id && !view.wired && !!options.canBind?.(), bindLocked:pending || !!task});
     }
 
-    function showAttachment(board: Target) {
+    function showAttachment(board: FlashBoard) {
       if (board.target_id) targets.update(board.target_id, {chip:board.chip, mode:board.mode, usb_link_speed:board.usb_link_speed});
       renderTarget();
       options.restoreFastDisks(board);
     }
 
-    function renderCapabilities(capabilities: Capabilities) {
+    function renderCapabilities(capabilities: FlashCapabilities) {
       const {board, sequence, flow} = options.view(), {verify, reset_after} = options.writeOptions;
       const {chip} = capabilities;
       if (board && chip && /^(k1|k3)$/i.test(chip)) board.chip = chip;
@@ -313,7 +286,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
       options.paint();
     }
 
-    function beginSelection(board: Target) {
+    function beginSelection(board: FlashBoard) {
       targets.prefer(board.target_id || '');
       options.clearDestination();
       const sequence = options.replaceBoard(board);

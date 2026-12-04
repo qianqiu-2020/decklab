@@ -12,35 +12,25 @@ const deckLabFlashTargets = (function (browser: Window) {
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
 
-  interface Target {
-    id?: string; target_id?: string; generation?: string; target_generation?: string;
-    key?: string; connection_id?: string; label?: string; product?: string; serial?: string; chip?: string; mode?: string; present?: boolean;
-    usb?: {port_path?: number[]}; device?: {port_path?: number[]}; usb_location?: string | number; usb_link_speed?: number;
-    console_link?: {state?: string; serial?: string; usb_serial?: string};
-  }
-  interface View {
-    board: Target | null; pageBoard: Target | null; discovered: Target[]; manual: boolean; linked: boolean;
-    chip?: string; loaderSpeed: number | null; ram: boolean; busy: boolean; preparing: boolean;
-    locked: boolean; canDiscover: boolean; offerBinding: boolean; bindLocked: boolean;
-  }
+  type View = FlashTargetPickerView;
   interface Options {
     byId: (id: string) => HTMLElement;
-    select(target?: Target): void; discover(): void; bind(): void;
+    select(target?: FlashBoard): void; discover(): void; bind(): void;
   }
   const speeds: Record<number, string> = {1:'USB Low Speed · 1.5 Mb/s', 2:'USB Full Speed · 12 Mb/s',
     3:'USB 2.0 · 480 Mb/s', 4:'USB 3.0 · 5 Gb/s', 5:'USB 3.x · 10 Gb/s', 6:'USB 3.x · 20 Gb/s'};
-  const speedLabel = (speed?: number) => speed === undefined ? undefined : speeds[speed];
-  const idOf = (target: Target) => target.target_id || target.id;
+  const speedLabel = (speed?: number | null) => speed == null ? undefined : speeds[speed];
+  const idOf = (target: FlashBoard) => target.target_id || target.id;
   const chipLabel = (chip?: string) => chip && /^(k1|k3)$/i.test(chip) ? chip.toUpperCase() : '';
-  function portOf(target?: Target | null) {
+  function portOf(target?: FlashBoard | null) {
     const ports = target?.usb?.port_path || target?.device?.port_path;
     return Array.isArray(ports) && ports.length ? ports.join('.') : String(target?.usb_location || '').replace(/^USB\s*(?=\d)/i, '');
   }
-  function portLabel(target?: Target | null) {
+  function portLabel(target?: FlashBoard | null) {
     const port = portOf(target);
     return port ? tr('USB 端口') + ' ' + port : '';
   }
-  function targetName(target: Target, withSpeed = false) {
+  function targetName(target: FlashBoard, withSpeed = false) {
     const link = target.console_link;
     const serial = target.serial ? 'SN ' + target.serial : link?.state === 'linked' && link.serial
       ? 'SN ' + link.serial + ' · ' + tr('串口已配对') : tr('序列号待识别');
@@ -49,33 +39,32 @@ const deckLabFlashTargets = (function (browser: Window) {
       withSpeed && target.present !== false && speedLabel(target.usb_link_speed),
       target.present === false && tr('设备未连接，原任务待处理')].filter(Boolean).join(' · ');
   }
-  function linkedSerial(target: Target) {
+  function linkedSerial(target: FlashBoard) {
     const link = target.console_link;
     if (link?.state === 'mismatch' || link?.state === 'ambiguous') return '';
     return target.serial || (link?.state === 'linked' ? link.serial || '' : '');
   }
-  function eligible(target: Target, page: Target | null) {
+  function eligible(target: FlashBoard, page: FlashBoard | null) {
     const serial = linkedSerial(target), state = target.console_link?.state;
     return target.present !== false && state !== 'mismatch' && state !== 'ambiguous'
       && (!serial || !page?.serial || serial === page.serial);
   }
   // Enumeration order is unstable. Port, link speed and mode can change without replacing the attachment.
-  function inventoryKey(targets: Target[]) {
+  function inventoryKey(targets: FlashBoard[]) {
     return JSON.stringify(targets.map(t => JSON.stringify([idOf(t), t.target_generation || t.generation,
       t.present !== false, linkedSerial(t), t.console_link?.state, t.serial, t.chip, t.mode,
       t.label || t.product, portOf(t), t.usb_link_speed])).sort());
   }
-  interface DiscoveryView {board: Target | null; page: Target | null; sequence: number; epoch: number}
-  interface TargetInventory {targets: Target[]; reason?: string; available?: boolean}
-  interface Probe {target?: Target}
+  interface DiscoveryView {board: FlashBoard | null; page: FlashBoard | null; sequence: number; epoch: number}
+  interface TargetInventory {targets: FlashBoard[]; reason?: string; available?: boolean}
   interface DiscoveryError extends Error {
-    result?: Partial<TargetInventory> & {devices?: Target[]; recovery_required?: boolean};
+    result?: Partial<TargetInventory> & {devices?: FlashBoard[]; recovery_required?: boolean};
   }
   interface DiscoveryOptions {
     request<T extends object>(url: string, payload?: object): Promise<T>;
-    scope(target: Target): object;
+    scope(target: FlashBoard): object;
     view(): DiscoveryView;
-    current(board: Target | null, sequence: number): boolean;
+    current(board: FlashBoard | null, sequence: number): boolean;
     canRefresh(): boolean;
     canDiscover(): boolean;
     isOpen(): boolean;
@@ -84,16 +73,16 @@ const deckLabFlashTargets = (function (browser: Window) {
     reset(keepWiring: boolean): void;
     setBusy(busy: boolean): void;
     setWiring(wiring: object | null): void;
-    readWiring(target: Target): Promise<object | null>;
-    select(target: Target, fresh: boolean, probe?: Probe, manual?: null, automatic?: boolean): Promise<void>;
+    readWiring(target: FlashBoard): Promise<object | null>;
+    select(target: FlashBoard, fresh: boolean, probe?: FlashTargetProbe, manual?: null, automatic?: boolean): Promise<void>;
     draw(): void;
     controls(): void;
     status(message: string, error?: boolean): void;
   }
-  const generationOf = (target: Target) => target.target_generation || target.generation;
+  const generationOf = (target: FlashBoard) => target.target_generation || target.generation;
 
   function createTargetDiscovery(options: DiscoveryOptions) {
-    let targets: Target[] = [], preferred = '', reason = '', manual = false;
+    let targets: FlashBoard[] = [], preferred = '', reason = '', manual = false;
     let refresh: {view: DiscoveryView} | null = null;
 
     function resetHints() { manual = false; reason = ''; }
@@ -114,7 +103,7 @@ const deckLabFlashTargets = (function (browser: Window) {
     }
 
     async function enumerate(): Promise<TargetInventory> {
-      let result: Partial<TargetInventory> & {devices?: Target[]};
+      let result: Partial<TargetInventory> & {devices?: FlashBoard[]};
       try { result = await options.request('/api/flash-discover'); }
       catch (caught) {
         const reported = (caught as DiscoveryError).result;
@@ -126,10 +115,10 @@ const deckLabFlashTargets = (function (browser: Window) {
       return {targets:entries, reason:result.reason, available:result.available !== false};
     }
 
-    async function findBoard(entries: Target[], context: Target, attempted: Set<string>, stillWaiting: () => boolean) {
+    async function findBoard(entries: FlashBoard[], context: FlashBoard, attempted: Set<string>, stillWaiting: () => boolean) {
       if (!stillWaiting()) return null;
       const candidates = entries.filter(target => target.present !== false);
-      function conflicts(target: Target) {
+      function conflicts(target: FlashBoard) {
         const link = target.console_link;
         return (link?.state === 'mismatch' || link?.state === 'ambiguous')
           && [target.serial, link.serial, link.usb_serial].includes(context.serial);
@@ -149,7 +138,7 @@ const deckLabFlashTargets = (function (browser: Window) {
         const id = idOf(candidate), generation = generationOf(candidate);
         if (!id || !generation || attempted.has(generation)) continue;
         attempted.add(generation);
-        let probe: Probe;
+        let probe: FlashTargetProbe;
         try {
           probe = await options.request('/api/flash-target', options.scope({target_id:id, target_generation:generation}));
         } catch (caught) {
@@ -276,11 +265,11 @@ const deckLabFlashTargets = (function (browser: Window) {
       get manual() { return manual; },
       allowManual(value: boolean) { manual = value; },
       prefer(id: string) { preferred = id; },
-      replace(entries: Target[]) { targets = entries; },
-      update(id: string, patch: Target) {
+      replace(entries: FlashBoard[]) { targets = entries; },
+      update(id: string, patch: FlashBoard) {
         targets = targets.map(target => idOf(target) === id ? {...target, ...patch} : target);
       },
-      remember(target: Target) {
+      remember(target: FlashBoard) {
         targets = targets.filter(entry => idOf(entry) !== idOf(target)).concat(target);
       }};
   }
@@ -316,7 +305,7 @@ const deckLabFlashTargets = (function (browser: Window) {
   function Link({view}: {view: View}) {
     const initial = view.loaderSpeed == null && view.board?.mode === 'bootrom';
     const speed = view.loaderSpeed ?? view.board?.usb_link_speed;
-    const fast = !initial && !view.ram && speed !== undefined && speed >= 4 && speed <= 6;
+    const fast = !initial && !view.ram && speed != null && speed >= 4 && speed <= 6;
     return h(Fragment, null,
       h('span', {id:'fl-usb-speed'}, tr(speedLabel(speed) || 'USB 速率待确认')),
       h('span', {id:'fl-usb-fast', hidden:!fast || !linkVisible(view)}, tr('不压缩传输')),
