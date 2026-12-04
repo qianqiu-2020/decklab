@@ -23,6 +23,11 @@ jobs:
       - run: .\tools\test_windows_regressions.ps1
   build:
     runs-on: windows-latest
+    # Keep the separately checked-out xterm-go license identical on both platforms.
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

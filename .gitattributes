@@ -1,3 +1,16 @@
+# Windows and Linux release receipts verify these checked-out source bytes.
+/decklab*.py text eol=lf
+/decklab_core/**/*.py text eol=lf
+/index.html text eol=lf
+/static/*.js text eol=lf
+/static/*.css text eol=lf
+/static/*.sh text eol=lf
+/static/*.svg text eol=lf
+/static/*.txt text eol=lf
+/vendor/addon-fit.js text eol=lf
+/vendor/xterm.css text eol=lf
+/vendor/xterm.js text eol=lf
+
 # Upstream notice bytes are pinned by SHA-256; never rewrite their line endings.
 packaging/third-party/** -text
 # Preserve upstream license whitespace too; integrity is checked by pinned hashes.
