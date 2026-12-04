@@ -1,10 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #include "restricted_station.h"
 
+#include <dpapi.h>
 #include <shlobj.h>
+#include <string.h>
 #include <wchar.h>
 
-enum { PATH_CAPACITY = 1024 };
+enum { PATH_CAPACITY = 1024, DPAPI_FILE_LIMIT = 8192, LAN_TOKEN_LIMIT = 1024 };
 
 static BOOL ordinary_token(void)
 {
@@ -31,6 +33,94 @@ static BOOL local_data_path(PWSTR directory)
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+static int hex_digit(BYTE value)
+{
+    if (value >= '0' && value <= '9')
+        return value - '0';
+    if (value >= 'a' && value <= 'f')
+        return value - 'a' + 10;
+    if (value >= 'A' && value <= 'F')
+        return value - 'A' + 10;
+    return -1;
+}
+
+static BOOL token_space(BYTE value)
+{
+    return value == ' ' || value == '\t' || value == '\r' || value == '\n';
+}
+
+static DWORD load_saved_lan_token(PCWSTR directory)
+{
+    SetLastError(ERROR_SUCCESS);
+    if (GetEnvironmentVariableW(L"DECKLAB_AUTH_TOKEN", NULL, 0))
+        return ERROR_SUCCESS;
+    DWORD error = GetLastError();
+    if (error != ERROR_SUCCESS && error != ERROR_ENVVAR_NOT_FOUND)
+        return error;
+
+    wchar_t path[PATH_CAPACITY];
+    if (swprintf(path, ARRAYSIZE(path), L"%ls\\lan-token.dpapi", directory) < 0)
+        return ERROR_BUFFER_OVERFLOW;
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    BYTE encoded[DPAPI_FILE_LIMIT];
+    DWORD length;
+    error = ERROR_INVALID_DATA;
+    if (!GetFileInformationByHandle(file, &info))
+        error = GetLastError();
+    else if (!(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+             !info.nFileSizeHigh && info.nFileSizeLow && info.nFileSizeLow <= sizeof(encoded)) {
+        if (!ReadFile(file, encoded, info.nFileSizeLow, &length, NULL))
+            error = GetLastError();
+        else if (length == info.nFileSizeLow)
+            error = ERROR_SUCCESS;
+    }
+    CloseHandle(file);
+    if (error)
+        return error;
+
+    DWORD start = 0;
+    while (start < length && token_space(encoded[start]))
+        start++;
+    while (length > start && token_space(encoded[length - 1]))
+        length--;
+    if (length == start || (length - start) % 2)
+        return ERROR_INVALID_DATA;
+    DWORD size = 0;
+    for (DWORD position = start; position < length; position += 2) {
+        int high = hex_digit(encoded[position]), low = hex_digit(encoded[position + 1]);
+        if (high < 0 || low < 0)
+            return ERROR_INVALID_DATA;
+        encoded[size++] = (BYTE)((high << 4) | low);
+    }
+
+    DATA_BLOB encrypted = { size, encoded }, plaintext = {0};
+    if (!CryptUnprotectData(&encrypted, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &plaintext))
+        return GetLastError();
+    error = ERROR_INVALID_DATA;
+    wchar_t token[LAN_TOKEN_LIMIT + 1];
+    size_t count = plaintext.cbData / sizeof(wchar_t);
+    if (count && count <= LAN_TOKEN_LIMIT && plaintext.cbData % sizeof(wchar_t) == 0) {
+        memcpy(token, plaintext.pbData, plaintext.cbData);
+        size_t pos = 0;
+        while (pos < count && token[pos] >= L'!' && token[pos] <= L'~')
+            pos++;
+        if (pos == count) {
+            token[count] = L'\0';
+            error = SetEnvironmentVariableW(L"DECKLAB_AUTH_TOKEN", token) ? ERROR_SUCCESS : GetLastError();
+        }
+    }
+    SecureZeroMemory(token, sizeof(token));
+    SecureZeroMemory(plaintext.pbData, plaintext.cbData);
+    LocalFree(plaintext.pbData);
+    return error;
+}
+
 static DWORD launch_station(PCWSTR parent, BOOL stop)
 {
     if (!ordinary_token())
@@ -46,7 +136,10 @@ static DWORD launch_station(PCWSTR parent, BOOL stop)
                      stop ? L"station-stop" : L"station --no-browser") < 0)
         return ERROR_BUFFER_OVERFLOW;
 
-    DWORD error = ERROR_SUCCESS;
+    // Only the low-privilege stage uses the existing per-user LAN credential.
+    DWORD error = stop ? ERROR_SUCCESS : load_saved_lan_token(data);
+    if (error)
+        return error;
     SECURITY_ATTRIBUTES inherit = {sizeof(inherit), NULL, TRUE};
     HANDLE input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);

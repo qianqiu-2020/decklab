@@ -42,7 +42,7 @@ Microsoft API 文档见 [EnableLUA](https://learn.microsoft.com/en-us/openspecs/
 
 ### 构建签名交付目录
 
-在可信构建环境按上文编译命令，将测试入口换成 `machine_station.c`，输出 `DeckLabMachineLauncher.exe`。用同一发行版的 Windows 冻结包目录作为 Application。该目录需要包含完整文件清单及定稿的发行渠道、版本和安装配置。DataSchema 由发布方按整个工位持久化数据的兼容性维护。出现较新版才可读取的数据库结构时提高此值。
+在可信构建环境按上文编译命令，将测试入口换成 `machine_station.c`，链接时加上 `-lcrypt32`，输出 `DeckLabMachineLauncher.exe`。用同一发行版的 Windows 冻结包目录作为 Application。该目录需要包含完整文件清单及定稿的发行渠道、版本和安装配置。DataSchema 由发布方按整个工位持久化数据的兼容性维护。出现较新版才可读取的数据库结构时提高此值。
 
 ```powershell
 .\Build-DeckLabMachinePayload.ps1 -Application C:\release\application -Launcher C:\release\DeckLabMachineLauncher.exe -CertificateThumbprint $publisherThumbprint -Profile complete -DataSchema 1 -Output C:\release\decklab-machine
@@ -70,6 +70,8 @@ Microsoft API 文档见 [EnableLUA](https://learn.microsoft.com/en-us/openspecs/
 ```
 
 装新版本前，通过原有入口关闭当前采集器。后续使用 Stop 时，主管进程先从实际采集器取得停止许可，再按顺序关闭 Web、Agent 和采集器。存在占用或在途操作时，采集器会拒绝停机。Install 和 Rollback 检查受保护工位的实际可执行文件路径。仍有匹配进程时，保留当前选择。Start 要求原工位用户提供同一个绝对数据目录，并检查是否另有 DeckLab 进程，避免两个采集器同时打开串口。
+
+如果同一 Windows 用户曾通过局域网快捷方式启动工位，保留原数据目录中的 `lan-token.dpapi`。有显式启动凭据时沿用该凭据，否则普通权限的启动阶段会读取原文件。无法解密时启动失败，保留原文件供核对用户和数据目录。监听地址、端口和环回信任沿用现有配置。
 
 受保护目录中，每个版本独立存放。管理脚本在受保护副本上核对批准的 Authenticode 发布者、完整目录摘要、渠道及版本，再原子替换活动版本记录。回滚只允许已签名、同渠道且数据兼容的上一版本。整包切换不恢复数据库备份，也不覆盖日志或证书。切换完成后通过 Start 启动所选版本。安装文件移到版本新目录时，独立网页组件需要重新通过新版本兼容性检查。对同一已运行版本，现有的独立网页更新仍只替换 Web 进程。
 
