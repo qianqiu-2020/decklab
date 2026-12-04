@@ -46,9 +46,20 @@ python3 tools/verify_release.py /path/to/decklab-web-assets_1.19.120_amd64.zip \
   --public-source-commit <reviewed-commit>
 ```
 
-标签流水线默认校验随同版工位构建的附件。要发布指向前版工位的 Web 附件，在同一个已审阅的 `main` 提交上手动运行 Linux 或 Windows 包工作流，填写旧版安装器的版本、档位和 SHA-256。工作流用原安装目录及原验证器检查组件，并在独立工件保存 ZIP、兼容 JSON 和 `predecessor-release.json`。创建候选标签前设置 `DECKLAB_UBUNTU_WEB_RUN_ID` 或 `DECKLAB_WINDOWS_WEB_RUN_ID`。标签工作流核对所选手动运行的成功结果及提交，再逐字节核对被替换的 Web 组件，同时校验当前版本的工位和完整安装器。
+标签流水线默认校验随同版工位构建的附件。要发布指向前版工位的 Web 附件，在同一个已审阅的 `main` 提交上手动运行 Linux 或 Windows 包工作流，填写旧版安装器的版本、档位和 SHA-256。工作流用原安装目录及原验证器检查组件，并在独立工件保存 ZIP、兼容 JSON 和 `predecessor-release.json`。创建候选标签前设置 `DECKLAB_UBUNTU_WEB_RUN_ID` 或 `DECKLAB_WINDOWS_WEB_RUN_ID`。标签工作流核对所选手动运行的成功结果及提交，再逐字节核对被替换的 Web 组件，同时校验当前版本的工位和完整安装器。创建草稿前还会查询 GitHub 当前正式版及其版本记录，核对回执中的前版安装器名称、大小、SHA-256 和安装档位。如果当前正式版已推进，须按新的前版重建对应附件。
 
 内部候选使用前一正式版的安装目录和安装器，继续使用上述核验命令，并追加 `--base-installer`、`--base-profile` 和 `--base-installer-sha256` 以输出同样的回执。做双渠道配对检查时，若选用了跨版附件，分别追加 `--community-web-predecessor` 或 `--internal-web-predecessor` 指向相应回执，每个平台传一次。配对报告记录实际交付的两份附件摘要和各自的前版工位身份。
+
+把跨版附件生效前的渠道核对回执归档。双渠道都交付跨版组件时，使用配对核验所用的四份回执，在候选设为正式更新前运行以下只读检查。它对照 GitHub 和 Nexus 各自的当前版本及版本记录。两渠道可以从不同版本起步。只核对社区版时，传社区版回执即可。核对成功后，仍要在原工位用网页更新、回滚并确认任务和日志连续。
+
+```sh
+python3 tools/check_web_predecessors.py --version "$VERSION" --public-source-commit "$CORE_COMMIT" \
+  --web-predecessor "$COMMUNITY_UBUNTU_RECEIPT" --web-predecessor "$COMMUNITY_WINDOWS_RECEIPT" \
+  --internal-config /usr/lib/decklab --internal-web-predecessor "$INTERNAL_UBUNTU_RECEIPT" \
+  --internal-web-predecessor "$INTERNAL_WINDOWS_RECEIPT" > web-preflight.json
+```
+
+如果某渠道的当前正式安装包尚无独立 Web 更新功能，先用原渠道提供完整安装器进行升级验收，再按正式发版流程交付具备该功能的版本。后续版本以这份正式安装包为基线验收独立 Web 更新。
 
 随版本交付 Ubuntu 22.04 amd64 离线安装介质时，在对应渠道的版本目录一并交付离线清单、APT 依赖归档和安装脚本。GitHub 发布将摘要写入 `SHA256SUMS.txt`，Nexus 发布将摘要写入渠道的组件记录。清单引用该渠道已经验收的同版工位包、桌面包、Hermes 镜像和可选的内部 TitanX 包。每个渠道分别校验实际附件，在断网环境验收安装、Docker Engine 和 Hermes 导入。从正式渠道回读离线附件及清单引用的文件，逐项核对名称、大小和 SHA-256。联网新工位仍可使用对应渠道的轻量工位包和更新入口。[离线构建与校验](../development/complete-build.md#ubuntu-2204-离线安装介质)
 

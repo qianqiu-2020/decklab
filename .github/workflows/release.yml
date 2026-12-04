@@ -148,4 +148,7 @@ jobs:
           fi
           python3 ../tools/verify_release.py . --version "$version" --require-components --require-center \
             --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-web-components "${web_args[@]}"
+          if (( ${#web_args[@]} )); then
+            python3 ../tools/check_web_predecessors.py --version "$version" "${web_args[@]}"
+          fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file ../release-notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" "$windows.sha256" SHA256SUMS.txt linux-SHA256SUMS.txt
