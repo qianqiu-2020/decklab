@@ -21,7 +21,7 @@
 
 `station_leaf_sha256` 填工位客户端叶证书的 DER SHA-256。注册和数据通道都校验该值。换证时必须同时更新该指纹，重新建立出站连接。Ingress 验证工位证书后把叶证书传到连接器监听，该监听要求对应 Ingress 的客户端证书，并从受信头重建身份。浏览器监听只转发应用需要的头。后端两个 TLS 端口应只向入口控制器开放。Pod 自身按角色校验证书。
 
-组织 PKI 为两个角色使用同一个 CA 时，可以在 overlay 同时设置 `reader_ingress_leaf` 和 `connector_ingress_leaf`。每项填入对应 `tls.crt` 中的单张公开客户端叶证书 PEM 文本。两个角色使用各自的证书，前置 Nginx 在通过 CA 校验后还核对该端口的确切客户端叶证书。任一角色换证时，同步更新对应的公开叶证书并重新加载工作负载配置。
+组织 PKI 为两个角色使用同一个 CA 时，可以在 overlay 同时设置 `reader_ingress_leaf` 和 `connector_ingress_leaf`。每项填入对应 `tls.crt` 中的单张公开客户端叶证书 PEM 文本。两个角色使用各自的证书，前置 Nginx 在通过 CA 校验后还核对该端口的确切客户端叶证书。任一角色换证时，同步更新对应的公开叶证书并重新渲染，按维护流程应用 ConfigMap 和 Deployment。配置摘要变化会触发 `Recreate`。中继连接会短暂中断，待新 Pod 就绪后核对新证书和连接器重连。
 
 ## 准备和验收
 

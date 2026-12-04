@@ -1,4 +1,5 @@
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import ssl
@@ -107,6 +108,26 @@ class StationRelayManifestTests(unittest.TestCase):
                         dict(reader_ingress_leaf=certificate, connector_ingress_leaf='not a certificate')):
             with self.subTest(options=tuple(options)), self.assertRaises(ValueError):
                 relay.render(dict(self.overlay, **options))
+
+    def test_leaf_rotation_changes_the_recreate_deployment_revision(self):
+        reader = (Path(__file__).parent / 'fixtures/backend-tls/certificate.pem').read_text(encoding='ascii')
+        der = ssl.PEM_cert_to_DER_cert(reader)
+        connector = ssl.DER_cert_to_PEM_cert(der[:-1] + bytes([der[-1] ^ 1]))
+        replacement = ssl.DER_cert_to_PEM_cert(der[:-1] + bytes([der[-1] ^ 2]))
+        overlay = dict(self.overlay, reader_ingress_leaf=reader, connector_ingress_leaf=connector)
+        original = relay.render(overlay)['items']
+        self.assertEqual(original, relay.render(dict(overlay, reader_ingress_leaf='\n' + reader))['items'])
+
+        for field in ('reader_ingress_leaf', 'connector_ingress_leaf'):
+            with self.subTest(role=field):
+                rotated = relay.render(dict(overlay, **{field: replacement}))['items']
+                self.assertEqual(original[2:], rotated[2:])
+                for config, deployment, *_ in (original, rotated):
+                    spec = deployment['spec']
+                    self.assertEqual(spec['strategy']['type'], 'Recreate')
+                    digest = sha256(config['data']['nginx.conf'].encode('utf-8')).hexdigest()
+                    self.assertEqual(spec['template']['metadata']['annotations']['decklab-nginx-config-sha256'], digest)
+                self.assertNotEqual(original[1]['spec']['template'], rotated[1]['spec']['template'])
 
 
 if __name__ == '__main__':

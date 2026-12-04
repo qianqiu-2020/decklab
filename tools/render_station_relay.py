@@ -2,6 +2,7 @@
 """Render the two authenticated ingress-nginx routes for one outbound workstation."""
 import argparse
 from base64 import b64decode
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -115,6 +116,9 @@ def render(data):
     for key in INGRESS_LEAVES:
         check = f'    if ($ssl_client_escaped_cert != "{leaves[key]}") {{ return 403; }}\n' if key in leaves else ''
         conf = conf.replace(f'    @{key.upper()}_CHECK@\n', check)
+    # A mounted ConfigMap update does not reload the running Nginx process.
+    config_sha256 = sha256(conf.encode('utf-8')).hexdigest()
+    pod_metadata = {'labels': labels, 'annotations': {'decklab-nginx-config-sha256': config_sha256}}
 
     def object_(api, kind, suffix, **fields):
         return {'apiVersion': api, 'kind': kind, 'metadata': {
@@ -151,7 +155,7 @@ def render(data):
         pod['nodeSelector'] = {'kubernetes.io/arch': data['node_arch']}
     manifests = [object_('v1', 'ConfigMap', '-front', data={'nginx.conf': conf}),
                  object_('apps/v1', 'Deployment', '', spec={'replicas': 1, 'strategy': {'type': 'Recreate'},
-                         'selector': {'matchLabels': labels}, 'template': {'metadata': {'labels': labels}, 'spec': pod}})]
+                         'selector': {'matchLabels': labels}, 'template': {'metadata': pod_metadata, 'spec': pod}})]
     for role in ('reader', 'connector'):
         manifests.append(object_('v1', 'Service', '-' + role, spec={'type': 'ClusterIP', 'selector': labels,
                          'ports': [{'name': 'https', 'port': 443, 'targetPort': role}]}))
