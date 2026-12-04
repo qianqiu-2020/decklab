@@ -16,7 +16,7 @@ from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE, ima
 from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, read_legacy_components
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from decklab_core.station_defaults import FILENAME as STATION_DEFAULTS_FILE, check_packaged_defaults
-from decklab_core.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE, component_name,
+from decklab_core.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE, component_name, package_name,
                                   packaged_update_channel, version_key)
 from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, archive_manifest,
                                      compatibility, release_binding, validate_manifest)
@@ -513,6 +513,62 @@ def inspect_web_update(path, version, edition, platform, installation, *, source
     return {'base': station, 'archive': archive, 'metadata': release_file(path.with_suffix('.json'))}
 
 
+def web_predecessor_installer_name(platform, profile, version):
+    if profile == 'complete':
+        return package_name(platform, version)
+    return component_name(platform + '-station', version)
+
+
+def make_web_predecessor_receipt(web, platform, edition, profile, installation, installer, expected_digest, commit):
+    installation_data = json.loads((installation / 'installation.json').read_text(encoding='utf-8'))
+    if not isinstance(installation_data, dict) or installation_data.get('profile') != profile:
+        raise ValueError('Installed predecessor profile differs from the approved input')
+    provenance = release_file(installer)
+    if (provenance['name'] != web_predecessor_installer_name(platform, profile, web['base']['station_version'])
+            or provenance['sha256'] != expected_digest):
+        raise ValueError('Predecessor installer name or SHA-256 differs from the approved input')
+    return {**web, 'schema': 1, 'platform': platform, 'edition': edition, 'profile': profile,
+            'public_source_commit': commit, 'predecessor_installer': provenance}
+
+
+def read_web_predecessors(paths, version, edition, commit):
+    if paths and (not isinstance(commit, str) or not re.fullmatch('[a-f0-9]{40}', commit)):
+        raise ValueError('Web predecessor receipts need the checked-out public source commit')
+    receipts = {}
+    for path in paths:
+        with path.open('rb') as source:
+            raw = source.read(MAX_DESCRIPTOR + 1)
+        entry = json.loads(raw) if len(raw) <= MAX_DESCRIPTOR else None
+        fields = {'schema', 'platform', 'edition', 'profile', 'public_source_commit', 'predecessor_installer',
+                  'base', 'archive', 'metadata'}
+        if (not isinstance(entry, dict) or entry.keys() != fields or type(entry['schema']) is not int
+                or entry['schema'] != 1 or entry['edition'] != edition or entry['public_source_commit'] != commit
+                or entry['platform'] not in ('linux', 'windows') or entry['profile'] not in ('station', 'complete')):
+            raise ValueError('Invalid Web predecessor receipt or release source')
+        platform, base = entry['platform'], entry['base']
+        if (not isinstance(base, dict) or base.keys() != {'station_version', 'edition', 'collector_build_id', 'agent_build_id'}
+                or base['edition'] != edition or version_key(base['station_version']) >= version_key(version)
+                or not all(isinstance(base[role], str) and re.fullmatch('[a-f0-9]{64}', base[role])
+                           for role in ('collector_build_id', 'agent_build_id'))
+                or platform == 'windows' and base['collector_build_id'] != base['agent_build_id']):
+            raise ValueError('Web predecessor receipt does not describe an earlier same-channel station')
+        expected = {
+            'predecessor_installer': (web_predecessor_installer_name(platform, entry['profile'], base['station_version']), MAX_PACKAGE),
+            'archive': (component_name(platform + '-web-assets', version), MAX_WEB_BYTES),
+            'metadata': (component_name(platform + '-web-assets-metadata', version), MAX_DESCRIPTOR),
+        }
+        for role, (name, limit) in expected.items():
+            item = entry[role]
+            if (not isinstance(item, dict) or item.keys() != {'name', 'size', 'sha256'}
+                    or item['name'] != name or type(item['size']) is not int or not 0 < item['size'] <= limit
+                    or not isinstance(item['sha256'], str) or not re.fullmatch('[a-f0-9]{64}', item['sha256'])):
+                raise ValueError('Invalid Web predecessor receipt artifact: ' + role)
+        if platform in receipts:
+            raise ValueError('Duplicate Web predecessor receipt: ' + platform)
+        receipts[platform] = entry
+    return receipts
+
+
 def inspect_linux_web_assets(path, version, edition):
     return inspect_web_assets(path, version, edition)
 
@@ -532,7 +588,8 @@ def check_windows_sdk(archive, station_manifest, complete_manifest):
 def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
                        native_sources=None, windows_sdk_manifest=None, terminal_sources=None,
                        windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None,
-                       station_registry=PACKAGE_STATION_REGISTRY, require_web_components=False, web_source_digests=None):
+                       station_registry=PACKAGE_STATION_REGISTRY, require_web_components=False, web_source_digests=None,
+                       web_predecessors=None):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -542,7 +599,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         if not station.is_file() or not desktop.is_file():
             raise ValueError('A station installer and matching desktop component are required for ' + platform)
         files = {platform + '-station': release_file(station), platform + '-desktop': release_file(desktop)}
-        web_compatibility = {} if require_web_components else None
+        earlier = (web_predecessors or {}).get(platform)
+        web_compatibility = {} if require_web_components and earlier is None else None
         if platform == 'linux':
             result = inspect_linux_packages(station, version, edition, desktop, collect_sources=station_sources is not None,
                                             native_sources=native_sources, terminal_sources=terminal_sources,
@@ -597,7 +655,13 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         web_kind = platform + '-web-assets'
         web_assets = Path(directory) / component_name(web_kind, version)
         web_metadata = web_assets.with_suffix('.json')
-        if require_web_components or web_assets.is_file():
+        if earlier is not None:
+            # Fingerprint both attachments and recheck their payload with the release checkout.
+            files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=earlier['base'],
+                                                 require_runtime=False, source_digests=web_source_digests)
+            if files[web_kind] != earlier['archive'] or release_file(web_metadata) != earlier['metadata']:
+                raise ValueError('Published Web pair differs from its verified predecessor receipt: ' + platform)
+        elif require_web_components or web_assets.is_file():
             files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=web_compatibility,
                                                  source_digests=web_source_digests)
         if web_metadata.is_file():
@@ -610,7 +674,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
 
 def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
                     *, require_esphome_board_driver=False, require_web_components=False, terminal_sources=None,
-                    windows_terminal_manifest=None, terminal_manifests=None):
+                    windows_terminal_manifest=None, terminal_manifests=None, web_predecessors=None,
+                    web_source_digests=None):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
@@ -676,6 +741,7 @@ def inspect_release(directory, version, require_components=False, require_center
     inspect_components(version, 'community', **component_dirs, windows_sdk_manifest=report.get(WINDOWS_DESKTOP_SDK),
                        terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
                        terminal_manifests=terminal_manifests, require_web_components=require_web_components,
+                       web_predecessors=web_predecessors, web_source_digests=web_source_digests,
                        windows_terminal_files=(
                            report['terminal_worker']['files'] if terminal_sources is not None else None))
     if (terminal_sources is not None and 'linux_dir' in component_dirs
@@ -703,6 +769,11 @@ def main():
                       help='verify an online Web component for an earlier station')
     parser.add_argument('--base-installation', type=Path, help='installation files from the verified base station')
     parser.add_argument('--public-source-commit', help='reviewed local Git commit for the component source')
+    parser.add_argument('--base-installer', type=Path, help='earlier installer used for the Web predecessor receipt')
+    parser.add_argument('--base-profile', choices=('station', 'complete'), help='approved earlier installation profile')
+    parser.add_argument('--base-installer-sha256', help='approved earlier installer SHA-256')
+    parser.add_argument('--web-predecessor', type=Path, action='append', default=[],
+                        help='earlier-base Web receipt to use when verifying the tagged release (repeatable)')
     parser.add_argument('--sha256', help='published SHA-256 for the Hermes image in the selected verification mode')
     parser.add_argument('--docker-sha256', help='approved Docker Desktop archive SHA-256 for a Windows offline kit')
     parser.add_argument('--wsl-sha256', help='approved WSL x64 MSI SHA-256 for a Windows offline kit')
@@ -723,8 +794,15 @@ def main():
     args = parser.parse_args()
     if args.web_component and args.base_installation is None:
         parser.error('--web-component requires --base-installation')
-    if not args.web_component and (args.base_installation or args.public_source_commit):
-        parser.error('--base-installation and --public-source-commit require --web-component')
+    proof_fields = (args.base_installer, args.base_profile, args.base_installer_sha256)
+    if any(proof_fields) and (not all(proof_fields) or not args.public_source_commit or not args.web_component):
+        parser.error('a Web predecessor receipt needs --web-component, --public-source-commit and all --base-* installer inputs')
+    if not args.web_component and args.base_installation:
+        parser.error('--base-installation requires --web-component')
+    if not args.web_component and args.public_source_commit and not args.web_predecessor:
+        parser.error('--public-source-commit requires --web-component or --web-predecessor')
+    if args.web_predecessor and (not args.require_web_components or not args.public_source_commit):
+        parser.error('--web-predecessor requires --require-web-components and --public-source-commit')
     if args.sha256 and not (args.hermes_image or args.ubuntu_offline or args.windows_offline):
         parser.error('--sha256 requires Hermes or offline kit verification')
     if (args.hermes_image or args.windows_offline) and not args.sha256:
@@ -743,15 +821,21 @@ def main():
                                         or args.linux_package or args.web_component):
         parser.error('independent Web component requirements apply to the release directory')
     try:
+        commit = None
+        if args.public_source_commit:
+            from tools.check_release_editions import public_sources
+            commit, web_source_digests, _ = public_sources(ROOT, args.public_source_commit)
+        else:
+            web_source_digests = None
         if args.web_component:
             if args.desktop_component or args.require_components or args.require_center or args.require_go_terminal:
                 parser.error('--web-component verifies only the online Web component')
-            source_digests = None
-            if args.public_source_commit:
-                from tools.check_release_editions import public_sources
-                _, source_digests, _ = public_sources(ROOT, args.public_source_commit)
             result = inspect_web_update(args.directory, args.version, args.edition, args.web_component,
-                                        args.base_installation, source_digests=source_digests)
+                                        args.base_installation, source_digests=web_source_digests)
+            if args.base_installer:
+                result = make_web_predecessor_receipt(result, args.web_component, args.edition, args.base_profile,
+                                                      args.base_installation, args.base_installer,
+                                                      args.base_installer_sha256, commit)
             print(json.dumps(result, indent=2, sort_keys=True))
             return
         if args.hermes_image:
@@ -787,10 +871,14 @@ def main():
             return
         if args.desktop_component or args.edition != 'community':
             parser.error('choose --linux-package for edition or component checks')
+        web_options = {}
+        if args.web_predecessor:
+            web_options = {'web_predecessors': read_web_predecessors(args.web_predecessor, args.version, 'community', commit),
+                           'web_source_digests': web_source_digests}
         result = inspect_release(args.directory, args.version, args.require_components, args.require_center,
                                  args.require_modbus_driver, require_esphome_board_driver=args.require_esphome_board_driver,
                                  require_web_components=args.require_web_components, terminal_sources=terminal_sources,
-                                 windows_terminal_manifest=args.windows_terminal_manifest)
+                                 windows_terminal_manifest=args.windows_terminal_manifest, **web_options)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)
     print('Release verified: %s; %s bundle files; %s distribution notice sets' %

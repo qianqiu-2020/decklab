@@ -13,6 +13,11 @@ on:
         description: Reviewed SHA-256 of the target station installer
         type: string
         required: false
+      web_base_profile:
+        description: Installed profile of the published predecessor
+        type: choice
+        options: [station, complete]
+        default: station
       web_include_runtime:
         description: Include Web service code with the browser assets
         type: boolean
@@ -149,18 +154,23 @@ jobs:
           test -x "$base_dir/usr/bin/decklab-web"
           python3 tools/build_web_assets.py --installation "$base_dir/usr/lib/decklab" --version "$version" --include-runtime
       - name: Build an optional Ubuntu Web component for an earlier station
-        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
+        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_base_profile == 'complete' || inputs.web_include_runtime)
         env:
           GH_TOKEN: ${{ github.token }}
           WEB_BASE_VERSION: ${{ inputs.web_base_version }}
           WEB_BASE_SHA256: ${{ inputs.web_base_sha256 }}
+          WEB_BASE_PROFILE: ${{ inputs.web_base_profile }}
           WEB_INCLUDE_RUNTIME: ${{ inputs.web_include_runtime }}
         run: |
           set -euo pipefail
           [[ "$WEB_BASE_VERSION" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ && "$WEB_BASE_SHA256" =~ ^[a-f0-9]{64}$ ]]
           base_dir=$(mktemp -d)
           trap 'rm -rf "$base_dir"' EXIT
-          installer="decklab-station_${WEB_BASE_VERSION}_amd64.deb"
+          case "$WEB_BASE_PROFILE" in
+            station) installer="decklab-station_${WEB_BASE_VERSION}_amd64.deb" ;;
+            complete) installer="decklab_${WEB_BASE_VERSION}_amd64.deb" ;;
+            *) exit 1 ;;
+          esac
           test "$(gh release view "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
             --jq '(.isDraft == false and .isPrerelease == false)')" = true
           gh release download "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$installer" --dir "$base_dir"
@@ -173,12 +183,15 @@ jobs:
             test -x "$base_dir/unpacked/usr/bin/decklab-web"
             args+=(--include-runtime)
           fi
-          component="build/web-earlier-station/decklab-web-assets_${version}_amd64.zip"
+          output="build/web-earlier-station"
+          component="$output/decklab-web-assets_${version}_amd64.zip"
           python3 tools/build_web_assets.py --installation "$base_dir/unpacked/usr/lib/decklab" --version "$version" \
             --output "$component" "${args[@]}"
           python3 tools/verify_release.py "$component" --version "$version" --web-component linux \
             --base-installation "$base_dir/unpacked/usr/lib/decklab" --public-source-commit "$GITHUB_SHA" \
-            | jq -e --arg version "$WEB_BASE_VERSION" 'select(.base.station_version == $version)'
+            --base-installer "$base_dir/$installer" --base-installer-sha256 "$WEB_BASE_SHA256" \
+            --base-profile "$WEB_BASE_PROFILE" \
+            | jq -e --arg version "$WEB_BASE_VERSION" 'select(.base.station_version == $version)' > "$output/predecessor-release.json"
           archive="$PWD/$component"
           cd "$base_dir/unpacked/usr/lib/decklab"
           PYTHONPATH=. python3 -B - "$archive" "$version" "$base_dir/web-check" <<'PY'
@@ -197,7 +210,7 @@ jobs:
           WebAssets(Path.cwd(), scratch, os.getuid()).stage(archive, binding['sha256'], required, version)
           PY
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
+        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_base_profile == 'complete' || inputs.web_include_runtime)
         with:
           name: decklab-ubuntu-web-earlier-station
           path: build/web-earlier-station/

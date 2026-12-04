@@ -200,6 +200,78 @@ class ReleaseVerificationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'compatibility metadata'):
                     inspect_web_update(archive, version, 'internal', platform, base, source_digests=source)
 
+    def test_release_can_use_only_the_explicitly_verified_earlier_web_pair(self):
+        from decklab_core.control_server import ControlHandler
+        from decklab_core.updates import component_name
+        from tools.build_web_assets import build
+        from tools.verify_release import (inspect_components, inspect_web_update, make_web_predecessor_receipt,
+                                          read_web_predecessors, web_predecessor_installer_name)
+
+        base, candidate = self.root / 'station', self.root / 'candidate'
+        (base / '_internal').mkdir(parents=True)
+        candidate.mkdir()
+        previous, version, commit = '1.19.119', '1.19.120', '1' * 40
+        (base / 'installation.json').write_text(json.dumps({'version': previous, 'profile': 'complete'}), encoding='ascii')
+        (base / 'package-version.txt').write_text(previous, encoding='ascii')
+        for name in ('release-edition.txt', '_internal/release-edition.txt'):
+            (base / name).write_text('community', encoding='ascii')
+        (base / '.collector-build-id').write_text('a' * 64, encoding='ascii')
+        (base / '.agent-build-id').write_text('b' * 64, encoding='ascii')
+        (base / 'decklab.exe').write_bytes(b'MZ installed predecessor host')
+        (self.root / 'index.html').write_bytes(b'reviewed browser')
+        approved = {'index.html': hashlib.sha256(b'reviewed browser').hexdigest()}
+        for platform in ('linux', 'windows'):
+            with self.subTest(platform=platform), patch.object(ControlHandler, 'allowed_static', ()):
+                installer = self.root / web_predecessor_installer_name(platform, 'complete', previous)
+                installer.write_bytes(b'MZ approved predecessor installer')
+                digest = hashlib.sha256(installer.read_bytes()).hexdigest()
+                archive = candidate / component_name(platform + '-web-assets', version)
+                metadata = archive.with_suffix('.json')
+                build(self.root, base, version, archive, {'index.html'}, platform=platform, metadata_output=metadata)
+                proof = inspect_web_update(archive, version, 'community', platform, base, source_digests=approved)
+                with self.assertRaisesRegex(ValueError, 'profile'):
+                    make_web_predecessor_receipt(proof, platform, 'community', 'station', base, installer, digest, commit)
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    make_web_predecessor_receipt(proof, platform, 'community', 'complete', base, installer, '0' * 64, commit)
+                receipt = make_web_predecessor_receipt(proof, platform, 'community', 'complete', base, installer, digest, commit)
+                receipt_path = self.root / (platform + '-predecessor.json')
+                receipt_path.write_text(json.dumps(receipt), encoding='ascii')
+                loaded = read_web_predecessors([receipt_path], version, 'community', commit)
+                self.assertEqual(loaded, {platform: receipt})
+                for expected_version, edition, ref in ((previous, 'community', commit),
+                                                       (version, 'internal', commit),
+                                                       (version, 'community', '2' * 40)):
+                    with self.assertRaises(ValueError):
+                        read_web_predecessors([receipt_path], expected_version, edition, ref)
+                with self.assertRaisesRegex(ValueError, 'Duplicate'):
+                    read_web_predecessors([receipt_path, receipt_path], version, 'community', commit)
+
+                station = candidate / component_name(platform + '-station', version)
+                station.write_bytes(b'MZ new station installer')
+                desktop = candidate / component_name(platform + '-desktop', version)
+                with zipfile.ZipFile(desktop, 'w') as addon:
+                    addon.writestr('component-manifest.json', json.dumps({'schema': 1, 'component': 'desktop',
+                        'platform': 'windows-amd64', 'version': version, 'edition': 'community'}))
+                new_host = {'web_host_sha256': 'c' * 64, 'profile': 'station', 'platform': 'windows-amd64',
+                            'desktop_sha256': hashlib.sha256(desktop.read_bytes()).hexdigest()}
+
+                def inspect_new_linux(*_, web_compatibility=None, **_kwargs):
+                    if web_compatibility is not None:
+                        web_compatibility.update(station_version=version, edition='community',
+                                                 collector_build_id='c' * 64, agent_build_id='d' * 64)
+
+                with patch('tools.verify_release.inspect_linux_packages', side_effect=inspect_new_linux), \
+                        patch('tools.verify_release.check_windows_receipt', return_value=new_host):
+                    inputs = {platform + '_dir': candidate, 'require_web_components': True, 'web_source_digests': approved}
+                    result = inspect_components(version, 'community', **inputs, web_predecessors=loaded)
+                    self.assertEqual(result[platform + '-web-assets'], receipt['archive'])
+                    self.assertEqual(result[platform + '-web-assets-metadata'], receipt['metadata'])
+                    with self.assertRaises(ValueError):
+                        inspect_components(version, 'community', **inputs)
+                    metadata.write_text(metadata.read_text() + '\n')
+                    with self.assertRaisesRegex(ValueError, 'verified predecessor receipt'):
+                        inspect_components(version, 'community', **inputs, web_predecessors=loaded)
+
     def test_aliases_must_match_and_installer_receipt_is_bound_to_exact_file(self):
         self.fixture()
         (self.root / 'decklab_latest_amd64.deb').write_bytes(b'different deb')

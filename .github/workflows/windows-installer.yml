@@ -40,8 +40,12 @@ jobs:
       - run: python -m pip install -r requirements-windows.txt
       - run: .\tools\test_windows_regressions.ps1
   web_earlier_station:
-    if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
+    if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_base_profile == 'complete' || inputs.web_include_runtime)
     runs-on: windows-latest
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -77,6 +81,7 @@ jobs:
         env:
           WEB_BASE_VERSION: ${{ inputs.web_base_version }}
           WEB_BASE_SHA256: ${{ inputs.web_base_sha256 }}
+          WEB_BASE_PROFILE: ${{ inputs.web_base_profile }}
           WEB_INCLUDE_RUNTIME: ${{ inputs.web_include_runtime }}
         run: |
           $key = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
@@ -102,7 +107,8 @@ jobs:
             if ($env:WEB_INCLUDE_RUNTIME -eq 'true') { $runtime += '--include-runtime' }
             python tools/build_web_assets.py --platform windows --installation $installation --version $version --output $archive @runtime
             if ($LASTEXITCODE -ne 0) { throw 'Could not build the predecessor-bound Web archive.' }
-            python tools/verify_release.py $archive --version $version --web-component windows --base-installation $installation --public-source-commit $env:GITHUB_SHA
+            python tools/verify_release.py $archive --version $version --web-component windows --base-installation $installation --public-source-commit $env:GITHUB_SHA `
+              --base-installer $installer --base-profile $env:WEB_BASE_PROFILE --base-installer-sha256 $env:WEB_BASE_SHA256 > (Join-Path $output 'predecessor-release.json')
             if ($LASTEXITCODE -ne 0) { throw 'Predecessor-bound Web release verification failed.' }
             python tools/verify_windows_web_predecessor.py $installation $archive --base-version $env:WEB_BASE_VERSION > (Join-Path $output 'predecessor-staging.json')
             if ($LASTEXITCODE -ne 0) { throw 'Original predecessor validator rejected the candidate.' }

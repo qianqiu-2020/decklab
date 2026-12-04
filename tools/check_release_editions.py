@@ -19,7 +19,7 @@ from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker
                                          terminal_source_digests)
 from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_source_digest, browser_source_files,
                                   check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
-                                  release_file, source_digest)
+                                  read_web_predecessors, release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
 from tools.windows_frozen_inputs import NODE_SCRIPTS
 from tools.windows_offline import RECEIPT as WINDOWS_COMPLETE_RECEIPT, SHA256 as OFFLINE_SHA256
@@ -175,7 +175,7 @@ def xterm_go_license_checkout(repository):
 
 def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False,
                       terminal_sources=None, windows_terminal_manifest=None, station_registry=False,
-                      require_web_components=False, web_source_digests=None):
+                      require_web_components=False, web_source_digests=None, web_predecessors=None):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
@@ -194,7 +194,8 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                                     native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK),
                                     terminal_sources=terminal_sources, terminal_manifests=linux_workers,
                                     windows_terminal_manifest=windows_terminal_manifest, station_registry=station_registry,
-                                    require_web_components=require_web_components, web_source_digests=web_source_digests))
+                                    require_web_components=require_web_components, web_source_digests=web_source_digests,
+                                    web_predecessors=web_predecessors))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
@@ -441,6 +442,9 @@ def main():
                         help='require the same independently installable ESPHome board archives in both editions')
     parser.add_argument('--require-web-components', action='store_true',
                         help='require independent Web components for both platforms in both editions')
+    for edition in ('community', 'internal'):
+        parser.add_argument('--' + edition + '-web-predecessor', type=Path, action='append', default=[],
+                            help='earlier-base Web receipt for this edition (repeatable)')
     parser.add_argument('--require-ubuntu-offline', action='store_true',
                         help='require the complete Ubuntu offline installation assets in both editions')
     parser.add_argument('--require-windows-offline', action='store_true',
@@ -465,6 +469,8 @@ def main():
         parser.error('--windows-terminal-manifest requires --require-go-terminal')
     if args.xterm_go_source and not (args.community_windows_checkout_crlf and args.require_go_terminal):
         parser.error('--xterm-go-source requires --community-windows-checkout-crlf and --require-go-terminal')
+    if (args.community_web_predecessor or args.internal_web_predecessor) and not args.require_web_components:
+        parser.error('Web predecessor receipts require --require-web-components')
     windows_offline_checks = {role + '_sha256': getattr(args, 'windows_offline_' + role + '_sha256')
                               for role in ('docker', 'wsl', 'hermes')}
     verify_windows_offline = (args.require_windows_offline or args.community_windows_offline
@@ -476,6 +482,9 @@ def main():
         if args.community.resolve() == args.internal.resolve():
             raise ValueError('Use a separate candidate directory for each edition')
         commit, reference, python = public_sources(args.public_source, args.public_commit)
+        web_predecessors = {edition: read_web_predecessors(getattr(args, edition + '_web_predecessor'),
+                                                          args.version, edition, commit)
+                            for edition in ('community', 'internal')}
         center = build_public_center(args.public_source, commit, args.version)
         native, station_registry = public_native_gateway(args.public_source, commit, with_build_mode=True)
         rows = public_windows_rows(args.public_source, commit, reference)
@@ -488,7 +497,7 @@ def main():
                                                 terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest,
                                                 station_registry=station_registry,
                                                 require_web_components=args.require_web_components,
-                                                web_source_digests=reference)
+                                                web_source_digests=reference, web_predecessors=web_predecessors[edition])
                       for edition in ('community', 'internal')}
         directories = {name: getattr(args, name) for name in candidates}
         for driver, required in ((MODBUS, args.require_modbus_driver), (ESPHOME, args.require_esphome_board_driver)):
@@ -501,6 +510,8 @@ def main():
             candidates[edition]['assets'].update(offline)
         report = compare(args.version, candidates, commit, reference, python, native, rows, terminal,
                          community_checkout=checkout, xterm_checkout=xterm_checkout)
+        if any(web_predecessors.values()):
+            report['web_predecessors'] = web_predecessors
         if verify_windows_offline:
             windows_offline_directories = {edition: getattr(args, edition + '_windows_offline') or directory
                                            for edition, directory in directories.items()}

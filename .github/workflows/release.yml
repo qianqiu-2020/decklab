@@ -55,6 +55,46 @@ jobs:
             test -f "$staging/$file" && test ! -L "$staging/$file" && test ! -e "packages/$file"
             mv "$staging/$file" "packages/$file"
           done
+      - name: Stage explicitly selected earlier-station Web pairs
+        if: vars.DECKLAB_UBUNTU_WEB_RUN_ID != '' || vars.DECKLAB_WINDOWS_WEB_RUN_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LINUX_WEB_RUN_ID: ${{ vars.DECKLAB_UBUNTU_WEB_RUN_ID }}
+          WINDOWS_WEB_RUN_ID: ${{ vars.DECKLAB_WINDOWS_WEB_RUN_ID }}
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          staging=$(mktemp -d)
+          trap 'rm -rf -- "$staging"' EXIT
+          mkdir packages/.web-predecessors
+          for platform in linux windows; do
+            if [[ "$platform" == linux ]]; then
+              run_id=$LINUX_WEB_RUN_ID
+              workflow=ci.yml
+              artifact=decklab-ubuntu-web-earlier-station
+              stem="decklab-web-assets_${version}_amd64"
+            else
+              run_id=$WINDOWS_WEB_RUN_ID
+              workflow=windows-installer.yml
+              artifact=decklab-windows-web-earlier-station
+              stem="decklab-${version}-web-windows-amd64"
+            fi
+            [[ -n "$run_id" ]] || continue
+            [[ "$run_id" =~ ^[0-9]+$ ]]
+            workflow_id=$(gh api "repos/$GH_REPO/actions/workflows/$workflow" --jq .id)
+            gh api "repos/$GH_REPO/actions/runs/$run_id" \
+              | jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" \
+                '.workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success"' > /dev/null
+            directory="$staging/$platform"
+            gh run download "$run_id" --name "$artifact" --dir "$directory"
+            for file in "$stem.zip" "$stem.json" predecessor-release.json; do
+              test -f "$directory/$file" && test ! -L "$directory/$file"
+            done
+            jq -e --arg platform "$platform" '.platform == $platform' "$directory/predecessor-release.json" > /dev/null
+            mv -- "$directory/$stem.zip" "$directory/$stem.json" packages/
+            mv -- "$directory/predecessor-release.json" "packages/.web-predecessors/$platform.json"
+          done
       - name: Extract checked-out release notes
         run: python3 tools/release_notes.py release-notes.md
       - name: Build the standalone resource center from the tagged sources
@@ -97,6 +137,15 @@ jobs:
           fi
           sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt
+          web_args=()
+          for receipt in .web-predecessors/*.json; do
+            if [[ -f "$receipt" ]]; then
+              web_args+=(--web-predecessor "$receipt")
+            fi
+          done
+          if (( ${#web_args[@]} )); then
+            web_args+=(--public-source-commit "$GITHUB_SHA")
+          fi
           python3 ../tools/verify_release.py . --version "$version" --require-components --require-center \
-            --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-web-components
+            --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-web-components "${web_args[@]}"
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file ../release-notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" "$windows.sha256" SHA256SUMS.txt linux-SHA256SUMS.txt
