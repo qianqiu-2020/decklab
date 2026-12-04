@@ -10,6 +10,11 @@ import (
 
 const controlDownloadKind = "hardware-enter-download"
 
+const (
+	downloadNoMatch     = "no-matching-download-device"
+	downloadOriginalADB = "original-adb-still-enumerated"
+)
+
 var controlDownloadInvalid = &QueueFailure{400, "invalid controlled download request"}
 var controlDownloadStale = &QueueFailure{409, "controlled download task or USB attachment changed"}
 var controlDownloadAmbiguous = &QueueFailure{409, "multiple new USB targets match the controlled download"}
@@ -17,19 +22,20 @@ var controlDownloadIdentity = &QueueFailure{409, "download target identity does 
 var controlDownloadHeld = &QueueFailure{423, "controlled download USB endpoint is reserved"}
 
 type controlDownloadRequest struct {
-	Action       string           `json:"action"`
-	TaskID       string           `json:"task_id"`
-	Actor        string           `json:"actor"`
-	Serial       string           `json:"serial"`
-	Connection   string           `json:"connection_id"`
-	Proof        *boardLeaseProof `json:"proof"`
-	Ports        [][]int          `json:"ports"`
-	AllowUART    bool             `json:"allow_uart"`
-	TargetID     string           `json:"target_id"`
-	Generation   string           `json:"generation"`
-	Selector     string           `json:"selector"`
-	Observation  json.RawMessage  `json:"observation"`
-	StrongSerial bool             `json:"strong_serial"`
+	Action         string           `json:"action"`
+	TaskID         string           `json:"task_id"`
+	Actor          string           `json:"actor"`
+	Serial         string           `json:"serial"`
+	Connection     string           `json:"connection_id"`
+	Proof          *boardLeaseProof `json:"proof"`
+	Ports          [][]int          `json:"ports"`
+	AllowUART      bool             `json:"allow_uart"`
+	TargetID       string           `json:"target_id"`
+	Generation     string           `json:"generation"`
+	Selector       string           `json:"selector"`
+	Observation    json.RawMessage  `json:"observation"`
+	StrongSerial   bool             `json:"strong_serial"`
+	USBObservation string           `json:"usb_observation"`
 }
 
 type controlDownloadReply struct {
@@ -473,7 +479,8 @@ func permitKnownDownloadBoard(ctx context.Context, tx *sql.Tx, serial, targetID 
 
 func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownloadRequest) (controlDownloadReply, error) {
 	if !taskReceiptID.MatchString(req.TaskID) || req.Actor == "" || len(req.Actor) > 320 || len(req.Selector) > 2048 ||
-		len(req.Observation) > 768<<10 {
+		len(req.Observation) > 768<<10 || req.USBObservation != "" && (req.Action != "stopped" ||
+		(req.USBObservation != downloadNoMatch && req.USBObservation != downloadOriginalADB)) {
 		return controlDownloadReply{}, controlDownloadInvalid
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (controlDownloadReply, error) {
@@ -539,6 +546,22 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 			target, err := publishControlDownload(ctx, tx, req, serial, connection, download, value, now)
 			return controlDownloadReply{FlashTarget: target}, err
 		case "stopped":
+			if req.USBObservation != "" {
+				if download.Candidate != nil || req.USBObservation == downloadOriginalADB && len(download.Ports) == 0 {
+					return controlDownloadReply{}, controlDownloadInvalid
+				}
+				observation, _ := json.Marshal(req.USBObservation)
+				if download.Stopped {
+					if string(value["download_observation"]) != string(observation) {
+						return controlDownloadReply{}, controlDownloadStale
+					}
+					return controlDownloadReply{Changed: &changed}, nil
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE tasks SET result=json_set(result,'$.download_observation',json(?)) WHERE id=?",
+					string(observation), req.TaskID); err != nil {
+					return controlDownloadReply{}, err
+				}
+			}
 			download.Stopped = true
 			return controlDownloadReply{Changed: &changed}, saveControlDownload(ctx, tx, req.TaskID, download)
 		default:

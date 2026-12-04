@@ -142,6 +142,60 @@ func checkControlledDownloadObservesFreshPeer(t *testing.T, prepared, dispatched
 
 func addressOfString(value string) *string { return &value }
 
+func TestControlledDownloadPersistsTimeoutObservation(t *testing.T) {
+	for _, test := range []struct {
+		observation, message string
+		ports                [][]int
+	}{
+		{downloadOriginalADB, "原 ADB USB 仍保持同一次枚举", [][]int{{1, 2, 3}}},
+		{downloadNoMatch, "未发现匹配的 USB 下载设备", [][]int{}},
+	} {
+		t.Run(test.observation, func(t *testing.T) {
+			db, req, transition := controlledDownloadFixture(t, test.ports)
+			ctx := t.Context()
+			if _, err := controlDownloadJournal(ctx, db, req); err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := transition("issue", "", ""); err != nil || !changed {
+				t.Fatalf("issue: %t %v", changed, err)
+			}
+			if changed, err := transition("update", mockControlAck, "acknowledged"); err != nil || !changed {
+				t.Fatalf("acknowledge: %t %v", changed, err)
+			}
+			req.Action, req.USBObservation = "candidate", test.observation
+			_, err := controlDownloadJournal(ctx, db, req)
+			checkManualRecoveryFailure(t, err, 400, controlDownloadInvalid.Detail)
+			req.Action = "stopped"
+			if _, err := controlDownloadJournal(ctx, db, req); err != nil {
+				t.Fatal(err)
+			}
+			// A retry of the same receipt is harmless, while the original
+			// observation cannot be replaced once the check has ended.
+			if _, err := controlDownloadJournal(ctx, db, req); err != nil {
+				t.Fatal(err)
+			}
+			if test.observation == downloadOriginalADB {
+				req.USBObservation = downloadNoMatch
+				_, err = controlDownloadJournal(ctx, db, req)
+				checkManualRecoveryFailure(t, err, 409, controlDownloadStale.Detail)
+			}
+			if changed, err := transition("fail", "", ""); err != nil || !changed {
+				t.Fatalf("fail: %t %v", changed, err)
+			}
+			var state, outcome, observation, message string
+			var holds int
+			err = db.QueryRowContext(ctx, `SELECT state,json_extract(result,'$._task_outcome'),
+				json_extract(result,'$.download_observation'),error,
+				(SELECT count(*) FROM flash_resource_holds WHERE task_id=?) FROM tasks WHERE id=?`, req.TaskID, req.TaskID).
+				Scan(&state, &outcome, &observation, &message, &holds)
+			if err != nil || state != "failed" || outcome != "acknowledged" || observation != test.observation ||
+				!strings.Contains(message, test.message) || holds != 0 {
+				t.Fatalf("timeout receipt: %q %q %q %q holds=%d, %v", state, outcome, observation, message, holds, err)
+			}
+		})
+	}
+}
+
 func TestControlledDownloadUARTAndInterruptedResourceRecovery(t *testing.T) {
 	for _, stopped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("inspection stopped=%t", stopped), func(t *testing.T) {
@@ -186,6 +240,10 @@ func TestControlledDownloadUARTAndInterruptedResourceRecovery(t *testing.T) {
 				_, err = controlDownloadJournal(ctx, db, req)
 				checkManualRecoveryFailure(t, err, 409, "task cancelled")
 				req.Action = "stopped"
+				req.USBObservation = downloadNoMatch
+				_, err = controlDownloadJournal(ctx, db, req)
+				checkManualRecoveryFailure(t, err, 400, controlDownloadInvalid.Detail)
+				req.USBObservation = ""
 				if _, err := controlDownloadJournal(ctx, db, req); err != nil {
 					t.Fatal(err)
 				}

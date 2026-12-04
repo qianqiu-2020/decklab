@@ -5,13 +5,38 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock, patch
 
 from decklab_core.board_maintenance import maintenance_for
 from decklab_core.devices import Manager
 from decklab_core.flash_discovery import FlashDiscovery, _profile, _strong_serial
+from decklab_core.native_control_download import ControlledDownload
 from decklab_core.storage import Store
 from decklab_core.tasks import TaskError, TaskStore
 from test_flash_discovery_integration import FakeDiscoveryExecutor, usb_candidate
+
+
+class ControlledDownloadObservationTests(unittest.TestCase):
+    def test_timeout_records_whether_the_original_adb_remains_enumerated(self):
+        generation = (44, 7, 1, 2)
+        for last_seen, expected in ((generation, 'original-adb-still-enumerated'),
+                                    (None, 'no-matching-download-device')):
+            with self.subTest(last_seen=last_seen):
+                operation = ControlledDownload.__new__(ControlledDownload)
+                operation.context = Mock()
+                operation.owner = Mock()
+                operation.device = Mock()
+                operation.ports = [[2, 3]]
+                operation.adb_port = '2-3'
+                operation.adb_generation = generation
+                operation.proof = None
+                operation._scan = Mock()
+                operation._call = Mock(return_value={'target': None})
+                with patch('decklab_core.native_control_download.time.monotonic', side_effect=[0, 15]), \
+                        patch('decklab_core.native_control_download.usb_device',
+                              return_value={'generation': last_seen}), self.assertRaises(TaskError):
+                    operation.verify()
+                operation._call.assert_called_with('stopped', usb_observation=expected)
 
 
 class DiscoveryReviewTests(unittest.TestCase):

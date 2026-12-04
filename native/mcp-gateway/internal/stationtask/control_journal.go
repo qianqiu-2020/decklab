@@ -432,6 +432,15 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 					outcome = stoppedControlDownloadOutcome(*binding.Download)
 					value["cleanup_confirmed"] = json.RawMessage(`true`)
 					message = "download controller acknowledged; USB observation did not complete"
+					var observation string
+					if json.Unmarshal(value["download_observation"], &observation) == nil {
+						switch observation {
+						case downloadOriginalADB:
+							message = "控制器已确认请求，等待结束时原 ADB USB 仍保持同一次枚举。请检查板卡控制线和下载模式。"
+						case downloadNoMatch:
+							message = "控制器已确认请求，但在等待时间内未发现匹配的 USB 下载设备。请检查刷机 USB 接线。"
+						}
+					}
 				}
 			} else {
 				message = "board control preflight failed; no control request sent"

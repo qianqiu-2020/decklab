@@ -70,6 +70,7 @@ class ControlledDownload:
 
         self.context.stage('checking-usb-identity')
         deadline = time.monotonic() + 15
+        usb_observation = ''
         try:
             while True:
                 check()
@@ -81,6 +82,9 @@ class ControlledDownload:
                 if row is not None:
                     break
                 if expired:
+                    usb_observation = 'no-matching-download-device'
+                    if self.ports and usb_device(self.adb_port).get('generation') == self.adb_generation:
+                        usb_observation = 'original-adb-still-enumerated'
                     raise TaskError('控制请求已发出，但未发现唯一的新下载设备', 409)
                 self.context.cancelled.wait(.25)
             selected = row['document']['device']
@@ -96,5 +100,8 @@ class ControlledDownload:
             raise
         except Exception as error:
             if getattr(error, 'cleanup_confirmed', True) is True:
-                self._call('stopped')
+                if usb_observation:
+                    self._call('stopped', usb_observation=usb_observation)
+                else:
+                    self._call('stopped')
             raise

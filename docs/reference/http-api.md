@@ -302,6 +302,11 @@ only after reading the same serial on a supported download connection. It
 retains the controller acknowledgement if identification fails. These steps
 leave persistent storage untouched.
 
+If waiting expires before a download device is selected, `result.download_observation`
+records `original-adb-still-enumerated` when the original physical ADB enumeration
+is still present at the deadline, or `no-matching-download-device` otherwise.
+The original control receipt remains available in `result.control`.
+
 `/api/health` returns process responsiveness separately from logging and storage
 status: HTTP 200 and `ok=true` do not imply a healthy board or successful log
 writes. Inspect `logging_ok`, `log_errors` and `storage.warning`. If disk status
