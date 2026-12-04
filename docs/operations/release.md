@@ -75,6 +75,26 @@ Windows 完整离线介质依赖已审核的同渠道完整包、Hermes 镜像�
 
 Linux 传 `--local-fast` 使用快速 Debian 压缩。Windows 的 `Build-decklab.cmd` 默认选择快速打包。Python 应用代码、网页资源和文档从本次工作树加入。依赖、导入集合和桌面运行库未变化时，可直接复用 `build/` 中验证过的 Windows 运行时。正式发布另外执行安装和运行检查。两个平台的出包命令、环境要求和输入验证见 [完整包构建](../development/complete-build.md)。单平台构建时间包含同平台的全部交付产物。
 
+在 Ubuntu 和 Windows 构建机上检出同一个提交，使用 `tools/build_local_release.py`
+调度对应平台的现有打包器。默认快速打包且只生成轻量工位及独立桌面组件。
+需要同时生成完整包时指定 `--profile both`。每条命令可单独运行，两个平台可以并行。
+沿用已准备的桌面运行库、板卡组件和 Go 终端解析器，脚本将构建日志写到标准错误，
+将提交、版本、耗时和实际文件摘要写到标准输出。成品直接写入各构建机的 `dist/`。
+
+```sh
+python3 tools/build_local_release.py --edition community --profile both \
+  --terminal-worker build/terminal-worker-linux -- \
+  --runtime build/linux-mcp/amd64/runtime > build/community-linux-receipt.json
+```
+
+```powershell
+py -3.12 tools/build_local_release.py --edition community --profile both --terminal-worker build/terminal-worker-windows -- -DesktopRuntime build/desktop-runtime/windows-amd64 > build/community-windows-receipt.json
+```
+
+内部渠道用 `--edition internal`，并在 `--` 后传入所需的私有配置参数。
+两个渠道使用各自的构建检出目录，避免同名安装器相互覆盖。
+本地打包回执用于核对输入和成品。正式发布还需要安装升级验收、渠道配对和下载回读。
+
 ## 依赖和许可
 
 应用遵循项目许可证。刷机执行器、板卡加载材料、MCP SDK、远程桌面库和 Windows 驱动分别有独立的来源和许可。默认发布流水线下载固定 SHA-256 的公开输入，用当前提交的材料覆盖允许更新的组件。缺失材料时构建会失败。[第三方声明](../../THIRD_PARTY.md) · [完整包构建](../development/complete-build.md)

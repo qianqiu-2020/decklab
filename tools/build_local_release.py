@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Build versioned installers on the local Ubuntu or Windows build host."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / 'dist'
+
+
+def run(*args, **kwargs):
+    if not kwargs.get('capture_output'):
+        kwargs.setdefault('stdout', sys.stderr)
+    return subprocess.run(args, cwd=ROOT, check=True, **kwargs)
+
+
+def checkout():
+    commit = run('git', 'rev-parse', 'HEAD', capture_output=True, text=True).stdout.strip()
+    status = run('git', 'status', '--porcelain', '--untracked-files=no', capture_output=True, text=True)
+    if status.stdout:
+        raise ValueError('Commit tracked source changes before building a versioned installer.')
+    return commit
+
+
+def builder_options(parser, args, extra, windows):
+    if extra and extra[0] == '--':
+        extra = extra[1:]
+    if windows:
+        blocked = {'-coreonly', '-withoutdesktop', '-localfast', '-fastcompression', '-terminalworker'}
+        suffix = ':'
+        nexus_flag = '-nexusupdatebase'
+    else:
+        blocked = {'--core-only', '--separate-desktop', '--local-fast', '--terminal-worker', '--output', '--version'}
+        suffix = '='
+        nexus_flag = '--nexus-update-base'
+    options = {arg.split(suffix, 1)[0].lower() for arg in extra if arg.startswith('-')}
+    if blocked & options:
+        parser.error('Choose profile, compression and terminal worker using the local build options.')
+    if (nexus_flag in options) != (args.edition == 'internal'):
+        parser.error('Pass the upstream Nexus update setting exactly for the internal edition.')
+    return extra
+
+
+def build_linux(args, extra, version):
+    recipe = [sys.executable, 'tools/build_deb.py', '--terminal-worker', str(args.terminal_worker), *extra]
+    if not args.release_compression:
+        recipe.append('--local-fast')
+    arch = run('dpkg', '--print-architecture', capture_output=True, text=True).stdout.strip()
+    packages = []
+    if args.profile in ('complete', 'both'):
+        run(*recipe)
+        complete = DIST / f'decklab_{version}_{arch}.deb'
+        run(sys.executable, 'tools/verify_release.py', str(complete), '--linux-package', '--version', version,
+            '--edition', args.edition, '--require-go-terminal')
+        packages.append(complete)
+    if args.profile in ('station', 'both'):
+        run(*recipe, '--separate-desktop')
+        station = DIST / f'decklab-station_{version}_{arch}.deb'
+        desktop = DIST / f'decklab-desktop_{version}_{arch}.deb'
+        run(sys.executable, 'tools/verify_release.py', str(station), '--linux-package', '--version', version,
+            '--edition', args.edition, '--require-go-terminal', '--desktop-component', str(desktop))
+        packages.extend((station, desktop))
+        if any(option.split('=', 1)[0] == '--titanx-tools' for option in extra):
+            packages.append(DIST / f'decklab-titanx_{version}_{arch}.deb')
+    return packages
+
+
+def build_windows(args, extra, version):
+    recipe = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+              '-File', 'tools/build_windows.ps1', '-LocalFast', '-TerminalWorker', str(args.terminal_worker), *extra]
+    if not args.release_compression:
+        recipe.append('-FastCompression')
+    stage = DIST / 'decklab'
+
+    def verify_stage(profile):
+        metadata = json.loads((stage / 'installation.json').read_text(encoding='utf-8-sig'))
+        edition = (stage / '_internal/release-edition.txt').read_text(encoding='ascii').strip()
+        if metadata.get('profile') != profile or edition != args.edition or metadata.get('terminal_engine') != 'go':
+            raise ValueError('Windows build has the wrong profile, edition or terminal engine.')
+
+    packages = []
+    if args.profile in ('complete', 'both'):
+        run(*recipe)
+        verify_stage('complete')
+        packages.append(DIST / f'decklab-{version}-windows-x64-setup.exe')
+    if args.profile in ('station', 'both'):
+        run(*recipe, '-WithoutDesktop')
+        verify_stage('station')
+        packages.extend((DIST / f'decklab-{version}-station-windows-x64-setup.exe',
+                         DIST / f'decklab-{version}-desktop-windows-amd64.zip'))
+    return packages
+
+
+def artifact(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            digest.update(block)
+    return {'file': path.name, 'bytes': path.stat().st_size, 'sha256': digest.hexdigest()}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--edition', choices=('community', 'internal'), required=True)
+    parser.add_argument('--profile', choices=('station', 'complete', 'both'), default='station')
+    parser.add_argument('--terminal-worker', type=Path, required=True)
+    parser.add_argument('--release-compression', action='store_true', help='use the normal archive compression level')
+    parser.add_argument('builder_arguments', nargs=argparse.REMAINDER, help='pass reviewed platform arguments after --')
+    args = parser.parse_args()
+    windows = os.name == 'nt'
+    extra = builder_options(parser, args, args.builder_arguments, windows)
+    args.terminal_worker = args.terminal_worker.resolve()
+    if not (args.terminal_worker / 'source.json').is_file():
+        parser.error('Pass the verified native terminal worker directory.')
+    if not windows and sys.platform != 'linux':
+        parser.error('Build on the matching Ubuntu or Windows build host.')
+
+    sys.path.insert(0, str(ROOT))
+    from decklab_core.version import __version__
+    commit = checkout()
+    started = time.monotonic()
+    builder = build_windows if windows else build_linux
+    packages = builder(args, extra, __version__)
+    if checkout() != commit:
+        raise ValueError('Checked-out source changed during the build.')
+    print(json.dumps({'version': __version__, 'source_commit': commit, 'platform': 'windows' if windows else 'linux',
+                      'edition': args.edition, 'profile': args.profile, 'elapsed_seconds': round(time.monotonic() - started, 2),
+                      'artifacts': [artifact(path) for path in packages]}, indent=2), flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))
