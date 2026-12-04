@@ -5,7 +5,7 @@ import re
 import sys
 
 
-__version__ = '1.19.123'
+__version__ = '1.19.124'
 
 if getattr(sys, 'frozen', False) and sys.platform == 'win32':
     packaged_version = (Path(sys.executable).parent / 'package-version.txt').read_text(encoding='ascii').strip()

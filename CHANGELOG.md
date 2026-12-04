@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [1.19.124] - 2026-12-05
+
+### Fixed
+
+- 刷机预览在提交前核对请求大小。请求超过工位上限时给出错误，原设备连接和任务登记服务继续运行。
+- 工位登记服务退出时记录故障类别，便于区分请求、数据库连接和回执故障。
+- Windows 工位使用 Go 管理设备时，离线维护程序可将工位锁冲突显示为采集器占用。
+
 ## [1.19.123] - 2026-12-05
 
 ### Added
@@ -592,6 +600,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.123...HEAD
+[1.19.124]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.124
 [1.19.123]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.123
 [1.19.122]: https://github.com/qianqiu-2020/decklab/compare/v1.19.121...v1.19.122
 [1.19.121]: https://github.com/qianqiu-2020/decklab/compare/v1.19.120...v1.19.121
