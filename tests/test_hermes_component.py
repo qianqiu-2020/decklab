@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import io
 import json
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from decklab_core import __version__, device_agent, hermes_component, updates
+from tools import build_hermes_component
 from tools.verify_release import inspect_hermes_archive
 
 
@@ -27,6 +29,18 @@ class HermesComponentTests(unittest.TestCase):
                 item.size = len(content)
                 archive.addfile(item, io.BytesIO(content))
         return source.getvalue(), 'sha256:' + config
+
+    def oci_archive(self, config_override=None):
+        _, config = self.archive()
+        manifest = json.dumps({'schemaVersion': 2, 'config': {'digest': config_override or config}, 'layers': []}).encode()
+        digest = hashlib.sha256(manifest).hexdigest()
+        index = {'schemaVersion': 2, 'manifests': [{
+            'digest': 'sha256:' + digest, 'size': len(manifest),
+            'annotations': {'io.containerd.image.name': 'docker.io/' + self.image,
+                            'org.opencontainers.image.ref.name': self.image.split(':', 1)[1]},
+        }]}
+        archive, _ = self.archive(**{'index.json': json.dumps(index).encode(), 'blobs/sha256/' + digest: manifest})
+        return archive, config, 'sha256:' + digest
 
     def test_load_checks_exact_archive_and_streams_verified_bytes_even_if_source_changes(self):
         archive, expected = self.archive()
@@ -82,6 +96,42 @@ class HermesComponentTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '不同内容'):
                     hermes_component.load(path, digest, docker='docker', image=self.image)
                 self.assertEqual([call.args[0][1] for call in docker.call_args_list], ['info', 'info'])
+
+    def test_containerd_load_and_reuse_accept_the_verified_manifest_id(self):
+        archive, config, manifest = self.oci_archive()
+        digest = hashlib.sha256(archive).hexdigest()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'worker.tar.gz'
+            path.write_bytes(archive)
+            with patch.object(hermes_component, 'docker_runtime_state', return_value='docker-ready'), \
+                 patch.object(hermes_component, 'engine_image_id', side_effect=[None, manifest, manifest, 'sha256:' + 'a' * 64]), \
+                 patch.object(hermes_component.subprocess, 'run',
+                              return_value=subprocess.CompletedProcess([], 0, b'x86_64', b'')) as docker:
+                self.assertEqual(hermes_component.load(path, digest, docker='docker', image=self.image), config)
+                self.assertEqual(hermes_component.load(path, digest, docker='docker', image=self.image), config)
+                with self.assertRaisesRegex(ValueError, '不同内容'):
+                    hermes_component.load(path, digest, docker='docker', image=self.image)
+                self.assertEqual([call.args[0][1:3] for call in docker.call_args_list].count(['image', 'load']), 1)
+
+    def test_containerd_manifest_must_reference_the_verified_configuration(self):
+        archive, _, _ = self.oci_archive('sha256:' + 'a' * 64)
+        with self.assertRaisesRegex(ValueError, 'OCI 配置'):
+            hermes_component.image_archive_id(io.BytesIO(archive), self.image)
+
+    def test_export_from_containerd_preserves_the_public_configuration_id(self):
+        archive, config, manifest = self.oci_archive()
+        with TemporaryDirectory() as directory, \
+             patch.object(build_hermes_component, 'docker_command', return_value='docker'), \
+             patch.object(build_hermes_component, 'image_inputs', return_value=(self.image, {})), \
+             patch.object(build_hermes_component, 'engine_image_id', return_value=manifest), \
+             patch.object(build_hermes_component.subprocess, 'Popen') as popen:
+            process = popen.return_value.__enter__.return_value
+            process.stdout = io.BytesIO(gzip.decompress(archive))
+            process.wait.return_value = 0
+            path = Path(directory) / 'worker.tar.gz'
+            result = build_hermes_component.build(path)
+            self.assertEqual(result['image_id'], config)
+            self.assertEqual(result['sha256'], hashlib.sha256(path.read_bytes()).hexdigest())
 
     def test_rejects_additional_tags_in_legacy_and_oci_archive_indexes(self):
         variants = {

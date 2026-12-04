@@ -9,7 +9,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from decklab_core.hermes_component import docker_command, engine_image_id, image_archive_id, image_inputs
+from decklab_core.hermes_component import docker_command, engine_image_id, image_archive_identity, image_inputs
 from tools.install_components import digest
 
 
@@ -30,11 +30,11 @@ def build(output):
                 if process.wait():
                     raise ValueError('Docker refused to save this build’s Hermes image')
         with candidate.open('rb') as source:
-            observed, architecture = image_archive_id(source, image)
-        if known != observed:
+            identity = image_archive_identity(source, image)
+        if not identity.matches(known):
             raise ValueError('Saved Hermes image differs from the selected Docker image')
         result = {'name': output.name, 'size': candidate.stat().st_size, 'sha256': digest(candidate),
-                  'image': image, 'image_id': observed, 'platform': 'linux/' + architecture}
+                  'image': image, 'image_id': identity.config_digest, 'platform': 'linux/' + identity.architecture}
         candidate.replace(output)
     return result
 

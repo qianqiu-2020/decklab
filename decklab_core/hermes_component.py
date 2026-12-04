@@ -1,4 +1,5 @@
 """Load a verified offline image for this installation's Hermes worker."""
+from dataclasses import dataclass
 import hashlib
 import json
 import os
@@ -14,6 +15,18 @@ from tempfile import TemporaryFile
 MAX_ARCHIVE = 8 * 1024 ** 3
 SMALL_MEMBER = 1024 * 1024
 CONFIG_FILE = re.compile(r'(?:blobs/sha256/[0-9a-f]{64}|[0-9a-f]{64}\.json)')
+
+
+@dataclass(frozen=True)
+class ArchiveImage:
+    config_digest: str
+    architecture: str
+    manifest_digest: str | None
+
+    def matches(self, observed):
+        # Classic Docker reports the config digest. The containerd image store
+        # reports the OCI descriptor digest bound to that same configuration.
+        return observed is not None and observed in (self.config_digest, self.manifest_digest)
 
 
 def image_inputs(root=None):
@@ -50,8 +63,8 @@ def docker_runtime_state(docker):
     return 'docker-ready' if check.stdout.strip() == b'linux' else 'docker-linux-required'
 
 
-def image_archive_id(source, name):
-    """Bind an Engine save stream to one packaged tag and one Linux image ID."""
+def image_archive_identity(source, name):
+    """Bind an Engine save stream to one tagged Linux image and its verified digests."""
     members = {}
     total = cached = 0
     with tarfile.open(fileobj=source, mode='r|*') as archive:
@@ -98,6 +111,7 @@ def image_archive_id(source, name):
         if (not isinstance(repositories, dict) or set(repositories) != {repository}
                 or not isinstance(repositories[repository], dict) or set(repositories[repository]) != {tag}):
             raise ValueError('Hermes 离线镜像包含其他标签')
+    manifest_digest = None
     if 'index.json' in members:
         index = read('index.json')
         entries = index.get('manifests') if isinstance(index, dict) else None
@@ -119,8 +133,15 @@ def image_archive_id(source, name):
         if (hashlib.sha256(members[blob]).hexdigest() != digest[7:] or not isinstance(oci_config, dict)
                 or oci_config.get('digest') != 'sha256:' + image_id):
             raise ValueError('Hermes 离线镜像的 OCI 配置与 Docker 镜像不符')
+        manifest_digest = digest
     source.seek(0)
-    return 'sha256:' + image_id, architecture
+    return ArchiveImage('sha256:' + image_id, architecture, manifest_digest)
+
+
+def image_archive_id(source, name):
+    """Return the configuration ID used in release records."""
+    identity = image_archive_identity(source, name)
+    return identity.config_digest, identity.architecture
 
 
 def engine_image_id(docker, image):
@@ -165,18 +186,18 @@ def load(archive, sha256, *, docker=None, image=None):
         if digest.hexdigest() != sha256:
             raise ValueError('Hermes 离线镜像 SHA-256 与发布记录不符')
         verified.seek(0)
-        expected, architecture = image_archive_id(verified, image)
+        expected = image_archive_identity(verified, image)
         target = subprocess.run([docker, 'info', '--format', '{{.Architecture}}'], check=True,
                                 capture_output=True, timeout=15).stdout.decode('ascii').strip()
-        if {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(target, target) != architecture:
+        if {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(target, target) != expected.architecture:
             raise ValueError('Hermes 离线镜像架构与 Docker Linux 引擎不同')
         prior = engine_image_id(docker, image)
-        if prior == expected:
-            return expected
+        if expected.matches(prior):
+            return expected.config_digest
         if prior is not None:
             raise ValueError('同名 Hermes 镜像已有不同内容，请核对本机镜像来源')
         subprocess.run([docker, 'image', 'load'], stdin=verified, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, check=True, timeout=1800)
-        if engine_image_id(docker, image) != expected:
+        if not expected.matches(engine_image_id(docker, image)):
             raise ValueError('Docker 载入后的 Hermes 镜像编号与归档不符')
-        return expected
+        return expected.config_digest
