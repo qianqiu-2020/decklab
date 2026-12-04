@@ -290,6 +290,95 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             self.assertNotIn(secret, json.dumps((opened, history)))
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_visual_broker_can_open_observe_input_and_close_its_reserved_desktop(self):
+        from http.client import HTTPConnection
+
+        from decklab_core.agent_grants import attach_agent_grants
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.desktop import DesktopBook, DesktopSessions
+        from decklab_core.device_agent import AgentError, DesktopTurn
+        from decklab_core.visual_suites import collector_lease
+        from test_connection_access import api_request
+        from test_desktop import Screen
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard) as registry:
+                yield registry
+
+        serial = 'FIXTURE-RESERVED-DESKTOP'
+        with patch.dict(os.environ, {**self.env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), \
+                patch('decklab_core.native_binary.bundled_gateway', return_value=self.native), \
+                automatic_flashing([(serial, 'reserved-graphics')], open_registry=open_registry) as f, \
+                tempfile.TemporaryFile() as port:
+            self.assertTrue(f.manager.tasks.registry_owner.supports_desktop)
+            self.assertIsNone(f.manager.store)
+            device = f.manager.all_devices()[0]
+            device.present = True
+            device.board.attach(device)
+            f.manager.board_registry.attach_connection(serial, device.connection_id)
+            board = dict(key=device.key, serial=serial, connection_id=device.connection_id)
+            settings = {'provider': 'helper', 'argv': [sys.executable], 'allow_agent': True,
+                        'display': 'fixture-screen', 'display_kind': 'virtual'}
+            screen = Screen()
+            desktop = f.manager.desktop = DesktopSessions(f.manager, DesktopBook({'boards': {serial: settings}}),
+                                                           provider_factory=lambda _: screen)
+            attach_agent_grants(f.manager, f.grants)
+            token, grant = f.grants.issue('device', serial=serial)
+
+            def connect(timeout):
+                return HTTPConnection(*f.control.RequestHandlerClass.collector_socket, timeout=timeout)
+
+            with patch.object(device, 'fd', port.fileno()):
+                claimed = collector_lease(connect, 'claim', board, grant)
+                proof = claimed['execution_lease']
+                tools = SimpleNamespace(key=device.key, connection_id=device.connection_id, connect=connect)
+                turn = DesktopTurn(tools, 'interact', None, None, grant=grant, execution_lease=proof)
+                for action in ('open', 'frame', 'input', 'close'):
+                    for credential in (f.token, token):
+                        status, _ = api_request(f.url, '/api/desktop/reserved-' + action, credential, board)
+                        self.assertEqual(status, 404)
+                stale = DesktopTurn(tools, 'interact', None, None, grant=grant,
+                                    execution_lease=dict(proof, token='z' * 43))
+                with self.assertRaises(AgentError) as rejected:
+                    stale.open_reserved()
+                self.assertEqual(rejected.exception.status, 423)
+                self.assertFalse(desktop.sessions)
+
+                turn.open_reserved()
+                captured = turn.capture()
+                self.assertEqual((captured['frame']['width'], captured['frame']['height']), (20, 12))
+                move = {'frame_id': captured['frame']['id'], 'x': 2, 'y': 3}
+                receipt = turn.input('click_desktop', move)
+                self.assertEqual((receipt['state'], receipt['outcome']), ('completed', 'acknowledged'), receipt)
+                input_data = dict(move, action='click', button='left')
+                request = dict(input_data, sid=turn.session_id, request_id=receipt['request_id'])
+                repeated = turn.request('/api/desktop/input', request, write=True)['task']
+                self.assertEqual(repeated['id'], receipt['id'])
+                self.assertEqual(screen.inputs, [{key: value for key, value in input_data.items() if key != 'frame_id'}])
+                status, history = api_request(f.url, '/api/task', token, query={'id': receipt['id']})
+                self.assertEqual(status, 200, history)
+                self.assertEqual(history['task']['result']['session_id'], turn.session_id)
+                self.assertEqual(history['task']['targets'][0]['connection_id'], board['connection_id'])
+
+                _, other_grant = f.grants.issue('device', serial=serial)
+                other_turn = DesktopTurn(tools, 'interact', None, None, grant=other_grant, execution_lease=proof)
+                other_turn.session_id = turn.session_id
+                self.assertTrue(other_turn.close())
+                self.assertFalse(screen.closed, 'idempotent cleanup must ignore another actor’s session')
+
+                with patch.object(device, 'present', False), patch.object(device, 'connection_id', 'different-attachment'):
+                    with self.assertRaises(AgentError) as gone:
+                        turn.capture()
+                    self.assertEqual(gone.exception.status, 404)
+                    self.assertTrue(turn.close())
+                    self.assertTrue(turn.close(), 'closing the already removed reserved session is safe')
+                self.assertTrue(screen.closed)
+                self.assertFalse(desktop.sessions)
+                self.assertTrue(collector_lease(connect, 'release', board, grant, proof)['ok'])
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_prepared_worker_does_not_recover_before_parent_accepts(self):
         from contextlib import closing
         from decklab_core.collector_runtime import station_lock, station_registry

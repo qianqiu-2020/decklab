@@ -675,7 +675,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
             desktop = registry_owner.supports_desktop and route in (
                 '/api/desktop/open', '/api/desktop/input', '/api/desktop/close',
-                '/api/desktop/quick-open', '/api/desktop/login-stage')
+                '/api/desktop/quick-open', '/api/desktop/login-stage',
+                '/api/desktop/reserved-open', '/api/desktop/reserved-frame',
+                '/api/desktop/reserved-input', '/api/desktop/reserved-close')
             staging = (route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
                        or route == '/api/artifact-create')
             flash_probe = (route == '/api/flash-target' and ('action' not in payload
