@@ -102,19 +102,14 @@
       select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
   });
-  var pollDevices = deviceDirectory.poll, markSelected = deviceDirectory.markSelected, adoptKey = deviceDirectory.adopt;
+  var pollDevices = deviceDirectory.poll, adoptKey = deviceDirectory.adopt;
   var terminalView = window.DeckLabTerminalView.create({
     byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: setInputMode, displayControls: true,
     onControlChange: function () { renderTabs(); },
     board: function (key) { return deviceDirectory.items.find(function (board) { return board.key === key; }); },
     session: sessionList.find,
     takenOver: terminalSessions.takenOver,
-    onSelect: function (key) {
-      if (diagnostics) diagnostics.selectionChanged();
-      identity.close(); probeSettings.close(); ssh.close(); deviceDirectory.selectionChanged(key);
-      window.DeckLabSharing?.selectionChanged();
-      if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
-    },
+    onSelect: function (key) { boardNavigation.viewSelected(key); },
     clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
     clearCommandDecorations: function (ctx) { clearCommandDecorations(ctx); },
     clearCommandNav: function () { terminalNavigation.clearNavigation(); },
@@ -143,14 +138,7 @@
       if (board) board.input_owner = owner;
     }
   });
-  function createView(key, sid) {
-    terminalClipboard.reset(); archives.closePreview(); archives.closeAlias?.();
-    return terminalView.create(key, sid);
-  }
-  function disposeView() {
-    terminalClipboard.reset(); archives.closePreview(); archives.closeAlias?.();
-    terminalView.dispose();
-  }
+  function createView(key, sid) { return boardNavigation.createView(key, sid); }
   var resizeTerm = terminalView.resize;
   var writeTerminalPayload = terminalView.write, startStream = terminalView.start, send = terminalView.send;
   var terminalNavigation = window.DeckLabTerminalNavigation.create({
@@ -174,7 +162,7 @@
     openArchive: openArchivedLog,
     canEdit: function () { return boardRecoveryAuthorized; }
   });
-  var loadLogs = archives.load, clearBootSearch = archives.clearSearch;
+  var loadLogs = archives.load;
   var workspace = window.DeckLabTerminalWorkspace.create({
     selected: function () { return !!deviceDirectory.selected; },
     searchPreview: archives.searchPreview, searchTerminal: terminalNavigation.search,
@@ -312,43 +300,7 @@
     connection:function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText:copyText, send:send
   });
 
-  /* ---------- 设备列表 ---------- */
-  function select(key, followLink = false) {
-    // Slow paste is a workaround for one firmware input path, not a board-wide
-    // default.  Keep it only while staying on the same selected board.
-    if (key !== deviceDirectory.selected) { $('d-slow-paste').checked = false; clearBootSearch(); }
-    // 切设备时立即清掉旧会话标签；迟到的列表/动作响应不能借用新 deviceDirectory.selected。
-    sessionList.reset();
-    var d = (deviceDirectory.items || []).filter(function (x) { return x.key === key; })[0];
-    var target = followLink && archives.linkedArchive(d || {key: key});
-    var archived = target && archiveSession(target.name, target.label, target.url, target.anchor);
-    var ctx = createView(key, archived ? archived.sid : 'serial');
-    workspace.showDetail(true);
-    clearTerminalSearch(false);
-    boardActions.show(ctx, d);
-    $('d-status').textContent = '';
-    $('d-hint').hidden = true;
-    if (archives.clearCatalog) archives.clearCatalog();
-    else $('d-logs').textContent = '';
-    // Let the shared log reach the browser before loading the auxiliary panels.
-    if (archived) loadArchivedLog(ctx, archived);
-    activityHistory.reset();
-    terminalNavigation.renderFrequent('');
-    loadActivity();
-    taskUI.refresh();
-    loadLogs();
-    commandLists.frequent();
-    if (records.visible('inputs')) commandLists.history(0);
-    deviceDirectory.rememberInfo(d);
-    resizeTerm();
-    renderInfo(d && d.info, d);
-    markSelected();                    // 高亮立刻跟上,不等轮询
-    renderTabs();
-    loadSessions();
-    // 终端切换时直接打开新连接，旧连接的等待由 createView 取消。
-    if (!archived) startStream(ctx);
-    updateUsageHistory(d);
-  }
+  function select(key, followLink = false) { boardNavigation.open(key, followLink); }
 
   function showTaskStatus(ctx, message, taskId, retry) {
     var details = taskId ? function () {
@@ -491,25 +443,31 @@
     run: function (view, proof) { return taskUI.run('identify', view, proof ? {association: proof} : undefined); },
     adopt: adoptKey, showInfo: renderInfo, refreshDevices: pollDevices
   });
-  $('d-term').addEventListener('click', function () { if (terminalView.current) terminalView.current.term.focus(); });
-  function showDirectory() {
-    if ($('detail').hidden) { $('device-search').focus(); return; }
-    diagnostics.selectionChanged();
-    if (boardControl) boardControl.close();
-    if (desktop) desktop.close();
-    identity.close(); probeSettings.close(); ssh.close();
-    disposeView(); boardActions.clear(); deviceDirectory.selectionChanged(null);
-    window.DeckLabSharing?.selectionChanged();
-    workspace.showDetail(false);
-    if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
-    markSelected(); pollDevices();
-    $('device-search').focus();
-  }
-  $('b-close').addEventListener('click', showDirectory);
-  $('b-home').addEventListener('click', showDirectory);
+  var boardNavigation = window.DeckLabTerminalWorkspace.createLifecycle({
+    directory: deviceDirectory, terminal: terminalView, workspace: workspace,
+    sessions: sessionList, archives: archives, boardHeading: boardActions,
+    closeDiagnostics: diagnostics.selectionChanged,
+    closeBoardControls: function () { boardControl?.close(); desktop?.close(); },
+    closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },
+    clearTerminalSearch: clearTerminalSearch, resetClipboard: terminalClipboard.reset,
+    makeArchive: archiveSession, readArchive: loadArchivedLog,
+    refreshRecords: function () {
+      activityHistory.reset();
+      terminalNavigation.renderFrequent('');
+      loadActivity();
+      taskUI.refresh();
+      loadLogs();
+      commandLists.frequent();
+      if (records.visible('inputs')) commandLists.history(0);
+    },
+    renderInfo: function (board) { renderInfo(board?.info, board); },
+    renderTabs: renderTabs, updateUsage: updateUsageHistory,
+    notifyShare: function () { window.DeckLabSharing?.selectionChanged(); },
+    notifyAgent: function () { window.DeckLabDeviceAgent?.selectionChanged(); }
+  });
 
   window.DeckLabDevices.bindShortcuts($, function (direction, position) {
-    if (deviceDirectory.jump(direction, position) && terminalView.current) terminalView.current.term.focus();
+    if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
   pollDevices();
   setInterval(function () {

@@ -38,6 +38,42 @@
     resetMatch(): void;
     clearSearch(focus: boolean): void;
   }
+  interface BoardScope {key: string; serial?: string}
+  interface LinkedArchive {name: string; label: string; url: string; anchor: {file: string; off: number}}
+  interface WorkspaceLifecycle<Board extends BoardScope, View extends {term: {focus(): void}}, Archive extends {sid: string}> {
+    directory: {
+      readonly selected: string | null;
+      find(key: string): Board | undefined;
+      selectionChanged(key: string | null): void;
+      rememberInfo(board?: Board): void;
+      markSelected(): void;
+      poll(): void;
+    };
+    terminal: {readonly current: View | null; create(key: string, sid: string): View; dispose(): void; resize(): void; start(view: View): void};
+    workspace: {showDetail(open: boolean): void};
+    sessions: {reset(): void; refresh(): void};
+    archives: {
+      linkedArchive(board: BoardScope): LinkedArchive | undefined;
+      closePreview(): void;
+      closeAlias?(): void;
+      clearCatalog?(): void;
+      clearSearch(): void;
+    };
+    boardHeading: {show(view: View, board?: Board): void; clear(): void};
+    closeDiagnostics(): void;
+    closeBoardControls(): void;
+    closeDialogs(): void;
+    clearTerminalSearch(focus: boolean): void;
+    resetClipboard(): void;
+    makeArchive(name: string, label: string, url: string, anchor: LinkedArchive['anchor']): Archive;
+    readArchive(view: View, archive: Archive): void;
+    refreshRecords(): void;
+    renderInfo(board?: Board): void;
+    renderTabs(): void;
+    updateUsage(board?: Board): void;
+    notifyShare(): void;
+    notifyAgent(): void;
+  }
   function icon(name: string) {
     return h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + name}));
   }
@@ -192,5 +228,86 @@
     return {search, showDetail, setDisplayContext, updateTools:paintTools};
   }
 
-  Object.assign(browser, {DeckLabTerminalWorkspace:{create}});
+  function createLifecycle<Board extends BoardScope, View extends {term: {focus(): void}}, Archive extends {sid: string}>(
+    options: WorkspaceLifecycle<Board, View, Archive>,
+  ) {
+    const {directory, terminal, archives, workspace, sessions, boardHeading} = options;
+    const focusTerminal = () => terminal.current?.term.focus();
+    $('d-term').addEventListener('click', focusTerminal);
+
+    function clearViewTools() {
+      options.resetClipboard();
+      archives.closePreview();
+      archives.closeAlias?.();
+    }
+
+    function createView(key: string, sid: string) {
+      clearViewTools();
+      return terminal.create(key, sid);
+    }
+
+    function viewSelected(key: string) {
+      options.closeDiagnostics();
+      options.closeDialogs();
+      directory.selectionChanged(key);
+      options.notifyShare();
+      options.notifyAgent();
+    }
+
+    function open(key: string, followLink = false) {
+      if (key !== directory.selected) {
+        // Slow paste belongs to a firmware/input path on the previous board.
+        ($('d-slow-paste') as HTMLInputElement).checked = false;
+        archives.clearSearch();
+      }
+      sessions.reset();
+      const board = directory.find(key);
+      const link = followLink ? archives.linkedArchive(board || {key}) : undefined;
+      const archive = link ? options.makeArchive(link.name, link.label, link.url, link.anchor) : undefined;
+      const view = createView(key, archive?.sid || 'serial');
+      workspace.showDetail(true);
+      options.clearTerminalSearch(false);
+      boardHeading.show(view, board);
+      $('d-status').textContent = '';
+      $('d-hint').hidden = true;
+      if (archives.clearCatalog) archives.clearCatalog();
+      else $('d-logs').textContent = '';
+      // The shared target can render before the auxiliary record panels finish loading.
+      if (archive) options.readArchive(view, archive);
+      options.refreshRecords();
+      directory.rememberInfo(board);
+      terminal.resize();
+      options.renderInfo(board);
+      directory.markSelected();
+      options.renderTabs();
+      sessions.refresh();
+      if (!archive) terminal.start(view);
+      options.updateUsage(board);
+    }
+
+    function showDirectory() {
+      if (!$('detail').hidden) {
+        options.closeDiagnostics();
+        options.closeBoardControls();
+        options.closeDialogs();
+        clearViewTools();
+        terminal.dispose();
+        sessions.reset();
+        boardHeading.clear();
+        directory.selectionChanged(null);
+        options.notifyShare();
+        workspace.showDetail(false);
+        options.notifyAgent();
+        directory.markSelected();
+        directory.poll();
+      }
+      $('device-search').focus();
+    }
+
+    $('b-close').addEventListener('click', showDirectory);
+    $('b-home').addEventListener('click', showDirectory);
+    return {open, createView, viewSelected, focusTerminal};
+  }
+
+  Object.assign(browser, {DeckLabTerminalWorkspace:{create, createLifecycle}});
 })(window);

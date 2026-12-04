@@ -686,5 +686,81 @@
         }
         return { search, showDetail, setDisplayContext, updateTools: paintTools };
     }
-    Object.assign(browser, { DeckLabTerminalWorkspace: { create } });
+    function createLifecycle(options) {
+        const { directory, terminal, archives, workspace, sessions, boardHeading } = options;
+        const focusTerminal = () => terminal.current?.term.focus();
+        $('d-term').addEventListener('click', focusTerminal);
+        function clearViewTools() {
+            options.resetClipboard();
+            archives.closePreview();
+            archives.closeAlias?.();
+        }
+        function createView(key, sid) {
+            clearViewTools();
+            return terminal.create(key, sid);
+        }
+        function viewSelected(key) {
+            options.closeDiagnostics();
+            options.closeDialogs();
+            directory.selectionChanged(key);
+            options.notifyShare();
+            options.notifyAgent();
+        }
+        function open(key, followLink = false) {
+            if (key !== directory.selected) {
+                // Slow paste belongs to a firmware/input path on the previous board.
+                $('d-slow-paste').checked = false;
+                archives.clearSearch();
+            }
+            sessions.reset();
+            const board = directory.find(key);
+            const link = followLink ? archives.linkedArchive(board || { key }) : undefined;
+            const archive = link ? options.makeArchive(link.name, link.label, link.url, link.anchor) : undefined;
+            const view = createView(key, archive?.sid || 'serial');
+            workspace.showDetail(true);
+            options.clearTerminalSearch(false);
+            boardHeading.show(view, board);
+            $('d-status').textContent = '';
+            $('d-hint').hidden = true;
+            if (archives.clearCatalog)
+                archives.clearCatalog();
+            else
+                $('d-logs').textContent = '';
+            // The shared target can render before the auxiliary record panels finish loading.
+            if (archive)
+                options.readArchive(view, archive);
+            options.refreshRecords();
+            directory.rememberInfo(board);
+            terminal.resize();
+            options.renderInfo(board);
+            directory.markSelected();
+            options.renderTabs();
+            sessions.refresh();
+            if (!archive)
+                terminal.start(view);
+            options.updateUsage(board);
+        }
+        function showDirectory() {
+            if (!$('detail').hidden) {
+                options.closeDiagnostics();
+                options.closeBoardControls();
+                options.closeDialogs();
+                clearViewTools();
+                terminal.dispose();
+                sessions.reset();
+                boardHeading.clear();
+                directory.selectionChanged(null);
+                options.notifyShare();
+                workspace.showDetail(false);
+                options.notifyAgent();
+                directory.markSelected();
+                directory.poll();
+            }
+            $('device-search').focus();
+        }
+        $('b-close').addEventListener('click', showDirectory);
+        $('b-home').addEventListener('click', showDirectory);
+        return { open, createView, viewSelected, focusTerminal };
+    }
+    Object.assign(browser, { DeckLabTerminalWorkspace: { create, createLifecycle } });
 })(window);

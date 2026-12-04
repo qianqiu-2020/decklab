@@ -2523,6 +2523,41 @@ test('a log link opens the intended board archive before secondary requests or l
   assert.equal(h.sends().length, 0);
 });
 
+test('returning home consumes a delayed board link and invalidates its pending archive', async () => {
+  const file = 'serial-20260921.log';
+  const h = harness({hash:'#device=SN-B&log='+file+'&at=57'});
+  const [a,b] = sshBoards();
+  h.take('/api/devices').resolve({devices:[a]});
+  await drain();
+  assert.equal(h.terminals.length,0);
+
+  h.intervals.find(interval => interval.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices:[a,b]});
+  await drain();
+  const archive = h.take('/api/log');
+  const terminal = h.terminals.at(-1);
+  assert.match(archive.url, /key=B/);
+  assert.ok(h.get('d-in').disabled);
+  assert.equal(h.requests.some(request => request.url.startsWith('/api/session?')),false);
+
+  let focusCount = 0;
+  h.get('device-search').focus = () => focusCount++;
+  h.get('b-home').click();
+  assert.equal(h.get('detail').hidden,true);
+  assert.equal(terminal.disposed,true);
+  assert.equal(archive.options.signal.aborted,true);
+  h.take('/api/devices').resolve({devices:[a,b]});
+  archive.resolve({file,lines:[{off:57,text:'discarded shared row'}]});
+  await drain();
+  assert.equal(h.get('archive-pages').textContent,'');
+  assert.equal(h.terminals.length,1,'the consumed link must not reopen on a refresh');
+  const requestCount = h.requests.length;
+  h.get('b-home').click();
+  assert.equal(focusCount,2);
+  assert.equal(h.requests.length,requestCount,'the logo just focuses search on the directory');
+  assert.equal(h.requests.some(request => request.url === '/api/session-close'),false);
+});
+
 test('archive position jumps across the full log and cancels the previous page request', async () => {
   const file = 'serial-20260921.log';
   const h = harness({hash:'#device=SN-B&log='+file+'&at=57'});
