@@ -12,6 +12,32 @@ DeckLab 的 Windows x64 工位安装器包含主程序、网页、MCP、ADB、Fa
 
 Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用 TitanX 组件提供的 `sh` 和 `case-cli.exe`。需要 Linux 工具的用例可单独选用 Docker Desktop 的 Linux 容器，继续通过本机 DeckLab 操作板卡。[选择用例运行环境](../modules/titanx-workbench.md#按用例选择-docker-环境)
 
+## Windows x64 完整离线安装
+
+在联网准备机上取同版本、同渠道的完整安装器、安装校验回执和 Hermes 镜像，再加入已审核的 Docker Desktop x64 安装器与 WSL x64 MSI。将[生成的介质](../development/complete-build.md#windows-x64-离线安装介质)复制到断网工位。核对来自发布渠道的生成脚本和清单摘要。第三方安装器由原厂或获准的组织渠道提供。安装向导中的公司共享脚本或 WinGet 选项适用于联网配置。
+
+在 Windows x64 的 PowerShell 中打开介质目录，将下面的版本号换成介质版本。校验会核对各文件的 SHA-256，并调用 Windows 验证 Docker Desktop 和 WSL 的 Authenticode 发布者签名。Windows 缺少可信证书链时，请使用组织认可的证书配置。
+
+```powershell
+.\decklab-1.19.117-windows-amd64-offline.ps1
+.\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallDeckLab
+```
+
+需要设备助手或图形用例时，先按微软文档启用 `VirtualMachinePlatform` Windows 功能，并按提示重启。在当前工位账户使用下列步骤。WSL MSI 可按系统要求请求管理员权限。Docker Desktop 在当前账户安装，请在启动时自行审核其许可及组织登录要求。
+
+```powershell
+.\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallWsl
+.\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallDocker
+```
+
+启动 Docker Desktop，等待本机 Linux 容器引擎就绪。然后以同一账户导入 Hermes，路径换成安装向导所选目录。
+
+```powershell
+.\decklab-1.19.117-windows-amd64-offline.ps1 -Action LoadHermes -DeckLabPath 'D:\DeckLab\decklab.exe'
+```
+
+Windows 策略禁止运行该脚本时，核对介质的 SHA-256 和厂商签名，直接运行完整安装器、WSL MSI 和 Docker Desktop 安装器。启动 Docker Desktop 后，从已安装的 DeckLab 导入 Hermes。外部模型服务仍需工位可访问。[微软的 WSL 离线安装文档](https://learn.microsoft.com/en-us/windows/wsl/install#offline-install) · [Docker 的 Windows 安装文档](https://docs.docker.com/desktop/setup/install/windows-install/) · [Hermes 导入](../modules/agent-access.md#从离线镜像启用设备助手)
+
 ## 局域网访问
 
 开始菜单可选本机、局域网有密码、局域网无密码。桌面快捷方式默认启动有密码的局域网模式。局域网模式同时监听本机回环、Wi-Fi、以太网和已连接的 Tailscale 等接口。控制窗口保持打开，其他电脑使用能到达控制机的地址。

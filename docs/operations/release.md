@@ -36,6 +36,8 @@ python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require
 
 Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows --installation <旧版安装目录> --version <组件版本>`。安装目录来自已审核的原渠道分离工位包。附带 `--include-runtime` 时，ZIP 也包含 Web 服务代码。ZIP 和同名 JSON 对应 `windows-web-assets` 和 `windows-web-assets-metadata`。发布后回读两份文件的摘要，按 [Windows 独立更新流程](install-windows.md#独立更新网页)验收切换及回滚。
 
+Windows 完整离线介质依赖已审核的同渠道完整包、Hermes 镜像和本地厂商安装文件。按[离线构建流程](../development/complete-build.md#windows-x64-离线安装介质)记录清单和 SHA-256，在断网 Windows 核对操作系统、WSL 及 Docker Desktop 的 Linux 引擎，验证当前工位账户导入 Hermes 和两种 Agent worker。组织分发的第三方文件按其授权来源交付，发布标签流水线只处理正常 DeckLab 附件。
+
 用草稿里的候选包跑完[九项实板回归](release-acceptance.md#每版实板回归)，归档已审阅记录并运行 `tools/check_flash_release.py`。两类检查均通过后，发布负责人才能在 GitHub 将草稿发布并设为 Latest。检查版本化下载和固定下载别名，确认两平台的轻量包及完整包均指向本次发布。检查旧版包时使用该标签内的校验工具。
 
 ## 本地打包与计时

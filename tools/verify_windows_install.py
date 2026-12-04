@@ -22,6 +22,7 @@ from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST
 from tools.windows_desktop_component import verify as verify_desktop_component
 from decklab_core.titanx_component import DIRECTORY as TITANX_ADDON, installed as installed_titanx
 from decklab_core.version import __version__
+from decklab_core.hermes_component import image_inputs
 
 
 def inspect(installation, installer, staging, station_desktop=None, station_titanx=None):
@@ -70,12 +71,18 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         raise ValueError('Windows third-party source and notice inventory is incomplete')
     browser = browser_source_files({path.removeprefix('_internal/'): item['sha256']
                                     for path, item in manifest['files'].items() if path.startswith('_internal/')})
+    _, hermes_inputs = image_inputs()
+    _, installed_hermes_inputs = image_inputs(installation / '_internal')
+    if installed_hermes_inputs != hermes_inputs:
+        raise ValueError('Installed Hermes worker files differ from the source matching the offline image')
+    hermes_workers = {name: hashlib.sha256(content).hexdigest() for name, content in installed_hermes_inputs.items()}
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
               'installed_source_rows_schema': INSTALLED_SOURCE_ROWS_SCHEMA,
               'native_gateway_sources_sha256': gateway['source']['sha256'],
               'native_gateway_station_registry': gateway.get('station_registry', False),
               'browser_sources_sha256': source_digest(browser), 'browser_source_files': browser,
               **markdown, **frozen, 'native_source_archive': notices['native_source_archive'],
+              'hermes_worker_files': hermes_workers,
               'version': __version__, 'edition': edition,
               'titanx_worker': bundled_titanx, 'titanx_component': separate_titanx,
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),

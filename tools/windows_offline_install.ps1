@@ -1,0 +1,112 @@
+param(
+    [ValidateSet('Verify', 'InstallDeckLab', 'InstallWsl', 'InstallDocker', 'LoadHermes')]
+    [string]$Action = 'Verify',
+    [string]$DeckLabPath
+)
+$ErrorActionPreference = 'Stop'
+$Version = '@DECKLAB_VERSION@'
+$Edition = '@DECKLAB_EDITION@'
+$Files = @{
+# RELEASE_FILES
+}
+
+function Get-CheckedAsset([string]$Role) {
+    $entry = $Files[$Role]
+    $path = Join-Path $PSScriptRoot $entry.Name
+    $item = Get-Item -LiteralPath $path
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        $item.Length -ne $entry.Size -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.Sha256) {
+        throw "Windows offline kit asset differs from the checked release: $($entry.Name)"
+    }
+    $path
+}
+
+function Assert-Publisher([string]$Path, [string[]]$Names) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or -not $signature.TimeStamperCertificate) {
+        throw "Windows could not validate the vendor Authenticode signature: $Path"
+    }
+    $name = $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+    if ($name -notin $Names) {
+        throw "Unexpected Authenticode publisher: $name"
+    }
+}
+
+$isAmd64 = ($env:PROCESSOR_ARCHITECTURE -eq 'AMD64' -and -not $env:PROCESSOR_ARCHITEW6432)
+if (-not $isAmd64) {
+    throw 'This kit requires native amd64 Windows PowerShell.'
+}
+
+switch ($Action) {
+    'Verify' {
+        foreach ($role in ($Files.Keys | Sort-Object)) {
+            $asset = Get-CheckedAsset $role
+            if ($role -eq 'docker') { Assert-Publisher $asset @('Docker Inc', 'Docker Inc.') }
+            if ($role -eq 'wsl') { Assert-Publisher $asset @('Microsoft Corporation') }
+            Write-Output "$role OK"
+        }
+    }
+    'InstallDeckLab' {
+        $setup = Get-CheckedAsset 'setup'
+        # The existing GUI installer checks the previous release edition and install directory.
+        $result = Start-Process -FilePath $setup -Wait -PassThru
+        if ($result.ExitCode -ne 0) { throw "DeckLab setup exit code $($result.ExitCode)" }
+    }
+    'InstallWsl' {
+        $msi = Get-CheckedAsset 'wsl'
+        Assert-Publisher $msi @('Microsoft Corporation')
+        $result = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -Wait -PassThru `
+            -ArgumentList "/i `"$msi`" /norestart"
+        if ($result.ExitCode -eq 3010) {
+            Write-Output 'Restart Windows before continuing.'
+        } elseif ($result.ExitCode -ne 0) {
+            throw "WSL MSI exit code $($result.ExitCode)"
+        }
+    }
+    'InstallDocker' {
+        $dockerSetup = Get-CheckedAsset 'docker'
+        Assert-Publisher $dockerSetup @('Docker Inc', 'Docker Inc.')
+        & (Join-Path $env:SystemRoot 'System32\wsl.exe') --version
+        if ($LASTEXITCODE -ne 0) { throw 'Install WSL and enable Virtual Machine Platform first.' }
+        $result = Start-Process -FilePath $dockerSetup -Wait -PassThru -ArgumentList 'install', '--user', '--backend=wsl-2'
+        if ($result.ExitCode -ne 0) { throw "Docker Desktop setup exit code $($result.ExitCode)" }
+    }
+    'LoadHermes' {
+        $image = Get-CheckedAsset 'hermes'
+        if (-not $DeckLabPath) { throw 'Provide the path to the installed decklab.exe with -DeckLabPath.' }
+        $installation = Get-Item -LiteralPath $DeckLabPath
+        $releaseEdition = Join-Path $installation.DirectoryName '_internal\release-edition.txt'
+        if ($installation.Name -ne 'decklab.exe' -or (Get-Content -LiteralPath $releaseEdition -Raw).Trim() -ne $Edition) {
+            throw 'Use the DeckLab installation from the same release edition.'
+        }
+        $versionFile = Join-Path $installation.DirectoryName 'package-version.txt'
+        if ((Get-Content -LiteralPath $versionFile -Raw).Trim() -ne $Version) {
+            throw 'Use the DeckLab installation from the same version.'
+        }
+        # Force Desktop's local Linux daemon, independently of a remote Docker host in the shell.
+        $previousContext = $env:DOCKER_CONTEXT
+        $previousHost = $env:DOCKER_HOST
+        try {
+            $env:DOCKER_CONTEXT = 'desktop-linux'
+            $env:DOCKER_HOST = $null
+            $docker = Get-Command docker.exe -CommandType Application -ErrorAction SilentlyContinue
+            if ($docker) {
+                $dockerPath = $docker.Source
+            } else {
+                $dockerPath = Join-Path $env:LOCALAPPDATA 'Programs\DockerDesktop\resources\bin\docker.exe'
+                if (-not (Test-Path -LiteralPath $dockerPath -PathType Leaf)) {
+                    $dockerPath = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
+                }
+            }
+            $endpoint = & $dockerPath context inspect desktop-linux --format '{{.Endpoints.docker.Host}}'
+            if ($LASTEXITCODE -ne 0 -or $endpoint -ne 'npipe:////./pipe/dockerDesktopLinuxEngine') {
+                throw 'Start Docker Desktop in Linux containers mode under this Windows account.'
+            }
+            & $installation.FullName update --hermes-image $image --sha256 $Files.hermes.Sha256
+            if ($LASTEXITCODE -ne 0) { throw "Hermes import exit code $LASTEXITCODE" }
+        } finally {
+            $env:DOCKER_CONTEXT = $previousContext
+            $env:DOCKER_HOST = $previousHost
+        }
+    }
+}

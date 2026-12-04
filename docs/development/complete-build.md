@@ -43,6 +43,19 @@ python3 tools/verify_release.py dist/decklab-1.19.117-hermes-linux-amd64.tar.gz 
 
 Windows 和 Ubuntu 工位可以共用这份可选归档。发布包含此组件时，记录归档及其摘要，并在断网工位验证本地导入和 worker 启动。[工位导入步骤](../modules/agent-access.md#从离线镜像启用设备助手)
 
+### Windows x64 离线安装介质
+
+在一个本地目录中准备同版、同渠道的完整 Windows 安装器和 `windows-install-verification.json`，以及已审核的独立 Hermes 镜像。联网准备机从原厂或获准的组织渠道取得完整的 Docker Desktop x64 EXE 和 WSL x64 MSI。对照原厂发布摘要并在可信的 Windows 上验证签名和时间戳。将两者分别保存为 `docker-desktop-x64.exe`、`wsl-x64.msi`。组织提供共享安装脚本时，按原有方法从组织取得可独立安装的厂商文件，离线介质使用这些本地文件。
+
+```sh
+python3 tools/windows_offline.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edition "$EDITION" \
+  --docker-sha256 "$DOCKER_SHA256" --wsl-sha256 "$WSL_SHA256" --hermes-sha256 "$HERMES_SHA256"
+python3 tools/verify_release.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edition "$EDITION" \
+  --windows-offline --docker-sha256 "$DOCKER_SHA256" --wsl-sha256 "$WSL_SHA256" --sha256 "$HERMES_SHA256"
+```
+
+生成的 `decklab-<版本>-windows-amd64-offline.json` 和同名 `.ps1` 绑定完整包、已安装文件回执、Hermes 镜像和两个厂商安装文件。安装回执核对了完整包中的 Hermes 构建脚本和 worker，脚本在 Windows 上执行第三方安装文件前复核已审核的摘要、Windows 信任的 Authenticode 签名及发布者身份。工位包和公开发布流程沿用原有体积与渠道。完整介质的第三方附件可在本地准备，与公开附件分开交付。 [断网工位安装步骤](../operations/install-windows.md#windows-x64-完整离线安装)
+
 ### Ubuntu 22.04 离线安装介质
 
 使用干净的 Ubuntu Server 22.04（Jammy）amd64 软件包状态解析工位、桌面和 Docker Engine 的依赖。联网准备机保存经签名验证的 Ubuntu 与 Docker APT 索引、解析出的版本和软件包校验记录，以及实际下载的 `.deb` 文件。封存材料应来自本次审核的依赖组合。

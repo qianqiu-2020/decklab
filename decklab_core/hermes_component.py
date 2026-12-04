@@ -16,12 +16,13 @@ SMALL_MEMBER = 1024 * 1024
 CONFIG_FILE = re.compile(r'(?:blobs/sha256/[0-9a-f]{64}|[0-9a-f]{64}\.json)')
 
 
-def image_inputs():
+def image_inputs(root=None):
     """Select the packaged worker for new runs. Started runs already pin an image tag."""
     from .config import STATIC
     files = {'Dockerfile': 'packaging/device-agent.Dockerfile',
              'tools/device_agent_worker.py': 'tools/device_agent_worker.py'}
-    data = {name: (Path(STATIC) / source).read_bytes() for name, source in files.items()}
+    root = Path(STATIC) if root is None else Path(root)
+    data = {name: (root / source).read_bytes() for name, source in files.items()}
     tag = hashlib.sha256(b'\0'.join(data.values())).hexdigest()[:12]
     return 'decklab/hermes-agent:' + tag, data
 
