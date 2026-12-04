@@ -82,12 +82,13 @@ def monitor_registry(owner, shutdown):
         yield
         return
     stop = threading.Event()
-    lost = threading.Event()
+    loss_reason = None
 
     def watch():
+        nonlocal loss_reason
         while not stop.wait(.25):
             if not owner.available():
-                lost.set()
+                loss_reason = owner.loss_reason()
                 shutdown()
                 return
 
@@ -98,5 +99,5 @@ def monitor_registry(owner, shutdown):
     finally:
         stop.set()
         watch_thread.join()
-    if lost.is_set():
-        raise RuntimeError('Go station registry was lost. The collector has stopped.')
+    if loss_reason is not None:
+        raise RuntimeError(f'Go station registry was lost. The collector has stopped. Registry state: {loss_reason}')

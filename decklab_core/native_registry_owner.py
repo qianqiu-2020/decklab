@@ -130,6 +130,7 @@ class NativeRegistryOwner:
         self._proc = None
         self._threads = ()
         self._closed = False
+        self._loss = None
         self._sequence = 0
         self._lock = threading.RLock()
         self._wire = threading.Condition()
@@ -196,12 +197,12 @@ class NativeRegistryOwner:
             reply = self._dispatch(request, deadline)
             if production:
                 if not self._valid_attachment(reply, version, epoch, 'prepared') or 'recovered' in reply:
-                    self._abort()
+                    self._abort('invalid-prepare-reply')
                 reply = self._dispatch({'version': version, 'operation': 'activate', 'epoch': epoch}, deadline)
             if (not self._valid_attachment(reply, version, epoch, 'ready')
                     or self._runtime is not None and (type(reply.get('recovered')) is not int
                                                       or reply['recovered'] < 0)):
-                self._abort()
+                self._abort('invalid-ready-reply')
             self.ready = reply
             self._parallel_audit = production and self._schema == 17 and reply.get('terminal_audit_parallel') is True
         except BaseException:
@@ -224,6 +225,25 @@ class NativeRegistryOwner:
         proc = self._proc
         return (not self._closed and proc is not None and proc.poll() is None
                 and self._station_held() and self._same_registry())
+
+    def loss_reason(self):
+        """Return only local state codes and a process exit status."""
+        with self._wire:
+            if self._loss is not None:
+                reason, exit_status = self._loss
+                return reason if exit_status is None else f'{reason} (worker exit {exit_status})'
+            proc = self._proc
+            exit_status = None if proc is None else proc.poll()
+        if exit_status is not None:
+            return f'worker-exited (worker exit {exit_status})'
+        return self._attachment_loss() or 'channel-closed'
+
+    def _attachment_loss(self):
+        if not self._station_held():
+            return 'collector-lock-changed'
+        if not self._same_registry():
+            return 'registry-identity-changed'
+        return None
 
     def __exit__(self, *_):
         self.close()
@@ -306,9 +326,11 @@ class NativeRegistryOwner:
             with self._wire:
                 self._proc = None
 
-    def _fail_channel(self):
+    def _fail_channel(self, reason):
         with self._wire:
             proc = self._proc if not self._closed else None
+            if not self._closed:
+                self._loss = (reason, None if proc is None else proc.poll())
             self._stop_writes()
             for pending in self._pending.values():
                 pending.put(None)
@@ -316,8 +338,8 @@ class NativeRegistryOwner:
         if proc is not None:
             self._kill(proc)
 
-    def _abort(self):
-        self._fail_channel()
+    def _abort(self, reason='invalid-operation-reply'):
+        self._fail_channel(reason)
         raise _unavailable()
 
     def _write_requests(self, proc):
@@ -326,7 +348,7 @@ class NativeRegistryOwner:
                 proc.stdin.write(frame)
                 proc.stdin.flush()
         except (OSError, ValueError):
-            self._fail_channel()
+            self._fail_channel('request-pipe-write-failed')
         finally:
             try:
                 proc.stdin.close()
@@ -342,19 +364,28 @@ class NativeRegistryOwner:
                         return
                     limit = MAX_REQUEST if 0 in self._pending else MAX_REPLY
                 raw = proc.stdout.readline(limit + 1)
+                if not raw:
+                    self._fail_channel('reply-pipe-closed')
+                    return
                 if len(raw) > limit or not raw.endswith(b'\n'):
-                    raise ValueError('invalid native registry frame')
+                    self._fail_channel('invalid-reply-frame')
+                    return
                 reply = json.loads(raw)
                 sequence = reply.get('sequence', 0) if isinstance(reply, dict) else None
                 if type(sequence) is not int:
-                    raise ValueError('invalid native registry reply sequence')
+                    self._fail_channel('invalid-reply-sequence')
+                    return
                 with self._wire:
                     pending = self._pending.pop(sequence, None)
-                    if pending is None:
-                        raise ValueError('unexpected native registry reply sequence')
-                    pending.put(reply)
-        except (OSError, ValueError, RecursionError):
-            self._fail_channel()
+                    if pending is not None:
+                        pending.put(reply)
+                if pending is None:
+                    self._fail_channel('unexpected-reply-sequence')
+                    return
+        except (ValueError, RecursionError):
+            self._fail_channel('invalid-reply-json')
+        except OSError:
+            self._fail_channel('reply-pipe-read-failed')
 
     def _dispatch(self, request, deadline):
         attaching = request['operation'] in ('attach', 'prepare', 'activate')
@@ -391,15 +422,18 @@ class NativeRegistryOwner:
         try:
             reply = pending.get(timeout=max(0, deadline - time.monotonic()))
         except queue.Empty:
-            self._abort()
+            # Operation names are chosen by the application methods below.
+            self._abort(f'reply-timeout ({request["operation"]})')
         if reply is None:
             raise _unavailable()
         return reply
 
     def _reply_status(self, reply):
         if (type(reply.get('version')) is not int or reply['version'] != VERSION
-                or type(reply.get('status')) is not int or not self._station_held() or not self._same_registry()):
-            self._abort()
+                or type(reply.get('status')) is not int):
+            self._abort('invalid-reply-envelope')
+        if reason := self._attachment_loss():
+            self._abort(reason)
         return reply['status']
 
     def _record_parallel_audit(self, fields):
@@ -407,8 +441,8 @@ class NativeRegistryOwner:
         if not self._audit_slots.acquire(timeout=TIMEOUT):
             raise RegistryOutcomeUnknown(None, 'terminal-audit')
         try:
-            if not self._station_held() or not self._same_registry():
-                self._abort()
+            if reason := self._attachment_loss():
+                self._abort(reason)
             reply = self._dispatch(dict(fields, version=VERSION, operation='terminal-audit-record'), deadline)
             status = self._reply_status(reply)
             if status in (400, 409, 429, 503):
@@ -428,8 +462,8 @@ class NativeRegistryOwner:
         try:
             if self._closed or self._proc is None or time.monotonic() >= deadline:
                 raise _unavailable()
-            if not self._station_held() or not self._same_registry():
-                self._abort()
+            if reason := self._attachment_loss():
+                self._abort(reason)
             try:
                 reply = self._dispatch(dict(params, version=VERSION, operation=operation), deadline)
                 status = self._reply_status(reply)

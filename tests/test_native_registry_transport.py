@@ -6,10 +6,12 @@ import subprocess
 import sys
 import tempfile
 from textwrap import dedent
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from decklab_core.collector_runtime import monitor_registry
 from decklab_core.native_registry_owner import NativeRegistryOwner
 from decklab_core.tasks import RegistryOutcomeUnknown
 
@@ -125,7 +127,9 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 request = read()
                 assert request['sequence'] == sequence and request['operation'] == 'terminal-audit-record'
         '''
-        for bad_reply in ('print("not-json", flush=True)\n', ''):
+        replies = (('print("private-invalid-reply-body", flush=True)\n', 'invalid-reply-json'),
+                   ('', 'reply-pipe-closed'))
+        for bad_reply, expected in replies:
             with self.subTest(malformed=bool(bad_reply)), ThreadPoolExecutor(max_workers=2) as threads, \
                     self.owner(dedent(program) + bad_reply, clean_exit=False) as owner:
                 pending = [threads.submit(self.record, owner, serial) for serial in ('BOARD-A', 'BOARD-B')]
@@ -134,9 +138,42 @@ class NativeRegistryTransportTests(unittest.TestCase):
                         future.result(timeout=5)
                     self.assertEqual(failure.exception.operation, 'terminal-audit')
                 self.assertFalse(owner.available())
+                self.assertEqual(owner.loss_reason().partition(' (worker exit')[0], expected)
                 with self.assertRaises(RegistryOutcomeUnknown):
                     self.record(owner, 'BOARD-A')
                 self.assertEqual(owner._sequence, 2)
+
+    def test_registry_timeout_reports_operation_without_echoing_input(self):
+        program = '''
+            request = read()
+            assert request['operation'] == 'terminal-audit-record'
+            sys.stdin.buffer.read()
+        '''
+        with self.owner(program, clean_exit=False) as owner, \
+                patch('decklab_core.native_registry_owner.TIMEOUT', .2):
+            with self.assertRaises(RegistryOutcomeUnknown):
+                self.record(owner, 'BOARD-A')
+            self.assertEqual(owner.loss_reason(), 'reply-timeout (terminal-audit-record)')
+
+    def test_monitor_preserves_reason_before_shutdown(self):
+        program = '''
+            sys.stdin.buffer.read()
+        '''
+        stopped = threading.Event()
+        with self.owner(program, clean_exit=False) as owner:
+            with self.assertRaisesRegex(RuntimeError, r'Registry state: worker-exited \(worker exit -?\d+\)'):
+                with monitor_registry(owner, stopped.set):
+                    owner._proc.terminate()
+                    owner._proc.wait(timeout=5)
+                    self.assertTrue(stopped.wait(timeout=5))
+
+    def test_active_owner_distinguishes_missing_lock_from_changed_database(self):
+        with self.owner("assert sys.stdin.buffer.read() == b''\n") as owner:
+            for method, reason in (('_station_held', 'collector-lock-changed'),
+                                   ('_same_registry', 'registry-identity-changed')):
+                with self.subTest(method=method), patch.object(owner, method, return_value=False):
+                    self.assertFalse(owner.available())
+                    self.assertEqual(owner.loss_reason(), reason)
 
     def test_close_accepts_audit_reply_sent_after_request_pipe_eof(self):
         program = '''
