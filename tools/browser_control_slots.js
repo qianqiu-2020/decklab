@@ -149,7 +149,7 @@ async function test() {
         [['0',false], ['1',false], ['2',false], ['3',true]]);
       assert.equal(await evaluate(save + '.disabled'), true);
       assert.equal(await evaluate('document.querySelector(".wiring-network").open'), false);
-      assert.match(await evaluate('document.querySelector(".wiring-local").textContent'), /仅槽位 0.*3 秒.*8 秒/);
+      assert.match(await evaluate('document.querySelector(".wiring-local").textContent'), /槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机/);
       assert.equal(await evaluate(`(() => {
         const dialog = document.querySelector('.wiring-dialog');
         const body = document.querySelector('.wiring-body');
