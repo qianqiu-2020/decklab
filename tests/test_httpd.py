@@ -1,10 +1,64 @@
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 import socket
 import sys
 import tempfile
+import threading
 import unittest
+
+from decklab_core.httpd import BoundedThreadingTCPServer, admit_terminal_stream
+
+
+class TerminalStreamCapacityTests(unittest.TestCase):
+    def test_full_stream_capacity_preserves_short_requests(self):
+        release = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                if self.path == '/terminal':
+                    if not admit_terminal_stream(self):
+                        self.send_error(503)
+                        return
+                    self.send_response(200)
+                    self.send_header('Connection', 'close')
+                    self.end_headers()
+                    self.wfile.write(b'ready\n')
+                    release.wait(5)
+                else:
+                    self.send_response(200)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+
+        class Station(BoundedThreadingTCPServer):
+            max_workers = 2
+            max_terminal_streams = 2
+
+        with Station(('127.0.0.1', 0), Handler) as server:
+            worker = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .05})
+            worker.start()
+
+            def request(route):
+                connection = open_requests.enter_context(closing(HTTPConnection(*server.server_address, timeout=2)))
+                connection.request('GET', route)
+                return open_requests.enter_context(closing(connection.getresponse()))
+
+            try:
+                with ExitStack() as open_requests:
+                    first, second = request('/terminal'), request('/terminal')
+                    self.assertEqual((first.readline(), second.readline()), (b'ready\n', b'ready\n'))
+                    self.assertEqual(request('/terminal').status, 503)
+                    self.assertEqual(request('/healthz').status, 200)
+                    release.set()
+                    self.assertEqual((first.read(), second.read()), (b'', b''))
+            finally:
+                release.set()
+                server.shutdown()
+                worker.join(2)
 
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'requires Linux Unix socket queue semantics')

@@ -225,7 +225,7 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/sessions` | `key`, `serial`; serial plus SSH sessions |
 | GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll. Pass the device's current `connection_id` to restrict reads to that attachment. |
 | GET `/api/serial` | Serial-only cursor read, same byte semantics |
-| GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. |
+| GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. Active terminal streams have a separate limit from short requests. At the stream limit, the server returns HTTP 503 with `terminal-stream-limit`. The Web client polls the same session and retries the stream. |
 | GET `/api/operation` | Active console lease and optional input owner |
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |

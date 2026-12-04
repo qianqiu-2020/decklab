@@ -5,15 +5,38 @@ import socketserver
 import threading
 
 
+TERMINAL_STREAM_LIMIT = {'error': 'terminal event stream limit reached', 'code': 'terminal-stream-limit'}
+
+
+def admit_terminal_stream(handler):
+    server = getattr(handler, 'server', None)
+    admit = getattr(server, 'admit_terminal_stream', None)
+    return admit is None or admit()
+
+
 class _BoundedMixIn:
     daemon_threads = True
     max_workers = 64
+    max_terminal_streams = 64
     # Queue bursts of local proxy connections while workers are being scheduled.
     request_queue_size = max_workers
     request_timeout = 20.0
 
     def _init_workers(self):
         self._workers = threading.BoundedSemaphore(self.max_workers)
+        self._terminal_streams = threading.BoundedSemaphore(self.max_terminal_streams)
+        self._request_slot = threading.local()
+
+    def admit_terminal_stream(self):
+        """Move an authorized, dedicated connection to the long-lived stream limit."""
+        slot = self._request_slot.slot
+        if slot is self._terminal_streams:
+            return True
+        if not self._terminal_streams.acquire(blocking=False):
+            return False
+        self._request_slot.slot = self._terminal_streams
+        slot.release()
+        return True
 
     def process_request(self, request, client_address):
         if not self._workers.acquire(blocking=False):
@@ -28,10 +51,12 @@ class _BoundedMixIn:
             raise
 
     def process_request_thread(self, request, client_address):
+        self._request_slot.slot = self._workers
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._workers.release()
+            self._request_slot.slot.release()
+            del self._request_slot.slot
 
 
 class BoundedThreadingTCPServer(_BoundedMixIn, socketserver.ThreadingTCPServer):

@@ -29,6 +29,7 @@ from .board_links import task_handler
 from .artifact_actions import ArtifactActions, body_limit
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 from .flash_tasks import FlashActions
+from .httpd import TERMINAL_STREAM_LIMIT, admit_terminal_stream
 from .request_json import load_object
 from .terminal_backend import screen_for, terminal_payload
 
@@ -65,6 +66,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         expected_connection = self._read_guard[1]
         if not self._read_current():
             return self._json(404, {'error': 'device connection changed'})
+        if not admit_terminal_stream(self):
+            return self._json(503, TERMINAL_STREAM_LIMIT)
+        self.close_connection = True
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')

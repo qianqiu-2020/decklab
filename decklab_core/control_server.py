@@ -31,7 +31,7 @@ from .settings_restart import activation_status, configure_control, reexecute
 from .agent_grants import AgentGrantStore
 from .artifact_actions import body_limit
 from .web_tls import https_listener
-from .httpd import WebTCPServer
+from .httpd import TERMINAL_STREAM_LIMIT, WebTCPServer, admit_terminal_stream
 from .network import ip_address, lan_hosts, station_https_origin, url_host
 from . import __version__, static_assets
 from .version import installation_version
@@ -1591,7 +1591,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 headers['X-DeckLab-Connection'] = grant['connection_id']
             if grant:
                 headers['X-DeckLab-Grant-Generation'] = str(grant['revocation_generation'])
-            events = self.command == 'GET' and urlparse(self.path).path == '/api/session-events'
+            events = self.command == 'GET' and route == '/api/session-events'
             if events and self.headers.get('Last-Event-ID'):
                 headers['Last-Event-ID'] = self.headers['Last-Event-ID']
             # Serial identification may wait for a complete framed response.
@@ -1631,6 +1631,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     devices_payload = {'devices': devices_payload['devices'],
                                        'server_time': devices_payload.get('server_time')}
                 return self._json(200, devices_payload)
+            streaming = events and response.status == 200
+            if streaming:
+                if not admit_terminal_stream(self):
+                    return self._json(503, TERMINAL_STREAM_LIMIT)
+                self.close_connection = True
             self.send_response(response.status)
             for name in ('Content-Type', 'Cache-Control', 'Content-Disposition', 'X-Checksum-SHA256', 'Content-Range'):
                 value = response.getheader(name)
@@ -1639,12 +1644,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             length = response.getheader('Content-Length')
             if length is not None:
                 self.send_header('Content-Length', length)
-            if events and response.status == 200:
+            if streaming:
                 self.send_header('Connection', 'close')
-                self.close_connection = True
             self.end_headers()
             headers_sent = True
-            if events and response.status == 200:
+            if streaming:
                 # A normal read(65536) waits for a full buffer or EOF; SSE must
                 # forward each line immediately, including idle heartbeats.
                 while True:
