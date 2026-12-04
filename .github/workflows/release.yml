@@ -34,6 +34,27 @@ jobs:
             test -n "$run_id" || { echo "No accepted $workflow run for $GITHUB_SHA"; exit 1; }
             gh run download "$run_id" --name "$artifact" --dir packages
           done
+      - name: Stage an explicitly selected Ubuntu offline kit
+        if: vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OFFLINE_RUN_ID: ${{ vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID }}
+        run: |
+          set -euo pipefail
+          [[ "$OFFLINE_RUN_ID" =~ ^[0-9]+$ ]]
+          station_sha=$(gh run view "$OFFLINE_RUN_ID" --json conclusion,headSha \
+            --jq 'select(.conclusion == "success") | .headSha')
+          test "$station_sha" = "$GITHUB_SHA"
+          version=${GITHUB_REF_NAME#v}
+          prefix="decklab-$version-ubuntu-jammy-amd64"
+          staging=$(mktemp -d)
+          trap 'rm -rf -- "$staging"' EXIT
+          gh run download "$OFFLINE_RUN_ID" --name decklab-ubuntu-offline-jammy-amd64 --dir "$staging"
+          for file in "$prefix-offline.json" "$prefix-install.sh" "$prefix-apt.tar.gz" "decklab-$version-hermes-linux-amd64.tar.gz"; do
+            test -f "$staging/$file" && test ! -L "$staging/$file" && test ! -e "packages/$file"
+            mv "$staging/$file" "packages/$file"
+          done
       - name: Extract checked-out release notes
         run: python3 tools/release_notes.py release-notes.md
       - name: Build the standalone resource center from the tagged sources
@@ -66,6 +87,15 @@ jobs:
           if [[ -f "$web_assets" ]]; then assets+=("$web_assets"); fi
           web_metadata="${web_assets%.zip}.json"
           if [[ -f "$web_metadata" ]]; then assets+=("$web_metadata"); fi
+          # Optional, already verified attachments staged by the accepted Linux build.
+          offline="decklab-${version}-ubuntu-jammy-amd64"
+          if [[ -e "$offline-offline.json" || -e "$offline-install.sh" || -e "$offline-apt.tar.gz" ]]; then
+            hermes="decklab-${version}-hermes-linux-amd64.tar.gz"
+            for file in "$offline-offline.json" "$offline-install.sh" "$offline-apt.tar.gz" "$hermes"; do
+              test -f "$file" || { echo "Incomplete Ubuntu offline staging, missing $file"; exit 1; }
+              assets+=("$file")
+            done
+          fi
           sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --require-components --require-center --require-modbus-driver --require-go-terminal

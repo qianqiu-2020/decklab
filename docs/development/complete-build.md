@@ -43,6 +43,29 @@ python3 tools/verify_release.py dist/decklab-1.19.117-hermes-linux-amd64.tar.gz 
 
 Windows 和 Ubuntu 工位可以共用这份可选归档。发布包含此组件时，记录归档及其摘要，并在断网工位验证本地导入和 worker 启动。[工位导入步骤](../modules/agent-access.md#从离线镜像启用设备助手)
 
+### Ubuntu 22.04 离线安装介质
+
+使用干净的 Ubuntu Server 22.04（Jammy）amd64 软件包状态解析工位、桌面和 Docker Engine 的依赖。联网准备机保存经签名验证的 Ubuntu 与 Docker APT 索引、解析出的版本和软件包校验记录，以及实际下载的 `.deb` 文件。封存材料应来自本次审核的依赖组合。
+
+`APT_STAGING` 使用以下目录和文件。构建器用上游签名复核索引，用索引中的 SHA-256 复核软件包，再用 APT 对当前应用包重新求解依赖。
+
+- `stock-dpkg-status` 是干净基线的 `/var/lib/dpkg/status`。镜像和状态摘要由 `tools/ubuntu_offline_apt.py` 固定。
+- `indices/` 保存 Docker 和 Ubuntu 的 `docker-keyring.gpg`、`ubuntu-archive-keyring.gpg`，以及各套件的签名 `InRelease` 和解压后的 `Packages`。使用唯一的本地文件名，保留原始签名和索引字节。
+- `signed-index-receipt.json` 是索引数组。每项包含 `suite`、`inrelease_input`，以及以相对索引路径为键的 `packages`。每个索引值的 `filename` 指向 `indices/` 中的文件。
+- `apt-package-receipt.json` 是软件包数组。每项包含 `package`、`version`、`architecture`、`filename`、`signed_index`、`url`、`sha256` 和 `bytes`。`filename` 指向 `packages/` 的本地文件，`signed_index` 指向采用的本地 `Packages` 文件。构建归档仅保留签名中的软件包相对路径。
+- `upstream-package-versions.txt` 每行记录一项 `包名=版本`，与前述软件包数组一致。
+
+将同渠道、同版本的工位包、桌面包和独立 Hermes 镜像放在 `dist/` 根目录。内部渠道可加 `--with-titanx`，使用目录内同版本的 TitanX 包，并在封存依赖时包含该包的依赖。用与发行版本对应的源码运行构建和校验命令。其中 `APT_STAGING` 指向上述封存的 APT 材料，`EDITION` 取 `community` 或 `internal`，`HERMES_SHA256` 取已审核的 Hermes 归档摘要。
+
+```sh
+python3 tools/ubuntu_offline.py dist --version "$VERSION" \
+  --edition "$EDITION" --apt-staging "$APT_STAGING" --hermes-sha256 "$HERMES_SHA256"
+python3 tools/verify_release.py dist --version "$VERSION" \
+  --edition "$EDITION" --ubuntu-offline
+```
+
+构建产生同版本的 `decklab-<版本>-ubuntu-jammy-amd64-offline.json`、`decklab-<版本>-ubuntu-jammy-amd64-apt.tar.gz` 和 `decklab-<版本>-ubuntu-jammy-amd64-install.sh`。清单引用同目录的应用包与 Hermes 镜像。两个渠道需要完全相同的上游依赖时，将已核对的同版 APT 归档放入另一个渠道的工作目录，再省略 `--apt-staging`。Hermes 归档可与 Windows 离线介质共用。发布前在断网的 Jammy amd64 环境从这组实际附件安装，并核对工位、桌面和 Docker Engine 版本。随验收留存逐包版本、摘要和安装日志。[离线安装流程](../operations/install-linux.md#ubuntu-2204-离线安装)
+
 ## 组件清单
 
 `manifest.json` 示例：

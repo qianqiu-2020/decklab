@@ -85,8 +85,9 @@ def checksums(directory, manifest, expected, source_prefix=''):
     if set(rows) != set(expected):
         raise ValueError('release checksum file set mismatch: ' + manifest)
     for name, digest in rows.items():
-        if hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
-            raise ValueError('release checksum mismatch: ' + name)
+        with (directory / name).open('rb') as artifact:
+            if fingerprint(artifact)['sha256'] != digest:
+                raise ValueError('release checksum mismatch: ' + name)
 
 
 def inspect_linux_runtime(runtime, architecture):
@@ -285,7 +286,8 @@ def check_linux_go_payload(root, packages):
 
 
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
-                           terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY):
+                           terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY,
+                           hermes_inputs=None):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -293,6 +295,12 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
         installation = inspect_complete_install(root, 'linux-amd64', profile=profile)
         code = root / 'usr/lib/decklab'
+        if hermes_inputs is not None:
+            worker_inputs = {'Dockerfile': code / 'packaging/device-agent.Dockerfile',
+                             'tools/device_agent_worker.py': code / 'tools/device_agent_worker.py'}
+            for name, worker_file in worker_inputs.items():
+                if worker_file.is_symlink() or not worker_file.is_file() or worker_file.read_bytes() != hermes_inputs[name]:
+                    raise ValueError('Installed Hermes worker differs from the offline image: ' + name)
         terminal_engine = installation.get('terminal_engine')
         terminal_worker = code / 'terminal-worker'
         if terminal_sources is not None:
@@ -579,6 +587,12 @@ def inspect_release(directory, version, require_components=False, require_center
             aliases[alias] = canonical
     component_dirs = {}
     extra_files = []
+    from tools.ubuntu_offline import inspect_ubuntu_offline, offline_names
+    offline = offline_names(version)
+    if any((directory / offline[role]).exists() for role in ('manifest', 'installer', 'apt')):
+        info = inspect_ubuntu_offline(directory, version, 'community', terminal_sources=terminal_sources)
+        extra_files.extend(info['assets'][role]['name'] for role in (
+            'linux-offline-manifest', 'linux-offline-installer', 'linux-offline-apt', 'linux-hermes-image'))
     center = directory / f'decklab-center-{version}.pyz'
     if require_center or center.exists():
         extra_files.append(center.name)
@@ -643,7 +657,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--linux-package', action='store_true', help='verify just the supplied amd64 deb')
     mode.add_argument('--hermes-image', action='store_true', help='verify the shared offline Hermes image archive')
-    parser.add_argument('--sha256', help='published SHA-256 for the supplied --hermes-image')
+    mode.add_argument('--ubuntu-offline', action='store_true', help='verify a complete Jammy amd64 offline kit')
+    parser.add_argument('--sha256', help='published SHA-256 for the Hermes image in the selected verification mode')
     parser.add_argument('--require-components', action='store_true', help='require both station and desktop packages on both platforms')
     parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
     parser.add_argument('--require-modbus-driver', action='store_true',
@@ -655,8 +670,8 @@ def main():
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
-    if bool(args.sha256) != args.hermes_image:
-        parser.error('--hermes-image and its published --sha256 are required together')
+    if args.hermes_image and not args.sha256 or args.sha256 and not (args.hermes_image or args.ubuntu_offline):
+        parser.error('--sha256 requires --hermes-image or --ubuntu-offline and is mandatory for --hermes-image')
     if args.windows_terminal_manifest and (not args.require_go_terminal or args.linux_package):
         parser.error('--windows-terminal-manifest requires Windows release verification with --require-go-terminal')
     try:
@@ -667,6 +682,15 @@ def main():
             print(json.dumps(inspect_hermes_archive(args.directory, args.version, args.sha256), indent=2))
             return
         terminal_sources = terminal_source_digests() if args.require_go_terminal else None
+        if args.ubuntu_offline:
+            if (args.desktop_component or args.windows_terminal_manifest or args.require_components
+                    or args.require_center or args.require_modbus_driver):
+                parser.error('--ubuntu-offline already verifies the selected offline Linux components')
+            from tools.ubuntu_offline import inspect_ubuntu_offline
+            print(json.dumps(inspect_ubuntu_offline(args.directory, args.version, args.edition,
+                                                    terminal_sources=terminal_sources, hermes_sha256=args.sha256),
+                             indent=2, sort_keys=True))
+            return
         if args.linux_package:
             inspect_linux_packages(args.directory, args.version, args.edition, args.desktop_component,
                                    terminal_sources=terminal_sources)
@@ -677,7 +701,7 @@ def main():
         result = inspect_release(args.directory, args.version, args.require_components, args.require_center,
                                  args.require_modbus_driver, terminal_sources=terminal_sources,
                                  windows_terminal_manifest=args.windows_terminal_manifest)
-    except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
+    except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)
     print('Release verified: %s; %s bundle files; %s distribution notice sets' %
           (result['version'], result['bundle_files'], result['distribution_notice_sets']))

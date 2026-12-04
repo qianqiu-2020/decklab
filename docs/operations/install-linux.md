@@ -6,7 +6,7 @@
 
 新工位默认安装 `decklab-station`。这个包能发现板卡、使用共享终端、刷机和连接 MCP。
 需要 RDP 或 VNC 时，在控制机本机打开设备的「桌面」，按提示从同一渠道补装同版本的 `decklab-desktop`。
-离线安装和已有完整包的升级可使用 [完整 Debian 包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb)。内部安装从组织渠道获取对应软件包。
+已有完整包的工位可沿用 [完整 Debian 包](https://github.com/qianqiu-2020/decklab/releases/latest/download/decklab_latest_amd64.deb) 升级。内部安装从组织渠道获取对应软件包。需要在断网的 Ubuntu Server 22.04 amd64 上安装工位、桌面和 Docker Engine 时，可使用[离线安装介质](#ubuntu-2204-离线安装)。
 
 内部新工位可在本机打开「用例库 → TitanX 团队用例 → 工位接入」，按提示安装同版本的 TitanX 组件。也可在控制机运行 `sudo decklab-update --install-titanx`。离线安装时使用同版本的 `decklab-titanx` Debian 包。
 
@@ -19,6 +19,29 @@ sudo decklab-access
 ```
 
 `decklab-access` 显示网页入口。如果浏览器也在控制机上，默认地址为 `http://127.0.0.1:8898/`。需要从其他电脑访问时，先在[主机环境变量](../reference/environment.md)里核对监听地址和访问凭据，再使用 DeckLab 生成的分享链接。
+
+### Ubuntu 22.04 离线安装
+
+发布版本提供离线介质时，从同一渠道的版本记录取齐以下文件，连同该渠道发布的校验摘要复制到断网控制机的同一目录。
+
+- `decklab-<版本>-ubuntu-jammy-amd64-install.sh` 是随版本交付的安装脚本。
+- `decklab-<版本>-ubuntu-jammy-amd64-offline.json` 记录对应平台、渠道、组件和各文件摘要。
+- `decklab-<版本>-ubuntu-jammy-amd64-apt.tar.gz` 提供适用于 Ubuntu Server 22.04 amd64 的 Ubuntu 和 Docker Engine 软件包。
+- 同版本、同渠道的 `decklab-station`、`decklab-desktop` 安装包，以及独立的 Hermes Linux amd64 镜像归档。需要 TitanX 时选用带同版本内部 `decklab-titanx` 的离线介质。
+
+先对照正式发布记录核对本目录内每个安装附件的 SHA-256，包括安装脚本。GitHub 版本可执行 `sha256sum --check --ignore-missing SHA256SUMS.txt`，确认上述每个文件都通过。Nexus 版本使用该渠道版本记录中的组件摘要。将下面的版本号换成介质对应版本，然后执行安装。
+
+```sh
+VERSION=1.19.117
+sh "./decklab-${VERSION}-ubuntu-jammy-amd64-install.sh" --verify-only
+sudo sh "./decklab-${VERSION}-ubuntu-jammy-amd64-install.sh"
+systemctl status decklab decklab-collector
+sudo decklab-access
+```
+
+`--verify-only` 可只核对介质和目标系统。安装脚本使用介质锁定的上游依赖版本，再安装工位、桌面，以及内部介质选入的 TitanX。目标系统应与介质的 Jammy amd64 依赖组合匹配。已有系统软件包与介质版本冲突时，先核对当前已安装版本和发布记录。
+
+管理员需为运行 `decklab-agent-runner.service` 的 `decklab` 账号明确配置所选 Docker 引擎的访问权限。Docker 组、套接字权限和 systemd 设置由管理员管理。引擎和权限已经就绪时，可以给安装脚本加 `--import-hermes`。也可以在安装后按设备助手文档使用已校验的归档导入同一引擎。模型调用仍需访问已配置的模型服务。[配置 Docker 与导入 Hermes](../modules/agent-access.md#从离线镜像启用设备助手)
 
 ## 服务与文件
 

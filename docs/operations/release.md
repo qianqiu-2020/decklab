@@ -32,6 +32,8 @@ python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require
 
 随版本交付独立 Web 组件时，为 Linux 工作流指定兼容基线版本及已核对的安装包 SHA-256。草稿保留组件 ZIP 和绑定元数据，校验器会核对 ZIP 内的文件与本次源码、目标工位版本及采集器和 Agent 的构建指纹。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)完成安装和回滚验收。
 
+随版本交付 Ubuntu 22.04 amd64 离线安装介质时，在对应渠道的版本目录一并交付离线清单、APT 依赖归档和安装脚本。GitHub 发布将摘要写入 `SHA256SUMS.txt`，Nexus 发布将摘要写入渠道的组件记录。清单引用该渠道已经验收的同版工位包、桌面包、Hermes 镜像和可选的内部 TitanX 包。每个渠道分别校验实际附件，在断网环境验收安装、Docker Engine 和 Hermes 导入。从正式渠道回读离线附件及清单引用的文件，逐项核对名称、大小和 SHA-256。联网新工位仍可使用对应渠道的轻量工位包和更新入口。[离线构建与校验](../development/complete-build.md#ubuntu-2204-离线安装介质)
+
 Windows Web 组件使用 `python3 tools/build_web_assets.py --platform windows --installation <旧版安装目录> --version <组件版本>`。安装目录来自已审核的原渠道分离工位包。附带 `--include-runtime` 时，ZIP 也包含 Web 服务代码。ZIP 和同名 JSON 对应 `windows-web-assets` 和 `windows-web-assets-metadata`。发布后回读两份文件的摘要，按 [Windows 独立更新流程](install-windows.md#独立更新网页)验收切换及回滚。
 
 用草稿里的候选包跑完[九项实板回归](release-acceptance.md#每版实板回归)，归档已审阅记录并运行 `tools/check_flash_release.py`。两类检查均通过后，发布负责人才能在 GitHub 将草稿发布并设为 Latest。检查版本化下载和固定下载别名，确认两平台的轻量包及完整包均指向本次发布。检查旧版包时使用该标签内的校验工具。
@@ -70,6 +72,11 @@ python3 tools/check_published_editions.py --version "$VERSION" \
 ```
 
 `both_current` 表示两个渠道都将指定版本作为当前正式更新，且已提供的候选摘要全部匹配。`partially_published` 表示只有一边发出该版本。`published_not_current` 表示两边均有版本记录，但默认更新仍有差异。`artifact_mismatch` 给出与候选或同版清单不符的附件。`check_failed` 保留各端点的请求错误及 HTTP 状态。仅 `both_current` 返回退出码 0。
+
+为 GitHub 草稿选用独立 Ubuntu 离线附件时，可将四个额外文件放入同一成功工作流的
+`decklab-ubuntu-offline-jammy-amd64` 工件。发布工作流仅在显式设置
+`DECKLAB_UBUNTU_OFFLINE_RUN_ID` 后读取该工件，且会核对该次运行的源码提交与标签一致。
+草稿校验还会把清单逐一对照本次工位包、桌面包、Hermes 镜像及上游依赖归档。
 
 ### Desktop components on an installed station
 
