@@ -82,13 +82,21 @@ module.exports = async function commandLists({evaluate, rpc, until}) {
     [['01', first, 'root@demo-k3:~#'], ['02', first, 'root@demo-k3:~#'], ['03', second, 'root@demo-k3:~#']]);
     await click(liveRows + ':first-child');
     assert.equal(await evaluate('commandListFixture.term.getSelection()'), first);
+    await evaluate(`commandListFixture.next = document.querySelector('#command-nav-next'); commandListFixture.next.focus();`);
+    assert.equal(await evaluate('document.activeElement === commandListFixture.next'), true);
     await click('#command-nav-next');
     assert.equal(await text(liveRows + '.on .command-nav-number'), '02');
+    assert.equal(await evaluate('document.activeElement === commandListFixture.next'), true);
     await click('#command-nav-next');
     assert.equal(await text(liveRows + '.on strong'), second);
     assert.equal(await evaluate('commandListFixture.term.getSelection()'), second);
     await click('#command-nav-prev');
     assert.equal(await text(liveRows + '.on .command-nav-number'), '02');
+    await click('#b-records-close');
+    await evaluate('commandListFixture.next.click()');
+    assert.equal(await text(liveRows + '.on .command-nav-number'), '02', 'an already queued click cannot move the hidden view');
+    await openTool('#b-command-nav');
+    assert.equal(await evaluate("document.querySelector('#command-nav-next') === commandListFixture.next"), true);
 
     const page = (position, prev, next) => evaluate(`(() => {
       const position = document.querySelector('#command-history-position');
@@ -143,6 +151,7 @@ module.exports = async function commandLists({evaluate, rpc, until}) {
     await until(() => evaluate('commandListFixture.pending.length === 1'), 'delay the older page for the first board');
     await openBoard('demo-k1');
     await until(async () => await text(historyRows + ' .command-text') === 'echo other-board', 'input history follows the new selected board');
+    assert.equal(await evaluate('commandListFixture.next.isConnected'), false, 'a replacement board owns new controls');
     await evaluate(`commandListFixture.pending.shift()(Response.json({total:32, commands:commandListFixture.captured}));`);
     await paint();
     assert.equal(await text(historyRows + ' .command-text'), 'echo other-board');

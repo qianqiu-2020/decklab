@@ -26,6 +26,11 @@ const deckLabTerminalNavigation = (function (global) {
             key: entry.row, onClick: () => onJump(index),
         }, h('span', { className: 'command-nav-number' }, String(index + 1).padStart(2, '0')), h('span', { className: 'command-nav-body', 'data-i18n-ignore': '' }, h('strong', null, entry.command), h('small', null, entry.prompt)))));
     }
+    function BufferedPanel({ view, onJump, onMove }) {
+        const { h, Fragment } = global.preact;
+        const count = view?.navEntries.length ?? 0;
+        return h(Fragment, null, h('div', { className: 'command-nav-controls' }, h('button', { id: 'command-nav-prev', type: 'button', disabled: !count, onClick: () => onMove(-1) }, '↑ 上一条'), h('span', { id: 'command-nav-count' }, count + ' 条'), h('button', { id: 'command-nav-next', type: 'button', disabled: !count, onClick: () => onMove(1) }, '下一条 ↓')), h('div', { id: 'd-command-nav', className: 'command-nav-list' }, view && h(BufferedCommands, { entries: view.navEntries, selected: view.navSelected, onJump })));
+    }
     const pageSize = 30;
     function HistorySection({ page, open, move }) {
         const { h, Fragment } = global.preact;
@@ -40,6 +45,7 @@ const deckLabTerminalNavigation = (function (global) {
     }
     function create(options) {
         var $ = options.byId, isCurrent = options.isCurrent;
+        let bufferedRoot;
         function terminalMatches(ctx, query) {
             var active = ctx && ctx.term && ctx.term.buffer && ctx.term.buffer.active;
             if (!active || !query)
@@ -172,7 +178,7 @@ const deckLabTerminalNavigation = (function (global) {
             }
         }
         function jumpToCommand(ctx, index) {
-            if (!isCurrent(ctx) || index < 0 || index >= ctx.navEntries.length)
+            if (!isCurrent(ctx) || !options.navigationVisible() || index < 0 || index >= ctx.navEntries.length)
                 return;
             ctx.navSelected = index;
             var entry = ctx.navEntries[index];
@@ -180,14 +186,36 @@ const deckLabTerminalNavigation = (function (global) {
             ctx.term.select(entry.column, entry.row, Math.min(entry.command.length, ctx.term.cols - entry.column));
             paintNavigation(ctx);
         }
+        function moveBuffered(view, step) {
+            if (!isCurrent(view) || !options.navigationVisible())
+                return;
+            renderCommandNav(view);
+            if (!view.navEntries.length)
+                return;
+            let index = view.navSelected + step;
+            if (view.navSelected < 0) {
+                const middle = (view.term.buffer.active.viewportY || 0) + view.term.rows / 2;
+                const visible = view.navEntries.findIndex(entry => entry.row >= middle);
+                index = visible < 0 ? view.navEntries.length - 1 : visible;
+            }
+            jumpToCommand(view, Math.max(0, Math.min(view.navEntries.length - 1, index)));
+        }
         function paintNavigation(ctx) {
             const { h, render } = global.preact;
-            render(h(BufferedCommands, { entries: ctx.navEntries, selected: ctx.navSelected,
-                onJump: index => jumpToCommand(ctx, index) }), $('d-command-nav'));
+            if (bufferedRoot) {
+                render(h(BufferedPanel, { key: ctx?.gen ?? 'empty', view: ctx,
+                    onJump: index => { if (ctx)
+                        jumpToCommand(ctx, index); },
+                    onMove: step => { if (ctx)
+                        moveBuffered(ctx, step); } }), bufferedRoot);
+                return;
+            }
+            render(ctx ? h(BufferedCommands, { entries: ctx.navEntries, selected: ctx.navSelected,
+                onJump: index => jumpToCommand(ctx, index) }) : null, $('d-command-nav'));
+            $('command-nav-count').textContent = (ctx?.navEntries.length ?? 0) + ' 条';
         }
         function clearNavigation() {
-            global.preact.render(null, $('d-command-nav'));
-            $('command-nav-count').textContent = '0 条';
+            paintNavigation(null);
         }
         function renderCommandNav(ctx) {
             if (!isCurrent(ctx) || !options.navigationVisible())
@@ -205,7 +233,6 @@ const deckLabTerminalNavigation = (function (global) {
             ctx.navSelected = selected ? ctx.navEntries.findIndex(function (entry) {
                 return entry.row === selected.row && entry.command === selected.command;
             }) : -1;
-            $('command-nav-count').textContent = ctx.navEntries.length + ' 条';
             paintNavigation(ctx);
         }
         function renderFrequent(entries, onUse) {
@@ -216,9 +243,19 @@ const deckLabTerminalNavigation = (function (global) {
             const { h, render } = global.preact;
             render(h(ArchivedCommands, { entries, onOpen }), $('d-command-history'));
         }
-        // Only the new app shell mounts these controls. Earlier shells still bind
-        // the existing IDs themselves and use the row rendering methods below.
+        // Older installed templates have separate list and controls nodes.
         function mountCommands(actions) {
+            bufferedRoot = $('command-buffer-panel');
+            if (!bufferedRoot) {
+                const controls = $('command-nav-prev').parentElement;
+                bufferedRoot = global.document.createElement('div');
+                bufferedRoot.id = 'command-buffer-panel';
+                bufferedRoot.style.display = 'contents';
+                controls.parentElement.insertBefore(bufferedRoot, controls);
+                controls.remove();
+                $('d-command-nav').remove();
+            }
+            paintNavigation(null);
             const historyBox = $('command-history-heading').parentElement;
             let frequentSequence = 0, historySequence = 0;
             function current(scope) {
@@ -309,23 +346,6 @@ const deckLabTerminalNavigation = (function (global) {
                         draw('读取命令历史失败：' + (error instanceof Error ? error.message : String(error)));
                 }
             }
-            function moveBuffered(step) {
-                const view = options.getView();
-                if (!isCurrent(view))
-                    return;
-                renderCommandNav(view);
-                if (!view.navEntries.length)
-                    return;
-                let index = view.navSelected + step;
-                if (view.navSelected < 0) {
-                    const middle = (view.term.buffer.active.viewportY || 0) + view.term.rows / 2;
-                    const visible = view.navEntries.findIndex(entry => entry.row >= middle);
-                    index = visible < 0 ? view.navEntries.length - 1 : visible;
-                }
-                jumpToCommand(view, Math.max(0, Math.min(view.navEntries.length - 1, index)));
-            }
-            $('command-nav-prev').addEventListener('click', () => moveBuffered(-1));
-            $('command-nav-next').addEventListener('click', () => moveBuffered(1));
             return { frequent, history };
         }
         function scheduleCommandNav(ctx) {

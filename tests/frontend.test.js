@@ -141,6 +141,10 @@ function harness(options = {}) {
       const control = findId(commandHistory, id);
       if (control) return control;
     }
+    if (id === 'd-command-nav' || id.startsWith('command-nav-')) {
+      const control = findId(elements.get('command-buffer-panel'), id);
+      if (control) return control;
+    }
     if (id === 'terminal-search' || id.startsWith('terminal-search-') && id !== 'terminal-search-status') {
       const control = findId(searchTools, id);
       if (control) return control;
@@ -3127,6 +3131,14 @@ test('input navigator jumps to echoed commands without sending input', async () 
   assert.equal(terminal.scrolledToLine, 0);
   assert.equal(secondCommand.className, 'command-nav-item');
   assert.equal(h.get('d-command-nav').children[0].className, 'command-nav-item on');
+  const next = h.get('command-nav-next');
+  h.get('b-command-nav').click();
+  next.click(); // A click already queued before the panel was closed.
+  assert.equal(terminal.scrolledToLine, 0);
+  h.get('b-command-nav').click();
+  assert.equal(h.get('command-nav-next'), next);
+  next.click();
+  assert.equal(terminal.scrolledToLine, 2);
   assert.equal(h.sends().length, 0);
 });
 
@@ -3173,12 +3185,19 @@ test('queued command navigation and old buttons cannot change a replacement term
   await drain(); old.flush();
   h.get('b-command-nav').click();
   const oldButton = h.get('d-command-nav').children[0];
+  const oldNext = h.get('command-nav-next');
   const [timerId, pending] = h.timer(350);
   const replacement = h.select('B');
   assert.equal(h.timers.has(timerId), false, 'disposing the view cancels navigation work');
   pending.fn(); // Simulate an already-dispatched browser timer after cancellation.
   oldButton.click();
   assert.equal(h.get('command-nav-count').textContent, '0 条');
+  assert.notEqual(h.get('command-nav-next'), oldNext);
+  assert.equal(h.get('command-nav-next').disabled, true);
+  replacement.parsed = 'root@next:~# whoami\nroot\n';
+  if (h.get('record-panel-inputs').hidden) h.get('b-command-nav').click();
+  h.get('command-nav-next').click(); // The latest buffer is still empty in the panel.
+  oldNext.click();
   assert.equal(replacement.scrolledToLine, undefined);
   assert.equal(replacement.selected, undefined);
   assert.equal(replacement.decorations?.length || 0, 0);
