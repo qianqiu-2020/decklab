@@ -2278,7 +2278,7 @@
       try { if (global.localStorage) global.localStorage.setItem('decklab.flash-options.v1', JSON.stringify(writeOptions)); } catch (_) {}
       var reviewed = !!plan, selected = !!selectionPlan;
       invalidatePlan();
-      if (selected) submitSelection(true);
+      if (selected) writeConfirmation.submitSelection(true);
       else if (reviewed && !(task && awaitingSelection(task))) makePlan();
       else if (verify && workspaceSelection()) inspectSource();
     }

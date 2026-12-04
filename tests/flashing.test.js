@@ -2387,6 +2387,36 @@ test('reopening a prepared task restores reset capability without probing or cha
   assert.equal(h.requests.some(r=>r.url.startsWith('/api/flash-capabilities')),false);
 });
 
+test('changing reviewed NOR write options previews the original prepared task again', async () => {
+  const h = harness(); h.api.open(norTarget, norReady); await drain();
+  h.take('/api/flash-capabilities?').resolve({...capabilities, nor_workspace_supported:true}); await drain();
+  h.get('fl-mode').value = 'partitions'; h.get('fl-mode').emit('change');
+  choosePartitionArtifact(partitionRows(h)[0], artifact.id);
+  h.get('fl-select').click();
+  const initial = h.take('/api/flash-selection');
+  const reviewed = {id:'reviewed-before-option-change', writes:[{storage:'active', partition:'opensbi', size:32}]};
+  initial.resolve({plan:reviewed}); await drain();
+  assert.equal(h.get('fl-select').disabled, false);
+
+  h.get('fl-verify').value = 'if-supported'; h.get('fl-verify').emit('change');
+  const refreshed = h.take('/api/flash-selection');
+  assert.equal(refreshed.payload.preview, true);
+  assert.equal(refreshed.payload.verify, 'if-supported');
+  assert.equal(refreshed.payload.id, initial.payload.id);
+  assert.equal(refreshed.payload.target_generation, initial.payload.target_generation);
+  assert.equal(refreshed.payload.layout_digest, initial.payload.layout_digest);
+  assert.deepEqual(refreshed.payload.selections, initial.payload.selections);
+  assert.equal(refreshed.payload.request_id, undefined);
+  assert.equal(h.get('fl-select').disabled, true);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
+  refreshed.resolve({plan:{...reviewed, id:'reviewed-with-new-options'}}); await drain();
+  h.get('fl-select').click();
+  const confirmation = h.take('/api/flash-selection');
+  assert.equal(confirmation.payload.plan_id, 'reviewed-with-new-options');
+  assert.equal(confirmation.payload.id, norReady.id);
+  assert.ok(confirmation.payload.request_id);
+});
+
 test('prepared partition confirmation keeps its request ID when a different task is echoed', async () => {
   const h = harness(); h.api.open(norTarget, norReady); await drain();
   h.take('/api/flash-capabilities?').resolve({...capabilities, nor_workspace_supported:true}); await drain();
