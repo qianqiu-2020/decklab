@@ -3,11 +3,14 @@ package stationtask
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 const testRegistryTask = "1234567890abcdef01234567"
@@ -157,6 +160,96 @@ func TestRegistryDoesNotAcknowledgeAmbiguousMutation(t *testing.T) {
 	if !errors.Is(err, ErrJournalConnection) || mutations != 1 || output.Len() != 0 {
 		t.Fatalf("ambiguous update was acknowledged or retried: error=%v, calls=%d, replies=%s", err, mutations, &output)
 	}
+}
+
+func TestRegistryKeepsServingAfterBoardDirectoryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const input = `{"version":1,"sequence":1,"operation":"board-directory","action":"lookup","serial":"BOARD-A"}` + "\n" +
+			`{"version":1,"sequence":2,"operation":"board-directory","action":"lookup","serial":"BOARD-A"}` + "\n"
+		var output bytes.Buffer
+		calls := 0
+		board := &boardRegistryHandlers{directory: func(ctx context.Context, req boardDirectoryRequest) (boardDirectoryReply, error) {
+			calls++
+			if req.Action != "lookup" || req.Serial == nil || *req.Serial != "BOARD-A" {
+				t.Fatalf("unexpected directory read: %+v", req)
+			}
+			if calls == 1 {
+				<-ctx.Done()
+				return boardDirectoryReply{}, ctx.Err()
+			}
+			return boardDirectoryReply{Record: new(boardDirectoryRecord)}, nil
+		}}
+		err := serveRegistryWithRuntime(t.Context(), strings.NewReader(input), &output, nil, nil, nil, board, nil)
+		if err != nil || calls != 2 {
+			t.Fatalf("directory timeout interrupted session: calls=%d, error=%v", calls, err)
+		}
+		decoder := json.NewDecoder(&output)
+		var timedOut, next registryReply
+		if err := decoder.Decode(&timedOut); err != nil || timedOut.Version != 1 || timedOut.Sequence != 1 ||
+			timedOut.Status != 503 || timedOut.Detail != "board catalogue read timed out" || timedOut.Directory != nil {
+			t.Fatalf("unexpected directory timeout reply: %+v, %v", timedOut, err)
+		}
+		if err := decoder.Decode(&next); err != nil || next.Version != 1 || next.Sequence != 2 || next.Status != 200 ||
+			next.Directory == nil || next.Directory.Record == nil {
+			t.Fatalf("unexpected next directory reply: %+v, %v", next, err)
+		}
+		if decoder.Decode(new(registryReply)) != io.EOF {
+			t.Fatal("unexpected trailing reply")
+		}
+	})
+}
+
+func TestRegistryBoardDirectoryTimeoutDoesNotMaskConnectionLoss(t *testing.T) {
+	const read = `{"version":1,"sequence":1,"operation":"board-directory","action":"lookup","serial":"BOARD-A"}` + "\n"
+	for name, connection := range map[string]error{"journal": ErrJournalConnection, "sql": sql.ErrConnDone} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var output bytes.Buffer
+				calls := 0
+				board := &boardRegistryHandlers{directory: func(ctx context.Context, _ boardDirectoryRequest) (boardDirectoryReply, error) {
+					calls++
+					<-ctx.Done()
+					return boardDirectoryReply{}, errors.Join(connection, ctx.Err())
+				}}
+				err := serveRegistryWithRuntime(t.Context(), strings.NewReader(read), &output, nil, nil, nil, board, nil)
+				if !errors.Is(err, connection) || calls != 1 || output.Len() != 0 {
+					t.Fatalf("connection loss did not close the session: calls=%d, error=%v, replies=%s", calls, err, &output)
+				}
+			})
+		})
+	}
+}
+
+func TestRegistryTimeoutStillClosesWhenWriteOrParentStops(t *testing.T) {
+	t.Run("write", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const input = `{"version":1,"sequence":1,"operation":"cancel","task_id":"` + testRegistryTask + `","actor":"web"}` + "\n"
+			var output bytes.Buffer
+			err := serveRegistry(t.Context(), strings.NewReader(input), &output, nil, func(ctx context.Context, _ QueueRequest) (bool, error) {
+				<-ctx.Done()
+				return false, ctx.Err()
+			})
+			if !errors.Is(err, context.DeadlineExceeded) || output.Len() != 0 {
+				t.Fatalf("write timeout was acknowledged: error=%v, replies=%s", err, &output)
+			}
+		})
+	})
+	t.Run("parent", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const input = `{"version":1,"sequence":1,"operation":"board-directory","action":"lookup","serial":"BOARD-A"}` + "\n"
+			var output bytes.Buffer
+			parent, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			board := &boardRegistryHandlers{directory: func(ctx context.Context, _ boardDirectoryRequest) (boardDirectoryReply, error) {
+				<-ctx.Done()
+				return boardDirectoryReply{}, ctx.Err()
+			}}
+			err := serveRegistryWithRuntime(parent, strings.NewReader(input), &output, nil, nil, nil, board, nil)
+			if !errors.Is(err, context.DeadlineExceeded) || output.Len() != 0 {
+				t.Fatalf("parent timeout was acknowledged: error=%v, replies=%s", err, &output)
+			}
+		})
+	})
 }
 
 type shortRegistryWriter struct{}

@@ -27,6 +27,7 @@ const maxImageTaskRequestBytes = 9 << 20
 const registryRequestTimeout = 8 * time.Second
 
 var errRegistryFrame = errors.New("invalid registry request frame")
+var errRegistryRequestDeadline = errors.New("registry request exceeded its deadline")
 
 type registryHeader struct {
 	Version   int    `json:"version"`
@@ -468,7 +469,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			}
 			continue
 		}
-		requestCtx, cancel := context.WithTimeout(ctx, registryRequestTimeout)
+		requestCtx, cancel := context.WithTimeoutCause(ctx, registryRequestTimeout, errRegistryRequestDeadline)
 		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop, board, recoverOperation)
 		cancel()
 		if err != nil {
@@ -999,6 +1000,15 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			return reply, nil
 		}
 		result, err := board.directory(ctx, req.boardDirectoryRequest)
+		if errors.Is(err, ErrJournalConnection) || errors.Is(err, sql.ErrConnDone) {
+			return reply, err
+		}
+		// Directory queries only read. A request timeout can be reported
+		// without retiring the registry. A stopped parent still closes it.
+		if context.Cause(ctx) == errRegistryRequestDeadline {
+			reply.ReceiptReply = readFailure(503, "board catalogue read timed out")
+			return reply, nil
+		}
 		if err == nil {
 			reply.Directory = &result
 		}

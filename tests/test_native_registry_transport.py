@@ -275,6 +275,22 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 self.assertEqual(owner.loss_reason(), f'reply-timeout ({operation})')
                 self.assertFalse(owner.available())
 
+    def test_board_directory_retryable_reply_does_not_stop_owner(self):
+        program = '''
+            first = read()
+            assert first['operation'] == 'board-directory' and first['sequence'] == 1
+            write(dict(version=1, sequence=1, status=503, detail='board catalogue read timed out'))
+            second = read()
+            assert second['operation'] == 'board-directory' and second['sequence'] == 2
+            reply(second, directory={'record': {'detected_at': None}})
+            assert sys.stdin.buffer.read() == b''
+        '''
+        with self.owner(program) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('lookup', serial='BOARD-A')
+            self.assertTrue(owner.available())
+            self.assertEqual(owner.board_directory('lookup', serial='BOARD-A'), {'record': {'detected_at': None}})
+
     def test_registry_queue_wait_does_not_spend_the_worker_reply_budget(self):
         program = '''
             import time
