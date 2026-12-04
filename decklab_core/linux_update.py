@@ -13,6 +13,7 @@ import subprocess
 from .settings_restart import idle_collector
 from .updates import (UpdateError, check_update, desktop_installed, desktop_package, install_linux,
                       package_for_version, titanx_installed, titanx_package, version_key)
+from .web_assets import SHA256, WebAssets
 from .web_settings import SettingsError, _atomic, _bytes
 
 
@@ -46,13 +47,28 @@ def _record(version, state, **fields):
 
 def request_install(version, *, desktop=False, titanx=False, web=False):
     version_key(version)
+    component = 'desktop ' if desktop else 'titanx ' if titanx else 'web ' if web else ''
+    return _request(component + version)
+
+
+def web_rollback_offer(installation, required, active_digest):
+    return WebAssets(installation).rollback_offer(required, active_digest)
+
+
+def request_web_rollback(version, token):
+    version_key(version)
+    if not SHA256.fullmatch(token):
+        raise UpdateError('无效的网页回滚请求')
+    return _request(f'web-rollback {version} {token}')
+
+
+def _request(command):
     if status().get('state') in ('downloading', 'installing'):
         raise UpdateError('已有更新正在下载或安装')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(5)
         connection.connect(INSTALLER_SOCKET)
-        component = 'desktop ' if desktop else 'titanx ' if titanx else 'web ' if web else ''
-        connection.sendall((component + version + '\n').encode('ascii'))
+        connection.sendall((command + '\n').encode('ascii'))
         with connection.makefile('rb') as reply:
             if reply.readline(32) != b'accepted\n':
                 raise UpdateError('已有更新正在下载或安装')
@@ -115,11 +131,16 @@ def serve():
         connection.settimeout(5)
         with connection.makefile('rb') as request:
             try:
-                raw = request.readline(32)
+                raw = request.readline(112)
                 if not raw.endswith(b'\n'):
                     return
                 command = raw[:-1].decode('ascii')
-                if ' ' in command:
+                token = None
+                if command.startswith('web-rollback '):
+                    component, version, token = command.split(' ')
+                    if not SHA256.fullmatch(token):
+                        raise ValueError('invalid rollback token')
+                elif ' ' in command:
                     component, version = command.split(' ', 1)
                     if component not in ('desktop', 'titanx', 'web'):
                         raise ValueError('unknown component')
@@ -131,7 +152,7 @@ def serve():
         # Persist the accepted version before replying. The installer is in
         # its own service and can outlive the Web and collector processes.
         fields = {'component': component} if component else {}
-        _record(version, 'downloading', **fields)
+        _record(version, 'installing' if component == 'web-rollback' else 'downloading', **fields)
         try:
             connection.sendall(b'accepted\n')
         except OSError:
@@ -150,6 +171,9 @@ def serve():
         elif component == 'web':
             from .web_assets_update import install_web_version
             install_web_version(version, lambda: _record(version, 'installing', **fields))
+        elif component == 'web-rollback':
+            from .web_assets_update import rollback_web_version
+            rollback_web_version(version, token)
         else:
             result = check_update()
             if result['platform'] != 'linux':

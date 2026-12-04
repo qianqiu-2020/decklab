@@ -256,6 +256,16 @@ def install_web_version(version, before_activate):
                                 before_activate=before_activate, binding=binding)
 
 
+def rollback_web_version(version, token):
+    from .control_server import ControlHandler
+
+    required = {'index.html'} | {path[1:] for path in ControlHandler.allowed_static}
+    assets = WebAssets(installation_root())
+    with _installation_lock(assets):
+        service = LinuxWebService(assets.installation)
+        return assets.rollback(service.restart, required, expected={'version': version, 'token': token})
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -280,10 +290,7 @@ def main(argv=None):
         with _installation_lock(assets):
             service = LinuxWebService(assets.installation)
             if args.rollback:
-                record = assets.selection()
-                if record['active'] is None and record['previous'] is None:
-                    raise UpdateError('没有可回滚的 Web 组件')
-                selected = assets.change(record['previous'], service.restart, required)
+                selected = assets.rollback(service.restart, required)
             elif args.archive:
                 staged = assets.stage(args.archive, args.sha256, required)
                 selected = assets.change(staged.digest, service.restart, required)

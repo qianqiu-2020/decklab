@@ -23,7 +23,7 @@ from urllib.request import Request, urlopen
 from decklab_core.updates import UpdateError
 from decklab_core.web_assets import WEB_ENTRY, WEB_MODULES
 from decklab_core.windows_station import RECEIPT, _LocalStationWeb
-from decklab_core.windows_web_update import browser_status, change, required_assets, windows_assets
+from decklab_core.windows_web_update import STATUS_FILE, browser_status, change, required_assets, windows_assets
 from tools.build_web_assets import build
 
 
@@ -126,6 +126,79 @@ class WindowsWebUpdateTests(unittest.TestCase):
             launch.assert_called_once_with('1.19.118')
             lease.assert_not_called()
 
+    def test_browser_rollback_uses_the_split_station_update_lock_but_no_collector_lease(self):
+        from threading import Event
+        from decklab_core.web_settings import SettingsError
+
+        server = SimpleNamespace()
+        station = _LocalStationWeb(object(), object())
+        wait_for_release = Event()
+        process = Mock()
+        process.wait.side_effect = lambda: 0 if wait_for_release.wait(5) else 1
+        version, token, active = '1.19.117', 'a' * 64, 'b' * 64
+        with (patch.object(sys, 'frozen', True, create=True),
+              patch('decklab_core.updates.interactive_windows_desktop', return_value=False),
+              patch('decklab_core.windows_web_update.launch_browser_rollback', return_value=process) as launch,
+              patch('decklab_core.windows_web_update.windows_assets') as assets,
+              patch('decklab_core.windows_web_update.browser_status', return_value={}),
+              patch.object(station, 'web_update_status', return_value='ready') as ready,
+              patch('decklab_core.windows_station._update_lease') as lease):
+            station.configure_updates(server)
+            try:
+                required = {'index.html'}
+                self.assertIs(server.web_rollback_offer(ROOT, required, active),
+                              assets.return_value.rollback_offer.return_value)
+                assets.assert_called_once_with(ROOT)
+                assets.return_value.rollback_offer.assert_called_once_with(required, active)
+
+                ready.return_value = 'split-unavailable'
+                with self.assertRaises(UpdateError):
+                    server.open_web_rollback(version, token)
+                launch.assert_not_called()
+                ready.return_value = 'ready'
+                self.assertEqual(server.open_web_rollback(version, token), 'install-started')
+                with self.assertRaisesRegex(SettingsError, '已有更新'):
+                    server.open_update_installer('1.19.118', web=True)
+                launch.assert_called_once_with(version, token)
+                lease.assert_not_called()
+            finally:
+                wait_for_release.set()
+
+    def test_detached_browser_rollback_rejects_unbound_requests(self):
+        from decklab_core.windows_web_update import launch_browser_rollback, main
+
+        version, digest = '1.19.117', 'a' * 64
+        with patch('decklab_core.windows_web_update._launch_update') as launch:
+            self.assertIs(launch_browser_rollback(version, digest), launch.return_value)
+            launch.assert_called_once_with('--rollback', '--rollback-version', version, '--rollback-token', digest)
+            for value in ('-bad', 'B' * 64, None):
+                with self.assertRaises(UpdateError):
+                    launch_browser_rollback(version, value)
+            self.assertEqual(launch.call_count, 1)
+        with patch('decklab_core.windows_web_update.windows_assets') as assets, redirect_stderr(StringIO()):
+            for arguments in (['--rollback', '--rollback-version', version],
+                              ['--rollback', '--rollback-token', digest],
+                              ['--status', '--rollback-version', version, '--rollback-token', digest],
+                              ['--rollback', '--rollback-version', version, '--rollback-token', 'invalid']):
+                with self.subTest(arguments=arguments), self.assertRaises(SystemExit) as failure:
+                    main(arguments)
+                self.assertEqual(failure.exception.code, 2)
+            assets.assert_not_called()
+
+    def test_browser_status_keeps_legacy_records_and_marks_interrupted_rollbacks_failed(self):
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            record = base / STATUS_FILE
+            record.write_text(json.dumps({'version': '1.19.118', 'state': 'installed'}))
+            self.assertEqual(browser_status(base), {'version': '1.19.118', 'component': 'web', 'state': 'installed'})
+            rollback = {'version': '1.19.117', 'component': 'web-rollback', 'state': 'installing', 'updated': 60}
+            record.write_text(json.dumps(rollback))
+            with patch('decklab_core.windows_web_update.time.time', return_value=61):
+                self.assertEqual(browser_status(base), {field: rollback[field] for field in ('version', 'component', 'state')})
+            with patch('decklab_core.windows_web_update.time.time', return_value=1561):
+                status = browser_status(base)
+                self.assertEqual((status['component'], status['state'], status['exit_code']), ('web-rollback', 'failed', 1))
+
     def test_windows_web_update_status_observes_role_privileges_and_live_agent(self):
         from decklab_core.windows_web_update import legacy_web_update_status
 
@@ -145,6 +218,7 @@ class WindowsWebUpdateTests(unittest.TestCase):
             without_agent.configure_updates(server)
             self.assertEqual(server.windows_web_update_status(), 'split-unavailable')
             self.assertFalse(hasattr(server, 'open_update_installer'))
+            self.assertFalse(hasattr(server, 'open_web_rollback'))
             request.assert_not_called()
             split.configure_updates(server)
             request.return_value = {'pid':42}
@@ -471,12 +545,37 @@ _run_station(options, [sys.executable, script], _settings(base), runtime, base,
                     self.assertEqual(receipt()['agent_pid'], before['agent_pid'])
                     self.assertEqual(call('/healthz')['windows_update_proof'], 'verified-source')
 
-                    apply.rollback = True
-                    self.assertEqual(change(apply, assets, base), {'active': None})
-                    self.assertEqual(receipt()['backend_pid'], before['backend_pid'])
-                    self.assertEqual(receipt()['agent_pid'], before['agent_pid'])
+                    rollback = Namespace(status=False, rollback=True, archive=None, sha256=None, version=None)
+                    offer = assets.rollback_offer(required, sha256)
+                    self.assertEqual(offer['version'], '1.19.117')
+                    rollback_base = receipt()
+                    with self.assertRaisesRegex(UpdateError, '网页组件已变化'):
+                        change(rollback, assets, base, expected_rollback=dict(offer, token='b' * 64))
+                    self.assertEqual(browser_status(base)['state'], 'failed')
+                    self.assertEqual(receipt()['web_pid'], rollback_base['web_pid'])
+                    self.assertEqual(assets.selection()['active'], sha256)
+                    from decklab_core.windows_station import _reload
+
+                    def observe_reload(station_base):
+                        self.assertEqual(browser_status(station_base), {
+                            'version': '1.19.117', 'component': 'web-rollback', 'state': 'installing'})
+                        return _reload(station_base)
+
+                    with patch('decklab_core.windows_station._reload', side_effect=observe_reload):
+                        self.assertEqual(change(rollback, assets, base, expected_rollback=offer), {'active': None})
+                    self.assertEqual(browser_status(base),
+                                     {'version': '1.19.117', 'component': 'web-rollback', 'state': 'installed'})
+                    self.assertNotIn(offer['token'], (base / STATUS_FILE).read_text())
+                    final = receipt()
+                    self.assertNotEqual(final['web_pid'], rollback_base['web_pid'])
+                    self.assertEqual(final['backend_pid'], before['backend_pid'])
+                    self.assertEqual(final['agent_pid'], before['agent_pid'])
                     self.assertEqual(call('/healthz')['web_assets'], None)
                     self.assertNotIn('windows_update_proof', call('/healthz'))
+                    current = next(row for row in call('/api/devices')['devices'] if row['serial'] == board['serial'])
+                    self.assertEqual(current['connection_id'], board['connection_id'])
+                    self.assertIn('\r\nwindows-before-after\r\n',
+                                  call('/api/session?' + urlencode({'key': board['key'], 'sid': 'serial', 'off': 0}))['data'])
                 finally:
                     (base / 'agent-turn-finish').touch()
                     if process.poll() is None:

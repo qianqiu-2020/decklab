@@ -142,7 +142,7 @@ class _LocalStationWeb:
     def configure_updates(self, server):
         from . import updates
         from .config import BASE, read_ui_language
-        from .windows_web_update import browser_status, launch_browser_update
+        from .windows_web_update import browser_status, launch_browser_rollback, launch_browser_update, windows_assets
 
         if not getattr(sys, 'frozen', False):
             return
@@ -153,7 +153,7 @@ class _LocalStationWeb:
         install_root = Path(sys.executable).resolve().parent
         update_lock = threading.Lock()
 
-        def open_installer(version, *, desktop=False, titanx=False, web=False):
+        def open_installer(version, *, desktop=False, titanx=False, web=False, launch_rollback=None):
             if not interactive and not web:
                 raise updates.UpdateError('请在控制机的 Windows 桌面运行完整安装器')
             if web and self.agent_link is None:
@@ -170,7 +170,7 @@ class _LocalStationWeb:
                     update_lock.release()
                     return 'installed'
                 if web:
-                    setup = launch_browser_update(version)
+                    setup = launch_rollback() if launch_rollback else launch_browser_update(version)
                 else:
                     package = (updates.desktop_package(version, 'windows') if desktop else
                                updates.package_for_version(updates.check_update(target='windows'), version))
@@ -196,7 +196,7 @@ class _LocalStationWeb:
                     if code:
                         server.update_install_failure = {'version': version, 'exit_code': code}
                         if web:
-                            server.update_install_failure['component'] = 'web'
+                            server.update_install_failure['component'] = 'web-rollback' if launch_rollback else 'web'
                 finally:
                     lease.close()
                     update_lock.release()
@@ -208,6 +208,14 @@ class _LocalStationWeb:
         server.open_update_installer = open_installer
         server.web_update_only = not interactive
         if self.agent_link is not None:
+            def open_web_rollback(version, token):
+                if self.web_update_status() != 'ready':
+                    raise updates.UpdateError('当前工位未启用独立 Web 回滚')
+                return open_installer(version, web=True, launch_rollback=lambda: launch_browser_rollback(version, token))
+
+            server.web_rollback_offer = lambda installation, required, active_digest: (
+                windows_assets(installation).rollback_offer(required, active_digest))
+            server.open_web_rollback = open_web_rollback
             server.update_install_status = lambda: browser_status(BASE)
 
 

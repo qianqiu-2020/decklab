@@ -538,6 +538,49 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
     def _local_package_install_available(self):
         return not getattr(self.server, 'web_update_only', False) and self._local_update_origin() is not None
 
+    def _web_rollback(self, *, write=False):
+        origin = self._local_update_origin()
+        if origin is None or write and self.headers.get('Origin') != origin:
+            if write:
+                self._discard_denied_body(128)
+            return self._json(403, {'error': '请在控制机本机的 DeckLab 网页回滚'})
+        rollback = getattr(self.server, 'open_web_rollback', None)
+        read_offer = getattr(self.server, 'web_rollback_offer', None)
+        windows_status = getattr(self.server, 'windows_web_update_status', None)
+        active = self.web_assets
+        if write:
+            from .web_assets import SHA256
+            try:
+                if self.headers.get('Content-Type', '').split(';', 1)[0].strip().lower() != 'application/json':
+                    raise ValueError('expected JSON')
+                payload = self._small_json_body(limit=128)
+                if (payload.keys() != {'token'} or not isinstance(payload['token'], str)
+                        or not SHA256.fullmatch(payload['token'])):
+                    raise ValueError('expected exact token')
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {'error': '无效的网页回滚请求'})
+        if (not self.web_assets_enabled or active is None or self.collector_link or not callable(rollback)
+                or not callable(read_offer) or windows_status is not None and windows_status() != 'ready'):
+            return self._json(409, {'error': '没有可回滚的 Web 组件'}) if write else self._json(200, {})
+        from .updates import UpdateError, installation_root
+        required = {'index.html'} | {path[1:] for path in self.allowed_static}
+        try:
+            installation = installation_root() if windows_status is not None else self.static_root
+            offer = read_offer(installation, required, active.digest)
+            if not write:
+                return self._json(200, offer or {})
+            if not offer or offer['token'] != payload['token']:
+                raise UpdateError('已选网页组件已变化，请刷新页面后重新检查')
+            rollback(offer['version'], offer['token'])
+        except SettingsError as error:
+            return self._json(error.status, {'error': str(error)})
+        except ValueError as error:
+            return self._json(409, {'error': str(error)}) if write else self._json(200, {})
+        except OSError:
+            return self._json(503, {'error': '无法读取网页组件或启动回滚'})
+        return self._json(200, {'ok': True, 'state': 'install-started', 'component': 'web-rollback',
+                                'version': offer['version']})
+
     def _open_update_installer(self, *, desktop=False, titanx=False):
         origin = self._local_update_origin()
         installer_body_limit = 128
@@ -1691,6 +1734,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                         'local_install': self._local_package_install_available(), 'package': package})
             except UpdateError as error:
                 return self._json(503, {'error': str(error)})
+        if route == '/api/update-web-rollback':
+            return self._web_rollback()
         if route == '/api/update-check':
             if not self._owner_authorized():
                 return self._json(403, {'error': '需要主访问凭证才能检查更新'})
@@ -1819,6 +1864,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._open_update_installer(titanx=True)
         if route == '/api/update-install':
             return self._open_update_installer()
+        if route == '/api/update-web-rollback':
+            return self._web_rollback(write=True)
         if route == '/api/settings':
             return self._settings_request(write=True)
         if route == '/api/fleet-node':
@@ -1826,7 +1873,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         if route in AGENT_POST_ROUTES:
             update_status = getattr(self.server, 'update_install_status', None)
             receipt = update_status() if update_status else {}
-            if receipt.get('state') == 'installing' and receipt.get('component') != 'web':
+            if receipt.get('state') == 'installing' and receipt.get('component') not in ('web', 'web-rollback'):
                 return self._json(423, {'error': 'DeckLab 正在安装更新'})
             return self._agent_route(route, write=True)
         if route == '/api/visual-login-account':
@@ -2120,6 +2167,8 @@ def main(*, restart=None, ready=None, local_station=None, boot_assets=None, web_
                     server.open_update_installer = linux_update.request_install
                     server.update_installer_available = linux_update.installer_available
                     server.update_install_status = linux_update.status
+                    server.web_rollback_offer = getattr(linux_update, 'web_rollback_offer', None)
+                    server.open_web_rollback = getattr(linux_update, 'request_web_rollback', None)
             else:
                 from .remote_settings import configure_remote_control
                 configure_remote_control(server, SETTINGS)

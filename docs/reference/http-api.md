@@ -214,7 +214,10 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | POST `/api/components/titanx/install` | Primary credential and same-origin loopback. Accepts only `{ "version": "…" }` for the current internal station. Installs the hash-verified matching optional component and retains the station configuration. |
 | POST `/api/update-install` | Requires primary Web access and a same-origin page on the host's loopback interface. Takes `{ "version": "…" }` for the full update. Packaged Ubuntu can also submit `{ "version": "…", "component": "web" }` for the compatible component offered by `/api/update-check`. An interactive Windows host returns `installer-opened`. An Ubuntu station with the local update service returns `install-started`. Local `/api/access` reports update progress and failure receipts, including `component` for a component update. `web_component_version` reports the version actually loaded in the Web service. |
 
-The Linux updater holds a short-lived installation lease over the private collector socket via `GET /api/local-update-lease`. Only a local root process can acquire it.
+| GET `/api/update-web-rollback` | Primary Web access on the host's loopback interface. Returns the version and selection token for the preceding compatible Web component or packaged Web. Returns an empty object when no rollback is available. |
+| POST `/api/update-web-rollback` | Same-origin loopback and primary Web access. Accepts only `{ "token": "…" }` from the current offer. The updater rechecks the selection and restarts only the Web process. Follow the returned version and `component: "web-rollback"` in `/api/access`. |
+
+The Linux whole-package updater holds a short-lived installation lease over the private collector socket via `GET /api/local-update-lease`. Only a local root process can acquire it.
 | GET `/api/health` | Collector uptime, version, device counts, disk and logging status; unavailable to single-board grants |
 | GET `/api/capabilities` | Protocol version/features; no board commands |
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection |

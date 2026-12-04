@@ -1,5 +1,7 @@
 from contextlib import ExitStack
 import hashlib
+import http.client
+import json
 import os
 from pathlib import Path
 import socket
@@ -52,6 +54,82 @@ class WebAssetsTest(unittest.TestCase):
         self.assertIsNone(self.assets.selected(self.required))
         self.assertEqual(self.assets.selection()['previous'], target.digest)
         self.assertEqual(restarted, [target, target, None])
+
+    def test_browser_rollback_offer_rejects_a_replaced_selection(self):
+        first = self.stage()
+        restarted = []
+        self.assets.change(first.digest, restarted.append, self.required)
+        old = self.assets.rollback_offer(self.required, first.digest)
+        self.assertEqual(old['version'], '1.19.116')
+        digest = build(self.source, self.base, '1.19.118', self.archive, self.required)
+        second = self.assets.stage(self.archive, digest, self.required)
+        self.assets.change(second.digest, restarted.append, self.required)
+        self.assertIsNone(self.assets.rollback_offer(self.required, first.digest))
+        with self.assertRaisesRegex(UpdateError, '已选网页组件已变化'):
+            self.assets.rollback(restarted.append, self.required, expected=old)
+        current = self.assets.rollback_offer(self.required, second.digest)
+        self.assertEqual(current['version'], '1.19.117')
+        self.assets.rollback(restarted.append, self.required, expected=current)
+        self.assertEqual(self.assets.selected(self.required), first)
+        self.assertIsNone(self.assets.rollback_offer(self.required, first.digest))
+        self.assertEqual(restarted, [first, second, first])
+
+    def test_rollback_http_requires_local_operator_and_exact_current_offer(self):
+        target = self.stage()
+        handler = type('RollbackControl', (ControlHandler,), {
+            'web_assets_enabled': True, 'web_assets': target, 'auth_token': 'generated-test-token',
+            'static_root': str(self.base), 'allowed_static': {'/static/app.js'}, 'trust_loopback': False,
+        })
+        self.assets.change(target.digest, lambda _: None, self.required)
+        with WebTCPServer(('127.0.0.1', 0), handler) as server:
+            server.open_update_installer = lambda version: self.fail('whole package install called')
+            server.web_rollback_offer = lambda installation, required, active: self.assets.rollback_offer(required, active)
+            requests = []
+
+            def launch(version, token):
+                request = {'version': version, 'token': token}
+                requests.append(request)
+                self.assets.rollback(lambda slot: setattr(handler, 'web_assets', slot), self.required, expected=request)
+
+            server.open_web_rollback = launch
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            host, port = server.server_address
+
+            def call(method, body=None, **overrides):
+                headers = {'Authorization': 'Bearer generated-test-token',
+                           'Content-Type': 'application/json'}
+                if method == 'POST':
+                    headers['Origin'] = f'http://{host}:{port}'
+                connection = http.client.HTTPConnection(host, port, timeout=3)
+                try:
+                    connection.request(method, '/api/update-web-rollback',
+                                       body=json.dumps(body) if body is not None else None,
+                                       headers={**headers, **overrides})
+                    response = connection.getresponse()
+                    return response.status, json.loads(response.read())
+                finally:
+                    connection.close()
+
+            try:
+                status, offer = call('GET')
+                self.assertEqual(status, 200)
+                self.assertEqual(offer['version'], '1.19.116')
+                self.assertEqual(call('GET', Authorization='Bearer wrong')[0], 401)
+                self.assertEqual(call('GET', Host='workstation.example.test')[0], 403)
+                self.assertEqual(call('POST', offer, **{'X-Forwarded-Host': host})[0], 403)
+                self.assertEqual(call('POST', offer, Origin='http://workstation.example.test')[0], 403)
+                self.assertEqual(call('POST', offer)[0], 400)
+                self.assertEqual(call('POST', {'token': '0' * 64})[0], 409)
+                submission = {'token': offer['token']}
+                self.assertEqual(call('POST', submission), (200, {'ok': True, 'version': offer['version'],
+                                  'component': 'web-rollback', 'state': 'install-started'}))
+                self.assertEqual(call('POST', submission)[0], 409)
+                self.assertEqual(call('GET'), (200, {}))
+                self.assertEqual(requests, [offer])
+            finally:
+                server.shutdown()
+                worker.join(5)
 
     def test_restore_served_stock_if_previous_archive_is_incompatible(self):
         original = self.stage()
@@ -195,6 +273,30 @@ class WebAssetsTest(unittest.TestCase):
                                                  for state in ('downloading', 'installing', 'installed')])
         connection.sendall.assert_called_once_with(b'accepted\n')
         install_linux.assert_not_called()
+        lease.assert_not_called()
+
+    def test_linux_update_worker_rolls_back_without_release_lookup_or_a_collector_lease(self):
+        import io
+        from unittest.mock import MagicMock, call
+        from decklab_core import linux_update
+
+        version, token = '1.19.116', 'a' * 64
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.makefile.return_value = io.BytesIO(f'web-rollback {version} {token}\n'.encode())
+        with patch.object(linux_update.socket, 'socket', return_value=connection), \
+                patch.object(linux_update, '_record') as record, \
+                patch.object(linux_update, 'check_update') as release, \
+                patch.object(linux_update, 'install_linux') as install, \
+                patch.object(linux_update, '_collector_lease') as lease, \
+                patch('decklab_core.web_assets_update.rollback_web_version') as rollback:
+            linux_update.serve()
+        rollback.assert_called_once_with(version, token)
+        self.assertEqual(record.call_args_list, [call(version, state, component='web-rollback')
+                                                 for state in ('installing', 'installed')])
+        connection.sendall.assert_called_once_with(b'accepted\n')
+        release.assert_not_called()
+        install.assert_not_called()
         lease.assert_not_called()
 
     def test_web_uses_verified_slot_without_replacing_installation(self):

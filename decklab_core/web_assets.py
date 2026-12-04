@@ -204,6 +204,30 @@ class WebAssets:
     def selected(self, required):
         return self._asset(self.selection()['active'], required)
 
+    def _rollback_offer(self, state, required):
+        current = self._read_slot(state['active'], required)
+        if current is None:
+            return None
+        previous = self._read_slot(state['previous'], required)
+        version = previous[0]['version'] if previous else current[0]['station_version']
+        if version_key(version) >= version_key(current[0]['version']):
+            return None
+        return {'version': version, 'token': hashlib.sha256(_bytes(state)).hexdigest()}
+
+    def rollback_offer(self, required, active_digest):
+        state = self.selection()
+        if state['active'] == active_digest:
+            return self._rollback_offer(state, required)
+        return None
+
+    def rollback(self, restart, required, *, expected=None):
+        state = self.selection()
+        if expected is not None and self._rollback_offer(state, required) != expected:
+            raise UpdateError('已选网页组件已变化，请刷新页面后重新检查')
+        if state['active'] is None and state['previous'] is None:
+            raise UpdateError('没有可回滚的 Web 组件')
+        return self.change(state['previous'], restart, required)
+
     def _asset(self, digest, required):
         slot = self._read_slot(digest, required)
         if not slot:

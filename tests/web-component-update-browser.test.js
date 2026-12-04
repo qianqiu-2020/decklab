@@ -16,9 +16,11 @@ const baseline = '1.19.116', latest = '1.20.0';
 const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/decklab_1.20.0_amd64.deb'
   : 'https://updates.example.test/decklab-1.20.0-windows-x64-setup.exe';
 const installs = [], access = [], checks = [], errors = [];
+const rollbacks = [];
 const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[reference](https://docs.example.test/release)\n\n![sample](/inert-update-image)\n\n<i data-note>raw text</i>';
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
 let holdInstall = false, deferredInstall, dropWebReply = false;
+let rollbackOffer, dropRollbackReply = false;
 let windowsWebStatus, webOffered = true;
 let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
@@ -73,6 +75,20 @@ const server = http.createServer(async (request, response) => {
         return reply();
       }
       return json(response, {ok:true, state:platform === 'linux' ? 'install-started' : 'installer-opened'});
+    }
+    if (pathname === '/api/update-web-rollback') {
+      if (request.method === 'GET') return json(response, rollbackOffer || {}, rollbackOffer ? 200 : 404);
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      rollbacks.push({method:request.method, type:request.headers['content-type'], body});
+      if (dropRollbackReply) {
+        dropRollbackReply = false;
+        response.writeHead(200, {'Content-Type':'application/json', 'Content-Length':'96'});
+        response.write('{"state":"install-started",', () => response.destroy());
+        return;
+      }
+      return json(response, {state:'install-started', version:rollbackOffer.version, component:'web-rollback'});
     }
     if (pathname === '/inert-update-image') errors.push('release notes requested an image');
     if (pathname.startsWith('/api/')) return json(response, {devices:[]});
@@ -200,10 +216,12 @@ const server = http.createServer(async (request, response) => {
   assert.equal(beforeOffer,eager ? 1 : 0,'homepage follows its own packaged Markdown loading policy');
   await press('decklab-version');
   const webButton = element('update-open-web'), fullButton = element('update-open-installer');
+  const rollbackButton = element('update-rollback-web');
   await until(`${webButton} && ${webButton}.checkVisibility() && !${webButton}.disabled`, 'web-only offer');
   assert.equal(await evaluate(webButton + '.textContent.trim()'), '仅更新网页');
   assert.match(await evaluate(element('update-web-summary') + '.textContent'), /v1\.20\.0 · 120\.6 KB/);
   assert.equal(await evaluate(fullButton + '.checkVisibility()'), true);
+  assert.equal(await evaluate(rollbackButton + '.checkVisibility()'), false, 'older station has no rollback control');
   assert.equal(await evaluate(element('update-download') + '.href'), fullPackageURL);
   const status = element('update-status')+'.textContent', notesBody = element('update-notes-body');
   assert.match(await evaluate(status), /Nexus 内部版/);
@@ -365,10 +383,65 @@ const server = http.createServer(async (request, response) => {
   webStatus = 'installed';
   await until(`!${refreshNotice}.hidden && /已更新/.test(${installStatus})`, 'verified original install completes after reload');
   assert.equal(installs.length, 3);
+  const rollbackId = await evaluate('DeckLabUI.clientId');
+  await rpc('Page.navigate', {url:address});
+  await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(rollbackId)} &&
+    ${element('decklab-version')}?.textContent === 'v${baseline}' && ${refreshNotice}.hidden`, 'active component before rollback');
+  if (platform === 'linux') {
+    dropRollbackReply = true;
+    await readAccess('installed', {update_install_status:undefined,
+      update_install_failure:{version:baseline, component:'web-rollback', exit_code:1, error:'旧的回滚失败回执'}});
+  }
+  rollbackOffer = {version:baseline, token:'a1'.repeat(32)};
+  checkStatus = 503;
+  await evaluate('delete window.releasePreviousOffer; window.holdPreviousOffer = true');
+  await press('decklab-version');
+  await until('typeof releasePreviousOffer === "function"', 'remote check deliberately paused');
+  await until(`${rollbackButton}.checkVisibility() && !${rollbackButton}.disabled &&
+    /正在检查更新/.test(${status})`, 'local rollback is available while release lookup is still pending');
+  assert.equal(await evaluate(rollbackButton + '.textContent'), '回滚网页');
+  assert.match(await evaluate(element('update-rollback-target')+'.textContent'), /v1\.19\.116/);
+  assert.match(await evaluate(element('update-rollback-continuity')+'.textContent'), /板卡任务继续运行/);
+  await evaluate(`${rollbackButton}.click(); ${rollbackButton}.click(); ${webButton}.click(); ${fullButton}.click()`);
+  await wait(() => rollbacks.length === 1, 'one local rollback request');
+  assert.deepEqual(rollbacks, [{method:'POST',type:'application/json',body:{token:rollbackOffer.token}}]);
+  await until(`${rollbackButton}.disabled && ${progressButton}.textContent === '检查进度'`, 'follow the rollback receipt');
+  assert.doesNotMatch(await evaluate(installStatus), /旧的回滚失败回执/);
+  await evaluate('releasePreviousOffer()');
+  await until(`/更新服务暂时不可用/.test(${status})`, 'release failure is reported during local rollback');
+  const rollbackReceipt = {version:baseline,component:'web-rollback'};
+  await readAccess('installed', {web_component_version:latest,
+    update_install_status:{...rollbackReceipt,state:'installing'}});
+  await until(`/正在回滚网页/.test(${installStatus})`, 'rollback progress');
+  if (platform === 'linux') {
+    const rollingBackPage = await evaluate('DeckLabUI.clientId');
+    await rpc('Page.navigate', {url:address});
+    await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(rollingBackPage)} &&
+      ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'reload during rollback');
+    await press('decklab-version');
+    await until(`${progressButton}.textContent === '检查进度' && /正在回滚网页/.test(${installStatus})`,
+      'new page follows the accepted rollback');
+    assert.equal(rollbacks.length, 1, 'reloading does not submit a second rollback');
+  }
+  await readAccess('installed', {web_component_version:null,
+    update_install_status:{version:baseline,component:'web',state:'installed'}});
+  assert.equal(await evaluate(rollbackButton+'.disabled'), true, 'update receipts cannot finish a rollback');
+  await readAccess('installed', {web_component_version:latest,
+    update_install_status:{...rollbackReceipt,state:'installed'}});
+  assert.equal(await evaluate(rollbackButton+'.disabled'), true, 'rollback receipt still needs the returned active version');
+  rollbackOffer = {};
+  await readAccess('installed', {web_component_version:null,
+    update_install_status:{...rollbackReceipt,state:'installed'}});
+  await until(`/网页已回滚/.test(${installStatus}) && !${rollbackButton}.checkVisibility()`, 'base page verified after rollback');
+  assert.equal(await evaluate(element('web-refresh-label')+'.textContent'), 'DeckLab 网页已回滚');
+  assert.equal(await evaluate(element('web-refresh-version')+'.textContent'), 'v'+baseline);
+  assert.equal(await evaluate(element('decklab-version')+'.textContent'), 'v'+baseline);
+  assert.equal(rollbacks.length, 1);
+  assert.equal(installs.length, 3);
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
+  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, installs, rollbacks, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
     browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png']}, null, 2) + '\n');
-  console.log(`ok - Chromium separates ${platform} web-only and full updates, observes each web receipt, and reloads without a package or collector version change`);
+  console.log(`ok - Chromium separates ${platform} web-only install and rollback from full updates, checks receipts and keeps the package and collector version`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();
   await stopBrowser(chrome);

@@ -1,6 +1,6 @@
 """Install a verified Web component for the current Windows split station."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import importlib.abc
 import importlib.machinery
@@ -16,7 +16,7 @@ from zipfile import BadZipFile
 
 from .collector_lock import CollectorLock
 from .updates import UpdateError, check_update, installation_root, version_key
-from .web_assets import WEB_MODULES, WebAssets, _trusted, compatibility
+from .web_assets import WEB_MODULES, WebAssets, _trusted, _valid_digest, compatibility
 from .web_assets_update import _activate_online, compatible_release
 
 
@@ -30,12 +30,17 @@ def browser_status(base):
         record = _read_record(Path(base) / STATUS_FILE, maximum=4096)
         version_key(record.get('version'))
         state = record['state']
+        component = record.get('component', 'web')
+        if component not in ('web', 'web-rollback') or component == 'web-rollback' and state == 'downloading':
+            return {}
         if state in ('downloading', 'installing') and time.time() - record['updated'] > 25 * 60:
             state = 'failed'
-            record.update(exit_code=1, error='网页更新进程已中断，请检查更新后重试')
+            message = ('网页回滚进程已中断，请刷新页面检查当前版本' if component == 'web-rollback'
+                       else '网页更新进程已中断，请检查更新后重试')
+            record.update(exit_code=1, error=message)
         if state in ('downloading', 'installing', 'installed', 'failed'):
             return dict({key: record[key] for key in ('version', 'error', 'exit_code') if key in record},
-                        state=state, component='web')
+                        state=state, component=component)
     except (KeyError, OSError, TypeError, ValueError):
         pass
     return {}
@@ -43,24 +48,43 @@ def browser_status(base):
 
 def launch_browser_update(version):
     version_key(version)
-    return subprocess.Popen([sys.executable, 'update-web', '--version', version],
+    return _launch_update('--version', version)
+
+
+def _rollback_target(version, token):
+    version_key(version)
+    if not _valid_digest(token):
+        raise UpdateError('无效的网页回滚请求')
+    return {'version': version, 'token': token}
+
+
+def launch_browser_rollback(version, token):
+    _rollback_target(version, token)
+    return _launch_update('--rollback', '--rollback-version', version, '--rollback-token', token)
+
+
+def _launch_update(*arguments):
+    return subprocess.Popen([sys.executable, 'update-web', *arguments],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT='1'),
                             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
 
 
 @contextmanager
-def _online_progress(base, version):
+def _browser_progress(base, version, *, component='web'):
     from .windows_station import _write_record
 
     def update(state, **fields):
-        _write_record(base / STATUS_FILE, dict(version=version, state=state, updated=time.time(), **fields))
+        _write_record(base / STATUS_FILE, dict(version=version, state=state, updated=time.time(),
+                                              component=component, **fields))
 
-    update('downloading')
+    rollback = component == 'web-rollback'
+    update('installing' if rollback else 'downloading')
     try:
         yield update
     except (BadZipFile, OSError, RuntimeError, ValueError) as error:
-        message = str(error) if isinstance(error, UpdateError) else '未能下载或安装网页组件，请在本机查看诊断'
+        message = str(error) if isinstance(error, UpdateError) else (
+            '网页组件回滚失败，请在本机查看诊断' if rollback else '未能下载或安装网页组件，请在本机查看诊断')
         update('failed', exit_code=1, error=message)
         raise
     else:
@@ -128,16 +152,18 @@ def required_assets():
     return {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
 
 
-def change(args, assets, base):
+def change(args, assets, base, *, expected_rollback=None):
     from .windows_station import RECEIPT, _read_record, _reload
 
     if args.status:
         return assets.selection()
-    assets.root.parent.mkdir(mode=0o700, exist_ok=True)
-    assets._trusted(assets.root.parent, stat.S_IFDIR)
-    required = required_assets()
-    identity = compatibility(assets.installation, 'windows')
-    with CollectorLock(base / '.station-reload'):
+    progress = (_browser_progress(base, expected_rollback['version'], component='web-rollback')
+                if expected_rollback else nullcontext())
+    with CollectorLock(base / '.station-reload'), progress:
+        assets.root.parent.mkdir(mode=0o700, exist_ok=True)
+        assets._trusted(assets.root.parent, stat.S_IFDIR)
+        required = required_assets()
+        identity = compatibility(assets.installation, 'windows')
         station = _read_record(base / RECEIPT)
         if (station.get('state') not in ('running', 'web-exited') or station.get('web_compatibility') != identity
                 or not station.get('agent_pid')):
@@ -157,15 +183,12 @@ def change(args, assets, base):
                 raise UpdateError('网页未加载预期版本，或采集器、Agent 进程已变化')
 
         if args.rollback:
-            state = assets.selection()
-            if state['active'] is None and state['previous'] is None:
-                raise UpdateError('没有可回滚的 Web 组件')
-            selected = assets.change(state['previous'], activate, required)
+            selected = assets.rollback(activate, required, expected=expected_rollback)
         elif args.archive:
             staged = assets.stage(args.archive, args.sha256, required)
             selected = assets.change(staged.digest, activate, required)
         else:
-            with _online_progress(base, args.version) as report:
+            with _browser_progress(base, args.version) as report:
                 release = check_update(target='windows')
                 if args.version != release['latest']:
                     raise UpdateError('Web 组件版本已变化，请重新检查更新')
@@ -177,7 +200,7 @@ def change(args, assets, base):
                 assets.initialize()
                 selected = _activate_online(assets, activate, required, release['web_package'], args.version,
                                             before_activate=lambda: report('installing'), binding=binding)
-        return {'active': selected.digest, 'web_version': selected.version} if selected else {'active': None}
+    return {'active': selected.digest, 'web_version': selected.version} if selected else {'active': None}
 
 
 def main(argv=None):
@@ -188,15 +211,25 @@ def main(argv=None):
     mode.add_argument('--rollback', action='store_true', help='restore the previous Web component')
     mode.add_argument('--status', action='store_true', help='show the current selection')
     parser.add_argument('--sha256', help='published SHA-256 of --archive')
+    parser.add_argument('--rollback-version', help=argparse.SUPPRESS)
+    parser.add_argument('--rollback-token', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if bool(args.archive) != (args.sha256 is not None):
         parser.error('--archive and --sha256 must be supplied together')
+    expected = None
+    if args.rollback_version is not None or args.rollback_token is not None:
+        if not args.rollback or args.rollback_version is None or args.rollback_token is None:
+            parser.error('--rollback-version and --rollback-token require each other and --rollback')
+        try:
+            expected = _rollback_target(args.rollback_version, args.rollback_token)
+        except UpdateError as error:
+            parser.error(str(error))
     from .windows_station import _settings
 
     try:
         assets = windows_assets()
         base = Path(_settings(os.environ['DECKLAB_BASE']).effective()['environment']['BASE'])
-        print(json.dumps(change(args, assets, base)))
+        print(json.dumps(change(args, assets, base, expected_rollback=expected)))
     except (BadZipFile, OSError, RuntimeError, ValueError) as error:
         parser.exit(1, 'decklab update-web: ' + str(error) + '\n')
     return 0
