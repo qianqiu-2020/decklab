@@ -128,9 +128,11 @@ def start_worker(binary, base, guard_file):
         if not watch:
             raise C.WinError(C.get_last_error())
         startup = subprocess.STARTUPINFO(lpAttributeList={'handle_list': [guard.value, watch]})
+        # The collector must drain writes and release its COM handles after Ctrl+Break.
+        # This pipe-controlled worker must stay alive throughout that shutdown.
         child = subprocess.Popen([os.fspath(binary), 'station-registry-service', os.fspath(base)],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 close_fds=True, startupinfo=startup)
+                                 close_fds=True, startupinfo=startup, creationflags=subprocess.CREATE_NO_WINDOW)
         return child, {'parent_pid': parent_pid, 'guard_handle': guard.value, 'parent_watch': watch}
     finally:
         if watch:
