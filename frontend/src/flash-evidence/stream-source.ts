@@ -9,7 +9,6 @@ const deckLabFlashStreamSource = (function (browser: Window) {
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   const archiveHint = '当前刷机工具仅支持从 TAR 包写入系统盘。请调整选择或打开普通刷机。';
-  type Medium = 'system' | 'nor';
   interface Image {url?: string; norFirmware?: boolean}
   interface Catalogue {
     streamURL(url: string): boolean;
@@ -67,7 +66,7 @@ const deckLabFlashStreamSource = (function (browser: Window) {
       return validURL(value) && (options.extended() || (!new URL(value).pathname.toLowerCase().endsWith('.zip') && !firmwareURL(value)));
     }
     function values() {
-      const media: Medium[] = [];
+      const media: FlashStreamMedium[] = [];
       if (field('fl-fast-system').checked) media.push('system');
       if (field('fl-fast-nor').checked) media.push('nor');
       return {url:field('fl-fast-url').value.trim(), media, verify_archive:field('fl-fast-verify-archive').checked};
@@ -134,7 +133,7 @@ const deckLabFlashStreamSource = (function (browser: Window) {
         mediaDefaults();
       }
     }
-    function restorePreparation(source: {source_url: string; media: string[]; verify_archive: boolean}) {
+    function restorePreparation(source: Pick<FlashStreamPreparationReceipt, 'source_url' | 'media' | 'verify_archive'>) {
       field('fl-fast-url').value = source.source_url;
       field('fl-fast-system').checked = source.media.includes('system');
       field('fl-fast-nor').checked = source.media.includes('nor');

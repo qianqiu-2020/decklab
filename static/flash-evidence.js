@@ -2665,6 +2665,16 @@ const deckLabFlashTaskRestore = (function (browser) {
     const retainedTask = (task) => running(task) || !!task.flash?.recovery_required;
     const streamPreparation = (task) => task?.flash?.operation === 'stream-prepare';
     const formatError = (error) => error instanceof Error ? error.message : String(error);
+    function recordedStreamOptions(receipt) {
+        const { media, system_storage, source_sha256, reset_after, memory_budget, verify_archive, binding_revision } = receipt;
+        return Array.isArray(media)
+            && (media.length === 1 && (media[0] === 'system' || media[0] === 'nor')
+                || media.length === 2 && media[0] === 'system' && media[1] === 'nor')
+            && typeof system_storage === 'string' && system_storage.length > 0
+            && typeof source_sha256 === 'string' && typeof reset_after === 'boolean' && typeof verify_archive === 'boolean'
+            && Number.isSafeInteger(memory_budget) && memory_budget > 0
+            && Number.isSafeInteger(binding_revision) && binding_revision > 0;
+    }
     function createTaskRestore(options) {
         function preparedStream(task, target) {
             const receipt = task?.result?.stream_preparation, details = task?.flash;
@@ -2674,8 +2684,8 @@ const deckLabFlashTaskRestore = (function (browser) {
                 || receipt.target_generation !== details.prepared_target_generation
                 || receipt.target_generation === details.target_generation || !/^[0-9a-f]{24}$/.test(receipt.target_generation)
                 || target.discoveryGeneration && ![details.target_generation, receipt.target_generation].includes(target.discoveryGeneration)
-                || !Array.isArray(receipt.media) || !receipt.media.length || typeof receipt.source_url !== 'string'
-                || !options.validURL(receipt.source_url))
+                || typeof receipt.source_url !== 'string' || !options.validURL(receipt.source_url)
+                || !recordedStreamOptions(receipt))
                 return null;
             return receipt;
         }

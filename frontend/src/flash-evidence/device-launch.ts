@@ -5,17 +5,7 @@ const deckLabFlashDeviceLaunch = (function (browser: Window) {
   type Mode = 'fast' | 'ram';
   type Family = 'debian' | 'bianbu' | 'buildroot';
   interface Target {key?: string; serial?: string; target_id?: string; generation?: string; target_generation?: string}
-  interface Draft {url: string; media: string[]; verify_archive: boolean}
-  interface PreparedStream {
-    source_url: string;
-    source_sha256?: string;
-    target_generation: string;
-    system_storage: string;
-    media: string[];
-    verify_archive: boolean;
-    reset_after: boolean;
-    memory_budget?: number;
-  }
+  interface Draft {url: string; media: FlashStreamMedium[]; verify_archive: boolean}
   interface LayoutChoice {name: string; family: Family; archive_sha256: string}
   interface Layout {system_disk: string; recommended_sha256?: string; choices: LayoutChoice[]}
   interface Task {
@@ -50,7 +40,7 @@ const deckLabFlashDeviceLaunch = (function (browser: Window) {
     observe(task: Task, target: Target, sequence: number): void;
     operationReference(target: Target, ref?: string | null): string | null;
     prepareDevice(mode: Mode, action: string): Promise<boolean>;
-    preparedStream(task: Task | null, target: Target): PreparedStream | null;
+    preparedStream(task: Task | null, target: Target): FlashStreamPreparationReceipt | null;
     invalidatePlan(): void;
     artifactId(): string;
     disabled(mode: Mode): boolean;

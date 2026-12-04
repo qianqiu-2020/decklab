@@ -14,13 +14,6 @@ const deckLabFlashTaskRestore = (function (browser: Window) {
     fastInventoryReceipt?: Task;
     stream_flash_extended?: boolean;
   }
-  interface StreamPreparation {
-    target_id: string;
-    serial: string;
-    target_generation: string;
-    media: string[];
-    source_url: string;
-  }
   interface Task {
     id: string;
     kind: string;
@@ -39,7 +32,7 @@ const deckLabFlashTaskRestore = (function (browser: Window) {
       native_priority?: string;
     };
     result?: {
-      stream_preparation?: StreamPreparation;
+      stream_preparation?: FlashStreamPreparationReceipt;
       write_result?: string;
       target_generation?: string;
     };
@@ -81,8 +74,19 @@ const deckLabFlashTaskRestore = (function (browser: Window) {
   const streamPreparation = (task?: Task | null) => task?.flash?.operation === 'stream-prepare';
   const formatError = (error: unknown) => error instanceof Error ? error.message : String(error);
 
+  function recordedStreamOptions(receipt: FlashStreamPreparationReceipt) {
+    const {media, system_storage, source_sha256, reset_after, memory_budget, verify_archive, binding_revision} = receipt;
+    return Array.isArray(media)
+      && (media.length === 1 && (media[0] === 'system' || media[0] === 'nor')
+        || media.length === 2 && media[0] === 'system' && media[1] === 'nor')
+      && typeof system_storage === 'string' && system_storage.length > 0
+      && typeof source_sha256 === 'string' && typeof reset_after === 'boolean' && typeof verify_archive === 'boolean'
+      && Number.isSafeInteger(memory_budget) && memory_budget > 0
+      && Number.isSafeInteger(binding_revision) && binding_revision > 0;
+  }
+
   function createTaskRestore(options: TaskRestoreOptions) {
-    function preparedStream(task?: Task | null, target?: Target | null): StreamPreparation | null {
+    function preparedStream(task?: Task | null, target?: Target | null): FlashStreamPreparationReceipt | null {
       const receipt = task?.result?.stream_preparation, details = task?.flash;
       if (!target || task?.state !== 'completed' || details?.operation !== 'stream-prepare'
           || details.recovery_required || task.result?.write_result !== 'not-started' || !receipt
@@ -90,8 +94,8 @@ const deckLabFlashTaskRestore = (function (browser: Window) {
           || receipt.target_generation !== details.prepared_target_generation
           || receipt.target_generation === details.target_generation || !/^[0-9a-f]{24}$/.test(receipt.target_generation)
           || target.discoveryGeneration && ![details.target_generation, receipt.target_generation].includes(target.discoveryGeneration)
-          || !Array.isArray(receipt.media) || !receipt.media.length || typeof receipt.source_url !== 'string'
-          || !options.validURL(receipt.source_url)) return null;
+          || typeof receipt.source_url !== 'string' || !options.validURL(receipt.source_url)
+          || !recordedStreamOptions(receipt)) return null;
       return receipt;
     }
 

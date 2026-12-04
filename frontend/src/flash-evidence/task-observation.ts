@@ -22,7 +22,6 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
   }
   interface Event {event?: string; partition?: string; usb_link_speed?: number}
   interface EventPage {events?: Event[]; next_after?: number; has_more?: boolean; truncated_before?: boolean}
-  interface Prepared {media: string[]; system_storage: string; reset_after?: boolean}
   interface View {board: Board | null; task: Task | null; preview: Task | null; sequence: number; busy: boolean;
     flow: Flow; open: boolean; hasCapabilities: boolean; requestId: string}
   interface Binding {taskId: string; attemptId: string}
@@ -36,13 +35,13 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
     setFlow(flow: Flow): void;
     retainedTask(task: Task): boolean;
     streamPreparation(task: Task): boolean;
-    preparedStream(task: Task, board: Board): Prepared | null;
+    preparedStream(task: Task, board: Board): FlashStreamPreparationReceipt | null;
     fastPreparationBlocks(task: Task | null): boolean;
     resetCancelled(board: Board, redetect: boolean): void;
     clearCapabilities(): void;
     adoptCapabilities(capabilities: object, task: Task): void;
     renderTask(task: Task): void;
-    showPrepared(prepared: Prepared): void;
+    showPrepared(prepared: FlashStreamPreparationReceipt): void;
     offerReenter(task: Task, board: Board, sequence: number): void;
     observeInventory(task: Task, board: Board, sequence: number): boolean;
     adoptOriginal(): void;

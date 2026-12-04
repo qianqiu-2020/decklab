@@ -3307,6 +3307,25 @@ test('a mismatched BootROM URL receipt cannot enable write confirmation on anoth
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' && entry.payload.prepare_only !== true),false);
 });
 
+test('an incomplete BootROM URL receipt cannot confirm a write with default or invalid options', async () => {
+  const invalidOptions = [
+    {system_storage:undefined}, {media:['system','unknown']}, {media:['system','system']},
+    {source_sha256:undefined}, {reset_after:undefined}, {verify_archive:undefined},
+    {memory_budget:undefined}, {binding_revision:undefined},
+  ];
+  for (const options of invalidOptions) {
+    const h = harness(new Map()); await openStreamBootrom(h);
+    h.get('fl-fast-start').click();
+    const request = h.take('/api/flash-stream'), ready = streamPreparation(request);
+    Object.assign(ready.result.stream_preparation, options);
+    request.resolve({task:ready},202); await drain();
+    const start = h.get('fl-fast-start');
+    assert.equal(start.textContent === '确认覆盖并刷写' && !start.disabled && !start.hidden, false, Object.keys(options)[0]);
+    if (!start.disabled && !start.hidden) start.click();
+    assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream' && entry.payload.prepare_only !== true), false);
+  }
+});
+
 test('refresh restores the original BootROM URL preparation only on its recorded USB generation', async () => {
   const storage = new Map(), h = harness(storage); await openStreamBootrom(h);
   h.get('fl-fast-start').click();

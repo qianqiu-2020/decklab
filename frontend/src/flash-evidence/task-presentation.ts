@@ -12,7 +12,6 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
     requires_prepare?: boolean; ready?: boolean; writes?: unknown[]; verify?: string; reset_after?: boolean;
   }
   interface Backup {artifact?: {id?: string; size?: number}}
-  interface PreparedStream {system_storage: string; media: string[]; reset_after?: boolean}
   interface Task {
     id: string; kind: string; state: string; error?: string; cancel_requested?: boolean; progress?: Progress;
     result?: {write_result?: Outcome};
@@ -73,7 +72,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
       showStream(task: Task): boolean;
     };
     showTask(task: Task, waitingLayout: boolean, blocked: boolean): boolean;
-    restorePreparation(prepared: PreparedStream): void;
+    restorePreparation(prepared: FlashStreamPreparationReceipt): void;
   }
 
   const active = (task: Task | null) => task?.state === 'queued' || task?.state === 'running';
@@ -234,7 +233,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
       packageSource.inspectIfNeeded();
     }
 
-    function showPreparedStream(prepared: PreparedStream) {
+    function showPreparedStream(prepared: FlashStreamPreparationReceipt) {
       options.restorePreparation(prepared);
       (options.byId('fl-reset-after') as HTMLInputElement).checked = prepared.reset_after === true;
       const disk = options.byId('fl-fast-storage') as HTMLSelectElement, {media, system_storage:storage} = prepared;
