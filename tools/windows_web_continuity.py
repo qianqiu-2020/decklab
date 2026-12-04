@@ -36,8 +36,8 @@ def read_json(path, maximum=MAX_RESPONSE):
     return doc
 
 
-def local_reader(port, token):
-    def read(route, **params):
+def local_getter(port, token):
+    def get(route, **params):
         connection = HTTPConnection('127.0.0.1', port, timeout=5)
         try:
             path = route + ('?' + urlencode(params) if params else '')
@@ -47,12 +47,22 @@ def local_reader(port, token):
             require(reply.status == 200, f'{route} returned HTTP {reply.status}')
             raw = reply.read(MAX_RESPONSE + 1)
             require(len(raw) <= MAX_RESPONSE, f'{route} exceeds the evidence size limit')
-            doc = json.loads(raw)
-            require(isinstance(doc, dict), f'{route} did not return a JSON object')
-            return doc
+            return raw
         finally:
             connection.close()
+    return get
+
+
+def json_reader(get):
+    def read(route, **params):
+        doc = json.loads(get(route, **params))
+        require(isinstance(doc, dict), f'{route} did not return a JSON object')
+        return doc
     return read
+
+
+def local_reader(port, token):
+    return json_reader(local_getter(port, token))
 
 
 def select_split(record):
@@ -64,12 +74,12 @@ def select_split(record):
             'component': record.get('web_component')}
 
 
-def select_board(read, serial, port):
+def select_board(read, serial, port, *, normalize_port=str.upper, port_label='COM port'):
     boards = [row for row in read('/api/devices')['devices'] if row['alive'] and row['serial'] == serial]
-    require(len(boards) == 1 and boards[0]['dev'].upper() == port.upper()
+    require(len(boards) == 1 and normalize_port(boards[0]['dev']) == normalize_port(port)
             and boards[0]['connection_id'] and boards[0]['capture_started']
             and not boards[0].get('capture_paused') and not boards[0].get('log_error'),
-            'Expected identified board is not uniquely collecting on the specified COM port')
+            f'Expected identified board is not uniquely collecting on the specified {port_label}')
     return {key: boards[0][key] for key in BOARD_KEYS}
 
 
@@ -118,9 +128,10 @@ def shared_marks(live, archive):
     return marks
 
 
-def collect(read, process_receipt, *, phase, serial, port, task_id, marker, previous):
+def collect_station(read, station_snapshot, *, phase, serial, port, task_id, marker, previous,
+                    normalize_port=str.upper, port_label='COM port'):
     started = time.time()
-    station = select_split(process_receipt())
+    station = station_snapshot()
     control = read('/healthz')
     collector = read('/api/health')
     require(control['ok'] and control['role'] == 'control' and control['web_runtime_supported']
@@ -129,21 +140,27 @@ def collect(read, process_receipt, *, phase, serial, port, task_id, marker, prev
             and collector['pid'] == station['pids']['backend_pid'] and collector['logging_ok'],
             'Live Web or Go collector health disagrees with the split station receipt')
     station['collector_started'] = collector['started']
-    board = select_board(read, serial, port)
+    def current_board():
+        return select_board(read, serial, port, normalize_port=normalize_port, port_label=port_label)
+
+    board = current_board()
     scope = {key: board[key] for key in ('key', 'serial', 'connection_id')}
     task = select_task(read, task_id, scope, phase)
-    owner = read('/api/input-owner', **scope)['input_owner']
-    if phase == 'completed':
-        require(owner is None, 'The original board lease has not been released')
-        lease = None
-    else:
-        require(owner and owner.get('state') == 'active' and owner.get('id') and owner.get('generation'),
-                'The original board lease is not active')
-        lease = {key: owner[key] for key in ('id', 'generation')}
+    def current_lease():
+        owner = read('/api/input-owner', **scope)['input_owner']
+        if phase == 'completed':
+            require(owner is None, 'The original board lease has not been released')
+            return None
+        require(owner and owner.get('state') == 'active' and owner.get('id') == task['reservation_id']
+                and owner.get('generation'), 'The original task board lease is not active')
+        return {key: owner[key] for key in ('id', 'generation')}
+
+    lease = current_lease()
 
     cursor = previous['live']['to'] if previous else task['start_off']
     stream = read('/api/serial', off=cursor, wait=0, max_bytes=65536, **scope)
-    require(stream['alive'] and stream['key'] == board['key'] and stream['dev'].upper() == port.upper(),
+    require(stream['alive'] and stream['key'] == board['key']
+            and normalize_port(stream['dev']) == normalize_port(port),
             'Serial output is no longer from the selected live device')
     live = log_page(stream, cursor, marker)
     inventory = read('/api/logs', **scope)
@@ -162,14 +179,19 @@ def collect(read, process_receipt, *, phase, serial, port, task_id, marker, prev
         # The append can lag a live read. Capture both before accepting a phase
         # so an operator can sample again without replaying the update or task.
         shared_marks(live, archive)
-    require(select_split(process_receipt()) == {key: value for key, value in station.items() if key != 'collector_started'}
-            and select_board(read, serial, port) == board and select_task(read, task_id, scope, phase) == task,
+    require(current_board() == board and select_task(read, task_id, scope, phase) == task
+            and current_lease() == lease
+            and station_snapshot() == {key: value for key, value in station.items() if key != 'collector_started'},
             'Station, board or task changed while reading this sample')
     return {'phase': phase, 'sample_started': started, 'sample_ended': time.time(), 'marker': marker,
             'station': station, 'board': board, 'task': task, 'lease': lease, 'live': live, 'archive': archive}
 
 
-def verify(samples, version, digest):
+def collect(read, process_receipt, **kwargs):
+    return collect_station(read, lambda: select_split(process_receipt()), **kwargs)
+
+
+def verify(samples, version, digest, *, role_pids=ROLE_PIDS):
     require(tuple(sample['phase'] for sample in samples) == PHASES, 'Expected four samples in Web phase order')
     before, active, rollback, completed = samples
     components = [s['station']['component'] for s in samples]
@@ -185,13 +207,14 @@ def verify(samples, version, digest):
         station = sample['station']
         task = sample['task']
         done = sample is completed
-        require(all(station['pids'][key] == original['pids'][key] for key in ROLE_PIDS if key != 'web_pid')
+        require(all(station['pids'][key] == original['pids'][key] for key in role_pids if key != 'web_pid')
                 and all(station[key] == original[key] for key in ('run_id', 'base', 'collector_started')),
                 'Supervisor, Go collector or Agent changed during the Web round trip')
         require(sample['board'] == before['board'] and sample['marker'] == before['marker']
                 and all(task[key] == before['task'][key] for key in TASK_KEYS), 'The original board or task changed')
         require((task['state'], task['outcome']) == (('completed', 'observed') if done else ('running', 'issued'))
-                and (sample['lease'] is None if done else bool(before['lease']) and sample['lease'] == before['lease']),
+                and (sample['lease'] is None if done else bool(before['lease']) and sample['lease'] == before['lease']
+                     and sample['lease']['id'] == task['reservation_id']),
                 'The original task or board lease did not span the Web round trip')
         archive = sample['archive']
         live = sample['live']

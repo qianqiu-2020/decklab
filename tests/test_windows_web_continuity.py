@@ -48,7 +48,7 @@ class Station:
             assert args['id'] == TASK
             phase = ('completed', 'observed') if self.index == 3 else ('running', 'issued')
             receipt = {'serial_window': {'connection_id': BOARD['connection_id'], 'start_off': len(b'previous\r\n')},
-                       'reservation_id': 'original-operation', 'started_at': 20}
+                       'reservation_id': 'lease-one', 'started_at': 20}
             if self.index == 3:
                 receipt['exit_code'] = 0
             return {'task': {'id': TASK, 'request_id': 'original-request', 'kind': 'serial-command',
@@ -120,3 +120,15 @@ class WindowsWebContinuityTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed while reading'):
             collect(station.read, lambda: next(snapshots), phase='before', serial=BOARD['serial'],
                     port=BOARD['dev'], task_id=TASK, marker=MARKER, previous=None)
+
+    def test_rejects_an_active_lease_unrelated_to_the_task_receipt(self):
+        station = Station(0)
+
+        def read(route, **args):
+            if route == '/api/input-owner':
+                return {'input_owner': {'state': 'active', 'id': 'unrelated', 'generation': 81}}
+            return station.read(route, **args)
+
+        with self.assertRaisesRegex(ValueError, 'task board lease'):
+            collect(read, station.record, phase='before', serial=BOARD['serial'], port=BOARD['dev'],
+                    task_id=TASK, marker=MARKER, previous=None)

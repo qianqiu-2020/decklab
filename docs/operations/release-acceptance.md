@@ -23,6 +23,50 @@
 
 在已分离运行的 Windows 实体工位，可用源码仓库内的 `tools/windows_web_continuity.py` 采集升级前、启用后、回滚后及任务完成四份回执。先准备一项通过已核实 COM 口运行的串口任务，让它连续输出含启动编号和序号的见证行。检查仅从本机读取状态、原任务及日志，按同一连接核对 Web 进程、原采集器、Agent、租约和日志游标。使用发布的组件元数据复核四份回执。
 
+## Ubuntu 独立 Web 更新验收
+
+用 `tools/verify_release.py` 核对已审核的 Web 组件后，在实际运行工位的 Ubuntu 主机上读取基线。此检查核对安装包指纹、渠道、独立进程和实际提供的网页首页。
+
+```sh
+python3 -B tools/ubuntu_web_continuity.py baseline --web-metadata "$META"
+```
+
+在沿用已核实序列号和 tty 的板卡上，先取得执行租约，再通过[串口命令任务](../reference/http-api.md#durable-serial-command-receipt)运行以下见证。示例任务超时可设为 240 秒，租约和见证时长应覆盖更新及回滚窗口。每次验收设置独有的标记。
+
+```sh
+boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1
+sequence=1
+while [ "$sequence" -le 60 ]; do
+    printf 'decklab-web-verify-3cd81b %s %s\n' "$sequence" "$boot"
+    sequence=$((sequence + 1))
+    sleep 3
+done
+```
+
+将 `META` 指向审核过的组件兼容 JSON，`TASK` 填原任务编号，`SERIAL` 和 `TTY` 使用设备接口当前报告的值。等待至少一条见证同时写入实时输出和归档后采样。需要主访问凭证时为采样命令加 `--prompt-token`。
+
+```sh
+capture() {
+    phase=$1
+    shift
+    python3 -B tools/ubuntu_web_continuity.py capture "$phase" \
+        --web-metadata "$META" --task "$TASK" --serial "$SERIAL" --tty "$TTY" \
+        --marker decklab-web-verify-3cd81b "$@" > "$phase.json"
+}
+
+capture before
+# 在同一任务仍运行时，通过本机网页启用该组件。等待至少一条新见证写入。
+capture active --previous before.json
+# 通过本机网页回滚。等待至少一条新见证写入。
+capture rollback --previous active.json
+# 等待原任务成功结束、原租约释放、最后一条见证归档。
+capture completed --previous rollback.json
+python3 -B tools/ubuntu_web_continuity.py verify --web-metadata "$META" --witness-count 60 \
+    before.json active.json rollback.json completed.json
+```
+
+采样保留实际 Web 组件摘要、首页摘要、systemd 进程编号与调用标识，并从原任务的偏移量检查全部见证。归档暂时落后时，可以重新读取该阶段。只有使用相应正式渠道的实际网页完成启用与回滚，才能计入正式渠道验收。[本机更新和离线校验](install-linux.md#独立更新网页资源与服务)
+
 ## 每版实板回归
 
 用安装了本次候选包的 Linux 工位、K3 Pico-ITX、已准许覆盖的测试 NVMe 和 8 MiB NOR。板上如果另有系统盘，保留它作为对照。记录板卡序列号、磁盘型号和容量、连接代次以及实际 USB 速率。固定原始镜像文件名和 SHA-256，同一个系统的三个流程使用同一份原包。
