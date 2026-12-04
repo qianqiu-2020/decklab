@@ -1,5 +1,5 @@
 /* Input controls for the live desktop. The transport still orders inputs against observed frames. */
-(function (browser: Window) {
+const deckLabDesktopInput = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
@@ -146,5 +146,7 @@
       },
     };
   }
-  Object.assign(browser, {DeckLabDesktopInput:{mount}});
+  const desktopInput = {mount};
+  Object.assign(browser, {DeckLabDesktopInput:desktopInput});
+  return desktopInput;
 })(window);

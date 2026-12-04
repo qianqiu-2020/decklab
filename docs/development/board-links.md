@@ -63,7 +63,7 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 工位和设备的网页分享、Agent 授权与撤销由 `frontend/src/share.ts` 渲染。组件沿用工位配置的分享地址和原授权范围。网页分享的有效期使用服务端返回值。浏览器无法写入剪贴板时，可在原菜单中手动复制链接。
 
-远程桌面的键盘操作和剪贴板由 `frontend/src/desktop-ui/input-tools.ts` 渲染。无浏览器剪贴板权限时仍可在面板内手动复制和粘贴。输入与回执沿用桌面连接的顺序和帧编号，切换设备或重新枚举后，旧连接返回的剪贴板内容不进入新会话。
+远程桌面的连接、画面更新和输入回执由 `frontend/src/desktop.ts` 管理，沿用 `/static/desktop.js` 资源路径。Preact 画布从当前连接状态渲染只读标签，键盘操作和剪贴板由 `frontend/src/desktop-ui/input-tools.ts` 渲染。无浏览器剪贴板权限时仍可在面板内手动复制和粘贴。输入与回执沿用桌面连接的顺序和帧编号，切换设备或重新枚举后，旧连接返回的剪贴板内容不进入新会话。
 
 刷机工作区的下载设备、目标盘、分区选择及设备存储信息由 `frontend/src/flash-evidence.ts` 渲染。普通刷机按控制器回执显示 NOR、EC 和系统盘进度，URL 刷机分别显示压缩包读取量和目标分区写入量。两种进度、测速和预览耗时由 `frontend/src/flash-evidence/progress.ts` 渲染，和刷写回执一起通过现有的 `/static/flash-evidence.js` 提供。`static/flashing.js` 管理镜像选择、读取准备、写入预览、USB 连接代次核对与任务提交。迁移其他页面时保留现有 API 与用户入口，通过实际浏览器检查焦点、选择、输入和轮询，并核对下载字节、可操作时间和内存。[性能验收](workstation-performance.md)
 

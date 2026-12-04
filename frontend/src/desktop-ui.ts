@@ -1,5 +1,5 @@
 /* Desktop controls and credentials. The desktop transport owns sessions and frames. */
-(function (global: Window & typeof globalThis) {
+const deckLabDesktopUI = (function (global: Window & typeof globalThis) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;
@@ -466,12 +466,13 @@
       h('button', {id:'desktop-close', type:'button', onClick:close}, translate('收起桌面')));
   }
 
-  function DesktopScreen({generation, overlay, bindCanvas}: {
-    generation: number; overlay: string; bindCanvas(canvas: HTMLCanvasElement | null): void;
+  function DesktopScreen({generation, overlay, readOnly, bindCanvas}: {
+    generation: number; overlay: string; readOnly: boolean; bindCanvas(canvas: HTMLCanvasElement | null): void;
   }) {
     return h(Fragment, null,
       h('canvas', {key:generation, id:'desktop-image', width:640, height:480, tabIndex:0,
-        role:'application', 'aria-label':translate('远程桌面，点击画面后使用鼠标和键盘'), ref:bindCanvas}),
+        role:'application', 'aria-label':translate(readOnly ? '只读远程桌面' : '远程桌面，点击画面后使用鼠标和键盘'),
+        ref:bindCanvas}),
       h('div', {id:'desktop-overlay', className:'desktop-overlay', hidden:!overlay}, translate(overlay)));
   }
 
@@ -485,6 +486,7 @@
     let metadata: string[] = [], status = '点击画面后控制桌面', overlay = '连接后显示远程桌面';
     let previewState: ScreenState = {note:waitingForDesktop};
     let canvas: HTMLCanvasElement | null = null, canvasGeneration = 0;
+    let readOnly = false;
     const bindCanvas = (next: HTMLCanvasElement | null) => { canvas = next; };
 
     function setMetadata(serial: string, label = '', dimensions = '') {
@@ -503,11 +505,12 @@
       else if (liveStatus) render(h(Fragment, null, translate(status)), liveStatus);
     }
     function drawScreen() {
-      render(h(DesktopScreen, {generation:canvasGeneration, overlay, bindCanvas}), screen);
+      render(h(DesktopScreen, {generation:canvasGeneration, overlay, readOnly, bindCanvas}), screen);
     }
     function renewCanvas() {
       // Decode callbacks from an old stream can paint only its detached canvas.
       canvasGeneration++;
+      readOnly = false;
       drawScreen();
       if (!canvas) throw new Error(translate('无法打开远程桌面画面'));
       return canvas;
@@ -640,6 +643,7 @@
       setMetadata, redraw, observe, stopObservation, renewCanvas,
       status(text: string) { status = text; drawStatus(); },
       overlay(text: string) { overlay = text || ''; drawScreen(); },
+      setReadOnly(value: boolean) { readOnly = value; drawScreen(); },
       live(active: boolean) { live = active; layout(); },
       windowOpen() { return live || !!observer; },
       isFloating() { return floating; },
@@ -650,5 +654,7 @@
     };
   }
 
-  Object.assign(global, {DeckLabDesktopUI:{mount, mountPresentation, transportLabel}});
+  const desktopUI = {mount, mountPresentation, transportLabel};
+  Object.assign(global, {DeckLabDesktopUI:desktopUI});
+  return desktopUI;
 })(window);

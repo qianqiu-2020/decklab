@@ -152,7 +152,7 @@ class Stream {
   constructor(url, protocol) {
     this.url = url; this.protocol = protocol; this.readyState = 0; this.sequence = 0; this.inputs = [];
     this.serial = fixture.board.serial; this.sid = new URL(url, location.href).searchParams.get('sid'); fixture.sockets.push(this);
-    setTimeout(() => { this.readyState = 1; this.onopen(); this.server({type: 'ready',
+    setTimeout(() => { this.readyState = 1; this.onopen(); this.server({type: 'ready', view_only:fixture.viewOnly === true,
       session: {id:this.sid, serial:this.serial, provider:fixture.connection.provider,
         transport:fixture.connection.transport || 'network'}, capabilities: {text:true,clipboard:{read:true,write:true,encoding:'utf-8'}}});
       this.frame(true); this.timer = setInterval(() => this.frame(false), 80); }, 10);
@@ -702,6 +702,23 @@ let chrome, ws;
   assert.equal(await evaluate('fixture.previews.at(-1).connection_id'), 'fixture-replacement');
   await evaluate("$('desktop-close').click()");
   console.log('Read-only spectator frame swap, permission, re-entry, attachment scope and terminal restoration passed');
+  await rpc('Page.reload');
+  await until('window.fixture?.ready && !fixture.sockets.length', 'fresh read-only stream fixture');
+  await evaluate(`fixture.viewOnly = true; $('b-desktop').click()`);
+  await until(`$('desktop-image').getAttribute('aria-label') === '只读远程桌面'
+    && fixture.sent.some(message => message.type === 'observed')`, 'observed frames in the read-only stream');
+  assert.equal(await evaluate(`$('desktop-super') === null && $('desktop-clipboard-toggle') === null`), true);
+  await evaluate(`DeckLabI18n.setLocale('en'); $('desktop-image').focus()`);
+  await until(`$('desktop-image').getAttribute('aria-label') === 'Read-only remote desktop'`,
+    'read-only canvas label persists through rerender and changes language');
+  await rpc('Input.dispatchKeyEvent', {type:'keyDown', key:'a', code:'KeyA'});
+  await rpc('Input.dispatchKeyEvent', {type:'keyUp', key:'a', code:'KeyA'});
+  assert.equal(await evaluate('fixture.sockets[0].inputs.length'), 0, 'the read-only canvas cannot send keyboard input');
+  await evaluate(`fixture.viewOnly = false; $('desktop-refresh').click()`);
+  await until(`fixture.sockets.length === 2 && $('desktop-super') && $('desktop-overlay').hidden &&
+    $('desktop-image').getAttribute('aria-label') === 'Remote desktop; click the display to use mouse and keyboard'`,
+    'reconnecting a writable stream updates the canvas label and restores controls');
+  console.log('Read-only live canvas, language changes, and writable reconnect passed');
   assert.equal(requests.filter(r=>r.startsWith('/api/desktop/frame')).length,0, 'viewer must never poll screenshots');
   assert.ok(requests.includes('/vendor/novnc/core/display.js') && requests.includes('/vendor/novnc/core/input/keyboard.js'));
   const plain = address.replace('127.0.0.1', 'desktop.test');

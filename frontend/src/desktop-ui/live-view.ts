@@ -1,5 +1,5 @@
 /* Render and interact with a remote desktop frame on one live canvas. */
-(function (global: Window & typeof globalThis) {
+const deckLabDesktopSurface = (function (global: Window & typeof globalThis) {
   'use strict';
 
   interface Position {x: number; y: number}
@@ -300,5 +300,7 @@
     };
   }
 
-  Object.assign(global, {DeckLabDesktopSurface:{createSurface, integer}});
+  const desktopSurface = {createSurface, integer};
+  Object.assign(global, {DeckLabDesktopSurface:desktopSurface});
+  return desktopSurface;
 })(window);
