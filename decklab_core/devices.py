@@ -1027,6 +1027,11 @@ class Manager:
                     device.present = False
                     device.close_log()
 
+    def _handoff_entries(self):
+        return [{'by_path': d.by_path, 'dev': d.dev, 'serial': d.serial,
+                 'identity': list(d.identity), 'device': d}
+                for d in self.devices.values() if d.present and d.serial and d.identity]
+
     def close(self):
         self.stopping.set()
         if self.tasks is not None:
@@ -1041,10 +1046,7 @@ class Manager:
                     devices = list(self.devices.values())
                     views = [self._board_view(board) for board in self.boards.values()]
                     devices = list({id(d): d for d in devices + views}.values())
-                    handoff = [{'by_path': d.by_path, 'dev': d.dev, 'serial': d.serial,
-                                'identity': list(d.identity), 'device': d}
-                               for d in self.devices.values()
-                               if d.present and d.serial and d.identity]
+                    handoff = self._handoff_entries()
             finally:
                 for d in devices:
                     d.stop_capture()

@@ -239,7 +239,9 @@ class WindowsPortableTests(unittest.TestCase):
                 mock.patch.object(device_module, 'LOG_ROOT', root), \
                 mock.patch.object(windows_manager.list_ports, 'comports', return_value=[]):
             manager = windows_manager.WindowsManager()
-            device = device_module.Device('usb-1-4.2-UART', 'COM7', manager)
+            record = {'serial': 'SN1', 'label': 'board-one', 'info': {},
+                      'first_seen': 0, 'last_seen': 0, 'last_path': 'usb-1-4.2-UART', 'last_dev': 'COM7'}
+            device = device_module.Device('usb-1-4.2-UART', 'COM7', manager, record)
             device.identity, device.present = (1, 2, 3), True
             manager.devices[device.by_path] = device
             pending, cancelled = threading.Event(), threading.Event()
@@ -262,6 +264,11 @@ class WindowsPortableTests(unittest.TestCase):
             handle.close.assert_called_once()
             self.assertIsNone(device.fd)
             self.assertTrue(manager.stopping.is_set())
+            self.assertFalse(device.present)
+            manager.release_ports(0)
+            retained, = manager.close()
+            self.assertEqual({key: retained[key] for key in ('by_path', 'dev', 'serial', 'identity')},
+                             {'by_path': 'usb-1-4.2-UART', 'dev': 'COM7', 'serial': 'SN1', 'identity': [1, 2, 3]})
 
     def test_stuck_reader_is_closed_directly_after_the_budget(self):
         manager = windows_manager.WindowsManager()

@@ -31,6 +31,8 @@ def port_identity(port):
 
 
 class WindowsManager(Manager):
+    _console_handoff = None
+
     @staticmethod
     def _handoff_matches(entry, dev, identity):
         # A stable USB topology + adapter identity survives COM renumbering.
@@ -75,6 +77,10 @@ class WindowsManager(Manager):
         """
         self.stopping.set()
         with self.lock:
+            if self._console_handoff is None:
+                # COM readers mark their devices absent as soon as cancellation
+                # completes, before normal shutdown publishes the handoff.
+                self._console_handoff = super()._handoff_entries()
             views = [self._board_view(board) for board in self.boards.values()]
             devices = list({id(d): d for d in list(self.devices.values()) + views}.values())
         for device in devices:
@@ -106,6 +112,11 @@ class WindowsManager(Manager):
             except OSError:
                 pass
         return released
+
+    def _handoff_entries(self):
+        if self._console_handoff is not None:
+            return self._console_handoff
+        return super()._handoff_entries()
 
     @staticmethod
     def _close_reader(device):
