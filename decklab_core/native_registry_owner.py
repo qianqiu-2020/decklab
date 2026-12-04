@@ -1,4 +1,5 @@
 """Private process channel for a collector-owned native registry service."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,7 @@ MAX_FLASH_PROBE = 1 << 20
 MAX_IMAGE_TASK = 9 << 20
 MAX_REPLY = (20 << 20) + 1
 MAX_PARALLEL_AUDITS = 32
+MAX_PARALLEL_SERIAL_AUTHORIZATIONS = 32
 # Local contention must not shorten the deadline for a request given to Go.
 ADMISSION_TIMEOUT = 2
 TIMEOUT = 10
@@ -135,6 +137,8 @@ class NativeRegistryOwner:
         self._loss = None
         self._sequence = 0
         self._lock = threading.RLock()
+        self._serial_authorizations = threading.Condition()
+        self._serial_authorization_count = 0
         self._wire = threading.Condition()
         self._requests = queue.SimpleQueue()
         self._pending = {}
@@ -309,6 +313,8 @@ class NativeRegistryOwner:
 
     def close(self):
         with self._lock:
+            with self._serial_authorizations:
+                self._serial_authorizations.wait_for(lambda: self._serial_authorization_count == 0)
             with self._wire:
                 self._stop_writes()
                 proc = self._proc
@@ -334,7 +340,7 @@ class NativeRegistryOwner:
             if not self._closed:
                 self._loss = (reason, None if proc is None else proc.poll())
             self._stop_writes()
-            for pending in self._pending.values():
+            for pending, _ in self._pending.values():
                 pending.put(None)
             self._pending.clear()
         if proc is not None:
@@ -378,10 +384,15 @@ class NativeRegistryOwner:
                     self._fail_channel('invalid-reply-sequence')
                     return
                 with self._wire:
-                    pending = self._pending.pop(sequence, None)
-                    if pending is not None:
+                    entry = self._pending.get(sequence)
+                    if entry is not None:
+                        pending, serial_authorization = entry
+                        if serial_authorization and not self._valid_serial_authorization_reply(reply):
+                            self._fail_channel('invalid-serial-authorization-reply')
+                            return
+                        del self._pending[sequence]
                         pending.put(reply)
-                if pending is None:
+                if entry is None:
                     self._fail_channel('unexpected-reply-sequence')
                     return
         except (ValueError, RecursionError):
@@ -417,8 +428,9 @@ class NativeRegistryOwner:
                 raise TaskError(_ERRORS[400], 400)
             if not attaching:
                 self._sequence = sequence
-            self._pending[sequence] = pending
-            # At most one ordinary request and MAX_PARALLEL_AUDITS records can be outstanding.
+            self._pending[sequence] = (pending, self._is_serial_authorization(request['operation'], request))
+            # An ordinary call or a bounded window of serial authorizations can
+            # be outstanding, alongside the separately bounded audit records.
             self._requests.put(frame)
             self._wire.notify()
         try:
@@ -457,10 +469,46 @@ class NativeRegistryOwner:
         finally:
             self._audit_slots.release()
 
-    def _call(self, operation, params, *, mutates=False, consume=None):
+    @staticmethod
+    def _is_serial_authorization(operation, params):
+        return operation == 'board-lease' and params.get('action') == 'serial-write-access'
+
+    def _valid_serial_authorization_reply(self, reply):
+        return (type(reply.get('version')) is int and reply['version'] == VERSION
+                and type(reply.get('status')) is int
+                and (reply['status'] != 200 or self._lease_reply(reply, 'serial-write-access')))
+
+    @contextmanager
+    def _admit_call(self, serial_authorization):
+        deadline = time.monotonic() + ADMISSION_TIMEOUT
         if not self._lock.acquire(timeout=ADMISSION_TIMEOUT):
             raise _unavailable()
         try:
+            # Go still checks each write in request order. Keep ordinary calls
+            # and their Python callbacks exclusive across this window.
+            limit = MAX_PARALLEL_SERIAL_AUTHORIZATIONS if serial_authorization else 1
+            with self._serial_authorizations:
+                if not self._serial_authorizations.wait_for(
+                        lambda: self._serial_authorization_count < limit,
+                        max(0, deadline - time.monotonic())):
+                    raise _unavailable()
+                if serial_authorization:
+                    self._serial_authorization_count += 1
+            if not serial_authorization:
+                yield
+                return
+        finally:
+            self._lock.release()
+        try:
+            yield
+        finally:
+            with self._serial_authorizations:
+                self._serial_authorization_count -= 1
+                self._serial_authorizations.notify_all()
+
+    def _call(self, operation, params, *, mutates=False, consume=None):
+        serial_authorization = self._is_serial_authorization(operation, params)
+        with self._admit_call(serial_authorization):
             if self._closed or self._proc is None:
                 raise _unavailable()
             if reason := self._attachment_loss():
@@ -597,8 +645,6 @@ class NativeRegistryOwner:
                 if isinstance(error, RegistryUnavailable) and mutates:
                     raise RegistryOutcomeUnknown(params.get('task_id'), operation, params.get('request_id')) from None
                 raise
-        finally:
-            self._lock.release()
 
     def image_download(self, action, **fields):
         self._require_board_runtime()

@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 from decklab_core.collector_runtime import monitor_registry
 from decklab_core.native_registry_owner import NativeRegistryOwner
-from decklab_core.tasks import RegistryOutcomeUnknown, RegistryUnavailable
+from decklab_core.tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
 
 PEER = '''
@@ -74,6 +74,123 @@ class NativeRegistryTransportTests(unittest.TestCase):
     def record(owner, serial, sid='serial', ticket='fixture-ticket'):
         return owner.terminal_audit('record', serial=serial, sid=sid, actor='test',
                                     commands=['id'], audit_key=ticket)
+
+    @staticmethod
+    def authorize(owner, serial):
+        return owner.board_lease('serial-write-access', serial=serial)
+
+    def test_serial_authorizations_pipeline_without_crossing_an_ordinary_callback(self):
+        program = '''
+            first, second = read(), read()
+            allowed, denied = sorted((first, second), key=lambda request: request['serial'])
+            assert first['sequence'] == 1 and second['sequence'] == 2
+            assert {request['action'] for request in (first, second)} == {'serial-write-access'}
+            assert allowed['serial'] == 'BOARD-A' and denied['serial'] == 'BOARD-B'
+            write(dict(version=1, status=423, sequence=denied['sequence'],
+                       detail='board execution is owned by another client'))
+            audit = read()
+            assert audit['sequence'] == 3 and audit['operation'] == 'terminal-audit-record'
+            reply(audit, terminal_audit={'audit_key': 'during-authorization'})
+            reply(allowed, input_owner=None)
+            ordinary = read()
+            assert ordinary['sequence'] == 4 and ordinary['action'] == 'prepare'
+            reply(ordinary, terminal_audit={'audit_key': 'ordinary'})
+            audit = read()
+            assert audit['sequence'] == 5 and audit['operation'] == 'terminal-audit-record'
+            reply(audit, terminal_audit={'audit_key': 'during-callback'})
+            last = read()
+            assert last['sequence'] == 6 and last['action'] == 'serial-write-access'
+            reply(last, input_owner=None)
+            assert sys.stdin.buffer.read() == b''
+        '''
+        draining = threading.Event()
+        consuming = threading.Event()
+        release_callback = threading.Event()
+
+        def consume(reply):
+            consuming.set()
+            if not release_callback.wait(5):
+                raise TimeoutError('Ordinary callback was not released')
+            return reply['terminal_audit']
+
+        with self.owner(program) as owner, ThreadPoolExecutor(max_workers=4) as threads:
+            wait_for = owner._serial_authorizations.wait_for
+
+            def observed_wait(predicate, timeout):
+                if not predicate():
+                    draining.set()
+                return wait_for(predicate, timeout)
+
+            first = threads.submit(self.authorize, owner, 'BOARD-A')
+            denied = threads.submit(self.authorize, owner, 'BOARD-B')
+            with self.assertRaisesRegex(TaskError, 'owned by another client'):
+                denied.result(timeout=5)
+            self.assertFalse(first.done())
+            with patch.object(owner._serial_authorizations, 'wait_for', side_effect=observed_wait):
+                ordinary = threads.submit(owner._call, 'terminal-audit', {'action': 'prepare'}, consume=consume)
+                self.assertTrue(draining.wait(5))
+                self.assertEqual(self.record(owner, 'BOARD-C'), {'audit_key': 'during-authorization'})
+                self.assertEqual(first.result(timeout=5), {'input_owner': None})
+                try:
+                    self.assertTrue(consuming.wait(5))
+                    last = threads.submit(self.authorize, owner, 'BOARD-D')
+                    self.assertEqual(self.record(owner, 'BOARD-C'), {'audit_key': 'during-callback'})
+                    self.assertFalse(last.done())
+                finally:
+                    release_callback.set()
+                self.assertEqual(ordinary.result(timeout=5), {'audit_key': 'ordinary'})
+                self.assertEqual(last.result(timeout=5), {'input_owner': None})
+
+    def test_malformed_serial_authorization_fails_other_pending_writes_closed(self):
+        program = '''
+            first, second = read(), read()
+            reply(first, execution_lease='invalid')
+            reply(second, input_owner=None)
+            sys.stdin.buffer.read()
+        '''
+        with self.owner(program, clean_exit=False) as owner, ThreadPoolExecutor(max_workers=2) as threads:
+            first = threads.submit(self.authorize, owner, 'BOARD-A')
+            second = threads.submit(self.authorize, owner, 'BOARD-B')
+            for future in (first, second):
+                with self.assertRaises(RegistryUnavailable):
+                    future.result(timeout=5)
+            self.assertEqual(owner.loss_reason(), 'invalid-serial-authorization-reply')
+            self.assertFalse(owner.available())
+
+    def test_serial_authorization_window_rejects_local_saturation_without_dispatch(self):
+        program = '''
+            first = read()
+            assert first['sequence'] == 1 and first['serial'] == 'BOARD-A'
+            audit = read()
+            assert audit['sequence'] == 2 and audit['operation'] == 'terminal-audit-record'
+            reply(first, input_owner=None)
+            reply(audit, terminal_audit={'audit_key': 'drained'})
+            last = read()
+            assert last['sequence'] == 3 and last['serial'] == 'BOARD-C'
+            reply(last, input_owner=None)
+            assert sys.stdin.buffer.read() == b''
+        '''
+        admission = threading.Event()
+        with self.owner(program) as owner, ThreadPoolExecutor(max_workers=1) as threads:
+            dispatch = owner._dispatch
+
+            def observed_dispatch(request, deadline):
+                if request.get('serial') == 'BOARD-A':
+                    admission.set()
+                return dispatch(request, deadline)
+
+            with (patch.object(owner, '_dispatch', side_effect=observed_dispatch),
+                  patch('decklab_core.native_registry_owner.MAX_PARALLEL_SERIAL_AUTHORIZATIONS', 1),
+                  patch('decklab_core.native_registry_owner.ADMISSION_TIMEOUT', .1)):
+                first = threads.submit(self.authorize, owner, 'BOARD-A')
+                self.assertTrue(admission.wait(5))
+                with self.assertRaises(RegistryUnavailable):
+                    self.authorize(owner, 'BOARD-B')
+                self.assertEqual(owner._sequence, 1)
+                self.assertTrue(owner.available())
+                self.assertEqual(self.record(owner, 'BOARD-D'), {'audit_key': 'drained'})
+                self.assertEqual(first.result(timeout=5), {'input_owner': None})
+                self.assertEqual(self.authorize(owner, 'BOARD-C'), {'input_owner': None})
 
     def test_audits_and_ordinary_request_receive_their_replies_out_of_order(self):
         program = '''
