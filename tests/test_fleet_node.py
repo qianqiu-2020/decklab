@@ -283,10 +283,50 @@ class FleetNodeTests(unittest.TestCase):
             self.node._db.execute('UPDATE commands SET receipt=NULL WHERE id=?', (claim['command_id'],))
         self.assertEqual(self.send(claim), receipt)
         self.assertEqual(ownership_for(self.manager).current(self.sn), owner)
+        self.assertEqual(self.collector.calls.count(('/api/input-claim', 'POST')), 1)
         self.assertEqual(self.send(self.cmd('release'))['status'], 'ok')
         self.assertIsNone(ownership_for(self.manager).current(self.sn))
         self.assertEqual(self.send(self.claim())['status'], 'unknown')
         self.assertIsNone(ownership_for(self.manager).current(self.sn))
+
+    def test_unconfirmed_claim_keeps_original_center_allocation_after_connection_changes(self):
+        from decklab_fleet.store import FleetStore
+
+        self.register()
+        center = FleetStore(self.base / 'center.sqlite3')
+        project = 'test'
+        project_token = center.project_token(project)
+        token = secrets.token_urlsafe(32)
+        node = center.enroll(center.invite(project, 'rack'), {'name': 'Original', 'token': token})['node_id']
+        peer_token = secrets.token_urlsafe(32)
+        center.enroll(center.invite(project, 'personal'), {'name': 'Ready peer', 'token': peer_token})
+        inventory = self.executor.inventory(self.node.snapshot())
+        state = {'paused': False, 'resources': inventory, 'receipts': []}
+        peer = {'paused': False, 'receipts': [], 'resources': [
+            {**inventory[0], 'id': 'ready-peer', 'serial': 'ready-peer'}]}
+        center.sync(token, state)
+        allocation = center.allocate(project_token, {'request_id': 'original-claim', 'capabilities': ['serial']})
+        [claim] = center.sync(token, state)['commands']
+        self.assertEqual(self.send(claim)['status'], 'ok')
+        original_owner = ownership_for(self.manager).current(self.sn)
+        self.assertIsNotNone(original_owner)
+        # Stop after the collector committed its lease, but before the publisher
+        # could return a receipt. Re-enumerate the attachment in advertised inventory.
+        with self.node._db:
+            self.node._db.execute('UPDATE commands SET receipt=NULL WHERE id=?', (claim['command_id'],))
+        self.rows[0]['connection_id'] = 'replacement-connection'
+        state['resources'] = self.executor.inventory(self.node.snapshot())
+        center.sync(peer_token, peer)
+        self.assertEqual(center.sync(token, state)['commands'], [claim])
+        receipt = self.send(claim)
+        center.sync(token, {**state, 'receipts': [receipt]})
+        result = center.allocation(project_token, allocation['allocation']['id'])['allocation']
+        self.assertEqual((result['state'], result['node_id']), ('recovery', node))
+        self.assertEqual(receipt['status'], 'unknown')
+        self.assertEqual(receipt['result']['code'], 'lease-recovery')
+        self.assertFalse(center.sync(peer_token, peer)['commands'])
+        self.assertEqual(self.collector.calls.count(('/api/input-claim', 'POST')), 1)
+        self.assertEqual(ownership_for(self.manager).current(self.sn), original_owner)
 
     def test_collector_blocks_claim_proof_over_public_proxy(self):
         self.register()

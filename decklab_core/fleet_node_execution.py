@@ -448,27 +448,34 @@ class StationExecutor:
         aid, serial, binding = cmd['allocation_id'], cmd.get('serial'), cmd.get('connection_id')
         enabled = not config['paused'] and (config['share_all'] or serial in config['shared_serials'])
         deadline = cmd.get('valid_until', 0)
+        failure = 'lease-recovery' if saved else 'not-issued'
         allowed = args.get('capabilities')
         if (not isinstance(allowed, list) or len(allowed) > 64
                 or any(not isinstance(cap, str) or not re.fullmatch('[a-z0-9-]{1,64}', cap) for cap in allowed)):
             raise FleetError('无效的分配能力列表')
-        if not enabled or deadline and deadline <= time.time():
-            if not saved:
-                raise FleetError('工位暂停接单或申请已过期', 423)
-            observed = self.request('/api/input-owner', saved['actor'], query={'key': saved['key'], 'serial': serial})
-            if (observed.get('input_owner') or {}).get('id') != saved['lease_id']:
-                raise FleetError('工位暂停接单，原申请结果需要核对', 409, 'lease-recovery')
+        if not saved and (not enabled or deadline and deadline <= time.time()):
+            raise FleetError('工位暂停接单或申请已过期', 423)
+        if saved and saved['state'] not in ('claiming', 'active'):
+            raise FleetError('原占用已失效', 409, 'stale-lease')
         if type(args.get('ttl')) is not int or not 30 <= args['ttl'] <= 3600:
             raise FleetError('无效的租约时长')
-        row = self.devices().get(serial)
+        try:
+            row = self.devices().get(serial)
+        except FleetError:
+            if saved:
+                raise FleetError('无法核对原工位设备', 409, failure) from None
+            raise
         if not row or row['connection_id'] != binding:
-            raise FleetError('工位设备身份或连接已变更', 409)
+            raise FleetError('工位设备身份或连接已变更', 409, failure)
         rid = resource_id(row)
         caps, online = features(row)
         if rid != cmd.get('resource_id') or not online:
-            raise FleetError('工位资源当前不可用', 409)
+            raise FleetError('工位资源当前不可用', 409, failure)
         if 'links' in row and not set(allowed).issubset(caps):
-            raise FleetError('工位设备能力已变更', 409, 'not-issued')
+            raise FleetError('工位设备能力已变更', 409, failure)
+        target = {'key': row['key'], 'serial': serial, 'connection_id': binding}
+        if saved and saved['key'] != target['key']:
+            raise FleetError('工位设备身份或连接已变更', 409, failure)
         if not saved:
             project = args.get('project', '')
             project_label = re.sub('[^a-zA-Z0-9._-]', '_', str(project)[:32])
@@ -478,32 +485,37 @@ class StationExecutor:
                                 (aid, rid, row['key'], serial, binding, 'fleet/' + project_label + '/' + aid,
                                  secrets.token_urlsafe(32), secrets.token_hex(16), json.dumps(sorted(set(allowed)))))
             saved = self.db.execute('SELECT * FROM allocations WHERE id=?', (aid,)).fetchone()
-        if saved['state'] not in ('claiming', 'active'):
-            raise FleetError('原占用已失效', 409, 'stale-lease')
-        target = {'key': row['key'], 'serial': serial, 'connection_id': binding}
-        try:
-            answer = self.request('/api/input-claim', saved['actor'], body={**target, 'scope': 'board', 'ttl': args['ttl'],
-                'fleet_claim': {'id': saved['lease_id'], 'token': saved['token'], 'expires_before': deadline}})
-            proof = answer.get('execution_lease') or {}
-            owner = answer.get('input_owner') or {}
-        except FleetError as error:
-            if error.status < 500 and error.status != 408:
-                if error.status != 423 and error.code not in ('stale-lease', 'lease-recovery'):
-                    raise FleetError(str(error), error.status, 'not-issued') from None
-                raise
-            # The collector committed the caller-generated secret SHA and actor
-            # atomically. A public read of that unique lease is enough to recover
-            # its generation; no mutating request needs to be replayed.
-            owner = self.request('/api/input-owner', saved['actor'], query=target).get('input_owner') or {}
-            proof = {'id': saved['lease_id'], 'token': saved['token'], 'generation': owner.get('generation')}
+            try:
+                answer = self.request('/api/input-claim', saved['actor'], body={**target, 'scope': 'board', 'ttl': args['ttl'],
+                    'fleet_claim': {'id': saved['lease_id'], 'token': saved['token'], 'expires_before': deadline}})
+                proof = answer.get('execution_lease') or {}
+                owner = answer.get('input_owner') or {}
+            except FleetError as error:
+                if error.status < 500 and error.status != 408:
+                    if error.status != 423 and error.code not in ('stale-lease', 'lease-recovery'):
+                        raise FleetError(str(error), error.status, 'not-issued') from None
+                    raise
+                proof, owner = self.observed_claim(saved, target)
+        else:
+            proof, owner = self.observed_claim(saved, target)
         if (proof.get('id') != saved['lease_id'] or proof.get('token') != saved['token']
                 or type(proof.get('generation')) is not int or proof['generation'] < 1
+                or saved['generation'] not in (0, proof['generation'])
                 or owner.get('id') != saved['lease_id'] or owner.get('generation') != proof['generation']
                 or owner.get('serial') != serial or owner.get('actor') != saved['actor'] or owner.get('state') != 'active'):
             raise FleetError('工位占用回执不匹配', 502)
         with self.db:
             self.db.execute("UPDATE allocations SET generation=?,state='active' WHERE id=?", (proof['generation'], aid))
         return {'expires': owner['expires']}
+
+    def observed_claim(self, saved, target):
+        # The original request may have reached the collector. Read back the
+        # caller-generated lease identity without sending another claim.
+        try:
+            owner = self.read_owner(target, saved['actor']) or {}
+        except FleetError:
+            raise FleetError('无法核对原工位占用', 409, 'lease-recovery') from None
+        return {'id': saved['lease_id'], 'token': saved['token'], 'generation': owner.get('generation')}, owner
 
     def start_task(self, cmd, args, saved, target, proof, replay):
         cid, aid, actor, serial = cmd['command_id'], saved['id'], saved['actor'], saved['serial']
