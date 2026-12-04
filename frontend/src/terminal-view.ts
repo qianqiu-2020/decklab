@@ -207,6 +207,7 @@
     setInputMode(ctx: View): void;
     onControlChange?(ctx: View): void;
     updatePortLabel?(ctx: View, label: string): void;
+    displayControls?: boolean;
     clearCommandDecorations(ctx: View): void;
     clearCommandNav?(): void;
     scheduleCommandNav(ctx: View): void;
@@ -464,7 +465,7 @@
       composer?.clear();
       resetProgress(ctx);
       setInputMode(ctx);
-      $('b-serial-size').hidden = sid !== 'serial';
+      if (!options.displayControls) $('b-serial-size').hidden = sid !== 'serial';
       ctx.term.loadAddon(ctx.fit);
       if (options.clearCommandNav) options.clearCommandNav();
       else {
@@ -1308,6 +1309,7 @@
     return {
       get current() { return view; },
       get fontSize() { return autoFontSize ? 'auto' : preferredFontSize; },
+      fontSizes,
       isCurrent: isCurrent, create: createView, dispose: disposeView,
       resize: resizeTerm, redraw: redrawTerminal, syncSerialSize: syncSerialSize, setFontSize: setFontSize,
       write: writeTerminalPayload, start: startStream, send: send, updateState: updateTerminalState,

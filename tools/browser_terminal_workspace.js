@@ -99,5 +99,58 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   assert.equal(await attr('b-device-pane','aria-expanded'),'false');
   await click('b-device-pane');
   assert.equal(await evaluate('localStorage.getItem("decklab-pane-collapsed")'),'0');
+  await click('terminal-tools-trigger');
+  assert.ok(await evaluate(id('terminal-view-menu') + '.matches(":popover-open")'));
+  await evaluate(`window.displayFont = ${id('terminal-font-size')}; window.displayMenu = ${id('terminal-view-menu')};
+    displayFont.focus(); displayFont.value = '20'; displayFont.dispatchEvent(new Event('change',{bubbles:true}));`);
+  assert.deepEqual(await evaluate(`[displayFont === ${id('terminal-font-size')},
+    document.activeElement === displayFont, localStorage.getItem('decklab-terminal-font-size'),
+    ${id('d-archive')}.style.getPropertyValue('--terminal-font-size')]`), [true,true,'20','20px']);
+  assert.equal(await evaluate('workspaceTerminals.at(-1).options.fontSize'),20);
+  await click('b-serial-size');
+  assert.match(await evaluate(id('d-size-status') + '.textContent'), /空闲 Linux shell/);
+  await click('b-command-nav');
+  assert.equal(await attr('b-command-nav','aria-expanded'),'true');
+  assert.ok(await evaluate(`displayMenu === ${id('terminal-view-menu')} && displayMenu.matches(':popover-open')`));
+  await click('b-command-nav');
+  assert.equal(await attr('b-command-nav','aria-expanded'),'false');
+  await click('terminal-tools-trigger');
+
+  await evaluate(`window.workspaceStreams = [];
+    window.EventSource = class {
+      constructor() { workspaceStreams.push(this); }
+      close() { this.closed = true; }
+    };
+    document.querySelector('[data-key="milkv2"]').click();`);
+  await wait('workspaceStreams.length === 1 && !!document.querySelector("#d-tabs button[data-kind=ssh]")');
+  await evaluate(`workspaceStreams[0].onmessage({data:JSON.stringify({sid:'serial',key:'milkv2',off:230,
+    input_owner:{id:'fixture-owner',actor:'another-client',client_id:'other',generation:1}})})`);
+  assert.deepEqual(await evaluate(`[${id('b-serial-size')}.hidden,${id('b-serial-size')}.disabled]`),[false,true]);
+  await evaluate('document.querySelector("#d-tabs button[data-kind=ssh]").click()');
+  await wait('workspaceStreams.length === 2 && !!document.querySelector("#d-tabs .on[data-kind=ssh]")');
+  assert.ok(await evaluate('workspaceStreams[0].closed'));
+  await evaluate(`workspaceStreams[0].onmessage({data:JSON.stringify({sid:'serial',key:'milkv2',off:256,input_owner:null})})`);
+  assert.deepEqual(await evaluate(`[${id('b-serial-size')}.hidden,${id('b-serial-size')}.disabled,
+    displayFont === ${id('terminal-font-size')}, displayFont.value]`),[true,true,true,'20']);
+  await click('terminal-tools-trigger');
+  await click('b-redraw');
+  await wait('workspaceStreams.length === 3');
+  assert.ok(await evaluate('workspaceStreams[1].closed'));
+  await click('terminal-tools-trigger');
+  await evaluate('document.querySelector("#d-tabs button[data-kind=adb]").click()');
+  await wait('workspaceStreams.length === 4 && !!document.querySelector("#d-tabs .on[data-kind=adb]")');
+  assert.deepEqual(await evaluate(`[${id('b-serial-size')}.hidden,${id('b-serial-size')}.disabled,
+    ${id('terminal-font-size')}.value]`),[true,false,'20']);
+
+  await click('b-records');
+  const archiveSelector = JSON.stringify('#d-logs [data-entry="file:serial-20260921.log"]');
+  await wait('!!document.querySelector(' + archiveSelector + ')');
+  await evaluate('document.querySelector(' + archiveSelector + ').click()');
+  await wait(id('d-archive') + '.checkVisibility()');
+  assert.deepEqual(await evaluate(`[${id('b-serial-size')}.hidden,${id('terminal-font-size')}.value,
+    ${id('d-archive')}.style.getPropertyValue('--terminal-font-size')]`), [true,'20','20px']);
+
+  await rpc('Page.reload');
+  await wait(`document.querySelectorAll('#grid>.dev').length === 5 && ${id('terminal-font-size')}?.value === '20'`);
   assert.deepEqual(posts, [], 'local search and workspace navigation must not write input or geometry to a board');
 };

@@ -478,23 +478,25 @@
         });
         return cancelDrag;
     }
-    function create(load) {
+    function create(load, paintTools) {
         const panel = $('d-records'), layout = $('console-layout');
         const header = $('history-tabs').parentElement;
         let selected = 'logs';
         // Take over the header before the task client binds the refresh button.
         header.textContent = '';
         const cancelDrag = resizeControl(layout, panel);
+        const managed = paintTools ? shortcuts.filter(tab => tab === 'logs' || tab === 'tasks') : shortcuts;
         function paint() {
             render(h(Header, { selected, open, close: closeAndFocus }), header);
             for (const tab of panels)
                 $('record-panel-' + tab).hidden = tab !== selected;
-            for (const name of shortcuts) {
+            for (const name of managed) {
                 const expanded = !panel.hidden && name === shortcut(selected);
                 const button = $(triggers[name]);
                 button.setAttribute('aria-expanded', String(expanded));
                 button.setAttribute('aria-pressed', String(expanded));
             }
+            paintTools?.();
         }
         function open(tab) {
             if (panel.hidden)
@@ -518,16 +520,16 @@
             const menu = group === 'inputs' || group === 'commands' || group === 'usage';
             $(menu ? 'terminal-tools-trigger' : triggers[group]).focus();
         }
-        for (const tab of shortcuts) {
-            $(triggers[tab]).addEventListener('click', () => {
-                if (!panel.hidden && tab === shortcut(selected))
-                    close();
-                else
-                    open(tab);
-            });
+        function toggle(tab) {
+            if (!panel.hidden && tab === shortcut(selected))
+                close();
+            else
+                open(tab);
         }
+        for (const tab of managed)
+            $(triggers[tab]).addEventListener('click', () => toggle(tab));
         paint();
-        return { open, visible: (tab) => !panel.hidden && selected === tab };
+        return { open, toggle, visible: (tab) => !panel.hidden && selected === tab };
     }
     Object.assign(browser, { DeckLabTerminalRecords: { create } });
 })(window);
@@ -538,6 +540,12 @@
     'use strict';
     const { h, Fragment, render } = browser.preact;
     const $ = browser.DeckLabUI.byId;
+    const recordTools = [
+        { panel: 'inputs', id: 'b-command-nav', label: '输入导航', icon: 'command',
+            title: '跳转到当前终端或归档中的 shell 命令' },
+        { panel: 'usage', id: 'b-usage', label: '性能历史', icon: 'cpu-2' },
+        { panel: 'commands', id: 'b-commands', label: '常用命令', icon: 'bookmark' },
+    ];
     function icon(name) {
         return h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
     }
@@ -562,9 +570,50 @@
             'aria-label': '上一个匹配', onClick: () => search(-1) }, '↑'), h('button', { id: 'terminal-search-next', type: 'button', title: '下一个匹配（Enter）',
             'aria-label': '下一个匹配', onClick: () => search(1) }, '↓')));
     }
+    function TerminalTools({ options, display, expanded, toggle, setFont }) {
+        return h(Fragment, null, h('button', { id: 'terminal-tools-trigger', class: 'menu-trigger', type: 'button', popovertarget: 'terminal-view-menu',
+            'aria-controls': 'terminal-view-menu' }, icon('adjustments-horizontal'), '终端工具'), h('div', { id: 'terminal-view-menu', class: 'action-menu', popover: 'auto', 'aria-label': '终端工具' }, recordTools.map(tool => {
+            const shown = String(options.recordVisible(tool.panel));
+            return h('button', { key: tool.panel, id: tool.id, type: 'button', 'aria-controls': 'd-records',
+                'aria-expanded': shown, 'aria-pressed': shown, title: 'title' in tool ? tool.title : undefined,
+                onClick: () => options.toggleRecord(tool.panel) }, icon(tool.icon), tool.label);
+        }), h('hr', null), h('label', { class: 'terminal-font-option', htmlFor: 'terminal-font-size' }, '终端字号', h('select', { id: 'terminal-font-size', 'aria-label': '终端字号', value: String(options.fontSize()),
+            onChange: (event) => setFont(event.currentTarget.value) }, h('option', { value: 'auto' }, '自动适应窗口'), options.fontSizes.map(size => h('option', { key: size, value: String(size) }, size + ' px')))), h('button', { id: 'b-serial-size', type: 'button', hidden: !display.serial, disabled: display.readonly,
+            title: '在空闲 Linux shell 同步板端尺寸，启用宽屏串口',
+            onClick: () => { if (display.serial && !display.readonly)
+                options.syncSerialSize(); } }, icon('arrow-autofit-width'), '同步尺寸'), h('button', { id: 'b-redraw', type: 'button', title: '从采集缓冲重绘全屏终端',
+            onClick: () => { if (!options.refreshPreview())
+                options.redraw(); } }, icon('refresh'), '重绘')), h('button', { id: 'b-expand', type: 'button', 'aria-pressed': String(expanded),
+            title: expanded ? '还原工作台' : '放大终端', onClick: toggle }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { id: 'terminal-expand-icon',
+            href: '/static/icons.svg#i-' + (expanded ? 'arrows-minimize' : 'expand') })), h('span', { id: 'b-expand-label' }, expanded ? '还原' : '放大')));
+    }
+    function displayHost() {
+        const host = $('terminal-view-tools');
+        if (host)
+            return host;
+        const legacy = $('terminal-tools-trigger');
+        const slot = document.createElement('span');
+        slot.id = 'terminal-view-tools';
+        slot.style.display = 'contents';
+        legacy.parentNode?.insertBefore(slot, legacy);
+        legacy.remove();
+        $('terminal-view-menu').remove();
+        $('b-expand').remove();
+        return slot;
+    }
     function create(options) {
         const workspace = $('workspace'), detail = $('detail'), paneToggle = $('b-device-pane');
-        const expand = $('b-expand'), info = $('b-info');
+        const info = $('b-info'), tools = displayHost();
+        let expanded = false, display = { serial: false, readonly: true };
+        function paintTools() {
+            render(h(TerminalTools, { options, display, expanded, toggle: () => {
+                    setExpanded(!expanded);
+                    setTimeout(options.resize, 0);
+                }, setFont: value => {
+                    options.setFontSize(value);
+                    paintTools();
+                } }), tools);
+        }
         const field = () => $('terminal-search');
         const storageKey = 'decklab-pane-collapsed';
         function search(direction, includeArchiveOnMiss = false) {
@@ -613,20 +662,19 @@
             showInfo(!detail.classList.contains('info-open'));
             setTimeout(options.resize, 0);
         });
-        function setExpanded(expanded) {
-            document.body.classList.toggle('terminal-max', expanded);
-            $('b-expand-label').textContent = expanded ? '还原' : '放大';
-            expand.title = expanded ? '还原工作台' : '放大终端';
-            expand.setAttribute('aria-pressed', String(expanded));
-            $('terminal-expand-icon').setAttribute('href', '/static/icons.svg#i-' + (expanded ? 'arrows-minimize' : 'expand'));
+        function setExpanded(value) {
+            expanded = value;
+            document.body.classList.toggle('terminal-max', value);
+            paintTools();
         }
-        expand.addEventListener('click', () => {
-            setExpanded(!document.body.classList.contains('terminal-max'));
-            setTimeout(options.resize, 0);
-        });
-        $('b-serial-size').addEventListener('click', options.syncSerialSize);
-        $('b-redraw').addEventListener('click', () => { if (!options.refreshPreview())
-            options.redraw(); });
+        function setDisplayContext(ctx) {
+            const serial = ctx.sid === 'serial';
+            if (display.serial === serial && display.readonly === ctx.readonly)
+                return;
+            display = { serial, readonly: ctx.readonly };
+            paintTools();
+        }
+        paintTools();
         function showDetail(open) {
             detail.hidden = !open;
             workspace.classList.toggle('selected', open);
@@ -636,7 +684,7 @@
             else
                 setExpanded(false);
         }
-        return { search, showDetail };
+        return { search, showDetail, setDisplayContext, updateTools: paintTools };
     }
     Object.assign(browser, { DeckLabTerminalWorkspace: { create } });
 })(window);

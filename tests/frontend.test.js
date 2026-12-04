@@ -141,6 +141,11 @@ function harness(options = {}) {
       const control = findId(searchTools, id);
       if (control) return control;
     }
+    if (['terminal-tools-trigger', 'terminal-view-menu', 'terminal-font-size', 'b-expand', 'b-expand-label',
+      'terminal-expand-icon', 'b-serial-size', 'b-redraw', 'b-command-nav', 'b-usage', 'b-commands'].includes(id)) {
+      const field = findId(elements.get('terminal-view-tools'), id);
+      if (field) return field;
+    }
     if (id.startsWith('record-tab-') || ['history-tabs', 'records-heading', 'b-records-close', 'task-refresh'].includes(id)) {
       const field = findId(recordsHeader, id);
       if (field) return field;

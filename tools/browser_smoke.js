@@ -50,6 +50,7 @@ const norFixturePlan = {id:'nor-final-fixture',ready:true,confirm_after_prepare:
   erase_ranges:[{storage:'active',offset:0,size:8388608}],
   warnings:['浏览器模拟：NOR 固件恢复会擦除 env；包内 EC 升级不执行。']};
 let probeSettings = {mode: 'linux', command: '', default_command: "printf 'HOST=%s\\n' \"$(hostname)\""};
+const terminalWorkspaceMode = process.argv.includes('--terminal-workspace-only');
 let serialPayload = null;
 const serialLiveChunks = [];
 const fixtures = [
@@ -263,7 +264,7 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/sessions') return json({ sessions: [
     { sid: 'serial', kind: 'serial' }, { sid: 'ssh123abc', kind: 'ssh', actor: 'claude-code', ip: '192.0.2.42' },
-    ...fixtureSshSessions] });
+    ...(terminalWorkspaceMode ? [{sid:'fixture-adb', kind:'adb', actor:'web'}] : []), ...fixtureSshSessions] });
   if (u.pathname === '/api/activity' && historyFixture) return json(historyFixture.page(u.searchParams));
   if (u.pathname === '/api/activity') return json({ next_offset: 2, sessions: [
     { sid: 'ssh123abc', actor: 'claude-code', title: 'dmesg | tail -50', status: 'active', started: Date.now()/1000, exit_code: null },
@@ -586,7 +587,7 @@ let chrome, ws;
     assert.deepEqual(errors, []);
     return;
   }
-  if (process.argv.includes('--terminal-workspace-only')) {
+  if (terminalWorkspaceMode) {
     serialPayload = 'workspace-marker before search\r\nworkspace-marker again\r\n';
     await require('./browser_terminal_workspace')({evaluate, rpc, out, posts});
     assert.deepEqual(errors, []);

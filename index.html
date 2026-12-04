@@ -146,25 +146,7 @@
       <div class="terminal-extra-tools" aria-label="终端工具">
         <span id="archive-preview-tools" style="display:contents"></span>
         <button id="b-file-transfer" type="button" title="上传、下载或在开发板之间复制文件"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-transfer"/></svg>文件传输</button>
-        <button type="button" id="terminal-tools-trigger" class="menu-trigger" popovertarget="terminal-view-menu" aria-controls="terminal-view-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-adjustments-horizontal"/></svg>终端工具</button>
-        <div id="terminal-view-menu" class="action-menu" popover aria-label="终端工具">
-          <button id="b-command-nav" type="button" aria-controls="d-records" aria-expanded="false" aria-pressed="false" title="跳转到当前终端或归档中的 shell 命令"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-command"/></svg>输入导航</button>
-          <button id="b-usage" type="button" aria-controls="d-records" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-cpu-2"/></svg>性能历史</button>
-          <button id="b-commands" type="button" aria-controls="d-records" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-bookmark"/></svg>常用命令</button>
-          <hr>
-          <label class="terminal-font-option" for="terminal-font-size">终端字号
-            <select id="terminal-font-size" aria-label="终端字号">
-              <option value="auto" selected>自动适应窗口</option>
-              <option value="10">10 px</option><option value="12">12 px</option>
-              <option value="14.5">14.5 px</option><option value="16">16 px</option>
-              <option value="18">18 px</option><option value="20">20 px</option>
-              <option value="22">22 px</option><option value="24">24 px</option>
-            </select>
-          </label>
-          <button id="b-serial-size" type="button" title="在空闲 Linux shell 同步板端尺寸，启用宽屏串口"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-arrow-autofit-width"/></svg>同步尺寸</button>
-          <button id="b-redraw" type="button" title="从采集缓冲重绘全屏终端"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-refresh"/></svg>重绘</button>
-        </div>
-        <button id="b-expand" type="button" aria-pressed="false" title="放大终端"><svg class="icon" aria-hidden="true"><use id="terminal-expand-icon" href="/static/icons.svg#i-expand"/></svg><span id="b-expand-label">放大</span></button>
+        <span id="terminal-view-tools" style="display:contents"></span>
       </div>
     </div>
     <div id="d-status" class="terminal-status" role="status"></div>

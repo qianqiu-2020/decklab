@@ -121,23 +121,25 @@
     return cancelDrag;
   }
 
-  function create(load: Record<Panel, () => void>) {
+  function create(load: Record<Panel, () => void>, paintTools?: () => void) {
     const panel = $('d-records'), layout = $('console-layout');
     const header = $('history-tabs').parentElement!;
     let selected: Panel = 'logs';
     // Take over the header before the task client binds the refresh button.
     header.textContent = '';
     const cancelDrag = resizeControl(layout, panel);
+    const managed = paintTools ? shortcuts.filter(tab => tab === 'logs' || tab === 'tasks') : shortcuts;
 
     function paint() {
       render(h(Header, {selected, open, close:closeAndFocus}), header);
       for (const tab of panels) $('record-panel-' + tab).hidden = tab !== selected;
-      for (const name of shortcuts) {
+      for (const name of managed) {
         const expanded = !panel.hidden && name === shortcut(selected);
         const button = $(triggers[name]);
         button.setAttribute('aria-expanded', String(expanded));
         button.setAttribute('aria-pressed', String(expanded));
       }
+      paintTools?.();
     }
     function open(tab: Panel) {
       if (panel.hidden) document.dispatchEvent(new Event('decklab:before-sidebar-open'));
@@ -160,14 +162,13 @@
       const menu = group === 'inputs' || group === 'commands' || group === 'usage';
       $(menu ? 'terminal-tools-trigger' : triggers[group]).focus();
     }
-    for (const tab of shortcuts) {
-      $(triggers[tab]).addEventListener('click', () => {
-        if (!panel.hidden && tab === shortcut(selected)) close();
-        else open(tab);
-      });
+    function toggle(tab: Shortcut) {
+      if (!panel.hidden && tab === shortcut(selected)) close();
+      else open(tab);
     }
+    for (const tab of managed) $(triggers[tab]).addEventListener('click', () => toggle(tab));
     paint();
-    return {open, visible:(tab: Panel) => !panel.hidden && selected === tab};
+    return {open, toggle, visible:(tab: Panel) => !panel.hidden && selected === tab};
   }
 
   Object.assign(browser, {DeckLabTerminalRecords:{create}});

@@ -45,7 +45,7 @@
       commandLists.history(0);
     },
     commands: function () { commandLists.frequent(true); }
-  });
+  }, function () { workspace?.updateTools(); });
   var terminalSessions = window.DeckLabTerminalSessions.create({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
@@ -85,7 +85,7 @@
   });
   var pollDevices = deviceDirectory.poll, markSelected = deviceDirectory.markSelected, adoptKey = deviceDirectory.adopt;
   var terminalView = window.DeckLabTerminalView.create({
-    byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: setInputMode,
+    byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: setInputMode, displayControls: true,
     onControlChange: function () { renderTabs(); },
     board: function (key) { return deviceDirectory.items.find(function (board) { return board.key === key; }); },
     session: function (sid) { return sessions.find(function (session) { return session.sid === sid; }); },
@@ -161,7 +161,9 @@
     searchAll: archives.searchAll, searchBoots: archives.search,
     resetMatch: terminalNavigation.resetMatch, clearSearch: clearTerminalSearch,
     resize: resizeTerm, syncSerialSize: terminalView.syncSerialSize,
-    refreshPreview: archives.refreshPreview, redraw: terminalView.redraw
+    refreshPreview: archives.refreshPreview, redraw: terminalView.redraw,
+    fontSize: function () { return terminalView.fontSize; }, fontSizes: terminalView.fontSizes,
+    setFontSize: terminalView.setFontSize, recordVisible: records.visible, toggleRecord: records.toggle
   });
   var diagnostics = window.DeckLabDiagnostics.create({
     byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText,
@@ -251,8 +253,10 @@
   };
 
   function setInputMode(ctx) {
+    if (!isCurrent(ctx)) return;
+    workspace.setDisplayContext(ctx);
     terminalView.setComposerReadonly(ctx);
-    ['b-serial-size', 'd-kbd', 'd-slow-paste', 'b-paste'].forEach(function (id) {
+    ['d-kbd', 'd-slow-paste', 'b-paste'].forEach(function (id) {
       $(id).disabled = ctx.readonly;
     });
     $('input-options-trigger').hidden = ctx.sid !== 'serial';
@@ -287,9 +291,6 @@
     byId:$, current:function () { return terminalView.current; },
     connection:function (key) { return deviceDirectory.find(key)?.connection_id; }, copyText:copyText, send:send
   });
-  var fontSize = $('terminal-font-size');
-  fontSize.value = String(terminalView.fontSize);
-  fontSize.addEventListener('change', function () { terminalView.setFontSize(fontSize.value); });
 
   /* ---------- 设备列表 ---------- */
   function select(key, followLink = false) {
