@@ -31,6 +31,7 @@
       store:function (local) { chooseSource(local ? {source:'local'} : undefined); },
       cancelDownload:cancelDownload, clear:clearSource, writeOption:changeWriteOption
     });
+    var imageDelete = global.DeckLabFlashEvidence.mountImageDelete({byId:$, format:format, begin:beginImageDelete, status:status});
     var firmwareInputs = global.DeckLabFlashEvidence.mountFirmwareInputs({
       byId:$, scope:firmwarePickScope, store:options.openImageStore, upload:upload, accept:setFirmware, select:setFirmware,
       selectTable:function () {
@@ -104,7 +105,7 @@
     var selectionRequestId = '', selectionPlan = null, payloadCandidates = [], inspection = null;
     var partitionPreview = null;
     var eventSequence = 0, pollTimer = null, submissionUnknown = false;
-    var pendingDelete = null, sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
+    var sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
     var downloadTask = null, downloadTimer = null, downloadRequest = null, downloadRetry = false, cancellingDownload = null;
     var renderedBackup = '', automaticDownloadIdentity = '';
     var previewTask = null, previewRequestId = '', pendingCancel = null;
@@ -578,7 +579,7 @@
       if (!task && canAutoReadStorage()) readNOR();
     }
     function invalidatePlan() {
-      dismissDelete();
+      imageDelete.dismiss();
       if (plan && board) operationReference(board, null);
       plan = null; requestId = ''; submissionUnknown = !!downloadControl?.request_id;
       selectionPlan = null; selectionRequestId = '';
@@ -780,11 +781,9 @@
       setMessage('fl-read-nor', fastRead ? '读取设备存储与系统版本'
         : capabilities?.storage_inventory_supported && !readNORWorkspace ? '读取设备存储' : '读取并备份 NOR');
       setMessage('fl-storage-summary', fastRead ? '板上分区与系统版本' : '板上已有内容与备份');
-      if (active || busy || uploading) dismissDelete();
-      $('fl-delete').disabled = busy || preparingBoard || uploading || submissionUnknown || !!active || !!(board && board.observingTask)
-        || !board || !artifacts.some(function (item) { return item.id === $('fl-artifact').value; });
-      $('fl-delete').hidden = !$('fl-artifact').value;
-      $('fl-image-tools').hidden = $('fl-delete').hidden;
+      var deleteVisible = !!$('fl-artifact').value;
+      var deleteLocked = imageDelete.show({board:board, sequence:sequence, visible:deleteVisible, artifact:primary,
+        locked:busy || preparingBoard || uploading || submissionUnknown || !!active || !!board?.observingTask || !board});
       if (selecting) uploadAvailable = true;
       ['fl-mode', 'fl-artifact'].forEach(function (name) {
         $(name).disabled = busy || preparingBoard || submissionUnknown || !!active;
@@ -801,7 +800,7 @@
         directoryLocked:busy || preparingBoard || uploading || !!active && !pickingImage || !options.openImageWorkspace,
         uploading:uploading, retry:downloadRetry, downloading:!!downloadTask && ['queued', 'running'].includes(downloadTask.state),
         cancelPending:!!cancellingDownload && same(cancellingDownload.board, cancellingDownload.seq) && downloadTask?.id === cancellingDownload.id,
-        clearable:!$('fl-delete').hidden, clearLocked:$('fl-delete').disabled,
+        clearable:deleteVisible, clearLocked:deleteLocked,
         verifyLocked:!!k1NorOnly || busy || submissionUnknown || (selecting ? uploading : preparingBoard || !!active),
         resetLocked:busy || preparingBoard || uploading || submissionUnknown || !!preparedStream(task, board) || !!active && !selecting
           || (capabilities ? !capabilities.reset_after_supported : !!active),
@@ -1022,24 +1021,6 @@
           || sourceInspection?.storages.some(s => s.physical_device));
     }
 
-    function dismissDelete() {
-      pendingDelete = null; $('fl-delete-field').hidden = true;
-      $('fl-delete').setAttribute('aria-expanded', 'false');
-      $('fl-delete-name').textContent = '';
-    }
-    function beginDelete() {
-      if (!board || busy || uploading || submissionUnknown || board.observingTask
-          || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
-      var artifact = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
-      if (!artifact) return;
-      pendingDelete = { selected: board, sequence: sequence, artifact: artifact };
-      $('fl-delete-name').textContent = artifact.name + ' · ' + format(artifact.size)
-        + ' · SHA-256 ' + artifact.sha256;
-      $('fl-delete-field').hidden = false;
-      $('fl-delete').setAttribute('aria-expanded', 'true');
-      if ($('fl-delete-field').scrollIntoView) $('fl-delete-field').scrollIntoView({block:'nearest'});
-      $('fl-delete-cancel').focus();
-    }
     function clearSource() {
       rememberedImage = null;
       try { if (global.sessionStorage) global.sessionStorage.removeItem('decklab-flash-image'); } catch (_) {}
@@ -1049,28 +1030,29 @@
       artifactOptions($('fl-artifact')); renderFirmwareOptions('');
       renderPartitions(); invalidatePlan();
     }
-    async function confirmDelete() {
-      if (!pendingDelete || busy || uploading || submissionUnknown || !same(pendingDelete.selected, pendingDelete.sequence)
-          || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
-      var chosen = pendingDelete, selected = chosen.selected, seq = chosen.sequence;
-      invalidatePlan(); busy = true; updateControls(); status('正在删除镜像…');
-      try {
-        var payload = Object.assign(scope(selected), {id:chosen.artifact.id});
-        if (typeof chosen.artifact.serial === 'string') payload.serial = chosen.artifact.serial;
-        var result = await client.request('/api/artifact-delete', payload);
-        if (!same(selected, seq)) return;
-        if (!result.artifact || result.artifact.id !== chosen.artifact.id || result.artifact.state !== 'deleted')
-          throw new Error('删除结果未确认，请重新检测镜像列表。');
-        delete imagePreparations[chosen.artifact.id];
-        artifacts = artifacts.filter(function (item) { return item.id !== chosen.artifact.id; });
-        if (capabilities) capabilities.artifacts = artifacts.slice();
-        clearSource();
-        status('镜像已删除：' + chosen.artifact.name);
-      } catch (error) {
-        if (same(selected, seq)) status(!error.result ? '删除结果未确认，请重新检测镜像列表。'
-          : error.message === 'artifact is owned by an active task'
-          ? '镜像正在被任务使用，任务结束后才能删除。' : error.message);
-      } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
+    function beginImageDelete(artifact) {
+      if (!$('flash-dialog').open || $('fl-artifact').value !== artifact.id) return null;
+      var selected = board, seq = sequence, payload = Object.assign(scope(selected), {id:artifact.id});
+      if (typeof artifact.serial === 'string') payload.serial = artifact.serial;
+      invalidatePlan(); busy = true; updateControls();
+      return {
+        current:function () { return same(selected, seq) && $('flash-dialog').open; },
+        request:function () { return client.request('/api/artifact-delete', payload); },
+        removed:function () {
+          delete imagePreparations[artifact.id];
+          if (!artifacts.some(function (item) { return item.id === artifact.id; })) return;
+          artifacts = artifacts.filter(function (item) { return item.id !== artifact.id; });
+          if (capabilities) capabilities.artifacts = artifacts.slice();
+          var source = $('fl-artifact');
+          if (source.value === artifact.id) {
+            clearSource();
+          } else {
+            Array.from(source.options).find(function (option) { return option.value === artifact.id; })?.remove();
+            updateControls();
+          }
+        },
+        finish:function () { if (same(selected, seq)) { busy = false; updateControls(); } }
+      };
     }
     function capabilityReason() {
       var messages = {
@@ -2652,7 +2634,10 @@
     }
     $('fl-close').addEventListener('click', function () { closeDownloadConfirmation(); $('flash-dialog').close(); });
     $('flash-dialog').addEventListener('close', function () {
-      if (!$('flash-dialog').open) closeDownloadConfirmation();
+      if (!$('flash-dialog').open) {
+        closeDownloadConfirmation();
+        imageDelete.dismiss();
+      }
     });
     async function readDeviceStorage(button) {
       if (button.hidden || button.disabled) return;
@@ -2702,11 +2687,6 @@
     $('fl-artifact').addEventListener('change', function () {
       var selected = artifacts.find(function (item) { return item.id === $('fl-artifact').value; });
       if (selected) addSource(selected); else { renderPartitions(); invalidatePlan(); }
-    });
-    $('fl-delete').addEventListener('click', beginDelete);
-    $('fl-delete-confirm').addEventListener('click', confirmDelete);
-    $('fl-delete-cancel').addEventListener('click', function () {
-      dismissDelete(); $('fl-delete').focus();
     });
     function changeWriteOption(verify) {
       if (verify) writeOptions.verify = $('fl-verify').value;

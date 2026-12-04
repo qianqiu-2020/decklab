@@ -15,7 +15,7 @@ const companionModules = new Map([
   ['device-card.js', ['device-card/order.js']],
   ['device-overview.js', ['device-overview/shortcuts.js']],
   ['desktop-ui.js', ['desktop-ui/input-tools.js']],
-  ['flash-evidence.js', ['flash-evidence/progress.js', 'flash-evidence/catalogue.js', 'flash-evidence/stream-source.js', 'flash-evidence/eeprom.js', 'flash-evidence/workspace.js', 'flash-evidence/targets.js', 'flash-evidence/image-inputs.js', 'flash-evidence/firmware-inputs.js', 'flash-evidence/image-preparation.js']],
+  ['flash-evidence.js', ['flash-evidence/progress.js', 'flash-evidence/catalogue.js', 'flash-evidence/stream-source.js', 'flash-evidence/eeprom.js', 'flash-evidence/workspace.js', 'flash-evidence/targets.js', 'flash-evidence/image-inputs.js', 'flash-evidence/firmware-inputs.js', 'flash-evidence/image-preparation.js', 'flash-evidence/image-delete.js']],
   ['diagnostics.js', ['diagnostics/probe-settings.js', 'diagnostics/identity-association.js', 'diagnostics/board-actions.js']],
   ['terminal-view.js', ['terminal-view/clipboard.js', 'terminal-view/composer.js']],
   ['terminal-navigation.js', ['terminal-navigation/records.js', 'terminal-navigation/workspace.js']],

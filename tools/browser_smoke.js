@@ -36,10 +36,12 @@ const commandHistory = process.argv.includes('--command-history-only') ? require
 const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
+const imageDeleteFixture = process.argv.includes('--flash-image-delete-only');
 const flashUsbTargets = [2, 3].map(port => ({target_id:'fixture-usb-' + port,
   target_generation:'fixture-generation-' + port, label:'模拟 USB 下载设备 ' + port,
   serial:'', mode:'loader', usb:{port_path:[1, port]}}));
 const flashArtifact = {id:'aaaaaaaaaaaaaaaaaaaaaaaa', name:'模拟镜像 · fixture.img', size:1048576, sha256:'a'.repeat(64)};
+const alternateFlashArtifact = {id:'bbbbbbbbbbbbbbbbbbbbbbbb', name:'第二份模拟镜像 · alternate.img', size:2097152, sha256:'b'.repeat(64)};
 const flashStorages = ['emmc', 'nvme'].map(id => ({id, name:id.toUpperCase(), size:8589934592,
   partitions:[{id:'rootfs', name:'rootfs', size:4294967296}]}));
 const norFixturePlan = {id:'nor-final-fixture',ready:true,confirm_after_prepare:true,write_layout:true,
@@ -111,7 +113,8 @@ const server = http.createServer((req, res) => {
           target_generation:target.target_generation,binding_revision:1,
           profile:'自动识别 · 模拟 K3 下载环境',console:null,
           executor:{provider:'goflash',node:'local',endpoint:target.target_id},
-          artifacts:[flashArtifact].filter(item=>!flashDeletedArtifacts.has(item.id)),storages:preparable?[]:flashStorages,
+          artifacts:(imageDeleteFixture ? [flashArtifact, alternateFlashArtifact] : [flashArtifact])
+            .filter(item=>!flashDeletedArtifacts.has(item.id)),storages:preparable?[]:flashStorages,
           modes:preparable&&!target.nor?['partitions']:['full','partitions'],
           stream_flash_supported:true,calibrate_supported:true,flash_configuration:{scope:'port',port:'1-8-2',
             board_serial:'FIXTURE-SN',measured_at:1795125430,
@@ -342,6 +345,12 @@ let chrome, ws;
   assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (imageDeleteFixture) {
+    await require('./browser_flash_image_delete')({evaluate, rpc, flashArtifact, alternateFlashArtifact, posts});
+    assert.deepEqual(errors, []);
+    console.log('Flash image deletion browser checks passed.');
+    return;
+  }
   if (process.argv.includes('--flash-recovery-only')) {
     const task = {id:'fixture-recovery', kind:'flash', state:'failed', actor:'web', created:Date.now()/1000,
       targets:[], board_targets:[{serial:fixtures[1].serial}], progress:{}, result:{},

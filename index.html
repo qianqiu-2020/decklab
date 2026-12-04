@@ -383,13 +383,9 @@
         <progress id="fl-image-transfer-progress" aria-labelledby="fl-image-transfer-text"></progress>
       </div>
       <details id="fl-image-tools" class="fl-details fl-more" hidden><summary>镜像文件管理</summary>
-        <div class="fl-source-actions"><button id="fl-workspace" type="button" hidden>打开工作目录</button><button id="fl-delete" type="button" aria-controls="fl-delete-field" aria-expanded="false" disabled>删除镜像缓存</button></div>
+        <div class="fl-source-actions"><button id="fl-workspace" type="button" hidden>打开工作目录</button><span id="fl-image-delete-trigger" style="display:contents"></span></div>
       </details>
-      <fieldset id="fl-delete-field" class="fl-alert" hidden><legend>确认删除镜像</legend>
-        <p id="fl-delete-name" data-i18n-ignore style="overflow-wrap:anywhere"></p>
-        <p>仅删除服务端保存的这份镜像，不影响开发板内容；任务占用中的镜像不能删除。</p>
-        <button id="fl-delete-confirm" type="button">确认删除</button><button id="fl-delete-cancel" type="button">保留镜像</button>
-      </fieldset>
+      <fieldset id="fl-delete-field" class="fl-alert" hidden></fieldset>
       <p id="fl-firmware-only-note" class="fl-hint" hidden>本次只预览和写入 NOR 固件。</p>
       <select id="fl-artifact" hidden aria-label="当前镜像来源"></select>
       <div id="fl-firmware-field" class="ft-field" hidden>
