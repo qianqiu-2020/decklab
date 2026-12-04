@@ -2,6 +2,7 @@ package stationadb
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
@@ -17,7 +18,12 @@ import (
 type comService struct {
 	open  func(string) (stationuart.COMPort, error)
 	mu    sync.RWMutex
-	ports map[string]stationuart.COMPort
+	ports map[string]comAttachment
+}
+
+type comAttachment struct {
+	port stationuart.COMPort
+	ctx  context.Context
 }
 
 func (s *comService) capture(input *bufio.Reader, client net.Conn, req stationuart.CaptureRequest) error {
@@ -28,10 +34,12 @@ func (s *comService) capture(input *bufio.Reader, client net.Conn, req stationua
 	if err != nil {
 		return err
 	}
+	ctx, retire := context.WithCancel(context.Background())
 	token := ""
 	closePort := sync.OnceValue(func() error {
 		s.mu.Lock()
 		delete(s.ports, token)
+		retire()
 		s.mu.Unlock()
 		return port.Close()
 	})
@@ -63,7 +71,7 @@ func (s *comService) capture(input *bufio.Reader, client net.Conn, req stationua
 	}
 	token = hex.EncodeToString(secret[:])
 	s.mu.Lock()
-	s.ports[token] = port
+	s.ports[token] = comAttachment{port: port, ctx: ctx}
 	s.mu.Unlock()
 	if err := writeUARTFrame(client, frame{readyChannel, []byte(token)}); err != nil {
 		return err
@@ -119,7 +127,7 @@ func readCOM(client net.Conn, port stationuart.COMPort, stop <-chan struct{}) er
 
 func (s *comService) write(input io.Reader, client net.Conn, token string) error {
 	s.mu.RLock()
-	port := s.ports[token]
+	port := s.ports[token].port
 	s.mu.RUnlock()
 	if port == nil {
 		return errors.New("Windows COM 连接已结束，拒绝写入")
@@ -138,4 +146,18 @@ func (s *comService) write(input io.Reader, client net.Conn, token string) error
 	var count [4]byte
 	binary.LittleEndian.PutUint32(count[:], uint32(n))
 	return writeUARTFrame(client, frame{comWritten, count[:]})
+}
+
+func (s *comService) writeGuarded(input io.Reader, client net.Conn, token string) error {
+	s.mu.RLock()
+	attachment := s.ports[token]
+	s.mu.RUnlock()
+	if attachment.port == nil || attachment.ctx.Err() != nil {
+		return errors.New("Windows COM 连接已结束，拒绝写入")
+	}
+	port, ok := attachment.port.(stationuart.GuardedCOMPort)
+	if !ok {
+		return stationuart.ErrCOMUnsupported
+	}
+	return runGuardedCOMWrite(input, client, attachment.ctx, port)
 }

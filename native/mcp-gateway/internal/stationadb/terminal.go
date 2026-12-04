@@ -72,6 +72,7 @@ type frame struct {
 	data    []byte
 }
 
+var comSessionPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var bootIDPattern = regexp.MustCompile(`^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$`)
 var resizePattern = regexp.MustCompile(`^[0-9]{1,3}x[0-9]{1,3},0x0\x00$`)
 
@@ -111,6 +112,12 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 	}
 	if subtle.ConstantTimeCompare([]byte(req.Key), []byte(key)) != 1 {
 		return req, errors.New("ADB 终端组件鉴权失败")
+	}
+	if req.Operation == "write-com-guarded" {
+		if !comSessionPattern.MatchString(req.COMSession) || req.UART != nil {
+			return req, errors.New("Windows COM 写入目标无效")
+		}
+		return req, nil
 	}
 	if req.Operation == "list-usb" || req.Operation == "station-policy" || req.Operation == "write-com" ||
 		((req.Operation == "open-uart" || req.Operation == "open-com") && req.UART != nil) {
@@ -260,6 +267,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "write-com" {
 		return com.write(input, client, req.COMSession)
 	}
+	if req.Operation == "write-com-guarded" {
+		return com.writeGuarded(input, client, req.COMSession)
+	}
 	if req.Operation == "serial-relay" {
 		return serveRelay(input, client, *req.Relay)
 	}
@@ -365,6 +375,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 	if err := json.NewEncoder(writer).Encode(map[string]any{
 		"version": 1, "port": listener.Addr().(*net.TCPAddr).Port, "key": key,
 		"com_capture":            stationuart.COMAvailable,
+		"com_guarded_write":      stationuart.COMAvailable,
 		"ssh_terminal":           true,
 		"adb_command":            true,
 		"adb_transfer":           true,
@@ -390,7 +401,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 	// Limit incomplete requests from local processes. Once authenticated, an
 	// established shell counts against the collector's per-board limits instead.
 	pending := make(chan struct{}, 64)
-	com := &comService{open: stationuart.OpenCOM, ports: make(map[string]stationuart.COMPort)}
+	com := &comService{open: stationuart.OpenCOM, ports: make(map[string]comAttachment)}
 	sshCommand := &sshCommandService{connections: make(map[string]*sshCommandConnection)}
 	adbFiles := &adbFileService{}
 	for {

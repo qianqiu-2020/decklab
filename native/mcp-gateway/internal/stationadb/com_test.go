@@ -100,7 +100,7 @@ func TestCOMReadWriteAndReleaseUseOneOwner(t *testing.T) {
 	allowClose := make(chan struct{}, 1)
 	t.Cleanup(func() { close(allowClose) })
 	port := newFakeCOM(allowClose)
-	service := &comService{ports: make(map[string]stationuart.COMPort), open: func(name string) (stationuart.COMPort, error) {
+	service := &comService{ports: make(map[string]comAttachment), open: func(name string) (stationuart.COMPort, error) {
 		if name != "COM7" {
 			return nil, errors.New("wrong COM attachment")
 		}
@@ -166,7 +166,7 @@ func TestCOMNoConfigurationWithoutProofAndFallbackRequiresClose(t *testing.T) {
 	for _, confirm := range []bool{false, true} {
 		port := newFakeCOM(nil)
 		port.configureError = stationuart.ErrCOMUnsupported
-		service := &comService{ports: make(map[string]stationuart.COMPort), open: func(string) (stationuart.COMPort, error) { return port, nil }}
+		service := &comService{ports: make(map[string]comAttachment), open: func(string) (stationuart.COMPort, error) { return port, nil }}
 		client, done := comClient(t, service, request{Operation: "open-com", UART: &stationuart.CaptureRequest{Path: "COM7"}})
 		expectCOMFrame(t, client, readyChannel)
 		if confirm {
