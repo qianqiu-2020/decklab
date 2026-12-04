@@ -288,7 +288,14 @@ const server = http.createServer((req, res) => {
       left_spans: [{text:'clock=1',changed:false},{text:'2',changed:true},{text:'0MHz',changed:false}],
       right_spans: [{text:'clock=1',changed:false},{text:'6',changed:true},{text:'0MHz',changed:false}] },
       { type: 'insert', left_no: null, left: '', right_no: 2, right: 'mmc timeout' }], truncated: false });
-  if (u.pathname === '/api/log') return json({ data: log, off: log.length, start_off: 0, size: log.length, more: false });
+  if (u.pathname === '/api/log') {
+    if (terminalWorkspaceMode && u.searchParams.get('view') === 'preview') {
+      const file = u.searchParams.get('file');
+      return json({file,current:false,complete:true,range:{start:0,end:24,size:24},
+        lines:[{off:0,text:'workspace archive marker'}]});
+    }
+    return json({ data: log, off: log.length, start_off: 0, size: log.length, more: false });
+  }
   if (u.pathname === '/api/access') return json({ share_enabled: false, agent_share_enabled: true, lan_hosts: ['127.0.0.1'],
     mcp_enabled: true, mcp_url: '/mcp', mcp_error: '' });
   if (u.pathname === '/api/agent-grants') return json({grants: []});

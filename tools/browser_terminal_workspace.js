@@ -144,11 +144,18 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
 
   await click('b-records');
   const archiveSelector = JSON.stringify('#d-logs [data-entry="file:serial-20260921.log"]');
-  await wait('!!document.querySelector(' + archiveSelector + ')');
-  await evaluate('document.querySelector(' + archiveSelector + ').click()');
-  await wait(id('d-archive') + '.checkVisibility()');
+  await wait(`(() => {
+    if (document.querySelector('#d-tabs .on[data-kind="log"]')) return true;
+    document.querySelector(${archiveSelector})?.click();
+    return false;
+  })()`);
+  await wait(id('d-archive') + '.checkVisibility() && ' + id('d-archive') + '.textContent.includes("workspace archive marker")');
   assert.deepEqual(await evaluate(`[${id('b-serial-size')}.hidden,${id('terminal-font-size')}.value,
     ${id('d-archive')}.style.getPropertyValue('--terminal-font-size')]`), [true,'20','20px']);
+  await click('terminal-tools-trigger');
+  await click('b-redraw');
+  await wait(id('d-archive') + '.textContent.includes("workspace archive marker")');
+  assert.equal(await evaluate('workspaceStreams.length'),4,'archive redraw does not open a terminal stream');
 
   await rpc('Page.reload');
   await wait(`document.querySelectorAll('#grid>.dev').length === 5 && ${id('terminal-font-size')}?.value === '20'`);
