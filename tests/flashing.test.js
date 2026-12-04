@@ -604,6 +604,48 @@ test('closing and reopening a busy preview keeps its original watcher and all st
   assert.equal(h.get('fl-execution-title').textContent,'刷写与校验');
 });
 
+test('reopening the same board on a new serial connection rejects its old preview reply', async () => {
+  const h = harness();
+  const previous = {...board, connection_id:'previous-uart'};
+  h.api.open(previous);
+  h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/hardware').resolve({}); await drain();
+  h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+  h.get('fl-plan').click();
+  const oldPreview = h.take('/api/flash-plan');
+  h.get('fl-close').click();
+  h.api.open({...previous, connection_id:'replacement-uart'});
+  h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/hardware').resolve({}); await drain();
+
+  oldPreview.resolve({plan:{id:'previous-plan',writes:[{storage:'disk-a',partition:'rootfs',size:32}]}});
+  await drain();
+  assert.equal(h.get('flash-dialog').dataset.stage, 'setup');
+  assert.equal(h.get('fl-start').disabled, true);
+  assert.equal(h.requests.some(r => r.url === '/api/task-start'), false);
+});
+
+test('an image workspace can return consecutive revisions but cannot replace a newer image choice', async () => {
+  let applyRevision;
+  const h = harness(undefined, {openImageWorkspace: (current, choose) => {
+    assert.equal(current.id, artifact.id);
+    applyRevision = choose;
+  }});
+  await open(h);
+  h.get('fl-workspace').click();
+  const revision = {...artifact, id:'revised-image'};
+  applyRevision(revision);
+  const next = {...revision, id:'another-revision'};
+  applyRevision(next);
+  assert.equal(h.get('fl-artifact').value, next.id);
+
+  h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+  assert.throws(() => applyRevision({...next, id:'old-picker-result'}), /已变化/);
+  assert.equal(h.get('fl-artifact').value, artifact.id);
+});
+
 test('page refresh recovers preview by saved request ID and restores its original image and intent', async () => {
   const storage=new Map(),h=harness(storage);await open(h);h.get('fl-plan').click();
   const submitted=h.take('/api/flash-plan');submitted.reject(new Error('lost response'));await drain();

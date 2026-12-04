@@ -407,7 +407,6 @@
     });
     var board = null, capabilities = null, artifacts = [], plan = null, task = null;
     var flow = 'normal';
-    var openingView = null;
     var pageBoard = null, preparingBoard = false, downloadWiring = null;
     var downloadEpoch = 0;
     var fastFirmwareTables = new Set();
@@ -448,6 +447,21 @@
       if (typeof savedOptions.reset_after === 'boolean') writeOptions.reset_after = savedOptions.reset_after;
     }
     imageInputs.applyWrite(writeOptions.verify);
+    var workspaceLifecycle = global.DeckLabFlashEvidence.createWorkspaceLifecycle({
+      byId:$, translate:translate, pageHidden:function () { return !!document.hidden; },
+      view:function () {
+        return {board:board, page:pageBoard, flow:flow, task:task, sequence:sequence, workspace:workspaceSession,
+          busy:busy, preparing:preparingBoard, transferring:imageTransfer.active, uncertain:submissionUnknown,
+          hasPlan:!!plan, hasPreview:!!previewTask, hasPreparation:!!selectedPreparation(),
+          reviewingDownload:downloadReview.isOpen(), unresolvedDownload:downloadControl.unresolved};
+      },
+      setFlow:function (next) { flow = next; }, retained:retainedTask, streamPreparation:streamPreparation,
+      begin:beginWorkspace, recoverableDownload:function () { return downloadControl.recoverable; },
+      resumeDownload:downloadControl.resume, loadTarget:targetEntry.loadOpened,
+      image:function () { return artifacts.find(item => item.id === imageInputs.artifactId); },
+      firmware:function () { return artifacts.find(item => item.id === firmwareInputs.choice); },
+      ramImage:ramSource, chooseImage:addSource, openImageWorkspace:options.openImageWorkspace
+    });
     function rememberImage() { return imageSelection.remember(); }
     function selectedPreparation() { return imageSelection.selectedPreparation(); }
     function preparationSelected(artifactId) { return imageSelection.preparationSelected(artifactId); }
@@ -791,11 +805,7 @@
       imageInputs.applyWrite(undefined, writeOptions.reset_after);
       invalidatePlan();
     }
-    function canWatchUSB() {
-      return $('flash-dialog').open && !document.hidden && $('flash-dialog').dataset.stage === 'setup'
-        && !openingView && !busy && !preparingBoard && !imageTransfer.active && !submissionUnknown
-        && !downloadReview.isOpen() && !downloadControl.unresolved && !task && !plan && !previewTask;
-    }
+    function canWatchUSB() { return workspaceLifecycle.canWatchUSB(); }
     function discover(expectedTargetId) { return downloadTargets.discover(expectedTargetId); }
     function renderPlan(value) {
       if (value.reset_after) status('本次写入和所选校验成功后，将自动复位；复位请求不自动重发。');
@@ -999,44 +1009,20 @@
       if (!pageBoard) return board ? targetView.targetName(board) : '';
       return (pageBoard.label || pageBoard.key) + ' · SN ' + (pageBoard.serial || translate('序列号待识别'));
     }
-    function applyFlow(next) {
-      flow = next;
-      $('flash-dialog').dataset.flow = next;
-      $('fl-title').textContent = translate({ram:'内存启动',fast:'URL 极速刷机',normal:'刷机工作区'}[next]);
-      $('fl-image-title').textContent = next === 'ram' ? translate('启动镜像') : translate('待刷镜像');
-    }
-    async function open(selected, existing, detect, requestedFlow) {
-      var opening = {};
-      openingView = opening;
-      try { await openFlashDialog(selected, existing, detect, requestedFlow); }
-      finally { if (openingView === opening) openingView = null; }
-    }
-    async function openFlashDialog(selected, existing, detect, requestedFlow) {
-      if (imageTransfer.active || preparingBoard) { $('flash-dialog').show(); return; }
-      var identity = function (value) { return value && (value.target_id || value.serial || value.key); };
-      if (!existing && board && (!requestedFlow || requestedFlow === flow)
-          && (selected ? (identity(board) === identity(selected)
-          || !selected.target_id && board.serialIdentity && board.serialIdentity === identity(selected))
-          && (!selected.target_generation || !board.target_generation || selected.target_generation === board.target_generation) : !pageBoard)
-          && (!task || task.state !== 'completed' || retainedTask(task))
-          && (busy || task || plan || submissionUnknown || selectedPreparation())) {
-        $('flash-dialog').show(); return;
-      }
-      downloadTargets.prefer(selected?.target_id || '');
+    function applyFlow(next) { workspaceLifecycle.setFlow(next); }
+    function open(selected, existing, detect, requestedFlow) { return workspaceLifecycle.open(selected, existing, detect, requestedFlow); }
+    function beginWorkspace(selected, page, preserveDownload, nextFlow) {
+      downloadTargets.prefer(selected.target_id || '');
       workspaceSession = {};
       downloadPreparation.reset(true);
       downloadReview.close();
-      applyFlow(requestedFlow || (existing && existing.kind === 'ram-boot' ? 'ram'
-        : existing && (existing.flash?.operation === 'stream' || streamPreparation(existing)) ? 'fast' : 'normal'));
+      applyFlow(nextFlow);
       packageSource.clear();
       rememberImage();
       imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
-      // Copy so task-scope restoration never mutates the caller's device row.
-      board = Object.assign({}, selected || {}); selected = board; var seq = ++sequence; taskObservation.stopPolling();
-      if (selected.target_id) selected.discoveryGeneration = selected.target_generation || selected.generation;
-      if (!selected.key || selected.target_id || identity(pageBoard) !== identity(selected)
-          || pageBoard.connection_id !== selected.connection_id) downloadControl.reset();
-      pageBoard = selected.key && !selected.target_id ? Object.assign({}, selected) : null;
+      board = selected; var seq = ++sequence; taskObservation.stopPolling();
+      if (!preserveDownload) downloadControl.reset();
+      pageBoard = page;
       if (pageBoard) downloadControl.restore(pageBoard);
       $('flash-dialog').dataset.entry = pageBoard ? 'device' : 'home';
       $('fl-setup').insertBefore($('fl-connect'), $(pageBoard ? 'fl-image-section' : 'fl-fast'));
@@ -1059,28 +1045,11 @@
       setProgress('', 0, 0, false); renderBackups();
       downloadTargets.replace([]); renderTarget();
       updateControls(); $('flash-dialog').show(); status('正在读取刷机能力…');
-      if (downloadControl.recoverable) {
-        await downloadControl.resume();
-        if (downloadControl.recoverable || !same(selected, seq)) return;
-      }
-      await targetEntry.loadOpened(selected, seq, existing, detect);
+      return seq;
     }
     function setFirmware(firmware) { return imageSelection.setFirmware(firmware); }
     function firmwarePickScope() { return imageSelection.firmwarePickScope(); }
-    function openWorkspace(empty) {
-      if (!options.openImageWorkspace) return;
-      var selected=board,seq=sequence,firmware=artifacts.find(function(item){return item.id===firmwareInputs.choice;});
-      var session=workspaceSession, entry=pageBoard, currentTask=task?.id;
-      options.openImageWorkspace(empty ? null : artifacts.find(function(item){return item.id===imageInputs.artifactId;}),function(artifact){
-        // Importing selects a host-side image. USB discovery can replace the
-        // provisional target while the same workspace is waiting for its board.
-        var sameWorkspace = $('flash-dialog').open && workspaceSession === session && pageBoard === entry
-          && task?.id === currentTask && (entry || !selected?.target_id || selected.target_id === board?.target_id);
-        if (!(empty ? sameWorkspace : same(selected,seq))) throw new Error(translate('板卡已变化，请从已下载重新选择镜像。'));
-        if (flow === 'ram' && !ramSource(artifact)) throw new Error(translate('请选择一个原始系统镜像包（tar.gz、tgz、tar 或 zip）。'));
-        if (firmware) artifact.firmware=firmware; addSource(artifact);
-      }, {archiveOnly:flow === 'ram'});
-    }
+    function openWorkspace(empty) { workspaceLifecycle.openImageWorkspace(empty); }
     function closeDownloadConfirmation() {
       downloadEpoch++;
       downloadReview.close();
