@@ -8,21 +8,14 @@ if sys.platform != 'win32':
 
 from pathlib import Path
 
+from decklab_core.station_defaults import apply_packaged_defaults
+
 ROOT = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent
 os.environ.setdefault('DECKLAB_BASE', str(ROOT / 'data'))
 os.environ.setdefault('DECKLAB_STATIC', str(getattr(sys, '_MEIPASS', ROOT)))
 
-# Private installers may supply URL defaults as packaged data, separate from
-# saved user settings. Load before the application snapshots its environment.
-station_defaults = Path(os.environ['DECKLAB_STATIC']) / 'station-defaults.json'
-if station_defaults.is_file():
-    import json
-
-    with station_defaults.open(encoding='utf-8-sig') as source:
-        defaults = json.load(source)
-    for name in ('DECKLAB_DEVICE_AGENT_URL', 'DECKLAB_IMAGE_INTERNAL_BROWSE'):
-        if name in defaults:
-            os.environ.setdefault(name, defaults[name])
+# The service supervisor also uses these defaults before config is imported.
+apply_packaged_defaults()
 
 # Demo chooses isolated storage before application configuration is imported.
 if len(sys.argv) > 1 and sys.argv[1] == 'demo':

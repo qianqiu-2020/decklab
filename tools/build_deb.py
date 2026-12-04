@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from decklab_core import __version__
 from decklab_core.fleet_defaults import write_packaged_center
 from decklab_core.legacy_components import stage_legacy_components
+from decklab_core.station_defaults import write_packaged_defaults
 from decklab_core.updates import write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
@@ -222,13 +223,15 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
           visual_cases=None, visual_fixtures=None, device_agent_docker_group=False, nexus_update_base=None,
           nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None, legacy_components=None,
-          terminal_worker=None):
+          terminal_worker=None, station_defaults=None):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
     if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None) and not nexus_update_base:
         raise ValueError('Organization tools, test cases, media and private CA require an internal release channel')
     if (fleet_center_url or fleet_center_ca) and not nexus_update_base:
         raise ValueError('Packaged fleet center defaults require an internal release channel')
+    if station_defaults is not None and not nexus_update_base:
+        raise ValueError('Packaged station defaults require an internal release channel')
     if runtime is None:
         architecture = {'x86_64': 'amd64', 'aarch64': 'arm64',
                         'riscv64': 'riscv64'}.get(platform.machine())
@@ -293,6 +296,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         gateway_inventory = json.loads((gateway_notices / 'inventory.json').read_text(encoding='utf-8'))
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
+        write_packaged_defaults(update_dir, station_defaults)
         stage_legacy_components(update_dir, edition, legacy_components)
         titanx_as_addon = bool(titanx_tools and separate_desktop)
         titanx_stage = Path(folder) / 'titanx' if titanx_as_addon else stage
@@ -519,6 +523,7 @@ if __name__ == '__main__':
     parser.add_argument('--nexus-update-ca', type=Path, help='PEM CA for the packaged private Nexus update directory')
     parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
     parser.add_argument('--fleet-center-ca', type=Path, help='additional PEM CA for that HTTPS center only')
+    parser.add_argument('--station-defaults', type=Path, help='organization model and image URLs for an internal release')
     parser.add_argument('--device-agent-docker-group', action='store_true',
                         help='grant the Agent runner access to an existing Docker group on a private station')
     args = parser.parse_args()
@@ -533,4 +538,4 @@ if __name__ == '__main__':
                 nexus_update_base=args.nexus_update_base, nexus_update_ca=args.nexus_update_ca,
                 separate_desktop=args.separate_desktop, fleet_center_url=args.fleet_center_url,
                 fleet_center_ca=args.fleet_center_ca, legacy_components=args.legacy_components,
-                terminal_worker=args.terminal_worker))
+                terminal_worker=args.terminal_worker, station_defaults=args.station_defaults))

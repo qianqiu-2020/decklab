@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE, image_archive_id, image_inputs
 from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, read_legacy_components
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
+from decklab_core.station_defaults import FILENAME as STATION_DEFAULTS_FILE, check_packaged_defaults
 from decklab_core.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE, component_name,
                                   packaged_update_channel, version_key)
 from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, archive_manifest,
@@ -168,10 +169,12 @@ def inspect_edition(resources):
     if channel:
         deployment_center(resources, environ={})
         read_legacy_components(resources)
+        check_packaged_defaults(resources)
         if channel['nexus_ca'] != (resources / 'update-nexus-ca.pem').is_file():
             raise ValueError('Nexus trust configuration differs from the installed files')
         return 'internal'
-    private_files = [resources / LEGACY_COMPONENTS_FILE, resources / FLEET_CENTER_FILE, resources / 'station-defaults.json', resources / 'station-docker-installer.txt']
+    private_files = [resources / LEGACY_COMPONENTS_FILE, resources / FLEET_CENTER_FILE,
+                     resources / STATION_DEFAULTS_FILE, resources / 'station-docker-installer.txt']
     private_files.extend((resources / 'visual-cases.json', resources / 'visual-fixtures'))
     if resources.name == '_internal':
         private_files.extend((resources.parent / 'lan-firewall.json', resources.parent / 'titanx'))

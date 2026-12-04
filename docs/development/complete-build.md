@@ -114,6 +114,8 @@ python3 tools/build_deb.py --runtime build/linux-mcp/amd64/runtime \
 
 内部构建可用 `--titanx-tools <已核对的工具目录>` 提供 Edge、case-cli 和摘要清单。完整包将它们和工位服务一同安装。加 `--separate-desktop` 时，轻量工位、桌面和 TitanX 各出一个 Debian 包。`decklab-titanx` 只依赖同版内部工位，控制机缺少打包的 ADB 时由该组件引入系统依赖。
 
+内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 只接受 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 两个无凭据 HTTPS 地址。图形助手和镜像商店均可使用随包默认值，已有用户设置及显式环境设置优先。
+
 独立交付 HTML、样式和浏览器脚本时，用已核对摘要的目标工位包作为兼容基线。将它解包到构建临时目录，将其中的 `usr/lib/decklab` 传给构建器。
 
 ```sh

@@ -225,31 +225,10 @@ try {
     if ($LegacyComponents) { $legacyArguments += (Resolve-Path -LiteralPath $LegacyComponents).Path }
     & $python -c 'import sys; from decklab_core.legacy_components import stage_legacy_components; stage_legacy_components(*sys.argv[1:])' @legacyArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid legacy component configuration.' }
-    $defaultsTarget = Join-Path $bundle '_internal\station-defaults.json'
-    if ($StationDefaults) {
-        $validateDefaults = @'
-import json, sys
-from pathlib import Path
-from decklab_core.device_agent import model_url
-from decklab_core.image_catalog import configured_sources
-
-config = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8-sig'))
-if not isinstance(config, dict) or not config or config.keys() - {
-    'DECKLAB_DEVICE_AGENT_URL', 'DECKLAB_IMAGE_INTERNAL_BROWSE'
-}:
-    raise SystemExit('Invalid station defaults keys')
-if 'DECKLAB_DEVICE_AGENT_URL' in config:
-    model_url(config['DECKLAB_DEVICE_AGENT_URL'])
-if 'DECKLAB_IMAGE_INTERNAL_BROWSE' in config:
-    if 'internal' not in configured_sources(config):
-        raise SystemExit('Missing organization image repository')
-'@
-        & $python -c $validateDefaults $StationDefaults
-        if ($LASTEXITCODE -ne 0) { throw 'Invalid private station defaults.' }
-        Copy-Item -LiteralPath $StationDefaults -Destination $defaultsTarget
-    } elseif (Test-Path -LiteralPath $defaultsTarget) {
-        Remove-Item -LiteralPath $defaultsTarget
-    }
+    $defaultsArguments = @((Split-Path -Parent $updateChannel))
+    if ($StationDefaults) { $defaultsArguments += $StationDefaults }
+    & $python -c 'import sys; from decklab_core.station_defaults import write_packaged_defaults; write_packaged_defaults(*sys.argv[1:])' @defaultsArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid private station defaults.' }
     $dockerInstallerTarget = Join-Path $bundle '_internal\station-docker-installer.txt'
     if ($StationDockerInstaller) {
         [IO.File]::WriteAllText($dockerInstallerTarget, $StationDockerInstaller, (New-Object Text.UTF8Encoding($false)))

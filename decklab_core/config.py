@@ -2,10 +2,13 @@ import os
 import re
 import sys
 
+from .station_defaults import apply_packaged_defaults
 from .web_settings import WebSettings, load_environment
 
 # Keep the launch environment and configuration anchor stable across restarts,
 # even when the Web configuration selects a different runtime data directory.
+if sys.platform != 'win32':
+    apply_packaged_defaults()
 LAUNCH_ENVIRONMENT = dict(os.environ)
 _launch_base = os.environ.get('DECKLAB_BASE', os.path.join(os.path.dirname(sys.executable), 'data')
                               if sys.platform == 'win32' else os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
