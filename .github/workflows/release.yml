@@ -43,9 +43,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$OFFLINE_RUN_ID" =~ ^[0-9]+$ ]]
-          station_sha=$(gh run view "$OFFLINE_RUN_ID" --json conclusion,headSha \
-            --jq 'select(.conclusion == "success") | .headSha')
-          test "$station_sha" = "$GITHUB_SHA"
+          workflow_id=$(gh api "repos/$GH_REPO/actions/workflows/ubuntu-offline-kit.yml" --jq .id)
+          gh api "repos/$GH_REPO/actions/runs/$OFFLINE_RUN_ID" \
+              | jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" \
+                '.workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and .event == "workflow_dispatch" and .conclusion == "success"' > /dev/null
           version=${GITHUB_REF_NAME#v}
           prefix="decklab-$version-ubuntu-jammy-amd64"
           staging=$(mktemp -d)
@@ -126,7 +127,7 @@ jobs:
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
           assets+=("decklab-web-assets_${version}_amd64.zip" "decklab-web-assets_${version}_amd64.json"
                    "decklab-${version}-web-windows-amd64.zip" "decklab-${version}-web-windows-amd64.json")
-          # Optional, already verified attachments staged by the accepted Linux build.
+          # Optional attachments prepared from the accepted Linux packages.
           offline="decklab-${version}-ubuntu-jammy-amd64"
           if [[ -e "$offline-offline.json" || -e "$offline-install.sh" || -e "$offline-apt.tar.gz" ]]; then
             hermes="decklab-${version}-hermes-linux-amd64.tar.gz"
