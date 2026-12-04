@@ -1,7 +1,7 @@
 // Keep related controllers on the asset paths supported by existing station Web servers.
 const companionModules = new Map([
   ['device-card.js', ['device-card/order.js']],
-  ['device-overview.js', ['device-overview/shortcuts.js']],
+  ['device-overview.js', ['device-overview/shortcuts.js', 'device-overview/workbench-actions.js']],
   ['desktop-ui.js', ['desktop-ui/input-tools.js', 'desktop-ui/live-view.js', 'desktop-ui/connection.js']],
   ['flash-evidence.js', [
     'flash-evidence/progress.js', 'flash-evidence/catalogue.js', 'flash-evidence/stream-source.js',

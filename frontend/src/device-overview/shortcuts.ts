@@ -87,9 +87,10 @@
       catch (_) { notice = '浏览器未能保存快捷键'; draw(); return; }
       bindings = next; recording = null; notice = '快捷键已保存'; draw();
     }
-    byId('b-shortcuts').addEventListener('click', () => {
+    function open() {
       bindings = load(); recording = null; notice = ''; draw(); dialog.showModal();
-    });
+    }
+    byId('b-shortcuts')?.addEventListener('click', open);
     global.addEventListener?.('storage', event => {
       if (event.key !== storageKey && event.key !== null) return;
       bindings = load(); recording = null;
@@ -124,6 +125,7 @@
       consume();
       if (!event.repeat) jump(direction, position);
     }, true);
+    return open;
   }
   Object.assign(global, {DeckLabDeviceShortcuts:{bind}});
 })(window);

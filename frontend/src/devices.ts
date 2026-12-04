@@ -148,7 +148,7 @@ const deckLabDevices = (function (global: Window) {
     };
     DeckLabDeviceOrder: {mount(grid: HTMLElement, directory: OrderDirectory): DeviceOrder};
     DeckLabBoardLinks: {bindUsbTopology(byId: ById, fetch: BrowserFetch, open: (key: string) => void): void};
-    DeckLabDeviceShortcuts: {bind(byId: ById, jump: Jump): void};
+    DeckLabDeviceShortcuts: {bind(byId: ById, jump: Jump): () => void};
   }
   const components = global as Window & Components;
   const orderStorageKey = 'decklab.device-order.v1';
@@ -642,7 +642,7 @@ const deckLabDevices = (function (global: Window) {
   }
 
   function bindShortcuts(byId: ById, jump: Jump) {
-    components.DeckLabDeviceShortcuts.bind(byId, jump);
+    return components.DeckLabDeviceShortcuts.bind(byId, jump);
   }
 
   const registered = {create, bindShortcuts, bindUsbTopology};

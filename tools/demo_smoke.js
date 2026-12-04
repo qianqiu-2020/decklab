@@ -286,6 +286,12 @@ async function until(check, description) {
     assert.deepEqual(errors, []);
     return;
   }
+  if (process.argv.includes('--workbench-actions-only')) {
+    await require('./browser_workbench_actions')({evaluate, rpc, until});
+    assert.deepEqual(errors, []);
+    console.log('Workbench launcher keyboard, share, locale and settings checks passed.');
+    return;
+  }
   if (process.argv.includes('--device-usage-only')) {
     await require('./browser_device_usage')({evaluate, rpc, until});
     assert.deepEqual(errors, []);

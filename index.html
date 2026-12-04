@@ -18,15 +18,12 @@
     <h1><button id="b-home" class="brand-home" type="button" aria-label="返回设备工作台" title="返回设备工作台"><img class="brand-logo" src="/static/decklab.svg" width="32" height="32" alt="">DeckLab</button></h1>
     <button id="decklab-version" type="button" class="mono" aria-label="检查 DeckLab 更新"
       title="检查 DeckLab 更新" aria-haspopup="dialog">版本未知</button>
-    <button id="b-image-store" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-building-store"/></svg>镜像商店</button>
-    <button type="button" class="menu-trigger" popovertarget="platform-menu" aria-controls="platform-menu"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-share"/></svg>全站分享</button>
+    <span id="workbench-actions" style="display:contents"></span>
     <div id="platform-menu" class="action-menu" popover aria-label="全站分享">
       <span id="web-share-platform-controls" style="display:contents"></span>
     </div>
-    <button id="b-shortcuts" type="button" aria-haspopup="dialog" aria-controls="device-shortcuts"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-keyboard"/></svg>快捷键</button>
-    <button id="b-settings" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-settings"/></svg>系统配置</button>
     <span id="device-agent-entry" style="display:contents"></span>
-    <select id="language-select" aria-label="Language / 语言" title="Language / 语言" data-language-select data-i18n-ignore><option value="zh-CN">中文</option><option value="en">English</option></select>
+    <span id="workbench-language" style="display:contents"></span>
     <span id="share-status" role="status"></span>
     <button class="conn" id="b-system-diagnostics" type="button" title="运行状态" aria-haspopup="dialog"><span class="dot" id="conn-dot"></span><span id="conn-txt">连接中…</span></button>
   </div>
@@ -204,17 +201,7 @@
 <dialog id="device-agent-replay" class="identity-association-dialog device-agent-replay" aria-labelledby="device-agent-replay-title"></dialog>
 <dialog id="adb-command-dialog" class="identity-association-dialog adb-command-dialog" aria-labelledby="adb-command-title"></dialog>
 <dialog id="usb-topology-dialog" class="board-tests-dialog usb-topology-dialog" aria-labelledby="usb-topology-title"></dialog>
-<dialog id="device-shortcuts" class="identity-association-dialog" aria-labelledby="shortcuts-title">
-  <div class="agent-share-head"><strong id="shortcuts-title">设备快捷键</strong><button id="shortcuts-close" type="button">关闭</button></div>
-  <p>按当前设备列表的顺序切换。点击组合键可重新录入，Delete 清除，Esc 取消。设置保存在当前浏览器。</p>
-  <div class="shortcut-fields">
-    <label for="shortcut-prev">上一台设备</label><button id="shortcut-prev" type="button"></button>
-    <label for="shortcut-next">下一台设备</label><button id="shortcut-next" type="button"></button>
-    <label for="shortcut-number">直达第 1–9 台设备</label>
-    <select id="shortcut-number"><option value="Alt+Shift">Alt + Shift + 1–9</option><option value="Alt">Alt + 1–9</option><option value="Ctrl+Alt">Ctrl + Alt + 1–9</option><option value="Ctrl+Shift">Ctrl + Shift + 1–9</option><option value="">关闭</option></select>
-  </div>
-  <div class="ft-actions"><span id="shortcuts-status" role="status"></span><button id="shortcuts-reset" type="button">恢复默认快捷键</button></div>
-</dialog>
+<dialog id="device-shortcuts" class="identity-association-dialog" aria-labelledby="shortcuts-title"></dialog>
 <dialog id="titanx-setup" class="board-tests-dialog" aria-labelledby="titanx-title"></dialog>
 <dialog id="board-tests-dialog" class="board-tests-dialog" aria-labelledby="board-tests-title">
     <section id="board-tests-visual" hidden>

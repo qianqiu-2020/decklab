@@ -523,7 +523,7 @@ const deckLabDevices = (function (global) {
         return components.DeckLabBoardLinks.bindUsbTopology(byId, fetch, openDevice);
     }
     function bindShortcuts(byId, jump) {
-        components.DeckLabDeviceShortcuts.bind(byId, jump);
+        return components.DeckLabDeviceShortcuts.bind(byId, jump);
     }
     const registered = { create, bindShortcuts, bindUsbTopology };
     Object.assign(global, { DeckLabDevices: registered });

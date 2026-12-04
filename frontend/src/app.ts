@@ -42,6 +42,7 @@
     DeckLabTerminalView: typeof deckLabTerminalView & typeof deckLabTerminalClipboard;
     DeckLabTerminalWorkspace: typeof deckLabTerminalWorkspace;
     DeckLabWebUpdate: typeof deckLabWebUpdate;
+    DeckLabWorkbenchActions: typeof deckLabWorkbenchActions;
     DeckLabFlashing?: typeof deckLabFlashing;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};
@@ -331,7 +332,6 @@
   });
   const imageStore = window.DeckLabImageStore && window.DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt,
     openTaskDetails: function (id) { diagnostics.task(null, id); }});
-  $('b-image-store').addEventListener('click', function () { if (imageStore) imageStore.open(); });
   const imageWorkspaces = window.DeckLabImageWorkspaces && window.DeckLabImageWorkspaces.create({byId:$,fetch:fetch,copyText:copyText,formatBytes:fmt});
   const flashing = window.DeckLabFlashing && window.DeckLabFlashing.create({
     byId: $, fetch: fetch, formatBytes: fmt, copyText: copyText,
@@ -474,8 +474,13 @@
     notifyAgent: function () { window.DeckLabDeviceAgent?.selectionChanged(); }
   });
 
-  window.DeckLabDevices.bindShortcuts($, function (direction, position) {
+  const openShortcuts = window.DeckLabDevices.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
+  });
+  window.DeckLabWorkbenchActions.mount({
+    openImages: () => imageStore?.open(),
+    openShortcuts,
+    openSettings: () => window.DeckLabSettings?.open?.()
   });
   pollDevices();
   setInterval(function () {

@@ -763,9 +763,6 @@ const deckLabSettings = (function (browser) {
             return;
         const previous = session;
         const epoch = ++generation;
-        const trigger = UI.byId('b-settings');
-        if (trigger)
-            trigger.disabled = true;
         opening = true;
         if (previous) {
             previous.busy = true;
@@ -799,13 +796,20 @@ const deckLabSettings = (function (browser) {
         }
         finally {
             opening = false;
-            if (trigger && epoch === generation)
-                trigger.disabled = false;
         }
     }
+    const openWorkbenchSettings = () => openSettings('web');
     const trigger = document && UI?.byId('b-settings');
-    trigger?.addEventListener('click', () => { void openSettings('web'); });
-    const registered = { validateBrowser, setActivationDetails(open) {
+    trigger?.addEventListener('click', async () => {
+        trigger.disabled = true;
+        try {
+            await openWorkbenchSettings();
+        }
+        finally {
+            trigger.disabled = false;
+        }
+    });
+    const registered = { open: openWorkbenchSettings, validateBrowser, setActivationDetails(open) {
             activationDetails = open;
         } };
     Object.assign(global, { DeckLabSettings: registered });

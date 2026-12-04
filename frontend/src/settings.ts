@@ -903,8 +903,6 @@ const deckLabSettings = (function (browser: Window) {
     if (opening || session?.busy) return;
     const previous = session;
     const epoch = ++generation;
-    const trigger = UI.byId('b-settings') as HTMLButtonElement;
-    if (trigger) trigger.disabled = true;
     opening = true;
     if (previous) { previous.busy = true; message(previous, '正在读取配置…'); }
     try {
@@ -927,13 +925,17 @@ const deckLabSettings = (function (browser: Window) {
       } else global.alert(errorText(error));
     } finally {
       opening = false;
-      if (trigger && epoch === generation) trigger.disabled = false;
     }
   }
 
-  const trigger = document && UI?.byId('b-settings');
-  trigger?.addEventListener('click', () => { void openSettings('web'); });
-  const registered = {validateBrowser, setActivationDetails(open: (target: NodeTarget) => void) {
+  const openWorkbenchSettings = () => openSettings('web');
+  const trigger = document && UI?.byId('b-settings') as HTMLButtonElement | null;
+  trigger?.addEventListener('click', async () => {
+    trigger.disabled = true;
+    try { await openWorkbenchSettings(); }
+    finally { trigger.disabled = false; }
+  });
+  const registered = {open:openWorkbenchSettings, validateBrowser, setActivationDetails(open: (target: NodeTarget) => void) {
     activationDetails = open;
   }};
   Object.assign(global, {DeckLabSettings:registered});
