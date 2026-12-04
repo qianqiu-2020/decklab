@@ -21,12 +21,13 @@
 
   function mountImageDelete({byId: $, format, begin, status}: Options) {
     const field = $('fl-delete-field'), tools = $('fl-image-tools');
-    const existing = $('fl-delete');
-    const trigger = $('fl-image-delete-trigger') || document.createElement('span');
-    if (existing) {
+    let trigger = $('fl-image-delete-trigger');
+    if (!trigger) {
+      const existing = $('fl-delete');
+      trigger = document.createElement('span');
       trigger.id = 'fl-image-delete-trigger';
       trigger.style.display = 'contents';
-      existing.before(trigger);
+      existing.parentNode?.insertBefore(trigger, existing);
       existing.remove();
     }
     // Already-installed Web shells can still contain the original confirmation.
@@ -41,7 +42,7 @@
       tools.hidden = !view.visible;
       field.hidden = !confirmation;
       render(h('button', {id:'fl-delete', type:'button', 'aria-controls':'fl-delete-field',
-        'aria-expanded':!!confirmation, hidden:!view.visible, disabled:locked(), onClick:ask},
+        'aria-expanded':String(!!confirmation), hidden:!view.visible, disabled:locked(), onClick:ask},
       translate('删除镜像缓存')), trigger);
       const artifact = confirmation?.artifact;
       render(artifact ? h(Fragment, null,

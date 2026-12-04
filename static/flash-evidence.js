@@ -2399,12 +2399,13 @@
     const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
     function mountImageDelete({ byId: $, format, begin, status }) {
         const field = $('fl-delete-field'), tools = $('fl-image-tools');
-        const existing = $('fl-delete');
-        const trigger = $('fl-image-delete-trigger') || document.createElement('span');
-        if (existing) {
+        let trigger = $('fl-image-delete-trigger');
+        if (!trigger) {
+            const existing = $('fl-delete');
+            trigger = document.createElement('span');
             trigger.id = 'fl-image-delete-trigger';
             trigger.style.display = 'contents';
-            existing.before(trigger);
+            existing.parentNode?.insertBefore(trigger, existing);
             existing.remove();
         }
         // Already-installed Web shells can still contain the original confirmation.
@@ -2418,7 +2419,7 @@
             tools.hidden = !view.visible;
             field.hidden = !confirmation;
             render(h('button', { id: 'fl-delete', type: 'button', 'aria-controls': 'fl-delete-field',
-                'aria-expanded': !!confirmation, hidden: !view.visible, disabled: locked(), onClick: ask }, translate('删除镜像缓存')), trigger);
+                'aria-expanded': String(!!confirmation), hidden: !view.visible, disabled: locked(), onClick: ask }, translate('删除镜像缓存')), trigger);
             const artifact = confirmation?.artifact;
             render(artifact ? h(Fragment, null, h('legend', null, translate('确认删除镜像')), h('p', { id: 'fl-delete-name', 'data-i18n-ignore': '', style: { overflowWrap: 'anywhere' } }, artifact.name + ' · ' + format(artifact.size) + ' · SHA-256 ' + artifact.sha256), h('p', null, translate('仅删除服务端保存的这份镜像，不影响开发板内容；任务占用中的镜像不能删除。')), h('button', { id: 'fl-delete-confirm', type: 'button', onClick: confirm }, translate('确认删除')), h('button', { id: 'fl-delete-cancel', type: 'button', onClick: () => { dismiss(); $('fl-delete').focus(); } }, translate('保留镜像'))) : null, field);
         }
