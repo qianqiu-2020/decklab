@@ -61,6 +61,7 @@ type terminalInputAudit struct {
 	writeShards bool
 	secret      [32]byte
 	mainLock    sync.Mutex
+	shardWrites terminalShardWrites
 }
 
 func newTerminalInputAudit(conn *sql.Conn, base string, writeShards bool) *terminalInputAudit {
@@ -75,22 +76,7 @@ func newTerminalInputAudit(conn *sql.Conn, base string, writeShards bool) *termi
 func (a *terminalInputAudit) close() {}
 
 func (a *terminalInputAudit) handle(ctx context.Context, req terminalInputAuditRequest) (terminalInputAuditReply, error) {
-	if !validRegistrySerial(req.Serial) || !utf8.ValidString(req.Serial) {
-		return terminalInputAuditReply{}, terminalAuditInvalid
-	}
-	switch req.Action {
-	case "prepare", "commands":
-		if req.AuditKey != "" || req.SID != "" || req.Actor != "" || len(req.Commands) != 0 {
-			return terminalInputAuditReply{}, terminalAuditInvalid
-		}
-	case "record":
-		if !terminalAuditLabel(req.SID, 256) || !terminalAuditLabel(req.Actor, 320) || len(req.Commands) > maxTerminalCommands {
-			return terminalInputAuditReply{}, terminalAuditInvalid
-		}
-	default:
-		return terminalInputAuditReply{}, terminalAuditInvalid
-	}
-	if req.Limit < 0 || req.Limit > 100 || req.Action != "commands" && req.Limit != 0 {
+	if !validTerminalAuditRequest(req) {
 		return terminalInputAuditReply{}, terminalAuditInvalid
 	}
 	switch req.Action {
@@ -106,6 +92,25 @@ func (a *terminalInputAudit) handle(ctx context.Context, req terminalInputAuditR
 		commands, err := a.commands(ctx, req.Serial, req.Limit)
 		return terminalInputAuditReply{Commands: &commands}, a.report(err)
 	}
+}
+
+func validTerminalAuditRequest(req terminalInputAuditRequest) bool {
+	if !validRegistrySerial(req.Serial) || !utf8.ValidString(req.Serial) {
+		return false
+	}
+	switch req.Action {
+	case "prepare", "commands":
+		if req.AuditKey != "" || req.SID != "" || req.Actor != "" || len(req.Commands) != 0 {
+			return false
+		}
+	case "record":
+		if !terminalAuditLabel(req.SID, 256) || !terminalAuditLabel(req.Actor, 320) || len(req.Commands) > maxTerminalCommands {
+			return false
+		}
+	default:
+		return false
+	}
+	return req.Limit >= 0 && req.Limit <= 100 && (req.Action == "commands" || req.Limit == 0)
 }
 
 func (a *terminalInputAudit) report(err error) error {
@@ -252,10 +257,6 @@ func (a *terminalInputAudit) prepare(ctx context.Context, serial string) (string
 }
 
 func (a *terminalInputAudit) record(ctx context.Context, req terminalInputAuditRequest) error {
-	actor := []rune(req.Actor)
-	if len(actor) > 80 {
-		req.Actor = string(actor[:80])
-	}
 	if !a.writeShards {
 		if req.AuditKey != "" {
 			return terminalAuditInvalid
@@ -265,32 +266,51 @@ func (a *terminalInputAudit) record(ctx context.Context, req terminalInputAuditR
 		return recordTerminalInput(ctx, a.main, req, "", false)
 	}
 	var key string
+	var err error
 	if req.AuditKey == "" {
-		var err error
 		key, err = a.ensureRoute(ctx, req.Serial)
-		if err != nil {
-			return err
-		}
 	} else {
-		var valid bool
-		key, valid = a.checkTicket(req.Serial, req.AuditKey)
-		if !valid {
-			return terminalAuditInvalid
-		}
-		// A verified serial rename moves the route. The already prepared
-		// input still belongs to that same immutable audit file.
-		a.mainLock.Lock()
-		var routed bool
-		err := a.main.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM terminal_audit_routes WHERE audit_key=?)", key).Scan(&routed)
-		a.mainLock.Unlock()
-		if err != nil {
-			return err
-		}
-		if !routed {
-			return terminalAuditBoard
+		key, err = a.establishedRecordKey(ctx, req)
+	}
+	if err != nil {
+		return err
+	}
+	if previous := a.shardWrites.previous(key); previous != nil {
+		select {
+		case <-previous:
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
-	db, err := a.files.open(ctx, key, "rw")
+	snapshot, err := a.files.check(key)
+	if err != nil {
+		return err
+	}
+	return a.recordShard(ctx, req, key, snapshot)
+}
+
+func (a *terminalInputAudit) establishedRecordKey(ctx context.Context, req terminalInputAuditRequest) (string, error) {
+	key, valid := a.checkTicket(req.Serial, req.AuditKey)
+	if !valid {
+		return "", terminalAuditInvalid
+	}
+	// A verified serial rename moves the route. The prepared input still
+	// belongs to the same immutable audit file.
+	a.mainLock.Lock()
+	defer a.mainLock.Unlock()
+	var routed bool
+	err := a.main.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM terminal_audit_routes WHERE audit_key=?)", key).Scan(&routed)
+	if err != nil {
+		return "", err
+	}
+	if !routed {
+		return "", terminalAuditBoard
+	}
+	return key, nil
+}
+
+func (a *terminalInputAudit) recordShard(ctx context.Context, req terminalInputAuditRequest, key string, snapshot terminalAuditFileSnapshot) error {
+	db, err := a.files.openChecked(ctx, key, "rw", snapshot)
 	if err != nil {
 		return err
 	}
@@ -312,6 +332,10 @@ func (a *terminalInputAudit) record(ctx context.Context, req terminalInputAuditR
 }
 
 func recordTerminalInput(ctx context.Context, conn *sql.Conn, req terminalInputAuditRequest, key string, shard bool) error {
+	actor := []rune(req.Actor)
+	if len(actor) > 80 {
+		req.Actor = string(actor[:80])
+	}
 	_, err := desktopTransaction(ctx, conn, func(tx *sql.Tx) (bool, error) {
 		now := desktopJournalTime()
 		serial := req.Serial

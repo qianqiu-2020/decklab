@@ -24,6 +24,7 @@ MAX_FLASH_OBSERVATION = 128 << 10
 MAX_FLASH_PROBE = 1 << 20
 MAX_IMAGE_TASK = 9 << 20
 MAX_REPLY = (20 << 20) + 1
+MAX_PARALLEL_AUDITS = 32
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
 
@@ -126,12 +127,16 @@ class NativeRegistryOwner:
             raise ValueError('production registry requires a guarded collector lock')
         self._file_identity = None
         self._original_identity = original_identity
-        self._proc = self._thread = None
+        self._proc = None
+        self._threads = ()
         self._closed = False
         self._sequence = 0
         self._lock = threading.RLock()
-        self._requests = queue.Queue(maxsize=1)
-        self._responses = queue.Queue(maxsize=1)
+        self._wire = threading.Condition()
+        self._requests = queue.SimpleQueue()
+        self._pending = {}
+        self._parallel_audit = False
+        self._audit_slots = threading.BoundedSemaphore(MAX_PARALLEL_AUDITS)
 
     def _station_held(self):
         file = self._station.file
@@ -176,9 +181,12 @@ class NativeRegistryOwner:
         except OSError:
             self._closed = True
             raise _unavailable() from None
-        self._thread = threading.Thread(target=self._exchange, name='native-registry-owner', daemon=True)
+        self._threads = tuple(threading.Thread(target=worker, args=(self._proc,), name=name, daemon=True)
+                              for worker, name in ((self._write_requests, 'native-registry-writer'),
+                                                   (self._read_replies, 'native-registry-reader')))
         try:
-            self._thread.start()
+            for thread in self._threads:
+                thread.start()
             operation = 'prepare' if production else 'attach'
             request = {'version': version, 'operation': operation, 'epoch': epoch,
                        'application_id': APPLICATION_ID, 'schema': self._schema, **handles}
@@ -195,6 +203,7 @@ class NativeRegistryOwner:
                                                       or reply['recovered'] < 0)):
                 self._abort()
             self.ready = reply
+            self._parallel_audit = production and self._schema == 17 and reply.get('terminal_audit_parallel') is True
         except BaseException:
             self.close()
             raise
@@ -262,68 +271,97 @@ class NativeRegistryOwner:
         except OSError:
             return False
 
-    def _kill(self):
+    @staticmethod
+    def _kill(proc):
         try:
-            self._proc.kill()
+            proc.kill()
         except ProcessLookupError:
             pass
 
+    def _stop_writes(self):
+        # The caller holds _wire. Only the first closer sends EOF.
+        if not self._closed:
+            self._closed = True
+            self._requests.put(None)
+            self._wire.notify_all()
+
     def close(self):
         with self._lock:
-            self._closed = True
-            if self._proc is None:
+            with self._wire:
+                self._stop_writes()
+                proc = self._proc
+            if proc is None:
                 return
+            if self._threads[0].ident is None:
+                proc.stdin.close()
             try:
-                self._requests.put_nowait(None)
-            except queue.Full:
-                self._kill()
-            try:
-                self._proc.wait(timeout=EXIT_TIMEOUT)
+                proc.wait(timeout=EXIT_TIMEOUT)
             except subprocess.TimeoutExpired:
-                self._kill()
-                self._proc.wait(timeout=EXIT_TIMEOUT)
-            if self._thread.ident is None:
-                self._proc.stdin.close()
-            else:
-                self._thread.join(timeout=EXIT_TIMEOUT)
-            self._proc.stdout.close()
-            self._proc = None
+                self._kill(proc)
+                proc.wait(timeout=EXIT_TIMEOUT)
+            for thread in self._threads:
+                if thread.ident is not None:
+                    thread.join(timeout=EXIT_TIMEOUT)
+            proc.stdout.close()
+            with self._wire:
+                self._proc = None
+
+    def _fail_channel(self):
+        with self._wire:
+            proc = self._proc if not self._closed else None
+            self._stop_writes()
+            for pending in self._pending.values():
+                pending.put(None)
+            self._pending.clear()
+        if proc is not None:
+            self._kill(proc)
 
     def _abort(self):
-        self._closed = True
-        self._kill()
+        self._fail_channel()
         raise _unavailable()
 
-    def _exchange(self):
-        proc = self._proc
+    def _write_requests(self, proc):
         try:
-            while (request := self._requests.get()) is not None:
-                frame, limit = request
+            while (frame := self._requests.get()) is not None:
                 proc.stdin.write(frame)
                 proc.stdin.flush()
-                reply = proc.stdout.readline(limit + 1)
-                if len(reply) > limit or not reply.endswith(b'\n'):
-                    raise ValueError('invalid native registry frame')
-                self._responses.put_nowait(reply)
-        except (OSError, ValueError, queue.Full):
-            try:
-                self._responses.put_nowait(None)
-            except queue.Full:
-                pass
+        except (OSError, ValueError):
+            self._fail_channel()
         finally:
             try:
                 proc.stdin.close()
             except OSError:
                 pass
 
-    def _dispatch(self, request, deadline):
+    def _read_replies(self, proc):
         try:
-            frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
-        except (TypeError, ValueError):
-            raise TaskError(_ERRORS[400], 400) from None
+            while True:
+                with self._wire:
+                    self._wire.wait_for(lambda: self._pending or self._closed)
+                    if not self._pending:
+                        return
+                    limit = MAX_REQUEST if 0 in self._pending else MAX_REPLY
+                raw = proc.stdout.readline(limit + 1)
+                if len(raw) > limit or not raw.endswith(b'\n'):
+                    raise ValueError('invalid native registry frame')
+                reply = json.loads(raw)
+                sequence = reply.get('sequence', 0) if isinstance(reply, dict) else None
+                if type(sequence) is not int:
+                    raise ValueError('invalid native registry reply sequence')
+                with self._wire:
+                    pending = self._pending.pop(sequence, None)
+                    if pending is None:
+                        raise ValueError('unexpected native registry reply sequence')
+                    pending.put(reply)
+        except (OSError, ValueError, RecursionError):
+            self._fail_channel()
+
+    def _dispatch(self, request, deadline):
+        attaching = request['operation'] in ('attach', 'prepare', 'activate')
         limit = {'board-state': (512 << 10) + MAX_REQUEST, 'board-identity': MAX_BOARD_STATE,
                  'board-case-library': MAX_BOARD_STATE, 'team-run': MAX_BOARD_STATE,
                  'terminal-journal': 192 << 10, 'terminal-audit': 192 << 10,
+                 'terminal-audit-record': 192 << 10,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
                  'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': (3 << 20),
                  'check-control-wiring': MAX_FLASH_PROBE,
@@ -331,23 +369,57 @@ class NativeRegistryOwner:
                  'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
                  'flash-preview': MAX_IMAGE_TASK, 'device-preferences': MAX_IMAGE_TASK
                  }.get(request['operation'], MAX_REQUEST)
-        if len(frame) > limit:
-            raise TaskError(_ERRORS[400], 400)
-        attaching = request['operation'] in ('attach', 'prepare', 'activate')
-        if not attaching:
-            self._sequence = request['sequence']
+        pending = queue.SimpleQueue()
+        with self._wire:
+            if self._closed or self._proc is None or time.monotonic() >= deadline:
+                raise _unavailable()
+            sequence = 0 if attaching else self._sequence + 1
+            if not attaching:
+                request = dict(request, sequence=sequence)
+            try:
+                frame = json.dumps(request, ensure_ascii=False, allow_nan=False).encode('utf-8') + b'\n'
+            except (TypeError, ValueError):
+                raise TaskError(_ERRORS[400], 400) from None
+            if len(frame) > limit:
+                raise TaskError(_ERRORS[400], 400)
+            if not attaching:
+                self._sequence = sequence
+            self._pending[sequence] = pending
+            # At most one ordinary request and MAX_PARALLEL_AUDITS records can be outstanding.
+            self._requests.put(frame)
+            self._wire.notify()
         try:
-            self._requests.put_nowait((frame, MAX_REQUEST if attaching else MAX_REPLY))
-        except queue.Full:
+            reply = pending.get(timeout=max(0, deadline - time.monotonic()))
+        except queue.Empty:
             self._abort()
-        try:
-            raw = self._responses.get(timeout=max(0, deadline - time.monotonic()))
-            reply = json.loads(raw) if raw is not None else None
-        except (queue.Empty, ValueError, RecursionError):
-            reply = None
-        if not isinstance(reply, dict):
-            self._abort()
+        if reply is None:
+            raise _unavailable()
         return reply
+
+    def _reply_status(self, reply):
+        if (type(reply.get('version')) is not int or reply['version'] != VERSION
+                or type(reply.get('status')) is not int or not self._station_held() or not self._same_registry()):
+            self._abort()
+        return reply['status']
+
+    def _record_parallel_audit(self, fields):
+        deadline = time.monotonic() + TIMEOUT
+        if not self._audit_slots.acquire(timeout=TIMEOUT):
+            raise RegistryOutcomeUnknown(None, 'terminal-audit')
+        try:
+            if not self._station_held() or not self._same_registry():
+                self._abort()
+            reply = self._dispatch(dict(fields, version=VERSION, operation='terminal-audit-record'), deadline)
+            status = self._reply_status(reply)
+            if status in (400, 409, 429, 503):
+                raise _unavailable()
+            if status != 200:
+                self._abort()
+            return reply.get('terminal_audit')
+        except RegistryUnavailable:
+            raise RegistryOutcomeUnknown(None, 'terminal-audit') from None
+        finally:
+            self._audit_slots.release()
 
     def _call(self, operation, params, *, mutates=False, consume=None):
         deadline = time.monotonic() + TIMEOUT
@@ -358,16 +430,9 @@ class NativeRegistryOwner:
                 raise _unavailable()
             if not self._station_held() or not self._same_registry():
                 self._abort()
-            sequence = self._sequence + 1
             try:
-                reply = self._dispatch(dict(params, version=VERSION, sequence=sequence, operation=operation),
-                                       deadline)
-                if (type(reply.get('sequence')) is not int or reply['sequence'] != sequence
-                        or type(reply.get('version')) is not int or reply['version'] != VERSION
-                        or type(reply.get('status')) is not int or not self._station_held()
-                        or not self._same_registry()):
-                    self._abort()
-                status = reply['status']
+                reply = self._dispatch(dict(params, version=VERSION, operation=operation), deadline)
+                status = self._reply_status(reply)
                 if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-observation' and reply.get('detail') in _FLASH_OBSERVATION_ERRORS.get(status, ()):
@@ -776,8 +841,12 @@ class NativeRegistryOwner:
 
     def terminal_audit(self, action, **fields):
         self._require_board_runtime()
-        reply = self._call('terminal-audit', dict(fields, action=action),
-                           mutates=action in ('prepare', 'record')).get('terminal_audit')
+        fields = dict(fields, action=action)
+        if self._parallel_audit and action == 'record' and fields.get('sid') == 'serial' and fields.get('audit_key'):
+            reply = self._record_parallel_audit(fields)
+        else:
+            reply = self._call('terminal-audit', fields,
+                               mutates=action in ('prepare', 'record')).get('terminal_audit')
         if not isinstance(reply, dict):
             if action == 'record':
                 raise RegistryOutcomeUnknown(None, 'terminal-audit')

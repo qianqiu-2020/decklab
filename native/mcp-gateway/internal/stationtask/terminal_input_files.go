@@ -146,6 +146,10 @@ func (files terminalAuditFiles) open(ctx context.Context, key, mode string) (*sq
 	if err != nil {
 		return nil, err
 	}
+	return files.openChecked(ctx, key, mode, snapshot)
+}
+
+func (files terminalAuditFiles) openChecked(ctx context.Context, key, mode string, snapshot terminalAuditFileSnapshot) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", terminalAuditURI(snapshot.path, mode))
 	if err != nil {
 		return nil, err

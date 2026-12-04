@@ -233,6 +233,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 	}
 	serveCtx, serveInput := context.Background(), io.Reader(reader)
 	var confirmParent func() error
+	var interruptInput func()
 	guarded := attach.Version == guardedRegistryVersion
 	production := attach.Runtime == productionRuntime
 	if guarded {
@@ -244,6 +245,9 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		var stopWatch func()
 		serveCtx, serveInput, stopWatch = watchRegistryParent(parent, reader)
 		defer stopWatch()
+		if guardedInput, ok := serveInput.(io.Closer); ok {
+			interruptInput = func() { _ = guardedInput.Close() }
+		}
 		confirmParent = parent.confirm
 	} else {
 		parent, err := requireCollectorFence(base)
@@ -295,19 +299,20 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		return err
 	}
 	type acknowledgement struct {
-		Version       int    `json:"version"`
-		Epoch         string `json:"epoch"`
-		Status        string `json:"status"`
-		ApplicationID int    `json:"application_id"`
-		Schema        int    `json:"schema"`
-		SQLite        string `json:"sqlite"`
-		SQLiteSource  string `json:"sqlite_source_id"`
-		Runtime       string `json:"runtime,omitempty"`
-		Recovered     *int   `json:"recovered,omitempty"`
-		Guarded       bool   `json:"guarded,omitempty"`
+		Version               int    `json:"version"`
+		Epoch                 string `json:"epoch"`
+		Status                string `json:"status"`
+		ApplicationID         int    `json:"application_id"`
+		Schema                int    `json:"schema"`
+		SQLite                string `json:"sqlite"`
+		SQLiteSource          string `json:"sqlite_source_id"`
+		Runtime               string `json:"runtime,omitempty"`
+		Recovered             *int   `json:"recovered,omitempty"`
+		Guarded               bool   `json:"guarded,omitempty"`
+		TerminalAuditParallel bool   `json:"terminal_audit_parallel,omitempty"`
 	}
-	ready := acknowledgement{attach.Version, attach.Epoch, "ready", registryAppID, attach.Schema,
-		version, sourceID, attach.Runtime, nil, guarded}
+	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
+		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
 	if production {
 		prepared := ready
 		prepared.Status = "prepared"
@@ -354,6 +359,13 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		if err != nil {
 			return err
 		}
+	}
+	if production && attach.Schema == 17 && audit.PerBoard && interruptInput != nil {
+		audit.Parallel = &stationtask.TerminalAuditParallel{
+			Confirm:   func() error { return confirmRegistryAttachment(path, before, confirmParent) },
+			Interrupt: interruptInput,
+		}
+		ready.TerminalAuditParallel = true
 	}
 	ready.Recovered = recovered
 	if err := json.NewEncoder(output).Encode(ready); err != nil {

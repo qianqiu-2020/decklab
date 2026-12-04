@@ -118,6 +118,7 @@ type boardRegistryHandlers struct {
 	usage           func(context.Context, boardUsageRequest) (boardUsageReply, error)
 	terminal        func(context.Context, terminalJournalRequest) (terminalJournalReply, error)
 	terminalAudit   func(context.Context, terminalInputAuditRequest) (terminalInputAuditReply, error)
+	parallelAudit   *parallelTerminalAudit
 	observeFlash    func(context.Context, flashObservationRequest) (flashObservationReply, error)
 	probeFlash      func(context.Context, flashProbeRequest) (flashProbeReply, error)
 	eepromFlash     func(context.Context, flashPrepareRequest) (flashPrepareReply, error)
@@ -164,6 +165,7 @@ func ServeStationRegistry(ctx context.Context, input io.Reader, output io.Writer
 type TerminalAuditConfig struct {
 	Directory string
 	PerBoard  bool
+	Parallel  *TerminalAuditParallel
 }
 
 func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, conn *sql.Conn,
@@ -283,6 +285,9 @@ func serveTaskRegistry(ctx context.Context, input io.Reader, output io.Writer, c
 			audit := newTerminalInputAudit(conn, config[0].Directory, config[0].PerBoard)
 			defer audit.close()
 			board.terminalAudit = audit.handle
+			if guard := config[0].Parallel; config[0].PerBoard && guard != nil && guard.Confirm != nil && guard.Interrupt != nil {
+				board.parallelAudit = &parallelTerminalAudit{guard: *guard, writes: &audit.shardWrites, admit: audit.admitRecord}
+			}
 		}
 	}
 	if desktopEnabled && boardEnabled {
@@ -391,10 +396,32 @@ func serveRegistryWithDesktop(ctx context.Context, input io.Reader, output io.Wr
 func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Writer,
 	query func(context.Context, ReceiptQuery) ReceiptReply,
 	mutate func(context.Context, QueueRequest) (bool, error), desktop *desktopRegistryHandlers,
-	board *boardRegistryHandlers, recoverOperation func(context.Context, manualRecoveryRequest) (bool, error)) error {
+	board *boardRegistryHandlers, recoverOperation func(context.Context, manualRecoveryRequest) (bool, error)) (result error) {
 	frameLimit, bufferLimit := MaxRegistryRequestBytes, MaxRegistryRequestBytes
+	writeReply := func(reply registryReply) error { return writeRegistryReply(output, reply) }
+	var dispatch *registryAuditDispatch
 	if board != nil {
 		frameLimit, bufferLimit = maxImageTaskRequestBytes, maxFlashProbeRequestBytes
+		if board.parallelAudit != nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			dispatch = &registryAuditDispatch{ctx: ctx, cancel: cancel, output: output, audit: board.parallelAudit,
+				slots: make(chan struct{}, maxParallelTerminalAudits)}
+			writeReply = dispatch.write
+			defer func() {
+				if result != nil {
+					cancel()
+				}
+				// Clean stdin EOF drains accepted records. Fatal framing or a
+				// lost parent cancels them before releasing the registry.
+				dispatch.pending.Wait()
+				if result == nil && ctx.Err() != nil {
+					result = ctx.Err()
+				}
+				cancel()
+				result = errors.Join(result, dispatch.failure)
+			}()
+		}
 	}
 	reader := bufio.NewReaderSize(input, bufferLimit)
 	var previous uint64
@@ -423,7 +450,7 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 				requestLimit = MaxBoardRegistryRequestBytes
 			case "flash-observation":
 				requestLimit = maxFlashObservationRequestBytes
-			case "terminal-audit", "terminal-journal":
+			case "terminal-audit", terminalAuditRecordOperation, "terminal-journal":
 				requestLimit = maxTerminalAuditRequestBytes
 			case "check-control-wiring":
 				requestLimit = maxControlWiringRequestBytes
@@ -435,13 +462,19 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			return errRegistryFrame
 		}
 		previous = header.Sequence
+		if header.Operation == terminalAuditRecordOperation && dispatch != nil {
+			if err := dispatch.start(header, line); err != nil {
+				return err
+			}
+			continue
+		}
 		requestCtx, cancel := context.WithTimeout(ctx, registryRequestTimeout)
 		reply, err := handleRegistryRequest(requestCtx, header, line, query, mutate, desktop, board, recoverOperation)
 		cancel()
 		if err != nil {
 			return err
 		}
-		if err := writeRegistryReply(output, reply); err != nil {
+		if err := writeReply(reply); err != nil {
 			return err
 		}
 	}

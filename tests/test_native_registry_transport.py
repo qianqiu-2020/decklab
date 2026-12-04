@@ -1,0 +1,161 @@
+"""Exercise the Python registry pipe against a controlled child process."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from textwrap import dedent
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from decklab_core.native_registry_owner import NativeRegistryOwner
+from decklab_core.tasks import RegistryOutcomeUnknown
+
+
+PEER = '''
+import json
+import sys
+
+
+def read():
+    return json.loads(sys.stdin.buffer.readline())
+
+
+def write(message):
+    print(json.dumps(message), flush=True)
+
+
+def reply(request, **fields):
+    write(dict(version=1, status=200, sequence=request['sequence'], **fields))
+
+
+request = read()
+assert request['operation'] == 'prepare'
+metadata = {name: request[name] for name in ('version', 'epoch', 'application_id', 'schema', 'runtime')}
+metadata.update(guarded=True, sqlite='fixture', sqlite_source_id='fixture')
+write(dict(metadata, status='prepared'))
+assert read() == dict(version=metadata['version'], operation='activate', epoch=metadata['epoch'])
+if sys.argv[1] == 'parallel':
+    metadata['terminal_audit_parallel'] = True
+write(dict(metadata, status='ready', recovered=0))
+'''
+
+
+class NativeRegistryTransportTests(unittest.TestCase):
+    @contextmanager
+    def owner(self, program, *, parallel=True, schema=17, clean_exit=True):
+        with tempfile.TemporaryDirectory(prefix='decklab-registry-pipe-') as directory:
+            root = Path(directory)
+            (root / 'registry.sqlite3').touch()
+            station = SimpleNamespace(path=root / 'collector.lock', file=None, native_attachment=True)
+            owner = NativeRegistryOwner(sys.executable, station, schema, runtime='production')
+            with subprocess.Popen([sys.executable, '-B', '-u', '-c', PEER + dedent(program),
+                                   'parallel' if parallel else 'legacy'], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE) as peer:
+                guard = Mock()
+                guard.start_worker.return_value = (peer, {})
+                try:
+                    with patch.object(owner, '_guard_adapter', return_value=guard), \
+                            patch.object(owner, '_station_held', return_value=True), owner:
+                        owner.claim_task_runtime()
+                        yield owner
+                    if clean_exit:
+                        self.assertEqual(peer.returncode, 0)
+                finally:
+                    if peer.poll() is None:
+                        peer.kill()
+
+    @staticmethod
+    def record(owner, serial, sid='serial', ticket='fixture-ticket'):
+        return owner.terminal_audit('record', serial=serial, sid=sid, actor='test',
+                                    commands=['id'], audit_key=ticket)
+
+    def test_audits_and_ordinary_request_receive_their_replies_out_of_order(self):
+        program = '''
+            audit = []
+            for sequence in range(1, 4):
+                request = read()
+                assert request['sequence'] == sequence
+                if request['operation'] == 'terminal-audit-record':
+                    assert request['sid'] == 'serial' and request['audit_key'] == 'fixture-ticket'
+                    audit.append(request)
+                else:
+                    assert request['operation'] == 'terminal-audit' and request['action'] == 'prepare'
+                    ordinary = request
+            early, late = audit
+            reply(late, terminal_audit={'audit_key': late['serial']})
+            reply(ordinary, terminal_audit={'audit_key': late['serial']})
+            release = read()
+            assert release['sequence'] == 4 and release['action'] == 'commands'
+            reply(early, terminal_audit={'audit_key': early['serial']})
+            reply(release, terminal_audit={'audit_key': '', 'commands': []})
+            assert sys.stdin.buffer.read() == b''
+        '''
+        with ThreadPoolExecutor(max_workers=2) as threads, self.owner(program) as owner:
+            pending = {serial: threads.submit(self.record, owner, serial) for serial in ('BOARD-A', 'BOARD-B')}
+            late = owner.terminal_audit('prepare', serial='BOARD-C')['audit_key']
+            early = next(serial for serial in pending if serial != late)
+            self.assertEqual(pending[late].result(timeout=5), {'audit_key': late})
+            self.assertFalse(pending[early].done())
+            self.assertEqual(owner.terminal_audit('commands', serial='BOARD-C', limit=1),
+                             {'audit_key': '', 'commands': []})
+            self.assertEqual(pending[early].result(timeout=5), {'audit_key': early})
+
+    def test_incompatible_records_keep_legacy_operation(self):
+        program = '''
+            request = read()
+            assert request['sequence'] == 1 and request['action'] == 'record'
+            assert request['operation'] == 'terminal-audit'
+            reply(request, terminal_audit={'audit_key': ''})
+            assert sys.stdin.buffer.read() == b''
+        '''
+        cases = ((17, False, 'serial', 'fixture-ticket'), (16, True, 'serial', 'fixture-ticket'),
+                 (17, True, 'adb', 'fixture-ticket'), (17, True, 'ssh', 'fixture-ticket'),
+                 (17, True, 'serial', ''))
+        for schema, parallel, sid, ticket in cases:
+            with self.subTest(schema=schema, parallel=parallel, sid=sid, ticket=bool(ticket)), \
+                    self.owner(program, parallel=parallel, schema=schema) as owner:
+                self.assertEqual(self.record(owner, 'BOARD-A', sid, ticket), {'audit_key': ''})
+
+    def test_bad_or_lost_reply_fails_all_pending_audits_without_replay(self):
+        program = '''
+            for sequence in (1, 2):
+                request = read()
+                assert request['sequence'] == sequence and request['operation'] == 'terminal-audit-record'
+        '''
+        for bad_reply in ('print("not-json", flush=True)\n', ''):
+            with self.subTest(malformed=bool(bad_reply)), ThreadPoolExecutor(max_workers=2) as threads, \
+                    self.owner(dedent(program) + bad_reply, clean_exit=False) as owner:
+                pending = [threads.submit(self.record, owner, serial) for serial in ('BOARD-A', 'BOARD-B')]
+                for future in pending:
+                    with self.assertRaises(RegistryOutcomeUnknown) as failure:
+                        future.result(timeout=5)
+                    self.assertEqual(failure.exception.operation, 'terminal-audit')
+                self.assertFalse(owner.available())
+                with self.assertRaises(RegistryOutcomeUnknown):
+                    self.record(owner, 'BOARD-A')
+                self.assertEqual(owner._sequence, 2)
+
+    def test_close_accepts_audit_reply_sent_after_request_pipe_eof(self):
+        program = '''
+            audit = None
+            ordinary = None
+            for _ in range(2):
+                request = read()
+                if request['operation'] == 'terminal-audit-record':
+                    audit = request
+                else:
+                    assert request['operation'] == 'terminal-audit' and request['action'] == 'prepare'
+                    ordinary = request
+            assert audit and ordinary
+            reply(ordinary, terminal_audit={'audit_key': 'fixture-ticket'})
+            assert sys.stdin.buffer.read() == b''
+            reply(audit, terminal_audit={'audit_key': ''})
+        '''
+        with ThreadPoolExecutor(max_workers=1) as threads, self.owner(program) as owner:
+            audit = threads.submit(self.record, owner, 'BOARD-A')
+            owner.terminal_audit('prepare', serial='BOARD-B')
+            owner.close()
+            self.assertEqual(audit.result(timeout=5), {'audit_key': ''})
