@@ -27,6 +27,8 @@ DECKLAB_HTTPS_PORT=8444
 
 网关保留客户端的 Host 和 Origin，终端流直接转发，并向工位传递桌面 WebSocket 升级。浏览器和网关分别验证自己连接的一段证书。代理请求带有固定的转发标头，工位继续只允许通过本机直连打开安装器。
 
+直连 Nginx 示例和 Ingress 清单关闭该工位的访问日志，避免记录签名分享路径。网关错误日志、WAF 和其他审计层可能仍会记录完整请求。启用分享前，用一次性链接分别验证打开和上游不可达两种情况，确认这些日志未保留签名路径、令牌或认证头。
+
 ### 复用已经部署的 Kubernetes 入口
 
 已有 ingress-nginx 的组织可以用[工位路由模板](../../packaging/kubernetes/station-https/ingress-nginx.yaml.example)连到集群之外的工位。每台工位使用自己的域名、Service、EndpointSlice 和上游 CA 引用。入口证书可沿用组织网关已有的同域证书。已有通配 DNS 时，按组织流程分配新的主机名即可，Ingress 仍须配置该主机名和证书。清单中的域名、地址、端口、命名空间、IngressClass 和 Secret 名称都要替换为实际值。[无 selector 的 Kubernetes Service](https://kubernetes.io/docs/concepts/services-networking/service/#services-without-selectors) · [Ingress 上游证书校验](https://kubernetes.github.io/ingress-nginx/user-guide/nginx-configuration/annotations/#backend-certificate-authentication)

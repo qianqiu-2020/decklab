@@ -8,6 +8,7 @@ map $http_upgrade $decklab_connection_upgrade {
 server {
     listen 443 ssl;
     server_name station.example.test;
+    access_log off;
     ssl_certificate /etc/nginx/tls/station-chain.pem;
     ssl_certificate_key /etc/nginx/tls/station-key.pem;
 

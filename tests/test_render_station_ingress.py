@@ -56,6 +56,7 @@ class StationIngressTests(unittest.TestCase):
             self.assertEqual(annotations['nginx.ingress.kubernetes.io/proxy-ssl-verify'], 'on')
             self.assertEqual(annotations['nginx.ingress.kubernetes.io/proxy-ssl-secret'], 'stations/station-one-upstream-ca')
             self.assertEqual(annotations['nginx.ingress.kubernetes.io/proxy-ssl-name'], 'station-node.example.test')
+            self.assertEqual(annotations['nginx.ingress.kubernetes.io/enable-access-log'], 'false')
             self.assertEqual(annotations['nginx.ingress.kubernetes.io/proxy-buffering'], 'off')
             self.assertEqual(annotations['nginx.ingress.kubernetes.io/proxy-request-buffering'], 'off')
             self.assertEqual(ingress['spec']['tls'], [{'hosts': ['station.example.test'], 'secretName': 'existing-ingress.secret'}])
@@ -67,6 +68,12 @@ class StationIngressTests(unittest.TestCase):
                 'public_origin': PUBLIC, 'browser_url': PUBLIC + '/', 'mcp_url': PUBLIC + '/mcp'})
             self.assertNotEqual(cli(output, **{'upstream-ip': '192.0.2.23'}).returncode, 0)
             self.assertEqual(json.loads((output / 'ingress.json').read_text()), manifest)
+
+    def test_static_gateways_disable_workstation_access_logs(self):
+        ingress = ROOT / 'packaging/kubernetes/station-https/ingress-nginx.yaml.example'
+        nginx = ROOT / 'packaging/nginx/station-https.conf.example'
+        self.assertIn('nginx.ingress.kubernetes.io/enable-access-log: "false"', ingress.read_text())
+        self.assertRegex(nginx.read_text(), r'server\s*\{[^}]*\baccess_log\s+off;')
 
     def test_prepare_service_has_no_routing_metadata_and_needs_no_dns_or_ca(self):
         with tempfile.TemporaryDirectory() as folder:

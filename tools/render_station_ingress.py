@@ -132,6 +132,7 @@ def render(options, ca):
         'proxy-ssl-verify': 'on',
         'proxy-ssl-verify-depth': '3',
         'ssl-redirect': 'true',
+        'enable-access-log': 'false',
         'proxy-buffering': 'off',
         'proxy-request-buffering': 'off',
         'proxy-read-timeout': '3700',
