@@ -1,31 +1,9 @@
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
 const deckLabFlashPlanPreview = (function (browser: Window) {
-  interface Draft {
-    mode?: string;
-    verify?: 'none' | 'if-supported' | 'required';
-    reset_after?: boolean;
-    loader_source?: string;
-    artifact_id?: string;
-    firmware_table?: string;
-    firmware_artifact_id?: string;
-    target_storage?: string;
-  }
-  interface Artifact {id: string; name: string; size?: number}
-  interface Plan extends Draft {
-    id?: string;
-    plan_id?: string;
-    target_id?: string;
-    target_generation?: string;
-    binding_revision?: number;
-    requires_prepare?: boolean;
-    ready?: boolean;
-    writes?: unknown[];
-    write_layout?: boolean;
-    confirm_after_prepare?: boolean;
-    components?: (Artifact | {id?: undefined})[];
-  }
-  interface Result extends Plan {plan?: Plan; inspection?: {storages?: unknown[]}}
-  interface PreviewProgress {phase?: string; done?: number; total?: number}
+  type Draft = FlashDraftReceipt;
+  type Artifact = FlashPlanArtifactReceipt;
+  type Plan = FlashPlanReceipt;
+  type Result = FlashPreviewReceipt;
   interface Target {
     key?: string;
     target_id?: string;
@@ -37,28 +15,7 @@ const deckLabFlashPlanPreview = (function (browser: Window) {
     serialIdentity?: string;
   }
   interface PreparedTarget {target_id: string; target_generation: string; serial: string}
-  interface Task {
-    id: string;
-    kind?: string;
-    state: string;
-    request_id?: string;
-    progress?: PreviewProgress;
-    error?: string;
-    flash_targets?: Target[];
-    flash?: {
-      bootrom_preview?: boolean;
-      request_id?: string;
-      request_serial?: string;
-      target_id?: string;
-      target_generation?: string;
-      prepared_target_generation?: string;
-      recovery_required?: boolean;
-      preview_intent?: Draft;
-      preview_source?: Artifact;
-      preview_firmware?: Artifact;
-      preview_progress?: PreviewProgress;
-    };
-  }
+  type Task = FlashTaskReceipt;
   interface Client {
     request<T extends object>(url: string, payload?: object): Promise<T>;
     watch(task: Task, scope: {key: string; serial: string; targetId?: string}, update: (current: Task) => void,
@@ -212,7 +169,7 @@ const deckLabFlashPlanPreview = (function (browser: Window) {
     enqueue(id: string): void;
     finish(): void;
     clearUnknown(): void;
-    showProgress(task: Task, progress: PreviewProgress | null, active: boolean): void;
+    showProgress(task: Task, progress: FlashPreviewProgressReceipt | null, active: boolean): void;
     restoreDraft(intent: Draft, source?: Artifact, companion?: Artifact): void;
     restorePlan(value: Plan & {id: string}, inspection?: Result['inspection']): void;
     needsDevicePreparation(value: Plan, mode?: string): boolean;

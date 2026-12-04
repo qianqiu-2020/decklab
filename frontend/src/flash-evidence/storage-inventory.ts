@@ -3,8 +3,8 @@ const deckLabFlashStorageInventory = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
-  interface Disk {id: string; size?: number; capacity_verified?: boolean}
-  interface Inventory {storages: Disk[]; boot_priority_editable?: boolean}
+  type Disk = FlashInspectionDiskReceipt;
+  type Inventory = FlashStorageInventoryReceipt;
   interface Attachment {id?: string; target_id?: string; target_generation?: string; generation?: string}
   interface Board extends Attachment {
     mode?: string;
@@ -28,21 +28,7 @@ const deckLabFlashStorageInventory = (function (browser: Window) {
     storage_inventory_supported?: boolean;
     storage_inventory_preferred?: boolean;
   }
-  interface Task {
-    id: string;
-    state: string;
-    progress?: {phase?: string};
-    result?: {target_generation?: string};
-    flash?: {
-      operation?: string;
-      native_priority?: string;
-      phase?: string;
-      write_result?: string;
-      selection_request?: object;
-      storage_inventory?: Inventory;
-      include_versions?: boolean;
-    };
-  }
+  type Task = FlashTaskReceipt;
   interface Reattached {target: Attachment; generation: string; capabilities: Capabilities | null}
   interface View {
     board: Board | null;

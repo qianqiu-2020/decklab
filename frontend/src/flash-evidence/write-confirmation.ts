@@ -9,31 +9,14 @@ const deckLabFlashWriteConfirmation = (function (browser: Window) {
     target_id?: string;
     target_generation?: string;
   }
-  interface Plan {
-    id?: string;
-    plan_id?: string;
-    ready?: boolean;
-    confirm_after_prepare?: boolean;
-    binding_revision?: number;
-    writes?: unknown[];
-  }
+  type Plan = FlashPlanReceipt;
   interface Catalogue extends Plan {
     skip_ec?: boolean;
     firmware_table?: string;
     firmware_artifact_id?: string;
-    verify?: string;
     requestedStorage?: string;
   }
-  interface Task {
-    id: string;
-    state: string;
-    request_id?: string;
-    flash?: {
-      request_id?: string;
-      layout_digest?: string;
-      inspection?: {layout_digest?: string};
-    };
-  }
+  type Task = FlashTaskReceipt;
   interface Selection {storage?: string; partition: string; artifact_id?: string}
   interface FirmwareIntent {skip_ec?: boolean; firmware_table?: string; firmware_artifact_id?: string}
   interface SelectionFields {
@@ -72,7 +55,7 @@ const deckLabFlashWriteConfirmation = (function (browser: Window) {
     selectionPlan: Plan | null;
     selectionRequestId: string;
     awaitingSelection: boolean;
-    inspection: {layout_digest?: string} | null;
+    inspection: FlashInspectionReceipt | null;
     catalogue: Catalogue | null;
     workspace: boolean;
     fullConfirmation: boolean;

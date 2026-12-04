@@ -3,14 +3,9 @@ const deckLabFlashWorkspaceControls = (function (browser: Window) {
   'use strict';
 
   interface PartitionTable {format: string; name?: string; selected?: boolean}
-  interface Plan extends FlashWorkspacePlan {catalogue?: PartitionTable[]; components?: {label: string}[]}
-  interface PreviewProgress extends FlashStageProgress {phase?: string; done?: number; total?: number}
-  interface Task extends FlashWorkspaceTaskView {
-    error?: string;
-    flash?: NonNullable<FlashWorkspaceTaskView['flash']> & {phase?: string; attempt_id?: string; nor_after?: object;
-      k1_nor_only?: boolean; confirmation_mode?: string; prepared_plan?: Plan;
-      storage_inventory?: {storages?: object[]}; preview_progress?: PreviewProgress};
-  }
+  type Plan = FlashPlanReceipt;
+  type PreviewProgress = FlashPreviewProgressReceipt;
+  type Task = FlashTaskReceipt;
   interface Board {
     serial?: string; target_id?: string; chip?: string; observingTask?: boolean;
     fastDraft?: {refreshing?: boolean}; fastManualDisks?: boolean; diskDetails?: object; diskInventory?: {storages: object[]};

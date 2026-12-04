@@ -7,7 +7,7 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
     key?: string; serial?: string; connection_id?: string; target_id?: string; target_generation?: string;
     generation?: string; discoveryGeneration?: string; serialIdentity?: string | null;
   }
-  interface Task {id: string; state: string; kind?: string; flash?: {operation?: string}}
+  type Task = FlashTaskReceipt;
   interface Artifact {id: string; name: string; firmware?: Artifact}
   interface View {
     board: Board | null; page: Board | null; flow: Flow; task: Task | null; sequence: number; workspace: object;

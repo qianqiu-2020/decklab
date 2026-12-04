@@ -9,10 +9,10 @@ const deckLabFlashPreviewSubmission = (function (browser: Window) {
     binding_revision?: number;
     reset_after_supported?: boolean;
   }
-  interface Plan {id?: string; ready?: boolean; requires_prepare?: boolean; confirm_after_prepare?: boolean}
-  interface Inspection {storages?: object[]}
-  interface Result extends Plan {plan?: Plan; inspection?: Inspection}
-  interface Task {id: string; flash?: {recovery_required?: boolean}}
+  type Plan = FlashPlanReceipt;
+  type Inspection = FlashInspectionReceipt;
+  type Result = FlashPreviewReceipt;
+  type Task = FlashTaskReceipt;
   interface Selection {storage: string; partition: string; artifact_id?: string}
   interface Firmware {skip_ec?: boolean; firmware_table?: string; firmware_artifact_id?: string; loader_source?: string}
   interface Fields {
