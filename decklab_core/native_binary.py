@@ -4,6 +4,12 @@ from pathlib import Path
 import sys
 
 
+def installation_root():
+    if getattr(sys, 'frozen', False):
+        return Path(sys.executable).parent
+    return Path(__file__).resolve().parents[1]
+
+
 def bundled_gateway(root=None):
     root = root if root is not None else Path(__file__).resolve().parents[1]
     roots = [Path(sys.executable).parent, root] if getattr(sys, 'frozen', False) else [root]

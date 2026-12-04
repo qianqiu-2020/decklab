@@ -80,6 +80,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/decklab/data | Out-Null
           Set-Content -Path dist/decklab/data/ui-language.txt -Value 'en' -Encoding ascii
+          Remove-Item Env:DECKLAB_REGISTRY_OWNER -ErrorAction SilentlyContinue
           $process = Start-Process -FilePath (Resolve-Path dist/decklab/decklab.exe) -ArgumentList '--no-browser','--port','18898' -PassThru
           try {
             $healthy = $false
@@ -93,6 +94,8 @@ jobs:
             }
             if ($healthy -and $response.version -ne (Get-Content -Raw dist/decklab/package-version.txt).Trim()) { throw 'Staged host version differs from the installer version.' }
             if (-not $healthy) { throw 'Staged host did not serve /healthz' }
+            $collector = Invoke-RestMethod http://127.0.0.1:18898/api/health -TimeoutSec 5
+            if ($collector.registry_owner -ne 'go') { throw 'Staged collector did not use the bundled Go registry.' }
             $response = Invoke-RestMethod http://127.0.0.1:18898/api/devices -TimeoutSec 5
             if ($response.PSObject.Properties.Name -notcontains 'devices') { throw 'Collector API unavailable' }
             $access = Invoke-RestMethod http://127.0.0.1:18898/api/access -TimeoutSec 5

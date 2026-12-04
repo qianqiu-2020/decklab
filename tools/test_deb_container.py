@@ -66,7 +66,7 @@ environment = dict(os.environ, DECKLAB_BASE=str(base), DECKLAB_STATIC='/usr/lib/
                    DECKLAB_SOCKET='/run/decklab/collector.sock', DECKLAB_BY_PATH=str(empty),
                    DECKLAB_AUTH_TOKEN='', DECKLAB_BIND='127.0.0.1', DECKLAB_PORT='18898',
                    HOME=account.pw_dir, PATH='/usr/sbin:/usr/bin:/sbin:/bin')
-for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'DECKLAB_MCP_PYTHON'):
+for name in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'DECKLAB_MCP_PYTHON', 'DECKLAB_REGISTRY_OWNER'):
     environment.pop(name, None)
 terminal_probe = r"""
 import sys
@@ -127,7 +127,10 @@ try:
     control = start('/usr/bin/decklab-control')
     ready()
     with urlopen('http://127.0.0.1:18898/api/health', timeout=3) as response:
-        first_pid = json.load(response)['pid']
+        first_health = json.load(response)
+    first_pid = first_health['pid']
+    metadata = json.loads(pathlib.Path('/usr/lib/decklab/installation.json').read_bytes())
+    assert first_health['registry_owner'] == metadata.get('registry_owner_default', 'python'), first_health
     installed_id = pathlib.Path('/usr/lib/decklab/.collector-build-id').read_bytes()
     stop(control)
     subprocess.run(['dpkg', '--force-confold', '-i', '/tmp/decklab.deb'], check=True)

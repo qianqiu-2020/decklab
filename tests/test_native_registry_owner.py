@@ -21,6 +21,42 @@ NATIVE_GATEWAY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
 APP = Path(__file__).resolve().parents[1]
 
 
+class StationRegistrySelectionTests(unittest.TestCase):
+    def test_installation_default_can_be_overridden_and_demo_stays_python(self):
+        from decklab_core.collector_runtime import station_lock
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            installation = root / 'installation.json'
+            with patch.dict(os.environ, clear=True), \
+                    patch('decklab_core.collector_runtime.installation_root', return_value=root):
+                self.assertFalse(station_lock(root).native_attachment)
+                installation.write_text('{"profile":"complete"}', encoding='utf-8')
+                self.assertFalse(station_lock(root).native_attachment)
+                installation.write_text('{"profile":"station","registry_owner_default":"go"}', encoding='utf-8')
+                self.assertTrue(station_lock(root).native_attachment)
+                self.assertFalse(station_lock(root, demo=True).native_attachment)
+                with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='python'):
+                    self.assertFalse(station_lock(root).native_attachment)
+                installation.write_text('null', encoding='utf-8')
+                with self.assertRaisesRegex(RuntimeError, 'installation metadata'):
+                    station_lock(root)
+
+    def test_go_package_with_missing_gateway_fails_before_opening_a_python_registry(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'installation.json').write_text('{"registry_owner_default":"go"}', encoding='utf-8')
+            with patch.dict(os.environ, clear=True), \
+                    patch('decklab_core.collector_runtime.installation_root', return_value=root), \
+                    patch('decklab_core.native_binary.bundled_gateway', return_value=None), station_lock(root) as guard:
+                with self.assertRaisesRegex(RuntimeError, 'requires the installed native gateway'):
+                    with station_registry(guard):
+                        self.fail('Go package continued with a missing gateway')
+            self.assertFalse((root / 'registry.sqlite3').exists())
+
+
 @unittest.skipUnless(NATIVE_GATEWAY, 'set the native gateway under test')
 class NativeRegistryOwnerTests(unittest.TestCase):
     def setUp(self):
@@ -142,7 +178,9 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             old.open_session('ssh' + 'c' * 24, serial, 'web', 'Old connection', '192.0.2.22')
         original = production_registry_identity(path)
         self.assertFalse((self.base / '.task-request-hmac.key').exists())
-        with patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), \
+        (self.base / 'installation.json').write_text('{"registry_owner_default":"go"}', encoding='utf-8')
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch('decklab_core.collector_runtime.installation_root', return_value=self.base), \
                 patch('decklab_core.native_binary.bundled_gateway', return_value=self.native):
             with station_lock(self.base) as guard, station_registry(guard) as (store, owner):
                 self.assertIsNone(store)

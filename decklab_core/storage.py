@@ -4,12 +4,12 @@ import json
 import os
 import re
 import sqlite3
-import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
+from .native_binary import installation_root
 from .schema import (TERMINAL_AUDIT_SCHEMA_VERSION, board_audit_bootstrapped, initialize,
                      uninitialized_registry)
 from .terminal_audit import TerminalAudit, record_command
@@ -127,8 +127,7 @@ class Store:
     @classmethod
     def for_collector(cls, path, *, installation=None):
         if installation is None:
-            installation = (Path(sys.executable).parent if getattr(sys, 'frozen', False)
-                            else Path(__file__).resolve().parents[1])
+            installation = installation_root()
         try:
             metadata = json.loads((Path(installation) / 'installation.json').read_text(encoding='utf-8-sig'))
         except (OSError, ValueError):

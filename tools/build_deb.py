@@ -388,6 +388,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             'version': version, 'titanx_worker': bool(titanx_tools and not titanx_as_addon),
             'terminal_engine': 'go' if worker_manifest is not None else 'node',
             **({'terminal_audit_default': 'per-board-fresh'} if complete else {}),
+            **({'registry_owner_default': 'go'} if complete and PACKAGE_STATION_REGISTRY else {}),
             'titanx_delivery': 'separate' if titanx_as_addon else 'embedded' if titanx_tools else 'none',
             'flash_executor': '/usr/libexec/decklab/decklab-flash' if flash_executor else '',
             'ram_loaders': '/usr/lib/decklab/flash-loaders/manifest.json' if flash_loaders else ''}, indent=2) + '\n')

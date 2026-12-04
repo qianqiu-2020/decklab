@@ -1,17 +1,33 @@
 """Start the hardware role with one registry owner and keep it through shutdown."""
 from contextlib import closing, contextmanager
+import json
 import os
 import stat
 import threading
 
 from .collector_lock import CollectorLock
+from .native_binary import installation_root
 from .storage import Store
 
 
+def _packaged_registry_owner():
+    try:
+        metadata = json.loads((installation_root() / 'installation.json').read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return 'python'
+    except (OSError, ValueError) as error:
+        raise RuntimeError('Cannot read DeckLab installation metadata; repair the installation') from error
+    if not isinstance(metadata, dict):
+        raise RuntimeError('Cannot read DeckLab installation metadata; repair the installation')
+    return metadata.get('registry_owner_default', 'python')
+
+
 def station_lock(base, *, demo=False):
-    owner = os.environ.get('DECKLAB_REGISTRY_OWNER', 'python')
+    owner = os.environ.get('DECKLAB_REGISTRY_OWNER')
+    if owner is None:
+        owner = 'python' if demo else _packaged_registry_owner()
     if owner not in ('python', 'go'):
-        raise ValueError('DECKLAB_REGISTRY_OWNER must be python or go')
+        raise ValueError('The station registry owner must be python or go')
     return CollectorLock(base, native_attachment=owner == 'go' and not demo)
 
 

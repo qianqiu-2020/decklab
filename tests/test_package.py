@@ -126,6 +126,7 @@ class PackageTests(unittest.TestCase):
                 info = json.loads((code / 'installation.json').read_text())
                 self.assertEqual((info['titanx_delivery'], info['titanx_worker']), (mode, embedded))
                 self.assertEqual(info['terminal_audit_default'], 'per-board-fresh')
+                self.assertEqual(info['registry_owner_default'], 'go')
                 self.assertEqual((code / '.collector-build-id').read_text().strip(),
                                  collector_build_id(fresh_board_audit=True, gateway_inventory=gateway_inventory(extracted)))
                 self.assertEqual((extracted / 'usr/libexec/decklab/titanx/edge').is_file(), embedded)
@@ -353,6 +354,7 @@ class PackageTests(unittest.TestCase):
             self.assertNotIn('nodejs', dependencies)
             metadata = json.loads((code / 'installation.json').read_text())
             self.assertNotIn('terminal_audit_default', metadata)
+            self.assertNotIn('registry_owner_default', metadata)
             self.assertFalse((code / 'decklab_core/terminal_worker.js').exists())
             self.assertFalse((code / 'decklab_core/terminal_snapshot.js').exists())
             self.assertTrue((code / 'terminal-worker/source.json').is_file())
