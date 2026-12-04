@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [1.19.125] - 2026-12-05
+
+### Fixed
+
+- 刷机准备期间，镜像缓存检查集中查询仍被任务引用的文件，避免反复扫描历史任务。
+- 读取镜像缓存引用或 USB 刷机设备超时时，仅本次查询报错。工位继续处理终端连接和其他任务。
+
 ## [1.19.124] - 2026-12-05
 
 ### Fixed
@@ -600,6 +607,7 @@
   while preserving horizontal scrolling for long lines.
 
 [Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.123...HEAD
+[1.19.125]: https://github.com/qianqiu-2020/decklab/compare/v1.19.124...v1.19.125
 [1.19.124]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.124
 [1.19.123]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.123
 [1.19.122]: https://github.com/qianqiu-2020/decklab/compare/v1.19.121...v1.19.122
