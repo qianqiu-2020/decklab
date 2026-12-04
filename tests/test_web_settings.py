@@ -13,9 +13,32 @@ import unittest
 from unittest import mock
 from types import SimpleNamespace
 
-from decklab_core.web_settings import WebSettings, SettingsError, REDACTED, DEFAULTS, load_environment
+from decklab_core.web_settings import WebSettings, SettingsError, REDACTED, DEFAULTS, _atomic, load_environment
 from decklab_core.control_server import ControlHandler
 from decklab_core.agent_grants import AgentGrantStore
+from decklab_core.hardware import HardwareBook
+
+
+SCOPED_HA = 'https://scoped.example.test'
+OTHER_SCOPED_HA = 'https://second-scoped.example.test'
+LEGACY_HA = 'https://legacy.example.test'
+SCOPE_TOKEN = 'fixture-controller-a-token'
+
+
+def ha_downgrade_fixture():
+    def slot(serial, controller):
+        return {'serial': serial, 'name': controller, 'area': 'fixture', 'allow_agent': False,
+                'entities': {'reset': f'button.{controller}_board_0_reset'}}
+
+    return {'version': 1, 'environment': {'BAUD': '9600'}, 'documents': {'hardware': {'home_assistant': {
+        SCOPED_HA: {'secret_token': 'fixture-disabled-legacy-token',
+                    'controller_tokens': {'controllera': SCOPE_TOKEN, 'controllerb': 'fixture-controller-b-token'},
+                    'slots': {'controllera/0': slot('TEST-A', 'controllera'),
+                              'controllerb/0': slot('TEST-B', 'controllerb'),
+                              'controllerd/0': slot('TEST-D', 'controllerd')}},
+        OTHER_SCOPED_HA: {'controller_tokens': {'controllere': 'fixture-unbound-controller-token'}, 'slots': {}},
+        LEGACY_HA: {'secret_token': 'fixture-legacy-token', 'slots': {'controllerc/0': slot('TEST-C', 'controllerc')}},
+    }}}}
 
 
 class SettingsTests(unittest.TestCase):
@@ -117,6 +140,77 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(private['environment']['PORT'], '9000')
         if os.name == 'posix':
             self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+
+    def test_scoped_ha_can_be_hidden_from_older_collectors_and_restored_after_an_old_settings_edit(self):
+        document = ha_downgrade_fixture()
+        self.save(document)
+        projected = json.loads(self.path.read_text())
+        hardware = projected['documents']['hardware']['home_assistant']
+        self.assertEqual(hardware[LEGACY_HA], document['documents']['hardware']['home_assistant'][LEGACY_HA])
+        self.assertEqual(len(hardware), 2)
+        placeholder = next(value for origin, value in hardware.items() if origin != LEGACY_HA)
+        self.assertEqual(set(placeholder), {'secret_token', 'slots'})
+        self.assertEqual(placeholder['slots'], {})
+        for secret in (SCOPE_TOKEN, 'fixture-controller-b-token', 'fixture-disabled-legacy-token',
+                       'fixture-unbound-controller-token'):
+            self.assertNotIn(secret, self.path.read_text())
+        if os.name == 'posix':
+            self.assertEqual(stat.S_IMODE(self.settings._ha_scope_path.stat().st_mode), 0o600)
+        projected['environment']['BAUD'] = '19200'
+        _atomic(self.path, json.dumps(projected).encode())
+        self.assertEqual(self.settings.read(), document | {'environment': {'BAUD': '19200'}})
+        public = self.settings.snapshot()['configuration']['documents']['hardware']
+        self.assertEqual(public['home_assistant'][SCOPED_HA]['controller_tokens'], REDACTED)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            load_environment(self.path)
+            self.assertEqual(HardwareBook.from_env().command('TEST-A', 'reset', 'web').token, SCOPE_TOKEN)
+        self.save({'version': 1, 'documents': {'hardware': {}}})
+        self.assertFalse(self.settings._ha_scope_path.exists())
+
+    def test_failed_settings_commit_keeps_the_previous_scoped_binding(self):
+        document = ha_downgrade_fixture()
+        self.save(document)
+        committed = self.path.read_bytes()
+        rotated = 'fixture-new-controller-a-token'
+        updated = deepcopy(document)
+        updated['documents']['hardware']['home_assistant'][SCOPED_HA]['controller_tokens']['controllera'] = rotated
+
+        def fail_main_file(path, data):
+            if path == self.path:
+                raise OSError('fixture replace failure')
+            _atomic(path, data)
+
+        with mock.patch('decklab_core.web_settings._atomic', side_effect=fail_main_file):
+            with self.assertRaisesRegex(OSError, 'replace failure'):
+                self.save(updated)
+        self.assertEqual(self.path.read_bytes(), committed)
+        self.assertEqual(self.settings.read(), document)
+        self.save(updated)
+        self.assertEqual(self.settings.read(), updated)
+        self.assertEqual(len(json.loads(self.settings._ha_scope_path.read_text())['scopes']), 2)
+
+    def test_scoped_ha_sidecar_must_match_the_committed_origin(self):
+        self.save(ha_downgrade_fixture())
+        sidecar = self.settings._ha_scope_path
+        uncommitted = json.loads(sidecar.read_text())
+        first = next(iter(uncommitted['scopes'].values()))
+        first['origin'] = 'https://other.example.test'
+        _atomic(sidecar, json.dumps(uncommitted).encode())
+        with self.assertRaisesRegex(SettingsError, '凭据与配置不匹配'):
+            self.settings.read()
+        sidecar.unlink()
+        with self.assertRaisesRegex(SettingsError, '凭据档案无法读取'):
+            self.settings.read()
+
+    def test_existing_inline_scoped_ha_migrates_only_when_settings_are_saved(self):
+        document = ha_downgrade_fixture()
+        _atomic(self.path, json.dumps(document).encode())
+        self.assertEqual(self.settings.read(), document)
+        self.assertFalse(self.settings._ha_scope_path.exists())
+        self.save(self.patch())
+        self.assertTrue(self.settings._ha_scope_path.exists())
+        self.assertEqual(self.settings.read(), document)
+        self.assertNotIn(SCOPE_TOKEN, self.path.read_text())
 
     def test_patch_and_explicit_empty_clear_are_distinct(self):
         self.save({'version': 1, 'environment': {'PORT': '9000'}, 'documents': {'profiles': {'profiles': {'one': {}}}}})

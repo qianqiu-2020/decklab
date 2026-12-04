@@ -1,11 +1,13 @@
 """Private, versioned Web configuration layered over the launch environment."""
 from copy import deepcopy
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
+import stat
 import sys
 import tempfile
 import threading
@@ -62,6 +64,8 @@ SHARED = {'BASE', 'SOCKET'}
 PATHS = {'BACKEND_CA', 'BACKEND_CERT', 'BACKEND_KEY', 'BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH', 'RESCUE_BIN',
          'AGENT_TOKENS_FILE', 'MCP_PYTHON', 'PROFILES', 'HARDWARE', 'FLASH', 'DESKTOP', 'FLASH_EXECUTOR', 'FLASH_LOADERS'}
 REDACTED = {'$redacted': True}
+_HA_SCOPE_REF = re.compile(r'decklab-local-ha-scope-v1-[0-9a-f]{32}')
+_HA_SCOPE_LIMIT = 2 * DOCUMENT_LIMITS['hardware'] + 128 * 1024
 _LOCK = threading.RLock()
 
 
@@ -92,6 +96,28 @@ def _bytes(document):
 def _revision_source(saved, document):
     return {'saved': saved, 'external_documents': {key: value for key, value in document['documents'].items()
                                                    if key not in saved.get('documents', {})}}
+
+
+def _ha_connections(record):
+    hardware = record.get('documents', {}).get('hardware', {})
+    connections = hardware.get('home_assistant', {}) if isinstance(hardware, dict) else {}
+    return connections if isinstance(connections, dict) else {}
+
+
+def _ha_scope_ref(record):
+    reference = None
+    for origin, connection in _ha_connections(record).items():
+        token = connection.get('secret_token') if isinstance(connection, dict) else None
+        if isinstance(token, str) and _HA_SCOPE_REF.fullmatch(token):
+            if reference or connection != {'secret_token': token, 'slots': {}}:
+                raise SettingsError('Home Assistant 兼容配置已变化，请恢复原控制器配置')
+            reference = (origin, token)
+    return reference
+
+
+def _inline_ha_scopes(record):
+    return {origin: connection for origin, connection in _ha_connections(record).items()
+            if isinstance(connection, dict) and 'controller_tokens' in connection}
 
 
 def _redact(value, key=''):
@@ -185,7 +211,11 @@ class WebSettings:
         self.path = Path(path)
         self.environment = dict(os.environ if environment is None else environment)
 
-    def read(self):
+    @property
+    def _ha_scope_path(self):
+        return self.path.with_name(self.path.name + '.ha-scopes')
+
+    def _read_saved(self):
         try:
             with self.path.open('rb') as source:
                 raw = source.read(2 * 1024 ** 2 + 1)
@@ -196,6 +226,91 @@ class WebSettings:
             record = {'version': 1, 'environment': {}, 'documents': {}}
         _shape(record)
         return record
+
+    def _read_ha_scopes(self):
+        try:
+            flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+            fd = os.open(self._ha_scope_path, flags)
+            with os.fdopen(fd, 'rb') as source:
+                info = os.fstat(source.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_size > _HA_SCOPE_LIMIT
+                        or os.name == 'posix' and info.st_mode & 0o077):
+                    raise ValueError()
+                raw = source.read(_HA_SCOPE_LIMIT + 1)
+                if len(raw) > _HA_SCOPE_LIMIT:
+                    raise ValueError()
+            value = load_object(raw)
+            if (set(value) != {'version', 'scopes'} or type(value['version']) is not int or value['version'] != 1
+                    or not isinstance(value['scopes'], dict)):
+                raise ValueError()
+            return value['scopes']
+        except (OSError, ValueError):
+            raise SettingsError('Home Assistant 控制器凭据档案无法读取，请恢复原配置') from None
+
+    def _ha_scope_row(self, reference):
+        origin, key = reference
+        row = self._read_ha_scopes().get(key)
+        if (not isinstance(row, dict) or row.get('origin') != origin or not isinstance(row.get('connections'), dict)
+                or origin not in row['connections'] or any(not isinstance(connection, dict)
+                    or 'controller_tokens' not in connection for connection in row['connections'].values())):
+            raise SettingsError('Home Assistant 控制器凭据与配置不匹配，请恢复原配置')
+        return row
+
+    def read(self):
+        for attempt in range(3):
+            record = self._read_saved()
+            reference = _ha_scope_ref(record)
+            if reference is None:
+                return record
+            try:
+                scoped = self._ha_scope_row(reference)['connections']
+            except SettingsError:
+                # The file lock serializes writers. Another writer can finish
+                # two revisions while a reader holds the older commit pointers.
+                if attempt == 2 or self._read_saved() == record:
+                    raise
+                continue
+            connections = _ha_connections(record)
+            del connections[reference[0]]
+            if connections.keys() & scoped.keys():
+                raise SettingsError('Home Assistant 接线在旧版上发生变更，请恢复原控制器配置')
+            connections.update(scoped)
+            return record
+
+    def _write_saved(self, record, previous):
+        reference = _ha_scope_ref(previous)
+        inline = _inline_ha_scopes(record)
+        if not inline and reference is None:
+            _atomic(self.path, _bytes(record))
+            return
+        projected = deepcopy(record)
+        connections = _ha_connections(projected)
+        old = self._ha_scope_row(reference) if reference is not None else None
+        scopes = {reference[1]: old} if old is not None else {}
+        if inline:
+            origin = min(inline)
+            if old is not None and old['connections'] == inline:
+                key = reference[1]
+            else:
+                key = 'decklab-local-ha-scope-v1-' + secrets.token_hex(16)
+                scopes[key] = {'origin': origin, 'connections': inline}
+            # Older collectors accept this shape and have no effective HA
+            # actions or owner credentials for the disabled origins.
+            for disabled in inline:
+                del connections[disabled]
+            connections[origin] = {'secret_token': key, 'slots': {}}
+        _shape(projected)
+        data = _bytes({'version': 1, 'scopes': scopes})
+        if len(data) > _HA_SCOPE_LIMIT:
+            raise SettingsError('Home Assistant 控制器凭据档案过大')
+        # Keep this revision and the previous committed entries in one file.
+        # The usual settings replacement is the only commit point.
+        _atomic(self._ha_scope_path, data)
+        _atomic(self.path, _bytes(projected))
+        if not inline:
+            # The committed settings no longer point at the old credentials.
+            with suppress(OSError):
+                self._ha_scope_path.unlink()
 
     def effective(self, record=None):
         saved = self.read() if record is None else record
@@ -328,11 +443,12 @@ class WebSettings:
                         if old_docs.get(name) != new_docs.get(name)]
             if not preview:
                 revision = hashlib.sha256(_bytes(_revision_source(proposed, document))).hexdigest()
-                data = _bytes(proposed) if proposed != saved else None
+                previous = self._read_saved()
+                write = proposed != saved or bool(_inline_ha_scopes(previous))
 
                 def persist():
-                    if data is not None:
-                        _atomic(self.path, data)
+                    if write:
+                        self._write_saved(proposed, previous)
                     return revision
 
                 if commit is None:
