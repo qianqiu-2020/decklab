@@ -10,17 +10,18 @@ const entries = [[firmwareName,firmwareURL],[desktopName,systemURL],['Buildroot-
   ({kind:'package',name,path:name,url,size:5242880}));
 const extended = 'fixture-extended', legacy = 'fixture-standard';
 function fixture() {
-  let finished = false, inventory = null;
+  let finished = false, replaced = false, inventory = null;
   const probes = [], inventoryRequests = [], starts = [];
-  const currentTarget = id => ({target_id:id,target_generation:id+(id === extended && finished ? '-after-read' : '-attached'),
+  const currentTarget = id => ({target_id:id,target_generation:id+(id === extended && finished ? (replaced ? '-replaced' : '-after-read') : '-attached'),
     label:id, chip:id === extended ? 'k3' : 'k1',stream_flash_extended:id === extended,
     mode:'loader',present:true,usb:{port_path:[1,id === extended ? 2 : 3]}});
-  function completeInventory() {
+  function completeInventory(replug = false) {
     assert.ok(inventory);
     finished = true;
     inventory = {...inventory,state:'completed',result:{target_generation:currentTarget(extended).target_generation},
       flash:{...inventory.flash,storage_inventory:{storages:[{id:'nvme:0',size:8*1024**3,capacity_verified:true},
         {id:'scsi:0',size:16*1024**3,capacity_verified:true}]}}};
+    replaced = replug;
   }
   function serve(req,res,url,json) {
     const route = url.pathname;
@@ -50,7 +51,7 @@ function fixture() {
           binding_revision:1,target_id:target.target_id,target_generation:target.target_generation}});
       }
       if (route === '/api/task-start' && request.kind === 'nor-backup' && request.inventory_only && request.read_system) {
-        inventory={id:'fixture-read',kind:'flash',state:'running',request_id:request.request_id,
+        inventory={id:'fixture-read-'+inventoryRequests.length,kind:'flash',state:'running',request_id:request.request_id,
           flash:{operation:'storage-inventory',target_id:target.target_id,write_result:'not-started'},
           progress:{phase:'reading-system-layout',done:1,total:10}};
         return json({task:inventory});
@@ -181,10 +182,25 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await wait(el('flash-dialog')+'.dataset.taskState==="completed"','standard stream receipt');
   checkStart(2,{url:systemURL,system_storage:'auto',media:['system'],verify_archive:false,target_id:legacy,target_generation:legacy+'-attached'});
   assert.notEqual(mock.starts[0].request_id,mock.starts[1].request_id);
+
+  await click('fl-close');
+  await open(extended);
+  const probesBeforeReplacement = mock.probes.length;
+  await click('fl-fast-read-disks');
+  await wait(el('fl-fast-read-disks')+'.disabled && '+el('flash-dialog')+'.dataset.taskState==="running"', 'second inventory in flight');
+  assert.equal(mock.inventoryRequests.length,2);
+  assert.equal(mock.inventoryRequests[1].target_generation,extended+'-after-read');
+  mock.completeInventory(true);
+  await wait(el('fl-status')+'.textContent.includes("读取后 USB 连接已变化")','refuse a read receipt from a replaced attachment');
+  assert.equal(await evaluate(storage+`.querySelector('[value="scsi:0"]') === null`),true);
+  assert.equal(mock.probes.length,probesBeforeReplacement,'no probe against the replacement');
+  assert.equal(mock.starts.length,2,'no implicit stream dispatch');
+  await shot('replaced-attachment-refused');
+
   assert.deepEqual(posts,[]);
   const receipt={browser:(await rpc('Browser.getVersion')).product,probes:mock.probes,reads:mock.inventoryRequests,streams:mock.starts,
-    keyboardManualSlots:true,stableStorageControls:true,otherPosts:posts};
+    keyboardManualSlots:true,stableStorageControls:true,replacedAttachmentRefused:true,otherPosts:posts};
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify(receipt,null,2)+'\n');
-  console.log('Fast source: keyboard storage slots, single read, stable controls, re-enumeration, draft editing and both executor profiles passed.');
+  console.log('Fast source: stable controls, read recovery, stale attachment refusal and both executor profiles passed.');
 }
 module.exports={fixture,run};

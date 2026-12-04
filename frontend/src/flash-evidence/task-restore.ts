@@ -164,9 +164,9 @@
       return false;
     }
 
-    async function reconnectInventory(task: Task, target: Target, sequence: number, normal: boolean) {
+    async function reconnectInventory(task: Task, target: Target, sequence: number, normal: boolean, currentReceipt: () => boolean) {
       const {targets} = await options.enumerate();
-      if (!options.current(target, sequence)) return null;
+      if (!options.current(target, sequence) || !currentReceipt()) return null;
       const generation = task.result?.target_generation;
       if (!generation) throw new Error(options.translate('缺少磁盘列表对应的 USB 连接，请重新检测设备。'));
       const changed = () => new Error(options.translate('读取后 USB 连接已变化，请重新检测设备。'));
@@ -179,7 +179,7 @@
       const refreshed = task.flash?.storage_inventory_only || task.flash?.native_priority === 'native-boot-priority-v1'
         ? {target:attached, capabilities:await options.request<object>('/api/flash-capabilities?' + options.query(scope).slice(1))}
         : await options.request<{target?: Target; capabilities?: object}>('/api/flash-target', options.scope(scope));
-      if (!options.current(target, sequence)) return null;
+      if (!options.current(target, sequence) || !currentReceipt()) return null;
       const resolved = refreshed.target || attached, serial = options.linkedSerial(resolved), expected = options.expectedSerial();
       if ((resolved.target_generation || resolved.generation) !== generation
           || target.serial && serial !== target.serial || expected && serial !== expected) throw changed();

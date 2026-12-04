@@ -92,9 +92,29 @@
       expectedSerial:function () { return pageBoard?.serial; }
     });
     var {loadHistory, operationReference, preparedStream, retainedTask, streamPreparation} = flashTasks;
+    var storage = global.DeckLabFlashEvidence.createStorageInventory({
+      view:function () { return {board:board, pageBoard:pageBoard, sequence:sequence, flow:flow, task:task,
+        capabilities:capabilities, busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown}; },
+      scope:scope, current:same, request:client.request, operationReference:operationReference, observe:observe,
+      reconnect:flashTasks.reconnectInventory, prepareDevice:prepareDevice, hasTarget:hasDownloadTarget,
+      open:function () { return $('flash-dialog').open; }, identityOpen:function () { return $('fl-identity').open; },
+      norOnly:currentNOROnly, mode:function () { return imageInputs.mode(); },
+      setMode:function (value) { imageInputs.setMode(value); },
+      applyWrite:function (verify) { imageInputs.applyWrite(verify); },
+      begin:beginStorageRead, uncertain:function () { submissionUnknown = true; }, status:status,
+      busy:function (value) { busy = value; }, paint:updateControls, reset:resetDiscovery,
+      renderSystemInventory:renderSystemInventory, adoptNormal:adoptNormalInventory,
+      reopenFast:function (target, cached) { return selectTarget(target, true, cached); },
+      showVersions:function () {
+        $('fl-storage-details').open = true;
+        status('已读取板上分区和系统版本。');
+      },
+      fastDisk:function () { return $('fl-fast-storage').value; },
+      selectFastDisk:function (value) { $('fl-fast-storage').value = value; },
+      streamDiskSupported:streamDiskSupported, showFastDisks:selectors.showFastDisks
+    });
     var showStorageControls = global.DeckLabFlashEvidence.mountStorageControls($, {
-      prepare:readDeviceStorage, readNormal:function () { return readNOR(); },
-      readFast:fastReadStorage, toggleSlots:toggleStorageSlots
+      prepare:storage.prepareNormal, readNormal:storage.read, readFast:storage.prepareFast, toggleSlots:storage.toggleSlots
     });
     var imageInputs = global.DeckLabFlashEvidence.mountImageInputs({
       byId:$, upload:imageTransfer.upload, directory:function () { openWorkspace(true); }, download:imageTransfer.downloadImage,
@@ -418,7 +438,7 @@
       rememberImage(); invalidatePlan();
       $('fl-storage-details').open = imageInputs.mode() === 'partitions' && !task;
       if (workspaceSelection()) inspectSource();
-      else if (!task && canAutoReadStorage()) readNOR();
+      else if (!task && storage.canAutoRead()) storage.read();
       renderReplacementInfo(imageInputs.mode() === 'full' ? sourceCatalogue : null);
     }
     function translate(value) { return global.DeckLabI18n ? global.DeckLabI18n.translate(value) : value; }
@@ -548,7 +568,7 @@
       invalidatePlan(); renderReplacementInfo(null); rememberImage();
       imagePreparation.prepare(artifact, artifact.preparation_task);
       if (artifact.firmware) imagePreparation.prepare(artifact.firmware, artifact.firmware.preparation_task);
-      if (!task && canAutoReadStorage()) readNOR();
+      if (!task && storage.canAutoRead()) storage.read();
     }
     function invalidatePlan() {
       imageDelete.dismiss();
@@ -596,16 +616,16 @@
       var active = task && ['queued', 'running'].indexOf(task.state) !== -1;
       eeprom.showIdentity();
       var selecting = active && awaitingSelection(task) && task.id !== confirmedTaskId && !(task.flash || {}).selection_request;
-      var readingStorage = flow === 'normal' && isStorageRead(task);
+      var readingStorage = flow === 'normal' && storage.isStorageRead(task);
       var fastInventoryTask = flow === 'fast' && task?.flash?.operation === 'storage-inventory';
-      var readingFastInventory = fastInventoryTask && isStorageRead(task);
+      var readingFastInventory = fastInventoryTask && storage.isStorageRead(task);
       var pickingImage = readingStorage || flow === 'normal' && task?.flash?.operation === 'storage-inventory'
         && task.state === 'completed';
       var uploadAvailable = board && (!board.observingTask || pickingImage);
       var nor = norContext() && !(sourceInspection && sourceInspection.storages.some(function (item) { return item.physical_device; })), workspace = workspaceSelection();
       var canResolve = pageBoard && pageBoard.serial && !hasDownloadTarget();
       var fast = !!(board && board.target_id && capabilities && capabilities.stream_flash_supported && !board.observingTask);
-      var storageReadable = canReadBoardStorage();
+      var storageReadable = storage.canRead();
       var k1NorUnavailable = capabilities?.chip === 'k1' && capabilities.nor_workspace_supported === false;
       var k1NorOnly = task?.flash?.k1_nor_only === true && !!active;
       if (k1NorOnly) {
@@ -617,7 +637,7 @@
       var canReadPartitions = partitionSetup && (canResolve || storageReadable);
       var targetMissing = task?.state === 'failed' && missingFlashTarget(task);
       var storageReadAction = storageReadable && !active && !targetMissing;
-      var readNORWorkspace = capabilities?.storage_inventory_preferred === true && !preferReadOnlyInventory();
+      var readNORWorkspace = capabilities?.storage_inventory_preferred === true && !storage.preferred();
       var enterDownload = canResolve && !!downloadWiring;
       $('fl-fast').hidden = flow !== 'fast';
       renderTarget();
@@ -710,7 +730,7 @@
         flow:flow, task:task, preview:previewTask, plan:plan, hasSelectionPlan:!!selectionPlan,
         active:!!active, selecting:!!selecting, fullConfirmation:!!fullConfirmation(), otherPreparation:!!fastPreparationBlocks(task),
         expired:!!selectionExpired(task), confirmedTaskId:confirmedTaskId, preparingReviewId:preparingReviewTaskId,
-        storageRead:!!isStorageRead(task), busy:busy, uploading:imageTransfer.active, preparingBoard:preparingBoard,
+        storageRead:!!storage.isStorageRead(task), busy:busy, uploading:imageTransfer.active, preparingBoard:preparingBoard,
         submissionUnknown:submissionUnknown, cancelPending:!!pendingCancel && same(pendingCancel.board, pendingCancel.sequence)
           && pendingCancel.id === (previewTask || task)?.id,
         retryBeforeWriting:!!failedBeforeWriting(task), mediaMismatch:!!streamMediaMismatch(), reenter:!!canReenter(),
@@ -792,7 +812,7 @@
     function setProgress(phase, done, total, active, report) {
       var title = task?.flash?.native_priority === 'native-boot-priority-v1' ? '修改板上启动介质'
         : previewProgress || previewRequestId ? '预览写入范围'
-        : isStorageRead(task) || task && task.kind === 'nor-backup' && phase !== 'writing' && !/^verifying/.test(phase || '') && phase !== 'resetting'
+        : storage.isStorageRead(task) || task && task.kind === 'nor-backup' && phase !== 'writing' && !/^verifying/.test(phase || '') && phase !== 'resetting'
           ? '读取设备存储' : flow === 'ram' ? '内存启动' : flow === 'fast' ? 'URL 极速刷机' : '刷写与校验';
       var calculating = previewTask ? ['queued','running'].includes(previewTask.state) && !plan
         : !!previewRequestId && busy && !plan || !!(workspaceSelection() && previewProgress && previewProgress.active && !selectionPlan);
@@ -970,19 +990,6 @@
         bindLocked:busy || preparingBoard || submissionUnknown || !!task});
     }
     function manualFlashTarget(target) { return targetView.eligible(target, pageBoard); }
-    function setFastDisks(inventory, previouslySelected) {
-      var select = $('fl-fast-storage');
-      var disks = inventory && inventory.storages || [];
-      var manual = streamDiskSupported('usb:0') && board?.fastManualDisks === true;
-      var usable = disks.filter(function (disk) { return disk.capacity_verified === true && disk.size > 0 && streamDiskSupported(disk.id); });
-      // The executor must still probe a manually specified USB slot before writing.
-      selectors.showFastDisks(disks, usable, !!inventory, manual);
-      select.value = !inventory || usable.length === 1 && disks.length === 1 ? 'auto' : '';
-      if (inventory && !usable.length) select.value = '';
-      if (usable.some(disk => disk.id === previouslySelected)) select.value = previouslySelected;
-      if (manual && /^(usb|mmc):[0-3]$/.test(previouslySelected || '') && !disks.some(disk => disk.id === previouslySelected))
-        select.value = previouslySelected;
-    }
     async function selectTarget(target, fresh, probed, manualBoard, automatic) {
       if (!target || busy || imageTransfer.active || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
       var selected = { target_id: target.target_id || target.id, serialIdentity: pageBoard && pageBoard.serial,
@@ -995,7 +1002,7 @@
       downloadTargets.prefer(selected.target_id);
       selectors.restoreDestination('');
       rememberImage(); board = selected; var seq = ++sequence; clearTimeout(pollTimer); ++eventSequence;
-      if (flow === 'fast') setFastDisks(null);
+      if (flow === 'fast') storage.setFastDisks(null);
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId='';
       busy = true; capabilities = null; task = null; inspection = null; payloadCandidates = [];
       eeprom.resetBoot();
@@ -1035,10 +1042,7 @@
           usb_link_speed:resolved.usb_link_speed});
         downloadTargets.update(selected.target_id, {chip:selected.chip, mode:selected.mode, usb_link_speed:selected.usb_link_speed});
         renderTarget();
-        if (selected.fastInventoryReceipt?.result.target_generation === selected.target_generation) {
-          selected.fastInventory = selected.fastInventoryReceipt.flash.storage_inventory;
-          setFastDisks(selected.fastInventory);
-        }
+        storage.restoreFastDisks(selected);
         linkStatus(resolved.console_link);
       } catch (error) {
         if (same(selected, seq) && error.status === 423) {
@@ -1169,10 +1173,10 @@
         '原任务尚未写入。确认后将重启此板并等待 USB 重新连接，镜像选择会保留。', '立即进入下载模式');
       if (confirmed === null || reenterOffer !== recovery || !canReenter()) return;
       if (!await prepareDevice(operation, '', recovery)) return;
-      if (operation === 'normal' && canReadBoardStorage()
+      if (operation === 'normal' && storage.canRead()
           && (capabilities.storage_inventory_supported || recovery.operation === 'nor-workspace')) {
         board.recoveryStorage = recovery.storage;
-        await readNOR(recovery.operation !== 'nor-workspace');
+        await storage.read(recovery.operation !== 'nor-workspace');
       } else {
         status('已重新进入下载模式，可以重试原操作。');
       }
@@ -1288,7 +1292,7 @@
       capabilities = null; task = null; inspection = null; payloadCandidates = [];
       previewTask = null; previewRequestId = ''; reenterOffer = null;
       downloadWiring = null; downloadTargets.resetHints();
-      if (flow === 'fast') setFastDisks(null);
+      if (flow === 'fast') storage.setFastDisks(null);
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
       $('flash-dialog').dataset.taskState = '';
       selectors.restoreDestination('');
@@ -1315,8 +1319,8 @@
       if (!board || $('fl-plan').disabled || $('fl-plan').hidden) return;
       if (pageBoard && !hasDownloadTarget() && (!capabilities || capabilities.supported === false)) {
         if (!await prepareDevice('normal', '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再预览写入范围。')) return;
-        if (canAutoReadStorage()) {
-          await readNOR(); return;
+        if (storage.canAutoRead()) {
+          await storage.read(); return;
         }
         if ($('fl-plan').disabled || $('fl-plan').hidden) return;
       }
@@ -1602,12 +1606,7 @@
         updateControls();
       }
       offerReenter(current, selected, seq);
-      if (current.state === 'completed' && current.flash?.storage_inventory
-          && (current.flash.operation === 'storage-inventory' && ['normal','fast'].includes(flow)
-            || current.flash.native_priority === 'native-boot-priority-v1' && flow === 'normal')) {
-        reopenInventoryTarget(current, selected, seq);
-        return;
-      }
+      if (storage.observeReadout(current, selected, seq)) return;
       if (restoring) restoreTaskCapabilities(current, selected, seq);
       clearTimeout(pollTimer);
       if (['queued', 'running'].indexOf(current.state) < 0) return;
@@ -1622,121 +1621,20 @@
         }
       }, 1000);
     }
-    async function reopenInventoryTarget(current, selected, seq) {
-      var normal = flow === 'normal';
-      if (!normal) busy = true;
-      updateControls();
-      try {
-        var restored = await flashTasks.reconnectInventory(current, selected, seq, normal);
-        if (!restored || !same(selected, seq)) return;
-        var target = restored.target, generation = restored.generation;
-        if (normal) {
-          Object.assign(selected, target, {target_generation:generation, observingTask:false,
-            diskInventory:current.flash.storage_inventory, priorityInventory:current.flash.storage_inventory.boot_priority_editable ? current : null});
-          capabilities = restored.capabilities; task = null; inspection = null;
-          $('flash-dialog').dataset.taskState = '';
-          notices.task('');
-          selectors.restoreDestination('');
-          renderTarget(); renderStorages(); renderSystemInventory(); renderPartitions();
-          setProgress('', 0, 0, false); updateControls();
-          status(current.flash.native_priority === 'native-boot-priority-v1' ? '已回读校验，下次启动生效。'
-            : selected.diskInventory.storages.length > 1 ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
-              : selected.diskInventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
-          return;
-        }
-        var cached = capabilities?.target_generation === generation && generation === selected.target_generation
-          ? {target, capabilities} : null;
-        var previousDisk = cached ? $('fl-fast-storage').value : '';
-        busy = false;
-        var reopened = selectTarget(target, true, cached), currentTarget = board, currentSequence = sequence;
-        // Keep a picker opened during the read attached to the same USB target
-        // while the inventory receipt's generation is brought into the form.
-        var draft = currentTarget.fastDraft = selected.fastDraft || {};
-        draft.refreshing = true;
-        updateControls();
-        try {
-          await reopened;
-          if (same(currentTarget, currentSequence) && flow === 'fast' && !task && board.target_id === selected.target_id
-              && board.target_generation === generation && capabilities) {
-            board.fastInventory = current.flash.storage_inventory;
-            setFastDisks(board.fastInventory, previousDisk);
-            board.diskDetails = current.flash.include_versions === true ? current.flash.storage_inventory : null;
-            if (current.flash.include_versions) {
-              $('fl-storage-details').open = true;
-              status('已读取板上分区和系统版本。');
-            }
-            renderSystemInventory();
-          }
-        } finally {
-          draft.refreshing = false;
-          if (same(currentTarget, currentSequence)) updateControls();
-        }
-      } catch (error) { if (same(selected, seq)) {
-        if (normal) { resetDiscovery(); busy = false; }
-        status(error.message, true);
-      } }
-      finally { if (same(selected, seq)) { if (!normal) busy = false; updateControls(); } }
+    function adoptNormalInventory(target, generation, refreshedCapabilities, current, inventory) {
+      Object.assign(board, target, {target_generation:generation, observingTask:false,
+        diskInventory:inventory, priorityInventory:inventory.boot_priority_editable ? current : null});
+      capabilities = refreshedCapabilities; task = null; inspection = null;
+      $('flash-dialog').dataset.taskState = '';
+      notices.task('');
+      selectors.restoreDestination('');
+      renderTarget(); renderStorages(); renderSystemInventory(); renderPartitions();
+      setProgress('', 0, 0, false); updateControls();
     }
-    function canAutoReadStorage() {
-      return flow === 'normal' && !$('fl-identity').open && $('flash-dialog').open && board?.target_id && !board.observingTask
-        && !['mismatch', 'ambiguous', 'bind-failed'].includes(board.console_link?.state)
-        && capabilities?.bootrom_preview_supported !== true
-        && canReadBoardStorage() && capabilities.supported === true
-        && (capabilities.chip === 'k3' && ['bootrom', 'loader'].includes(board.mode)
-          || capabilities.chip === 'k1' && imageInputs.mode() === 'partitions');
-    }
-    function canReadBoardStorage() {
-      return capabilities?.storage_inventory_only === true
-        || !!(capabilities?.nor_workspace_supported && (capabilities.storage_inventory_supported
-        || capabilities.chip === 'k1' || imageInputs.mode() === 'partitions'));
-    }
-    function preferReadOnlyInventory() {
-      return flow === 'normal' && capabilities?.storage_inventory_preferred === true
-        && imageInputs.mode() === 'full' && !currentNOROnly();
-    }
-    function isStorageRead(current) {
-      return current && ['queued', 'running'].includes(current.state)
-        && ['nor-workspace', 'storage-inventory'].includes(current.flash?.operation)
-        && current.flash.write_result === 'not-started' && !current.flash.selection_request
-        && !awaitingSelection(current);
-    }
-    async function readNOR(inventoryOnly, includeVersions) {
-      if (!board || busy || imageTransfer.active || submissionUnknown || task && ['queued', 'running'].includes(task.state)
-          || !canReadBoardStorage()) return;
-      if (capabilities.storage_inventory_only === true || inventoryOnly === undefined && preferReadOnlyInventory()) {
-        inventoryOnly = true;
-        if (flow === 'normal' && includeVersions === undefined) includeVersions = true;
-      }
-      if (capabilities.chip === 'k1') {
-        imageInputs.setMode('partitions');
-        imageInputs.applyWrite('required');
-      }
-      var selected = board, seq = sequence;
-      if (flow === 'fast' && inventoryOnly === true) {
-        selected.diskDetails = null;
-        renderSystemInventory();
-      }
+    function beginStorageRead() {
       invalidatePlan(); requestId = id(); busy = true; updateControls();
-      sourceInspection=null;sourceCatalogue=null;sourceAnalysedId='';
-      status(includeVersions ? '正在读取分区布局和系统版本…' : inventoryOnly === true ? '正在读取系统盘列表…'
-        : capabilities.storage_inventory_supported ? '正在读取 NOR 和系统盘信息…' : '正在提交 NOR 读取与备份任务…');
-      try {
-        var payload = Object.assign(scope(selected), {
-          kind: 'nor-backup', temporary_snapshot:true, binding_revision: capabilities.binding_revision, request_id: requestId });
-        if (capabilities.storage_inventory_supported) payload.read_system = true;
-        if (inventoryOnly === true) payload.inventory_only = true;
-        if (includeVersions) payload.include_versions = true;
-        operationReference(selected, 'write/' + requestId);
-        var result = await client.request('/api/task-start', payload);
-        if (!same(selected, seq)) return;
-        if (!result.task || !result.task.id) throw new Error('缺少备份任务回执');
-        observe(result.task, selected, seq);
-      } catch (error) {
-        if (!same(selected, seq)) return;
-        if (!error.result || error.status >= 500) {
-          submissionUnknown = true; status('提交结果未确认；请查询原读取任务。');
-        } else { operationReference(selected, null); status(error.message); }
-      } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
+      sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
+      return requestId;
     }
     async function recover() {
       if (!board || busy) return;
@@ -1807,7 +1705,7 @@
       if (workspaceSelection() && packageFile(artifact)) { imageInputs.setMode('full'); await inspectSource(); }
     }
     function imageScope(selected) {
-      if (task?.flash?.operation === 'storage-inventory' || isStorageRead(task)) return {};
+      if (task?.flash?.operation === 'storage-inventory' || storage.isStorageRead(task)) return {};
       if ((task && awaitingSelection(task)) || (capabilities && (capabilities.supported !== false || preparationPending()))) return scope(selected);
       return {};
     }
@@ -1830,7 +1728,7 @@
         : '镜像已准备，服务端已计算 SHA-256；请生成写入预览。');
     }
     async function afterImageUpload(companion, fileCount) {
-      if (!task && canAutoReadStorage()) await readNOR();
+      if (!task && storage.canAutoRead()) await storage.read();
       else if (!companion && fileCount === 1 && workspaceSelection()
           && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) {
         imageInputs.setMode('full'); await inspectSource();
@@ -1894,7 +1792,7 @@
       inspection = null; payloadCandidates = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = '';
       imageTransfer.reset();
       imageInputs.reset();
-      fastSource.reset(); downloadTargets.resetHints(); setFastDisks(null);
+      fastSource.reset(); downloadTargets.resetHints(); storage.setFastDisks(null);
       $('fl-image-tools').open = false;
       $('fl-image-information-details').open = false;
       selectors.restoreDestination(''); showRecovery(null);
@@ -1979,7 +1877,7 @@
       return {primary:mainId, serial:board?.serial || '', current:function () {
         return same(selected, seq) && generation === (board?.target_generation || board?.generation)
           && mainId === imageInputs.artifactId && flow === 'normal' && imageInputs.mode() === 'full'
-          && !(task && ['queued','running'].includes(task.state) && !workspaceSelection() && !isStorageRead(task));
+          && !(task && ['queued','running'].includes(task.state) && !workspaceSelection() && !storage.isStorageRead(task));
       }};
     }
     function openWorkspace(empty) {
@@ -2019,17 +1917,6 @@
         imageDelete.dismiss();
       }
     });
-    async function readDeviceStorage(inline) {
-      var entering = !hasDownloadTarget(), mode = imageInputs.mode();
-      if (entering && !await prepareDevice('normal', '')) return;
-      if (entering && capabilities.modes?.includes(mode)) imageInputs.setMode(mode);
-      if (canReadBoardStorage() && (!entering || inline || mode === 'partitions')) {
-        await readNOR();
-      } else {
-        status('已进入下载模式。');
-        updateControls();
-      }
-    }
     function editPlan() {
       invalidatePlan(); setProgress('', 0, 0, false);
       imageInputs.focusMode();
@@ -2047,7 +1934,7 @@
         pageBoard = null; downloadTargets.allowManual(false); downloadWiring = null; downloadControl = null;
       }
       workspaceSession = {};
-      if (flow === 'fast') setFastDisks(null);
+      if (flow === 'fast') storage.setFastDisks(null);
       if (target) selectTarget(target, true, null, manualBoard);
       else if (!busy && !(task && ['queued', 'running'].indexOf(task.state) >= 0)) {
         downloadTargets.prefer(''); board = {}; ++sequence; ++eventSequence; clearTimeout(pollTimer);
@@ -2132,7 +2019,7 @@
         addSource(artifact);
         if (flow === 'ram') { status(ramImageStatus()); return; }
         if (workspaceSelection() && packageFile(artifact)) { imageInputs.setMode('full'); return inspectSource(); }
-        if (isStorageRead(task)) {
+        if (storage.isStorageRead(task)) {
           status('镜像已选择，正在读取板上存储…');
         } else if (norContext() && imageInputs.mode() === 'partitions' && !task) {
           status('镜像已选择；请先读取设备存储，再核对实际分区与替换内容。');
@@ -2157,20 +2044,6 @@
           || (original.key ? original.key !== pageBoard?.key : original.target_id !== board?.target_id)) return;
       imageInputs.restoreDownload(source.source_url, source.source_sha256);
       await imageTransfer.downloadImage(true);
-    }
-    async function fastReadStorage(includeVersions) {
-      if (pageBoard && !hasDownloadTarget()
-          && !await prepareDevice('fast', '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再读取磁盘列表。')) return;
-      if (!board.target_id || !capabilities?.storage_inventory_supported) {
-        status('当前下载环境无法读取磁盘列表。', true); return;
-      }
-      await readNOR(true, includeVersions);
-    }
-    function toggleStorageSlots() {
-      if (!board) return;
-      board.fastManualDisks = !board.fastManualDisks;
-      setFastDisks(board.fastInventory, $('fl-fast-storage').value);
-      updateControls();
     }
     $('fl-fast-storage').addEventListener('input', updateControls);
     $('fl-fast-storage').addEventListener('change', updateControls);

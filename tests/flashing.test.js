@@ -3992,6 +3992,37 @@ test('late read-only inventory capabilities cannot replace another board workspa
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start' || entry.url === '/api/flash-stream'), false);
 });
 
+test('a new read on the same board supersedes the previous inventory reattachment', async () => {
+  const h = harness();
+  const target = {...norTarget, serial:'FIXTURE-BOARD'};
+  const reattached = {...target, target_generation:'prepared-inventory-generation'};
+  const readOnly = {...capabilities, supported:false, nor_workspace_supported:false,
+    storage_inventory_supported:true, storage_inventory_only:true, modes:[], artifacts:[]};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities:readOnly}); await drain();
+  h.get('fl-read-nor').click();
+  const first = h.take('/api/task-start');
+  first.resolve({task:{id:'old-read', kind:'flash', state:'completed', request_id:first.payload.request_id,
+    result:{target_generation:reattached.target_generation},
+    flash:{operation:'storage-inventory', storage_inventory_only:true, storage_inventory:{storages:[]}}}});
+  await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[reattached]}); await drain();
+  const oldReadback = h.take('/api/flash-capabilities?');
+
+  h.get('fl-read-nor').click();
+  const second = h.take('/api/task-start');
+  assert.notEqual(second.payload.request_id, first.payload.request_id);
+  const pending = h.get('fl-status').textContent;
+  oldReadback.resolve({...readOnly,storage_inventory_only:false}); await drain();
+  assert.equal(h.get('fl-status').textContent, pending);
+  assert.equal(h.get('fl-read-nor').disabled, true);
+  second.resolve({task:{id:'new-read', kind:'flash', state:'running', request_id:second.payload.request_id,
+    flash:{operation:'storage-inventory', write_result:'not-started'}}}); await drain();
+  assert.match(h.get('fl-task-id').textContent, /new-read/);
+});
+
 test('K1 NOR reads automatically on entering partition mode and requires verification', async () => {
   const h = harness();
   h.api.open(norTarget);
