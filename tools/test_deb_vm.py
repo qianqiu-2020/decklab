@@ -8,7 +8,6 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -174,10 +173,15 @@ def changed_package(package, root):
     with (code / 'decklab_core/device.py').open('a') as target:
         target.write('\n# Isolated VM fixture: exercise a collector-code upgrade.\n')
     policy = code / 'packaging'
-    policy.mkdir()
-    shutil.copyfile(stage / 'lib/systemd/system/decklab-collector.service', policy / 'decklab-collector.service')
+    existing_policy = policy.is_dir()
+    policy.mkdir(exist_ok=True)
+    unit_for_hash = policy / 'decklab-collector.service'
+    with unit_for_hash.open('xb') as stream:
+        stream.write((stage / 'lib/systemd/system/decklab-collector.service').read_bytes())
     new_id = collector_build_id(code)
-    shutil.rmtree(policy)
+    unit_for_hash.unlink()
+    if not existing_policy:
+        policy.rmdir()
     (code / '.collector-build-id').write_text(new_id + '\n')
     preinst = stage / 'DEBIAN/preinst'
     preinst_text = preinst.read_text()
