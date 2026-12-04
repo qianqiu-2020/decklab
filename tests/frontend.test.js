@@ -165,7 +165,7 @@ function harness(options = {}) {
       'archive-earlier':'d-archive','archive-pages':'d-archive','archive-later':'d-archive',
       'archive-position-seek':'archive-position','archive-position-value':'archive-position',
       'archive-live-follow':'archive-preview-tools','archive-copy-line':'archive-preview-tools',
-      'archive-copy-fallback':'archive-preview-link',
+      'archive-copy-fallback':'archive-preview-link','archive-filter':'archive-filter-control',
     };
     if (archiveHosts[id]) {
       const control = findId(elements.get(archiveHosts[id]), id);
@@ -2579,6 +2579,39 @@ test('unidentified attachment captures have separate selectors, URLs and cached 
   h.take('/api/logs', r => r.url.includes('key=B')).resolve({key: 'B', serial: 'SN-B', files: []}); await drain();
   stale.resolve(result('new')); await drain();
   assert.equal(h.get('archive-connections').hidden, true);
+});
+
+test('archive filtering cannot display files from the previous capture during an in-flight lookup', async () => {
+  const h = await setup(); h.select('A');
+  const captures = [{id:'live', started:'2026-11-16 11:00:00', current:true, size:10},
+    {id:'old', started:'2026-11-16 09:00:00', size:10}];
+  const response = connection => ({key:'A', archive_connection:connection, connections:captures, archive:connection,
+    files:[{name:'serial-20261116.log', alias:connection + ' capture', date:'2026-11-16', size:10}]});
+  h.take('/api/logs').resolve(response('live')); await drain();
+  const filter = h.get('archive-filter'), picker = h.get('archive-connections').children[0];
+  const filterCapture = value => {
+    filter.value = value;
+    filter.emit('input');
+  };
+  assert.match(h.get('d-logs').textContent, /live capture/);
+  assert.equal(h.get('log-location').textContent,'logs/live/');
+  h.get('b-records').click();
+  const delayedRefresh = h.take('/api/logs');
+  chooseArchiveCapture(picker, 'old');
+  const requested = h.take('/api/logs', request => request.url.includes('archive_connection=old'));
+  filterCapture('capture');
+  assert.doesNotMatch(h.get('d-logs').textContent,/live capture/);
+  assert.equal(h.get('log-location').textContent,'');
+  delayedRefresh.resolve(response('live')); await drain();
+  assert.doesNotMatch(h.get('d-logs').textContent,/live capture/);
+  requested.resolve(response('old')); await drain();
+  assert.match(h.get('d-logs').textContent,/old capture/);
+  assert.equal(h.get('log-location').textContent,'logs/old/');
+  assert.equal(h.get('archive-filter'),filter);
+  assert.equal(filter.value,'capture');
+  h.select('B');
+  assert.equal(filter.value,'');
+  assert.equal(h.get('log-location').textContent,'');
 });
 
 test('daily logs are downloadable and detected boot epochs open in terminal tabs', async () => {

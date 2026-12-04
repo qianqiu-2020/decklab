@@ -59,6 +59,8 @@ PSS 内存占用分别为 74.6 MiB 和 13.9 MiB。该读数仅覆盖网关首次
 
 `frontend/src/device-agent.ts` 渲染设备助手的对话、历史消息和执行步骤，按消息 ID 更新流式回复。打开设备助手时加载安装包内的 Markdown 渲染器。对话与图形用例回放共用执行步骤列表。`frontend/src/titanx-setup.ts` 渲染 TitanX 的实验室、设备和工位槽位，沿用原有授权和可选组件安装接口。`frontend/src/file-transfer.ts` 处理文件传输与回执，来源端、目标端和时间线由 Preact 渲染。后台任务抽屉在 `frontend/src/tasks.ts` 渲染 Preact 任务卡片，复用同一任务客户端、设备过滤、分页、取消和回执。终端记录侧栏由 `frontend/src/terminal-navigation/records.ts` 管理标签页、快捷入口、键盘焦点和可拖动宽度。打开记录或调整宽度时，各面板的内容和当前终端持续保留。终端会话和操作记录由 `frontend/src/terminal-sessions/activity.ts` 管理筛选、独立翻页和记录打开方式。切换设备、连接或筛选条件后，迟到的响应会被丢弃。
 
+日志目录筛选和捕获连接的文件列表由 `frontend/src/archives.ts` 管理。筛选词和输入焦点在同一连接刷新时保留。切换历史连接后，等待该连接的目录回执，再显示它的文件和目录位置。打开旧归档行仍使用原日志文件及字节偏移。
+
 设备改名、准备换板和串口重连由 `frontend/src/diagnostics/board-actions.ts` 处理。已识别的离线设备仍可按序列号改名。换板和重连使用请求发起时的连接编号，避免把旧串口的回执显示在新接入的板上。
 
 终端的电源与启动操作由 `frontend/src/board-control.ts` 按控制器上报的能力渲染。每次确认生成一个请求编号，浏览器在连接中断后重发同一请求时，工位返回原任务。串口、ADB 和 SSH 会话共用同一连接上的板控任务。切换到其他板卡后，前一块板的迟到回执仍保存在原任务中。

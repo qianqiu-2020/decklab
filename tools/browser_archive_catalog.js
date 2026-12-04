@@ -152,6 +152,24 @@ module.exports = async function archiveCatalog({evaluate, rpc, until}) {
     assert.doesNotMatch(await text('#d-logs'), /stale archive fixture|Cross-day archive/);
     assert.equal(await text('#d-key'), 'SN DEMO-001');
 
+    await evaluate(`archiveCatalogFixture.filter = document.querySelector('#archive-filter');
+      archiveCatalogFixture.filter.focus()`);
+    await rpc('Input.insertText', {text:'K1 catalog marker'});
+    await waitText('#d-logs','K1 catalog marker','filter finds the alias through the catalogue state');
+    await evaluate(`archiveCatalogFixture.filter.setSelectionRange(0,2);
+      archiveCatalogFixture.delayBoard = 'demo-k1'; document.querySelector('#record-tab-logs').click();
+      archiveCatalogFixture.filter.focus()`);
+    await until(() => evaluate('archiveCatalogFixture.pending.length === 1'), 'hold a catalogue refresh while the filter is focused');
+    await evaluate(`(() => {
+      const {data,resolve} = archiveCatalogFixture.pending.shift();
+      resolve(Response.json(data));
+    })()`);
+    await paint();
+    assert.equal(await evaluate(`archiveCatalogFixture.filter === document.querySelector('#archive-filter') &&
+      document.activeElement === archiveCatalogFixture.filter &&
+      archiveCatalogFixture.filter.value === 'K1 catalog marker' &&
+      archiveCatalogFixture.filter.selectionStart === 0 && archiveCatalogFixture.filter.selectionEnd === 2`), true);
+
     await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
     assert.ok(await evaluate(`['#d-records','#archive-filter','#d-logs > details > summary','#b-records-close'].every(selector => {
       const bounds = document.querySelector(selector).getBoundingClientRect();

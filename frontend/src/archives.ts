@@ -23,11 +23,6 @@ const deckLabArchives = (function (global: Window) {
     connectionId?: string;
     logsSeq: number;
     archiveConnection?: string;
-    archiveConnections?: ArchiveConnection[];
-    archiveFiles?: ArchiveFile[];
-    archiveBoots?: BootLog[];
-    currentBoot?: string;
-    currentSerialLog?: string;
   }
   interface ArchiveCatalog {
     key?: string;
@@ -123,13 +118,22 @@ const deckLabArchives = (function (global: Window) {
     serial: string;
     connection: string;
     liveConnection?: string;
+    filter: string;
+    captures: ArchiveConnection[];
+    snapshot?: CatalogSnapshot;
     selectedBoot?: {id: string; date: string; reveal: boolean};
   }
   interface ArchiveDay {files: ArchiveFile[]; boots: BootLog[]}
+  interface CatalogSnapshot extends ArchiveDay {
+    location: string;
+    currentBoot?: string;
+    currentSerialLog?: string;
+  }
   interface CatalogDay extends ArchiveDay {date: string; open: boolean; populated: boolean}
   interface CatalogView {
     ctx: ArchiveContext;
-    connection?: string;
+    scope: ArchiveState;
+    snapshot: CatalogSnapshot;
     days: CatalogDay[];
     selected?: ArchiveState['selectedBoot'];
     filtering: boolean;
@@ -257,12 +261,21 @@ const deckLabArchives = (function (global: Window) {
         (pending ? '正在保存日志别名…' : ''))));
   }
 
+  function freshArchiveState(ctx?: ArchiveContext): ArchiveState {
+    return {key:ctx?.key || '', serial:ctx?.serial || '', liveConnection:ctx?.connectionId,
+      connection:'', filter:'', captures:[]};
+  }
+
+  function matchesArchiveScope(state: ArchiveState, ctx: ArchiveContext) {
+    return state.key === ctx.key && state.serial === (ctx.serial || '') && state.liveConnection === ctx.connectionId;
+  }
+
   function create(options: Options) {
     var $ = options.byId, fmt = options.formatBytes;
     var fetch = options.fetch, isCurrent = options.isCurrent;
     var bootPageSize = 20;
     var bootSearch: BootSearchState | null = null;
-    var archiveState: ArchiveState = {key: '', serial: '', connection: ''};
+    let archiveState = freshArchiveState();
     const preview = $('d-archive'), previewContent = $('archive-content'), positionHost = $('archive-position');
     // Keep the viewport node used by the terminal font and scroll adapters.
     preview.textContent = positionHost.textContent = '';
@@ -280,6 +293,8 @@ const deckLabArchives = (function (global: Window) {
     bootPanel.textContent = '';
     const bootDraft = {since:'', until:'', page:'1'};
     const catalogBox = $('d-logs'), captureBox = $('archive-connections');
+    const filterBox = previewSlot('archive-filter-control', 'archive-filter');
+    const locationBox = $('log-location');
     let catalogView: CatalogView | null = null;
     function connectionQuery(ctx: ArchiveContext) {
       // The default API path reads the current attachment and also works for
@@ -923,16 +938,16 @@ const deckLabArchives = (function (global: Window) {
       archiveState.selectedBoot = {id:boot.id, date:boot.date || bootStartDate(boot), reveal:!!boot.file};
       var url = '/api/boot-log?key=' + encodeURIComponent(ctx.key)
         + '&serial=' + encodeURIComponent(ctx.serial || '') + '&id=' + encodeURIComponent(boot.id) + connectionQuery(ctx);
-      if (boot.id === ctx.currentBoot) url += '&tail=1';
+      if (matchesArchiveScope(archiveState, ctx) && boot.id === archiveState.snapshot?.currentBoot) url += '&tail=1';
       options.openArchive(ctx, archiveName(ctx, boot.id), boot.alias || '启动 #' + boot.number + ' · ' + (boot.started || ''), url,
         boot.file && typeof boot.file_off === 'number' && Number.isSafeInteger(boot.file_off)
           ? {file:boot.file, off:boot.file_off} : null, query);
-      var current = options.getView();
-      if (current?.archiveBoots) renderArchive(current);
+      renderArchive(options.getView());
     }
 
     function canUseCatalog(view: CatalogView) {
-      return catalogView === view && isCurrent(view.ctx) && archiveState.connection === view.connection;
+      return catalogView === view && isCurrent(view.ctx) && archiveState === view.scope
+        && archiveState.snapshot === view.snapshot;
     }
 
     function CatalogFile({view, file, single}: {view: CatalogView; file: ArchiveFile; single: boolean}) {
@@ -946,7 +961,7 @@ const deckLabArchives = (function (global: Window) {
           'aria-current':ctx.sid === 'log:' + name ? 'true' : undefined,
           onClick:() => {
             if (canUseCatalog(view)) options.openArchive(ctx, name, file.alias || '串口日志 · ' + archiveDate(file),
-              file.name === ctx.currentSerialLog ? url + '&tail=1' : url);
+              file.name === view.snapshot.currentSerialLog ? url + '&tail=1' : url);
           }}, file.alias || (single ? '查看全天日志' : file.name)),
         h('span', {className:'log-size'}, fmt(file.size)),
         h('a', {className:'log-download', 'data-entry':'download:' + file.name, href:url + '&download=1', download:file.name,
@@ -1003,31 +1018,48 @@ const deckLabArchives = (function (global: Window) {
       render(message, catalogBox);
     }
 
-    function CapturePicker({ctx}: {ctx: ArchiveContext}) {
-      return h('select', {'aria-label':'选择串口连接', value:ctx.archiveConnection || '',
-        onChange:(event: Event) => {
-          if (!isCurrent(ctx)) return;
-          archiveState.connection = (event.currentTarget as HTMLSelectElement).value;
-          clearBootSearch();
-          showCatalogMessage('正在读取日志…');
-          loadLogs();
-        }}, ctx.archiveConnections?.map(capture => h('option', {key:capture.id, value:capture.id},
+    function paintCatalogControls(ctx: ArchiveContext | null) {
+      const scope = archiveState;
+      const active = isCurrent(ctx) && matchesArchiveScope(scope, ctx);
+      captureBox.hidden = !active || !scope.captures.length;
+      render(captureBox.hidden ? null : h('select', {'aria-label':'选择串口连接', value:scope.connection,
+        onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
+          chooseCapture(ctx, scope, event.currentTarget.value)},
+      scope.captures.map(capture => h('option', {key:capture.id, value:capture.id},
         (capture.current ? '当前连接' : '历史连接') + ' · '
-          + (capture.started || new Date(capture.last_seen * 1000).toLocaleString()) + ' · ' + fmt(capture.size))));
+          + (capture.started || new Date(capture.last_seen * 1000).toLocaleString()) + ' · ' + fmt(capture.size)))), captureBox);
+      render(h('input', {id:'archive-filter', type:'search', placeholder:'搜索别名、日期或文件名',
+        'aria-label':'筛选归档日志', value:scope.filter, onInput:event => {
+          if (archiveState !== scope) return;
+          scope.filter = event.currentTarget.value;
+          renderArchive(options.getView());
+        }}), filterBox);
+      render(active ? scope.snapshot?.location || '' : '', locationBox);
     }
 
-    function renderArchive(ctx: ArchiveContext) {
-      if (!isCurrent(ctx)) return;
-      let selected = archiveState.selectedBoot;
+    function chooseCapture(ctx: ArchiveContext | null, scope: ArchiveState, connection: string) {
+      if (!isCurrent(ctx) || scope !== archiveState || !matchesArchiveScope(scope, ctx)
+          || scope.connection === connection || !scope.captures.some(capture => capture.id === connection)) return;
+      scope.connection = connection;
+      // While loading, neither filtering nor a late refresh may rebuild the old capture's rows under the new URL.
+      scope.snapshot = undefined;
+      clearBootSearch();
+      showCatalogMessage('正在读取日志…');
+      paintCatalogControls(ctx);
+      loadLogs();
+    }
+
+    function renderArchive(ctx: ArchiveContext | null) {
+      const scope = archiveState, snapshot = scope.snapshot;
+      if (!isCurrent(ctx) || !matchesArchiveScope(scope, ctx) || !snapshot) return;
+      let selected = scope.selectedBoot;
       if (selected && ctx.sid !== 'log:' + archiveName(ctx, selected.id)) selected = undefined;
-      const filter = $('archive-filter').value.trim().toLowerCase();
+      const filter = scope.filter.trim().toLowerCase();
       function matches(fields: (string | undefined)[]) { return !filter || fields.join(' ').toLowerCase().includes(filter); }
       const focused = document.activeElement as HTMLElement | null;
       const focusedDate = focused?.closest?.<HTMLDetailsElement>('#d-logs .archive-day')?.dataset.date;
       const expandedDates = new Map(Array.from(catalogBox.children as HTMLCollectionOf<HTMLDetailsElement>,
         day => [day.dataset?.date, day.open]));
-      captureBox.hidden = !ctx.archiveConnections?.length;
-      render(captureBox.hidden ? null : h(CapturePicker, {ctx}), captureBox);
 
       const entries = new Map<string, ArchiveDay>();
       function archiveDay(date: string) {
@@ -1038,11 +1070,11 @@ const deckLabArchives = (function (global: Window) {
         }
         return day;
       }
-      ctx.archiveFiles?.forEach(file => {
+      snapshot.files.forEach(file => {
         const date = archiveDate(file);
         if (matches([file.alias, file.name, date])) archiveDay(date).files.push(file);
       });
-      ctx.archiveBoots?.forEach(boot => {
+      snapshot.boots.forEach(boot => {
         const dates = boot.dates?.length ? boot.dates : [bootStartDate(boot) || '日期未知'];
         new Set(dates).forEach(date => {
           if ((selected?.id === boot.id && selected.date === date)
@@ -1053,7 +1085,7 @@ const deckLabArchives = (function (global: Window) {
         const open = !!(selected?.reveal && selected.date === date) || !!filter || (expandedDates.get(date) ?? index === 0);
         return {date, open, populated:open, ...archiveDay(date)};
       });
-      const view: CatalogView = {ctx, connection:ctx.archiveConnection, days, selected,
+      const view: CatalogView = {ctx, scope, snapshot, days, selected,
         filtering:!!filter, allowAliases:!!ctx.serial && options.canEdit()};
       catalogView = view;
       paintCatalog(view);
@@ -1078,54 +1110,47 @@ const deckLabArchives = (function (global: Window) {
 
     function loadLogs() {
       if (aliasEdit && !isCurrent(aliasEdit.ctx)) closeAlias();
-      var ctx = options.getView();
+      const ctx = options.getView();
       if (!isCurrent(ctx)) return;
       // Older asset shells clear the catalog themselves when selecting a board.
       if (!catalogBox.firstChild) showCatalogMessage();
-      if (archiveState.key !== ctx.key || archiveState.serial !== (ctx.serial || '')
-          || archiveState.liveConnection !== ctx.connectionId) {
-        archiveState = { key: ctx.key, serial: ctx.serial || '', connection: '',
-          liveConnection: ctx.connectionId };
-        captureBox.hidden = true;
-        render(null, captureBox);
-        $('archive-filter').value = '';
+      if (!matchesArchiveScope(archiveState, ctx)) {
+        archiveState = freshArchiveState(ctx);
         showCatalogMessage();
-        $('log-location').textContent = '';
       }
-      var seq = ++ctx.logsSeq;
-      var requestedConnection = archiveState.connection;
+      const scope = archiveState;
+      const seq = ++ctx.logsSeq, requestedConnection = scope.connection;
       // Command history and log links share the selection even while the
       // catalog for this capture is being fetched, including after tab changes.
       ctx.archiveConnection = requestedConnection;
+      paintCatalogControls(ctx);
+      const currentRequest = () => isCurrent(ctx) && seq === ctx.logsSeq && archiveState === scope
+        && scope.connection === requestedConnection;
       fetch('/api/logs?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '')
         + connectionQuery(ctx), { cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (d: ArchiveCatalog) {
-          if (!isCurrent(ctx) || seq !== ctx.logsSeq || (d.key && d.key !== ctx.key)
-              || archiveState.connection !== requestedConnection) return;
+          if (!currentRequest() || (d.key && d.key !== ctx.key)) return;
           if (d.error) throw new Error(d.error);
           ctx.archiveConnection = d.archive_connection || '';
-          ctx.archiveConnections = d.connections || [];
-          archiveState.connection = ctx.archiveConnection;
-          ctx.archiveFiles = (d.files || []).filter(function (file) {
-            return file.kind ? file.kind === 'serial' : !/^(ssh|adb)-/.test(file.name);
-          });
-          ctx.archiveBoots = d.boots || [];
-          ctx.currentSerialLog = d.current_serial_log || '';
-          ctx.currentBoot = d.current_boot || '';
-          $('log-location').textContent = d.archive
-            ? 'logs/' + d.archive + '/' : '待识别连接的临时日志';
+          scope.connection = ctx.archiveConnection;
+          scope.captures = d.connections || [];
+          scope.snapshot = {
+            files:(d.files || []).filter(file => file.kind ? file.kind === 'serial' : !/^(ssh|adb)-/.test(file.name)),
+            boots:d.boots || [],
+            currentSerialLog:d.current_serial_log,
+            currentBoot:d.current_boot,
+            location:d.archive ? 'logs/' + d.archive + '/' : '待识别连接的临时日志',
+          };
+          paintCatalogControls(ctx);
           renderArchive(ctx);
         }).catch(function (e) {
-          if (isCurrent(ctx) && seq === ctx.logsSeq) showCatalogMessage('读取日志列表失败：' + errorMessage(e));
+          if (currentRequest()) showCatalogMessage('读取日志列表失败：' + errorMessage(e));
         });
     }
 
     paintBootSearch();
-    $('archive-filter').addEventListener('input', function () {
-      var ctx = options.getView();
-      if (isCurrent(ctx) && ctx.archiveFiles) renderArchive(ctx);
-    });
+    paintCatalogControls(null);
     function previewSeek(step: number, finished: boolean) {
       const view = lineView;
       if (!view?.size) return;
