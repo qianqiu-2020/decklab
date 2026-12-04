@@ -973,7 +973,12 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                     result = ownership.claim(expected_serial, actor, client, payload.get('ttl', 300),
                                              fleet_claim=payload['fleet_claim'], connection_id=expected_connection)
                 else:
-                    result = ownership.claim(device.serial, actor, client, payload.get('ttl', 300))
+                    serial = payload.get('serial') or device.serial
+                    connection = (self.headers.get('X-DeckLab-Connection') or payload.get('connection_id')
+                                  or device.connection_id)
+                    if serial != device.serial or connection != device.connection_id:
+                        raise TransactionError('stale-lease', '板卡连接已变化', 409)
+                    result = ownership.claim(serial, actor, client, payload.get('ttl', 300), connection_id=connection)
             elif route == '/api/input-renew':
                 result = ownership.renew(device.serial, actor, client, payload.get('execution_lease'), payload.get('ttl', 300))
             elif payload.get('execution_lease') is not None:

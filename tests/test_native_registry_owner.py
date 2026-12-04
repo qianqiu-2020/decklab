@@ -551,6 +551,53 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             self.assertIsNone(old.sessions(serial)[0]['ended'])
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_browser_board_claim_does_not_rebind_during_uart_reconnection(self):
+        from decklab_core.agent_grants import attach_agent_grants
+        from decklab_core.board_maintenance import check_local_attachment
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from test_connection_access import api_request
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard, gateway=self.native) as registry:
+                yield registry
+
+        serial = 'FIXTURE-LEASE-BINDING'
+        for scoped in (False, True):
+            with self.subTest(scoped=scoped), \
+                    patch.dict(os.environ, {**self.env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), \
+                    automatic_flashing([(serial, 'lease-binding')], open_registry=open_registry) as fixture:
+                device = fixture.manager.all_devices()[0]
+                catalogue = fixture.manager.board_registry
+                device.present = True
+                device.board.attach(device)
+                catalogue.attach_connection(serial, device.connection_id)
+                attach_agent_grants(fixture.manager, fixture.grants)
+                credential = fixture.grants.issue('device', serial=serial)[0] if scoped else fixture.token
+                selected = {'key': device.key, 'serial': serial, 'connection_id': device.connection_id}
+                requested = {**selected, 'scope': 'board'}
+
+                def reconnect(manager, board_serial, actor, client):
+                    check_local_attachment(manager, board_serial, actor, client)
+                    device.connection_id = 'b' * 24
+                    catalogue.attach_connection(serial, device.connection_id)
+
+                with patch('decklab_core.native_board_tasks.check_local_attachment', side_effect=reconnect):
+                    code, reply = api_request(fixture.url, '/api/input-claim', credential, requested)
+                self.assertEqual((code, reply.get('code')), (409, 'stale-lease'),
+                                 'stale binding must not mint a board lease')
+                current = dict(selected, connection_id=device.connection_id)
+                code, state = api_request(fixture.url, '/api/input-owner', credential, query=current)
+                self.assertEqual((code, state['input_owner']), (200, None))
+                # Old clients may omit the generation and start with the currently resolved board.
+                requested.pop('connection_id')
+                code, fresh = api_request(fixture.url, '/api/input-claim', credential, requested)
+                self.assertEqual(code, 200)
+                released = dict(current, scope='board', execution_lease=fresh['execution_lease'])
+                self.assertEqual(api_request(fixture.url, '/api/input-release', credential, released)[0], 200)
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_production_inventory_projects_fastboot_identity_conflicts(self):
         from decklab_core.collector_runtime import station_lock, station_registry
         from test_connection_access import api_request

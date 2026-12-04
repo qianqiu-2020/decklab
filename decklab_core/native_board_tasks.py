@@ -90,11 +90,12 @@ class NativeBoardOwnership(BoardInputOwnership):
             if device is None:
                 raise self._error('执行占用需要当前在线板卡或已核实的管理网络设备', 'not-found', 404)
             detached = not device.present
+            selected_connection = connection_id or device.connection_id
+            if selected_connection != device.connection_id or fleet_claim is not None and not connection_id:
+                raise self._error('板卡连接已变化', 'stale-lease', 409)
             if detached:
                 fields['management_id'] = board.record['info']['management_id']
             if fleet_claim is not None:
-                if connection_id != device.connection_id:
-                    raise self._error('分配目标连接已变化', 'stale-lease', 409)
                 fields['fleet_claim'] = fleet_claim
             try:
                 check_local_attachment(self.manager, serial, actor, client_id)
@@ -103,9 +104,9 @@ class NativeBoardOwnership(BoardInputOwnership):
                     raise self._error(str(error), 'busy', error.status) from error
                 fields['local_busy'] = True
             if (self._claim_target(board) is not device or detached != (not device.present)
-                    or fleet_claim is not None and connection_id != device.connection_id):
-                raise self._error('分配目标连接已变化', 'stale-lease', 409)
-            lease = self._lease('claim', serial, actor, client_id, ttl=ttl, connection_id=device.connection_id, **fields)
+                    or selected_connection != device.connection_id):
+                raise self._error('板卡连接已变化', 'stale-lease', 409)
+            lease = self._lease('claim', serial, actor, client_id, ttl=ttl, connection_id=selected_connection, **fields)
         return {'ok': True, **lease}
 
     def _claim_target(self, board):
