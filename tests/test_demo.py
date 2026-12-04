@@ -152,13 +152,13 @@ class DemoHttpTests(unittest.TestCase):
                 logs = request('/api/logs?key=demo-k1')
                 self.assertEqual(len(logs['boots']), 2)
                 cli = subprocess.run([sys.executable, str(ROOT / 'decklabctl.py'), '--url', url, 'devices'],
-                                     capture_output=True, text=True, timeout=10)
+                                     capture_output=True, encoding='utf-8', timeout=10)
                 self.assertEqual(cli.returncode, 0, cli.stderr)
                 self.assertIn('demo-k1', cli.stdout)
                 def run_cli(device, *arguments):
                     result = subprocess.run([sys.executable, str(ROOT / 'decklabctl.py'),
                                              '--url', url, '--device', device, *arguments],
-                                            capture_output=True, text=True, timeout=15)
+                                            capture_output=True, encoding='utf-8', timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                     return result.stdout
 

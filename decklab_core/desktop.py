@@ -606,6 +606,8 @@ class DesktopSessions:
                 if (actor != 'web' or session['actor'] != 'web' or session['client_id'] != client_id
                         or session['login_stage'] not in ('initial', 'finishing')):
                     raise TaskError('仅首次设置的当前操作者可以查询登录状态', 403)
+                if session['connection_id'] != device.connection_id:
+                    raise TaskError('板卡接线已变化，请重新打开桌面', 409)
                 _, stage = self.setup.quick_config(device, self.book.boards.get(device.serial), stage_only=True)
                 result = {'login_stage': stage}
             elif route == 'quick-open':

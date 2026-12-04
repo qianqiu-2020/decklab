@@ -9,6 +9,7 @@ import threading
 import unittest
 from unittest import mock
 
+from board_shell_fixture import board_shell
 from decklab_core.console_visibility import human_output
 from decklab_core.device import Device
 from decklab_core.terminal_backend import ENGINE, node_binary
@@ -43,7 +44,7 @@ class ConsoleVisibilityTests(unittest.TestCase):
     def shell_write(self, text):
         # Model the target TTY's CR/LF input conversion before invoking sh.
         script = text.replace('\r\n', '\n').replace('\r', '\n')
-        result = subprocess.run(['/bin/sh', '-c', script],
+        result = subprocess.run(board_shell(script),
                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
         output = (result.stdout + result.stderr).replace(b'\n', b'\r\n')
         self.device.append(text.encode().replace(b'\r', b'\r\n') + output + b'root@fixture:~# ')

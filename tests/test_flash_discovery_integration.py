@@ -3,7 +3,7 @@
 Every USB result and write is supplied by an in-process fixture. No serial
 collector, USB library, reset helper or real flashing executable is started.
 """
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import base64
 import copy
 import hashlib
@@ -212,13 +212,18 @@ def bootrom_package():
 
 
 @contextmanager
-def automatic_flashing(known=None):
-    with tempfile.TemporaryDirectory() as directory:
-        store = Store(Path(directory) / 'registry.sqlite3')
-        grants = AgentGrantStore(':memory:')
+def automatic_flashing(known=None, *, open_registry=None):
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as runtime:
+        bootstrap = runtime.enter_context(ExitStack())
+        store = bootstrap.enter_context(closing(Store(Path(directory) / 'registry.sqlite3')))
+        grants = runtime.enter_context(closing(AgentGrantStore(':memory:')))
         for serial, label in known or []:
             store.bind({'serial': serial, 'serial_source': 'device-tree'}, '', '', label)
-        manager = Manager(store, artifact_dir=Path(directory) / 'artifacts', hardware=None)
+        owner = None
+        if open_registry is not None:
+            bootstrap.close()
+            store, owner = runtime.enter_context(open_registry(Path(directory)))
+        manager = Manager(store, artifact_dir=Path(directory) / 'artifacts', hardware=None, registry_owner=owner)
         manager.flash_book = FlashBook()  # Normal discovery uses no board JSON.
         manager.flash_executor = FakeDiscoveryExecutor()
         manager.flash_discovery_argv = (sys.executable,)
@@ -248,8 +253,6 @@ def automatic_flashing(known=None):
                     server.shutdown()
                 for worker in workers:
                     worker.join(3)
-                grants.close()
-                store.close()
 
 
 class FlashDiscoveryHTTPIntegrationTests(unittest.TestCase):

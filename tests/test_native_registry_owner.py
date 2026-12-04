@@ -222,6 +222,74 @@ class NativeRegistryOwnerTests(unittest.TestCase):
         self.assertEqual(outside.read_bytes(), original)
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_desktop_quick_open_keeps_owner_session_and_attachment_scope(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.desktop import DesktopBook, DesktopSessions
+        from decklab_core.web_settings import WebSettings
+        from test_connection_access import api_request
+        from test_desktop import Screen
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard) as registry:
+                yield registry
+
+        serial = 'FIXTURE-DESKTOP'
+        with patch.dict(os.environ, {**self.env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), \
+                patch('decklab_core.native_binary.bundled_gateway', return_value=self.native), \
+                automatic_flashing([(serial, 'graphics')], open_registry=open_registry) as f:
+            self.assertTrue(f.manager.tasks.registry_owner.supports_desktop)
+            self.assertIsNone(f.manager.store)
+            device = f.manager.all_devices()[0]
+            device.present = True
+            device.board.attach(device)
+            device.probe_info = {'ips': ['eth0 192.0.2.23/24']}
+            settings = WebSettings(self.base / 'web-settings.json', {'DECKLAB_BASE': str(self.base)})
+            desktop = f.manager.desktop = DesktopSessions(f.manager, provider_factory=lambda _: Screen(),
+                                                           book=DesktopBook(), settings=settings)
+            body = dict(key=device.key, serial=serial, connection_id=device.connection_id, client_id='fixture-web')
+            agent_token, _ = f.grants.issue('device', serial=serial)
+            secret = 'fixture-' + os.urandom(16).hex()
+            response = dict(stage='initial', username='fixture-rdp', password=secret,
+                            pin='a' * 64, port=3390, queries=['show-seat', 'grdctl', secret])
+            reply = SimpleNamespace(stdout=json.dumps(response), returncode=0)
+            open_route, stage_route = '/api/desktop/quick-open', '/api/desktop/login-stage'
+            with patch('decklab_core.platform_tools.adb_executable', return_value='fixture-adb'), \
+                    patch('decklab_core.board_cases.find_transport',
+                          return_value=('2-3.2', '5', {'boot_id': 'fixture-boot'})), \
+                    patch('decklab_core.board_cases.adb_command', return_value=reply) as adb:
+                self.assertEqual(api_request(f.url, open_route, agent_token, body)[0], 403)
+                self.assertEqual(api_request(f.url, open_route, f.token, dict(body, serial='FIXTURE-OTHER'))[0], 404)
+                self.assertEqual(api_request(f.url, open_route, f.token, dict(body, connection_id='stale'))[0], 404)
+                adb.assert_not_called()
+                status, opened = api_request(f.url, open_route, f.token, body)
+                self.assertEqual(status, 200, opened)
+                self.assertEqual(opened['session']['login_stage'], 'initial')
+                self.assertEqual(opened['session']['serial'], serial)
+                self.assertNotIn(serial, desktop.book.boards)
+
+                session = dict(body, sid=opened['session']['id'])
+                self.assertEqual(api_request(f.url, stage_route, agent_token, session)[0], 403)
+                self.assertEqual(api_request(f.url, stage_route, f.token, dict(session, client_id='other'))[0], 403)
+                reply.stdout = json.dumps(dict(response, stage='login'))
+                self.assertEqual(api_request(f.url, stage_route, f.token, session),
+                                 (200, {'key': device.key, 'login_stage': 'login'}))
+                device.connection_id = 'new-generation'
+                self.assertEqual(api_request(f.url, stage_route, f.token, session)[0], 404)
+                status, rejected = api_request(f.url, stage_route, f.token,
+                                               dict(session, connection_id=device.connection_id))
+                self.assertEqual(status, 409, rejected)
+                self.assertEqual(adb.call_count, 2)
+
+            status, history = api_request(f.url, '/api/activity', f.token, query={'key': device.key})
+            self.assertEqual(status, 200, history)
+            self.assertEqual([row['actor'] for row in history['events'] if row['action'] == 'desktop-adb'], ['web', 'web'])
+            self.assertTrue(any(row['action'] == 'desktop-connection' and row['detail'].startswith('使用 USB 检查获得的桌面入口')
+                                for row in history['events']))
+            self.assertNotIn(secret, json.dumps((opened, history)))
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_prepared_worker_does_not_recover_before_parent_accepts(self):
         from contextlib import closing
         from decklab_core.collector_runtime import station_lock, station_registry

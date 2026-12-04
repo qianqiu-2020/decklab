@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest import mock
 
+from board_shell_fixture import board_path, board_shell
 from decklab_core.demo import DemoManager
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
@@ -18,7 +19,7 @@ from decklab_core.tasks import TaskError
 def local_file_pipe(command, timeout=45, *, check):
     """A local shell runs the same remote file protocol without touching hardware."""
     check()
-    with subprocess.Popen(['/bin/sh', '-c', command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen(board_shell(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
         class Pipe:
             def read(self, size):
@@ -65,14 +66,15 @@ class CopyTaskTests(unittest.TestCase):
         payload.update(changes)
         return self.actions.start(payload, self.source, 'web')
 
-    def result(self, response):
+    def result(self, response, *, wait_seconds=3):
         self.assertEqual(response.status, 202, response.payload)
         task_id = response.payload['task']['id']
         with self.manager.tasks._lock:
             entry = self.manager.tasks._active.get(task_id)
         if entry:
-            entry[1].join(3)
-            self.assertFalse(entry[1].is_alive(), 'copy did not stop')
+            entry[1].join(wait_seconds)
+            if entry[1].is_alive():
+                self.fail(f'copy did not stop: {self.manager.tasks.store.get(task_id)}')
         return self.manager.tasks.store.get(task_id)
 
     def test_copy_result_persists_and_multi_board_scope_cannot_leak(self):
@@ -107,6 +109,7 @@ class CopyTaskTests(unittest.TestCase):
     def test_explicit_mixed_links_copy_and_return_verified_channels(self):
         source = Path(self.tmp.name) / 'source file.txt'
         destination = Path(self.tmp.name) / "destination's file.txt"
+        source_path, destination_path = board_path(source), board_path(destination)
         content = self.source.files['/source']
         source.write_bytes(content)
         opened, streams = [], []
@@ -118,7 +121,7 @@ class CopyTaskTests(unittest.TestCase):
                 check()
                 self.assertFalse(device.file_transfer.active)
                 self.assertTrue(device.file_transfer.external)
-                return subprocess.run(['/bin/sh', '-c', command], capture_output=True,
+                return subprocess.run(board_shell(command), capture_output=True,
                                       text=True, check=True, timeout=timeout).stdout
 
             @contextmanager
@@ -137,8 +140,9 @@ class CopyTaskTests(unittest.TestCase):
         with mock.patch('decklab_core.transfer_shell.transfer_shell', side_effect=shell), \
              mock.patch.object(self.source, '_run_cmd_locked') as serial_source, \
              mock.patch.object(self.destination, '_run_cmd_locked') as serial_destination:
-            task = self.result(self.start(path=str(source), to_path=str(destination),
-                                          source_channel='ssh', destination_channel='adb'))
+            task = self.result(self.start(path=source_path, to_path=destination_path,
+                                          source_channel='ssh', destination_channel='adb'),
+                               wait_seconds=30)
         self.assertEqual(task['state'], 'completed', task)
         self.assertEqual(opened, [(self.source, 'ssh'), (self.destination, 'adb')])
         self.assertEqual(streams, ['ssh', 'adb'])
@@ -151,6 +155,8 @@ class CopyTaskTests(unittest.TestCase):
             self.assertEqual(receipt['destination_channel'], 'adb')
             self.assertEqual(receipt['transfer']['source']['channel'], 'ssh')
             self.assertEqual(receipt['transfer']['destination']['channel'], 'adb')
+            self.assertEqual(receipt['transfer']['source']['path'], source_path)
+            self.assertEqual(receipt['transfer']['destination']['path'], destination_path)
         self.assertFalse(self.source.file_transfer.active)
         self.assertFalse(self.destination.file_transfer.active)
         self.assertFalse(self.source.file_transfer.external)

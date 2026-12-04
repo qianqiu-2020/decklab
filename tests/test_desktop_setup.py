@@ -192,13 +192,15 @@ class SetupTests(unittest.TestCase):
             data = dict(stage='login', username='rdp', password=secret, pin='a' * 64, port=3389,
                         queries=['show-seat', 'grdctl', secret])
             reply = SimpleNamespace(stdout=json.dumps(data), returncode=0)
-            with mock.patch.object(desktop.setup, 'quick_eligible', return_value=True), mock.patch(
+            with mock.patch('decklab_core.platform_tools.adb_executable', return_value='fixture-adb'), mock.patch(
                     'decklab_core.board_cases.find_transport', return_value=('2-3.2', '5', {'boot_id':'boot'})), mock.patch(
-                    'decklab_core.board_cases.adb_command', return_value=reply):
+                    'decklab_core.board_cases.adb_command', return_value=reply) as adb_command:
                 status, result = self.request(f, '/api/desktop/quick-open', body)
                 self.assertEqual(status, 200, result)
+                self.assertEqual(result['session']['login_stage'], 'login')
                 reply.returncode = 3
                 desktop.setup.quick_config(device, None, actor='test-agent', stage_only=True)
+                self.assertEqual(adb_command.call_count, 2)
             status, activity = self.request(f, '/api/activity?key=' + device.key)
             self.assertEqual(status, 200)
             rows = [e for e in activity['events'] if e['action'] == 'desktop-adb']

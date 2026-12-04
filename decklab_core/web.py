@@ -673,7 +673,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         registry_owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
         if registry_owner is not None and registry_owner.supports_board:
             board_lease = route in ('/api/input-claim', '/api/input-release') and payload.get('scope') == 'board'
-            desktop = registry_owner.supports_desktop and route in ('/api/desktop/open', '/api/desktop/input', '/api/desktop/close')
+            desktop = registry_owner.supports_desktop and route in (
+                '/api/desktop/open', '/api/desktop/input', '/api/desktop/close',
+                '/api/desktop/quick-open', '/api/desktop/login-stage')
             staging = (route in ('/api/artifact-append', '/api/artifact-seal', '/api/artifact-delete')
                        or route == '/api/artifact-create')
             flash_probe = (route == '/api/flash-target' and ('action' not in payload

@@ -1,4 +1,5 @@
 """The same observable session/log contracts on both SSH IO adapters."""
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import sys
@@ -23,20 +24,20 @@ if sys.platform != 'win32':
 
 
 class SessionContracts(unittest.TestCase):
+    @contextmanager
     def session(self, adapter, directory):
         session = adapter('ssh-contract', '192.0.2.1', 'board', directory)
         # Real log files; fake transport hooks, never a PTY/process/network.
-        for hook in ('_dispose_transport', '_interrupt_transport'):
-            patcher = mock.patch.object(session, hook)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.addCleanup(session.close)
-        return session
+        with ExitStack() as cleanup:
+            for hook in ('_dispose_transport', '_interrupt_transport'):
+                cleanup.enter_context(mock.patch.object(session, hook))
+            # Windows needs the writer closed before the enclosing directory is removed.
+            cleanup.callback(session.close)
+            yield session
 
     def test_sharing_returns_terminal_control_to_its_original_agent(self):
         from decklab_core.terminal_backend import terminal_payload
-        with tempfile.TemporaryDirectory() as root:
-            session = self.session(WindowsSession, root)
+        with tempfile.TemporaryDirectory() as root, self.session(WindowsSession, root) as session:
             session.actor = 'device-agent/fixture'
             session.terminal.control(session.actor)
             self.assertTrue(session.takeover('web', 'first'))
@@ -53,8 +54,7 @@ class SessionContracts(unittest.TestCase):
     def test_ssh_returns_to_the_original_browser_and_clears_unidentified_ownership(self):
         with tempfile.TemporaryDirectory() as root:
             for client_id in ('original-page', ''):
-                with self.subTest(client_id=client_id):
-                    session = self.session(WindowsSession, root)
+                with self.subTest(client_id=client_id), self.session(WindowsSession, root) as session:
                     session.terminal.control('web', client_id)
                     self.assertTrue(session.takeover('device-agent/fixture', '', revision=1))
                     self.assertFalse(session.takeover('web', 'stale-page', revision=1))
@@ -64,8 +64,7 @@ class SessionContracts(unittest.TestCase):
 
     def test_adb_close_conflict_reports_actual_transport_and_other_browser(self):
         from decklab_core.actions import DeviceActions
-        with tempfile.TemporaryDirectory() as root:
-            session = self.session(WindowsSession, root)
+        with tempfile.TemporaryDirectory() as root, self.session(WindowsSession, root) as session:
             session.sid = 'adba1'
             session.terminal.control('web', 'other-page')
             board = mock.Mock()
@@ -81,8 +80,8 @@ class SessionContracts(unittest.TestCase):
 
     def test_reader_eof_audits_once_and_never_restarts(self):
         for adapter in ADAPTERS:
-            with self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root:
-                session = self.session(adapter, root)
+            with (self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root,
+                  self.session(adapter, root) as session):
                 session.store = mock.Mock()
                 with mock.patch.object(session, '_open_transport', return_value=object()) as opening, \
                         mock.patch.object(session, '_receive', side_effect=[b'hello\n', b'']):
@@ -102,9 +101,9 @@ class SessionContracts(unittest.TestCase):
 
     def test_relocation_preserves_split_utf8_partial_line_and_concurrent_output(self):
         for adapter in ADAPTERS:
-            with self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root:
+            with (self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root,
+                  self.session(adapter, str(Path(root) / 'old')) as session):
                 source, target = Path(root) / 'old', Path(root) / 'confirmed'
-                session = self.session(adapter, str(source))
                 session.fd = object()
                 character = '汉'.encode()
                 session._append(b'before\n' + '半'.encode() + character[:1])
@@ -134,9 +133,9 @@ class SessionContracts(unittest.TestCase):
 
     def test_uncommitted_relocation_resumes_original_log(self):
         for adapter in ADAPTERS:
-            with self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root:
+            with (self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root,
+                  self.session(adapter, str(Path(root) / 'old')) as session):
                 source, target = Path(root) / 'old', Path(root) / 'new'
-                session = self.session(adapter, str(source))
                 session._append('before\n')
                 with self.assertRaisesRegex(RuntimeError, 'database failed'):
                     with relocate_session_logs([session], str(target)):
@@ -149,8 +148,8 @@ class SessionContracts(unittest.TestCase):
 
     def test_shared_stream_has_independent_offsets_and_bounded_history(self):
         for adapter in ADAPTERS:
-            with self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root:
-                session = self.session(adapter, root)
+            with (self.subTest(adapter=adapter.__module__), tempfile.TemporaryDirectory() as root,
+                  self.session(adapter, root) as session):
                 session.fd = object()
                 payload = b'x' * (SCROLLBACK + 73)
                 session._append(payload)
@@ -164,8 +163,7 @@ class SessionContracts(unittest.TestCase):
                 session.close()
 
     def test_unchanged_archive_does_not_reopen_its_handle(self):
-        with tempfile.TemporaryDirectory() as root:
-            session = self.session(WindowsSession, root)
+        with tempfile.TemporaryDirectory() as root, self.session(WindowsSession, root) as session:
             handle = session.logf
             with relocate_session_logs([session], root) as relocation:
                 relocation.commit()
