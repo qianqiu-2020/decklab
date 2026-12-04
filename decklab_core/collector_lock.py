@@ -19,7 +19,14 @@ class CollectorLock:
             except OSError:
                 raise RuntimeError('cannot acquire native collector guard for this runtime data directory') from None
             return self
-        self.file = self._open()
+        try:
+            self.file = self._open()
+        except PermissionError:
+            if os.name == 'nt':
+                from .native_registry_windows import guard_sharing_conflict
+                if guard_sharing_conflict(self.path):
+                    raise RuntimeError('another collector already owns this runtime data directory') from None
+            raise
         try:
             if os.name == 'nt':
                 import msvcrt

@@ -13,6 +13,7 @@ INVALID_HANDLE = HANDLE(-1).value
 GENERIC_READ_WRITE = 0xC0000000
 FILE_READ_ATTRIBUTES = 0x80
 SHARE_READ_WRITE_DELETE = 7
+ERROR_SHARING_VIOLATION = 32
 OPEN_EXISTING = 3
 OPEN_ALWAYS = 4
 FILE_ATTRIBUTE_NORMAL = 0x80
@@ -84,6 +85,17 @@ def open_guard(path):
     except BaseException:
         os.close(descriptor)
         raise
+
+
+def guard_sharing_conflict(path):
+    """Distinguish a Win32 share denial from an ordinary file permission error."""
+    kernel = _kernel()
+    try:
+        handle = _open(kernel, path, GENERIC_READ_WRITE, SHARE_READ_WRITE_DELETE, OPEN_EXISTING)
+    except OSError as error:
+        return error.winerror == ERROR_SHARING_VIOLATION
+    kernel.CloseHandle(handle)
+    return False
 
 
 def guard_matches(file, path):
