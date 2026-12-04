@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
@@ -380,8 +381,8 @@ class InstalledTerminalAuditPolicyTests(unittest.TestCase):
 
     def test_full_package_policy_is_read_from_the_frozen_host_root(self):
         self.declare(profile='complete')
-        with (mock.patch('decklab_core.storage.sys.frozen', True, create=True),
-              mock.patch('decklab_core.storage.sys.executable', str(self.installation / 'decklab.exe'))):
+        with (mock.patch.object(sys, 'frozen', True, create=True),
+              mock.patch.object(sys, 'executable', str(self.installation / 'decklab.exe'))):
             with closing(Store.for_collector(self.registry)) as store:
                 self.assertTrue(board_audit_bootstrapped(store.db))
                 self.assertTrue(store._write_terminal_audit)
