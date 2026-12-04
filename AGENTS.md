@@ -27,6 +27,12 @@ for that run. Keep the exact source revision, artifact checksums, and a concise
 verification record. Retain an active or unique failure fixture only while a
 follow-up still needs it, and record that dependency with the results.
 
+Put generated build and test data in a dedicated temporary directory, with
+teardown on success and failure. On resuming an interrupted run, check its
+containers, mounts, and temporary paths before creating another fixture. At the
+end, verify that the temporary resources were released and that any retained
+artifact is still needed by an active test, release, or rollback.
+
 ## Coding Style & Naming Conventions
 
 Use four-space indentation in Python, `snake_case` functions and variables, `PascalCase` classes, and uppercase constants. Follow existing two-space indentation and `camelCase` functions in JavaScript. Preserve nearby formatting and explanatory comments; no formatter or linter is configured. Avoid editing bundled `vendor/` files for application changes.
