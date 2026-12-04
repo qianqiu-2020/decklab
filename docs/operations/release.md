@@ -30,7 +30,7 @@ Linux 构建工作流也生成 amd64 的 Linux 和 Windows 独立板控驱动包
 python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require-go-terminal --require-web-components
 ```
 
-Linux 和 Windows 流水线各从本次轻量工位安装包生成独立 Web ZIP 和兼容元数据。草稿要求两平台的两份附件齐全，校验器核对源码、发行渠道、工位版本、采集器与 Agent 指纹。若要给更早的 Ubuntu 工位单独交付网页，可手动运行 Linux 工作流，提供该工位版本和审核过的安装包 SHA-256，从 `decklab-ubuntu-web-earlier-station` 取得组件。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)验收安装和回滚。
+Linux 和 Windows 流水线各从本次轻量工位安装包生成独立 Web ZIP 和兼容元数据。草稿要求两平台的两份附件齐全，校验器核对源码、发行渠道、工位版本、采集器与 Agent 指纹。同版附件用于离线启用和恢复。网页「仅更新网页」要求组件版本高于当前网页版本，并绑定目标工位的采集器与 Agent。若要给更早的 Ubuntu 工位单独交付网页，可手动运行 Linux 工作流，提供该工位版本和审核过的安装包 SHA-256，从 `decklab-ubuntu-web-earlier-station` 取得组件。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)验收安装和回滚。
 
 随版本交付 Ubuntu 22.04 amd64 离线安装介质时，在对应渠道的版本目录一并交付离线清单、APT 依赖归档和安装脚本。GitHub 发布将摘要写入 `SHA256SUMS.txt`，Nexus 发布将摘要写入渠道的组件记录。清单引用该渠道已经验收的同版工位包、桌面包、Hermes 镜像和可选的内部 TitanX 包。每个渠道分别校验实际附件，在断网环境验收安装、Docker Engine 和 Hermes 导入。从正式渠道回读离线附件及清单引用的文件，逐项核对名称、大小和 SHA-256。联网新工位仍可使用对应渠道的轻量工位包和更新入口。[离线构建与校验](../development/complete-build.md#ubuntu-2204-离线安装介质)
 
