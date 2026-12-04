@@ -591,7 +591,9 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.121...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.123...HEAD
+[1.19.123]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.123
+[1.19.122]: https://github.com/qianqiu-2020/decklab/compare/v1.19.121...v1.19.122
 [1.19.121]: https://github.com/qianqiu-2020/decklab/compare/v1.19.120...v1.19.121
 [1.19.120]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.120
 [1.19.119]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.119
