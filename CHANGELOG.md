@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.120] - 2026-12-04
+
 ### Added
 
 - 远程 MCP 和命令行可为文件传输选择串口、ADB 或 SSH。板间复制可以分别选择来源和目标通路，任务保留实际通路与校验结果。
@@ -13,6 +15,7 @@
 
 ### Changed
 
+- Windows 和 Ubuntu 默认用 Go 管理板卡、占用和已迁移的任务。新版沿用原设备档案、后台任务和日志。
 - 设备菜单、远程桌面会话和刷机任务恢复纳入类型检查。普通刷机、URL 极速刷机和内存启动在响应丢失时可按原请求找回任务。
 - 图形回放保留相邻画面，回退一帧可以从缓存显示原图和点击位置。
 
@@ -551,7 +554,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.119...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.120...HEAD
+[1.19.120]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.120
 [1.19.119]: https://github.com/qianqiu-2020/decklab/compare/v1.19.50...v1.19.119
 [1.19.117]: https://github.com/qianqiu-2020/decklab/compare/v1.19.113...v1.19.117
 [1.19.113]: https://github.com/qianqiu-2020/decklab/compare/v1.19.112...v1.19.113
