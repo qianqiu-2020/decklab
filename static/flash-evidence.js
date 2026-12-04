@@ -2610,6 +2610,154 @@
 })(window);
 
 "use strict";
+/* Carry the reviewed write scope and original request through normal-flash confirmation. */
+(function (browser) {
+    'use strict';
+    function createWriteConfirmation(options) {
+        async function start() {
+            const view = options.view();
+            if (view.busy || !view.board || !view.plan || view.submissionUnknown)
+                return;
+            await submitPlan(view.plan, view.plan.ready === false && view.plan.confirm_after_prepare === true);
+        }
+        async function submitPlan(plan, forReview) {
+            const view = options.view(), { board, sequence } = view;
+            if (!board)
+                return;
+            const requestId = forReview ? 'prepare-' + plan.id : view.requestId;
+            options.planRequestId(requestId);
+            options.busy(true);
+            options.status(forReview ? '准备设备并核对现场写入范围…' : '正在提交刷机任务…');
+            try {
+                options.operationReference(board, 'write/' + requestId);
+                const response = await options.request('/api/task-start', Object.assign(options.scope(board), {
+                    kind: 'flash', ...(forReview ? { prepare_for_review: true } : {}), ...(view.mode === 'partitions' ? { temporary_snapshot: true } : {}),
+                    ...(view.retainBackup ? { retain_backup: true } : {}), plan_id: plan.id,
+                    binding_revision: plan.binding_revision === undefined ? view.bindingRevision : plan.binding_revision, request_id: requestId
+                }));
+                if (!options.current(board, sequence))
+                    return;
+                const task = response.task, echoed = task?.request_id || task?.flash?.request_id;
+                if (!task?.id || echoed && echoed !== requestId)
+                    throw new Error('任务响应与请求不匹配');
+                options.planSubmitted(task, forReview);
+                options.status('');
+                options.observe(task, board, sequence);
+            }
+            catch (caught) {
+                if (!options.current(board, sequence))
+                    return;
+                const error = caught;
+                if (!error.result || (error.status ?? 0) >= 500) {
+                    options.uncertain();
+                    options.status('提交结果未确认；请查询原任务，勿重新刷写。');
+                }
+                else
+                    options.status(error.message);
+            }
+            finally {
+                if (options.current(board, sequence))
+                    options.busy(false);
+            }
+        }
+        async function submitSelection(previewOnly) {
+            let view = options.view();
+            const { board, sequence, task } = view;
+            const current = () => !!board && options.current(board, sequence);
+            const ownsTask = () => current() && options.view().task?.id === task?.id;
+            if (!board || !task || view.busy || view.uploading || view.submissionUnknown
+                || !view.awaitingSelection || !view.inspection)
+                return;
+            if (view.workspace && !view.catalogue && view.packageSelected) {
+                await options.inspectSource();
+                view = options.view();
+                if (!ownsTask() || !view.workspace || !view.catalogue || !view.inspection
+                    || view.busy || view.uploading || view.submissionUnknown || !view.awaitingSelection)
+                    return;
+            }
+            const fields = options.selectionFields(), catalogue = view.workspace ? view.catalogue : null;
+            const wholeImage = view.fullConfirmation || !!catalogue && fields.mode === 'full';
+            const chosen = wholeImage ? [] : fields.choose();
+            if (!wholeImage && (!chosen.length || chosen.some(entry => !entry.artifact_id))) {
+                options.status('请选择至少一个分区及其载荷。');
+                return;
+            }
+            options.busy(true);
+            options.status('正在提交分区选择…');
+            const preview = !view.selectionPlan || previewOnly === true;
+            try {
+                const payload = { id: task.id,
+                    layout_digest: catalogue ? task.flash?.inspection?.layout_digest : view.inspection.layout_digest || task.flash?.layout_digest };
+                if (preview) {
+                    payload.selections = chosen;
+                    payload.preview = true;
+                    if (fields.skipEC !== undefined)
+                        payload.skip_ec = fields.skipEC;
+                    if (view.workspace || view.resetSupported)
+                        payload.reset_after = view.resetSupported && fields.reset;
+                    payload.verify = fields.verify;
+                    if (catalogue) {
+                        payload.artifact_id = fields.artifactId;
+                        payload.mode = fields.mode;
+                        Object.assign(payload, fields.firmware);
+                        if (!!catalogue.skip_ec === !!payload.skip_ec && catalogue.firmware_table === payload.firmware_table
+                            && catalogue.firmware_artifact_id === payload.firmware_artifact_id && (!catalogue.verify || catalogue.verify === payload.verify))
+                            payload.plan_id = catalogue.id || catalogue.plan_id;
+                        // Revalidate the input, including a single disk resolved automatically.
+                        const requested = payload.plan_id ? catalogue.requestedStorage : fields.disk;
+                        if (requested)
+                            payload.target_storage = requested;
+                    }
+                }
+                else {
+                    payload.plan_id = view.selectionPlan?.id || view.selectionPlan?.plan_id;
+                    if (view.retainBackup)
+                        payload.retain_backup = true;
+                    payload.request_id = view.selectionRequestId || options.requestId();
+                    options.selectionRequestId(payload.request_id);
+                }
+                const response = await options.request('/api/flash-selection', Object.assign(options.scope(board), payload));
+                if (!ownsTask())
+                    return;
+                if (response.plan) {
+                    if (!options.view().awaitingSelection)
+                        return;
+                    if (!(response.plan.id || response.plan.plan_id) || !Array.isArray(response.plan.writes) || !response.plan.writes.length)
+                        throw new Error('刷机计划缺少写入范围，不能执行。');
+                    options.selectionPlan(response.plan);
+                }
+                else {
+                    if (response.task?.id !== task.id)
+                        throw new Error('任务响应与请求不匹配');
+                    if (!['queued', 'running'].includes(options.view().task?.state ?? '') && ['queued', 'running'].includes(response.task.state))
+                        return;
+                    if (payload.plan_id && !preview)
+                        options.confirmSelection(task);
+                    options.observe(response.task, board, sequence);
+                }
+            }
+            catch (caught) {
+                if (!ownsTask())
+                    return;
+                const error = caught;
+                if (preview && error.status === 409 && error.message.includes('source image preview changed or expired')) {
+                    options.expireCatalogue();
+                    options.status('镜像预览已失效，请重新预览写入范围。', true);
+                }
+                else
+                    options.status(error.result ? error.message : '选择提交结果未确认；正在查询原任务，请勿创建新任务。', true);
+            }
+            finally {
+                if (current())
+                    options.busy(false);
+            }
+        }
+        return { start, submitPlan, submitSelection };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { createWriteConfirmation });
+})(window);
+
+"use strict";
 /* Native file and text inputs keep their drafts while the workspace polls tasks and USB. */
 (function (browser) {
     'use strict';

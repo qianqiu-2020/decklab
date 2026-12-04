@@ -1282,6 +1282,23 @@ test('lost flash submission locks start and queries original request rather than
   assert.equal(h.get('fl-recover').hidden, true);
 });
 
+test('ordinary flash rejects a mismatched admission receipt and keeps the original request recoverable', async () => {
+  const h = harness(new Map()); await open(h); h.get('fl-plan').click();
+  h.take('/api/flash-plan').resolve({plan:{id:'original-plan', writes:[{storage:'disk-a', size:32}]}}); await drain();
+  h.get('fl-start').click(); const request = h.take('/api/task-start');
+  request.resolve({task:{id:'unrelated-task', kind:'flash', state:'running', request_id:'different-request'}});
+  await drain();
+  assert.equal(h.get('fl-start').disabled,true);
+  assert.equal(h.get('fl-recover').hidden,false);
+  assert.equal(h.requests.some(entry => entry.url.startsWith('/api/flash-events')),false);
+  h.get('fl-recover').click();
+  h.take('/api/tasks').resolve({tasks:[{id:'original-task', kind:'flash', state:'running',
+    flash:{request_id:request.payload.request_id}, progress:{phase:'writing', done:4,total:32}}]});
+  await drain();
+  assert.match(h.get('fl-task-id').textContent, /original-task/);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
+});
+
 test('stale capabilities and events cannot replace a different board panel', async () => {
   const h = harness(); h.api.open(board); const old = h.take('/api/flash-capabilities');
   h.api.open({key: 'board-2', serial: 'SN-2', label: 'Second'}); const next = h.take('/api/flash-capabilities');
@@ -2368,6 +2385,25 @@ test('reopening a prepared task restores reset capability without probing or cha
   h.take('/api/task?id=').resolve({task:{...norReady,progress:{phase:'writing'}}});await drain();
   assert.equal(h.get('fl-reset-after').disabled,true);
   assert.equal(h.requests.some(r=>r.url.startsWith('/api/flash-capabilities')),false);
+});
+
+test('prepared partition confirmation keeps its request ID when a different task is echoed', async () => {
+  const h = harness(); h.api.open(norTarget, norReady); await drain();
+  h.take('/api/flash-capabilities?').resolve({...capabilities, nor_workspace_supported:true}); await drain();
+  h.get('fl-mode').value = 'partitions'; h.get('fl-mode').emit('change');
+  choosePartitionArtifact(partitionRows(h)[0], artifact.id);
+  h.get('fl-select').click();
+  h.take('/api/flash-selection').resolve({plan:{id:'reviewed', writes:[{storage:'active', partition:'opensbi', size:32}]}});
+  await drain();
+  h.get('fl-select').click(); const admitted = h.take('/api/flash-selection');
+  admitted.resolve({task:{...norReady, id:'different-task', progress:{phase:'writing'}}}); await drain();
+  assert.match(h.get('fl-task-id').textContent, /nor-task/);
+  assert.match(h.get('fl-status').textContent, /选择提交结果未确认/);
+  h.get('fl-select').click(); const retry = h.take('/api/flash-selection');
+  assert.equal(retry.payload.id, norReady.id);
+  assert.equal(retry.payload.request_id, admitted.payload.request_id);
+  assert.equal(retry.payload.plan_id, 'reviewed');
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
 });
 
 test('a BootROM NOR workspace uses the verified loader connection for preview and confirmation', async () => {

@@ -105,10 +105,48 @@
       busy:function (value) { busy = value; updateControls(); },
       invalidate:function () { capabilities = null; invalidatePlan(); }
     });
+    var writeConfirmation = global.DeckLabFlashEvidence.createWriteConfirmation({
+      request:client.request, scope:scope, current:same, operationReference:operationReference, requestId:id,
+      status:status, observe:observe, inspectSource:inspectSource,
+      view:function () {
+        var selected = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
+        return {board:board, sequence:sequence, task:task, plan:plan, busy:busy, uploading:uploading,
+          submissionUnknown:submissionUnknown, requestId:requestId, selectionPlan:selectionPlan,
+          selectionRequestId:selectionRequestId, catalogue:sourceCatalogue, inspection:inspection,
+          awaitingSelection:!!task && ['queued','running'].includes(task.state) && awaitingSelection(task)
+            && task.id !== confirmedTaskId && !task.flash?.selection_request,
+          workspace:!!workspaceSelection(), fullConfirmation:!!fullConfirmation(), packageSelected:!!packageFile(selected),
+          resetSupported:!!capabilities?.reset_after_supported,
+          retainBackup:!$('fl-keep-field').hidden && $('fl-keep-backup').checked,
+          mode:imageInputs.mode(), bindingRevision:capabilities?.binding_revision};
+      },
+      selectionFields:function () {
+        var mode = imageInputs.mode();
+        return {artifactId:imageInputs.artifactId, mode:mode, choose:partitionView.chosen,
+          verify:$('fl-verify').value, reset:$('fl-reset-after').checked, skipEC:firmwareInputs.skipEC,
+          firmware:firmwareInputs.intent(mode),
+          disk:currentNOROnly() || !sourceInspection?.storages.some(function (item) { return item.physical_device; })
+            ? '' : selectors.destination()};
+      },
+      busy:function (value) { busy = value; updateControls(); },
+      planRequestId:function (value) { requestId = value; },
+      uncertain:function () { submissionUnknown = true; },
+      planSubmitted:function (current, forReview) {
+        if (forReview) preparingReviewTaskId = current.id;
+        plan = null; previewProgress = null;
+      },
+      selectionRequestId:function (value) { selectionRequestId = value; },
+      selectionPlan:function (value) {
+        selectionPlan = value; renderPlan(value);
+        status(norContext() ? '' : '计划已准备，请核对板卡和全部写入范围后开始。');
+      },
+      confirmSelection:function (current) { confirmedTaskId = current.id; },
+      expireCatalogue:function () { sourceCatalogue = null; selectionPlan = null; }
+    });
     var showWorkspace = global.DeckLabFlashEvidence.mountWorkspace($, {
       edit:editPlan, new:newFlash, 'fast-start':fastFlash, 'ram-boot':startRamBoot, plan:makePlan, reenter:showReenter,
       'stream-use-builtin':useStreamBuiltin, 'stream-use-normal':useNormalFlash, recover:recover,
-      'skip-verify':skipVerification, cancel:cancelWorkspaceTask, select:submitSelection, start:start
+      'skip-verify':skipVerification, cancel:cancelWorkspaceTask, select:writeConfirmation.submitSelection, start:writeConfirmation.start
     }, {progress:progressView.showStage, confirmation:imageInputs.showConfirmation});
     var showRecovery = global.DeckLabFlashEvidence.mountRecovery($('fl-recovery-field'), releaseRecovery);
     var downloadReview = global.DeckLabFlashEvidence.mountDownloadReview($('fl-reenter-dialog'));
@@ -402,7 +440,7 @@
         if (same(selected, seq)) {
           if (nativeBootrom && !await adoptPreparedPreview(result, previewTask, selected, seq, originalRequest)) return;
           usePreview(result);
-          if (!nativeBootrom && continuePreview && needsDevicePreparation(plan, intent.mode)) await submitPlan(plan, true);
+          if (!nativeBootrom && continuePreview && needsDevicePreparation(plan, intent.mode)) await writeConfirmation.submitPlan(plan, true);
         }
       } catch (error) { if (same(selected, seq)) {
         if (nativeBootrom && error.task?.flash?.recovery_required) observe(error.task, selected, seq);
@@ -1388,7 +1426,7 @@
         plan = value; plan.id = value.id || value.plan_id || result.plan_id; requestId = id();
         previewRequestId = ''; previewProgress = null; setProgress('image-ready', 0, 0, false);
         if (needsDevicePreparation(plan, payload.mode)) {
-          await submitPlan(plan, true);
+          await writeConfirmation.submitPlan(plan, true);
           return;
         }
         renderPlan(value); status(prepareOnly(value) ? '需要先准备临时刷机环境，读取布局后再选择实际写入范围。'
@@ -1801,35 +1839,6 @@
         }
       } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
-    async function start() {
-      if (busy || !board || !plan || submissionUnknown) return;
-      await submitPlan(plan, plan.ready === false && plan.confirm_after_prepare === true);
-    }
-    async function submitPlan(fixed, forReview) {
-      var selected = board, seq = sequence;
-      busy = true;
-      if (forReview) requestId = 'prepare-' + fixed.id;
-      else updateControls();
-      status(forReview ? '准备设备并核对现场写入范围…' : '正在提交刷机任务…');
-      try {
-        operationReference(selected, 'write/' + requestId);
-        var result = await client.request('/api/task-start', Object.assign(scope(selected), {
-          kind: 'flash', ...(forReview ? {prepare_for_review:true} : {}), ...(imageInputs.mode() === 'partitions' ? {temporary_snapshot:true} : {}),
-          ...(!$('fl-keep-field').hidden && $('fl-keep-backup').checked ? {retain_backup:true} : {}), plan_id: fixed.id, binding_revision: fixed.binding_revision === undefined
-            ? capabilities.binding_revision : fixed.binding_revision, request_id: requestId }));
-        if (same(selected, seq)) {
-          if (forReview) preparingReviewTaskId = result.task.id;
-          plan = null; previewProgress = null;
-          status(''); observe(result.task, selected, seq);
-        }
-      } catch (error) {
-        if (!same(selected, seq)) return;
-        if (!error.result || error.status >= 500) {
-          submissionUnknown = true;
-          status('提交结果未确认；请查询原任务，勿重新刷写。');
-        } else status(error.message);
-      } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
-    }
     async function recover() {
       if (!board || busy) return;
       if (downloadControl?.request_id) { await resumeControlledDownload(); return; }
@@ -1881,64 +1890,6 @@
         else status('未找到原刷机任务；请在任务记录中核实，勿直接重新提交。');
       } catch (error) { if (same(selected, seq)) status(error.message); }
       updateControls();
-    }
-    async function submitSelection(previewOnly) {
-      if (busy || uploading || submissionUnknown || !task || !awaitingSelection(task) || !inspection) return;
-      if (workspaceSelection() && !sourceCatalogue && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) {
-        var selectedBoard = board, seq = sequence, taskId = task.id;
-        await inspectSource();
-        if (!same(selectedBoard, seq) || !workspaceSelection() || task.id !== taskId || !sourceCatalogue) return;
-      }
-      var fullPackage = workspaceSelection() && sourceCatalogue && imageInputs.mode() === 'full';
-      var chosen = fullConfirmation() || fullPackage ? [] : partitionView.chosen();
-      if (!fullConfirmation() && !fullPackage && (!chosen.length || chosen.some(function (entry) { return !entry.artifact_id; }))) {
-        status('请选择至少一个分区及其载荷。'); return;
-      }
-      var selected = board, seq = sequence, current = task;
-      busy = true; updateControls(); status('正在提交分区选择…');
-      try {
-        var payload = Object.assign(scope(selected), { id: current.id,
-          layout_digest: workspaceSelection() && sourceCatalogue ? current.flash.inspection.layout_digest : inspection.layout_digest || current.flash.layout_digest });
-        if (!selectionPlan || previewOnly === true) {
-          payload.selections = chosen; payload.preview = true;
-          if (firmwareInputs.skipEC !== undefined) payload.skip_ec = firmwareInputs.skipEC;
-          if (workspaceSelection() || capabilities && capabilities.reset_after_supported)
-            payload.reset_after = !!(capabilities && capabilities.reset_after_supported && $('fl-reset-after').checked);
-          payload.verify = $('fl-verify').value;
-          if (workspaceSelection() && sourceCatalogue) {
-            payload.artifact_id = imageInputs.artifactId; payload.mode = imageInputs.mode(); payload.verify = $('fl-verify').value;
-            Object.assign(payload, firmwareInputs.intent(payload.mode));
-            var disk = currentNOROnly() || !sourceInspection?.storages.some(item => item.physical_device)
-              ? '' : selectors.destination();
-            if (!!sourceCatalogue.skip_ec === !!payload.skip_ec && sourceCatalogue.firmware_table === payload.firmware_table && sourceCatalogue.firmware_artifact_id === payload.firmware_artifact_id && (!sourceCatalogue.verify || sourceCatalogue.verify === payload.verify))
-              payload.plan_id = sourceCatalogue.id || sourceCatalogue.plan_id;
-            // Revalidate the same input, including a single disk resolved automatically.
-            var requested = payload.plan_id ? sourceCatalogue.requestedStorage : disk;
-            if (requested) payload.target_storage = requested;
-          }
-        }
-        else { payload.plan_id = selectionPlan.id || selectionPlan.plan_id;
-          if (!$('fl-keep-field').hidden && $('fl-keep-backup').checked) payload.retain_backup = true;
-          payload.request_id = selectionRequestId || (selectionRequestId = id()); }
-        var result = await client.request('/api/flash-selection', payload);
-        if (!same(selected, seq)) return;
-        if (result.plan) {
-          if (!(result.plan.id || result.plan.plan_id) || !Array.isArray(result.plan.writes) || !result.plan.writes.length)
-            throw new Error('刷机计划缺少写入范围，不能执行。');
-          selectionPlan = result.plan; renderPlan(selectionPlan);
-          status(norContext() ? '' : '计划已准备，请核对板卡和全部写入范围后开始。');
-        } else {
-          if (payload.plan_id && !payload.preview) confirmedTaskId = current.id;
-          observe(result.task, selected, seq);
-        }
-      } catch (error) {
-        if (same(selected, seq)) {
-          if (payload?.preview && error.status === 409 && error.message.includes('source image preview changed or expired')) {
-            sourceCatalogue = null; selectionPlan = null;
-            status('镜像预览已失效，请重新预览写入范围。', true);
-          } else status(error.result ? error.message : '选择提交结果未确认；正在查询原任务，请勿创建新任务。', true);
-        }
-      } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
     async function releaseRecovery(binding, reason) {
       if (busy || !board || !task || !task.flash || !task.flash.recovery_required
