@@ -730,7 +730,9 @@
   }
 
   function mountReadout(byId: EvidenceOptions['byId'], format: Bytes) {
+    const live = byId('fl-live-gpt');
     return {
+      hasLiveLayout:() => !live.hidden,
       showBackups(details: FlashReadout, state?: string, serial?: string) {
         const host = byId('fl-backups');
         render(backupLinks(details, state, serial, format), host);
@@ -748,10 +750,9 @@
           : null, host);
       },
       showLive(disks: Storage[]) {
-        const host = byId('fl-live-gpt');
         render(disks.filter(disk => ['gpt-header', 'primary-gpt-header'].includes(disk.capacity_source || ''))
-          .map(disk => h(Fragment, {key:disk.id}, observedMap(disk, format))), host);
-        host.hidden = !host.childElementCount;
+          .map(disk => h(Fragment, {key:disk.id}, observedMap(disk, format))), live);
+        live.hidden = !live.childElementCount;
       },
       showSystem(inventory?: StorageInventory, fastSelection?: string) {
         const disks = inventory?.storages || [], source = inventory?.priority_source || '';

@@ -115,16 +115,35 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.deepEqual(await checks(),[true,true,false],'same URL keeps manual choices');
   await replaceURL(systemURL);
   assert.deepEqual(await checks(),[true,false,false],'returning from a store-labelled firmware to an OS URL restores system disk');
-  await click('fl-fast-read-disks');
+  const manual = el('fl-fast-manual-disks'), storage = el('fl-fast-storage');
+  await evaluate(`window.fastDiskControls=['fl-fast-read-disks','fl-read-nor','fl-storage-details','fl-fast-manual-disks','fl-fast-storage']
+    .map(id=>[id,document.getElementById(id)]);void 0`);
+  assert.equal(await evaluate(manual+".getAttribute('aria-controls')"), 'fl-fast-storage');
+  assert.equal(await evaluate(manual+".getAttribute('aria-expanded')"), 'false');
+  await evaluate(manual+'.focus()');
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  await wait(manual+".getAttribute('aria-expanded')==='true' && !!"+storage+".querySelector('option[value=\"usb:3\"]')",
+    'show manual slots from the keyboard');
+  await select('fl-fast-storage','usb:3');
+  assert.equal(await evaluate(storage+'.value'),'usb:3');
+  await click('fl-fast-manual-disks');
+  assert.equal(await evaluate(manual+".getAttribute('aria-expanded')"), 'false');
+  assert.equal(await evaluate(storage+'.value'),'auto');
+  assert.equal(mock.inventoryRequests.length,0,'changing potential slots does not read or prepare the board');
+  await evaluate(el('fl-fast-read-disks')+'.click(); '+el('fl-fast-read-disks')+'.click()');
   await wait(el('fl-fast-start')+'.disabled && '+el('fl-fast-read-disks')+'.disabled && !'+el('fl-fast-store')+'.disabled && !'+el('fl-fast-url')+'.disabled','editable source during inventory');
   await replaceURL('https://images.example.test/user-draft.zip');
   await click('fl-fast-verify-archive');
   await click('fl-fast-store');
   await wait('('+storeRow('Buildroot-K3.zip')+')?.querySelector("button")','open new source while inventory still active');
   assert.equal(mock.inventoryRequests.length,1);
+  assert.equal(mock.inventoryRequests[0].inventory_only,true);
+  assert.equal(mock.inventoryRequests[0].include_versions, undefined);
   assert.equal(mock.starts.length,0);
   mock.completeInventory();
   await wait(el('fl-fast-storage')+'.querySelector(\'option[value="scsi:0"]\')','app loaded the returned USB generation and disks');
+  assert.equal(await evaluate('window.fastDiskControls.every(([id,node])=>node===document.getElementById(id))'),true);
   assert.equal(await evaluate(el('fl-fast-url')+'.value'),'https://images.example.test/user-draft.zip');
   assert.deepEqual(await checks(),[true,false,true]);
   await pick('Buildroot-K3.zip');
@@ -163,8 +182,9 @@ async function run({evaluate,rpc,out,mock,posts}) {
   checkStart(2,{url:systemURL,system_storage:'auto',media:['system'],verify_archive:false,target_id:legacy,target_generation:legacy+'-attached'});
   assert.notEqual(mock.starts[0].request_id,mock.starts[1].request_id);
   assert.deepEqual(posts,[]);
-  const receipt={browser:(await rpc('Browser.getVersion')).product,probes:mock.probes,reads:mock.inventoryRequests,streams:mock.starts,otherPosts:posts};
+  const receipt={browser:(await rpc('Browser.getVersion')).product,probes:mock.probes,reads:mock.inventoryRequests,streams:mock.starts,
+    keyboardManualSlots:true,stableStorageControls:true,otherPosts:posts};
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify(receipt,null,2)+'\n');
-  console.log('Fast source: actual picker, firmware default, manual editing during inventory, re-enumeration and both executor profiles passed.');
+  console.log('Fast source: keyboard storage slots, single read, stable controls, re-enumeration, draft editing and both executor profiles passed.');
 }
 module.exports={fixture,run};

@@ -203,6 +203,10 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await change('fl-verify','if-supported');
   if (!await evaluate(el('fl-reset-after')+'.checked')) await click('fl-reset-after');
   await wait('!'+el('fl-read-nor')+'.disabled');
+  await evaluate(`window.readPanel=${el('fl-storage-details')};window.readAction=${el('fl-read-nor')};
+    window.readAction.focus();`);
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r'});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   await click('fl-read-nor');
   await until(()=>mock.storageReads.length===1,'begin the simulated read');
   await wait('!'+el('fl-url')+'.disabled');
@@ -216,6 +220,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
   const startPolls=mock.storagePolls;
   await until(()=>mock.storagePolls>=startPolls+2,'two original storage task responses');
   await waitPaint();
+  assert.equal(mock.storageReads.length,1,'one original read is shared by the repeated input');
+  assert.ok(await evaluate(`window.readPanel===${el('fl-storage-details')} && window.readAction===${el('fl-read-nor')}`));
   assert.deepEqual(await evaluate(`[window.__inputReferences.every(([id,node])=>node===document.getElementById(id)),
     document.activeElement===${el('fl-url-sha256')},${el('fl-url-sha256')}.selectionStart,${el('fl-url-sha256')}.selectionEnd,
     ${el('fl-url-sha256')}.value,${el('fl-url')}.value,${el('fl-other-sources')}.open]`),[true,true,1,4,'abcde','https://',true]);

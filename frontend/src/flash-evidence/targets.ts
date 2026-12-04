@@ -126,5 +126,85 @@
     }
     return {show, targetName, portLabel, eligible, linkedSerial, inventoryKey, speedLabel};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountTargets});
+
+  type Flow = 'normal' | 'fast' | 'ram';
+  interface StorageView {
+    flow: Flow; devicePage: boolean; targetPresent: boolean; canResolve: boolean; enterDownload: boolean;
+    preparing: boolean; targetMissing: boolean; probeReason?: string; preparable: boolean;
+    partitionSetup: boolean; readPartitions: boolean; inventorySupported: boolean; preferBackup: boolean; k1: boolean; norUnavailable: boolean;
+    normal: {available: boolean; prepareLocked: boolean; readLocked: boolean; reading: boolean; readout: boolean};
+    fast: {system: boolean; locked: boolean; ready: boolean; manualSupported: boolean; manualOpen: boolean; readout: boolean};
+  }
+  interface StorageActions {
+    prepare(inline: boolean): void;
+    readNormal(): void;
+    readFast(includeVersions: boolean): void;
+    toggleSlots(): void;
+  }
+  function partitionNote(v: StorageView) {
+    if (v.normal.reading || v.preparing) return '正在准备设备并读取分区布局…';
+    if (v.targetMissing) return '重新检测设备后可继续读取分区。';
+    if (v.enterDownload) return '进入下载模式后会自动读取分区。';
+    if (v.canResolve) return '请让当前开发板进入下载模式并连接 USB。';
+    if (v.readPartitions) return '先读取板上的分区布局，再选择要写入的分区和文件。';
+    if (!v.devicePage && !v.targetPresent) return '请先在上方选择下载模式设备。';
+    if (['target-unavailable', 'probe-protocol-failed', 'download-capability-unavailable'].includes(v.probeReason || ''))
+      return 'USB 连接尚未就绪，尚未读取存储和分区；请先恢复连接并重新检测。';
+    return v.preparable ? '选择待刷镜像后，点「预览刷机准备步骤」读取现场分区布局。' : '当前下载环境无法读取分区布局。';
+  }
+  function mountStorageControls($: Options['byId'], actions: StorageActions) {
+    const ids = ['fl-prepare-board', 'fl-partition-read', 'fl-read-nor', 'fl-fast-read-disks', 'fl-fast-manual-disks'] as const;
+    type Id = (typeof ids)[number];
+    const slots = new Map<Id, HTMLElement>();
+    // Keep the original details, disk picker, and panel nodes so a poll does not reset drafts or open state.
+    for (const id of ids) {
+      const original = $(id), host = document.createElement('span');
+      host.style.display = 'contents';
+      original.parentNode!.insertBefore(host, original);
+      original.remove();
+      slots.set(id, host);
+    }
+    const partition = $('fl-partition-setup'), note = $('fl-partition-setup-note');
+    const details = $('fl-storage-details'), summary = $('fl-storage-summary'), limit = $('fl-storage-limit');
+    summary.textContent = note.textContent = limit.textContent = '';
+    const fastDisk = $('fl-fast-disk'), fastOptions = $('fl-fast-storage') as HTMLSelectElement;
+    function action(id: Id, label: string, hidden: boolean, disabled: boolean, run: () => void, expanded?: boolean) {
+      const header = id === 'fl-prepare-board';
+      const primary = header || id === 'fl-partition-read';
+      // The two dedicated read actions already check the backend admission on invocation.
+      const mustBeVisible = primary || id === 'fl-fast-manual-disks';
+      render(h('button', {id, type:'button', class:primary ? 'pri' : undefined, hidden, disabled,
+        'aria-expanded':expanded === undefined ? undefined : String(expanded),
+        'aria-controls':expanded === undefined ? undefined : 'fl-fast-storage',
+        onClick:() => { if (!disabled && (!mustBeVisible || !hidden)) run(); }},
+      header ? [icon('device-usb'), h('span', {id:'fl-prepare-label'}, tr(label))] : tr(label)), slots.get(id)!);
+    }
+    return function show(v: StorageView) {
+      const normal = v.flow === 'normal', fast = v.flow === 'fast';
+      const label = v.enterDownload ? '进入下载模式' : v.k1 || v.preferBackup ? '读取并备份 NOR' : '读取设备存储';
+      const listHidden = v.k1 && !v.inventorySupported, listLocked = v.fast.locked || !(v.canResolve || v.fast.ready);
+      const readHidden = fast ? listHidden : !normal || v.devicePage || !v.normal.available || v.readPartitions;
+      const disksHidden = !fast || !v.fast.system;
+      action('fl-prepare-board', label, !normal || !v.devicePage || !(v.enterDownload || v.normal.available && !v.readPartitions),
+        v.normal.prepareLocked, () => actions.prepare(false));
+      action('fl-partition-read', label, !v.readPartitions || !v.normal.available, v.normal.prepareLocked,
+        () => actions.prepare(true));
+      action('fl-read-nor', fast ? '读取设备存储与系统版本' : v.inventorySupported && !v.preferBackup ? '读取设备存储' : '读取并备份 NOR',
+        readHidden, fast ? listLocked : v.normal.readLocked, fast ? () => actions.readFast(true) : actions.readNormal);
+      action('fl-fast-read-disks', v.enterDownload ? '进入下载模式并读取磁盘' : '读取磁盘列表',
+        listHidden, listLocked, () => actions.readFast(false));
+      action('fl-fast-manual-disks', v.fast.manualOpen ? '收起手动槽位' : '手动指定槽位',
+        disksHidden || !v.fast.manualSupported, listLocked, actions.toggleSlots, v.fast.manualOpen);
+      fastOptions.disabled = v.fast.locked;
+      fastDisk.hidden = $('fl-fast-disk-status').hidden = disksHidden;
+      details.hidden = fast ? !v.fast.readout : readHidden && !v.normal.readout;
+      render(tr(fast ? '板上分区与系统版本' : '板上已有内容与备份'), summary);
+      limit.hidden = !normal || !v.norUnavailable;
+      render(tr('当前 K1 加载器不支持此处的设备存储读取和 NOR 单分区替换。'), limit);
+      partition.hidden = !v.partitionSetup;
+      $('fl-partition-list').hidden = v.partitionSetup;
+      if (v.partitionSetup) render(tr(partitionNote(v)), note);
+    };
+  }
+  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountTargets, mountStorageControls});
 })(window);

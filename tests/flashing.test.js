@@ -74,7 +74,12 @@ function harness(storage, controls = {}, now = Date.now) {
   const identity = make('div');
   for (const name of ['name', 'identity', 'link']) identity.appendChild(get('fl-board-' + name));
   get('fl-board-context').appendChild(identity);
+  get('fl-board-context').appendChild(get('fl-prepare-board'));
   get('fl-connect').appendChild(get('fl-discover'));
+  get('fl-connect').appendChild(get('fl-read-nor'));
+  get('fl-connect').appendChild(get('fl-fast-manual-disks'));
+  get('fl-fast-disk').appendChild(get('fl-fast-read-disks'));
+  get('fl-partition-setup').appendChild(get('fl-partition-read'));
   for (const group of [['fl-execution-title', 'fl-progress-text'], ['fl-preview-phase', 'fl-overall-text']]) {
     const heading = make('div');
     for (const field of group) heading.appendChild(get(field));

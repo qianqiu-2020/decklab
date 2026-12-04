@@ -27,6 +27,10 @@
     var targetView = global.DeckLabFlashEvidence.mountTargets({
       byId:$, select:chooseTarget, discover:discover, bind:function () { if (pageBoard) options.bindControl(pageBoard); }
     });
+    var showStorageControls = global.DeckLabFlashEvidence.mountStorageControls($, {
+      prepare:readDeviceStorage, readNormal:function () { return readNOR(); },
+      readFast:fastReadStorage, toggleSlots:toggleStorageSlots
+    });
     var imageInputs = global.DeckLabFlashEvidence.mountImageInputs({
       byId:$, upload:upload, directory:function () { openWorkspace(true); }, download:downloadImage,
       store:function (local) { chooseSource(local ? {source:'local'} : undefined); },
@@ -639,36 +643,16 @@
       var enterDownload = canResolve && !!downloadWiring;
       $('fl-fast').hidden = flow !== 'fast';
       renderTarget();
-      var prepare = $('fl-prepare-board');
-      prepare.hidden = flow !== 'normal' || !pageBoard || !(enterDownload || storageReadAction && !canReadPartitions);
-      prepare.disabled = busy || uploading || preparingBoard || submissionUnknown || !!active || !!downloadControl || !!previewTask
-        || !!(board && board.observingTask) || !!task?.flash?.recovery_required;
-      setMessage('fl-prepare-label', enterDownload ? '进入下载模式'
-        : capabilities?.chip === 'k1' || readNORWorkspace ? '读取并备份 NOR' : '读取设备存储');
-      $('fl-storage-limit').hidden = flow !== 'normal' || !k1NorUnavailable;
-      setMessage('fl-storage-limit', '当前 K1 加载器不支持此处的设备存储读取和 NOR 单分区替换。');
       var fastLocked = busy || preparingBoard || !!task || submissionUnknown;
       var fastInventoryDraft = readingFastInventory
         || fastInventoryTask && task.state === 'completed' && !task.flash.recovery_required
         || flow === 'fast' && !task && board?.fastDraft?.refreshing;
       var fastSourceView = fastSource.show({locked:!!fastLocked && !(fastInventoryDraft && !submissionUnknown),
         diskSupported:streamDiskSupported($('fl-fast-storage').value), chipKnown:!!(capabilities || board?.target_id)});
-      $('fl-fast-storage').disabled = fastLocked;
       var skipped = fastFirmwareTables.size ? translate('包内 NOR 固件已跳过') + ' · '
         + Array.from(fastFirmwareTables).join('、') : '';
       $('fl-result-firmware').textContent = skipped;
       $('fl-result-firmware').hidden = !skipped;
-      $('fl-fast-disk').hidden = flow !== 'fast' || !fastSourceView.system;
-      $('fl-fast-disk-status').hidden = $('fl-fast-disk').hidden;
-      $('fl-fast-read-disks').disabled = fastLocked || !(canResolve || fast);
-      $('fl-fast-read-disks').hidden = capabilities?.chip === 'k1' && !capabilities.storage_inventory_supported;
-      $('fl-fast-read-disks').textContent = translate(canResolve && downloadWiring
-        ? '进入下载模式并读取磁盘' : '读取磁盘列表');
-      var manualDisks = $('fl-fast-manual-disks');
-      manualDisks.hidden = $('fl-fast-disk').hidden || !streamDiskSupported('usb:0');
-      manualDisks.disabled = $('fl-fast-storage').disabled || !(canResolve || fast);
-      manualDisks.setAttribute('aria-expanded', board?.fastManualDisks ? 'true' : 'false');
-      setMessage('fl-fast-manual-disks', board?.fastManualDisks ? '收起手动槽位' : '手动指定槽位');
       renderPreparation();
       var primary = artifacts.find(function(item){return item.id===imageInputs.artifactId;});
       var chip = (capabilities && capabilities.chip) || (board && board.chip);
@@ -689,19 +673,24 @@
       renderCurrentNOR();
       eeprom.showBoot();
       $('fl-task-details').hidden = !task;
-      var fastRead = flow === 'fast';
-      $('fl-read-nor').disabled = fastRead ? $('fl-fast-read-disks').disabled
-        : busy || uploading || !!active || submissionUnknown || !!(board && board.observingTask) || !storageReadable;
-      $('fl-read-nor').hidden = fastRead ? $('fl-fast-read-disks').hidden
-        : flow !== 'normal' || !!pageBoard || !storageReadAction || canReadPartitions;
       var storageTask = task && task.flash;
-      $('fl-storage-details').hidden = fastRead ? !board?.diskDetails
-        : $('fl-read-nor').hidden && $('fl-live-gpt').hidden
-        && !board?.diskInventory && !(storageTask && (storageTask.storage_inventory || storageTask.nor_before || storageTask.nor_after
-          || ['nor-workspace', 'storage-inventory'].includes(storageTask.operation)));
-      setMessage('fl-read-nor', fastRead ? '读取设备存储与系统版本'
-        : capabilities?.storage_inventory_supported && !readNORWorkspace ? '读取设备存储' : '读取并备份 NOR');
-      setMessage('fl-storage-summary', fastRead ? '板上分区与系统版本' : '板上已有内容与备份');
+      showStorageControls({
+        flow:flow, devicePage:!!pageBoard, targetPresent:!!board?.target_id, canResolve:!!canResolve, enterDownload:enterDownload,
+        preparing:preparingBoard, targetMissing:targetMissing, probeReason:capabilities?.reason, preparable:!!preparable,
+        partitionSetup:partitionSetup, readPartitions:canReadPartitions, inventorySupported:!!capabilities?.storage_inventory_supported,
+        preferBackup:readNORWorkspace, k1:capabilities?.chip === 'k1', norUnavailable:k1NorUnavailable,
+        normal:{
+          available:storageReadAction, reading:readingStorage,
+          prepareLocked:busy || uploading || preparingBoard || submissionUnknown || !!active || !!downloadControl || !!previewTask
+            || !!board?.observingTask || !!task?.flash?.recovery_required,
+          readLocked:busy || uploading || !!active || submissionUnknown || !!board?.observingTask || !storageReadable,
+          readout:readout.hasLiveLayout() || !!board?.diskInventory || !!(storageTask &&
+            (storageTask.storage_inventory || storageTask.nor_before || storageTask.nor_after
+              || ['nor-workspace', 'storage-inventory'].includes(storageTask.operation)))
+        },
+        fast:{system:fastSourceView.system, locked:fastLocked, ready:fast, manualSupported:streamDiskSupported('usb:0'),
+          manualOpen:board?.fastManualDisks === true, readout:!!board?.diskDetails}
+      });
       var deleteVisible = !!imageInputs.artifactId;
       var deleteLocked = imageDelete.show({board:board, sequence:sequence, visible:deleteVisible, artifact:primary,
         locked:busy || preparingBoard || uploading || submissionUnknown || !!active || !!board?.observingTask || !board});
@@ -742,25 +731,6 @@
       $('fl-target-storage-field').hidden = onlyNOR || !capabilities && !workspace || (sourceInspection ? !sourceInspection.storages.some(function (item) { return item.physical_device; }) : $('fl-mode').value !== 'full' && !workspace);
       var recovery = task && task.flash && task.flash.recovery_required === true;
       showRecovery(recovery ? {taskId:task.id, attemptId:task.flash.attempt_id} : null, busy || !!active);
-      var inlineRead = $('fl-partition-read');
-      $('fl-partition-setup').hidden = !partitionSetup;
-      $('fl-partition-list').hidden = partitionSetup;
-      inlineRead.hidden = !canReadPartitions || !storageReadAction;
-      inlineRead.disabled = prepare.disabled;
-      inlineRead.textContent = $('fl-prepare-label').textContent;
-      if (partitionSetup) {
-        setMessage('fl-partition-setup-note', readingStorage || preparingBoard
-          ? '正在准备设备并读取分区布局…'
-          : targetMissing ? '重新检测设备后可继续读取分区。'
-          : enterDownload ? '进入下载模式后会自动读取分区。'
-          : canResolve ? '请让当前开发板进入下载模式并连接 USB。'
-          : canReadPartitions ? '先读取板上的分区布局，再选择要写入的分区和文件。'
-          : !pageBoard && !board?.target_id ? '请先在上方选择下载模式设备。'
-          : capabilities && ['target-unavailable', 'probe-protocol-failed', 'download-capability-unavailable'].includes(capabilities.reason)
-            ? 'USB 连接尚未就绪，尚未读取存储和分区；请先恢复连接并重新检测。'
-          : preparable ? '选择待刷镜像后，点「预览刷机准备步骤」读取现场分区布局。'
-          : '当前下载环境无法读取分区布局。');
-      }
       paintPartitionRows();
       var missingDisk = diskSelectionMessage(primary), fullMode = $('fl-mode').value === 'full';
       var readyImage = imageReady(), chooseDisk = !!needsWorkspaceDisk();
@@ -2526,11 +2496,6 @@
         if (firmware) artifact.firmware=firmware; addSource(artifact);
       }, {archiveOnly:flow === 'ram'});
     }
-    $('fl-read-nor').addEventListener('click', function () {
-      if ($('fl-read-nor').disabled) return;
-      if (flow === 'fast') return fastReadStorage(true);
-      return readNOR();
-    });
     function closeDownloadConfirmation() {
       downloadEpoch++;
       downloadReview.close();
@@ -2554,21 +2519,17 @@
         imageDelete.dismiss();
       }
     });
-    async function readDeviceStorage(button) {
-      if (button.hidden || button.disabled) return;
+    async function readDeviceStorage(inline) {
       var entering = !hasDownloadTarget(), mode = $('fl-mode').value;
       if (entering && !await prepareDevice('normal', '')) return;
       if (entering && capabilities.modes?.includes(mode)) $('fl-mode').value = mode;
-      if (canReadBoardStorage() && (!entering || button === $('fl-partition-read') || mode === 'partitions')) {
+      if (canReadBoardStorage() && (!entering || inline || mode === 'partitions')) {
         await readNOR();
       } else {
         status('已进入下载模式。');
         updateControls();
       }
     }
-    ['fl-prepare-board', 'fl-partition-read'].forEach(function (id) {
-      $(id).addEventListener('click', function () { readDeviceStorage($(id)); });
-    });
     function editPlan() {
       invalidatePlan(); setProgress('', 0, 0, false);
       $('fl-mode').focus();
@@ -2788,16 +2749,12 @@
       }
       await readNOR(true, includeVersions);
     }
-    $('fl-fast-read-disks').addEventListener('click', function () {
-      if (!$('fl-fast-read-disks').disabled) return fastReadStorage(false);
-    });
-    $('fl-fast-manual-disks').addEventListener('click', function () {
-      var button = $('fl-fast-manual-disks');
-      if (!board || button.hidden || button.disabled) return;
+    function toggleStorageSlots() {
+      if (!board) return;
       board.fastManualDisks = !board.fastManualDisks;
       setFastDisks(board.fastInventory, $('fl-fast-storage').value);
       updateControls();
-    });
+    }
     $('fl-fast-storage').addEventListener('input', updateControls);
     $('fl-fast-storage').addEventListener('change', updateControls);
     async function cancelDownload() {

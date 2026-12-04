@@ -265,6 +265,8 @@ jobs:
         run: DECKLAB_BROWSER_ARTIFACTS=dist/inspected-catalogue-browser node tools/browser_smoke.js --flash-inspected-catalogue-only
       - name: Flash image selection, hardware compatibility and source drafts
         run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-image-input-browser node tools/browser_smoke.js --flash-image-inputs-only
+      - name: Read disks for URL flashing and choose manual slots in Chromium
+        run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-fast-source-browser node tools/browser_smoke.js --fast-source-only
       - name: Flash preparation, progress and recorded result in Chromium
         run: node tools/demo_smoke.js --flash-progress-only dist/flash-progress-browser
       - name: Real browser against the simulated host
@@ -290,6 +292,7 @@ jobs:
             dist/nor-workspace-browser/receipt.json
             dist/inspected-catalogue-browser/
             dist/flash-image-input-browser/
+            dist/flash-fast-source-browser/
             dist/flash-progress-browser/
             dist/settings-ui/*.png
           if-no-files-found: ignore
