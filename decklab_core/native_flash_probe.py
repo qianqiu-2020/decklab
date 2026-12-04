@@ -163,6 +163,13 @@ def inspection_capabilities(discovery, target_id, generation, serial, actor='web
         bootrom = bootrom_preview_supported(binding, data)
         ready = ready_loader(binding) and data.get('mode') == 'loader'
         stream_prepare = bootrom_stream_supported(binding, data, discovery.executor)
+        from .native_flash_calibration import supported as calibration_supported
+        if calibration_supported(binding, data, discovery.executor):
+            result['calibrate_supported'] = True
+            try:
+                result['flash_configuration'] = discovery.executor.tuning(binding)
+            except (OSError, ValueError, KeyError):
+                result['flash_configuration'] = None
         if (ready or bootrom) and artifacts is not None:
             from .native_flash_workspace import workspace_supported
             if workspace_supported(binding, discovery.executor):

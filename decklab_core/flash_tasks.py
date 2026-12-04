@@ -1199,6 +1199,8 @@ class FlashActions:
         and rewrites a range with the bytes read from that same range.
         """
         try:
+            if actor != 'web':
+                raise TaskError('USB calibration requires the web owner', 403)
             if set(payload) - {'key', 'serial', 'actor', 'client_id', 'request_id', 'target_id', 'target_generation',
                                'system_storage', 'measure_write', 'action'}:
                 raise TaskError('unsupported calibration option')
@@ -1206,7 +1208,7 @@ class FlashActions:
             if action not in ('measure', 'forget'):
                 raise TaskError('invalid calibration action')
             storage = payload.get('system_storage') or 'auto'
-            if storage != 'auto' and not re.fullmatch(r'(nvme|scsi|mmc|usb):[0-3]', storage):
+            if not isinstance(storage, str) or storage != 'auto' and not re.fullmatch(r'(nvme|scsi|mmc|usb):[0-3]', storage):
                 raise TaskError('invalid system disk')
             measure_write = payload.get('measure_write', False)
             if type(measure_write) is not bool:
@@ -1218,6 +1220,10 @@ class FlashActions:
             identity = {key: payload.get(key) for key in ('target_id', 'target_generation')}
             identity.update(operation='calibrate', system_storage=storage, measure_write=measure_write)
             input_digest = _digest(identity)
+            owner = getattr(self.manager.tasks, 'registry_owner', None)
+            if owner is not None and owner.supports_board:
+                from .native_flash_calibration import start
+                return start(self, payload, actor, action, storage, measure_write, client, input_digest)
             with self.manager._flash_plans_lock:
                 if action == 'measure':
                     previous = self.store.find_request(actor, payload.get('request_id'), input_digest)
@@ -1414,11 +1420,13 @@ class FlashActions:
                 task = registry_owner.query(task_id=payload.get('id'), actor=actor, target_id=payload['target_id'])['task']
                 prepared = (task.get('flash') or {}).get('native_prepare') == 'native-storage-inventory-v1'
                 executing = (task.get('flash') or {}).get('native_execute') == 'native-ready-flash-v1'
-                preview = (task.get('flash') or {}).get('native_preview') == 'native-ready-flash-preview-v1'
+                preview = (task['kind'] == 'flash-preview'
+                           and (task.get('flash') or {}).get('native_preview') == 'native-ready-flash-preview-v1')
                 ram_boot = (task.get('flash') or {}).get('native_ram_boot') == 'native-ready-ram-boot-v1'
                 streaming = (task.get('flash') or {}).get('native_stream') == 'native-url-stream-v1'
                 eeprom = (task.get('flash') or {}).get('native_eeprom') == 'native-flash-eeprom-read-v1'
                 priority = (task.get('flash') or {}).get('native_priority') == 'native-boot-priority-v1'
+                calibration = (task.get('flash') or {}).get('native_calibration') == 'native-usb-calibration-v1'
                 with runtime._lock:
                     options = dict(actor=actor, target_id=payload['target_id'], task_id=payload.get('id'),
                                    attempt_id=payload.get('attempt_id'), stopped=payload.get('confirm_stopped') is True,
@@ -1435,6 +1443,10 @@ class FlashActions:
                         result = registry_owner.flash_eeprom('recover', **options)
                     elif priority:
                         result = registry_owner.flash_prepare('priority-recover', **options)
+                    elif calibration:
+                        if payload.get('target_generation'):
+                            options['generation'] = payload['target_generation']
+                        result = registry_owner.flash_prepare('calibrate-recover', **options)
                     else:
                         registry_owner.flash_probe('recover', **options)
                         result = {}

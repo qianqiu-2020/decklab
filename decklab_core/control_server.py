@@ -1390,6 +1390,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     return self._json(400, {'error': 'bad json'})
             if self.command == 'POST' and route == '/api/task-recovery' and not self._owner_authorized():
                 return self._json(403, {'error': '只有主访问身份可以确认任务恢复'})
+            if self.command == 'POST' and route == '/api/flash-calibrate' and not self._owner_authorized():
+                return self._json(403, {'error': 'USB calibration requires the web owner'})
             if self.command == 'POST' and route == '/api/input-release' and not self._owner_authorized():
                 try:
                     release = load_object(body or b'')

@@ -414,7 +414,7 @@ class NativeRegistryOwner:
                         raise TaskError(detail, status)
                 if (operation in ('image-download', 'image-prepare', 'flash-preview', 'flash-eeprom', 'control-download', 'team-run')
                         or operation == 'flash-prepare'
-                        and params['action'].startswith(('ram-', 'priority-', 'execute-workspace-'))):
+                        and params['action'].startswith(('ram-', 'priority-', 'execute-workspace-', 'calibrate-'))):
                     detail = reply.get('detail')
                     if status == 429 or (status == 503 and detail == 'collector is stopping'):
                         raise TaskError(detail, status)
@@ -818,7 +818,7 @@ class NativeRegistryOwner:
                           mutates=action not in ('match', 'events', 'execute-match', 'execute-plan', 'execute-claims',
                                                  'execute-selection-check', 'execute-selection-load', 'execute-workspace-checkpoint',
                                                  'ram-match', 'ram-check', 'stream-match', 'stream-check',
-                                                 'priority-match'))['flash_prepare']
+                                                 'priority-match', 'calibrate-match', 'calibrate-check'))['flash_prepare']
 
     def flash_preview(self, action, **params):
         self._require_board_runtime()
@@ -915,10 +915,10 @@ class NativeRegistryOwner:
             return False
         task_id = prepared.get('task_id')
         valid_id = isinstance(task_id, str) and bool(TASK_ID.fullmatch(task_id))
-        if action in ('match', 'execute-match', 'ram-match', 'stream-match', 'priority-match'):
+        if action in ('match', 'execute-match', 'ram-match', 'stream-match', 'priority-match', 'calibrate-match'):
             return prepared.keys() == {'task_id'} and (task_id is None or valid_id)
         if action in ('accept', 'execute-accept', 'execute-accept-workspace', 'ram-accept', 'stream-accept',
-                      'priority-accept'):
+                      'priority-accept', 'calibrate-accept'):
             return prepared.keys() == {'task_id', 'replayed'} and valid_id and type(prepared['replayed']) is bool
         if action == 'execute-plan':
             plan = prepared.get('plan')
@@ -948,10 +948,10 @@ class NativeRegistryOwner:
             return (isinstance(plan, dict) and isinstance(plan.get('plan_id'), str)
                     and TASK_ID.fullmatch(plan['plan_id']) is not None
                     and isinstance(plan.get('digest'), str) and re.fullmatch(r'[0-9a-f]{64}', plan['digest']) is not None)
-        if action in ('handoff', 'ram-handoff', 'execute-workspace-handoff'):
+        if action in ('handoff', 'ram-handoff', 'execute-workspace-handoff', 'calibrate-handoff'):
             generation = prepared.get('generation')
             return isinstance(generation, str) and bool(TASK_ID.fullmatch(generation))
-        if action in ('recover', 'ram-recover'):
+        if action in ('recover', 'ram-recover', 'calibrate-recover'):
             return isinstance(prepared.get('workspace', ''), str)
         return True
 

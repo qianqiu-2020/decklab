@@ -547,11 +547,13 @@ class LocalFlashExecutor:
         result = self._run(binding, 'stream-flash', request, on_event, check, timeout=4 * 3600)
         return _with_configuration(result, configuration)
 
-    def calibrate(self, binding, request, on_event=None, check=lambda: None):
+    def calibrate(self, binding, request, on_event=None, check=lambda: None, *, validate=None, configuration_binding=None):
         """Measure this board connection and keep the derived configuration."""
         from . import flash_tuning
         result = self._run(binding, 'calibrate', request, on_event, check, timeout=600)
-        return dict(result, configuration=flash_tuning.record(self.root, binding, result))
+        if validate is not None:
+            validate(result)
+        return dict(result, configuration=flash_tuning.record(self.root, configuration_binding or binding, result))
 
     def tuning(self, binding):
         """The measured configuration later K3 flashes of this connection use."""

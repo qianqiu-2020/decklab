@@ -685,7 +685,7 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                            or payload.get('action') in ('eeprom-read', 'eeprom-save'))
                            or route == '/api/flash-recovery' and (payload.get('target_id') or payload.get('attempt_id')))
             flash_review = (bool(payload.get('target_id')) and route in
-                            ('/api/flash-plan', '/api/flash-stream', '/api/flash-selection'))
+                            ('/api/flash-plan', '/api/flash-stream', '/api/flash-selection', '/api/flash-calibrate'))
             host_image = route in ('/api/image-download', '/api/image-prepare', '/api/image-workspace')
             terminal = route in ('/api/ssh-connect', '/api/adb-connect', '/api/session-result',
                                  '/api/session-close', '/api/session-takeover', '/api/session-release',
@@ -859,6 +859,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if route == '/api/flash-target':
             result = FlashActions(self.manager).probe(payload, actor)
             return self._json(result.status, result.payload)
+        if route == '/api/flash-calibrate' and (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
+                                               or self.headers.get('X-DeckLab-Owner', '1') != '1'):
+            return self._json(403, {'error': 'USB calibration requires the web owner'})
         if payload.get('target_id'):
             flash = FlashActions(self.manager)
             if route == '/api/artifact-create':

@@ -1009,6 +1009,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 		var interruptedImages, interruptedRAMBoots []string
 		var interruptedPreviews []string
 		var interruptedTeamRuns []string
+		var interruptedCalibrations []string
 		for rows.Next() {
 			var id string
 			row := request{Event: "restart"}
@@ -1041,6 +1042,10 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 			if row.Kind == flashPrepareKind && metadata.Valid && validFlashPriorityQueueRow(id, metadata.String) {
 				interruptedPriorities = append(interruptedPriorities, id)
+				continue
+			}
+			if row.Kind == flashPrepareKind && metadata.Valid && validFlashCalibrationQueueRow(id, metadata.String) {
+				interruptedCalibrations = append(interruptedCalibrations, id)
 				continue
 			}
 			if row.Kind == flashPrepareKind && metadata.Valid && validFlashPrepareQueueRow(id, metadata.String) {
@@ -1177,6 +1182,11 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 				return 0, err
 			}
 		}
+		for _, id := range interruptedCalibrations {
+			if err := restartFlashCalibration(ctx, tx, id, now); err != nil {
+				return 0, err
+			}
+		}
 		for _, id := range interruptedPreparations {
 			prepared, state, _, _, err := readFlashPrepare(ctx, tx, id)
 			if err != nil {
@@ -1238,6 +1248,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool)
 			}
 		}
 		return len(pending) + len(interruptedProbes) + len(interruptedPreparations) + len(interruptedExecutions) + len(interruptedImages) +
-			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams) + len(interruptedEEPROMReads) + len(interruptedTeamRuns) + len(interruptedPriorities), nil
+			len(interruptedPreviews) + len(interruptedRAMBoots) + len(interruptedStreams) + len(interruptedEEPROMReads) +
+			len(interruptedTeamRuns) + len(interruptedPriorities) + len(interruptedCalibrations), nil
 	})
 }

@@ -192,7 +192,8 @@ func readFlashPrepare(ctx context.Context, tx *sql.Tx, id string) (flashPrepareD
 func validFlashPrepareQueueRow(id, document string) bool {
 	var details flashPrepareDetails
 	return json.Unmarshal([]byte(document), &details) == nil && details.valid(id) ||
-		validFlashExecuteQueueRow(id, document) || validFlashStreamQueueRow(id, document) || validFlashPriorityQueueRow(id, document)
+		validFlashExecuteQueueRow(id, document) || validFlashStreamQueueRow(id, document) ||
+		validFlashPriorityQueueRow(id, document) || validFlashCalibrationQueueRow(id, document)
 }
 
 func findFlashPrepareRequest(ctx context.Context, tx *sql.Tx, req flashPrepareRequest) (*string, error) {
@@ -599,6 +600,9 @@ func recoverFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 }
 
 func flashPrepareJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
+	if strings.HasPrefix(req.Action, "calibrate-") {
+		return flashCalibrationJournal(ctx, db, req)
+	}
 	if strings.HasPrefix(req.Action, "priority-") {
 		return flashPriorityJournal(ctx, db, req)
 	}

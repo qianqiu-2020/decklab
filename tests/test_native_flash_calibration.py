@@ -1,0 +1,221 @@
+"""Run calibration HTTP through the Go owner and an emulated USB executor."""
+from contextlib import closing, contextmanager
+from dataclasses import replace
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+
+from decklab_core.collector_runtime import station_lock, station_registry
+from decklab_core.flash_discovery import _encoded
+from decklab_core.flash_runner import FlashRunnerError
+from decklab_core.storage import Store
+from test_connection_access import api_request
+from test_flash_discovery_integration import automatic_flashing, usb_candidate
+from test_flash_tuning import CalibrateExecutor, TUNING, result
+
+
+GATEWAY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+SERIAL = 'K3-CALIBRATION-01'
+SCOPE = {'target_id': 'a' * 24, 'target_generation': 'b' * 24, 'serial': SERIAL}
+
+
+class Executor(CalibrateExecutor):
+    def __init__(self, root):
+        super().__init__(root)
+        self.before_measure = None
+        self.prepared_serial = SERIAL
+
+    def nor_workspace(self, binding, check=lambda: None):
+        check()
+        cache = self.root / 'cache'
+        cache.mkdir(exist_ok=True)
+        workspace = tempfile.mkdtemp(prefix='plan-', dir=cache)
+        return {'workspace': workspace, 'execution_profile': dict(binding.profile_data, ram_loader_protocol='spacemit-ram-v1')}
+
+    @staticmethod
+    def execution_binding(binding, profile, workspace, check=lambda: None):
+        check()
+        return replace(binding, profile_data=profile)
+
+    def _owned_workspace(self, path):
+        workspace = Path(path)
+        if workspace.parent != self.root / 'cache' or not workspace.name.startswith('plan-'):
+            raise AssertionError('only the isolated test workspace is allowed')
+        return workspace
+
+    def cleanup_plan(self, workspace):
+        shutil.rmtree(self._owned_workspace(workspace))
+
+    def prepare(self, binding, on_event=None, check=lambda: None, **identity):
+        check()
+        selected = self.candidates[0]
+        final = dict(selected['device'], usb_address=selected['device']['usb_address'] + 1)
+        profile = dict(selected['profile'], ram_loader_protocol='spacemit-ram-v1')
+        profile.pop('bootrom_identity')
+        selected.update(device=final, mode='loader', profile=profile, serial=self.prepared_serial,
+                        identity={'serialno': self.prepared_serial, 'eeprom-serial': self.prepared_serial},
+                        preparable=False, can_prepare_from_image=False)
+        return {'final_device': final, 'final_identity': {'serialno': SERIAL, 'eeprom-serial': SERIAL}}
+
+    def calibrate(self, binding, request, on_event=None, check=lambda: None, *, validate=None, configuration_binding=None):
+        from decklab_core.flash_tuning import record
+
+        self.calibrations.append(request)
+        on_event({'event': 'progress', 'phase': 'calibrating', 'done': 3, 'total': 5})
+        if self.before_measure is not None:
+            self.before_measure(check)
+        check()
+        value = result(SERIAL)
+        value['ok'] = True
+        value['predicted']['write_measured'] = request['measure_write']
+        validate(value)
+        return dict(value, configuration=record(self.root, configuration_binding, value))
+
+
+@unittest.skipUnless(GATEWAY and sys.platform in ('linux', 'win32'), 'requires a native Go station gateway')
+class NativeFlashCalibrationTests(unittest.TestCase):
+    @contextmanager
+    def station(self, bootrom=False):
+        candidate = usb_candidate(serial=SERIAL, strong=True)
+        candidate.update(mode='loader', serial_source='eeprom', profile={
+            'id': 'auto-spacemit-gpt-v1', 'chip_family': 'k3', 'ram_loader_protocol': 'spacemit-ram-v1',
+            'storages': [{'id': 'active', 'layout_source': 'spacemit-gpt', 'size_getvar': '__decklab_gpt_capacity',
+                          'sector_size': 512, 'sparse': True, 'partitions': []}]})
+        candidate['identity']['eeprom-serial'] = SERIAL
+        if bootrom:
+            candidate.update(mode='bootrom', preparable=True, can_prepare_from_image=True)
+            candidate['profile'].pop('ram_loader_protocol')
+            candidate['profile']['bootrom_identity'] = {'version-brom': 'K3-BROM'}
+        device = candidate['device']
+        document = dict(candidate, endpoint='1.4', fingerprint=hashlib.sha256(_encoded(device).encode()).hexdigest())
+
+        @contextmanager
+        def open_registry(base):
+            with closing(Store(base / 'registry.sqlite3')) as store:
+                store.db.execute('INSERT INTO flash_targets VALUES (?,?,?,?,?,1)',
+                                 (SCOPE['target_id'], SCOPE['target_generation'], SERIAL, json.dumps(document), time.time()))
+                store.db.commit()
+            with station_lock(base) as guard, station_registry(guard) as registry:
+                yield registry
+
+        env = {key: value for key, value in os.environ.items() if not key.startswith(('DECKLAB_', 'SERIALD_'))}
+        with mock.patch.dict(os.environ, {**env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), \
+                mock.patch('decklab_core.native_binary.bundled_gateway', return_value=Path(GATEWAY)), \
+                mock.patch('decklab_core.native_flash_calibration.k3_dedicated_ram_loader_installed', return_value=bootrom), \
+                automatic_flashing([(SERIAL, 'calibration-fixture')], open_registry=open_registry) as fixture:
+            fixture.manager.flash_executor = fixture.executor = Executor(fixture.manager.artifacts.root.parent)
+            fixture.executor.candidates = [candidate]
+            yield fixture
+
+    def api(self, fixture, path, payload=None, query=None, token=None):
+        return api_request(fixture.url, path, token or fixture.token, payload, query)
+
+    def terminal(self, fixture, task_id):
+        for _ in range(100):
+            code, reply = self.api(fixture, '/api/task', query={'id': task_id})
+            self.assertEqual(code, 200, reply)
+            if reply['task']['state'] not in ('running', 'queued'):
+                return reply['task']
+            time.sleep(0.05)
+        self.fail('calibration did not reach a terminal state')
+
+    def test_native_owner_default_replay_visibility_and_reset(self):
+        route = '/api/flash-calibrate'
+        with self.station() as fixture:
+            code, capabilities = self.api(fixture, '/api/flash-capabilities', query=SCOPE)
+            self.assertEqual(code, 200, capabilities)
+            self.assertTrue(capabilities['calibrate_supported'])
+            self.assertIsNone(capabilities['flash_configuration'])
+            agent, _ = fixture.grants.issue('device', serial=SERIAL)
+            body = dict(SCOPE, request_id='go-calibrate-read', system_storage='nvme:0')
+            self.assertEqual(self.api(fixture, route, body, token=agent)[0], 403)
+            self.assertEqual(self.api(fixture, route, dict(body, measure_write='yes'))[0], 400)
+            self.assertEqual(self.api(fixture, route, dict(body, target_generation='c' * 24))[0], 409)
+            self.assertEqual(fixture.executor.calibrations, [])
+            code, reply = self.api(fixture, route, body)
+            self.assertEqual(code, 202, reply)
+            task_id = reply['task']['id']
+            task = self.terminal(fixture, task_id)
+            self.assertEqual(task['state'], 'completed', task)
+            self.assertEqual(task['flash']['configuration']['tuning'], TUNING)
+            self.assertEqual(task['result']['write_result'], 'not-started')
+            self.assertEqual(self.api(fixture, route, body)[1]['task']['id'], task_id)
+            self.assertEqual(self.api(fixture, route, dict(body, measure_write=True))[0], 409)
+            self.assertEqual([req['measure_write'] for req in fixture.executor.calibrations], [False])
+            code, capabilities = self.api(fixture, '/api/flash-capabilities', query=SCOPE)
+            self.assertEqual(code, 200, capabilities)
+            self.assertEqual(capabilities['flash_configuration']['scope'], 'port')
+            code, cleared = self.api(fixture, route, dict(SCOPE, action='forget'))
+            self.assertEqual((code, cleared.get('configuration')), (200, None), cleared)
+
+    def test_uncertain_write_holds_usb_until_original_recovery(self):
+        route = '/api/flash-calibrate'
+        with self.station() as fixture:
+            entered, released = threading.Event(), threading.Event()
+
+            def fail(check):
+                entered.set()
+                try:
+                    if not released.wait(5):
+                        raise AssertionError('simulated executor was not released')
+                    raise FlashRunnerError('simulated device lost disk read-back', cleanup_confirmed=True)
+                finally:
+                    released.set()
+
+            fixture.executor.before_measure = fail
+            body = dict(SCOPE, request_id='go-calibrate-write', measure_write=True, system_storage='nvme:0')
+            code, reply = self.api(fixture, route, body)
+            self.assertEqual(code, 202, reply)
+            task_id = reply['task']['id']
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.api(fixture, route, dict(body, request_id='new-during-measurement'))[0], 423)
+                self.assertEqual(self.api(fixture, route, dict(SCOPE, action='forget'))[0], 423)
+            finally:
+                released.set()
+            failed = self.terminal(fixture, task_id)
+            self.assertEqual((failed['state'], failed['result']['write_result']), ('failed', 'partial-or-unknown'), failed)
+            self.assertTrue(failed['flash']['recovery_required'])
+            self.assertEqual(self.api(fixture, route, body)[1]['task']['id'], task_id)
+            self.assertEqual(self.api(fixture, route, dict(body, request_id='new-after-uncertain'))[0], 423)
+            recovery = dict(SCOPE, id=task_id, attempt_id=task_id, reason='checked USB helper has exited', confirm_stopped=True)
+            self.assertEqual(self.api(fixture, '/api/flash-recovery', dict(recovery, attempt_id='c' * 24))[0], 409)
+            code, recovered = self.api(fixture, '/api/flash-recovery', recovery)
+            self.assertEqual(code, 200, recovered)
+            self.assertEqual(recovered['task']['result']['write_result'], 'partial-or-unknown')
+            self.assertFalse(recovered['task']['flash']['recovery_required'])
+            fixture.executor.before_measure = None
+            code, reply = self.api(fixture, route, dict(body, request_id='write-after-confirmed-recovery'))
+            self.assertEqual(code, 202, reply)
+            task = self.terminal(fixture, reply['task']['id'])
+            self.assertEqual((task['state'], task['result']['verify_result']), ('completed', 'verified'), task)
+
+    def test_bootrom_measures_only_after_the_new_generation_verifies_the_eeprom(self):
+        route = '/api/flash-calibrate'
+        for wrong_serial in (False, True):
+            with self.subTest(wrong_serial=wrong_serial), self.station(bootrom=True) as fixture:
+                if wrong_serial:
+                    fixture.executor.prepared_serial = 'OTHER-USB-BOARD'
+                body = dict(SCOPE, request_id='go-calibrate-bootrom', measure_write=True, system_storage='nvme:0')
+                code, reply = self.api(fixture, route, body)
+                self.assertEqual(code, 202, reply)
+                task = self.terminal(fixture, reply['task']['id'])
+                if wrong_serial:
+                    self.assertEqual((task['state'], task['result']['write_result']), ('failed', 'not-started'), task)
+                    self.assertEqual(fixture.executor.calibrations, [])
+                else:
+                    self.assertEqual((task['state'], task['result']['write_result']), ('completed', 'completed'), task)
+                    self.assertTrue(task['flash']['prepared_loader_observed'])
+                    self.assertNotEqual(task['result']['target_generation'], SCOPE['target_generation'])
+                    request, = fixture.executor.calibrations
+                    self.assertEqual(request['device']['usb_address'], 8)
+                    self.assertNotIn('loader', request)
+                    self.assertEqual(self.api(fixture, route, body)[1]['task']['id'], task['id'])
