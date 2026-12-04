@@ -708,6 +708,67 @@
     'use strict';
     const { h, render, Fragment } = browser.preact;
     const translate = (text) => browser.DeckLabI18n?.translate(text) ?? text;
+    function owns(owner) {
+        return owner?.scope !== 'board' && owner?.actor === 'web' && owner.client_id === browser.DeckLabUI.clientId;
+    }
+    function createMode(options) {
+        const { byId: $ } = browser.DeckLabUI;
+        function renderMode(view) {
+            if (!options.isCurrent(view))
+                return;
+            view.inputOwnerRevision ?? (view.inputOwnerRevision = 0);
+            options.display(view);
+            options.composer(view);
+            for (const id of ['d-kbd', 'd-slow-paste', 'b-paste']) {
+                $(id).disabled = view.readonly;
+            }
+            $('input-options-trigger').hidden = view.sid !== 'serial';
+            $('slow-paste-option').hidden = view.sid !== 'serial';
+            options.sessionControls(view);
+            options.serialControls(view);
+        }
+        function apply(view, owner) {
+            const previous = view.inputOwner;
+            view.inputOwner = owner;
+            if (view.sid !== 'serial')
+                return;
+            const changed = previous?.id !== owner?.id || previous?.generation !== owner?.generation || previous?.state !== owner?.state;
+            if (changed || previous?.scope !== owner?.scope || previous?.actor !== owner?.actor || previous?.client_id !== owner?.client_id) {
+                view.inputOwnerRevision = (view.inputOwnerRevision ?? 0) + 1;
+            }
+            view.readonly = !!owner && !owns(owner);
+            if (view.readonly) {
+                view.inputQueue = [];
+                clearTimeout(view.inputTimer);
+                view.inputTimer = 0;
+            }
+            if (view.term)
+                view.term.options.cursorBlink = !view.readonly;
+            renderMode(view);
+            if (changed) {
+                $('d-status').textContent = !owner ? '已恢复共享串口输入'
+                    : owner.scope === 'board' ? '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
+                        : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看';
+            }
+        }
+        function fromInventory(view, owner) {
+            if (options.isCurrent(view) && !view.ownerPending)
+                apply(view, owner ?? null);
+        }
+        function fromReceipt(view, owner) {
+            if (!options.isCurrent(view))
+                return;
+            apply(view, owner ?? null);
+            options.rememberOwner(view, owner ?? null);
+        }
+        function fromStream(view, owner) {
+            if (!options.isCurrent(view) || view.ownerPending)
+                return;
+            options.advance();
+            fromReceipt(view, owner);
+        }
+        return { render: renderMode, fromInventory, fromReceipt, fromStream };
+    }
     function ButtonContents({ label, unlock }) {
         return h(Fragment, null, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { id: 'input-owner-icon', href: '/static/icons.svg#i-' + (unlock ? 'lock-open' : 'lock') })), h('span', { id: 'input-owner-label' }, translate(label)));
     }
@@ -838,7 +899,7 @@
         });
         return { refresh };
     }
-    Object.assign(browser, { DeckLabTerminalInputOwner: { create } });
+    Object.assign(browser, { DeckLabTerminalInputOwner: { create, createMode, owns } });
 })(window);
 
 "use strict";

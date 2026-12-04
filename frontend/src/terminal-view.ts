@@ -127,6 +127,7 @@
     kind: Kind;
     readonly: boolean;
     inputOwner: Owner | null;
+    inputOwnerRevision?: number;
     canTakeover: boolean;
     sessionController?: Owner | null;
     returnController?: Owner | null;
@@ -1192,8 +1193,7 @@
           fallback(); return;
         }
         if (d.off < ctx.off) return;
-        if (ctx.sid === 'serial' && Object.prototype.hasOwnProperty.call(d, 'input_owner')
-            && options.updateInputOwner) options.updateInputOwner(ctx, d.input_owner);
+        updateReadInputOwner(ctx, d);
         updateTerminalState(ctx, d, true);
         if (d.off === ctx.off && !d.data_b64 && !d.terminal_snapshot && d.alive !== false) return;
         if (d.off === ctx.off && ctx.off > 0 && !d.terminal_snapshot && d.alive !== false) return;
@@ -1208,9 +1208,16 @@
       stream.onerror = fallback;
     }
 
+    function updateReadInputOwner(ctx: View, payload: Payload) {
+      if (ctx.sid === 'serial' && Object.prototype.hasOwnProperty.call(payload, 'input_owner')) {
+        options.updateInputOwner?.(ctx, payload.input_owner);
+      }
+    }
+
     function loop(ctx: View) {
       if (!isCurrent(ctx)) return;
       var readSeq = ++ctx.readSeq;
+      const ownerRevision = ctx.inputOwnerRevision;
       var nextDelay = 10;
       ctx.ctrl = new AbortController();
       fetch('/api/session?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '') + '&sid=' + encodeURIComponent(ctx.sid)
@@ -1223,6 +1230,8 @@
           if ((d.key && d.key !== ctx.key) || (d.sid && d.sid !== ctx.sid)) {
             throw new Error('会话响应与请求不匹配');
           }
+          // An in-flight long poll cannot undo a newer local ownership receipt.
+          if (ownerRevision !== undefined && ownerRevision === ctx.inputOwnerRevision) updateReadInputOwner(ctx, d);
           if (typeof d.off === 'number') ctx.off = d.off;
           updateTerminalState(ctx, d, true);
           nextDelay = d.alive === false ? 500 : 10;

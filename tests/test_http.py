@@ -1091,6 +1091,23 @@ class HandlerTests(unittest.TestCase):
                 self.assertEqual(payload['off'], 2)
                 self.assertEqual(base64.b64decode(payload['data_b64']), data)
 
+    def test_serial_terminal_poll_returns_current_input_owner_even_without_new_output(self):
+        self.device.read.return_value = (5, b'', True)
+        peer = {'id': 'peer', 'actor': 'web', 'client_id': 'other-page'}
+        with mock.patch.object(sd, 'transactions_for') as transactions:
+            transactions.return_value.ownership.side_effect = [peer, None]
+            for owner in (peer, None):
+                handler = self.handler('/api/session?key=board-key&sid=serial&screen=1&off=5')
+                handler.do_GET()
+                status, payload = self.result(handler)
+                self.assertEqual(status, 200)
+                self.assertEqual(payload['input_owner'], owner)
+                self.assertEqual((payload['off'], payload['data_b64']), (5, ''))
+            raw = self.handler('/api/session?key=board-key&sid=serial&off=5')
+            raw.do_GET()
+            self.assertNotIn('input_owner', self.result(raw)[1])
+            self.assertEqual(transactions.call_count, 2)
+
     def test_ssh_response_is_bound_to_requested_device_and_session(self):
         other = mock.Mock(key='other-key', serial='SN2', dev='/fake/ttyUSB1')
         board = Board({'serial': 'SN2', 'label': 'other-key', 'info': {}})

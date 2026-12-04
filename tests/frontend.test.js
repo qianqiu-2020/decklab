@@ -892,6 +892,67 @@ test('serial ownership SSE updates without new output and rejects stale metadata
   assert.equal(h.get('d-status').textContent, '已恢复共享串口输入');
 });
 
+test('a quiet serial takeover cancels the remaining firmware paste and keeps subsequent input fresh', async () => {
+  const h = await setup({sse:true});
+  const terminal = h.select('A');
+  h.get('d-slow-paste').checked = true;
+  h.document.emit('paste', {clipboardData:{getData:() => 'abc'},preventDefault(){},stopPropagation(){}});
+  await drain();
+  const writes = () => h.sends().map(request => request.body.data);
+  assert.deepEqual(writes(),['a']);
+  h.sends()[0].resolve({ok:true});
+  await drain();
+  assert.ok(h.timer(50));
+  const sendOwner = input_owner => h.streams[0].emit({key:'A',sid:'serial',off:0,alive:true,input_owner});
+  sendOwner({id:'peer',actor:'web',client_id:'different-page'});
+  assert.equal(h.timer(50),undefined);
+  for (const id of ['d-in','b-send','d-kbd','d-slow-paste','b-paste']) assert.equal(h.get(id).disabled,true,id);
+  assert.equal(terminal.options.cursorBlink,false);
+  terminal.data('readonly');
+  await drain();
+  assert.deepEqual(writes(),['a']);
+  sendOwner(null);
+  assert.equal(h.get('d-in').disabled,false);
+  assert.equal(terminal.options.cursorBlink,true);
+  h.get('d-slow-paste').checked = false;
+  terminal.data('new');
+  await drain();
+  assert.deepEqual(writes(),['a','new']);
+});
+
+test('serial polling applies ownership metadata but cannot replace a newer manual claim', async () => {
+  const h = await setup();
+  h.select('A');
+  const frame = input_owner => ({key:'A',sid:'serial',off:0,alive:true,input_owner});
+  const peer = {id:'peer',actor:'web',client_id:'different-page'};
+  const older = h.take('/api/session');
+  h.get('b-input-owner').click();
+  h.take('/api/input-claim').resolve({ok:true,input_owner:{id:'mine',actor:'web',client_id:h.clientId}});
+  await drain();
+  older.resolve(frame(peer));
+  await drain();
+  assert.equal(h.get('input-owner-label').textContent,'释放输入');
+  assert.equal(h.get('d-in').disabled,false);
+
+  h.fire(h.timer(10)[0]);
+  h.take('/api/session').resolve(frame(peer));
+  await drain();
+  assert.equal(h.get('input-owner-label').textContent,'接管输入');
+  assert.equal(h.get('d-in').disabled,true);
+
+  h.fire(h.timer(10)[0]);
+  const withoutOwner = frame(peer);
+  delete withoutOwner.input_owner;
+  h.take('/api/session').resolve(withoutOwner);
+  await drain();
+  assert.equal(h.get('d-in').disabled,true);
+  h.fire(h.timer(10)[0]);
+  h.take('/api/session').resolve(frame(null));
+  await drain();
+  assert.equal(h.get('input-owner-label').textContent,'占用输入');
+  assert.equal(h.get('d-in').disabled,false);
+});
+
 test('serial ownership keeps spectators read-only and human takeover restores input', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [{key: 'A', label: 'A', alive: true, serial:'SN-A', connection_id:'serial-connection',

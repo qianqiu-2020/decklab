@@ -585,6 +585,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             params = {key: values[0] for key, values in q.items()}
             params['actor'] = self.headers.get('X-DeckLab-Actor') or 'web'
             result = SessionQueries().execute(route.removeprefix('/api/'), params, device)
+            if (route == '/api/session' and params.get('sid', 'serial') == 'serial'
+                    and params.get('screen') == '1' and result.status == 200 and self._read_current()):
+                result.payload['input_owner'] = transactions_for(device).ownership()
             return self._json(result.status, result.payload)
 
         if route == '/api/session-events':

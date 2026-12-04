@@ -22,6 +22,85 @@
     advance(): void;
     update(view: View, owner: Owner | null): void;
   }
+  interface InputView extends View {
+    readonly: boolean;
+    inputOwnerRevision?: number;
+    inputQueue: unknown[];
+    inputTimer: number;
+    term?: {options: {cursorBlink?: boolean}};
+  }
+  interface InputModeOptions {
+    isCurrent(view: InputView): boolean;
+    display(view: InputView): void;
+    composer(view: InputView): void;
+    sessionControls(view: InputView): void;
+    serialControls(view: InputView): void;
+    advance(): void;
+    rememberOwner(view: InputView, owner: Owner | null): void;
+  }
+
+  function owns(owner: Owner | null | undefined) {
+    return owner?.scope !== 'board' && owner?.actor === 'web' && owner.client_id === browser.DeckLabUI.clientId;
+  }
+
+  function createMode(options: InputModeOptions) {
+    const {byId: $} = browser.DeckLabUI;
+
+    function renderMode(view: InputView) {
+      if (!options.isCurrent(view)) return;
+      view.inputOwnerRevision ??= 0;
+      options.display(view);
+      options.composer(view);
+      for (const id of ['d-kbd', 'd-slow-paste', 'b-paste']) {
+        ($(id) as HTMLButtonElement | HTMLInputElement).disabled = view.readonly;
+      }
+      $('input-options-trigger').hidden = view.sid !== 'serial';
+      $('slow-paste-option').hidden = view.sid !== 'serial';
+      options.sessionControls(view);
+      options.serialControls(view);
+    }
+
+    function apply(view: InputView, owner: Owner | null) {
+      const previous = view.inputOwner;
+      view.inputOwner = owner;
+      if (view.sid !== 'serial') return;
+      const changed = previous?.id !== owner?.id || previous?.generation !== owner?.generation || previous?.state !== owner?.state;
+      if (changed || previous?.scope !== owner?.scope || previous?.actor !== owner?.actor || previous?.client_id !== owner?.client_id) {
+        view.inputOwnerRevision = (view.inputOwnerRevision ?? 0) + 1;
+      }
+      view.readonly = !!owner && !owns(owner);
+      if (view.readonly) {
+        view.inputQueue = [];
+        clearTimeout(view.inputTimer);
+        view.inputTimer = 0;
+      }
+      if (view.term) view.term.options.cursorBlink = !view.readonly;
+      renderMode(view);
+      if (changed) {
+        $('d-status').textContent = !owner ? '已恢复共享串口输入'
+          : owner.scope === 'board' ? '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
+          : owns(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看';
+      }
+    }
+
+    function fromInventory(view: InputView, owner?: Owner | null) {
+      if (options.isCurrent(view) && !view.ownerPending) apply(view, owner ?? null);
+    }
+
+    function fromReceipt(view: InputView, owner?: Owner | null) {
+      if (!options.isCurrent(view)) return;
+      apply(view, owner ?? null);
+      options.rememberOwner(view, owner ?? null);
+    }
+
+    function fromStream(view: InputView, owner?: Owner | null) {
+      if (!options.isCurrent(view) || view.ownerPending) return;
+      options.advance();
+      fromReceipt(view, owner);
+    }
+
+    return {render:renderMode, fromInventory, fromReceipt, fromStream};
+  }
 
   function ButtonContents({label, unlock}: {label: string; unlock: boolean}) {
     return h(Fragment, null,
@@ -136,5 +215,5 @@
     return {refresh};
   }
 
-  Object.assign(browser, {DeckLabTerminalInputOwner: {create}});
+  Object.assign(browser, {DeckLabTerminalInputOwner: {create, createMode, owns}});
 })(window);

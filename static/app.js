@@ -3,7 +3,19 @@
   var UI = window.DeckLabUI, $ = UI.byId, fmt = UI.formatBytes, ago = UI.age, copyText = UI.copyText;
   var fetch = UI.fetch;
   var renderTaskStatus = window.DeckLabTerminalTaskStatus.mount($('d-status'));
-  function ownsInput(owner) { return owner && owner.scope !== 'board' && owner.actor === 'web' && owner.client_id === UI.clientId; }
+  var ownsInput = window.DeckLabTerminalInputOwner.owns;
+  var inputMode = window.DeckLabTerminalInputOwner.createMode({
+    isCurrent: function (ctx) { return isCurrent(ctx); },
+    display: function (ctx) { workspace.setDisplayContext(ctx); },
+    composer: function (ctx) { terminalView.setComposerReadonly(ctx); },
+    sessionControls: function (ctx) { terminalSessions.renderControls(ctx); },
+    serialControls: function (ctx) { serialInputOwner.refresh(ctx); },
+    advance: function () { deviceDirectory.advanceOwnership(); },
+    rememberOwner: function (ctx, owner) {
+      var board = deviceDirectory.find(ctx.key);
+      if (board) board.input_owner = owner;
+    }
+  });
   var boardRecoveryAuthorized = false, desktopPreviewAuthorized = false;
   var webUpdate = window.DeckLabWebUpdate.create(refreshAccess);
   var accessLoaded = false, accessPending = false;
@@ -24,7 +36,7 @@
       $('b-usb-topology').hidden = access.usb_topology_enabled !== true;
       if (boardControl) boardControl.refresh(terminalView.current);
       if (desktop) desktop.refresh(terminalView.current);
-      if (isCurrent(terminalView.current)) setInputMode(terminalView.current);
+      if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     } catch (_) {
       // A temporary disconnect during an upgrade should leave the current view intact.
     } finally {
@@ -78,7 +90,7 @@
     open: switchSession, connectAdb: adbConnection.connect, canConnectAdb: adbConnection.canConnect,
     connectSsh: function (ctx) { ssh.connect(ctx); },
     sshSaved: function (ctx) { return ssh.settings(ctx).saved; },
-    openSshSettings: function (ctx) { ssh.open(ctx); }, setInputMode: setInputMode,
+    openSshSettings: function (ctx) { ssh.open(ctx); }, setInputMode: inputMode.render,
     updateState: function (ctx, receipt) { terminalView.updateState(ctx, receipt); },
     loadSessions: loadSessions, resize: function () { terminalView.resize(); }
   });
@@ -103,14 +115,14 @@
     },
     renderInfo: function (info, board) { identity.check(); probeSettings.check(); ssh.check(); renderInfo(info, board); },
     loadSessions: loadSessions, loadActivity: loadActivity,
-    updateInputOwner: updateInputOwner,
+    updateInputOwner: inputMode.fromInventory,
     updateBoardHeading: function (view, board) { boardActions.updateBoard(view, board); }, showUsage: function (key) {
       select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
   });
   var pollDevices = deviceDirectory.poll, adoptKey = deviceDirectory.adopt;
   var terminalView = window.DeckLabTerminalView.create({
-    byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: setInputMode, displayControls: true,
+    byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: inputMode.render, displayControls: true,
     onControlChange: function () { renderTabs(); },
     board: function (key) { return deviceDirectory.items.find(function (board) { return board.key === key; }); },
     session: sessionList.find,
@@ -124,13 +136,7 @@
     searchTerminal: function (direction) { workspace.search(direction); }, loadCommands: function () { commandLists.frequent(); },
     updatePortLabel: function (ctx, label) { boardActions.updatePort(ctx, label); },
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
-    updateInputOwner: function (ctx, owner) {
-      if (ctx.ownerPending) return;
-      deviceDirectory.advanceOwnership();
-      updateInputOwner(ctx, owner);
-      var board = deviceDirectory.find(ctx.key);
-      if (board) board.input_owner = owner;
-    }
+    updateInputOwner: inputMode.fromStream
   });
   window.DeckLabDevices.bindUsbTopology($, fetch, select);
   var isCurrent = terminalView.isCurrent;
@@ -138,11 +144,7 @@
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     canRecover: function () { return boardRecoveryAuthorized; },
     controllerName: terminalControllerName, owns: ownsInput, advance: deviceDirectory.advanceOwnership,
-    update: function (ctx, owner) {
-      updateInputOwner(ctx, owner);
-      var board = deviceDirectory.find(ctx.key);
-      if (board) board.input_owner = owner;
-    }
+    update: inputMode.fromReceipt
   });
   function createView(key, sid) { return boardNavigation.createView(key, sid); }
   var resizeTerm = terminalView.resize;
@@ -265,41 +267,6 @@
   window.DeckLabShareSelection = function () {
     return deviceDirectory.items.filter(function (device) { return device.key === deviceDirectory.selected; })[0] || null;
   };
-
-  function setInputMode(ctx) {
-    if (!isCurrent(ctx)) return;
-    workspace.setDisplayContext(ctx);
-    terminalView.setComposerReadonly(ctx);
-    ['d-kbd', 'd-slow-paste', 'b-paste'].forEach(function (id) {
-      $(id).disabled = ctx.readonly;
-    });
-    $('input-options-trigger').hidden = ctx.sid !== 'serial';
-    $('slow-paste-option').hidden = ctx.sid !== 'serial';
-    terminalSessions.renderControls(ctx);
-    serialInputOwner.refresh(ctx);
-  }
-
-  function updateInputOwner(ctx, owner) {
-    var previous = ctx.inputOwner;
-    owner = owner || null;
-    ctx.inputOwner = owner;
-    if (ctx.sid !== 'serial') return;
-    ctx.readonly = !!owner && !ownsInput(owner);
-    if (ctx.readonly) {
-      ctx.inputQueue = [];
-      clearTimeout(ctx.inputTimer);
-      ctx.inputTimer = 0;
-    }
-    if (ctx.term) ctx.term.options.cursorBlink = !ctx.readonly;
-    setInputMode(ctx);
-    if ((previous && previous.id || '') !== (owner && owner.id || '')
-        || (previous && previous.generation) !== (owner && owner.generation)
-        || (previous && previous.state) !== (owner && owner.state)) {
-      $('d-status').textContent = !owner ? '已恢复共享串口输入'
-        : owner.scope === 'board' ? '开发板执行输入已占用；核对原操作后再恢复，输出仍可查看'
-        : ownsInput(owner) ? '当前页面已占用串口输入' : '另一客户端已占用串口输入；输出仍可查看';
-    }
-  }
 
   var terminalClipboard = window.DeckLabTerminalView.mountClipboard({
     byId:$, current:function () { return terminalView.current; },

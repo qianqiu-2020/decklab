@@ -1181,9 +1181,7 @@
                 }
                 if (d.off < ctx.off)
                     return;
-                if (ctx.sid === 'serial' && Object.prototype.hasOwnProperty.call(d, 'input_owner')
-                    && options.updateInputOwner)
-                    options.updateInputOwner(ctx, d.input_owner);
+                updateReadInputOwner(ctx, d);
                 updateTerminalState(ctx, d, true);
                 if (d.off === ctx.off && !d.data_b64 && !d.terminal_snapshot && d.alive !== false)
                     return;
@@ -1200,10 +1198,16 @@
             };
             stream.onerror = fallback;
         }
+        function updateReadInputOwner(ctx, payload) {
+            if (ctx.sid === 'serial' && Object.prototype.hasOwnProperty.call(payload, 'input_owner')) {
+                options.updateInputOwner?.(ctx, payload.input_owner);
+            }
+        }
         function loop(ctx) {
             if (!isCurrent(ctx))
                 return;
             var readSeq = ++ctx.readSeq;
+            const ownerRevision = ctx.inputOwnerRevision;
             var nextDelay = 10;
             ctx.ctrl = new AbortController();
             fetch('/api/session?key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial || '') + '&sid=' + encodeURIComponent(ctx.sid)
@@ -1218,6 +1222,9 @@
                 if ((d.key && d.key !== ctx.key) || (d.sid && d.sid !== ctx.sid)) {
                     throw new Error('会话响应与请求不匹配');
                 }
+                // An in-flight long poll cannot undo a newer local ownership receipt.
+                if (ownerRevision !== undefined && ownerRevision === ctx.inputOwnerRevision)
+                    updateReadInputOwner(ctx, d);
                 if (typeof d.off === 'number')
                     ctx.off = d.off;
                 updateTerminalState(ctx, d, true);
