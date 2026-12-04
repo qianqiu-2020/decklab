@@ -7,7 +7,7 @@ interface FlashStorageView {
   fast: {system: boolean; locked: boolean; ready: boolean; manualSupported: boolean; manualOpen: boolean; readout: boolean};
 }
 
-(function (browser: Window) {
+const deckLabFlashTargets = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
@@ -427,5 +427,5 @@ interface FlashStorageView {
       if (v.partitionSetup) render(tr(partitionNote(v)), note);
     };
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountTargets, mountStorageControls, createTargetDiscovery});
+  return {mountTargets, mountStorageControls, createTargetDiscovery};
 })(window);

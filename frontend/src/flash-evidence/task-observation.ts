@@ -1,5 +1,5 @@
 /* Track the admitted task, its USB scope and the receipts for explicit recovery actions. */
-(function (browser: Window) {
+const deckLabFlashTaskObservation = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
@@ -285,5 +285,5 @@
     };
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createTaskObservation});
+  return {createTaskObservation};
 })(window);

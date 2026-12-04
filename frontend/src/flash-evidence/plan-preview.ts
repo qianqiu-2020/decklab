@@ -1,5 +1,5 @@
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
-(function (browser: Window) {
+const deckLabFlashPlanPreview = (function (browser: Window) {
   interface Draft {
     mode?: string;
     verify?: 'none' | 'if-supported' | 'required';
@@ -320,6 +320,5 @@
     return {request, adopt, show, resume, recover};
   }
 
-  const evidence = (browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence;
-  Object.assign(evidence, {planPreview: {prepareOnly, normalizePreview, createPreviewRestore}});
+  return {planPreview: {prepareOnly, normalizePreview, createPreviewRestore}};
 })(window);

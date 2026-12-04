@@ -1,5 +1,5 @@
 /* Project the current flash workflow into its existing Preact controls. */
-(function (browser: Window) {
+const deckLabFlashWorkspaceControls = (function (browser: Window) {
   'use strict';
 
   interface PartitionTable {format: string; name?: string; selected?: boolean}
@@ -250,5 +250,5 @@
       selectionExpired, missingFlashTarget, norContext, preparationPending, systemPlan};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createWorkspaceControls});
+  return {createWorkspaceControls};
 })(window);

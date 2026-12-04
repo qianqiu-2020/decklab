@@ -1,5 +1,5 @@
 /* Carry the reviewed write scope and original request through normal-flash confirmation. */
-(function (browser: Window) {
+const deckLabFlashWriteConfirmation = (function (browser: Window) {
   'use strict';
 
   interface Target {
@@ -223,5 +223,5 @@
     return {start, submitPlan, submitSelection};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createWriteConfirmation});
+  return {createWriteConfirmation};
 })(window);

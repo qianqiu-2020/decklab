@@ -1,5 +1,6 @@
 interface Window {
   preact: typeof import('preact');
+  DeckLabFlashEvidence: typeof deckLabFlashEvidence;
   DeckLabUI: {
     byId(id: string): HTMLElement;
     fetch: typeof fetch;

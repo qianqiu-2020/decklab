@@ -1,5 +1,5 @@
 /* Submit an ordinary flash preview and keep the original task when admission is uncertain. */
-(function (browser: Window) {
+const deckLabFlashPreviewSubmission = (function (browser: Window) {
   'use strict';
 
   interface Target {key?: string; serial?: string; target_id?: string; target_generation?: string}
@@ -135,5 +135,5 @@
     return {start};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createPreviewSubmission, needsDevicePreparation});
+  return {createPreviewSubmission, needsDevicePreparation};
 })(window);

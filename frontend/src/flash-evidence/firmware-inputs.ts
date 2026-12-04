@@ -9,7 +9,7 @@ interface FlashFirmwareArtifact {id: string; name: string}
 interface FlashFirmwareJob {id?: string; state: string; error?: string}
 interface FlashFirmwareTable {name: string; format: string; partitions?: {name: string; payload?: string; available?: boolean}[]}
 
-(function (browser: Window) {
+const deckLabFlashFirmwareInputs = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
@@ -173,5 +173,5 @@ interface FlashFirmwareTable {name: string; format: string; partitions?: {name: 
       },
     };
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountFirmwareInputs});
+  return {mountFirmwareInputs};
 })(window);

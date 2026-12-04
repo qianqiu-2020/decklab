@@ -1,5 +1,5 @@
 /* Restore observation and confirmation from the original flash task receipts. */
-(function (browser: Window) {
+const deckLabFlashTaskRestore = (function (browser: Window) {
   'use strict';
 
   interface Target {
@@ -189,5 +189,5 @@
     return {loadHistory, operationReference, preparedStream, reconnectInventory, retainedTask, streamPreparation};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createTaskRestore});
+  return {createTaskRestore};
 })(window);

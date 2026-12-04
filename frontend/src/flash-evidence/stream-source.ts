@@ -3,7 +3,7 @@ interface FlashStreamSourceView {
   locked: boolean; chipKnown: boolean; diskSupported: boolean;
 }
 
-(function (browser: Window) {
+const deckLabFlashStreamSource = (function (browser: Window) {
   'use strict';
 
   const {h, Fragment, render} = browser.preact;
@@ -142,5 +142,5 @@ interface FlashStreamSourceView {
     }
     return {show, reset, restoreURL, restorePreparation, values, limitation, validURL};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountStreamSource});
+  return {mountStreamSource};
 })(window);

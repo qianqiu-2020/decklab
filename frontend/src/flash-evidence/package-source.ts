@@ -1,5 +1,5 @@
 /* Read package contents for the current task and USB attachment before reviewing a write plan. */
-(function (browser: Window) {
+const deckLabFlashPackageSource = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
@@ -210,5 +210,5 @@
     return {inspect, inspectIfNeeded, chooseSource, useNormalFlash, identity, clear, expire, checkTaskScope, taskInspection, isPackage, isRamImage, isNorOnly,
       get inspection() { return inspection; }, get catalogue() { return catalogue; }};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createPackageSource});
+  return {createPackageSource};
 })(window);

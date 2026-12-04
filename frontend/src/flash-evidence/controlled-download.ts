@@ -1,5 +1,5 @@
 /* Recover the owner's original board-control task and its verified USB attachment. */
-(function (browser: Window) {
+const deckLabFlashControlledDownload = (function (browser: Window) {
   'use strict';
 
   interface Board {key?: string; serial?: string; connection_id?: string; controlled_download_supported?: boolean}
@@ -374,6 +374,5 @@
     }};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence,
-    {createControlledDownload, createDownloadPreparation});
+  return {createControlledDownload, createDownloadPreparation};
 })(window);

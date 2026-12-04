@@ -1,5 +1,5 @@
 /* Stage local images and observe control-machine downloads without issuing flash commands. */
-(function (browser: Window) {
+const deckLabFlashImageTransfer = (function (browser: Window) {
   'use strict';
 
   interface Board {key?: string; serial?: string; target_id?: string}
@@ -337,5 +337,5 @@
     };
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createImageTransfer});
+  return {createImageTransfer};
 })(window);

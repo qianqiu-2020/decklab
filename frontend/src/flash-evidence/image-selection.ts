@@ -1,5 +1,5 @@
 /* Keep the primary image, partition overrides and optional firmware bound to one draft. */
-(function (browser: Window) {
+const deckLabFlashImageSelection = (function (browser: Window) {
   'use strict';
 
   type Mode = 'full' | 'partitions';
@@ -282,5 +282,5 @@
       selectFirmwareOnly, firmwarePickScope, selectArtifact, downloaded, uploaded, afterUpload};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createImageSelection});
+  return {createImageSelection};
 })(window);

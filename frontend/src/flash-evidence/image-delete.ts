@@ -2,7 +2,7 @@
 interface FlashImageDeleteView {board: object | null; sequence: number; visible: boolean; locked: boolean; artifact?: FlashImageDeleteArtifact}
 interface FlashImageDeleteArtifact {id: string; name: string; size: number; sha256: string; serial?: string}
 
-(function (browser: Window) {
+const deckLabFlashImageDelete = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
@@ -118,5 +118,5 @@ interface FlashImageDeleteArtifact {id: string; name: string; size: number; sha2
     return {show, dismiss};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountImageDelete});
+  return {mountImageDelete};
 })(window);

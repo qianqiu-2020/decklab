@@ -1,5 +1,5 @@
 /* Present the preparation task shared by every board using this image. */
-(function (browser: Window) {
+const deckLabFlashImagePreparation = (function (browser: Window) {
   'use strict';
   const {h, Fragment, Component, render} = browser.preact;
   const tr = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
@@ -213,6 +213,5 @@
     }
     return function show(view: View | null) { current = view; paint(); };
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence,
-    {createImagePreparation, mountImagePreparation});
+  return {createImagePreparation, mountImagePreparation};
 })(window);

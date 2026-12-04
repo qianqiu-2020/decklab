@@ -7,7 +7,7 @@ interface FlashImageInputView {
   modeLocked: boolean; allWriteModes: boolean;
 }
 
-(function (browser: Window) {
+const deckLabFlashImageInputs = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
@@ -188,5 +188,5 @@ interface FlashImageInputView {
       setWriteModes(permitted: readonly string[], value: string) { permittedModes = permitted; paintMode(value); },
       focusMode:() => modeField().focus()};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountImageInputs});
+  return {mountImageInputs};
 })(window);

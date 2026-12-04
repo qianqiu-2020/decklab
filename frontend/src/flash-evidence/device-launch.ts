@@ -1,5 +1,5 @@
 /* Start URL flashing or RAM boot from the reviewed device and recover the original request. */
-(function (browser: Window) {
+const deckLabFlashDeviceLaunch = (function (browser: Window) {
   'use strict';
 
   type Mode = 'fast' | 'ram';
@@ -220,5 +220,5 @@
     return {startRam, startFast, useBuiltinLayout, recover};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createDeviceLaunch});
+  return {createDeviceLaunch};
 })(window);

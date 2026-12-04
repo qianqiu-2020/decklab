@@ -1,5 +1,5 @@
 // EEPROM actions use the selected physical USB attachment and its recorded state.
-(function (browser: Window) {
+const deckLabFlashEeprom = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
@@ -221,5 +221,5 @@
     function resetBoot() { bootRequest = undefined; bootSourceId = bootValue = ''; boot.hidden = true; }
     return {showIdentity,showBoot,resetBoot};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence,{mountEEPROM});
+  return {mountEEPROM};
 })(window);

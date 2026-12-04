@@ -1,5 +1,5 @@
 /* Open and resume a workspace without carrying a draft to a different connection. */
-(function (browser: Window) {
+const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
@@ -124,5 +124,5 @@
     return {open, setFlow, canWatchUSB, openImageWorkspace};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createWorkspaceLifecycle});
+  return {createWorkspaceLifecycle};
 })(window);

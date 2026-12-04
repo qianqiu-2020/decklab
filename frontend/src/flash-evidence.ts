@@ -1,5 +1,5 @@
 /* Read-only flash receipts shared by ordinary flash, URL flash and memory boot. */
-(function (global: Window) {
+const deckLabFlashViews = (function (global: Window) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;
@@ -1478,5 +1478,5 @@
     };
   }
 
-  Object.assign(global, {DeckLabFlashEvidence:{mount, mountReview, mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace}});
+  return {mount, mountReview, mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace};
 })(window);

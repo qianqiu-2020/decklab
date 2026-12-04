@@ -1,5 +1,5 @@
 /* Package layout review in the normal flash workspace. Table revisions change a cached image. */
-(function (browser: Window) {
+const deckLabFlashCatalogue = (function (browser: Window) {
   'use strict';
 
   const {h, render, Fragment} = browser.preact;
@@ -229,5 +229,5 @@
   function mountInspectedCatalogue(host: HTMLElement) {
     return (tables?: Table[]) => render(tables?.length ? h(InspectedCatalogue, {tables}) : null, host);
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountCatalogue, mountInspectedCatalogue});
+  return {mountCatalogue, mountInspectedCatalogue};
 })(window);

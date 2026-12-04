@@ -1,7 +1,7 @@
 /* Read-only projections of a flash task, its archive stream and its preparation stages. */
 interface FlashTransferView {visible: boolean; canCancel: boolean; cancelling: boolean}
 
-(function (browser: Window) {
+const deckLabFlashProgress = (function (browser: Window) {
   'use strict';
 
   const {h, render, Fragment} = browser.preact;
@@ -399,5 +399,5 @@ interface FlashTransferView {visible: boolean; canCancel: boolean; cancelling: b
     return {setPhase, setTransfer, setTransferNotice, showTransfer, preparationStages, rememberStream, showStream, showStage,
       showExecution, resetPreview, resetTask() { counters = {}; sample = null; timing = undefined; }};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountProgress});
+  return {mountProgress};
 })(window);

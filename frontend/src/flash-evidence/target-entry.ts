@@ -1,5 +1,5 @@
 /* Select a particular USB attachment, or restore the original task before probing it. */
-(function (browser: Window) {
+const deckLabFlashTargetEntry = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'ram' | 'fast';
@@ -329,5 +329,5 @@
     return {hasAttachment, renderTarget, showAttachment, renderCapabilities, beginSelection};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createTargetEntry, createConnectedTarget});
+  return {createTargetEntry, createConnectedTarget};
 })(window);

@@ -1,5 +1,5 @@
 /* Read the attached storage and restore only receipts for the same USB attachment. */
-(function (browser: Window) {
+const deckLabFlashStorageInventory = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
@@ -279,5 +279,5 @@
       observeReadout, setFastDisks, restoreFastDisks, toggleSlots};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createStorageInventory});
+  return {createStorageInventory};
 })(window);

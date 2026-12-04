@@ -1,5 +1,5 @@
 /* Project the admitted flash task into existing progress, review and result views. */
-(function (browser: Window) {
+const deckLabFlashTaskPresentation = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
@@ -256,5 +256,5 @@
     return {renderTask, taskError, streamLayoutFallback, streamMediaMismatch, hasBuiltinLayoutOffer, canUseStreamBuiltinLayout,
       setProgress, showPreparedStream};
   }
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createTaskPresentation, failedBeforeWriting});
+  return {createTaskPresentation, failedBeforeWriting};
 })(window);

@@ -25,7 +25,7 @@ interface FlashWorkspaceView {
 }
 interface FlashRecoveryBinding {taskId: string; attemptId?: string}
 
-(function (browser: Window) {
+const deckLabFlashWorkspace = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
@@ -278,6 +278,5 @@ interface FlashRecoveryBinding {taskId: string; attemptId?: string}
     };
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence,
-    {mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices});
+  return {mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices};
 })(window);
