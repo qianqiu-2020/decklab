@@ -20,8 +20,16 @@ window.fixture = {sent: [], posts: [], streams: [], sockets: [], previews: [], p
 DeckLabI18n.setLocale('zh-CN');
 const $ = id => document.getElementById(id), noop = () => {};
 document.body.classList.add('detail-open'); $('workspace').classList.add('selected');
-$('detail').hidden = false; $('d-name').textContent = 'Desktop fixture';
-$('d-dev').textContent = 'Synthetic session · no hardware'; $('d-key').textContent = 'FIXTURE';
+$('detail').hidden = false;
+if ($('terminal-board-identity')) {
+  const view = {key:fixture.board.key, serial:fixture.board.serial, connectionId:fixture.board.connection_id};
+  const actions = DeckLabBoardActions.bind({current: () => view, isCurrent: target => target === view,
+    board: () => fixture.board, adopt:noop, select:noop, refreshDevices:noop});
+  actions.show(view, {label:'Desktop fixture', dev:'Synthetic session · no hardware'});
+} else {
+  $('d-name').textContent = 'Desktop fixture'; $('d-dev').textContent = 'Synthetic session · no hardware';
+  $('d-key').textContent = 'FIXTURE';
+}
 $('grid').innerHTML = '<article class="dev sel"><strong>Desktop fixture</strong><p>VNC / RDP viewer fixture</p></article>';
 $('d-tabs').innerHTML = '<button class="on" type="button">SSH</button><button type="button">串口</button>';
 window.DeckLabShareSelection = () => fixture.board;
@@ -118,6 +126,7 @@ window.EventSource = class {
 const controller = window.DeckLabTerminalView.create({byId: $, fetch: window.fetch,
   board: () => fixture.board, session: sid => ({kind: sid === 'serial' ? 'serial' : 'ssh', actor: 'web'}),
   onSelect: noop, takenOver: () => false, ownsInput: () => true, setInputMode: noop,
+  displayControls: noop,
   clearCommandDecorations: noop, clearCommandNav: noop, clearTerminalSearch: noop, renderCommandNav: noop,
   scheduleCommandNav: noop, copyText: noop, copySel: noop, searchTerminal: noop, loadCommands: noop});
 window.fixture.controller = controller;
@@ -181,8 +190,8 @@ fixture.ready = true;
 `;
 const markdownRoute = '/vendor/markdown-it/markdown-it.min.js';
 const scripts = ['vendor/xterm.js', 'vendor/addon-fit.js', 'vendor/preact/preact.umd.js',
-  'static/i18n.js', 'static/ui-common.js', 'static/tasks.js',
-  'static/terminal-policy.js', 'static/terminal-view.js', 'static/desktop-ui.js', 'static/desktop.js'];
+  'static/i18n.js', 'static/ui-common.js', 'static/tasks.js', 'static/diagnostics.js',
+  'static/terminal-policy.js', 'static/serial-progress.js', 'static/terminal-view.js', 'static/desktop-ui.js', 'static/desktop.js'];
 const htmlSource = fs.readFileSync(process.env.DECKLAB_DESKTOP_TEST_HTML || path.join(root, 'index.html'), 'utf8');
 const server = http.createServer((req, res) => {
   const route = new URL(req.url, 'http://fixture').pathname; requests.push(route);
@@ -223,7 +232,8 @@ let chrome, ws;
   };
   const until = async (expression, label) => {
     for (let n = 0; n < 100; n++) { if (await evaluate(expression)) return; await delay(50); }
-    throw new Error('Timed out: ' + label + '\n' + await evaluate('document.getElementById("desktop-status").textContent'));
+    throw new Error('Timed out: ' + label + '\n' + await evaluate('document.getElementById("desktop-status")?.textContent || ""') +
+      (errors.length ? '\n' + errors.join('\n') : ''));
   };
   await rpc('Runtime.enable'); await rpc('Page.enable');
   const output = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root, 'dist', 'desktop-stream-frontend'); fs.mkdirSync(output, {recursive: true});
@@ -265,6 +275,7 @@ let chrome, ws;
   await evaluate('fixture.posts.length=0; document.getElementById("b-desktop").click()');
   await until('fixture.sent.filter(m=>m.type==="observed").length>=4', 'real noVNC asynchronous image decoding');
   assert.deepEqual(await evaluate('Array.from(document.getElementById("desktop-image").getContext("2d").getImageData(600,350,1,1).data)'), [29,73,113,255]);
+  await evaluate(`fixture.liveCanvas = $('desktop-image')`);
   assert.equal(await evaluate('fixture.sockets[0].protocol'), 'decklab-desktop-v1');
   assert.equal(await evaluate('document.getElementById("d-term").getClientRects().length'), 0);
   const box = await evaluate('JSON.parse(JSON.stringify(document.getElementById("desktop-image").getBoundingClientRect()))');
@@ -330,6 +341,8 @@ let chrome, ws;
   await evaluate('document.getElementById("desktop-close").click(); document.getElementById("b-desktop").click()');
   assert.equal(await evaluate('fixture.sockets.length'),1,'immediate same-task terminal→desktop return never creates a competing handshake');
   await until('document.getElementById("desktop-overlay").hidden','immediate same-page return after release observation');
+  assert.equal(await evaluate(`$('desktop-image') === fixture.liveCanvas`), true,
+    'closing and reopening a view of the same stream retains the painted canvas');
   await evaluate('document.getElementById("desktop-close").click()');
   await until('fixture.posts.some(p=>p.url==="/api/session-resize" && p.body.sid==="ssh-fixture")','terminal geometry restored');
   assert.equal(await evaluate('fixture.sockets.length'),1);
@@ -462,6 +475,8 @@ let chrome, ws;
   }
   await evaluate('document.getElementById("desktop-connection").requestSubmit()');
   await until('fixture.sockets.length===2 && document.getElementById("desktop-overlay").hidden','save RDP settings and connect through existing viewer');
+  assert.equal(await evaluate(`!fixture.liveCanvas.isConnected && $('desktop-image') !== fixture.liveCanvas`), true,
+    'a new connection uses a fresh canvas isolated from pending draws on the old stream');
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/configure").at(-1).body.provider'),'rdp');
   assert.equal(await evaluate('fixture.posts.filter(x=>x.url==="/api/desktop/configure").at(-1).body.certificate_policy'),'accept');
   assert.equal(await evaluate('document.getElementById("desktop-password").value'),'');

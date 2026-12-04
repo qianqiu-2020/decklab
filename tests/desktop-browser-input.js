@@ -46,6 +46,12 @@ module.exports = async function checkInput({rpc, evaluate, until, output}) {
     assert.notEqual(await evaluate("$('desktop-paste-text').value"), marker);
   }
   await open();
+  await evaluate(`fixture.initialCanvas = $('desktop-image')`);
+  await click('desktop-close');
+  await open();
+  assert.equal(await evaluate(`$('desktop-image') === fixture.initialCanvas`), true,
+    'returning to the same connection retains the painted canvas');
+  receipt.scenarios.push('same-session-retains-canvas');
   await click('desktop-super');
   await until("fixture.sockets[0].inputs.filter(e=>e.code==='MetaLeft').length===2", 'one Super press and release');
   await evaluate(`$('desktop-keys').value='AltLeft Tab'; $('desktop-keys').dispatchEvent(new Event('change',{bubbles:true}));`);
@@ -81,6 +87,8 @@ module.exports = async function checkInput({rpc, evaluate, until, output}) {
   await click('desktop-refresh');
   await until('fixture.sockets.length > ' + oldSocket, 'fresh transport for the same board');
   await ready();
+  assert.equal(await evaluate(`!fixture.initialCanvas.isConnected && $('desktop-image') !== fixture.initialCanvas`), true,
+    'a replaced connection detaches its old canvas before painting the new stream');
   await showClipboard();
   await noLatePaste(reconnect);
   receipt.scenarios.push('stale-native-read-after-same-board-reconnect');

@@ -490,15 +490,26 @@
       h('button', {id:'desktop-close', type:'button', onClick:close}, translate('收起桌面')));
   }
 
+  function DesktopScreen({generation, overlay, bindCanvas}: {
+    generation: number; overlay: string; bindCanvas(canvas: HTMLCanvasElement | null): void;
+  }) {
+    return h(Fragment, null,
+      h('canvas', {key:generation, id:'desktop-image', width:640, height:480, tabIndex:0,
+        role:'application', 'aria-label':translate('远程桌面，点击画面后使用鼠标和键盘'), ref:bindCanvas}),
+      h('div', {id:'desktop-overlay', className:'desktop-overlay', hidden:!overlay}, translate(overlay)));
+  }
+
   function mountPresentation(byId: (id: string) => HTMLElement, options: PresentationOptions) {
     const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
     const windowActions = byId('desktop-float').parentElement!;
-    const preview = byId('desktop-preview'), liveStatus = options.inputStatus ? null : byId('desktop-status'), liveOverlay = byId('desktop-overlay');
+    const preview = byId('desktop-preview'), liveStatus = options.inputStatus ? null : byId('desktop-status');
     const controls = byId('desktop-control-bar'), screen = byId('desktop-screen'), input = byId('desktop-input-tools');
     let live = false, floating = false, liveScreen = true, inputTools = true;
     let observer: Observation | null = null, position: Position | null = null, drag: Drag | null = null;
     let metadata: string[] = [], status = '点击画面后控制桌面', overlay = '连接后显示远程桌面';
     let previewState: ScreenState = {note:waitingForDesktop};
+    let canvas: HTMLCanvasElement | null = null, canvasGeneration = 0;
+    const bindCanvas = (next: HTMLCanvasElement | null) => { canvas = next; };
 
     function setMetadata(serial: string, label = '', dimensions = '') {
       metadata = [serial, label, dimensions];
@@ -515,9 +526,15 @@
       if (options.inputStatus) options.inputStatus(status);
       else if (liveStatus) render(h(Fragment, null, translate(status)), liveStatus);
     }
-    function drawOverlay() {
-      liveOverlay.hidden = !overlay;
-      render(h(Fragment, null, translate(overlay)), liveOverlay);
+    function drawScreen() {
+      render(h(DesktopScreen, {generation:canvasGeneration, overlay, bindCanvas}), screen);
+    }
+    function renewCanvas() {
+      // Decode callbacks from an old stream can paint only its detached canvas.
+      canvasGeneration++;
+      drawScreen();
+      if (!canvas) throw new Error(translate('无法打开远程桌面画面'));
+      return canvas;
     }
     function place() {
       if (!position || !floating || panel.hidden || panel.matches(':fullscreen')) return;
@@ -547,7 +564,7 @@
       drawHeading();
       drawPreview();
       drawStatus();
-      drawOverlay();
+      drawScreen();
       layout();
     }
     function sameTarget(target: ObservationTarget | null, active: Observation) {
@@ -620,8 +637,7 @@
       poll(active);
     }
 
-    // The frame/canvas and input adapters retain their host nodes. Only the window actions,
-    // heading and spectator content are reconciled by Preact.
+    // Keep the drag target across toolbar updates, including while it holds the pointer.
     handle.addEventListener('pointerdown', event => {
       if (!floating || event.button !== 0 || drag || panel.matches(':fullscreen')) return;
       const bounds = detail.getBoundingClientRect(), box = panel.getBoundingClientRect();
@@ -645,9 +661,9 @@
 
     redraw();
     return {
-      setMetadata, redraw, observe, stopObservation,
+      setMetadata, redraw, observe, stopObservation, renewCanvas,
       status(text: string) { status = text; drawStatus(); },
-      overlay(text: string) { overlay = text || ''; drawOverlay(); },
+      overlay(text: string) { overlay = text || ''; drawScreen(); },
       live(active: boolean) { live = active; layout(); },
       windowOpen() { return live || !!observer; },
       isFloating() { return floating; },

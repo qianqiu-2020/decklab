@@ -323,15 +323,21 @@
     function DesktopWindowActions({ floating, toggle, close }) {
         return h(Fragment, null, h('button', { id: 'desktop-float', type: 'button', 'aria-pressed': String(floating), onClick: toggle }, translate(floating ? '展开桌面' : '悬浮')), h('button', { id: 'desktop-close', type: 'button', onClick: close }, translate('收起桌面')));
     }
+    function DesktopScreen({ generation, overlay, bindCanvas }) {
+        return h(Fragment, null, h('canvas', { key: generation, id: 'desktop-image', width: 640, height: 480, tabIndex: 0,
+            role: 'application', 'aria-label': translate('远程桌面，点击画面后使用鼠标和键盘'), ref: bindCanvas }), h('div', { id: 'desktop-overlay', className: 'desktop-overlay', hidden: !overlay }, translate(overlay)));
+    }
     function mountPresentation(byId, options) {
         const panel = byId('desktop-panel'), detail = byId('detail'), handle = byId('desktop-drag-handle');
         const windowActions = byId('desktop-float').parentElement;
-        const preview = byId('desktop-preview'), liveStatus = options.inputStatus ? null : byId('desktop-status'), liveOverlay = byId('desktop-overlay');
+        const preview = byId('desktop-preview'), liveStatus = options.inputStatus ? null : byId('desktop-status');
         const controls = byId('desktop-control-bar'), screen = byId('desktop-screen'), input = byId('desktop-input-tools');
         let live = false, floating = false, liveScreen = true, inputTools = true;
         let observer = null, position = null, drag = null;
         let metadata = [], status = '点击画面后控制桌面', overlay = '连接后显示远程桌面';
         let previewState = { note: waitingForDesktop };
+        let canvas = null, canvasGeneration = 0;
+        const bindCanvas = (next) => { canvas = next; };
         function setMetadata(serial, label = '', dimensions = '') {
             metadata = [serial, label, dimensions];
             drawHeading();
@@ -349,9 +355,16 @@
             else if (liveStatus)
                 render(h(Fragment, null, translate(status)), liveStatus);
         }
-        function drawOverlay() {
-            liveOverlay.hidden = !overlay;
-            render(h(Fragment, null, translate(overlay)), liveOverlay);
+        function drawScreen() {
+            render(h(DesktopScreen, { generation: canvasGeneration, overlay, bindCanvas }), screen);
+        }
+        function renewCanvas() {
+            // Decode callbacks from an old stream can paint only its detached canvas.
+            canvasGeneration++;
+            drawScreen();
+            if (!canvas)
+                throw new Error(translate('无法打开远程桌面画面'));
+            return canvas;
         }
         function place() {
             if (!position || !floating || panel.hidden || panel.matches(':fullscreen'))
@@ -382,7 +395,7 @@
             drawHeading();
             drawPreview();
             drawStatus();
-            drawOverlay();
+            drawScreen();
             layout();
         }
         function sameTarget(target, active) {
@@ -464,8 +477,7 @@
             byId('desktop-close').focus();
             poll(active);
         }
-        // The frame/canvas and input adapters retain their host nodes. Only the window actions,
-        // heading and spectator content are reconciled by Preact.
+        // Keep the drag target across toolbar updates, including while it holds the pointer.
         handle.addEventListener('pointerdown', event => {
             if (!floating || event.button !== 0 || drag || panel.matches(':fullscreen'))
                 return;
@@ -491,9 +503,9 @@
         panel.addEventListener('fullscreenchange', place);
         redraw();
         return {
-            setMetadata, redraw, observe, stopObservation,
+            setMetadata, redraw, observe, stopObservation, renewCanvas,
             status(text) { status = text; drawStatus(); },
-            overlay(text) { overlay = text || ''; drawOverlay(); },
+            overlay(text) { overlay = text || ''; drawScreen(); },
             live(active) { live = active; layout(); },
             windowOpen() { return live || !!observer; },
             isFloating() { return floating; },
@@ -666,4 +678,362 @@
         };
     }
     Object.assign(browser, { DeckLabDesktopInput: { mount } });
+})(window);
+
+"use strict";
+/* Render and interact with a remote desktop frame on one live canvas. */
+(function (global) {
+    'use strict';
+    const keysyms = {
+        ControlLeft: 0xffe3, AltLeft: 0xffe9, ShiftLeft: 0xffe1,
+        MetaLeft: 0xffeb, ArrowRight: 0xff53, Delete: 0xffff, Tab: 0xff09, Escape: 0xff1b, KeyC: 0x63, KeyV: 0x76
+    };
+    const buttonMasks = [1, 2, 4];
+    function integer(value, low, high) { return typeof value === 'number' && Number.isInteger(value) && value >= low && value <= high; }
+    function createSurface(options) {
+        const { canvas, viewport } = options;
+        const display = new options.Display(canvas), keyboard = new options.Keyboard(canvas);
+        let width = 0, height = 0, writable = false, disposed = false, grabbed = false;
+        const keys = new Map(), clipboardKeys = new Set();
+        let buttons = 0, pointer = { x: 0, y: 0 }, scale = 'fit';
+        let pasteWithShift = false, superFromF8 = false, wheelRemainder = 0;
+        let copyDrag = null;
+        let pendingMove = null, moveTimer = null;
+        const raf = options.requestAnimationFrame || global.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+        const caf = options.cancelAnimationFrame || global.cancelAnimationFrame || clearTimeout;
+        function send(event, motion = false) {
+            if (disposed || !writable)
+                return false;
+            return options.send(event, !!motion) !== false;
+        }
+        function flushMove() {
+            if (moveTimer !== null) {
+                caf(moveTimer);
+                moveTimer = null;
+            }
+            if (pendingMove) {
+                const event = pendingMove;
+                pendingMove = null;
+                send(event, true);
+            }
+        }
+        function position(event) {
+            const rect = canvas.getBoundingClientRect();
+            if (!width || !height || !rect.width || !rect.height)
+                return null;
+            return { x: Math.max(0, Math.min(width - 1, Math.floor((event.clientX - rect.left) * width / rect.width))),
+                y: Math.max(0, Math.min(height - 1, Math.floor((event.clientY - rect.top) * height / rect.height))) };
+        }
+        function emitKey(keysym, code, down) {
+            if (!writable || disposed || !integer(keysym, 0, 0xffffffff))
+                return;
+            flushMove();
+            if (down)
+                keys.set(code, keysym);
+            else
+                keys.delete(code);
+            send({ type: 'key', keysym: keysym, code: code, down: !!down });
+        }
+        keyboard.onkeyevent = emitKey;
+        let keyboardLock = null;
+        function keyHint(unavailable) {
+            if (options.onKeyLockUnavailable)
+                options.onKeyLockUnavailable(unavailable);
+        }
+        function unlockSystemKeys() {
+            if (keyboardLock) {
+                ['MetaLeft', 'MetaRight'].forEach(code => {
+                    const keysym = keys.get(code);
+                    if (keysym !== undefined)
+                        emitKey(keysym, code, false);
+                });
+                keyboardLock.api.unlock();
+                keyboardLock = null;
+            }
+            keyHint(false);
+        }
+        function systemKeys() {
+            const api = global.navigator?.keyboard;
+            const doc = global.document;
+            if (!grabbed || !doc || doc.activeElement !== canvas || !doc.fullscreenElement ||
+                !doc.fullscreenElement.contains(canvas)) {
+                unlockSystemKeys();
+                return;
+            }
+            if (!api || !api.lock) {
+                keyHint(true);
+                return;
+            }
+            if (keyboardLock)
+                return;
+            const request = { api };
+            keyboardLock = request;
+            // A denied request is retried only after the user refocuses the viewer.
+            api.lock(['MetaLeft', 'MetaRight', 'Tab']).then(function () {
+                if (keyboardLock === request) {
+                    request.active = true;
+                    keyHint(false);
+                }
+            }).catch(function () { if (keyboardLock === request)
+                keyHint(true); });
+        }
+        function grab() { if (!disposed && writable && !grabbed) {
+            keyboard.grab();
+            grabbed = true;
+            systemKeys();
+        } }
+        function release(reason) {
+            clipboardKeys.clear();
+            pasteWithShift = false;
+            copyDrag = null;
+            superFromF8 = false;
+            unlockSystemKeys();
+            flushMove();
+            if (grabbed) {
+                keyboard.ungrab();
+                grabbed = false;
+            }
+            keys.forEach(function (keysym, code) { send({ type: 'key', keysym: keysym, code: code, down: false }); });
+            keys.clear();
+            if (buttons)
+                send({ type: 'pointer', x: pointer.x, y: pointer.y, buttons: 0 });
+            buttons = 0;
+            wheelRemainder = 0;
+            send({ type: 'release', reason: reason || 'focus-lost' });
+        }
+        function pointerDown(event) {
+            if (!writable || event.button > 2 || event.button < 0)
+                return;
+            event.preventDefault();
+            canvas.focus({ preventScroll: true });
+            grab();
+            const point = position(event);
+            if (!point)
+                return;
+            flushMove();
+            pointer = point;
+            buttons |= buttonMasks[event.button];
+            if (canvas.setPointerCapture && event.pointerId != null)
+                canvas.setPointerCapture(event.pointerId);
+            const accepted = send({ type: 'pointer', x: point.x, y: point.y, buttons: buttons });
+            copyDrag = accepted && buttons === 1 && event.isPrimary !== false && options.copyDragEnabled && options.copyDragEnabled()
+                ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null;
+        }
+        function pointerMove(event) {
+            if (!writable)
+                return;
+            const point = position(event);
+            if (!point)
+                return;
+            pointer = point;
+            pendingMove = { type: 'pointer', x: point.x, y: point.y, buttons: buttons };
+            if (moveTimer === null)
+                moveTimer = raf(function () { moveTimer = null; flushMove(); });
+        }
+        function pointerUp(event) {
+            if (event.button > 2 || event.button < 0)
+                return;
+            event.preventDefault();
+            flushMove();
+            pointer = position(event) || pointer;
+            buttons &= ~buttonMasks[event.button];
+            const accepted = send({ type: 'pointer', x: pointer.x, y: pointer.y, buttons: buttons });
+            const drag = copyDrag;
+            copyDrag = null;
+            if (accepted && drag && drag.id === event.pointerId && event.button === 0 && !buttons &&
+                Math.hypot(event.clientX - drag.x, event.clientY - drag.y) >= 4 && options.copyDragEnabled?.() &&
+                combination(pasteCodes('KeyC', true), true))
+                options.copy?.();
+            if (!buttons && canvas.releasePointerCapture && event.pointerId != null &&
+                (!canvas.hasPointerCapture || canvas.hasPointerCapture(event.pointerId)))
+                canvas.releasePointerCapture(event.pointerId);
+        }
+        function wheel(event) {
+            if (!writable)
+                return;
+            event.preventDefault();
+            flushMove();
+            const point = position(event);
+            if (!point)
+                return;
+            wheelRemainder = Math.max(-20, Math.min(20, wheelRemainder +
+                event.deltaY * (event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? 12 : 1 / 40)));
+            let steps = Math.trunc(wheelRemainder);
+            if (!steps)
+                return;
+            steps = Math.max(-20, Math.min(20, steps));
+            wheelRemainder -= steps;
+            send({ type: 'wheel', x: point.x, y: point.y, steps: steps });
+        }
+        function layout() {
+            if (!width || !height || disposed)
+                return;
+            if (scale === 'fit')
+                display.autoscale(Math.max(1, viewport.clientWidth), Math.max(1, viewport.clientHeight));
+            else
+                display.scale = Number(scale);
+        }
+        function combination(codes, clipboard = false) {
+            if (!writable || codes.some(function (code) { return !keysyms[code]; }))
+                return false;
+            if (clipboard)
+                ['MetaLeft', 'MetaRight'].forEach(function (code) {
+                    const keysym = keys.get(code);
+                    if (keysym !== undefined)
+                        emitKey(keysym, code, false);
+                });
+            const pressed = codes.filter(function (code) { return !keys.has(code); });
+            pressed.forEach(function (code) { emitKey(keysyms[code], code, true); });
+            pressed.reverse().forEach(function (code) { emitKey(keysyms[code], code, false); });
+            return true;
+        }
+        function clipboardKey(event) {
+            const meta = event.code === 'MetaLeft' || event.code === 'MetaRight';
+            const captured = keyboardLock && keyboardLock.active;
+            const commandClipboard = /Mac|iPhone|iPad/.test(global.navigator?.platform || '')
+                && event.metaKey && ['KeyC', 'KeyV'].includes(event.code);
+            if (event.code === 'F8' && (superFromF8 || event.type === 'keydown' && !event.repeat &&
+                writable && options.useF8 && options.useF8() && !keys.has('MetaLeft'))) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (!event.repeat) {
+                    superFromF8 = event.type === 'keydown';
+                    emitKey(0xffeb, 'MetaLeft', superFromF8);
+                }
+                return;
+            }
+            if (meta) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (writable && captured && !(superFromF8 && event.code === 'MetaLeft')) {
+                    if (event.type === 'keydown' && !event.repeat || event.type === 'keyup' && keys.has(event.code))
+                        emitKey(event.code === 'MetaLeft' ? 0xffeb : 0xffec, event.code, event.type === 'keydown');
+                }
+                else if (writable)
+                    keyHint(true);
+                return;
+            }
+            if (event.type === 'keydown' && event.metaKey && !captured && !commandClipboard) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (!keys.has(event.code))
+                    clipboardKeys.add(event.code);
+                return;
+            }
+            if (event.type === 'keyup') {
+                if (clipboardKeys.delete(event.code)) {
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                }
+                return;
+            }
+            if (!writable || event.altKey || !(event.ctrlKey || commandClipboard)
+                || !['KeyC', 'KeyV'].includes(event.code))
+                return;
+            event.stopImmediatePropagation();
+            clipboardKeys.add(event.code);
+            if (event.code === 'KeyV') {
+                if (event.repeat) {
+                    event.preventDefault();
+                    return;
+                }
+                pasteWithShift = event.shiftKey;
+                // Let the browser fire its native paste event, including on HTTP.
+                return;
+            }
+            event.preventDefault();
+            if (!event.repeat && options.copy && combination(pasteCodes('KeyC', event.shiftKey), true))
+                options.copy();
+        }
+        function pasteCodes(key, shift) { return shift ? ['ControlLeft', 'ShiftLeft', key] : ['ControlLeft', key]; }
+        function paste(event) {
+            if (!writable || !options.paste || !event.clipboardData)
+                return;
+            event.preventDefault();
+            const codes = pasteCodes('KeyV', pasteWithShift);
+            pasteWithShift = false;
+            options.paste(event.clipboardData.getData('text/plain'), codes);
+        }
+        canvas.addEventListener('keydown', clipboardKey, true);
+        canvas.addEventListener('keyup', clipboardKey, true);
+        canvas.addEventListener('paste', paste);
+        const handlers = { pointerdown: pointerDown, pointermove: pointerMove, pointerup: pointerUp,
+            pointercancel: function () { release('pointer-cancelled'); },
+            lostpointercapture: function () { if (buttons)
+                release('pointer-capture-lost'); },
+            wheel: wheel, contextmenu: function (event) { event.preventDefault(); },
+            focus: grab, blur: function () { release('focus-lost'); } };
+        Object.keys(handlers).forEach(name => {
+            const handler = handlers[name];
+            canvas.addEventListener(name, handler, name === 'wheel' ? { passive: false } : false);
+        });
+        const observer = global.ResizeObserver ? new global.ResizeObserver(layout) : null;
+        if (observer)
+            observer.observe(viewport);
+        return {
+            draw: function (rectangle, bytes) {
+                if (disposed)
+                    return Promise.resolve(false);
+                const w = rectangle.frame_width, h = rectangle.frame_height;
+                if (!integer(w, 1, 8192) || !integer(h, 1, 8192) || w * h > 32 * 1024 * 1024 ||
+                    !integer(rectangle.x, 0, w - 1) || !integer(rectangle.y, 0, h - 1) ||
+                    !integer(rectangle.width, 1, w - rectangle.x) || !integer(rectangle.height, 1, h - rectangle.y)) {
+                    return Promise.reject(new Error('桌面画面尺寸无效，请重新连接'));
+                }
+                if (width !== w || height !== h) {
+                    release('display-resized');
+                    width = w;
+                    height = h;
+                    display.resize(w, h);
+                    layout();
+                }
+                if (rectangle.mime === 'image/png' || rectangle.mime === 'image/jpeg') {
+                    display.imageRect(rectangle.x, rectangle.y, rectangle.width, rectangle.height, rectangle.mime, bytes);
+                }
+                else if (rectangle.mime === 'application/x-rgba' && bytes.byteLength === rectangle.width * rectangle.height * 4) {
+                    display.blitImage(rectangle.x, rectangle.y, rectangle.width, rectangle.height, bytes, 0);
+                }
+                else
+                    return Promise.reject(new Error('桌面画面格式不受支持'));
+                display.flip();
+                return Promise.resolve(display.flush()).then(function () { return !disposed; });
+            },
+            setWritable: function (value, localOnly = false) {
+                if (!value && writable) {
+                    if (localOnly)
+                        writable = false;
+                    release('input-disabled');
+                }
+                writable = !!value;
+                if (writable && global.document && global.document.activeElement === canvas)
+                    grab();
+            },
+            scale: function (value) { scale = value; layout(); },
+            resize: layout,
+            systemKeys: systemKeys,
+            flush: function () { return Promise.resolve(display.flush()).then(function () { return !disposed; }); },
+            focus: function () { canvas.focus({ preventScroll: true }); grab(); },
+            release: release,
+            combination: combination,
+            dispose: function () {
+                if (disposed)
+                    return;
+                release('viewer-closed');
+                writable = false;
+                disposed = true;
+                if (moveTimer !== null)
+                    caf(moveTimer);
+                pendingMove = null;
+                if (observer)
+                    observer.disconnect();
+                canvas.removeEventListener('keydown', clipboardKey, true);
+                canvas.removeEventListener('keyup', clipboardKey, true);
+                canvas.removeEventListener('paste', paste);
+                Object.keys(handlers).forEach(name => {
+                    canvas.removeEventListener(name, handlers[name]);
+                });
+            }
+        };
+    }
+    Object.assign(global, { DeckLabDesktopSurface: { createSurface, integer } });
 })(window);

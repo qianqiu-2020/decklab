@@ -243,6 +243,8 @@ jobs:
       - run: git diff --check
       - name: Real browser with hardware-free fixtures
         run: node tools/browser_smoke.js
+      - name: Live desktop canvas and input isolation in Chromium
+        run: node tests/desktop-browser.test.js --input-only
       - name: Shell case editor and catalogue round trip on simulated boards
         run: |
           node tools/browser_smoke.js --board-case-editor-only
