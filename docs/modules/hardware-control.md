@@ -59,6 +59,33 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 `port` 可用于专用串口，例如 Windows 的 `COM12`。工位从板卡串口发现中排除该端口，同一物理口的动作依次执行。网络控制器可省略 `port`，同一驱动和控制器名称下的槽位依次执行。一个槽位归属一块板。动作在 `power-on`、`power-off`、`reset`、`enter-download` 中选择，并且要在驱动清单中声明。
 
+### 四槽位 ESPHome 控制器
+
+使用网络控制时，在「工位接线」连接 Home Assistant，选择 ESPHome 控制器和槽位。DeckLab 通过 `board_N_reset` 和 `board_N_fastboot_mode` 实体识别复位与下载模式能力，按实体实际可用的动作显示按钮。
+
+无网工位可安装同版独立 ESPHome 板控驱动，将 USB 控制串口绑定到板卡。驱动支持 Linux 与 Windows。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。控制器的槽位编号是 `0` 至 `3`。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由板控驱动独占，板卡自己的日志串口继续由采集器读取。
+
+```json
+{
+  "boards": {
+    "EXAMPLE-BOARD-SERIAL": {
+      "control": {
+        "provider": "external",
+        "manifest": "/opt/decklab-driver/esphome/manifest.json",
+        "controller": "controller-a",
+        "port": "/dev/serial/by-id/usb-example-controller",
+        "slot": 0,
+        "actions": ["reset"]
+      }
+    }
+  }
+}
+```
+
+`controller` 要与驱动清单 `argv` 里的 `--controller` 值一致。为同一次动作选择一种连接方式。由 Home Assistant 切换到 USB 串口前，先在「工位接线」解除该槽位与板卡的绑定，再应用 USB 配置。复位动作有独立的任务与回执。串口 `status` 用于确认控制器协议，复位后的板卡状态从板卡日志确认。若回执丢失，先查原任务和板卡状态，再发下一次动作。
+
+安装步骤参见 [ESPHome 板控驱动说明](../../packaging/esphome-board-driver/README.md)。
+
 ### 单独构建和安装 Go Modbus 驱动
 
 从对应版本附件下载 Linux 的 `decklab-modbus-driver-<版本>-linux-amd64.tar.gz` 或 Windows 的 `decklab-modbus-driver-<版本>-windows-amd64.zip`，按该版本的 `SHA256SUMS.txt` 核对摘要。源码构建使用 `python3 tools/build_modbus_driver.py --output dist`，在本机安装项目指定的 Go 工具链即可生成两个平台的包。

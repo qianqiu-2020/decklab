@@ -29,8 +29,8 @@ from tools.build_terminal_worker import (check_windows_worker_source, check_work
                                          terminal_source_digests, verify_worker)
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, validate as inspect_desktop_runtime
 from tools.build_fleet_center import build as build_center
-from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive
-from tools.build_modbus_driver import verify_archive as verify_modbus
+from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name as driver_archive
+from tools.build_modbus_driver import verify_archive as verify_driver_archive
 from decklab_core.version import __version__
 
 FRONTEND_COMPONENT_FILES = (
@@ -571,7 +571,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
 
 
 def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
-                    *, terminal_sources=None, windows_terminal_manifest=None, terminal_manifests=None):
+                    *, require_esphome_board_driver=False, terminal_sources=None,
+                    windows_terminal_manifest=None, terminal_manifests=None):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
@@ -596,11 +597,12 @@ def inspect_release(directory, version, require_components=False, require_center
     center = directory / f'decklab-center-{version}.pyz'
     if require_center or center.exists():
         extra_files.append(center.name)
-    driver_files = {platform: modbus_archive(platform, version) for platform in MODBUS_PLATFORMS}
-    if require_modbus_driver or any((directory / name).exists() for name in driver_files.values()):
-        extra_files.extend(driver_files.values())
-    else:
-        driver_files.clear()
+    driver_files = {}
+    for driver, required in ((MODBUS, require_modbus_driver), (ESPHOME, require_esphome_board_driver)):
+        names = {platform: driver_archive(platform, version, driver=driver) for platform in DRIVER_PLATFORMS}
+        if required or any((directory / name).exists() for name in names.values()):
+            driver_files[driver] = names
+            extra_files.extend(names.values())
     for platform in ('linux', 'windows'):
         names = [component_name(platform + '-' + role, version) for role in ('station', 'desktop')]
         if platform == 'windows':
@@ -644,8 +646,9 @@ def inspect_release(directory, version, require_components=False, require_center
         raise ValueError('Debian complete and station packages use different terminal worker files')
     if center.name in extra_files:
         inspect_center(center, version)
-    for platform, name in driver_files.items():
-        verify_modbus(directory / name, platform)
+    for driver, names in driver_files.items():
+        for platform, name in names.items():
+            verify_driver_archive(directory / name, platform, driver=driver)
     return {'version': version, 'debian_architectures': ['amd64'],
             'bundle_files': report['bundle_files'], 'distribution_notice_sets': report['distribution_notice_sets']}
 
@@ -666,6 +669,8 @@ def main():
     parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
     parser.add_argument('--require-modbus-driver', action='store_true',
                         help='require independently installable Modbus drivers for both platforms')
+    parser.add_argument('--require-esphome-board-driver', action='store_true',
+                        help='require independently installable ESPHome board drivers for both platforms')
     parser.add_argument('--require-go-terminal', action='store_true',
                         help='require the verified Go terminal worker from this checkout in every selected installer')
     parser.add_argument('--windows-terminal-manifest', type=Path,
@@ -683,16 +688,19 @@ def main():
         parser.error('vendor prerequisite digests require --windows-offline')
     if args.windows_terminal_manifest and (not args.require_go_terminal or args.linux_package):
         parser.error('--windows-terminal-manifest requires Windows release verification with --require-go-terminal')
+    require_driver = args.require_modbus_driver or args.require_esphome_board_driver
+    if require_driver and (args.hermes_image or args.ubuntu_offline or args.windows_offline or args.linux_package):
+        parser.error('independent driver requirements apply to the release directory')
     try:
         if args.hermes_image:
             if (args.desktop_component or args.edition != 'community' or args.require_go_terminal
-                    or args.require_components or args.require_center or args.require_modbus_driver):
+                    or args.require_components or args.require_center):
                 parser.error('--hermes-image verifies a shared asset independently of the station packages')
             print(json.dumps(inspect_hermes_archive(args.directory, args.version, args.sha256), indent=2))
             return
         terminal_sources = terminal_source_digests() if args.require_go_terminal else None
         if args.windows_offline:
-            if args.desktop_component or args.require_components or args.require_center or args.require_modbus_driver:
+            if args.desktop_component or args.require_components or args.require_center:
                 parser.error('--windows-offline verifies the selected offline Windows components')
             from tools.windows_offline import inspect_windows_offline
             print(json.dumps(inspect_windows_offline(args.directory, args.version, args.edition,
@@ -703,7 +711,7 @@ def main():
             return
         if args.ubuntu_offline:
             if (args.desktop_component or args.windows_terminal_manifest or args.require_components
-                    or args.require_center or args.require_modbus_driver):
+                    or args.require_center):
                 parser.error('--ubuntu-offline already verifies the selected offline Linux components')
             from tools.ubuntu_offline import inspect_ubuntu_offline
             print(json.dumps(inspect_ubuntu_offline(args.directory, args.version, args.edition,
@@ -718,7 +726,8 @@ def main():
         if args.desktop_component or args.edition != 'community':
             parser.error('choose --linux-package for edition or component checks')
         result = inspect_release(args.directory, args.version, args.require_components, args.require_center,
-                                 args.require_modbus_driver, terminal_sources=terminal_sources,
+                                 args.require_modbus_driver, require_esphome_board_driver=args.require_esphome_board_driver,
+                                 terminal_sources=terminal_sources,
                                  windows_terminal_manifest=args.windows_terminal_manifest)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)

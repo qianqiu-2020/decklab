@@ -8,11 +8,12 @@ import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from decklab_core.updates import MODBUS_COMPONENTS, component_name
+from decklab_core.updates import ESPHOME_BOARD_COMPONENTS, MODBUS_COMPONENTS, component_name
+from tools.build_modbus_driver import ESPHOME
 from tools.build_native_gateway import gateway_source_inputs
 from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, check_windows_worker_source, worker_name
 from tools.check_release_editions import (XTERM_GO_LICENSE, checkout_crlf_hash, community_windows_checkout,
-                                         compare, inspect_paired_windows_offline, inspect_shared_modbus,
+                                         compare, inspect_paired_windows_offline, inspect_shared_driver, inspect_shared_modbus,
                                          inspect_shared_ubuntu_offline, main,
                                          public_native_gateway, public_sources, public_terminal_sources,
                                          public_windows_rows, terminal_rows, xterm_go_license_checkout)
@@ -132,6 +133,23 @@ class ReleaseEditionTests(unittest.TestCase):
                 path.unlink()
                 with self.assertRaises(FileNotFoundError):
                     inspect_shared_modbus(directories, '1.2.3')
+
+    def test_esphome_attachments_are_shared_by_both_editions(self):
+        with TemporaryDirectory() as folder:
+            directories = {edition: Path(folder) / edition for edition in ('community', 'internal')}
+            for directory in directories.values():
+                directory.mkdir()
+                for role in ESPHOME_BOARD_COMPONENTS:
+                    (directory / component_name(role, '1.2.3')).write_bytes(role.encode())
+            with patch('tools.check_release_editions.verify_archive') as verify:
+                assets = inspect_shared_driver(directories, '1.2.3', ESPHOME, required=True)
+                self.assertEqual(assets['community'], assets['internal'])
+                self.assertEqual(set(assets['community']), set(ESPHOME_BOARD_COMPONENTS))
+                self.assertEqual([call.kwargs['driver'] for call in verify.call_args_list], [ESPHOME] * 4)
+                duplicate = directories['internal'] / component_name(ESPHOME_BOARD_COMPONENTS[0], '1.2.3')
+                duplicate.write_bytes(b'different binary')
+                with self.assertRaisesRegex(ValueError, 'same independent ESPHome board'):
+                    inspect_shared_driver(directories, '1.2.3', ESPHOME)
 
     def test_ubuntu_offline_check_is_opt_in_unless_ubuntu_attachments_are_present(self):
         with TemporaryDirectory() as folder:

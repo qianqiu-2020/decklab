@@ -16,8 +16,9 @@ from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 COMPONENTS = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
 PRIVATE_COMPONENTS = ('linux-titanx', 'windows-titanx')
-OPTIONAL_COMPONENTS = tuple(platform + '-' + kind for platform in ('linux','windows')
-                            for kind in ('web-assets','web-assets-metadata')) + updates.MODBUS_COMPONENTS
+OPTIONAL_COMPONENTS = (*updates.MODBUS_COMPONENTS, *updates.ESPHOME_BOARD_COMPONENTS,
+                       *(platform + '-' + kind for platform in ('linux', 'windows')
+                         for kind in ('web-assets', 'web-assets-metadata')))
 UBUNTU_OFFLINE_ROLES = tuple(OFFLINE_ASSETS[key] for key in ('apt', 'manifest', 'installer'))
 SHARED_UBUNTU_ROLES = (OFFLINE_ASSETS['apt'], OFFLINE_ASSETS['hermes'])
 
@@ -171,10 +172,14 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
 
 
 def shared_modbus_differences(assets):
+    return shared_driver_differences(assets, updates.MODBUS_COMPONENTS)
+
+
+def shared_driver_differences(assets, roles):
     community, internal = assets['community'], assets['internal']
-    if not (community.keys() | internal.keys()).intersection(updates.MODBUS_COMPONENTS):
+    if not (community.keys() | internal.keys()).intersection(roles):
         return []
-    return [role for role in updates.MODBUS_COMPONENTS
+    return [role for role in roles
             if role not in community or role not in internal or community[role] != internal[role]]
 
 
@@ -194,6 +199,7 @@ def summarize(channels, version):
     paired_assets = {edition: channel['requested']['assets'] for edition, channel in channels.items()} \
         if count == 2 and set(channels) == {'community', 'internal'} else {}
     modbus = shared_modbus_differences(paired_assets) if paired_assets else []
+    esphome = shared_driver_differences(paired_assets, updates.ESPHOME_BOARD_COMPONENTS) if paired_assets else []
     ubuntu_offline = shared_ubuntu_offline_differences(paired_assets) if paired_assets else []
     error = {'request_error', 'invalid_metadata', 'wrong_version'}
     if any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested')):
@@ -201,7 +207,7 @@ def summarize(channels, version):
     elif any(state.get('candidate_asset_differences') or state.get('latest_matches_versioned_assets') is False
              for state in channels.values()):
         outcome = 'artifact_mismatch'
-    elif modbus or ubuntu_offline:
+    elif modbus or esphome or ubuntu_offline:
         outcome = 'artifact_mismatch'
     elif payload_status - {'verified'}:
         outcome = 'download_verification_failed'
@@ -221,6 +227,8 @@ def summarize(channels, version):
               'version': version, 'checked_at': datetime.now(timezone.utc).isoformat()}
     if modbus:
         report['shared_modbus_differences'] = modbus
+    if esphome:
+        report['shared_esphome_board_driver_differences'] = esphome
     if ubuntu_offline:
         report['shared_ubuntu_offline_differences'] = ubuntu_offline
     return report
@@ -245,6 +253,8 @@ def candidate_assets(path, version):
             raise ValueError('Candidate report must contain both complete distributions')
     if shared_modbus_differences(report['assets']):
         raise ValueError('Candidate report must contain the same two Modbus archives in both editions')
+    if shared_driver_differences(report['assets'], updates.ESPHOME_BOARD_COMPONENTS):
+        raise ValueError('Candidate report must contain the same two ESPHome board driver archives in both editions')
     if shared_ubuntu_offline_differences(report['assets']):
         raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
     return report['assets']

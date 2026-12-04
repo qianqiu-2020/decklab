@@ -179,7 +179,7 @@ class ReleaseVerificationTests(unittest.TestCase):
             (self.root / name).write_bytes(name.encode())
         self.write_checksums('SHA256SUMS.txt', [*self.artifacts, *names])
         with (patch('tools.verify_release.inspect_linux_packages'),
-              patch('tools.verify_release.verify_modbus') as verify):
+              patch('tools.verify_release.verify_driver_archive') as verify):
             inspect_release(self.root, '1.19.0', require_modbus_driver=True)
         self.assertEqual([item.args for item in verify.call_args_list],
                          [(self.root / names[0], 'linux-amd64'), (self.root / names[1], 'windows-amd64')])
@@ -187,6 +187,22 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.write_checksums('SHA256SUMS.txt', [*self.artifacts, names[0]])
         with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
             inspect_release(self.root, '1.19.0')
+
+    def test_esphome_release_checksums_require_both_standalone_packages(self):
+        self.fixture()
+        names = ('decklab-esphome-board-driver-1.19.0-linux-amd64.tar.gz',
+                 'decklab-esphome-board-driver-1.19.0-windows-amd64.zip')
+        with self.assertRaisesRegex(ValueError, 'release checksum file set mismatch'):
+            inspect_release(self.root, '1.19.0', require_esphome_board_driver=True)
+        for name in names:
+            (self.root / name).write_bytes(name.encode())
+        self.write_checksums('SHA256SUMS.txt', [*self.artifacts, *names])
+        with (patch('tools.verify_release.inspect_linux_packages'),
+              patch('tools.verify_release.verify_driver_archive') as verify):
+            inspect_release(self.root, '1.19.0', require_esphome_board_driver=True)
+        self.assertEqual([item.args for item in verify.call_args_list],
+                         [(self.root / names[0], 'linux-amd64'), (self.root / names[1], 'windows-amd64')])
+        self.assertEqual([item.kwargs['driver'].id for item in verify.call_args_list], ['esphome-board'] * 2)
 
     def test_markdown_hashes_required_on_new_windows_receipts(self):
         path = self.root / 'report.json'
@@ -307,11 +323,14 @@ class ReleaseVerificationTests(unittest.TestCase):
         common = ['verify_release.py', str(self.root), '--version', '1.19.117', '--require-go-terminal']
         manifest = self.root / 'windows-source.json'
         with patch('tools.verify_release.terminal_source_digests', return_value=sources), patch('builtins.print'):
-            with patch('sys.argv', [*common, '--windows-terminal-manifest', str(manifest)]), \
+            with patch('sys.argv', [*common, '--windows-terminal-manifest', str(manifest),
+                                    '--require-esphome-board-driver']), \
                     patch('tools.verify_release.inspect_release', return_value={'version': '1.19.117',
                           'bundle_files': 1, 'distribution_notice_sets': 1}) as release:
                 main()
-                self.assertEqual(release.call_args.kwargs, dict(terminal_sources=sources, windows_terminal_manifest=manifest))
+                self.assertEqual(release.call_args.kwargs, dict(require_esphome_board_driver=True,
+                                                             terminal_sources=sources,
+                                                             windows_terminal_manifest=manifest))
             for extra in ([], ['--desktop-component', str(self.root / 'desktop.deb')]):
                 with self.subTest(args=extra), patch('sys.argv', [*common, '--linux-package', *extra]), \
                         patch('tools.verify_release.inspect_linux_packages') as package:

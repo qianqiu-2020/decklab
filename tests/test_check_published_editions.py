@@ -78,10 +78,11 @@ class PublishedEditionTests(unittest.TestCase):
         self.assertNotIn(self.base, json.dumps(result))
         self.assertEqual(summarize({'internal': result}, self.version)['result'], 'download_verification_failed')
 
-    def test_modbus_attachments_use_normal_readback_and_require_both_matching_editions(self):
+    def test_external_driver_attachments_use_normal_readback_and_require_both_matching_editions(self):
         data = self.metadata()
+        drivers = (*updates.MODBUS_COMPONENTS, *updates.ESPHOME_BOARD_COMPONENTS)
         data['components'] = {role: {'name': updates.component_name(role, self.version), 'size': 414,
-                                     'sha256': 'b' * 64} for role in updates.MODBUS_COMPONENTS}
+                                     'sha256': 'b' * 64} for role in drivers}
         public = {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': [
             {'name': asset['name'], 'size': asset['size'], 'state': 'uploaded', 'digest': 'sha256:' + asset['sha256'],
              'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + asset['name']}
@@ -94,10 +95,12 @@ class PublishedEditionTests(unittest.TestCase):
         self.assertEqual(summarize(channels, self.version)['result'], 'both_current')
         data['components']['linux-modbus-driver']['sha256'] = 'a' * 64
         del data['components']['windows-modbus-driver']
+        del data['components']['linux-esphome-board-driver']
         channels['internal']['requested'] = read_release('internal', lambda _: self.response(data), self.base)
         report = summarize(channels, self.version)
         self.assertEqual(report['result'], 'artifact_mismatch')
         self.assertEqual(report['shared_modbus_differences'], list(updates.MODBUS_COMPONENTS))
+        self.assertEqual(report['shared_esphome_board_driver_differences'], ['linux-esphome-board-driver'])
 
     def test_ubuntu_offline_metadata_binds_public_urls_and_shared_assets(self):
         data = self.metadata()

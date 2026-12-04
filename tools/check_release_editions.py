@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import package_name, version_key
-from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive, verify_archive
+from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
 from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker_source, check_worker_provenance,
                                          terminal_source_digests)
@@ -226,7 +226,12 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
 
 
 def inspect_shared_modbus(directories, version, *, required=False):
-    paths = {edition: {platform: directory / modbus_archive(platform, version) for platform in MODBUS_PLATFORMS}
+    return inspect_shared_driver(directories, version, MODBUS, required=required)
+
+
+def inspect_shared_driver(directories, version, driver, *, required=False):
+    paths = {edition: {platform: directory / archive_name(platform, version, driver=driver)
+                       for platform in DRIVER_PLATFORMS}
              for edition, directory in directories.items()}
     if not required and not any(path.exists() for edition in paths.values() for path in edition.values()):
         return {}
@@ -235,10 +240,10 @@ def inspect_shared_modbus(directories, version, *, required=False):
         assets[edition] = {}
         for platform, path in files.items():
             descriptor = release_file(path)
-            verify_archive(path, platform)
-            assets[edition][platform.split('-')[0] + '-modbus-driver'] = descriptor
+            verify_archive(path, platform, driver=driver)
+            assets[edition][platform.split('-')[0] + '-' + driver.command] = descriptor
     if assets['community'] != assets['internal']:
-        raise ValueError('Both editions must deliver the same independent Modbus driver archives')
+        raise ValueError(f'Both editions must deliver the same independent {driver.label} driver archives')
     return assets
 
 
@@ -430,6 +435,8 @@ def main():
     parser.add_argument('--internal', type=Path, required=True, help='internal candidate files and installation receipts')
     parser.add_argument('--require-modbus-driver', action='store_true',
                         help='require the same independently installable Modbus archives in both editions')
+    parser.add_argument('--require-esphome-board-driver', action='store_true',
+                        help='require the same independently installable ESPHome board archives in both editions')
     parser.add_argument('--require-ubuntu-offline', action='store_true',
                         help='require the complete Ubuntu offline installation assets in both editions')
     parser.add_argument('--require-windows-offline', action='store_true',
@@ -478,9 +485,10 @@ def main():
                                                 station_registry=station_registry)
                       for edition in ('community', 'internal')}
         directories = {name: getattr(args, name) for name in candidates}
-        driver_assets = inspect_shared_modbus(directories, args.version, required=args.require_modbus_driver)
-        for edition, drivers in driver_assets.items():
-            candidates[edition]['assets'].update(drivers)
+        for driver, required in ((MODBUS, args.require_modbus_driver), (ESPHOME, args.require_esphome_board_driver)):
+            assets = inspect_shared_driver(directories, args.version, driver, required=required)
+            for edition, archives in assets.items():
+                candidates[edition]['assets'].update(archives)
         offline_assets = inspect_shared_ubuntu_offline(directories, args.version, candidates,
                                                       required=args.require_ubuntu_offline)
         for edition, offline in offline_assets.items():

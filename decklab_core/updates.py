@@ -26,6 +26,7 @@ VERSION = re.compile(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}')
 MAX_PACKAGE = 512 * 1024 * 1024
 MAX_RELEASE_NOTES = 24000
 MODBUS_COMPONENTS = ('linux-modbus-driver', 'windows-modbus-driver')
+ESPHOME_BOARD_COMPONENTS = ('linux-esphome-board-driver', 'windows-esphome-board-driver')
 UPDATE_CONFIG_ROOT = Path(__file__).resolve().parents[1]
 UPDATE_CHANNEL = 'update-channel.json'
 EDITION_FILE = 'release-edition.txt'
@@ -199,6 +200,8 @@ def component_name(kind, version):
         'windows-web-assets-metadata': f'decklab-{version}-web-windows-amd64.json',
         'linux-modbus-driver': f'decklab-modbus-driver-{version}-linux-amd64.tar.gz',
         'windows-modbus-driver': f'decklab-modbus-driver-{version}-windows-amd64.zip',
+        'linux-esphome-board-driver': f'decklab-esphome-board-driver-{version}-linux-amd64.tar.gz',
+        'windows-esphome-board-driver': f'decklab-esphome-board-driver-{version}-windows-amd64.zip',
     }[kind]
 
 
