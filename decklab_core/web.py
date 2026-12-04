@@ -70,22 +70,19 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         self.send_header('Connection', 'close')
         self.end_headers()
         self.wfile.flush()
-        last_owner = object()
+        initial = last_owner = object()
         last_terminal = object()
         keepalive = time.monotonic()
         try:
             while d.key == expected_key and d.connection_id == expected_connection:
                 terminal = screen_for(stream)
-                if sid == 'serial' and d.now_off() > off:
-                    # Queued serial bytes already prevent a wait. Check the
-                    # owner once when assembling their event, after the read.
-                    wait = 0
+                if sid == 'serial':
+                    # read() returns queued bytes immediately. Read ownership
+                    # once after each byte or quiet-state poll.
+                    wait = 0 if last_owner is initial else 1
                 else:
-                    # On a quiet board, check state before waiting so a change
-                    # alone can still produce an immediate event.
-                    owner = transactions_for(d).ownership() if sid == 'serial' else None
                     state = terminal.metadata() if hasattr(terminal, 'metadata') else None
-                    wait = 0 if owner != last_owner or state != last_terminal else 1
+                    wait = 0 if last_owner is initial or state != last_terminal else 1
                 new_off, data, alive = stream.read(off, wait=wait)
                 if d.connection_id != expected_connection or d.key != expected_key:
                     break

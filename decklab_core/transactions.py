@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import math
 import secrets
+import sys
 import threading
 import time
 
@@ -13,7 +14,7 @@ class TransactionError(RuntimeError):
 
 
 class ConsoleLease:
-    def __init__(self, device, kind, timeout, actor, require_open, client_id=''):
+    def __init__(self, device, kind, timeout, actor, require_open, client_id='', *, defer_native_registry=False):
         self.device = device
         self.id = secrets.token_hex(12)
         self.kind, self.actor = kind, actor
@@ -26,22 +27,33 @@ class ConsoleLease:
         self.cancelled = threading.Event()
         self.external_cancel = None
         self.input_written = False
+        self.defer_native_registry = defer_native_registry
 
     def check(self, *, recheck_registry=False):
-        if self.cancelled.is_set() or self.external_cancel is not None and self.external_cancel.is_set():
-            raise TransactionError('cancelled', '控制台操作已取消')
-        if self.device.connection_id != self.connection_id or self.device.stop is not self.stop:
-            raise TransactionError('stale', '设备连接已变化，取消旧操作')
+        self.check_attachment()
         transactions = self.device.transactions
-        if self.kind == 'input' and self.actor == 'web':
+        if self.defer_native_registry and not recheck_registry:
+            # Linux validates the exact write-only fd before is_set consults
+            # Go. Intermediate checks need only fence local changes.
+            transactions._check_actor(self.actor)
+            transactions.check_local_owner(self.actor, self.client_id)
+        elif self.kind == 'input' and self.actor == 'web':
             transactions.check_owner(self.actor, self.client_id, registry_wait_outside_maintenance=True,
                                      recheck_registry=recheck_registry)
         else:
             transactions.check_owner(self.actor, self.client_id)
+        if self.defer_native_registry and recheck_registry:
+            self.check_attachment()
         if self.require_open and (self.stop.is_set() or self.device.fd is None):
             raise TransactionError('disconnected', '串口连接已停止')
         if time.monotonic() >= self.deadline:
             raise TransactionError('timeout', '控制台操作超时，可能已执行部分命令', 504)
+
+    def check_attachment(self):
+        if self.cancelled.is_set() or self.external_cancel is not None and self.external_cancel.is_set():
+            raise TransactionError('cancelled', '控制台操作已取消')
+        if self.device.connection_id != self.connection_id or self.device.stop is not self.stop:
+            raise TransactionError('stale', '设备连接已变化，取消旧操作')
 
     def is_set(self):
         try:
@@ -110,6 +122,18 @@ class SerialTransactions:
             except GrantRevoked as error:
                 raise TransactionError(error.code, str(error), error.status) from None
 
+    def native_web_input(self, actor):
+        manager = getattr(self.device, 'manager', None)
+        native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
+        task = getattr(self._local, 'task', None)
+        # A task needs its own hold exemption. An unknown board has no lease row.
+        return (getattr(native, 'supports_board', False) is True and self.device.serial
+                and actor == self.source_actor == 'web' and getattr(self._local, 'web_serial_input', False)
+                and (task is None or not task[3]))
+
+    def native_linux_input(self, actor):
+        return sys.platform == 'linux' and self.native_web_input(actor)
+
     def check_owner(self, actor, client_id=None, *, include_uart=True, registry_wait_outside_maintenance=False,
                     recheck_registry=False):
         self._check_actor(actor)
@@ -118,14 +142,7 @@ class SerialTransactions:
         manager = getattr(self.device, 'manager', None)
         board_owner = ownership_for(manager)
         native = getattr(getattr(manager, 'tasks', None), 'registry_owner', None)
-        task = getattr(self._local, 'task', None)
-        # Only an interactive Web request can use the paired check. A task
-        # needs its own hold exemption and an unknown board has no lease row.
-        native_web_input = (getattr(native, 'supports_board', False) is True and self.device.serial
-                            and actor == self.source_actor == 'web' and registry_wait_outside_maintenance
-                            and getattr(self._local, 'web_serial_input', False)
-                            and (task is None or not task[3]))
-        if native_web_input:
+        if registry_wait_outside_maintenance and self.native_web_input(actor):
             self.check_task_attachment()
             board_owner.check_serial_write(self.device.serial, client_id, self.device.connection_id,
                                            self.device.by_path)
@@ -135,8 +152,10 @@ class SerialTransactions:
             # Python maintenance already checked the scoped lease.
             if board_owner is not None and (native is not None or not board_owner.matches_scope(actor, client_id)):
                 board_owner.check(self.device.serial, actor, client_id)
-        if not include_uart:
-            return
+        if include_uart:
+            self.check_local_owner(actor, client_id)
+
+    def check_local_owner(self, actor, client_id):
         with self._state_lock:
             owner = self._owner_locked()
             if owner and not self._same(owner, actor, client_id):
@@ -322,7 +341,10 @@ class SerialTransactions:
                                                          web_serial_input=web_serial_input)
                 maintenance_scope.__enter__()
             task = getattr(self._local, 'task', None)
-            if kind == 'input' and actor == 'web':
+            defer_native_registry = kind == 'input' and self.native_linux_input(actor)
+            if defer_native_registry:
+                self.check_task_attachment()
+            elif kind == 'input' and actor == 'web':
                 self.check_context(registry_wait_outside_maintenance=True)
             else:
                 self.check_context()
@@ -334,7 +356,8 @@ class SerialTransactions:
             if not allow_transfer and self.device.file_transfer.active:
                 raise TransactionError('transfer-busy', '串口文件传输中，请完成或取消后再操作')
             lease = ConsoleLease(self.device, kind, timeout, actor,
-                                 require_open, self.client_id if client_id is None else client_id)
+                                 require_open, self.client_id if client_id is None else client_id,
+                                 defer_native_registry=defer_native_registry)
             lease.external_cancel = task[0] if task is not None else None
             lease.check()
             with self._state_lock:

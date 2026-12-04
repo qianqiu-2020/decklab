@@ -602,7 +602,7 @@ class Device:
             return write_serial(os.path.join(BY_PATH, self.by_path), text,
                                 identity=self.identity, cancel=lease or self.stop)
 
-    def send(self, text):
+    def send(self, text, *, after_write=None):
         # probing 布尔值的检查/赋值并不原子;所有写入口共用事务锁才不会串话。
         if self.file_transfer.active:
             return False, '串口文件传输中，请完成或取消后再输入'
@@ -614,6 +614,8 @@ class Device:
                     self.terminal.screen.control(lease.actor, lease.client_id, takeover=True)
                 result = self._write(text)
                 lease.input_written = result[0]
+                if lease.input_written and after_write is not None:
+                    after_write()
                 return result
         except TransactionError as error:
             return False, str(error)

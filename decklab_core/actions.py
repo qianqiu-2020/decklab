@@ -77,9 +77,11 @@ class DeviceActions:
         if not text:
             return response(400, {'error': 'data required'})
         audit = None
+        audit_in_send = False
         if sid == 'serial':
+            transactions = transactions_for(d)
             try:
-                transactions_for(d).check_owner(actor, registry_wait_outside_maintenance=web_serial_input)
+                transactions.check_owner(actor, registry_wait_outside_maintenance=web_serial_input)
             except TransactionError as error:
                 return response(error.status, {'ok': False, 'error': str(error), 'code': error.code})
             try:
@@ -87,7 +89,14 @@ class DeviceActions:
             except (OSError, sqlite3.Error, TaskError):
                 return response(503, {'ok': False, 'code': 'input-audit-unavailable',
                                       'error': '无法打开终端输入审计，命令尚未发送。'})
-            ok, err = d.send(text)
+            audit_in_send = audit is not None and transactions.native_linux_input(actor)
+            if audit_in_send:
+                try:
+                    ok, err = d.send(text, after_write=lambda: d.record_input(sid, actor, text, audit=audit))
+                except (OSError, sqlite3.Error, TaskError):
+                    return self._input_audit_unconfirmed()
+            else:
+                ok, err = d.send(text)
         else:
             s = d.get_session(sid)
             if not s:
@@ -105,19 +114,23 @@ class DeviceActions:
             ok = (s.write(text, actor=actor, client_id=transactions_for(d).client_id)
                   if isinstance(s, SessionBase) else s.write(text))
             err = ''
-        if ok:
+        if ok and not audit_in_send:
             try:
                 if audit is None:
                     d.record_input(sid, actor, text)
                 else:
                     d.record_input(sid, actor, text, audit=audit)
             except (OSError, sqlite3.Error, TaskError):
-                return response(503, {'ok': False, 'code': 'input-audit-unconfirmed',
-                                      'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})
+                return self._input_audit_unconfirmed()
         result = {'ok': ok, 'error': err}
         if report_device:
             result['dev'] = d.dev
         return response(200 if ok else 503, result)
+
+    @staticmethod
+    def _input_audit_unconfirmed():
+        return response(503, {'ok': False, 'code': 'input-audit-unconfirmed',
+                              'error': '终端可能已收到输入，审计未确认。请查看原会话输出。'})
 
     def execute(self, action, payload, device, actor='web', *, on_stage=None, recovery_boot=None, identify_task=None,
                 registry_wait_outside_maintenance=False, marker_attempt=None):

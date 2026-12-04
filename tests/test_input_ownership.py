@@ -3,6 +3,10 @@ import threading
 import types
 import io
 import json
+import os
+from pathlib import Path
+import select
+import sys
 import unittest
 import tempfile
 from unittest import mock
@@ -70,6 +74,85 @@ class InputOwnershipTests(unittest.TestCase):
                 self.transactions.check_owner('web', registry_wait_outside_maintenance=True, recheck_registry=True)
             self.assertEqual(stopped.exception.code, 'cancelled')
             self.assertEqual(registry.board_lease.call_count, 2)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'uses an isolated POSIX pseudo-terminal')
+    def test_native_http_serial_checks_authority_after_open_through_each_write(self):
+        import pty
+        import tty
+        from decklab_core.tasks import RegistryUnavailable, TaskError
+
+        registry = mock.Mock(supports_board=True)
+        tasks = types.SimpleNamespace(registry_owner=registry, _lock=threading.RLock(),
+                                      store=types.SimpleNamespace())
+        self.device.manager = types.SimpleNamespace(store=None, tasks=tasks)
+        self.device.board = types.SimpleNamespace(serial='fixture-board', archive_path='fixture-board')
+        actions = DeviceActions(self.device.manager)
+        master, reader = pty.openpty()
+        self.addCleanup(os.close, reader)
+        self.addCleanup(os.close, master)
+        tty.setraw(reader)
+        self.device.fd = reader
+        stat = os.fstat(reader)
+        self.device.identity = stat.st_dev, stat.st_ino, stat.st_rdev
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        (Path(folder.name) / self.device.by_path).symlink_to(os.ttyname(reader))
+        request = {'sid': 'serial', 'data': 'ab', 'client_id': 'page-1'}
+        wire_write = os.write
+        wire_stat = os.fstat
+
+        for scenario, expected, receipt in (('normal', b'ab', 200), ('denied', b'', 503),
+                                            ('cancelled', b'', 503), ('partial', b'a', 503),
+                                            ('audit-error', b'ab', 503)):
+            with self.subTest(scenario=scenario):
+                registry.reset_mock()
+                order = []
+
+                def authorize(action, **scope):
+                    self.assertEqual(action, 'serial-write-access')
+                    self.assertEqual(scope['connection_id'], self.device.connection_id)
+                    self.assertEqual(scope['uart_path'], self.device.by_path)
+                    self.assertEqual(scope['client_id'], 'page-1')
+                    order.append('authority')
+                    if scenario == 'denied' and order.count('authority') == 2:
+                        raise TaskError('board operation or recovery hold is active', 423)
+                    if scenario == 'cancelled' and order.count('authority') == 2:
+                        self.transactions.cancel(self.transactions.current.id)
+                    if scenario == 'partial' and order.count('authority') == 3:
+                        raise TaskError('board operation or recovery hold is active', 423)
+
+                def write(fd, data):
+                    order.append('write')
+                    return wire_write(fd, data[:1] if scenario == 'partial' else data)
+
+                def verify_fd(fd):
+                    actual = wire_stat(fd)
+                    if actual.st_rdev == stat.st_rdev:
+                        order.append('verified-fd')
+                    return actual
+
+                def audit(*args, **kwargs):
+                    order.append('audit')
+                    self.assertTrue(self.device.operation_lock.locked())
+                    self.assertTrue(self.transactions.current.input_written)
+                    self.assertEqual(kwargs, {'audit': 'ticket'})
+                    if scenario == 'audit-error':
+                        raise RegistryUnavailable()
+
+                registry.board_lease.side_effect = authorize
+                with (mock.patch('decklab_core.device.BY_PATH', folder.name),
+                      mock.patch.object(self.device, 'prepare_input_audit', side_effect=lambda: order.append('prepare') or 'ticket'),
+                      mock.patch.object(self.device, 'record_input', side_effect=audit),
+                      mock.patch('decklab_core.transport.os.fstat', side_effect=verify_fd),
+                      mock.patch('decklab_core.transport.os.write', side_effect=write)):
+                    result = actions.execute('session-send', request, self.device, registry_wait_outside_maintenance=True)
+                self.assertEqual(result.status, receipt, result.payload)
+                self.assertEqual(order[:4], ['authority', 'prepare', 'verified-fd', 'authority'])
+                self.assertEqual(order[4:], {'normal': ['write', 'audit'], 'denied': [], 'cancelled': [],
+                                             'partial': ['write', 'authority'], 'audit-error': ['write', 'audit']}[scenario])
+                if scenario == 'audit-error':
+                    self.assertEqual(result.payload['code'], 'input-audit-unconfirmed')
+                self.assertEqual(os.read(master, 2) if select.select([master], [], [], .05)[0] else b'', expected)
 
     def test_probe_transfer_and_direct_command_cannot_bypass_reservation(self):
         self.transactions.claim('owner')
