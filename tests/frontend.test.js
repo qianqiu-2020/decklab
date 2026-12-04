@@ -141,6 +141,12 @@ function harness(options = {}) {
       const control = findId(searchTools, id);
       if (control) return control;
     }
+    const workspaceControlHosts = {'b-device-pane':'device-pane-toggle', 'device-pane-icon':'device-pane-toggle',
+      'b-home':'device-directory-home', 'b-close':'device-directory-close'};
+    if (workspaceControlHosts[id]) {
+      const control = findId(elements.get(workspaceControlHosts[id]), id);
+      if (control) return control;
+    }
     if (['terminal-tools-trigger', 'terminal-view-menu', 'terminal-font-size', 'b-expand', 'b-expand-label',
       'terminal-expand-icon', 'b-serial-size', 'b-redraw', 'b-command-nav', 'b-usage', 'b-commands'].includes(id)) {
       const field = findId(elements.get('terminal-view-tools'), id);
@@ -213,6 +219,7 @@ function harness(options = {}) {
       const element = new Element();
       if (id === 'd-slow-paste') element.checked = false;
       if (id === 'd-records' || id === 'web-refresh-notice') element.hidden = true;
+      if (id === 'detail') element.hidden = true;
       elements.set(id, element);
     }
     return elements.get(id);
@@ -3574,7 +3581,11 @@ test('agent SSH activity opens read-only without input or resize writes', async 
 
 test('workspace focus and layout follow device selection while preserving the original search field and saved pane width policy', async () => {
   const storage = new Map([['decklab-pane-collapsed','1']]);
-  const h = await setup({storage});
+  const h = harness({storage});
+  h.take('/api/devices').resolve({devices:['A','B'].map(key => ({
+    key, label:key, dev:'/mock/' + key, alive:true, bytes:0, probes:0, info:{hostname:'fixture-' + key},
+  }))});
+  await drain();
   const input = h.get('terminal-search'), pane = h.get('b-device-pane');
   let focused = 0, selected = 0;
   input.focus = () => focused++; input.select = () => selected++;
@@ -3586,6 +3597,11 @@ test('workspace focus and layout follow device selection while preserving the or
   pane.click();
   assert.equal(storage.get('decklab-pane-collapsed'),'0');
   assert.equal(pane.getAttribute('aria-expanded'),'true');
+  assert.equal(pane.getAttribute('aria-label'),'收起设备列表');
+  assert.equal(h.get('b-device-pane'), pane);
+  assert.equal(h.get('device-pane-icon').getAttribute('href'),'/static/icons.svg#i-layout-sidebar-left-collapse');
+  h.get('b-info').click();
+  assert.equal(h.get('detail').classList.contains('info-open'), true);
   find();
   assert.equal(focused,1); assert.equal(selected,1);
   h.get('b-expand').click();
@@ -3593,10 +3609,19 @@ test('workspace focus and layout follow device selection while preserving the or
   assert.equal(h.get('b-expand').getAttribute('aria-pressed'),'true');
   assert.equal(h.terminals.at(-1),terminal);
   assert.equal(h.get('terminal-search'),input);
+  let directoryFocused = 0;
+  h.get('device-search').focus = () => directoryFocused++;
   h.get('b-home').click();
+  assert.equal(directoryFocused,1);
   assert.equal(h.document.body.classList.contains('terminal-max'),false);
   assert.equal(h.get('b-expand').getAttribute('aria-pressed'),'false');
   find(); assert.equal(focused,1);
+  h.select('B');
+  assert.equal(h.get('b-info').getAttribute('aria-expanded'),'false');
+  h.get('b-close').click();
+  assert.equal(directoryFocused,2);
+  assert.equal(h.get('detail').hidden,true);
+  assert.equal(h.get('b-device-pane'),pane);
 });
 
 test('terminal search selects matches and wraps in both directions', async () => {

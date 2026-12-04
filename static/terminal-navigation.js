@@ -549,6 +549,30 @@
     function icon(name) {
         return h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + name }));
     }
+    function DevicePaneButton({ collapsed, toggle }) {
+        const label = collapsed ? '展开设备列表' : '收起设备列表';
+        return h('button', { id: 'b-device-pane', class: 'icon-button', type: 'button', 'aria-controls': 'device-pane',
+            'aria-expanded': String(!collapsed), 'aria-label': label, title: label, onClick: toggle }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { id: 'device-pane-icon',
+            href: '/static/icons.svg#i-layout-sidebar-left-' + (collapsed ? 'expand' : 'collapse') })));
+    }
+    function ReturnToDirectory({ brand, activate }) {
+        const label = brand ? '返回设备工作台' : '返回设备列表';
+        return h('button', { id: brand ? 'b-home' : 'b-close', class: brand ? 'brand-home' : 'icon-button',
+            type: 'button', 'aria-label': label, title: label, onClick: activate }, brand ? h(Fragment, null, h('img', { class: 'brand-logo', src: '/static/decklab.svg', width: 32, height: 32, alt: '' }), 'DeckLab') : icon('close'));
+    }
+    function controlHost(id, legacyId) {
+        const host = $(id);
+        if (host)
+            return host;
+        // Adopt the existing control when updating only the Web assets of a station.
+        const legacy = $(legacyId);
+        const slot = document.createElement('span');
+        slot.id = id;
+        slot.style.display = 'contents';
+        legacy.parentNode?.insertBefore(slot, legacy);
+        legacy.remove();
+        return slot;
+    }
     function SearchControls({ search, searchBoots, resetMatch, clearSearch }) {
         function handleKey(event) {
             if (event.key === 'Enter') {
@@ -602,12 +626,20 @@
         return slot;
     }
     function create(options) {
-        const workspace = $('workspace'), detail = $('detail'), paneToggle = $('b-device-pane');
-        const info = $('b-info'), tools = displayHost();
-        let expanded = false, display = { serial: false, readonly: true };
+        const workspace = $('workspace'), detail = $('detail'), info = $('b-info'), tools = displayHost();
+        const paneHost = controlHost('device-pane-toggle', 'b-device-pane');
+        const storageKey = 'decklab-pane-collapsed';
+        const layout = { detailOpen: !detail.hidden, paneCollapsed: workspace.classList.contains('pane-collapsed'),
+            infoOpen: detail.classList.contains('info-open'), expanded: false };
+        try {
+            layout.paneCollapsed = localStorage.getItem(storageKey) === '1';
+        }
+        catch (_) { /* Page controls still work. */ }
+        let display = { serial: false, readonly: true };
         function paintTools() {
-            render(h(TerminalTools, { options, display, expanded, toggle: () => {
-                    setExpanded(!expanded);
+            render(h(TerminalTools, { options, display, expanded: layout.expanded, toggle: () => {
+                    layout.expanded = !layout.expanded;
+                    paintLayout();
                     setTimeout(options.resize, 0);
                 }, setFont: value => {
                     options.setFontSize(value);
@@ -615,7 +647,6 @@
                 } }), tools);
         }
         const field = () => $('terminal-search');
-        const storageKey = 'decklab-pane-collapsed';
         function search(direction, includeArchiveOnMiss = false) {
             const query = field().value.trim();
             const found = options.searchPreview(query, direction) ?? options.searchTerminal(direction);
@@ -634,39 +665,31 @@
             field().focus();
             field().select();
         });
-        function collapsePane(collapsed) {
-            workspace.classList.toggle('pane-collapsed', collapsed);
-            paneToggle.setAttribute('aria-expanded', String(!collapsed));
-            paneToggle.title = collapsed ? '展开设备列表' : '收起设备列表';
-            paneToggle.setAttribute('aria-label', paneToggle.title);
-            $('device-pane-icon').setAttribute('href', '/static/icons.svg#i-layout-sidebar-left-' + (collapsed ? 'expand' : 'collapse'));
-        }
-        try {
-            collapsePane(localStorage.getItem(storageKey) === '1');
-        }
-        catch (_) { /* Page controls still work. */ }
-        paneToggle.addEventListener('click', () => {
-            const collapsed = !workspace.classList.contains('pane-collapsed');
-            collapsePane(collapsed);
+        function togglePane() {
+            layout.paneCollapsed = !layout.paneCollapsed;
             try {
-                localStorage.setItem(storageKey, collapsed ? '1' : '0');
+                localStorage.setItem(storageKey, layout.paneCollapsed ? '1' : '0');
             }
             catch (_) { /* Keep this page's setting. */ }
+            paintLayout();
             options.resize();
-        });
-        function showInfo(open) {
-            detail.classList.toggle('info-open', open);
-            info.setAttribute('aria-expanded', String(open));
         }
-        info.addEventListener('click', () => {
-            showInfo(!detail.classList.contains('info-open'));
-            setTimeout(options.resize, 0);
-        });
-        function setExpanded(value) {
-            expanded = value;
-            document.body.classList.toggle('terminal-max', value);
+        function paintLayout() {
+            detail.hidden = !layout.detailOpen;
+            workspace.classList.toggle('selected', layout.detailOpen);
+            workspace.classList.toggle('pane-collapsed', layout.paneCollapsed);
+            detail.classList.toggle('info-open', layout.infoOpen);
+            document.body.classList.toggle('detail-open', layout.detailOpen);
+            document.body.classList.toggle('terminal-max', layout.expanded);
+            info.setAttribute('aria-expanded', String(layout.infoOpen));
+            render(h(DevicePaneButton, { collapsed: layout.paneCollapsed, toggle: togglePane }), paneHost);
             paintTools();
         }
+        info.addEventListener('click', () => {
+            layout.infoOpen = !layout.infoOpen;
+            paintLayout();
+            setTimeout(options.resize, 0);
+        });
         function setDisplayContext(ctx) {
             const serial = ctx.sid === 'serial';
             if (display.serial === serial && display.readonly === ctx.readonly)
@@ -674,17 +697,21 @@
             display = { serial, readonly: ctx.readonly };
             paintTools();
         }
-        paintTools();
+        paintLayout();
         function showDetail(open) {
-            detail.hidden = !open;
-            workspace.classList.toggle('selected', open);
-            document.body.classList.toggle('detail-open', open);
+            layout.detailOpen = open;
             if (open)
-                showInfo(false);
+                layout.infoOpen = false;
             else
-                setExpanded(false);
+                layout.expanded = false;
+            paintLayout();
         }
-        return { search, showDetail, setDisplayContext, updateTools: paintTools };
+        function bindDirectoryNavigation(returnToDirectory) {
+            render(h(ReturnToDirectory, { brand: true, activate: returnToDirectory }), controlHost('device-directory-home', 'b-home'));
+            render(h(ReturnToDirectory, { brand: false, activate: returnToDirectory }), controlHost('device-directory-close', 'b-close'));
+        }
+        return { search, showDetail, detailVisible: () => layout.detailOpen, bindDirectoryNavigation,
+            setDisplayContext, updateTools: paintTools };
     }
     function createLifecycle(options) {
         const { directory, terminal, archives, workspace, sessions, boardHeading } = options;
@@ -741,7 +768,7 @@
             options.updateUsage(board);
         }
         function showDirectory() {
-            if (!$('detail').hidden) {
+            if (workspace.detailVisible()) {
                 options.closeDiagnostics();
                 options.closeBoardControls();
                 options.closeDialogs();
@@ -758,8 +785,7 @@
             }
             $('device-search').focus();
         }
-        $('b-close').addEventListener('click', showDirectory);
-        $('b-home').addEventListener('click', showDirectory);
+        workspace.bindDirectoryNavigation(showDirectory);
         return { open, createView, viewSelected, focusTerminal };
     }
     Object.assign(browser, { DeckLabTerminalWorkspace: { create, createLifecycle } });
