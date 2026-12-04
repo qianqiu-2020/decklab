@@ -9,7 +9,12 @@ interface Window {
     clientId: string;
     loadMarkdown?: () => Promise<boolean>;
   };
-  DeckLabI18n: {translate: (value: string) => string};
+  DeckLabI18n: {
+    readonly locale: DeckLabLocale;
+    translate(value: string): string;
+    setLocale(locale: string): void;
+    setDefaultLocale(locale?: string): void;
+  };
   DeckLabPageShareOrigin?: () => string;
   DeckLabDeviceOverview: {
     usageMetrics: (usage: DeviceUsage) => DeviceUsageMetric[];
@@ -21,6 +26,7 @@ interface Window {
   };
 }
 
+type DeckLabLocale = 'zh-CN' | 'en';
 type DeviceUsageKey = 1 | 2 | 3 | string;
 type DeviceUsageNumber = number | null | undefined;
 type DeviceUsagePoint = [time: number, cpu?: DeviceUsageNumber, memory?: DeviceUsageNumber,
