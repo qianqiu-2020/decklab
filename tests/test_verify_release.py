@@ -126,7 +126,7 @@ class ReleaseVerificationTests(unittest.TestCase):
 
     def test_independent_web_archive_must_match_the_installed_station(self):
         from decklab_core.control_server import ControlHandler
-        from decklab_core.web_assets import compatibility
+        from decklab_core.web_assets import WEB_MODULES, compatibility
         from tools.build_web_assets import build
         from tools.verify_release import inspect_web_assets
 
@@ -143,6 +143,18 @@ class ReleaseVerificationTests(unittest.TestCase):
         station = compatibility(base)
         build(ROOT, base, version, archive, required, include_runtime=True, metadata_output=metadata)
         self.assertEqual(inspect_web_assets(archive, version, 'community', station=station)['name'], archive.name)
+        approved = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+                    for name in required | WEB_MODULES}
+        with patch('tools.verify_release.ROOT', self.root):
+            # The dual-edition gate uses the supplied Git commit's hashes even
+            # when its own checkout no longer contains these bytes.
+            inspect_web_assets(archive, version, 'community', station=station, source_digests=approved)
+            changed = dict(approved, **{'index.html': 'b' * 64})
+            missing = dict(approved)
+            missing.pop('index.html')
+            for invalid in (changed, missing):
+                with self.assertRaisesRegex(ValueError, 'reviewed source: index.html'):
+                    inspect_web_assets(archive, version, 'community', station=station, source_digests=invalid)
         for changed in (dict(station, collector_build_id='3' * 64), dict(station, station_version='1.19.116')):
             with self.subTest(base=changed), self.assertRaisesRegex(ValueError, '不兼容'):
                 inspect_web_assets(archive, version, 'community', station=changed)

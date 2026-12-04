@@ -456,7 +456,7 @@ def inspect_center(path, version):
     return item
 
 
-def inspect_web_assets(path, version, edition, platform='linux', *, station=None):
+def inspect_web_assets(path, version, edition, platform='linux', *, station=None, source_digests=None):
     from decklab_core.control_server import ControlHandler
 
     required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
@@ -472,10 +472,15 @@ def inspect_web_assets(path, version, edition, platform='linux', *, station=None
         if station is not None and WEB_ENTRY not in manifest['files']:
             raise ValueError('The required independent Web component must carry Web service code')
         for name, digest in manifest['files'].items():
-            with bundle.open(name) as payload, (ROOT / name).open('rb') as reviewed:
-                archived, source = fingerprint(payload), fingerprint(reviewed)
-            if archived != source or archived['sha256'] != digest:
-                raise ValueError('Web component asset differs from the release checkout: ' + name)
+            with bundle.open(name) as payload:
+                archived = fingerprint(payload)
+            if source_digests is None:
+                with (ROOT / name).open('rb') as reviewed:
+                    expected = fingerprint(reviewed)['sha256']
+            else:
+                expected = source_digests.get(name)
+            if archived['sha256'] != expected or archived['sha256'] != digest:
+                raise ValueError('Web component asset differs from the reviewed source: ' + name)
     metadata = path.with_suffix('.json')
     if station is not None and (not metadata.is_file() or metadata.is_symlink()):
         raise ValueError('Missing compatibility metadata for the independent Web component')
@@ -509,7 +514,7 @@ def check_windows_sdk(archive, station_manifest, complete_manifest):
 def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
                        native_sources=None, windows_sdk_manifest=None, terminal_sources=None,
                        windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None,
-                       station_registry=PACKAGE_STATION_REGISTRY, require_web_components=False):
+                       station_registry=PACKAGE_STATION_REGISTRY, require_web_components=False, web_source_digests=None):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -575,7 +580,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         web_assets = Path(directory) / component_name(web_kind, version)
         web_metadata = web_assets.with_suffix('.json')
         if require_web_components or web_assets.is_file():
-            files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=web_compatibility)
+            files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=web_compatibility,
+                                                 source_digests=web_source_digests)
         if web_metadata.is_file():
             if web_kind not in files:
                 raise ValueError('Web component metadata needs its matching archive')

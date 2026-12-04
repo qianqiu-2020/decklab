@@ -175,7 +175,7 @@ def xterm_go_license_checkout(repository):
 
 def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False,
                       terminal_sources=None, windows_terminal_manifest=None, station_registry=False,
-                      require_web_components=False):
+                      require_web_components=False, web_source_digests=None):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
@@ -194,7 +194,7 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                                     native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK),
                                     terminal_sources=terminal_sources, terminal_manifests=linux_workers,
                                     windows_terminal_manifest=windows_terminal_manifest, station_registry=station_registry,
-                                    require_web_components=require_web_components))
+                                    require_web_components=require_web_components, web_source_digests=web_source_digests))
     assets['center'] = release_file(directory / public_center['name'])
     if assets['center'] != public_center:
         raise ValueError('Resource center differs from the reproducible build of the pinned public commit: ' + edition)
@@ -487,7 +487,8 @@ def main():
                                                 collect_native=native is not None, collect_rows=rows is not None,
                                                 terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest,
                                                 station_registry=station_registry,
-                                                require_web_components=args.require_web_components)
+                                                require_web_components=args.require_web_components,
+                                                web_source_digests=reference)
                       for edition in ('community', 'internal')}
         directories = {name: getattr(args, name) for name in candidates}
         for driver, required in ((MODBUS, args.require_modbus_driver), (ESPHOME, args.require_esphome_board_driver)):
