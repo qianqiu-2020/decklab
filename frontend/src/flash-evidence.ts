@@ -453,6 +453,8 @@
     partitions?: Partition[];
     error?: string;
   }
+  type Disk = Storage & {id: string};
+  interface StorageLayout {storages?: Disk[]}
   interface Write {
     storage?: string;
     storage_id?: string;
@@ -498,8 +500,7 @@
     prepareOnly: boolean;
     beforeComparison(item: Metadata): PayloadComparison | null;
   }
-  interface StorageInventory {
-    storages?: Storage[];
+  interface StorageInventory extends StorageLayout {
     default_storage?: string;
     priority_source?: string;
     ec?: {state?: string; version?: string; copy?: string};
@@ -516,6 +517,24 @@
     selection_request?: {retain_backup?: boolean};
     write_result?: string;
     recovery_required?: boolean;
+  }
+  interface ReadoutView {
+    flow: 'normal' | 'fast' | 'ram';
+    task?: {state?: string; flash?: FlashReadout & {storage_inventory?: StorageInventory}} | null;
+    board?: {serial?: string; diskDetails?: StorageInventory | null; diskInventory?: StorageInventory;
+      recoveryStorage?: string} | null;
+    capabilities?: StorageLayout | null;
+    inspection?: StorageLayout | null;
+    packageInspection?: {storages: Disk[]} | null;
+  }
+  interface ReadoutOptions {
+    byId: EvidenceOptions['byId'];
+    format: Bytes;
+    view(): ReadoutView;
+    workspaceSelection(): boolean;
+    norOnly(): boolean;
+    showBoot(refresh?: boolean): void;
+    showDestinations(disks: Disk[], hasInventory: boolean, norOnly: boolean, recovered?: string, physical?: string): void;
   }
   interface MapReview {replace?: boolean; before?: Storage; source?: string; tableAction?: string; image?: boolean}
   interface MapSpan {name?: string; offset: number; size: number; remaining?: boolean}
@@ -730,51 +749,108 @@
         : h('p', null, disk.error || '未能读取容量'));
   }
 
-  function mountReadout(byId: EvidenceOptions['byId'], format: Bytes) {
+  function mountReadout(options: ReadoutOptions) {
+    const {byId, format} = options;
     const live = byId('fl-live-gpt');
-    return {
-      hasLiveLayout:() => !live.hidden,
-      showBackups(details: FlashReadout, state?: string, serial?: string) {
-        const host = byId('fl-backups');
-        render(backupLinks(details, state, serial, format), host);
-        byId('fl-backup-files').hidden = !host.childElementCount;
-      },
-      showNor(before?: Backup, after?: Backup) {
-        const backup = after || before, host = byId('fl-nor-current');
-        host.hidden = byId('fl-nor-medium').hidden = !backup;
-        if (backup) render(['NOR', '启动固件', backup.artifact && format(backup.artifact.size)]
-          .filter(Boolean).join(' · '), byId('fl-nor-summary'));
-        render(backup ? h(Fragment, null,
-          observedMap({id:'NOR', size:backup.artifact?.size, partitions:backup.partitions}, format),
-          h('details', null, h('summary', null, after ? 'NOR 写后回读内容' : 'NOR 分区与版本'),
-            (backup.partitions || []).map((part, index) => h(ObservedPartition, {key:part.id || index, part, format, nor:true}))))
-          : null, host);
-      },
-      showLive(disks: Storage[]) {
-        render(disks.filter(disk => ['gpt-header', 'primary-gpt-header'].includes(disk.capacity_source || ''))
-          .map(disk => h(Fragment, {key:disk.id}, observedMap(disk, format))), live);
-        live.hidden = !live.childElementCount;
-      },
-      showSystem(inventory?: StorageInventory, fastSelection?: string) {
-        const disks = inventory?.storages || [], source = inventory?.priority_source || '';
-        const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
-        const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
-        render(!inventory ? null : !disks.length ? '未发现可读取的系统盘。'
-          : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
-          : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。',
-        byId('fl-system-origin'));
-        const ec = inventory?.ec, ecHost = byId('fl-ec-running');
-        ecHost.hidden = !ec || ec.state === 'not-applicable';
-        render(!ec ? null : ec.state === 'ready' ? 'EC · 控制器固件 · ' + ec.version + ' · ' + ec.copy
-          : 'EC · 控制器固件 · 版本未知', ecHost);
-        render(disks.map(disk => diskReadout(disk, preferred, preferred === disk.id && matches.length === 1
-          && matches[0].id === disk.id, fastSelection, format)), byId('fl-system-parts'));
-      },
-    };
+    const backupHost = byId('fl-backups'), norHost = byId('fl-nor-current'), systemHost = byId('fl-system');
+
+    function renderBackups() {
+      const {task, board} = options.view(), details = task?.flash || {};
+      const signature = JSON.stringify([details.nor_before, details.nor_after, task?.state, details.write_result,
+        details.temporary_snapshot, details.retain_backup, details.selection_request?.retain_backup,
+        details.recovery_required, board?.serial]);
+      if (backupHost.dataset.signature === signature) return;
+      backupHost.dataset.signature = signature;
+      render(backupLinks(details, task?.state, board?.serial, format), backupHost);
+      byId('fl-backup-files').hidden = !backupHost.childElementCount;
+    }
+
+    function renderCurrentNOR() {
+      const {task} = options.view(), before = task?.flash?.nor_before, after = task?.flash?.nor_after;
+      const backup = after || before, signature = JSON.stringify([!!after, backup]);
+      if (norHost.dataset.signature === signature) return;
+      norHost.dataset.signature = signature;
+      norHost.hidden = byId('fl-nor-medium').hidden = !backup;
+      if (backup) render(['NOR', '启动固件', backup.artifact && format(backup.artifact.size)]
+        .filter(Boolean).join(' · '), byId('fl-nor-summary'));
+      render(backup ? h(Fragment, null,
+        observedMap({id:'NOR', size:backup.artifact?.size, partitions:backup.partitions}, format),
+        h('details', null, h('summary', null, after ? 'NOR 写后回读内容' : 'NOR 分区与版本'),
+          (backup.partitions || []).map((part, index) => h(ObservedPartition, {key:part.id || index, part, format, nor:true}))))
+        : null, norHost);
+    }
+
+    function showLive(disks: Storage[]) {
+      render(disks.filter(disk => ['gpt-header', 'primary-gpt-header'].includes(disk.capacity_source || ''))
+        .map(disk => h(Fragment, {key:disk.id}, observedMap(disk, format))), live);
+      live.hidden = !live.childElementCount;
+    }
+
+    function showSystem(inventory?: StorageInventory, fastSelection?: string) {
+      const disks = inventory?.storages || [], source = inventory?.priority_source || '';
+      const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
+      const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
+      render(!inventory ? null : !disks.length ? '未发现可读取的系统盘。'
+        : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
+        : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。',
+      byId('fl-system-origin'));
+      const ec = inventory?.ec, ecHost = byId('fl-ec-running');
+      ecHost.hidden = !ec || ec.state === 'not-applicable';
+      render(!ec ? null : ec.state === 'ready' ? 'EC · 控制器固件 · ' + ec.version + ' · ' + ec.copy
+        : 'EC · 控制器固件 · 版本未知', ecHost);
+      render(disks.map(disk => diskReadout(disk, preferred, preferred === disk.id && matches.length === 1
+        && matches[0].id === disk.id, fastSelection, format)), byId('fl-system-parts'));
+    }
+
+    function renderSystemInventory() {
+      const {flow, task, board, capabilities} = options.view();
+      const inventory = flow === 'fast' ? board?.diskDetails : task?.flash?.storage_inventory || board?.diskInventory;
+      showLive(inventory ? [] : capabilities?.storages || []);
+      systemHost.hidden = !inventory;
+      if (!inventory) {
+        if (systemHost.dataset.signature !== '') showSystem();
+        systemHost.dataset.signature = '';
+        return;
+      }
+      const signature = JSON.stringify(inventory);
+      if (signature === systemHost.dataset.signature) { options.showBoot(); return; }
+      systemHost.dataset.signature = signature;
+      options.showBoot(true);
+      showSystem(inventory, flow === 'fast' ? (byId('fl-fast-storage') as HTMLSelectElement).value : undefined);
+    }
+
+    function renderStorages() {
+      const {task, board, inspection, capabilities, packageInspection} = options.view();
+      const inventory = (options.workspaceSelection() && task?.flash?.storage_inventory) || board?.diskInventory;
+      const disks = ((inventory || inspection || capabilities)?.storages || []).slice();
+      const actual = packageInspection?.storages.find(disk => disk.physical_device);
+      if (!inventory && actual && !disks.some(disk => (disk.physical_device || disk.id) === actual.physical_device)) disks.push(actual);
+      options.showDestinations(disks, !!inventory, options.norOnly() || !!packageInspection && !actual,
+        inventory ? board?.recoveryStorage : undefined, actual?.physical_device);
+      if (inventory && board?.recoveryStorage) delete board.recoveryStorage;
+    }
+
+    function resetSystem() {
+      showLive([]);
+      showSystem();
+      systemHost.hidden = true;
+      systemHost.dataset.signature = '';
+    }
+
+    function refreshLanguage() {
+      backupHost.dataset.signature = '';
+      renderBackups();
+      norHost.dataset.signature = '';
+      renderCurrentNOR();
+      systemHost.dataset.signature = '';
+      renderSystemInventory();
+    }
+
+    return {hasLiveLayout:() => !live.hidden, renderBackups, renderCurrentNOR, renderSystemInventory, renderStorages,
+      resetSystem, refreshLanguage};
   }
 
   function mountSelectors(byId: EvidenceOptions['byId'], format: Bytes, changeDestination: () => void) {
-    type Disk = Storage & {id: string};
     const destination = () => byId('fl-target-storage') as HTMLSelectElement;
     const field = byId('fl-target-storage-field');
     field.textContent = '';
@@ -807,11 +883,11 @@
       lockDestination(value: boolean) {
         if (locked !== value) { locked = value; paintDestination(destination().value); }
       },
-      showDestinations(next: Disk[], hasInventory: boolean, norOnly: boolean, recovered: string, physical: string) {
+      showDestinations(next: Disk[], hasInventory: boolean, norOnly: boolean, recovered?: string, physical?: string) {
         const previous = destination().value;
         stores = next; inspected = hasInventory;
         const desired = norOnly ? '' : previous || restored || recovered ||
-          (inspected && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical : '');
+          (inspected && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical || '' : '');
         if (stores.length || inspected || norOnly) restored = '';
         paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
       },
@@ -1251,7 +1327,7 @@
       let title = storage.id === 'active' ? translate('目标介质') : storage.label || storage.id || '';
       if (isNOR) { title = 'NOR'; touchesNOR = true; }
       else if (isDisk) { title = diskTitle(disk); touchesDisk = true; if (disk) writtenDisks.add(disk); }
-      let oldDisk = inventory?.storages?.find(item => item.id === disk);
+      let oldDisk: Storage | undefined = inventory?.storages?.find(item => item.id === disk);
       if (!oldDisk && isDisk && !isNOR) oldDisk = context.capabilities?.storages?.find(item =>
         ['gpt-header', 'primary-gpt-header'].includes(item.capacity_source || '') &&
         (disk ? item.id === disk || item.physical_device === disk : item.id === storage.id));

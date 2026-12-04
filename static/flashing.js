@@ -80,11 +80,19 @@
       },
       copy:function (error) { status(options.copyText(error, true) ? '错误详情已复制' : '复制失败，请手动选中错误详情。'); }
     });
-    var readout = global.DeckLabFlashEvidence.mountReadout($, format);
     var selectors = global.DeckLabFlashEvidence.mountSelectors($, format, function () {
       invalidatePlan();
       if (workspaceSelection()) inspectSource();
     });
+    var readout = global.DeckLabFlashEvidence.mountReadout({
+      byId:$, format:format, workspaceSelection:workspaceSelection, norOnly:currentNOROnly,
+      showBoot:function (refresh) { eeprom.showBoot(refresh); }, showDestinations:selectors.showDestinations,
+      view:function () {
+        return {flow:flow, task:task, board:board, capabilities:capabilities, inspection:inspection,
+          packageInspection:packageSource.inspection};
+      }
+    });
+    var {renderBackups, renderCurrentNOR, renderSystemInventory, renderStorages} = readout;
     var targetView = global.DeckLabFlashEvidence.mountTargets({
       byId:$, select:chooseTarget, discover:discover, bind:function () { if (pageBoard) options.bindControl(pageBoard); }
     });
@@ -627,38 +635,6 @@
     function awaitingSelection(current) { return workspaceControls.awaitingSelection(current); }
     function fastPreparationBlocks(current) { return workspaceControls.fastPreparationBlocks(flow, current); }
     function norContext() { return workspaceControls.norContext(task, capabilities); }
-    function renderBackups() {
-      var box = $('fl-backups'), details = task?.flash || {};
-      var signature = JSON.stringify([details.nor_before, details.nor_after, task?.state, details.write_result,
-        details.temporary_snapshot, details.retain_backup, details.selection_request?.retain_backup,
-        details.recovery_required, board?.serial]);
-      if (box.dataset.signature === signature) return;
-      box.dataset.signature = signature;
-      readout.showBackups(details, task?.state, board?.serial);
-    }
-    function renderCurrentNOR() {
-      var box = $('fl-nor-current'), before = task?.flash?.nor_before, after = task?.flash?.nor_after;
-      var signature = JSON.stringify([!!after, after || before]);
-      if (box.dataset.signature === signature) return;
-      box.dataset.signature = signature;
-      readout.showNor(before, after);
-    }
-    function renderSystemInventory() {
-      var inventory = flow === 'fast' ? board?.diskDetails : task?.flash?.storage_inventory || board?.diskInventory;
-      readout.showLive(inventory ? [] : capabilities?.storages || []);
-      var box = $('fl-system');
-      box.hidden = !inventory;
-      if (!inventory) {
-        if (box.dataset.signature !== '') readout.showSystem();
-        box.dataset.signature = '';
-        return;
-      }
-      var signature = JSON.stringify(inventory);
-      if (signature === box.dataset.signature) { eeprom.showBoot(); return; }
-      box.dataset.signature = signature;
-      eeprom.showBoot(true);
-      readout.showSystem(inventory, flow === 'fast' ? $('fl-fast-storage').value : undefined);
-    }
     function renderReplacementInfo(value) { partitions.showPreview(value); }
     function setProgress(phase, done, total, active, report) {
       taskPresentation.setProgress(phase, done, total, active, report);
@@ -666,15 +642,6 @@
     function paintPartitionRows() { partitions.paint(); }
     function clearPartitions() { partitions.clear(); }
     function renderPartitions() { partitions.show(); }
-    function renderStorages() {
-      var inventory = workspaceSelection() && task.flash.storage_inventory || board?.diskInventory;
-      var stores = ((inventory || inspection || capabilities || {}).storages || []).slice();
-      var actual = packageSource.inspection && packageSource.inspection.storages.find(item => item.physical_device);
-      if (!inventory && actual && !stores.some(item => (item.physical_device || item.id) === actual.physical_device)) stores.push(actual);
-      selectors.showDestinations(stores, !!inventory, currentNOROnly() || !!packageSource.inspection && !actual,
-        inventory && board?.recoveryStorage, actual?.physical_device);
-      if (inventory && board?.recoveryStorage) delete board.recoveryStorage;
-    }
 
     function diskSelectionMessage(artifact) { return workspaceControls.diskSelectionMessage(board, artifact); }
     function needsWorkspaceDisk() { return workspaceControls.needsWorkspaceDisk(); }
@@ -884,9 +851,7 @@
       invalidatePlan(); evidence.clearTask(); notices.task('');
       eeprom.resetBoot();
       $('fl-storage-details').open = false;
-      readout.showLive([]);
-      readout.showSystem();
-      $('fl-system').hidden = true; $('fl-system').dataset.signature = '';
+      readout.resetSystem();
       clearPartitions();
       setProgress('', 0, 0, false); renderBackups();
       downloadTargets.replace([]); renderTarget();
@@ -960,9 +925,7 @@
       if (!board || !$('flash-dialog').open) return;
       renderTarget(); renderStorages(); renderPartitions();
       $('fl-image-information').dataset.signature = '';
-      $('fl-backups').dataset.signature = ''; renderBackups();
-      $('fl-nor-current').dataset.signature = ''; renderCurrentNOR();
-      $('fl-system').dataset.signature = ''; renderSystemInventory();
+      readout.refreshLanguage();
       renderReplacementInfo(selectionPlan || plan);
       updateControls();
     });
