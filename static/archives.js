@@ -33,11 +33,20 @@ const deckLabArchives = (function (global) {
             this.attach = (element) => {
                 this.props.line.element = element;
                 if (element)
-                    global.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+                    this.paintText(element);
             };
         }
+        paintText(element) {
+            element.textContent = '';
+            global.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+        }
         shouldComponentUpdate(next) {
-            return next.selected !== this.props.selected;
+            return next.selected !== this.props.selected || next.query !== this.props.query;
+        }
+        componentDidUpdate(previous) {
+            const { line, query } = this.props;
+            if (line.element && previous.query !== query)
+                this.paintText(line.element);
         }
         render({ selected }) {
             return h('div', { className: 'archive-line', 'data-i18n-ignore': '',
@@ -50,7 +59,7 @@ const deckLabArchives = (function (global) {
             this.attach = (element) => { this.props.block.element = element; };
         }
         shouldComponentUpdate(next) {
-            return next.lines !== this.props.lines || next.selected !== this.props.selected;
+            return next.lines !== this.props.lines || next.selected !== this.props.selected || next.query !== this.props.query;
         }
         render({ lines, query, selected, choose }) {
             return h('div', { ref: this.attach }, lines.map((line, index) => h(ArchiveLineView, { key: index, line, query, selected: line === selected, choose })));
@@ -506,8 +515,15 @@ const deckLabArchives = (function (global) {
             if (!view || !isCurrent(view.ctx))
                 return null;
             query = query.trim().toLowerCase();
-            if (!query)
+            const queryChanged = query !== view.searchQuery;
+            view.searchQuery = query;
+            const status = $('terminal-search-status');
+            if (!query) {
+                if (queryChanged)
+                    paintPreviewPages();
+                status.textContent = '';
                 return true;
+            }
             const matches = view.blocks.flatMap(block => block.lines).filter(line => line.text.toLowerCase().includes(query));
             if (matches.length) {
                 var current = matches.findIndex(function (item) { return item === view.selected?.line; });
@@ -516,7 +532,9 @@ const deckLabArchives = (function (global) {
                 chooseLine(view, match);
                 match.element?.scrollIntoView({ block: 'center' });
             }
-            $('terminal-search-status').textContent = '已加载日志 · ' + matches.length + ' 个匹配';
+            else if (queryChanged)
+                paintPreviewPages();
+            status.textContent = '已加载日志 · ' + matches.length + ' 个匹配';
             return matches.length > 0;
         }
         function refreshPreview() {

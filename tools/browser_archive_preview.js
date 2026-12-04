@@ -72,7 +72,10 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
       if (query.off) return new Promise(resolve => {
         fixture.later = {finish:() => resolve(Response.json(paged(8000,'stale later'))), signal:init.signal};
       });
-      return Promise.resolve(Response.json({...paged(0,'original page',80),next:{file:historicalFile,off:8000}}));
+      const originalPage = paged(0,'original page',80);
+      originalPage.lines[2].text = 'a+b? <tag> alpha';
+      originalPage.lines[6].text = 'A+B? alpha';
+      return Promise.resolve(Response.json({...originalPage,next:{file:historicalFile,off:8000}}));
     };
   }, currentFile, historicalFile);
 
@@ -116,6 +119,32 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
     });
     await chooseFile(historicalFile);
     await rowText('original page 79');
+    const search = (query, action = '#terminal-search-current') => runInPage((query, action) => {
+      const field = document.querySelector('#terminal-search');
+      field.value = query;
+      field.focus();
+      field.dispatchEvent(new InputEvent('input', {bubbles:true}));
+      document.querySelector(action).click();
+      const pages = document.querySelector('#archive-pages');
+      return {
+        hits:[...pages.querySelectorAll('mark.shell-search-hit')].map(hit => hit.textContent),
+        row:pages.querySelector('[aria-current=true]')?.textContent,
+        focused:document.activeElement === field,
+        requestCount:archivePreviewFixture.requests.length,
+      };
+    }, query, action);
+    const requestCount = await evaluate('archivePreviewFixture.requests.length');
+    await evaluate("archivePreviewFixture.searchRow = document.querySelectorAll('#archive-pages .archive-line')[2]");
+    assert.deepEqual(await search('a+b?'), {hits:['a+b?', 'A+B?'], row:'a+b? <tag> alpha', focused:true, requestCount});
+    await click('#terminal-search-next');
+    assert.equal(await evaluate("document.querySelector('#archive-pages [aria-current=true]').textContent"), 'A+B? alpha');
+    assert.deepEqual(await search('<TAG>'), {hits:['<tag>'], row:'a+b? <tag> alpha', focused:true, requestCount});
+    assert.deepEqual(await search('missing', '#terminal-search-next'),
+      {hits:[], row:'a+b? <tag> alpha', focused:true, requestCount});
+    assert.deepEqual(await search('alpha'), {hits:['alpha','alpha'], row:'A+B? alpha', focused:true, requestCount});
+    assert.deepEqual(await search(''), {hits:[], row:'A+B? alpha', focused:true, requestCount});
+    assert.equal(await evaluate("archivePreviewFixture.searchRow === document.querySelectorAll('#archive-pages .archive-line')[2]"
+      + " && !document.querySelector('#archive-pages tag')"), true);
     await click('#archive-later');
     await until(() => evaluate('!!archivePreviewFixture.later'), 'old later page still pending');
     await evaluate("archivePreviewFixture.thumb = document.querySelector('#archive-position-seek');");
@@ -204,6 +233,7 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
 
     return {streamAppendsWithoutReplacingRows:true, followPauseResume:true, shareOriginalByteOffset:true,
       residentSeekWithoutRequest:true, pagedSeekWhileDragging:true, stalePageDiscarded:true, readOnly:true,
+      previewSearchUpdatesLiteralHighlights:true,
       aliasKeyboardAndFailureRetry:true, duplicateAliasRequestBlocked:true, crossBoardAliasIsolation:true,
       aliasesUseOriginalArchiveIdentity:true};
   } finally {

@@ -208,11 +208,21 @@ const deckLabArchives = (function (global: Window) {
   class ArchiveLineView extends Component<ArchiveLineProps> {
     private attach = (element: HTMLDivElement | null) => {
       this.props.line.element = element;
-      if (element) global.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+      if (element) this.paintText(element);
     };
 
+    private paintText(element: HTMLDivElement) {
+      element.textContent = '';
+      global.DeckLabShellHighlight.render(element, this.props.line.text, this.props.query);
+    }
+
     shouldComponentUpdate(next: ArchiveLineProps) {
-      return next.selected !== this.props.selected;
+      return next.selected !== this.props.selected || next.query !== this.props.query;
+    }
+
+    componentDidUpdate(previous: ArchiveLineProps) {
+      const {line, query} = this.props;
+      if (line.element && previous.query !== query) this.paintText(line.element);
     }
 
     render({selected}: ArchiveLineProps) {
@@ -233,7 +243,7 @@ const deckLabArchives = (function (global: Window) {
     private attach = (element: HTMLDivElement | null) => { this.props.block.element = element; };
 
     shouldComponentUpdate(next: ArchivePageProps) {
-      return next.lines !== this.props.lines || next.selected !== this.props.selected;
+      return next.lines !== this.props.lines || next.selected !== this.props.selected || next.query !== this.props.query;
     }
 
     render({lines, query, selected, choose}: ArchivePageProps) {
@@ -645,7 +655,14 @@ const deckLabArchives = (function (global: Window) {
       const view = lineView;
       if (!view || !isCurrent(view.ctx)) return null;
       query = query.trim().toLowerCase();
-      if (!query) return true;
+      const queryChanged = query !== view.searchQuery;
+      view.searchQuery = query;
+      const status = $('terminal-search-status');
+      if (!query) {
+        if (queryChanged) paintPreviewPages();
+        status.textContent = '';
+        return true;
+      }
       const matches = view.blocks.flatMap(block => block.lines).filter(line => line.text.toLowerCase().includes(query));
       if (matches.length) {
         var current = matches.findIndex(function (item) { return item === view.selected?.line; });
@@ -653,8 +670,8 @@ const deckLabArchives = (function (global: Window) {
         var match = matches[index];
         chooseLine(view, match);
         match.element?.scrollIntoView({block:'center'});
-      }
-      $('terminal-search-status').textContent = '已加载日志 · ' + matches.length + ' 个匹配';
+      } else if (queryChanged) paintPreviewPages();
+      status.textContent = '已加载日志 · ' + matches.length + ' 个匹配';
       return matches.length > 0;
     }
     function refreshPreview() {
