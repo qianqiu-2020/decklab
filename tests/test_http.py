@@ -74,6 +74,34 @@ class HandlerTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'unrelated error'):
             handler._json(200, {})
 
+    def test_visual_history_preserves_remote_runner_state_on_both_platforms(self):
+        run_id = 'a' * 32
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(control, 'BASE', directory):
+            archive = pathlib.Path(directory) / 'visual-runs' / run_id / 'run.json'
+            archive.parent.mkdir(parents=True)
+            archive.write_text(json.dumps({'run_id': run_id, 'principal': 'web', 'board': {'serial': 'SN1'},
+                'title': 'Desktop', 'stage': 'desktop', 'created': 1, 'state': 'running',
+                'cases': [{'id': 'CAPTURE', 'title': 'Capture screen'}], 'results': []}), encoding='utf-8')
+            for socket, link, expected in (
+                (None, None, 'interrupted'),
+                (pathlib.Path(directory) / 'not-listening.sock', None, 'running'),
+                (None, mock.sentinel.windows_runner_link, 'running'),
+            ):
+                with self.subTest(socket=bool(socket), link=bool(link)):
+                    handler = self.control_handler('/api/visual-case-run?serial=SN1')
+                    handler.agent_socket = socket
+                    handler.server.local_agent_link = link
+                    handler.grant_store = mock.sentinel.grant_store
+                    handler._require_auth = mock.Mock(return_value=False)
+                    handler._private_web_authorized = mock.Mock(return_value=True)
+                    handler._agent_grant = mock.Mock(return_value=None)
+                    handler._agent_execution_proxy = mock.Mock(side_effect=AssertionError('history is a local archive read'))
+                    handler.do_GET()
+                    status, result = self.result(handler)
+                    self.assertEqual(status, 200)
+                    self.assertEqual([(row['run_id'], row['state']) for row in result['runs']], [(run_id, expected)])
+                    handler._agent_execution_proxy.assert_not_called()
+
     def test_board_usage_history_requires_matching_board_and_accepts_offline_archives(self):
         self.device.present = False
         route = '/api/board-usage-history?key=board-key'

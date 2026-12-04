@@ -620,8 +620,11 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         except (AttributeError, OSError, ValueError, http.client.HTTPException):
             return False
 
+    def _has_separate_agent_runner(self):
+        return self.agent_socket is not None or getattr(getattr(self, 'server', None), 'local_agent_link', None) is not None
+
     def _agent_route(self, route, *, write=False):
-        if self.agent_socket is not None or getattr(getattr(self, 'server', None), 'local_agent_link', None) is not None:
+        if self._has_separate_agent_runner():
             return self._agent_execution_proxy(write)
         if route in VISUAL_CASE_ROUTES or route == VISUAL_CASE_DEFINITION:
             return self._visual_case_runs(route, write=write)
@@ -750,7 +753,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 if not owner and grant['serial'] != serial:
                     return self._json(403, {'error': '只能查看授权板卡的图形执行记录'})
                 return self._json(200, service.history(serial, history.get('before'),
-                                                       archived=self.agent_socket is not None))
+                                                       archived=self._has_separate_agent_runner()))
             query = dict(parse_qsl(urlparse(self.path).query))
             if route == '/api/visual-case-catalog':
                 return self._json(200, catalogue(BASE))
