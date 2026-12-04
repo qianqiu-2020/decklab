@@ -137,7 +137,7 @@ const controller = window.DeckLabTerminalView.create({byId: $, fetch: window.fet
   onSelect: noop, takenOver: () => false, ownsInput: () => true, setInputMode: noop,
   displayControls: noop,
   clearCommandDecorations: noop, clearCommandNav: noop, clearTerminalSearch: noop, renderCommandNav: noop,
-  scheduleCommandNav: noop, copyText: noop, copySel: noop, searchTerminal: noop, loadCommands: noop});
+  scheduleCommandNav: noop, copyText: noop, copySel: noop, findArchiveMatch: noop, loadCommands: noop});
 window.fixture.controller = controller;
 fixture.select = sid => { const ctx = controller.create(fixture.board.key, sid); controller.resize(); controller.start(ctx); return ctx; };
 fixture.select('ssh-fixture');
@@ -420,7 +420,13 @@ let chrome, ws;
   const floatingShot = await rpc('Page.captureScreenshot', {format: 'png'});
   fs.writeFileSync(path.join(output, 'floating-agent.png'), Buffer.from(floatingShot.data, 'base64'));
   await rpc('Emulation.setDeviceMetricsOverride', {width: 430, height: 850, deviceScaleFactor: 1, mobile: false});
-  await until(coexist, 'floating viewer and sidebar fit together on a narrow screen');
+  try {
+    await until(coexist, 'floating viewer and sidebar fit together on a narrow screen');
+  } catch (error) {
+    const geometry = await evaluate(`Object.fromEntries(['workspace','detail','desktop-panel','device-agent','d-term']
+      .map(id => [id, $(id).getBoundingClientRect().toJSON()]))`);
+    throw new Error(error.message + '\n' + JSON.stringify(geometry), {cause:error});
+  }
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
   await evaluate(`$('device-agent-close').click(); $('desktop-float').click(); fixture.posts.length=0`);
   assert.equal(await evaluate('fixture.sockets.length'), 1, 'floating toggles reuse the current framebuffer stream');

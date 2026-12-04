@@ -389,8 +389,14 @@ const deckLabDesktopUI = (function (global) {
         function place() {
             if (!position || !floating || panel.hidden || panel.matches(':fullscreen'))
                 return;
-            const x = Math.max(0, Math.min(position.x, detail.clientWidth - panel.offsetWidth));
-            const y = Math.max(0, Math.min(position.y, detail.clientHeight - panel.offsetHeight));
+            const bounds = detail.getBoundingClientRect(), box = panel.getBoundingClientRect();
+            const { borderLeftWidth, borderRightWidth, borderTopWidth, borderBottomWidth } = global.getComputedStyle(detail);
+            // Grid tracks can have fractional dimensions. Integer DOM metrics can
+            // place the viewer just outside its track, on top of the Agent sidebar.
+            const width = bounds.width - parseFloat(borderLeftWidth) - parseFloat(borderRightWidth);
+            const height = bounds.height - parseFloat(borderTopWidth) - parseFloat(borderBottomWidth);
+            const x = Math.max(0, Math.min(position.x, width - box.width));
+            const y = Math.max(0, Math.min(position.y, height - box.height));
             panel.style.setProperty('--desktop-left', x + 'px');
             panel.style.setProperty('--desktop-top', y + 'px');
             panel.classList.add('desktop-positioned');
