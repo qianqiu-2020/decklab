@@ -61,12 +61,13 @@ const server = http.createServer(async (req, res) => {
       usbBindings.set(serial, {serial, controller_key, slot, allow_agent, fallback});
     }
     if (op.action === 'remove-serial') usbBindings.delete(op.serial);
+    if (op.action === 'number-serial') usbController.number = op.number;
     res.setHeader('Content-Type','application/json');
     return res.end(JSON.stringify(op.action === 'list' ? {revision:'v1', boards,
       connections:usbNetworkAvailable ? [origin] : [], controllers:[],
       bindings:usbNetworkAvailable ? [{origin, key:'North/0', serial:'A'}] : [],
       serial_controllers:[usbController], serial_bindings:[...usbBindings.values()],
-    } : {ok:true}));
+    } : {ok:true, revision:'v1'}));
   }
   const slots = groups.flatMap(name => (name === 'North' ? [0,1,2,3] : [1,2,3,4]).map(number => ({
     key:name+'/'+number, name, area:'Lab', entities:{reset:'reset','enter-download':'download'}, present:true,
@@ -182,6 +183,23 @@ async function test() {
       assert.deepEqual(usbRequests.slice(4), [{action:'list', serial:'A'}, {action:'remove-serial', revision:'v1', serial:'A'}]);
       assert.equal(await evaluate('window.wiringSaved'), 3);
       assert.equal(await evaluate('window.confirmCalls'), 1);
+      await evaluate(`DeckLabControlSlots.open(null, ${JSON.stringify({key:usbController.key,connection_id:usbController.connection_id})})`);
+      await wait(`!!${select('board')}`);
+      assert.equal(await evaluate(select('controller') + '.value'), usbController.key);
+      assert.equal(await evaluate('document.querySelector(".wiring-network").open'), false);
+      await evaluate(`(() => {
+        const input = document.querySelector('#wiring-controller-number');
+        input.value = '7'; input.dispatchEvent(new Event('input', {bubbles:true}));
+        input.closest('.wiring-source').querySelector('button').click();
+      })()`);
+      await wait('window.wiringSaved === 4');
+      assert.deepEqual(usbRequests.at(-1), {action:'number-serial', revision:'v1', controller_key:usbController.key,
+        connection_id:usbController.connection_id, number:7});
+      await choose('#wiring-local-board','A');
+      await choose('#wiring-local-slot','0');
+      await evaluate(save + '.click()');
+      await wait(closed);
+      assert.deepEqual(usbRequests.at(-1), {...serialSave, allow_agent:false});
       console.log('Chromium passed USB-only wiring, zero-based slots, mobile layout and explicit HA fallback');
       return;
     }

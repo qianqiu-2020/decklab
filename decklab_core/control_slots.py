@@ -71,12 +71,22 @@ def legacy_slots(document, url, inventory):
 class ControlSlots:
     def __init__(self, manager):
         self.manager = manager
-        self.settings = None
+        self._settings = None
+        self.serial_controller_numbers = {}
         self.lock = threading.RLock()
         self.in_use = set()
         self.onboarding = set()
         self.scans = {}
         self.active_revision = None
+
+    @property
+    def settings(self):
+        return self._settings
+
+    @settings.setter
+    def settings(self, settings):
+        self.serial_controller_numbers = settings.serial_controller_numbers() if settings else {}
+        self._settings = settings
 
     @contextmanager
     def using(self, serial, action, command):
@@ -180,6 +190,22 @@ class ControlSlots:
             if binding.get('provider') == esphome_control.PROVIDER and 'fallback' in binding:
                 if binding['fallback'] != ControlSlots._fallback(connections, serial, binding['slot']):
                     del binding['fallback']
+
+    def _number_serial_controller(self, payload, snapshot, document):
+        number = payload.get('number')
+        key, generation = payload.get('controller_key'), payload.get('connection_id')
+        if (set(payload) - {'action', 'revision', 'actor', 'controller_key', 'connection_id', 'number'}
+                or not isinstance(key, str) or not isinstance(generation, str) or not generation
+                or type(number) is not int or not 1 <= number <= 9999):
+            raise TaskError('请输入 1 到 9999 之间的控制器编号')
+        with self.manager.lock, self.lock:
+            if self.manager.hardware.document != document:
+                raise TaskError('硬件配置另有待应用的更改，请先应用', 409)
+            current = self._serial_controllers().get(key)
+            if current is None or current[0].connection_id != generation:
+                raise TaskError('串口控制器已断开、身份重复或连接已变化，请重新打开', 409)
+            self.serial_controller_numbers = self.settings.save_serial_controller_number(current[1], number)
+            return {'ok': True, 'revision': snapshot['revision']}
 
     def _edit_serial(self, payload, snapshot, document, owner):
         assigning = payload['action'] == 'save-serial'
@@ -288,10 +314,12 @@ class ControlSlots:
                                      for row in controller_rows(url, config)]
             result['bindings'] = [{'origin': url, 'key': key, **v} for url, c in connections.items()
                                   for key, v in c['slots'].items()]
+            numbers = self.serial_controller_numbers
             result['serial_controllers'] = [
                 {'key': key, 'connection_id': device.connection_id, 'label': device.label, 'port': device.dev,
-                 'slots': list(esphome_control.SLOTS), 'power_slots': list(esphome_control.POWER_SLOTS)}
-                for key, (device, _) in sorted(serial_controllers.items())]
+                 'slots': list(esphome_control.SLOTS), 'power_slots': list(esphome_control.POWER_SLOTS),
+                 **({'number': numbers[identity]} if identity in numbers else {})}
+                for key, (device, identity) in sorted(serial_controllers.items())]
             current_keys = {identity: key for key, (_, identity) in serial_controllers.items()}
             result['serial_bindings'] = []
             for serial, board in sorted(document.get('boards', {}).items()):
@@ -312,6 +340,8 @@ class ControlSlots:
             raise TaskError('接线或配置已更新，请重新打开', 409)
         if op in ('save-serial', 'remove-serial'):
             return self._edit_serial(payload, snapshot, document, owner)
+        if op == 'number-serial':
+            return self._number_serial_controller(payload, snapshot, document)
         if op in ('discover', 'saved'):
             url = ha_slots.origin(payload.get('origin'))
             config = connections.get(url, {})
@@ -405,8 +435,12 @@ class ControlSlots:
                     if serial not in self.manager.boards or (owner is None and self.manager.store.has_conflict(serial)):
                         raise TaskError('请先确认板卡身份或解决序列号冲突', 409)
                     s = inventory[key]
+                    entities = {action: entity for action, entity in s['entities'].items()
+                                if action in ('reset', 'enter-download')}
+                    if not entities:
+                        raise TaskError('绑定 Home Assistant 槽位需要可识别的复位或下载模式实体', 409)
                     slots[key] = dict(serial=serial, allow_agent=change['allow_agent'],
-                                      name=s['name'], area=s['area'], entities=s['entities'])
+                                      name=s['name'], area=s['area'], entities=entities)
                     affected.add(serial)
                     assigned.add(serial)
             maintenance = maintenance_for(self.manager)

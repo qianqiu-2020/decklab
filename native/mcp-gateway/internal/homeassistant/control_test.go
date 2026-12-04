@@ -16,3 +16,21 @@ func TestControlTokenLength(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerActionsRequireDirectionalEntityOnSlotZero(t *testing.T) {
+	for _, tc := range []struct {
+		key, action, entity string
+		valid               bool
+	}{
+		{"fixture/0", "power-on", "button.fixture_board_0_power_on", true},
+		{"fixture/0", "power-off", "button.fixture_board_0_power_off", true},
+		{"fixture/0", "power-off", "button.fixture_board_0_power_on", false},
+		{"fixture/1", "power-off", "button.fixture_board_1_power_off", false},
+		{"fixture/1", "power-on", "button.fixture_board_0_power_on", false},
+	} {
+		target := Target{Origin: "https://example.test", Token: "fixture-token", Key: tc.key, Action: tc.action, Entity: tc.entity}
+		if target.Valid() != tc.valid {
+			t.Errorf("%s %s %s: expected valid=%v", tc.key, tc.action, tc.entity, tc.valid)
+		}
+	}
+}

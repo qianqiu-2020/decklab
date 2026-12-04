@@ -313,6 +313,10 @@ class Device:
     @property
     def label(self):
         if self.controller_role:
+            numbers = getattr(getattr(self.manager, 'control_slots', None), 'serial_controller_numbers', {})
+            number = numbers.get(self.controller_role.get('controller_identity'))
+            if number is not None:
+                return f'ESPHome #{number}'
             return self.attachment_label or 'ESPHome · ' + os.path.basename(self.dev)
         return self.key if self.serial else self.attachment_label or self.key
 
@@ -631,14 +635,22 @@ class Device:
     def set_controller_candidate(self, usb_serial):
         self._controller_candidate = None if self.serial or self.auto_identify else usb_serial
         if self._controller_candidate is not None and not self._controller_probed:
+            identity = usb_identity(self._controller_candidate)
+            numbers = getattr(getattr(self.manager, 'control_slots', None), 'serial_controller_numbers', {})
+            if identity in numbers:
+                self._recognize_controller(identity)
+                return
             self._controller_probe_until = time.monotonic() + 3
+
+    def _recognize_controller(self, identity):
+        self.controller_role = {'provider': 'esphome-board', 'slots': [0, 1, 2, 3], 'power_slots': [0],
+                                'controller_identity': identity}
+        self._controller_probe_until = 0.0
 
     def observe_controller(self):
         if (self._controller_candidate is not None and not self.controller_role and not self.serial
                 and HELP_LINE.search(self.console_tail)):
-            self.controller_role = {'provider': 'esphome-board', 'slots': [0, 1, 2, 3], 'power_slots': [0],
-                                    'controller_identity': usb_identity(self._controller_candidate)}
-            self._controller_probe_until = 0.0
+            self._recognize_controller(usb_identity(self._controller_candidate))
 
     def probe_controller(self):
         if (not self._controller_probe_until or time.monotonic() >= self._controller_probe_until

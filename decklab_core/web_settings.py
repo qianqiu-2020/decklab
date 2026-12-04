@@ -215,6 +215,40 @@ class WebSettings:
     def _ha_scope_path(self):
         return self.path.with_name(self.path.name + '.ha-scopes')
 
+    @property
+    def _serial_controller_path(self):
+        return self.path.with_name(self.path.name + '.serial-controller-numbers')
+
+    def serial_controller_numbers(self):
+        from .esphome_control import IDENTITY
+        try:
+            with self._serial_controller_path.open('rb') as source:
+                raw = source.read(2 * 1024 ** 2 + 1)
+            if len(raw) > 2 * 1024 ** 2:
+                raise ValueError()
+            numbers = load_object(raw)
+            if (any(not IDENTITY.fullmatch(identity) or type(number) is not int or not 1 <= number <= 9999
+                    for identity, number in numbers.items()) or len(set(numbers.values())) != len(numbers)):
+                raise ValueError()
+            return numbers
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            raise SettingsError('串口控制器编号无法读取，请恢复原配置') from None
+
+    def save_serial_controller_number(self, identity, number):
+        from .tasks import TaskError
+        # Keep control-board labels apart from board wiring that existing
+        # releases must still accept when the workstation is rolled back.
+        with _LOCK, _disk_lock(self._serial_controller_path):
+            numbers = self.serial_controller_numbers()
+            if any(other != identity and used == number for other, used in numbers.items()):
+                raise TaskError('此编号已用于另一块控制器', 409)
+            if numbers.get(identity) != number:
+                numbers[identity] = number
+                _atomic(self._serial_controller_path, _bytes(numbers))
+            return numbers
+
     def _read_saved(self):
         try:
             with self.path.open('rb') as source:

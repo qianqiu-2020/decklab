@@ -17,7 +17,7 @@ var (
 	ErrState     = errors.New("Home Assistant entity unavailable")
 	ErrReceipt   = errors.New("Home Assistant invalid service receipt")
 	slotKey      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}/[0-4]$`)
-	entityAction = regexp.MustCompile(`^(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode)$`)
+	entityAction = regexp.MustCompile(`^(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode|power_on|power_off)$`)
 	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 )
 
@@ -49,7 +49,9 @@ func (target Target) Valid() bool {
 		return false
 	}
 	return (match[3] == "reset" && target.Action == "reset") ||
-		(match[3] == "fastboot_mode" && target.Action == "enter-download")
+		(match[3] == "fastboot_mode" && target.Action == "enter-download") ||
+		(match[2] == "0" && ((match[3] == "power_on" && target.Action == "power-on") ||
+			(match[3] == "power_off" && target.Action == "power-off")))
 }
 
 func (target Target) validAuth() bool {

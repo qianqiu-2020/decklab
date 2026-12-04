@@ -56,6 +56,17 @@ class ControllerRecognitionTests(unittest.TestCase):
         self.assertEqual(usb_identity('A1:B2'), usb_identity('a1:b2'))
         self.assertNotEqual(usb_identity('a1:b2'), usb_identity('b2:a1'))
 
+    def test_numbered_controller_is_recognized_by_saved_usb_identity_without_writing_help(self):
+        device = self.device
+        identity = usb_identity('A1:B2')
+        device.manager = SimpleNamespace(control_slots=SimpleNamespace(serial_controller_numbers={identity:7}))
+        with mock.patch.object(device, '_write') as write:
+            device.set_controller_candidate('a1:b2')
+            device.probe_controller()
+            write.assert_not_called()
+        self.assertEqual(device.controller_role['controller_identity'], identity)
+        self.assertEqual(device.label, 'ESPHome #7')
+
     def test_fragmented_help_promotes_only_eligible_uart_with_no_board_identity(self):
         device = self.device
         device.append(HELP)

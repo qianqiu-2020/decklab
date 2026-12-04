@@ -99,6 +99,28 @@ class ControlSlotsTests(unittest.TestCase):
         self.slots.execute(self.serial_payload('B', controller_key=duplicated.key,
                                                connection_id=duplicated.connection_id, slot=0))
 
+    def test_controller_number_survives_usb_port_change_and_does_not_bind_a_board(self):
+        old = self.controller()
+        self.controller(key='other', identity='other-unit', generation='other-link', port='COM9')
+        command = dict(action='number-serial', controller_key=old.key, connection_id=old.connection_id, number=7)
+        before = self.settings.snapshot(secrets=True)
+        self.slots.execute(dict(command, revision=before['revision']))
+        self.assertEqual(self.settings.snapshot(secrets=True), before)
+        self.slots.settings = WebSettings(self.settings.path, {})
+        self.assertEqual(self.slots.execute({})['serial_bindings'], [])
+        del self.manager.devices['COM7']
+        moved = self.controller(key='controller-moved', generation='moved-link', port='COM11')
+        rows = {row['key']: row for row in self.slots.execute({})['serial_controllers']}
+        self.assertEqual(rows[moved.key]['number'], 7)
+        current = self.slots.execute({})['revision']
+        with self.assertRaisesRegex(TaskError, '另一块控制器'):
+            self.slots.execute(dict(command, revision=current, controller_key='other', connection_id='other-link'))
+        with self.assertRaisesRegex(TaskError, '连接已变化'):
+            self.slots.execute(dict(command, revision=current, controller_key=moved.key))
+        self.connect_board()
+        self.slots.execute(self.serial_payload(controller_key=moved.key, connection_id=moved.connection_id, slot=0))
+        self.assertEqual(self.slots.execute({})['serial_bindings'][0]['slot'], 0)
+
     def test_fallback_is_opt_in_same_board_same_slot_and_remove_keeps_home_assistant(self):
         self.connect_board()
         self.connect_board('B')
@@ -114,6 +136,7 @@ class ControlSlotsTests(unittest.TestCase):
         route = self.manager.hardware.command('A', 'reset', 'agent')
         self.assertEqual((route.provider, route.fallback.key), ('esphome-board', ONE))
         self.assertTrue(self.slots.execute({})['serial_bindings'][0]['fallback'])
+
         self.save(self.scan(), {ONE:''})
         self.assertIsNone(self.manager.hardware.command('A', 'reset', 'agent').fallback)
         self.save(self.scan(), {ONE:'A'})
@@ -125,6 +148,27 @@ class ControlSlotsTests(unittest.TestCase):
         self.slots.execute({'action':'remove-serial', 'serial':'A', 'revision':self.slots.execute({})['revision']})
         self.assertEqual(self.slots.execute({})['serial_bindings'], [])
         self.assertEqual(self.manager.hardware.command('A', 'reset', 'agent').key, ONE)
+
+    def test_slot_zero_attaches_both_home_assistant_power_fallbacks(self):
+        self.connect_board()
+        self.controller()
+        zero = slot('controllerA', 0)
+        zero['entities'].update({'power-on': 'button.controllera_board_0_power_on',
+                                 'power-off': 'button.controllera_board_0_power_off'})
+        self.inventory.return_value = {'controllerA/0': zero}
+        self.save(self.scan(), {'controllerA/0':'A'})
+        self.slots.execute(self.serial_payload(slot=0, fallback=True, allow_agent=True))
+        saved = self.manager.hardware.document['home_assistant'][URL]['slots']['controllerA/0']
+        self.assertEqual(set(saved['entities']), {'reset', 'enter-download'})
+        for action in ('power-on', 'power-off'):
+            route = self.manager.hardware.command('A', action, 'agent')
+            self.assertEqual(route.provider, 'esphome-board')
+            self.assertEqual(route.fallback.key, 'controllerA/0')
+            entity = zero['entities'][action]
+            with patch('decklab_core.ha_slots.home_assistant_session', return_value=nullcontext(None)), \
+                    patch('decklab_core.ha_slots.request', side_effect=[{'entity_id':entity, 'state':'off'}, []]) as request:
+                route.fallback.run(lambda: None)
+            self.assertEqual(request.call_args_list[-1].args[2:], ('/api/services/button/press', {'entity_id':entity}))
 
     def test_serial_wiring_checks_live_and_persisted_admission_and_preserves_state_on_rejection(self):
         self.controller()

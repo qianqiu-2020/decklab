@@ -14,8 +14,17 @@ from .websocket_io import _protocol_modules
 
 from .tasks import TaskError
 
-SUFFIX = re.compile(r'(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode)\Z')
+SUFFIX = re.compile(r'(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode|power_on|power_off)\Z')
 CONTROLLER_ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
+
+
+def entity_action(match):
+    if not match:
+        return None
+    suffix = match[3]
+    if suffix.startswith('power_'):
+        return suffix.replace('_', '-') if match[2] == '0' else None
+    return 'reset' if suffix == 'reset' else 'enter-download'
 
 
 def origin(value):
@@ -134,13 +143,13 @@ def inventory(url, token):
         name = dev.get('name_by_user') or dev.get('name')
         area = areas.get(row.get('area_id') or dev.get('area_id'), '')
         match = SUFFIX.fullmatch(entity)
-        if not match or not isinstance(device, str) or not CONTROLLER_ID.fullmatch(device):
+        action = entity_action(match)
+        if not action or not isinstance(device, str) or not CONTROLLER_ID.fullmatch(device):
             continue
         number = int(match[2])
         key = device + '/' + str(number)
         slot = slots.setdefault(key, dict(device=device, number=number, name=name or device, area=area,
                                           entities={}))
-        action = 'reset' if match[3] == 'reset' else 'enter-download'
         if action in slot['entities']:
             raise TaskError('同一控制器槽位存在重复控制实体，请核对 Home Assistant', 409)
         slot['entities'][action] = entity
@@ -165,12 +174,14 @@ class SlotAction:
     def run(self, check, cleanup_failed=None, outcome=None):
         check()
         slot = inventory(self.url, self.token).get(self.key, {})
-        if slot.get('entities', {}).get(self.action) != self.entity:
+        entity = slot.get('entities', {}).get(self.action)
+        if not entity or self.entity and self.entity != entity:
             raise TaskError('槽位离线或实体已变化，请重新检测接线', 409)
-        with home_assistant_session(self, check) as native:
+        target = self if self.entity else replace(self, entity=entity)
+        with home_assistant_session(target, check) as native:
             if native is None:
-                state = request(self.url, self.token, '/api/states/' + self.entity, None)
-                if not isinstance(state, dict) or state.get('entity_id') != self.entity or state.get('state') == 'unavailable':
+                state = request(self.url, self.token, '/api/states/' + entity, None)
+                if not isinstance(state, dict) or state.get('entity_id') != entity or state.get('state') == 'unavailable':
                     raise TaskError('槽位实体不可用，请检查控制器连接', 409)
             check()
             if outcome:
@@ -179,8 +190,8 @@ class SlotAction:
                 if native is not None:
                     native.execute()
                 else:
-                    service = 'switch/turn_on' if self.entity.startswith('switch.') else 'button/press'
-                    receipt = request(self.url, self.token, '/api/services/' + service, {'entity_id': self.entity})
+                    service = 'switch/turn_on' if entity.startswith('switch.') else 'button/press'
+                    receipt = request(self.url, self.token, '/api/services/' + service, {'entity_id': entity})
                     if not isinstance(receipt, list):
                         raise TaskError('Home Assistant 回执无效', 502)
             except TaskError as error:
@@ -255,7 +266,7 @@ def add_slots(boards, connections):
                 match = SUFFIX.fullmatch(entity) if isinstance(entity, str) else None
                 primary = actions.get(action)
                 if (not match or match[2] != key[-1] or primary is not None and not isinstance(primary, SerialControllerAction)
-                        or action != ('reset' if match[3] == 'reset' else 'enter-download')):
+                        or action != entity_action(match)):
                     raise ValueError('槽位动作重复或实体不匹配')
                 assigned_entities.add((url, entity))
                 if s.get('suspended_on'):
@@ -265,4 +276,12 @@ def add_slots(boards, connections):
                     actions[action] = fallback
                 elif primary.fallback_key == (url, key):
                     actions[action] = replace(primary, fallback=fallback)
+            if key.endswith('/0') and not s.get('suspended_on'):
+                # Resolve new power capabilities from the bound HA device at
+                # dispatch so an older release can still read saved wiring.
+                for action in ('power-on', 'power-off'):
+                    primary = actions.get(action)
+                    if (isinstance(primary, SerialControllerAction) and primary.fallback_key == (url, key)
+                            and primary.fallback is None):
+                        actions[action] = replace(primary, fallback=SlotAction(url, token, key, action, '', agent))
             bound.add(serial)
