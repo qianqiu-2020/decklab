@@ -379,6 +379,149 @@ class NativeRegistryOwnerTests(unittest.TestCase):
                 self.assertTrue(collector_lease(connect, 'release', board, grant, proof)['ok'])
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_desktop_settings_keep_owner_scope_and_reopen_with_saved_target(self):
+        from urllib.parse import urlsplit
+
+        from decklab_core.agent_grants import attach_agent_grants
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.desktop import DesktopBook, DesktopSessions
+        from decklab_core.desktop_setup import PORTS
+        from decklab_core.web_settings import WebSettings
+        from test_connection_access import api_request
+        from test_desktop import Screen
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard) as registry:
+                yield registry
+
+        serial, other_serial = 'FIXTURE-DESKTOP-SETUP', 'FIXTURE-OTHER-DESKTOP'
+        host, known, password = 'desktop.example.test', '192.0.2.25', 'fixture-desktop-password'
+        other = {'provider': 'vnc', 'secret_url': 'vnc+plain://:@other.example.test:5900',
+                 'display': 'other', 'display_kind': 'virtual'}
+        with patch.dict(os.environ, {**self.env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), \
+                patch('decklab_core.native_binary.bundled_gateway', return_value=self.native), \
+                automatic_flashing([(serial, 'setup-board'), (other_serial, 'other-board')],
+                                   open_registry=open_registry) as f, tempfile.TemporaryDirectory() as directory:
+            self.assertTrue(f.manager.tasks.registry_owner.supports_desktop)
+            self.assertIsNone(f.manager.store)
+            devices = {board.serial: board for board in f.manager.all_devices()}
+            device = devices[serial]
+            device.present = True
+            device.board.attach(device)
+            f.manager.board_registry.attach_connection(serial, device.connection_id)
+            device.probe_info = dict(device.probe_info, ips=[f'eth0 {known}/24'])
+            scope = {'key': device.key, 'serial': serial, 'client_id': 'browser-one'}
+            manual = dict(scope, host=host, port=5905, provider='vnc')
+            allowed = (host, 5905, 'vnc')
+            path = Path(directory) / 'web-settings.json'
+            settings = WebSettings(path, {'DECKLAB_BASE': directory})
+            document = {'boards': {other_serial: other}}
+            settings.save({'version': 1, 'documents': {'desktop': document}}, settings.snapshot()['revision'])
+            screens = [Screen(), Screen()]
+            provider = Mock(side_effect=screens)
+            f.manager.desktop = DesktopSessions(f.manager, DesktopBook(document),
+                                                provider_factory=provider, settings=settings)
+            attach_agent_grants(f.manager, f.grants)
+            agent_token, _ = f.grants.issue('device', serial=serial)
+            connection_token, _ = f.grants.issue('connection', key=device.key, connection_id=device.connection_id)
+            status, share = api_request(f.url, '/api/share-link', f.token, {})
+            self.assertEqual(status, 200, share)
+            browser_token = share['path'].rsplit('/', 1)[1]
+            browser_cookie = {'Authorization': '', 'Cookie': 'decklab_share=' + browser_token}
+            public_setup = '/api/desktop/sessions'
+            discover, configure = '/api/desktop/discover', '/api/desktop/configure'
+
+            def read(route, query):
+                return api_request(f.url, route, f.token, query=query)
+
+            def post(route, payload):
+                return api_request(f.url, route, f.token, payload)
+
+            status, initial = read(public_setup, scope)
+            self.assertEqual(status, 200, initial)
+            revision = initial['setup']['revision']
+            change = dict(manual, revision=revision, password=password, allow_agent=False)
+            original = path.read_bytes()
+            with patch('decklab_core.desktop_setup.probe', return_value=dict(
+                    host=host, port=5905, provider='vnc')) as network:
+                status, found = post(discover, manual)
+                self.assertEqual(status, 200, found)
+                network.assert_called_once_with(*allowed)
+                self.assertEqual(path.read_bytes(), original)
+                network.reset_mock()
+                for route, payload in ((discover, manual), (configure, change)):
+                    self.assertEqual(api_request(f.url, route, '', payload, headers={'Authorization': ''})[0], 401)
+                    for credential, headers in ((browser_token, {}), ('', browser_cookie), (agent_token, {})):
+                        with self.subTest(route=route, access='cookie' if headers else 'bearer'):
+                            self.assertEqual(api_request(f.url, route, credential, payload, headers=headers)[0], 403)
+                self.assertEqual(post(discover, dict(manual, host='https://desktop.example.test'))[0], 400)
+                network.assert_not_called()
+                self.assertEqual(path.read_bytes(), original)
+
+                with patch.object(f.control.RequestHandlerClass, 'trust_loopback', True):
+                    local = api_request(f.url, discover, '', manual, headers={'Authorization': ''})
+                self.assertEqual(local[0], 200, local[1])
+                network.assert_called_once_with(*allowed)
+                candidate = local[1]['candidates'][0]['id']
+                self.assertEqual(post(configure, dict(change, candidate_id=candidate, port=5906))[0], 409)
+                with patch.object(device, 'connection_id', 'replacement-connection'):
+                    self.assertEqual(post(configure, dict(change, candidate_id=candidate))[0], 409)
+                self.assertEqual(path.read_bytes(), original)
+                status, saved = post(configure, dict(change, candidate_id=candidate))
+                self.assertEqual(status, 200, saved)
+
+            with patch('decklab_core.desktop_setup.probe', return_value=None) as automatic:
+                other_scope = dict(scope, key=devices[other_serial].key, serial=other_serial)
+                self.assertEqual(api_request(f.url, discover, agent_token, other_scope)[0], 404)
+                self.assertEqual(api_request(f.url, discover, connection_token, scope)[0], 403)
+                automatic.assert_not_called()
+                status, observed = api_request(f.url, discover, agent_token, scope)
+                self.assertEqual(status, 200, observed)
+                self.assertEqual(observed['hosts'], [known])
+                self.assertCountEqual([call.args for call in automatic.call_args_list],
+                                      [(known, port, protocol) for protocol, port in PORTS])
+                status, observed = api_request(f.url, discover, '', scope, headers=browser_cookie)
+                self.assertEqual(status, 200, observed)
+                self.assertEqual(observed['hosts'], [known])
+
+            status, listed = read(public_setup, scope)
+            self.assertEqual(status, 200, listed)
+            current_revision = listed['setup']['revision']
+            self.assertNotEqual(current_revision, revision)
+            self.assertEqual(listed['setup'], saved['setup'])
+            self.assertTrue(listed['setup']['connection']['password_saved'])
+            self.assertNotIn(password, json.dumps((saved, listed)))
+            self.assertNotIn('secret_url', json.dumps((saved, listed)))
+
+            open_route, close_route = '/api/desktop/open', '/api/desktop/close'
+            status, opened = post(open_route, scope)
+            self.assertEqual(status, 200, opened)
+            session = dict(scope, sid=opened['session']['id'])
+            status, captured = read('/api/desktop/frame', session)
+            self.assertEqual(status, 200, captured)
+            self.assertEqual((captured['frame']['width'], captured['frame']['height']), (20, 12))
+            saved_bytes = path.read_bytes()
+            updated = dict(change, revision=current_revision, port=5906)
+            self.assertEqual(post(configure, dict(updated, client_id='browser-two'))[0], 423)
+            self.assertEqual(post(close_route, dict(session, client_id='browser-two'))[0], 403)
+            self.assertEqual(path.read_bytes(), saved_bytes)
+            self.assertFalse(screens[0].closed)
+            self.assertEqual(post(close_route, session)[0], 200)
+            self.assertTrue(screens[0].closed)
+            self.assertEqual(post(configure, dict(updated, revision=revision))[0], 409)
+            self.assertEqual(path.read_bytes(), saved_bytes)
+            self.assertEqual(post(configure, updated)[0], 200)
+            status, reopened = post(open_route, scope)
+            self.assertEqual(status, 200, reopened)
+            self.assertNotEqual(reopened['session']['id'], session['sid'])
+            self.assertEqual([urlsplit(call.args[0]['secret_url']).port for call in provider.call_args_list],
+                             [5905, 5906])
+            self.assertEqual(settings.read()['documents']['desktop']['boards'][other_serial], other)
+            self.assertEqual(post(close_route, dict(scope, sid=reopened['session']['id']))[0], 200)
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_prepared_worker_does_not_recover_before_parent_accepts(self):
         from contextlib import closing
         from decklab_core.collector_runtime import station_lock, station_registry

@@ -1334,8 +1334,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 return self._json(403, {'error': '自动连接仅限网页主操作者'})
             if route == '/api/desktop/preview' and not self._private_web_authorized():
                 return self._json(403, {'error': '旁观桌面仅限网页主操作者'})
-            if agent_actor and route == '/api/desktop/configure':
-                return self._json(403, {'error': '只有网页操作者可以配置桌面连接'})
+            if route == '/api/desktop/configure' and (agent_actor or not self._owner_authorized()):
+                return self._json(403, {'error': '配置桌面连接需要主访问身份'})
             if agent_actor and route == '/api/probe-settings':
                 return self._json(403, {'error': '只有网页操作者可以管理探测命令'})
             if grant and self.command == 'POST' and route in self.agent_denied_posts:
@@ -1353,6 +1353,14 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             body = self.rfile.read(length) if length else None
             if length and len(body) != length:
                 return self._json(400, {'error': 'incomplete body'})
+            if (self.command == 'POST' and route == '/api/desktop/discover'
+                    and not self._owner_authorized()):
+                try:
+                    discovery = load_object(body or b'')
+                except (ValueError, AttributeError):
+                    return self._json(400, {'error': 'bad json'})
+                if any(key in discovery for key in ('host', 'port', 'provider')):
+                    return self._json(403, {'error': '手工指定桌面探测目标需要主访问身份'})
             if self.command == 'POST' and route == '/api/flash-target' and not self._owner_authorized():
                 try:
                     if load_object(body or b'').get('action') in ('eeprom-read', 'eeprom-save'):
