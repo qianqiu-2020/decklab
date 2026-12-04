@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from decklab_core.collector_lock import CollectorLock
+from decklab_core.device import Device
 from decklab_core.devices import Manager
 from decklab_core.storage import Store
 from decklab_core.tasks import TaskCancelled, TaskContext, TaskError, TaskManager, TaskStore
@@ -167,8 +168,12 @@ class TaskTests(unittest.TestCase):
         reader = threading.Thread(target=capture, daemon=True)
         screen = Mock()
         close_log = Mock(side_effect=lambda: self.assertTrue(exited.is_set()))
-        manager.devices = {'fixture': SimpleNamespace(thread=reader, stop=stop, present=False,
-            ssh_sessions={}, close_log=close_log, terminal=SimpleNamespace(screen=screen))}
+        class CaptureDevice(SimpleNamespace):
+            stop_capture = Device.stop_capture
+
+        transactions = Mock()
+        manager.devices = {'fixture': CaptureDevice(thread=reader, stop=stop, present=False,
+            ssh_sessions={}, close_log=close_log, terminal=SimpleNamespace(screen=screen), transactions=transactions)}
 
         def close_manager():
             with CollectorLock(self.tmp.name):
@@ -192,6 +197,7 @@ class TaskTests(unittest.TestCase):
             join.assert_called_once_with()
         with CollectorLock(self.tmp.name):
             self.assertFalse(reader.is_alive())
+            transactions.interrupt_guarded_write.assert_called_once_with()
             close_log.assert_called_once_with()
             screen.close.assert_called_once_with()
 
