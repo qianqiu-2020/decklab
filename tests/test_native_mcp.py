@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import ssl
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -55,7 +56,8 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
-    @unittest.skipUnless(os.name == 'posix', 'the fixture uses the Linux registry worker')
+    @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
+                         'the production registry fixture needs Linux pidfd support')
     def test_remote_file_transfers_preserve_channels_grants_and_registry_receipts(self):
         from decklab_core.collector_runtime import station_lock, station_registry
         from decklab_core.device import Device
@@ -71,8 +73,7 @@ class InstalledGatewayTests(unittest.TestCase):
         @contextmanager
         def open_registry(base):
             with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), \
-                    mock.patch('decklab_core.native_binary.bundled_gateway', return_value=gateway), \
-                    station_lock(base) as guard, station_registry(guard) as registry:
+                    station_lock(base) as guard, station_registry(guard, gateway=gateway) as registry:
                 yield registry
 
         class BoardPort:
