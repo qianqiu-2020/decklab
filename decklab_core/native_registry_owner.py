@@ -35,6 +35,10 @@ EXIT_TIMEOUT = 3
 _WORKER_EXIT_REASONS = {65: 'invalid-request-frame', 66: 'reply-failed', 67: 'worker-deadline',
                         68: 'database-connection-lost', 69: 'attachment-guard-lost',
                         70: 'worker-operation-failed'}
+_DOWNLOAD_DIAGNOSTIC_ACTIONS = {
+    'control-download': ('prepare', 'candidate', 'publish', 'stopped'),
+    'flash-observation': ('snapshot', 'get', 'recoverable', 'presence'),
+}
 
 _ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404: 'task not found',
            409: 'task request conflict', 413: 'task query response too large'}
@@ -74,6 +78,7 @@ _FLASH_OBSERVATION_ERRORS = {
           'flashing discovery returned an invalid USB selector',
           'invalid flashing discovery attachment plan',
           'flashing discovery attachment plan conflicts with stored identity'),
+    503: ('USB flash target read timed out',),
 }
 _FLASH_PROBE_ERRORS = {
     400: ('invalid USB capability probe request', 'invalid USB capability record'),
@@ -237,7 +242,7 @@ class NativeRegistryOwner:
                 and self._station_held() and self._same_registry())
 
     def loss_reason(self):
-        """Return only local state codes and a process exit status."""
+        """Return local state, operation labels and the process exit status."""
         with self._wire:
             if self._loss is not None:
                 reason, exit_status = self._loss
@@ -347,9 +352,14 @@ class NativeRegistryOwner:
         with self._wire:
             proc = self._proc if not self._closed else None
             if not self._closed:
-                self._loss = (reason, None if proc is None else proc.poll())
+                exit_status = None if proc is None else proc.poll()
+                if (reason == 'reply-pipe-closed' and self._pending
+                        and _WORKER_EXIT_REASONS.get(exit_status) == 'worker-deadline'):
+                    operations = sorted({operation for _, _, operation in self._pending.values()})
+                    reason += ' (pending: ' + ', '.join(operations) + ')'
+                self._loss = (reason, exit_status)
             self._stop_writes()
-            for pending, _ in self._pending.values():
+            for pending, _, _ in self._pending.values():
                 pending.put(None)
             self._pending.clear()
         if proc is not None:
@@ -401,7 +411,7 @@ class NativeRegistryOwner:
                 with self._wire:
                     entry = self._pending.get(sequence)
                     if entry is not None:
-                        pending, serial_authorization = entry
+                        pending, serial_authorization, _ = entry
                         if serial_authorization and not self._valid_serial_authorization_reply(reply):
                             self._fail_channel('invalid-serial-authorization-reply')
                             return
@@ -443,7 +453,12 @@ class NativeRegistryOwner:
                 raise TaskError(_ERRORS[400], 400)
             if not attaching:
                 self._sequence = sequence
-            self._pending[sequence] = (pending, self._is_serial_authorization(request['operation'], request))
+            operation = request['operation']
+            action = request.get('action')
+            diagnostic = operation
+            if action in _DOWNLOAD_DIAGNOSTIC_ACTIONS.get(operation, ()):
+                diagnostic = f'{operation}/{action}'
+            self._pending[sequence] = (pending, self._is_serial_authorization(operation, request), diagnostic)
             # An ordinary call or a bounded window of serial authorizations can
             # be outstanding, alongside the separately bounded audit records.
             self._requests.put(frame)

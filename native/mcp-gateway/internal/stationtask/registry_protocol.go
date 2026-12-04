@@ -681,6 +681,10 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		if err == nil {
 			reply.FlashObservation = &result
 		}
+		switch request.Action {
+		case "get", "presence", "recoverable":
+			return registryReadReply(ctx, reply, err, "USB flash target read timed out")
+		}
 		return mutationReply(ctx, reply, err)
 	case "artifact":
 		var request struct {
@@ -1026,19 +1030,10 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 			return reply, nil
 		}
 		result, err := board.directory(ctx, req.boardDirectoryRequest)
-		if errors.Is(err, ErrJournalConnection) || errors.Is(err, sql.ErrConnDone) {
-			return reply, err
-		}
-		// Directory queries only read. A request timeout can be reported
-		// without retiring the registry. A stopped parent still closes it.
-		if context.Cause(ctx) == errRegistryRequestDeadline {
-			reply.ReceiptReply = readFailure(503, "board catalogue read timed out")
-			return reply, nil
-		}
 		if err == nil {
 			reply.Directory = &result
 		}
-		return mutationReply(ctx, reply, err)
+		return registryReadReply(ctx, reply, err, "board catalogue read timed out")
 	case "check-control-wiring":
 		var req struct {
 			registryHeader
@@ -1089,6 +1084,19 @@ func handleRegistryRequest(ctx context.Context, header registryHeader, line []by
 		return mutationReply(ctx, reply, err)
 	}
 	return reply, nil
+}
+
+// A local deadline can fail an individual read while the connection is usable.
+// Discard any partial or late result. Parent cancellation and connection loss
+// still close the registry, as does a timeout with an uncertain write.
+func registryReadReply(ctx context.Context, reply registryReply, err error, detail string) (registryReply, error) {
+	if errors.Is(err, ErrJournalConnection) || errors.Is(err, sql.ErrConnDone) {
+		return reply, err
+	}
+	if context.Cause(ctx) == errRegistryRequestDeadline {
+		return registryReply{Version: reply.Version, Sequence: reply.Sequence, ReceiptReply: readFailure(503, detail)}, nil
+	}
+	return mutationReply(ctx, reply, err)
 }
 
 func mutationReply(ctx context.Context, reply registryReply, err error) (registryReply, error) {

@@ -199,6 +199,46 @@ func TestRegistryKeepsServingAfterBoardDirectoryTimeout(t *testing.T) {
 	})
 }
 
+func TestRegistryFlashObservationDeadlineKeepsReadAndWriteOutcomesDistinct(t *testing.T) {
+	for _, action := range []string{"get", "presence", "recoverable", "snapshot"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				first := `{"version":1,"sequence":1,"operation":"flash-observation","action":"` + action + `"}`
+				second := `{"version":1,"sequence":2,"operation":"flash-observation","action":"presence"}`
+				var output bytes.Buffer
+				calls := 0
+				board := &boardRegistryHandlers{observeFlash: func(ctx context.Context, _ flashObservationRequest) (flashObservationReply, error) {
+					calls++
+					targets := []flashObservationRow{}
+					if calls == 1 {
+						<-ctx.Done()
+					}
+					return flashObservationReply{Targets: &targets}, nil
+				}}
+				err := serveRegistryWithRuntime(t.Context(), strings.NewReader(first+"\n"+second+"\n"), &output, nil, nil, nil, board, nil)
+				if action == "snapshot" {
+					if RegistryFailureCode(err) != 67 || calls != 1 || output.Len() != 0 {
+						t.Fatalf("uncertain snapshot unexpectedly acknowledged: calls=%d, replies=%s, err=%v", calls, &output, err)
+					}
+					return
+				}
+				if err != nil || calls != 2 {
+					t.Fatalf("read timeout interrupted session: calls=%d, err=%v", calls, err)
+				}
+				decoder := json.NewDecoder(&output)
+				var timedOut, next registryReply
+				if err := decoder.Decode(&timedOut); err != nil || timedOut.Version != 1 || timedOut.Sequence != 1 ||
+					timedOut.Status != 503 || timedOut.Detail != "USB flash target read timed out" || timedOut.FlashObservation != nil {
+					t.Fatalf("unexpected timed-out read reply: %+v, %v", timedOut, err)
+				}
+				if err := decoder.Decode(&next); err != nil || next.Sequence != 2 || next.Status != 200 || next.FlashObservation == nil {
+					t.Fatalf("unexpected next reply: %+v, %v", next, err)
+				}
+			})
+		})
+	}
+}
+
 func TestRegistryBoardDirectoryTimeoutDoesNotMaskConnectionLoss(t *testing.T) {
 	const read = `{"version":1,"sequence":1,"operation":"board-directory","action":"lookup","serial":"BOARD-A"}` + "\n"
 	for name, connection := range map[string]error{"journal": ErrJournalConnection, "sql": sql.ErrConnDone} {

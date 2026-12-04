@@ -290,6 +290,36 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 owner.board_directory('lookup', serial='BOARD-A')
             self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (worker exit 68, database-connection-lost)')
 
+    def test_worker_deadline_reports_download_action_without_request_data(self):
+        program = '''
+            request = read()
+            assert request['operation'] == 'control-download' and request['action'] == 'candidate'
+            sys.exit(67)
+        '''
+        with self.owner(program, clean_exit=False) as owner:
+            with self.assertRaises(RegistryOutcomeUnknown) as failed:
+                owner.control_download('candidate', task_id='abcdef123456abcdef123456', actor='web',
+                                       proof={'token': 'must-not-appear'})
+            self.assertEqual(failed.exception.task_id, 'abcdef123456abcdef123456')
+            self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (pending: control-download/candidate) '
+                                                  '(worker exit 67, worker-deadline)')
+
+    def test_flash_observation_read_timeout_keeps_the_owner_available(self):
+        program = '''
+            request = read()
+            assert request['operation'] == 'flash-observation' and request['action'] == 'presence'
+            write(dict(version=1, sequence=request['sequence'], status=503, detail='USB flash target read timed out'))
+            request = read()
+            assert request['operation'] == 'flash-observation' and request['action'] == 'presence'
+            reply(request, flash_observation={'targets': []})
+        '''
+        with self.owner(program) as owner:
+            with self.assertRaisesRegex(TaskError, 'USB flash target read timed out') as timed_out:
+                owner.flash_observation('presence')
+            self.assertEqual(timed_out.exception.status, 503)
+            self.assertTrue(owner.available())
+            self.assertEqual(owner.flash_observation('presence'), [])
+
     def test_oversized_flash_preview_is_rejected_before_sending(self):
         program = '''
             request = read()
