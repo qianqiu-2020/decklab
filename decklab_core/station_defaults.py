@@ -1,7 +1,9 @@
-"""URL defaults supplied by an internal station installer."""
+"""Station installer defaults and shared model endpoint validation."""
 import json
 import os
 from pathlib import Path
+import re
+from urllib.parse import urlsplit
 
 from .request_json import load_object
 
@@ -12,6 +14,19 @@ MODEL_URL = 'DECKLAB_DEVICE_AGENT_URL'
 IMAGE_BROWSE = 'DECKLAB_IMAGE_INTERNAL_BROWSE'
 ALLOWED = {MODEL_URL, IMAGE_BROWSE}
 MAX_BYTES = 32 * 1024
+
+
+def model_url(value):
+    if not isinstance(value, str) or len(value) > 2048 or re.search(r'[\x00-\x20\x7f\\]', value):
+        raise ValueError('invalid model URL')
+    url = urlsplit(value)
+    if (url.scheme != 'https' or not url.hostname or url.username is not None or url.password is not None
+            or url.query or url.fragment or url.port == 0):
+        raise ValueError('invalid model URL')
+    path = url.path.rstrip('/')
+    if not path.endswith('/chat/completions'):
+        path += '/chat/completions'
+    return url._replace(path=path).geturl()
 
 
 def _read(path):
@@ -29,7 +44,6 @@ def _read(path):
 def _validate(path):
     defaults = _read(path)
     if MODEL_URL in defaults:
-        from .device_agent import model_url
         model_url(defaults[MODEL_URL])
     if IMAGE_BROWSE in defaults:
         from .image_catalog import configured_sources

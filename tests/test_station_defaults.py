@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from decklab_core.station_defaults import FILENAME, IMAGE_BROWSE, MODEL_URL, apply_packaged_defaults, write_packaged_defaults
 from decklab_core.updates import write_packaged_update_channel
@@ -49,6 +50,12 @@ class StationDefaultsTests(unittest.TestCase):
             inspect_edition(root)
         write_packaged_defaults(root)
         self.assertEqual(inspect_edition(root), 'community')
+
+    def test_packaging_and_verification_do_not_import_the_web_agent(self):
+        with patch.dict(sys.modules, {'decklab_core.device_agent': None}):
+            for root in self.resources:
+                write_packaged_defaults(root, self.source)
+                self.assertEqual(inspect_edition(root), 'internal')
 
     def test_build_and_acceptance_reject_invalid_fields_or_urls(self):
         root = self.resources[0]

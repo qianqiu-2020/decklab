@@ -24,6 +24,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .hermes_component import docker_command, docker_runtime_state, image_inputs
+from .station_defaults import model_url
 
 
 LIMIT = 1024 * 1024
@@ -81,19 +82,6 @@ class ModelServiceError(AgentError):
         self.details = {'code': code}
         if http_status is not None:
             self.details['http_status'] = http_status
-
-
-def model_url(value):
-    if not isinstance(value, str) or len(value) > 2048 or re.search(r'[\x00-\x20\x7f\\]', value):
-        raise ValueError('invalid model URL')
-    url = urlsplit(value)
-    if (url.scheme != 'https' or not url.hostname or url.username is not None or url.password is not None
-            or url.query or url.fragment or url.port == 0):
-        raise ValueError('invalid model URL')
-    path = url.path.rstrip('/')
-    if not path.endswith('/chat/completions'):
-        path += '/chat/completions'
-    return url._replace(path=path).geturl()
 
 
 def model_key(value):
