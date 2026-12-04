@@ -2,7 +2,7 @@
 
 const assert = require('node:assert/strict');
 
-module.exports = async function archivePreview({evaluate, until, boardKey, serial}) {
+module.exports = async function archivePreview({evaluate, rpc, until, boardKey, serial}) {
   const currentFile = 'serial-20260921.log', historicalFile = 'serial-20260920.log';
   const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   const rowText = text => until(() => evaluate('document.querySelector("#archive-pages").textContent.includes('
@@ -19,7 +19,20 @@ module.exports = async function archivePreview({evaluate, until, boardKey, seria
 
   await runInPage((currentFile, historicalFile) => {
     const original = window.fetch;
-    const fixture = window.archivePreviewFixture = {original, requests:[], seeks:{}, later:null};
+    const fixture = window.archivePreviewFixture = {original, requests:[], seeks:{}, later:null, saves:[]};
+    const aliases = new Map();
+    const aliasKey = ({serial,kind,name}) => JSON.stringify([serial,kind,name]);
+    const readAlias = (serial, kind, name, fallback = '') =>
+      aliases.get(aliasKey({serial,kind,name})) ?? fallback;
+    fixture.finishSave = (index, error = '') => {
+      const {resolve, scope} = fixture.saves[index];
+      if (error) resolve(Response.json({error}, {status:503}));
+      else {
+        const alias = scope.alias.trim();
+        aliases.set(aliasKey(scope), alias);
+        resolve(Response.json({alias}));
+      }
+    };
     window.DeckLabPageShareOrigin = () => location.origin;
     if (navigator.clipboard) Object.defineProperty(navigator.clipboard, 'writeText', {
       configurable:true, value:() => Promise.reject(new DOMException('Fixture clipboard is unavailable','NotAllowedError')),
@@ -33,8 +46,15 @@ module.exports = async function archivePreview({evaluate, until, boardKey, seria
       const url = new URL(resource, location.href);
       const query = Object.fromEntries(url.searchParams);
       if (url.pathname === '/api/logs') {
-        return Promise.resolve(Response.json({current_serial_log:currentFile, boots:[], files:[
-          {name:currentFile, date:'2026-09-21', size:14000}, {name:historicalFile, date:'2026-09-20', size:100000}]}));
+        return Promise.resolve(Response.json({key:query.key,current_serial_log:currentFile,
+          boots:[{id:'fixture-boot',number:3,started:'2026-09-21 08:00:00',
+            alias:readAlias(query.serial,'boot','fixture-boot','原启动别名')}], files:[
+          {name:currentFile, date:'2026-09-21', size:14000, alias:readAlias(query.serial,'file',currentFile,'原文件别名')},
+          {name:historicalFile, date:'2026-09-20', size:100000}]}));
+      }
+      if (url.pathname === '/api/log-alias' && init?.method === 'POST') {
+        const scope = JSON.parse(init.body);
+        return new Promise(resolve => fixture.saves.push({scope,resolve}));
       }
       if (url.pathname !== '/api/log' || query.view !== 'preview') return original(resource, init);
       fixture.requests.push(query);
@@ -118,8 +138,74 @@ module.exports = async function archivePreview({evaluate, until, boardKey, seria
     await evaluate('archivePreviewFixture.later.finish()');
     assert.equal(await evaluate("document.querySelector('#archive-pages').textContent.includes('stale later')"), false);
 
+    const selectArchiveAlias = async (kind, name) => {
+      const selector = '#d-logs button[data-entry=' + JSON.stringify('alias:' + kind + ':' + name) + ']';
+      await until(() => evaluate('!!document.querySelector(' + JSON.stringify(selector) + ')'), 'owner can edit archive alias');
+      await click(selector);
+    };
+    const field = '#archive-alias-name', form = '#archive-alias-form', dialog = '#archive-alias-dialog';
+    const read = () => runInPage(selector => document.querySelector(selector).value, field);
+    const set = value => runInPage((selector, value) => {
+      const input = document.querySelector(selector);
+      input.value = value;
+      input.dispatchEvent(new InputEvent('input', {bubbles:true}));
+    }, field, value);
+    const submit = () => runInPage(selector => document.querySelector(selector).requestSubmit(), form);
+    const close = () => click(dialog + ' header button');
+    const saved = () => evaluate('archivePreviewFixture.saves.map(({scope}) => scope)');
+    const finishSave = (index, message = '') => runInPage((index, message) =>
+      archivePreviewFixture.finishSave(index, message), index, message);
+    await selectArchiveAlias('boot','fixture-boot');
+    assert.equal(await read(),'原启动别名');
+    assert.equal(await runInPage(selector => document.activeElement.matches(selector), field), true);
+    await set('新启动别名');
+    await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+    await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+    assert.deepEqual((await saved()).map(({key,serial,kind,name,alias}) => [key,serial,kind,name,alias]),
+      [[boardKey,serial,'boot','fixture-boot','新启动别名']]);
+    await finishSave(0,'模拟保存失败');
+    await until(() => evaluate("document.querySelector('#archive-alias-status').textContent.includes('模拟保存失败')"), 'show file-store failure and allow retry');
+    assert.equal(await read(),'新启动别名');
+
+    await submit();
+    await close();
+    await selectArchiveAlias('boot','fixture-boot');
+    await submit();
+    assert.equal((await saved()).length, 2, 'reopening the same archive while saving must not submit it twice');
+    await finishSave(1);
+    await until(async () => await read() === '新启动别名', 'read back the same alias after reopening');
+    await close();
+    await until(() => evaluate("document.querySelector('[data-entry=\"boot:fixture-boot\"]').textContent.includes('新启动别名')"),
+      'archive catalogue uses the saved alias');
+
+    await selectArchiveAlias('file',currentFile);
+    await set('原板待处理文件');
+    await submit();
+    const otherBoard = await runInPage(async key => (await (await fetch('/api/devices')).json()).devices
+      .find(board => board.key !== key && board.state === 'online'), boardKey);
+    assert.ok(otherBoard?.serial);
+    await click('#grid > .dev[data-key=' + JSON.stringify(otherBoard.key) + ']');
+    assert.ok(await runInPage(selector => !document.querySelector(selector).open, dialog));
+    if (!await evaluate("document.querySelector('#b-records').getAttribute('aria-expanded') === 'true'")) await click('#b-records');
+    await selectArchiveAlias('file',currentFile);
+    assert.equal(await read(),'原文件别名');
+    await set('');
+    await finishSave(2,'另一块板的延迟错误');
+    assert.equal(await read(),'');
+    assert.equal(await evaluate("document.querySelector('#archive-alias-status').textContent"),'');
+    await submit();
+    assert.deepEqual((await saved()).slice(-2).map(({key,serial,kind,name,alias}) => [key,serial,kind,name,alias]), [
+      [boardKey,serial,'file',currentFile,'原板待处理文件'], [otherBoard.key,otherBoard.serial,'file',currentFile,''],
+    ]);
+    await finishSave(3);
+    await until(() => evaluate("!document.querySelector('#archive-alias-dialog').open"), 'close on successful clear');
+    await until(() => runInPage(file => document.querySelector('[data-entry="file:' + file + '"]')
+      ?.textContent === '查看全天日志', currentFile), 'remove alias without changing the original archive');
+
     return {streamAppendsWithoutReplacingRows:true, followPauseResume:true, shareOriginalByteOffset:true,
-      residentSeekWithoutRequest:true, pagedSeekWhileDragging:true, stalePageDiscarded:true, readOnly:true};
+      residentSeekWithoutRequest:true, pagedSeekWhileDragging:true, stalePageDiscarded:true, readOnly:true,
+      aliasKeyboardAndFailureRetry:true, duplicateAliasRequestBlocked:true, crossBoardAliasIsolation:true,
+      aliasesUseOriginalArchiveIdentity:true};
   } finally {
     await evaluate('window.fetch = archivePreviewFixture.original');
   }

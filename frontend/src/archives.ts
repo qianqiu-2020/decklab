@@ -136,13 +136,25 @@
     allowAliases: boolean;
   }
   type AliasKind = 'boot' | 'file';
-  interface AliasTarget {ctx: ArchiveContext; kind: AliasKind; name: string}
-  type InputId = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-alias-name' | 'archive-filter'
+  interface AliasEdit {
+    ctx: ArchiveContext;
+    serial: string;
+    kind: AliasKind;
+    name: string;
+    value: string;
+    error: string;
+  }
+  interface AliasEditorProps {
+    edit: AliasEdit;
+    pending: boolean;
+    change(value: string): void;
+    save(): void;
+    close(): void;
+  }
+  type InputId = 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter'
     | 'terminal-search' | 'boot-search-since' | 'boot-search-until' | 'boot-search-page';
-  type ButtonId = 'archive-alias-save';
   interface Options {
     byId(id: InputId): HTMLInputElement;
-    byId(id: ButtonId): HTMLButtonElement;
     byId(id: 'archive-alias-dialog'): HTMLDialogElement;
     byId(id: string): HTMLElement;
     formatBytes(bytes: number): string;
@@ -226,6 +238,25 @@
     }
   }
 
+  function ArchiveAliasEditor({edit, pending, change, save, close}: AliasEditorProps) {
+    return h(Fragment, null,
+      h('header', {class:'agent-share-head'}, h('strong', {id:'archive-alias-title'}, '日志别名'),
+        h('button', {type:'button', onClick:close}, '关闭')),
+      h('form', {id:'archive-alias-form', 'aria-busy':pending, onSubmit:(event: Event) => {
+        event.preventDefault();
+        save();
+      }},
+      h('label', {class:'ft-field'}, '别名', h('input', {
+        id:'archive-alias-name', maxLength:80, autoComplete:'off', autoFocus:true,
+        placeholder:'例如 RC3 第 11 次唤醒', value:edit.value, readOnly:pending,
+        onInput:event => change(event.currentTarget.value),
+      })),
+      h('div', {class:'ft-actions'}, h('button', {id:'archive-alias-save', type:'submit', class:'pri',
+        disabled:pending}, '保存')),
+      h('p', {id:'archive-alias-status', class:'log-note', role:'status'}, edit.error ||
+        (pending ? '正在保存日志别名…' : ''))));
+  }
+
   function create(options: Options) {
     var $ = options.byId, fmt = options.formatBytes;
     var fetch = options.fetch, isCurrent = options.isCurrent;
@@ -239,7 +270,11 @@
     const previewLink = previewSlot('archive-preview-link', 'archive-copy-fallback');
     const positionSteps = 10000;
     let lineView: PreviewState | null = null, pageId = 0;
-    var aliasDialog = $('archive-alias-dialog'), aliasTarget: AliasTarget | null = null;
+    const aliasDialog = $('archive-alias-dialog');
+    // Installed pages can still have the inline editor.
+    aliasDialog.textContent = '';
+    let aliasEdit: AliasEdit | null = null;
+    const pendingAliases = new Set<string>();
     const bootPanel = $('boot-search-results');
     // Installed pages may still contain the old inline form and pager.
     bootPanel.textContent = '';
@@ -618,31 +653,56 @@
       openPreview(view.ctx, view.url.href, row ? {file:row.file, off:row.off} : view.anchor, view.fallback, view.searchQuery);
       return true;
     }
-    function editAlias(ctx: ArchiveContext, kind: AliasKind, name: string, alias?: string) {
-      if (!isCurrent(ctx)) return;
-      aliasTarget = {ctx:ctx, kind:kind, name:name};
-      $('archive-alias-name').value = alias || '';
-      $('archive-alias-status').textContent = '';
-      $('archive-alias-save').disabled = false;
-      aliasDialog.showModal();
+    function aliasKey({serial, kind, name}: AliasEdit) {
+      return JSON.stringify([serial, kind, name]);
     }
-    async function saveAlias(event: Event) {
-      event.preventDefault();
-      var target = aliasTarget;
-      if (!target || !isCurrent(target.ctx)) return;
-      $('archive-alias-save').disabled = true;
+
+    function paintAlias() {
+      const edit = aliasEdit;
+      render(edit ? h(ArchiveAliasEditor, {edit, pending:pendingAliases.has(aliasKey(edit)),
+        change:value => { edit.value = value; }, save:() => { void saveAlias(edit); }, close:closeAlias}) : null, aliasDialog);
+    }
+
+    function closeAlias() {
+      if (aliasDialog.open) aliasDialog.close();
+      if (!aliasEdit) return;
+      aliasEdit = null;
+      paintAlias();
+    }
+
+    function editAlias(ctx: ArchiveContext, kind: AliasKind, name: string, alias?: string) {
+      if (!isCurrent(ctx) || !ctx.serial || !options.canEdit()) return;
+      aliasEdit = {ctx, serial:ctx.serial, kind, name, value:alias || '', error:''};
+      paintAlias();
+      if (!aliasDialog.open) aliasDialog.showModal();
+    }
+
+    async function saveAlias(edit: AliasEdit) {
+      const current = () => aliasEdit === edit && aliasDialog.open && isCurrent(edit.ctx) && options.canEdit();
+      const key = aliasKey(edit);
+      if (!current() || pendingAliases.has(key)) return;
+      pendingAliases.add(key);
+      edit.error = '';
+      paintAlias();
+      let saved: string | undefined;
       try {
-        var response = await fetch('/api/log-alias', {method:'POST', headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({key:target.ctx.key, serial:target.ctx.serial, kind:target.kind,
-            name:target.name, alias:$('archive-alias-name').value})});
-        var data = await response.json();
-        if (data.error) throw new Error(data.error);
-        if (aliasTarget === target && aliasDialog.open) aliasDialog.close();
-        if (isCurrent(target.ctx)) loadLogs();
+        const response = await fetch('/api/log-alias', {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({key:edit.ctx.key, serial:edit.serial, kind:edit.kind, name:edit.name, alias:edit.value})});
+        const data: {alias?: string; error?: string} = await response.json();
+        if (!response.ok || data.error || typeof data.alias !== 'string') {
+          throw new Error(data.error || '保存日志别名失败');
+        }
+        saved = data.alias;
+        if (current()) closeAlias();
+        if (options.getView()?.serial === edit.serial) loadLogs();
       } catch (error) {
-        if (aliasTarget === target && aliasDialog.open) {
-          $('archive-alias-status').textContent = errorMessage(error);
-          $('archive-alias-save').disabled = false;
+        if (current()) edit.error = errorMessage(error);
+      } finally {
+        pendingAliases.delete(key);
+        const reopened = aliasEdit;
+        if (reopened && aliasKey(reopened) === key && isCurrent(reopened.ctx)) {
+          if (reopened !== edit && saved !== undefined) reopened.value = saved;
+          paintAlias();
         }
       }
     }
@@ -1017,6 +1077,7 @@
     }
 
     function loadLogs() {
+      if (aliasEdit && !isCurrent(aliasEdit.ctx)) closeAlias();
       var ctx = options.getView();
       if (!isCurrent(ctx)) return;
       // Older asset shells clear the catalog themselves when selecting a board.
@@ -1095,11 +1156,10 @@
       if (preview.scrollTop < 140 && lineView?.blocks[0]?.previous) readPage('earlier');
       else if (preview.scrollHeight - preview.scrollTop - preview.clientHeight < 160) readPage('later');
     });
-    $('archive-alias-form').addEventListener('submit', saveAlias);
-    aliasDialog.addEventListener('close', function () { if (!aliasDialog.open) aliasTarget = null; });
+    aliasDialog.addEventListener('close', function () { if (!aliasDialog.open) closeAlias(); });
 
     return {
-      load: loadLogs, clearCatalog: showCatalogMessage,
+      load: loadLogs, clearCatalog: showCatalogMessage, closeAlias: closeAlias,
       search: searchBootLogs, searchAll: searchAllBootLogs, clearSearch: clearBootSearch,
       linkedArchive: linkedArchive, openCommand: openCommand,
       openPreview: openPreview, closePreview: closePreview, searchPreview: searchPreview, refreshPreview: refreshPreview,

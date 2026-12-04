@@ -123,8 +123,14 @@
       if (board) board.input_owner = owner;
     }
   });
-  function createView(key, sid) { terminalClipboard.reset(); archives.closePreview(); return terminalView.create(key, sid); }
-  function disposeView() { terminalClipboard.reset(); archives.closePreview(); terminalView.dispose(); }
+  function createView(key, sid) {
+    terminalClipboard.reset(); archives.closePreview(); archives.closeAlias?.();
+    return terminalView.create(key, sid);
+  }
+  function disposeView() {
+    terminalClipboard.reset(); archives.closePreview(); archives.closeAlias?.();
+    terminalView.dispose();
+  }
   var resizeTerm = terminalView.resize;
   var writeTerminalPayload = terminalView.write, startStream = terminalView.start, send = terminalView.send;
   var terminalNavigation = window.DeckLabTerminalNavigation.create({
