@@ -12,7 +12,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     const result = {id:screen.id, answer:'该轮已归档', verdict:'PASS', turn_id:'saved-agent-turn',
       screenshot:{id:'original-final'}, input_observations:[{frame:{id:'original-input'}}],
       desktop_connection:{provider:'vnc',transport:'usb'}};
-    const fixture = window.visualHistoryFixture = {starts:[], history:[], replays:[], frames:[], liveReads:0, complete:false};
+    const fixture = window.visualHistoryFixture = {starts:[], history:[], replays:[], replaySignals:[], frames:[], liveReads:0, complete:false};
     const frame = {id:'archive-frame', width:32, height:24};
     let liveID;
     const observed = () => ({run_id:liveID, state:fixture.complete ? 'completed' : 'running',
@@ -32,9 +32,11 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
           return new Promise(resolve => canvas.toBlob(blob => resolve(new Response(blob,{headers:{'Content-Type':'image/png'}}))));
         }
         fixture.replays.push(query);
-        return new Promise(resolve => fixture.finishReplay = () => resolve(Response.json({run_state:'completed',
-          steps:[{tool:'capture_desktop',phase:'tool-end',ok:true,frame}],
-          frames:{[frame.id]:frame}})));
+        fixture.replaySignals.push(options?.signal);
+        return new Promise(resolve => fixture.finishReplay = (error = '') => resolve(error
+          ? Response.json({error}, {status:503})
+          : Response.json({run_state:'completed', steps:[{tool:'capture_desktop',phase:'tool-end',ok:true,frame}],
+            frames:{[frame.id]:frame}})));
       }
       if (url.pathname !== '/api/visual-case-run') return fetch(input, options);
       if (options?.method === 'POST') {
@@ -126,18 +128,30 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     ['已归档的一组用例','更早的一组用例']);
   assert.ok(await evaluate(`!visualNode('history-status').textContent.includes('没有图形用例执行记录')`));
 
-  await evaluate(`visualNode('results').querySelector('button').click()`);
-  await until(() => evaluate(`visualHistoryFixture.replays.length === 1`), 'read archived replay manifest');
+  await evaluate(`window.archiveReplayButton = visualNode('results').querySelector('button');
+    archiveReplayButton.focus(); archiveReplayButton.click(); archiveReplayButton.click();`);
+  await until(() => evaluate(`archiveReplayButton.getAttribute('aria-disabled') === 'true' &&
+    archivedCase.querySelector('[role=status]').textContent === '正在读取图形回放…'`), 'pending replay beside the original evidence');
+  assert.equal(await evaluate(`visualHistoryFixture.replays.length`),1, 'repeated clicks request only one manifest');
+  assert.ok(await evaluate(`document.activeElement === archiveReplayButton && archivedCase.open`));
   await evaluate(`document.getElementById('board-tests-local-tab').click(); visualNode('tab').click();`);
   assert.deepEqual(await library(),sourceState('visual'));
   await evaluate(`visualHistoryFixture.finishReplay(); new Promise(requestAnimationFrame)`);
+  assert.ok(await evaluate(`visualHistoryFixture.replaySignals[0].aborted &&
+    archiveReplayButton.getAttribute('aria-disabled') === null`));
   assert.equal(await evaluate(`document.getElementById('device-agent-replay').open`),false, 'a departed tab cannot reopen a dialog');
   assert.equal(await evaluate(`visualHistoryFixture.frames.length`),0);
+  await evaluate(`archiveReplayButton.focus(); archiveReplayButton.click(); visualHistoryFixture.finishReplay('模拟回放失败');
+    window.readsBefore = visualHistoryFixture.liveReads;`);
+  await until(() => evaluate(`visualHistoryFixture.liveReads > readsBefore &&
+    archivedCase.querySelector('[role=status]').textContent === '模拟回放失败'`), 'replay error persists through polling of the other live run');
+  assert.ok(await evaluate(`document.activeElement === archiveReplayButton && archivedCase.open &&
+    archiveReplayButton.getAttribute('aria-disabled') === null && !visualNode('status').textContent.includes('模拟回放失败')`));
   await evaluate(`visualNode('results').querySelector('button').click(); visualHistoryFixture.finishReplay();`);
   await until(() => evaluate(`document.getElementById('device-agent-replay').open &&
     visualHistoryFixture.frames.length === 1`), 'explicitly reopen the original archive after switching tabs');
   assert.deepEqual(await evaluate(`visualHistoryFixture.replays`),
-    [{run_id:'archive-one',case_id:'SCREEN'},{run_id:'archive-one',case_id:'SCREEN'}]);
+    Array(3).fill({run_id:'archive-one',case_id:'SCREEN'}));
   await evaluate(`document.querySelector('#device-agent-replay button[type="submit"]').click()`);
 
   await evaluate(`visualHistoryFixture.complete = true;`);
@@ -150,5 +164,7 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
   assert.deepEqual(queriedSerials,[serial]);
   return {archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
-    blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true, return_to_latest:true, keyboard_source_navigation:true, stale_replay_rejected:true};
+    blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true,
+    return_to_latest:true, keyboard_source_navigation:true, stale_replay_rejected:true, replay_request_deduplication:true,
+    replay_failure_is_scoped_and_retryable:true};
 };
