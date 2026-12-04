@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 
+from .flash_loaders import K1_NOR_PROTOCOL
 from .nor_contents import MAX_PARTITION_BYTES, partition_content
 from .archive_io import open_archive
 from .tasks import TaskError
@@ -13,11 +14,19 @@ _SHA = re.compile(r'[a-f0-9]{64}\Z')
 _PARTITIONS = [('bootinfo', 0, 128 << 10), ('fsbl', 128 << 10, 512 << 10),
                ('env', 640 << 10, 64 << 10), ('esos', 704 << 10, 1024 << 10),
                ('opensbi', 1728 << 10, 384 << 10), ('uboot', 2112 << 10, 4096 << 10)]
+_K1_PARTITIONS = [('opensbi', 448 << 10, 192 << 10)]
 
 
-def compare_payloads(artifacts, backup, metadata, actor='web', serial='', check=lambda: None):
+def _capacity_valid(size, protocol):
+    if protocol == K1_NOR_PROTOCOL:
+        return size in (4 << 20, 8 << 20, 16 << 20)
+    return 8 << 20 <= size <= 256 << 20
+
+
+def compare_payloads(artifacts, backup, metadata, actor='web', serial='', check=lambda: None, *, protocol=None):
     """Compare exact payload extents in an existing sealed backup, without board IO."""
-    extents = {name: (offset, size) for name, offset, size in _PARTITIONS}
+    catalogue = _K1_PARTITIONS if protocol == K1_NOR_PROTOCOL else _PARTITIONS
+    extents = {name: (offset, size) for name, offset, size in catalogue}
     selected, digests = [], {}
     for index, item in enumerate(metadata):
         if not isinstance(item, dict) or item.get('storage') != 'active' or item.get('partition') not in extents:
@@ -39,9 +48,9 @@ def compare_payloads(artifacts, backup, metadata, actor='web', serial='', check=
     row = artifacts.get(artifact['id'], actor, serial)
     if (row['direction'] != 'download' or row['state'] != 'available'
             or row['size'] != artifact['size'] or row['sha256'] != artifact['sha256']
-            or not 8 * 1024 ** 2 <= row['size'] <= 256 * 1024 ** 2
+            or not _capacity_valid(row['size'], protocol)
             or [(part.get('name'), part.get('offset'), part.get('size'))
-                for part in backup.get('partitions', [])] != _PARTITIONS):
+                for part in backup.get('partitions', [])] != catalogue):
         raise TaskError('NOR comparison backup identity or layout changed', 409)
     digest, position = hashlib.sha256(), 0
     with artifacts.open(artifact['id'], actor, serial) as source:
@@ -71,9 +80,9 @@ def compare_payloads(artifacts, backup, metadata, actor='web', serial='', check=
 
 
 def publish_backup(artifacts, snapshot, workspace, task_id, attempt_id, serial='',
-                   phase='before', check=lambda: None, actor='web', writes=()):
+                   phase='before', check=lambda: None, actor='web', writes=(), *, protocol=None):
     if (phase not in ('before', 'after') or not isinstance(snapshot, dict)
-            or type(snapshot.get('size')) is not int or not 8 * 1024 ** 2 <= snapshot['size'] <= 256 * 1024 ** 2
+            or type(snapshot.get('size')) is not int or not _capacity_valid(snapshot['size'], protocol)
             or not isinstance(snapshot.get('sha256'), str) or not _SHA.fullmatch(snapshot['sha256'])
             or not isinstance(snapshot.get('layout_digest'), str) or not _SHA.fullmatch(snapshot['layout_digest'])):
         raise TaskError('invalid whole NOR snapshot receipt', 502)
@@ -86,13 +95,14 @@ def publish_backup(artifacts, snapshot, workspace, task_id, attempt_id, serial='
     if not source_path.is_absolute() or source_path not in allowed or source_path.resolve(strict=True) != source_path:
         raise TaskError('NOR snapshot escaped its managed workspace', 502)
     partitions = snapshot.get('partitions')
-    if not isinstance(partitions, list) or len(partitions) != 6:
+    catalogue = _K1_PARTITIONS if protocol == K1_NOR_PROTOCOL else _PARTITIONS
+    if not isinstance(partitions, list) or len(partitions) != len(catalogue):
         raise TaskError('NOR snapshot partition catalogue is incomplete', 502)
     metadata = []
     with open_archive(source_path) as source:
         if os.fstat(source.fileno()).st_size != snapshot['size']:
             raise TaskError('whole NOR snapshot size changed', 502)
-        for part, (name, offset, size) in zip(partitions, _PARTITIONS):
+        for part, (name, offset, size) in zip(partitions, catalogue):
             check()
             if (not isinstance(part, dict) or part.get('name') != name or part.get('offset') != offset
                     or part.get('size') != size or offset + size > snapshot['size']

@@ -682,7 +682,8 @@ class FlashActions:
         storages = (result.get('inspection') or (prepared or {}).get('inspection') or {}).get('storages') or []
         if backup and not profile.get('system_storage') and not any(value.get('physical_device') for value in storages):
             from .nor_backups import compare_payloads
-            metadata = compare_payloads(self.manager.artifacts, backup, metadata, actor, serial, check)
+            metadata = compare_payloads(self.manager.artifacts, backup, metadata, actor, serial, check,
+                                        protocol=binding.profile_data.get('ram_loader_protocol'))
         return (put_plan or self.store.put_plan)({
             'actor': actor, 'serial': serial, 'binding_revision': _binding_revision(binding),
             'target_id': binding.target_id or None, 'target_generation': binding.target_generation or None,
@@ -2143,7 +2144,7 @@ class FlashOperation:
                 from .nor_backups import publish_backup
                 after = publish_backup(self.manager.artifacts, result['nor_after'], record.get('workspace'),
                                        context.id, self.attempt_id, record['serial'], phase='after', check=check, actor=self.actor,
-                                       writes=plan.get('writes', []))
+                                       writes=plan.get('writes', []), protocol=self.binding.profile_data.get('ram_loader_protocol'))
                 store.update_details(context.id, {'nor_after': after})
             if result.get('ok') is not True:
                 raise TaskError('flash executor did not confirm success', 502)
@@ -2181,7 +2182,8 @@ class FlashOperation:
                     from .nor_backups import publish_backup
                     after = publish_backup(self.manager.artifacts, raw_after, record.get('workspace'),
                         context.id, self.attempt_id, record['serial'], phase='after', check=check, actor=self.actor,
-                        writes=(record.get('executor_plan') or {}).get('writes', []))
+                        writes=(record.get('executor_plan') or {}).get('writes', []),
+                        protocol=self.binding.profile_data.get('ram_loader_protocol'))
                     store.update_details(context.id, {'nor_after': after})
                 except (TaskCancelled, TaskError, ValueError, OSError):
                     # Preserve the write/verify failure even when retention fails.
@@ -2239,7 +2241,8 @@ class FlashOperation:
                 or raw.get('layout_digest') != inspection.get('layout_digest')):
             raise TaskError('NOR backup does not cover the checked live storage', 502)
         backup = publish_backup(self.manager.artifacts, raw, workspace, task_id, self.attempt_id,
-                                record['serial'], check=check, actor=self.actor)
+                                record['serial'], check=check, actor=self.actor,
+                                protocol=self.binding.profile_data.get('ram_loader_protocol'))
         if self.native and record.get('operation') == 'nor-workspace':
             self.native.record_snapshot(task_id, backup, _public(inspection))
         else:

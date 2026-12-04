@@ -8,6 +8,7 @@ import time
 from .board_maintenance import check_local_attachment
 from .board_ownership import ownership_for
 from .flash_discovery import _diagnostic, _encoded, _selector, _strong_serial
+from .flash_loaders import K1_NOR_PROTOCOL
 from .flash_runner import public_plan
 from .flash_store import encode_document, validate_request
 from .results import response
@@ -76,7 +77,13 @@ def adopt_prepared_loader(discovery, executor, original, prepared, generation, c
             or identity.get('serialno') != original.serial or identity.get('eeprom-serial') != original.serial
             or profile.get('chip_family') != original.profile_data.get('chip_family') or profile.get('bootrom_identity')):
         raise TaskError('ready loader did not verify the original EEPROM board identity and chip', 409)
-    if protocol is not None and profile.get('ram_loader_protocol') != protocol:
+    if protocol == K1_NOR_PROTOCOL:
+        # Current K1 discovery returns a generic GPT profile. The approved
+        # NOR loader is independently identified by its Fastboot version.
+        version = identity.get('version-bootloader')
+        if not isinstance(version, str) or not version.strip().endswith('-decklab-k1-nor'):
+            raise TaskError('ready loader did not confirm the K1 NOR RAM loader', 409)
+    elif protocol is not None and profile.get('ram_loader_protocol') != protocol:
         raise TaskError('ready loader did not expose the approved RAM boot protocol', 409)
     call('loader-observation', **generation, observation=observed)
     check(force=True)

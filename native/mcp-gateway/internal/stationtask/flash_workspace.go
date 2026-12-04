@@ -7,6 +7,18 @@ import (
 	"errors"
 )
 
+const k1NORWorkspaceProtocol = "spacemit-k1-nor-v1"
+
+type flashWorkspacePartition struct {
+	Name   string `json:"name"`
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+}
+
+func validK1NORPartition(p flashWorkspacePartition) bool {
+	return p.Name == "opensbi" && p.Offset == 448<<10 && p.Size == 192<<10
+}
+
 func acceptExecuteWorkspace(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, now float64) (flashPrepareReply, error) {
 	original, err := findFlashExecuteRequest(ctx, tx, req)
 	if err != nil {
@@ -30,7 +42,7 @@ func acceptExecuteWorkspace(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 	}
 	var target flashPreviewTarget
 	if json.Unmarshal(selected.Document, &target) != nil || target.Profile.ID != "auto-spacemit-gpt-v1" ||
-		target.Profile.Chip != "k3" {
+		target.Profile.Chip != "k3" && target.Profile.Chip != "k1" {
 		return flashPrepareReply{}, flashExecuteStale
 	}
 	switch {
@@ -39,7 +51,8 @@ func acceptExecuteWorkspace(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 			return flashPrepareReply{}, flashExecuteStale
 		}
 		d.WorkspaceBootROM, d.UARTLink = true, target.UARTLink
-	case target.Mode == "loader" && target.ready():
+		d.K1NOROnly = target.Profile.Chip == "k1"
+	case target.Profile.Chip == "k3" && target.Mode == "loader" && target.ready():
 	default:
 		return flashPrepareReply{}, flashExecuteStale
 	}
@@ -68,6 +81,9 @@ func acceptExecuteWorkspace(ctx context.Context, tx *sql.Tx, req flashPrepareReq
 		if string(value) != "false" && string(value) != "true" {
 			return flashPrepareReply{}, flashExecuteInvalid
 		}
+	}
+	if d.K1NOROnly && string(details["read_system"]) == "true" {
+		return flashPrepareReply{}, flashExecuteInvalid
 	}
 	for key, value := range map[string]string{
 		"operation": "nor-workspace", "executor": "auto-" + d.TargetID, "write_result": "not-started",
@@ -107,27 +123,35 @@ func recordFlashWorkspaceSnapshot(ctx context.Context, tx *sql.Tx, req flashPrep
 	var inspection struct {
 		Layout   string `json:"layout_digest"`
 		Storages []struct {
-			Physical string `json:"physical_device"`
-			Source   string `json:"capacity_source"`
-			Size     int64  `json:"size"`
-			Verify   bool   `json:"verify"`
+			Physical   string                    `json:"physical_device"`
+			Source     string                    `json:"capacity_source"`
+			Size       int64                     `json:"size"`
+			Verify     bool                      `json:"verify"`
+			Partitions []flashWorkspacePartition `json:"partitions"`
 		} `json:"storages"`
 	}
 	var snapshot struct {
-		Layout     string            `json:"layout_digest"`
-		Phase      string            `json:"phase"`
-		Artifact   artifactRecord    `json:"artifact"`
-		Partitions []json.RawMessage `json:"partitions"`
+		Layout     string                    `json:"layout_digest"`
+		Phase      string                    `json:"phase"`
+		Artifact   artifactRecord            `json:"artifact"`
+		Partitions []flashWorkspacePartition `json:"partitions"`
 	}
 	if json.Unmarshal(patch["inspection"], &inspection) != nil || json.Unmarshal(patch["nor_before"], &snapshot) != nil ||
 		len(inspection.Storages) != 1 || !desktopDigest.MatchString(inspection.Layout) ||
-		snapshot.Layout != inspection.Layout || snapshot.Phase != "before" || len(snapshot.Partitions) != 6 ||
+		snapshot.Layout != inspection.Layout || snapshot.Phase != "before" ||
 		!artifactID.MatchString(snapshot.Artifact.ID) || !desktopDigest.MatchString(snapshot.Artifact.SHA256) {
 		return flashExecuteInvalid
 	}
 	storage := inspection.Storages[0]
+	validCapacity := storage.Size >= 8<<20 && storage.Size <= 256<<20
+	validPartitions := len(snapshot.Partitions) == 6
+	if d.K1NOROnly {
+		validCapacity = storage.Size == 4<<20 || storage.Size == 8<<20 || storage.Size == 16<<20
+		validPartitions = len(snapshot.Partitions) == 1 && len(storage.Partitions) == 1 &&
+			validK1NORPartition(snapshot.Partitions[0]) && storage.Partitions[0] == snapshot.Partitions[0]
+	}
 	if storage.Physical != "" || storage.Source != "spacemit-ram-v1" || !storage.Verify ||
-		storage.Size < 8<<20 || storage.Size > 256<<20 || snapshot.Artifact.Size != storage.Size {
+		!validCapacity || !validPartitions || snapshot.Artifact.Size != storage.Size {
 		return flashExecuteStale
 	}
 	row, err := readArtifact(ctx, tx, snapshot.Artifact.ID)
@@ -150,9 +174,13 @@ func recordFlashWorkspaceSnapshot(ctx context.Context, tx *sql.Tx, req flashPrep
 }
 
 func (d flashExecuteBinding) workspaceLoader() flashPreviewBinding {
+	chip := "k3"
+	if d.K1NOROnly {
+		chip = "k1"
+	}
 	return flashPreviewBinding{Marker: flashPreviewMarker, Attempt: d.Attempt, Serial: d.Serial, TargetID: d.TargetID,
 		Generation: d.Generation, Endpoint: d.Endpoint, Fingerprint: d.USBFingerprint, Revision: d.Revision,
-		Issued: d.LoaderIssued, BootROM: d.WorkspaceBootROM, Chip: "k3", AdmittedAt: d.AdmittedAt,
+		Issued: d.LoaderIssued, BootROM: d.WorkspaceBootROM, Chip: chip, AdmittedAt: d.AdmittedAt,
 		UARTLink: d.UARTLink, FinalGeneration: d.FinalGeneration, FinalEndpoint: d.FinalEndpoint,
 		FinalFingerprint: d.FinalFingerprint, ObservedLoader: d.LoaderObserved}
 }
@@ -164,7 +192,7 @@ func (d flashExecuteBinding) effectiveGeneration() string {
 
 func (d flashExecuteBinding) validWorkspaceLoader() bool {
 	if !d.WorkspaceBootROM {
-		return !d.LoaderIssued && d.FinalGeneration == "" && d.FinalEndpoint == "" && d.FinalFingerprint == "" &&
+		return !d.K1NOROnly && !d.LoaderIssued && d.FinalGeneration == "" && d.FinalEndpoint == "" && d.FinalFingerprint == "" &&
 			!d.LoaderObserved && len(d.UARTLink) == 0
 	}
 	return d.SelectionWorkspace && d.workspaceLoader().valid(d.Attempt) &&
@@ -223,7 +251,11 @@ func publishFlashWorkspaceLoader(ctx context.Context, tx *sql.Tx, req flashPrepa
 	if !d.WorkspaceBootROM {
 		return flashExecuteStale
 	}
-	prepared, err := publishPreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.workspaceLoader(), client, now, "spacemit-ram-v1")
+	protocol := "spacemit-ram-v1"
+	if d.K1NOROnly {
+		protocol = k1NORWorkspaceProtocol
+	}
+	prepared, err := publishPreparedLoader(ctx, tx, workspaceLoaderRequest(req), d.workspaceLoader(), client, now, protocol)
 	if err != nil {
 		return err
 	}

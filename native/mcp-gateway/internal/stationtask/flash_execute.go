@@ -39,6 +39,7 @@ type flashExecuteBinding struct {
 	SelectionDeadline  float64 `json:"selection_deadline,omitempty"`
 
 	WorkspaceBootROM bool            `json:"bootrom_workspace,omitempty"`
+	K1NOROnly        bool            `json:"k1_nor_only,omitempty"`
 	LoaderIssued     bool            `json:"loader_prepare_issued,omitempty"`
 	FinalGeneration  string          `json:"prepared_target_generation,omitempty"`
 	FinalEndpoint    string          `json:"final_usb_endpoint,omitempty"`
@@ -61,11 +62,13 @@ type flashExecutePlan struct {
 	Workspace        string          `json:"workspace"`
 	SourceWorkspaces []string        `json:"source_workspaces"`
 	Intent           struct {
-		Artifact   string `json:"artifact_id"`
-		Firmware   string `json:"firmware_artifact_id"`
-		Verify     string `json:"verify"`
-		Mode       string `json:"mode"`
-		Selections []struct {
+		Artifact      string `json:"artifact_id"`
+		Firmware      string `json:"firmware_artifact_id"`
+		FirmwareTable string `json:"firmware_table"`
+		Verify        string `json:"verify"`
+		Mode          string `json:"mode"`
+		TargetStorage string `json:"target_storage"`
+		Selections    []struct {
 			Artifact  string `json:"artifact_id"`
 			Storage   string `json:"storage"`
 			Partition string `json:"partition"`
@@ -705,7 +708,7 @@ func recoverFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareReques
 
 func skipFlashExecuteVerification(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d flashExecuteBinding,
 	details map[string]json.RawMessage, now float64) error {
-	if req.TargetID != d.TargetID || req.Generation != d.effectiveGeneration() || !d.Issued {
+	if d.K1NOROnly || req.TargetID != d.TargetID || req.Generation != d.effectiveGeneration() || !d.Issued {
 		return flashExecuteStale
 	}
 	if string(details["verify_skip_requested"]) == "true" {

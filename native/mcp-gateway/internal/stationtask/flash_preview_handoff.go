@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"decklab/mcp-gateway/internal/stationflash"
 )
@@ -22,8 +23,9 @@ type flashPreviewTarget struct {
 		RAMProtocol string          `json:"ram_loader_protocol"`
 	} `json:"profile"`
 	Identity struct {
-		Serial string `json:"serialno"`
-		EEPROM string `json:"eeprom-serial"`
+		Serial        string `json:"serialno"`
+		EEPROM        string `json:"eeprom-serial"`
+		LoaderVersion string `json:"version-bootloader"`
 	} `json:"identity"`
 }
 
@@ -161,9 +163,20 @@ func publishPreparedLoader(ctx context.Context, tx *sql.Tx, req flashPreviewRequ
 	var observed flashPreviewTarget
 	if !safeFlashExecuteValue(req.Observation) || json.Unmarshal(req.Observation, &observed) != nil ||
 		observed.Mode != "loader" || !observed.ready() || observed.Preparable || observed.Profile.ID != "auto-spacemit-gpt-v1" ||
-		observed.Profile.Chip != d.Chip || requiredProtocol != "" && observed.Profile.RAMProtocol != requiredProtocol ||
+		observed.Profile.Chip != d.Chip ||
 		observed.Identity.Serial != d.Serial || observed.Identity.EEPROM != d.Serial {
 		return d, flashPreviewStale
+	}
+	switch requiredProtocol {
+	case "":
+	case k1NORWorkspaceProtocol:
+		if d.Chip != "k1" || !strings.HasSuffix(strings.TrimSpace(observed.Identity.LoaderVersion), "-decklab-k1-nor") {
+			return d, flashPreviewStale
+		}
+	default:
+		if observed.Profile.RAMProtocol != requiredProtocol {
+			return d, flashPreviewStale
+		}
 	}
 	fingerprint, err := flashExecuteFingerprint(string(observed.Device))
 	if err != nil || fingerprint != d.FinalFingerprint {

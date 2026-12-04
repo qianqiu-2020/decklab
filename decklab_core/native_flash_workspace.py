@@ -1,9 +1,10 @@
 """Run an ordinary protected NOR workspace on the selected native USB target."""
+from dataclasses import replace
 import re
 
 from .board_maintenance import check_local_attachment
 from .flash_discovery import _encoded
-from .flash_loaders import k3_dedicated_ram_loader_installed
+from .flash_loaders import K1_NOR_PROTOCOL, k1_nor_installed, k3_dedicated_ram_loader_installed
 from .flash_store import encode_document, validate_request
 from .native_flash_execution import NativeFlashExecution, match
 from .native_flash_prepare import adopt_prepared_loader
@@ -13,11 +14,13 @@ from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
 def workspace_supported(binding, executor):
     profile = binding.profile_data
+    family, bootrom = profile.get('chip_family'), profile.get('bootrom_identity')
+    can_prepare = callable(getattr(executor, 'prepare', None))
     return bool(binding.target_id and binding.serial and binding.argv and 'usb_address' in binding.device
-                and profile.get('id') == 'auto-spacemit-gpt-v1' and profile.get('chip_family') == 'k3'
+                and profile.get('id') == 'auto-spacemit-gpt-v1'
                 and getattr(executor, 'supports_nor_snapshot', False)
-                and (not profile.get('bootrom_identity') or k3_dedicated_ram_loader_installed()
-                     and callable(getattr(executor, 'prepare', None))))
+                and (family == 'k3' and (not bootrom or can_prepare and k3_dedicated_ram_loader_installed())
+                     or family == 'k1' and bootrom and can_prepare and k1_nor_installed()))
 
 
 def matches_workspace_attachment(task, target, generation):
@@ -35,9 +38,10 @@ class NativeFlashWorkspace(NativeFlashExecution):
     def prepare_workspace(self, execution, executor, manager, context, event, check):
         from .flash_tasks import _discovery
 
-        protocol = 'spacemit-ram-v1'
+        k1 = execution.profile_data.get('chip_family') == 'k1'
+        protocol = K1_NOR_PROTOCOL if k1 else 'spacemit-ram-v1'
         if execution.profile_data.get('ram_loader_protocol') != protocol:
-            raise TaskError('NOR backup requires the managed K3 RAM loader', 409)
+            raise TaskError('NOR backup requires the managed RAM loader for this chip', 409)
         original = dict(generation=self.generation, proof=self.proof)
         generation = dict(original)
 
@@ -62,6 +66,10 @@ class NativeFlashWorkspace(NativeFlashExecution):
                                       checkpoint, check_ready, call, task_id=context.id, protocol=protocol)
         self.generation = ready.target_generation
         self.next_check = 0.0
+        if k1:
+            # The K1 executor verifies the original FSBL and FIT digests for
+            # every NOR operation. A generic live discovery has neither path.
+            return replace(execution, device=ready.device, target_generation=ready.target_generation)
         return ready
 
     def record_snapshot(self, task_id, backup, inspection):
@@ -89,11 +97,12 @@ def start(actions, payload, actor, input_digest):
 
     binding, executor = actions._target(None, actor, payload)
     if not workspace_supported(binding, executor):
-        raise TaskError('NOR backup requires a verified K3 USB target with its managed NOR loader', 409)
+        raise TaskError('NOR backup requires a verified USB target with its managed NOR loader', 409)
     if type(payload.get('binding_revision')) is not int or payload['binding_revision'] != binding.binding_revision:
         raise TaskError('flash binding changed; refresh capabilities', 409)
     read_system = payload.get('read_system', False)
-    if read_system and not getattr(executor, 'supports_storage_metadata', False):
+    if read_system and (binding.profile_data.get('chip_family') == 'k1'
+                        or not getattr(executor, 'supports_storage_metadata', False)):
         raise TaskError('system storage metadata requires an updated executor', 409)
     client = payload.get('client_id', '')
     if not isinstance(client, str) or client and not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', client):

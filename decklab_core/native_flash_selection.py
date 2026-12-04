@@ -3,6 +3,7 @@ import hashlib
 import secrets
 import time
 
+from .flash_loaders import K1_NOR_PROTOCOL
 from .flash_progress import PreviewProgress
 from .flash_runner import public_plan
 from .flash_store import AUDIT_EVENTS, encode_document
@@ -51,6 +52,11 @@ def _preview(actions, payload, actor, waiter, native, request, task_id):
     operation, record = waiter['operation'], waiter['record']
     binding, executor = operation.binding, operation.executor
     intent = _intent(actions, record, payload, actor)
+    if binding.profile_data.get('ram_loader_protocol') == K1_NOR_PROTOCOL:
+        chosen = intent['selections']
+        if (intent['mode'] != 'partitions' or intent['verify'] != 'required' or intent['target_storage']
+                or len(chosen) != 1 or (chosen[0]['storage'], chosen[0]['partition']) != ('active', 'opensbi')):
+            raise TaskError('K1 NOR 工作区仅支持 OpenSBI 单分区与强制回读校验', 409)
     source_record = record
     source_options = ('artifact_id', 'firmware_artifact_id', 'firmware_table', 'mode', 'verify', 'target_storage')
     if payload.get('artifact_id') and payload.get('plan_id'):

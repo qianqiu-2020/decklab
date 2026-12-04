@@ -84,6 +84,9 @@ func validateFlashSelectionPlan(raw string, d flashExecuteBinding) (flashExecute
 	if !flashSelectionWriteScope(plan) {
 		return plan, flashSelectionLayoutChanged
 	}
+	if d.K1NOROnly && !validK1NORSelection(plan) {
+		return plan, flashSelectionLayoutChanged
+	}
 	if d.WorkspaceBootROM || len(plan.ExecutionDevice) > 0 && string(plan.ExecutionDevice) != "null" {
 		fingerprint, err := flashExecuteFingerprint(string(plan.ExecutionDevice))
 		_, _, expected := d.workspaceLoader().selected()
@@ -92,6 +95,28 @@ func validateFlashSelectionPlan(raw string, d flashExecuteBinding) (flashExecute
 		}
 	}
 	return plan, nil
+}
+
+func validK1NORSelection(plan flashExecutePlan) bool {
+	if plan.Intent.Mode != "partitions" || plan.Intent.Verify != "required" ||
+		plan.Intent.Firmware != "" || plan.Intent.FirmwareTable != "" || plan.Intent.TargetStorage != "" ||
+		len(plan.Intent.Selections) != 1 || len(plan.ExecutorPlan.Writes) != 1 {
+		return false
+	}
+	selection := plan.Intent.Selections[0]
+	if selection.Storage != "active" || selection.Partition != "opensbi" {
+		return false
+	}
+	var write struct {
+		Kind     string `json:"kind"`
+		Target   string `json:"target"`
+		Offset   int64  `json:"offset"`
+		Capacity int64  `json:"capacity"`
+		Size     int64  `json:"write_size"`
+	}
+	return json.Unmarshal(plan.ExecutorPlan.Writes[0], &write) == nil && write.Kind == "partition" &&
+		validK1NORPartition(flashWorkspacePartition{Name: write.Target, Offset: write.Offset, Size: write.Capacity}) &&
+		write.Size > 0 && write.Size <= write.Capacity
 }
 
 func flashSelectionWriteScope(plan flashExecutePlan) bool {

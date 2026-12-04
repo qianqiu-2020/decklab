@@ -223,3 +223,81 @@ func TestFlashWorkspaceBootROMRecoveryKeepsBothPortsAndProvesNoWriteWasIssued(t 
 	workspaceAction(t, db, req, "recover")
 	workspaceAction(t, db, req, "recover")
 }
+
+func TestK1FlashWorkspaceBindsNORLoaderAndOpenSBIReview(t *testing.T) {
+	db, req, _ := flashWorkspaceBootROMFixture(t)
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `UPDATE flash_targets SET document=json_set(document,'$.profile.chip_family','k1') WHERE id=?`,
+		req.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	req.Details = json.RawMessage(`{"read_system":true}`)
+	_, err := flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 400)
+	req.Details = nil
+	workspaceAction(t, db, req, "accept-workspace")
+	req.Details = json.RawMessage(`{"workspace":"/tmp/fixture/nor"}`)
+	workspaceAction(t, db, req, "details")
+	workspaceAction(t, db, req, "workspace-prepare")
+	req.Selector = `{"usb_address":8,"vendor_id":13852,"port_path":[2,8]}`
+	req.Generation = workspaceAction(t, db, req, "workspace-handoff").Generation
+	req.Action = "execute-workspace-loader-observation"
+	ready := fmt.Sprintf(`{"device":%s,"mode":"loader","supported":true,
+		"profile":{"id":"auto-spacemit-gpt-v1","chip_family":"k1"},
+		"identity":{"serialno":%q,"eeprom-serial":%q,"version-bootloader":"U-Boot 2022.10"}}`,
+		req.Selector, req.Serial, req.Serial)
+	req.Observation = json.RawMessage(ready)
+	_, err = flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+	req.Observation = json.RawMessage(strings.Replace(ready, "2022.10", "2022.10-decklab-k1-nor", 1))
+	workspaceAction(t, db, req, "workspace-loader-observation")
+
+	digest, layout, backup := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 24)
+	name := "nor-" + req.TaskID + "-before.bin"
+	if _, err := db.ExecContext(ctx, `INSERT INTO transfer_artifacts VALUES (?,'web',?,'download',?,4194304,4194304,?,'available',?,0,0)`,
+		backup, req.Serial, name, digest, req.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := fmt.Sprintf(`{"inspection":{"layout_digest":%q,"storages":[{"id":"active","size":4194304,
+		"verify":true,"capacity_source":"spacemit-ram-v1","partitions":[{"name":"opensbi","offset":458752,"size":196608}]}]},
+		"nor_before":{"phase":"before","layout_digest":%q,"partitions":[{"name":"opensbi","offset":458752,"size":196608}],
+		"artifact":{"id":%q,"name":%q,"size":4194304,"sha256":%q,"state":"available"}}}`,
+		layout, layout, backup, name, digest)
+	req.Action = "execute-workspace-snapshot"
+	req.Details = json.RawMessage(strings.Replace(snapshot, "458752", "458753", 1))
+	_, err = flashPrepareJournal(ctx, db, req)
+	checkDesktopFailure(t, err, 409)
+	req.Details = json.RawMessage(snapshot)
+	workspaceAction(t, db, req, "workspace-snapshot")
+	req.LayoutDigest, req.InputDigest = layout, strings.Repeat("2", 64)
+	req.Details = json.RawMessage(`{"confirmation_mode":"partitions","payload_candidates":[],"prepared_plan":null}`)
+	workspaceAction(t, db, req, "begin-selection")
+	req.PlanID = strings.Repeat("6", 24)
+	plan := fmt.Sprintf(`{"actor":"web","serial":%q,"target_id":%q,"target_generation":%q,
+		"binding_revision":1,"binding_digest":%q,"requires_prepare":false,"selection_task_id":%q,
+		"intent":{"artifact_id":%q,"mode":"partitions","verify":"required","selections":[
+			{"storage":"active","partition":"opensbi","artifact_id":%q}]},
+		"executor_plan":{"ready":true,"write_layout":false,"writes":[{"kind":"partition","storage":"active",
+		"partition":"opensbi","target":"opensbi","offset":458752,"capacity":196608,"write_size":136704}]},
+		"execution_device":%s,"workspace":"/tmp/fixture/write"}`,
+		req.Serial, req.TargetID, req.Generation, req.InputDigest, req.TaskID, backup, backup, req.Selector)
+	seal := func(raw string) {
+		req.PlanDocument = raw
+		hash := sha256.Sum256([]byte(raw))
+		req.PlanDigest = hex.EncodeToString(hash[:])
+	}
+	req.Action = "execute-selection-plan"
+	for _, change := range [][2]string{
+		{`"required"`, `"none"`}, {`"opensbi"`, `"uboot"`}, {`"offset":458752`, `"offset":458753`},
+	} {
+		seal(strings.ReplaceAll(plan, change[0], change[1]))
+		_, err = flashPrepareJournal(ctx, db, req)
+		checkDesktopFailure(t, err, 409)
+	}
+	seal(plan)
+	workspaceAction(t, db, req, "selection-plan")
+	if row := ReadReceipt(ctx, db, ReceiptQuery{Actor: req.Actor, TaskID: &req.TaskID}); row.Task == nil ||
+		!strings.Contains(string(row.Task.Flash), `"k1_nor_only":true`) || string(row.Task.Outcome) != `"not-issued"` {
+		t.Fatalf("K1 review should be waiting without any write: %+v", row.Task)
+	}
+}
