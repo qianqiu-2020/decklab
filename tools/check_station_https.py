@@ -16,6 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 MCP_VERSION = '2025-11-25'
 READ_LIMIT = 8 * 1024 * 1024
+RELAY_READ_TOOLS = {'list_devices', 'read_terminal', 'list_logs', 'read_boot', 'read_archive_log'}
 
 
 class CheckError(Exception):
@@ -123,7 +124,7 @@ class StationProbe:
     def upstream_access(self):
         self.credential_challenge({'Host': urlsplit(self.origin).netloc, 'X-Forwarded-Proto': 'https'})
 
-    def access(self, owner):
+    def access(self, owner, *, read_only_relay=False):
         # A valid organization certificate also covers an origin routed to Fleet.
         self.credential_challenge()
         with self.request('/api/access', owner) as response:
@@ -138,10 +139,11 @@ class StationProbe:
         # Empty JSON cannot select an installer even if the admission rule regresses.
         with self.request('/api/update-install', owner, {}) as response:
             require(response.status == 403, f'Remote owner installer request returned HTTP {response.status}, expected 403')
-            require(read_json(response).get('code') == 'forbidden', 'Remote owner installer denial was incomplete')
+            if not read_only_relay:
+                require(read_json(response).get('code') == 'forbidden', 'Remote owner installer denial was incomplete')
         return access.get('version')
 
-    def scoped_board(self, device_token, serial):
+    def scoped_board(self, device_token, serial, *, read_only_relay=False):
         headers = {'Accept': 'application/json, text/event-stream'}
 
         def rpc(method, params, identifier=None):
@@ -173,7 +175,34 @@ class StationProbe:
                 'MCP did not negotiate a protocol version')
         headers['MCP-Protocol-Version'] = protocol
         rpc('notifications/initialized', {})
-        result = rpc('tools/call', {'name': 'list_devices', 'arguments': {}}, 2)
+        identifier = 2
+        if read_only_relay:
+            names, seen, params = set(), set(), {}
+            for identifier in range(2, 18):
+                catalog = rpc('tools/list', params, identifier)
+                tools = catalog.get('tools')
+                require(isinstance(tools, list) and all(isinstance(tool, dict)
+                        and isinstance(tool.get('name'), str) for tool in tools), 'Invalid relay MCP catalog')
+                names.update(tool['name'] for tool in tools)
+                require(names <= RELAY_READ_TOOLS, 'Relay exposed a tool outside the read-only catalog')
+                cursor = catalog.get('nextCursor')
+                if cursor is None:
+                    break
+                require(isinstance(cursor, str) and 0 < len(cursor) <= 2048 and cursor not in seen,
+                        'Invalid relay MCP catalog cursor')
+                seen.add(cursor)
+                params = {'cursor': cursor}
+            else:
+                raise CheckError('Relay MCP catalog exceeded the probe page limit')
+            require(names == RELAY_READ_TOOLS, 'Relay MCP catalog did not expose all workstation reads')
+            identifier += 1
+            # The empty arguments cannot carry a destination or terminal input.
+            denied = {'jsonrpc': '2.0', 'id': identifier, 'method': 'tools/call',
+                      'params': {'name': 'send_input', 'arguments': {}}}
+            with self.request('/mcp', device_token, denied, headers) as response:
+                require(response.status == 403, 'Relay did not reject the MCP input request')
+            identifier += 1
+        result = rpc('tools/call', {'name': 'list_devices', 'arguments': {}}, identifier)
         devices = (result.get('structuredContent') or {}).get('devices')
         require(not result.get('isError') and isinstance(devices, list) and len(devices) == 1,
                 'MCP device grant did not expose exactly one board')
@@ -198,6 +227,7 @@ def main():
     parser.add_argument('--owner-token-file', type=Path)
     parser.add_argument('--device-token-file', type=Path)
     parser.add_argument('--serial')
+    parser.add_argument('--read-only-relay', action='store_true', help='Check an outbound read-only relay')
     parser.add_argument('--ca-file', type=Path, help='Client CA PEM, or the pinned upstream CA in upstream mode')
     parser.add_argument('--upstream-ip', type=ip_address, help='Station address as reached by the gateway')
     parser.add_argument('--upstream-port', type=int, help='Native station HTTPS port (default: 8444)')
@@ -205,6 +235,8 @@ def main():
     args = parser.parse_args()
     credentials = (args.owner_token_file, args.device_token_file, args.serial)
     if args.upstream_ip:
+        if args.read_only_relay:
+            parser.error('--read-only-relay only applies to an external relay origin')
         if any(credentials) or not args.upstream_name or not args.ca_file:
             parser.error('upstream mode requires --upstream-name and --ca-file, and takes no credentials')
         port = 8444 if args.upstream_port is None else args.upstream_port
@@ -223,11 +255,13 @@ def main():
             probe = StationProbe(args.origin, args.ca_file)
             owner = load_token(args.owner_token_file)
             device = load_token(args.device_token_file)
-            version = probe.access(owner)
-            key, protocol = probe.scoped_board(device, args.serial)
+            version = probe.access(owner, read_only_relay=args.read_only_relay)
+            key, protocol = probe.scoped_board(device, args.serial, read_only_relay=args.read_only_relay)
             probe.terminal(owner, key, args.serial)
             result = {'version': version, 'mcp_protocol': protocol, 'scoped_board': True,
                       'terminal_event': True, 'remote_install_denied': True}
+            if args.read_only_relay:
+                result.update(relay_mcp_read_only=True, relay_mcp_input_denied=True)
     except CheckError as error:
         parser.exit(1, f'{error}\n')
     except ssl.SSLCertVerificationError:

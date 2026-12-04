@@ -137,6 +137,83 @@ def proxy(base, port, station_port, entry_cert, upstream_ca, upstream_name='stat
 
 
 class StationUpstreamTests(unittest.TestCase):
+    def test_external_relay_accepts_broker_denial_and_follows_read_only_mcp_catalog(self):
+        requests = []
+
+        class Relay(Fixtures):
+            first_tools = ['list_devices', 'read_terminal', 'list_logs']
+
+            def reply(self, status, payload=None, headers=None):
+                body = payload if isinstance(payload, bytes) else json.dumps(payload).encode('utf-8')
+                self.send_response(status)
+                self.send_header('Content-Type', 'text/plain' if isinstance(payload, bytes) else 'application/json')
+                self.send_header('Content-Length', str(len(body)))
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                if self.path != '/api/access':
+                    return super().do_GET()
+                if self.headers.get('Authorization') != 'Bearer ' + OWNER:
+                    return self.reply(401, {'code': 'unauthorized'}, {'WWW-Authenticate': 'Basic realm="decklab"'})
+                self.reply(200, {'public_origin': origin, 'share_host_allowed': True, 'open_access': False,
+                                 'mcp_enabled': True, 'mcp_url': '/mcp', 'version': '1.2.3'})
+
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                requests.append((self.path, request))
+                if self.path == '/api/update-install':
+                    return self.reply(403, b'403: Forbidden')
+                if self.headers.get('Authorization') != 'Bearer fixture-read':
+                    return self.reply(401, {'code': 'unauthorized'})
+                params = request.get('params', {})
+                if request['method'] == 'notifications/initialized':
+                    return self.reply(202, b'')
+                if request['method'] == 'initialize':
+                    result = {'protocolVersion': '2025-11-25'}
+                elif request['method'] == 'tools/list':
+                    if 'cursor' in params:
+                        result = {'tools': [{'name': name} for name in ('read_boot', 'read_archive_log')]}
+                    else:
+                        result = {'tools': [{'name': name} for name in self.first_tools], 'nextCursor': 'last-page'}
+                elif params.get('name') == 'send_input':
+                    return self.reply(403, b'403: Forbidden')
+                else:
+                    result = {'structuredContent': {'devices': [{'key': KEY, 'serial': SERIAL, 'alive': True}]}}
+                self.reply(200, {'jsonrpc': '2.0', 'id': request['id'], 'result': result})
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            cert, ca = local_certificate(base / 'entry', ['localhost'])
+            trust = base / 'ca.pem'
+            trust.write_text(ssl.DER_cert_to_PEM_cert(ca))
+            owner_file, device_file = base / 'owner.txt', base / 'device.txt'
+            owner_file.write_text(OWNER)
+            device_file.write_text('fixture-read')
+            with listening(Relay, cert) as endpoint:
+                endpoint.stream_done = threading.Event()
+                endpoint.stream_done.set()
+                origin = f'https://localhost:{endpoint.server_address[1]}'
+                result = subprocess.run([sys.executable, str(ROOT / 'tools/check_station_https.py'), origin,
+                    '--ca-file', str(trust), '--owner-token-file', str(owner_file), '--device-token-file',
+                    str(device_file), '--serial', SERIAL, '--read-only-relay'], check=True, capture_output=True,
+                    text=True, timeout=8)
+                receipt = json.loads(result.stdout)
+                self.assertTrue(receipt['relay_mcp_read_only'] and receipt['relay_mcp_input_denied'])
+                self.assertTrue(receipt['remote_install_denied'] and receipt['terminal_event'])
+                self.assertIn(('/api/update-install', {}), requests)
+                self.assertTrue(any(req.get('params') == {'cursor': 'last-page'} for _, req in requests))
+                self.assertEqual([req['params']['arguments'] for _, req in requests
+                                  if req.get('params', {}).get('name') == 'send_input'], [{}])
+                probe = StationProbe(origin, trust)
+                with self.assertRaises(ValueError):
+                    probe.access(OWNER)
+                with mock.patch.object(Relay, 'first_tools', ['list_devices', 'send_input']), \
+                        self.assertRaisesRegex(CheckError, 'outside the read-only catalog'):
+                    probe.scoped_board('fixture-read', SERIAL, read_only_relay=True)
+
     def test_external_fleet_origin_receives_no_owner_credential(self):
         requests = []
 

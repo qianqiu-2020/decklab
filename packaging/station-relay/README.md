@@ -27,7 +27,7 @@
 2. 从本目录用 Dockerfile 和组织批准的 Debian 基础镜像构建运行时，例如 `docker build --build-arg BASE_IMAGE="$APPROVED_DEBIAN_DIGEST" -t "$RELAY_IMAGE" .`。检查发行版的 Python 和 aiohttp 包，按组织的正常流程发布镜像，再将实际仓库 digest 写入私有 overlay。另选支持非 root、TLS 和 HTTP WebSocket 代理的 nginx 镜像，填入其 digest。
 3. 在项目根目录运行 `python3 tools/render_station_relay.py /private/station.json --output review`。核对六个 Kubernetes 对象的名称、目标域名、容器身份和证书引用。用既有的 `tools/check_station_ingress_host.py` 分别核对两个域名归属。通过 `kubectl --context "$CONTEXT" create --dry-run=server --validate=strict -f review/kubernetes.json` 校验准入。准入不能验证 DNS、镜像、证书或网络。
 4. 经授权后由组织网关管理员创建本工位专属资源，记录每个新对象的 UID。在工位单独安装 `relay.py`、`display_flow.py` 和发行版 Python 3/aiohttp，创建无设备权限的专用服务用户。使用 `station.env` 指定四个本机证书文件。Linux 可使用随附的 systemd 单元样例。连接器启动后只需向 `connector_host:443` 发起 WSS，网关通过已注册的站端通道取数。
-5. 从真实用户网络验证公开证书链、原网页和 MCP。用已有单板的短期凭证核对仅见该板，再用匿名、过期凭证、不同工位证书和错误 Host 检查拒绝。确认注册域名只接受已登记的客户端证书，用户域名无法注册连接。打开共享终端，验证 SSE 输出。在历史日志中打开已有分享链接，定位到对应行，再通过 MCP 读取该板的终端和归档。打开只读桌面，确认画面更新且鼠标键盘都不能下发。工位断开时应显示连接不可用，另一台工位与调度中心仍可访问。手机端需实测实际系统的证书信任。
+5. 从真实用户网络运行[工位 HTTPS 验收工具](../../docs/operations/station-https.md#从另一台电脑验收)并加 `--read-only-relay`，核对入口证书、单板 MCP、只读工具目录和终端 SSE。用匿名、过期凭证、不同工位证书和错误 Host 检查拒绝。确认注册域名只接受已登记的客户端证书，用户域名无法注册连接。在历史日志中打开已有分享链接，定位到对应行，再通过 MCP 读取该板的终端和归档。打开只读桌面，确认画面更新且鼠标键盘都不能下发。工位断开时应显示连接不可用，另一台工位与调度中心仍可访问。手机端需实测实际系统的证书信任。
 6. 转发进程与后端 nginx 不记录请求 URL、认证头和正文。两个 Ingress 都关闭此站点的访问日志。组织的现有错误日志、WAF、审计及其他中间层受独立配置控制。在启用带签名路径的分享链接前，用一次性测试凭证并包含上游离线的失败路径核对实际日志无完整签名或令牌。
 
 在构建机的本目录运行 `python3 -m unittest -v test_relay` 可复查连接权限、断线和原生凭据保护。渲染器回归从项目根目录运行 `python3 -m unittest discover -s tests -p test_render_station_relay.py`。
