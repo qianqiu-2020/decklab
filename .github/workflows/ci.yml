@@ -161,6 +161,8 @@ jobs:
           base_dir=$(mktemp -d)
           trap 'rm -rf "$base_dir"' EXIT
           installer="decklab-station_${WEB_BASE_VERSION}_amd64.deb"
+          test "$(gh release view "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
+            --jq '(.isDraft == false and .isPrerelease == false)')" = true
           gh release download "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$installer" --dir "$base_dir"
           sha256sum --check <<< "$WEB_BASE_SHA256  $base_dir/$installer"
           dpkg-deb --extract "$base_dir/$installer" "$base_dir/unpacked"
@@ -171,8 +173,29 @@ jobs:
             test -x "$base_dir/unpacked/usr/bin/decklab-web"
             args+=(--include-runtime)
           fi
+          component="build/web-earlier-station/decklab-web-assets_${version}_amd64.zip"
           python3 tools/build_web_assets.py --installation "$base_dir/unpacked/usr/lib/decklab" --version "$version" \
-            --output "build/web-earlier-station/decklab-web-assets_${version}_amd64.zip" "${args[@]}"
+            --output "$component" "${args[@]}"
+          python3 tools/verify_release.py "$component" --version "$version" --web-component linux \
+            --base-installation "$base_dir/unpacked/usr/lib/decklab" --public-source-commit "$GITHUB_SHA" \
+            | jq -e --arg version "$WEB_BASE_VERSION" 'select(.base.station_version == $version)'
+          archive="$PWD/$component"
+          cd "$base_dir/unpacked/usr/lib/decklab"
+          PYTHONPATH=. python3 -B - "$archive" "$version" "$base_dir/web-check" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          from decklab_core.control_server import ControlHandler
+          from decklab_core.web_assets import WebAssets
+
+          archive, version, scratch = sys.argv[1:]
+          archive = Path(archive)
+          binding = json.loads(archive.with_suffix('.json').read_text())
+          required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
+          WebAssets(Path.cwd(), scratch, os.getuid()).stage(archive, binding['sha256'], required, version)
+          PY
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
         with:

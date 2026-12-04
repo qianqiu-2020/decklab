@@ -456,10 +456,13 @@ def inspect_center(path, version):
     return item
 
 
-def inspect_web_assets(path, version, edition, platform='linux', *, station=None, source_digests=None):
+def inspect_web_assets(path, version, edition, platform='linux', *, station=None, source_digests=None,
+                       require_runtime=True):
     from decklab_core.control_server import ControlHandler
 
     required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
+    if station is not None and station['edition'] != edition:
+        raise ValueError('Web component base station belongs to a different release channel')
     item = release_file(path)
     if item['size'] > MAX_WEB_BYTES:
         raise ValueError('Web component is outside update limits')
@@ -469,7 +472,7 @@ def inspect_web_assets(path, version, edition, platform='linux', *, station=None
             raise ValueError('Web component does not match the release version')
         base = {name: manifest.get(name) for name in ('station_version', 'collector_build_id', 'agent_build_id')}
         validate_manifest(manifest, required, station if station is not None else dict(base, edition=edition), platform)
-        if station is not None and WEB_ENTRY not in manifest['files']:
+        if station is not None and require_runtime and WEB_ENTRY not in manifest['files']:
             raise ValueError('The required independent Web component must carry Web service code')
         for name, digest in manifest['files'].items():
             with bundle.open(name) as payload:
@@ -493,6 +496,17 @@ def inspect_web_assets(path, version, edition, platform='linux', *, station=None
                 or type(binding.get('runtime')) is not bool or binding != expected):
             raise ValueError('Web component metadata differs from the verified archive')
     return item
+
+
+def inspect_web_update(path, version, edition, platform, installation, *, source_digests=None):
+    station = compatibility(installation, platform)
+    if version_key(version) <= version_key(station['station_version']):
+        raise ValueError('An online Web component needs a version newer than its base station')
+    if path.name != component_name(platform + '-web-assets', version):
+        raise ValueError('Online Web component filename does not match its release')
+    archive = inspect_web_assets(path, version, edition, platform, station=station,
+                                 source_digests=source_digests, require_runtime=False)
+    return {'base': station, 'archive': archive, 'metadata': release_file(path.with_suffix('.json'))}
 
 
 def inspect_linux_web_assets(path, version, edition):
@@ -683,6 +697,10 @@ def main():
     mode.add_argument('--hermes-image', action='store_true', help='verify the shared offline Hermes image archive')
     mode.add_argument('--ubuntu-offline', action='store_true', help='verify a complete Jammy amd64 offline kit')
     mode.add_argument('--windows-offline', action='store_true', help='verify a complete Windows amd64 offline kit')
+    mode.add_argument('--web-component', choices=('linux', 'windows'),
+                      help='verify an online Web component for an earlier station')
+    parser.add_argument('--base-installation', type=Path, help='installation files from the verified base station')
+    parser.add_argument('--public-source-commit', help='reviewed local Git commit for the component source')
     parser.add_argument('--sha256', help='published SHA-256 for the Hermes image in the selected verification mode')
     parser.add_argument('--docker-sha256', help='approved Docker Desktop archive SHA-256 for a Windows offline kit')
     parser.add_argument('--wsl-sha256', help='approved WSL x64 MSI SHA-256 for a Windows offline kit')
@@ -701,6 +719,10 @@ def main():
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
+    if args.web_component and args.base_installation is None:
+        parser.error('--web-component requires --base-installation')
+    if not args.web_component and (args.base_installation or args.public_source_commit):
+        parser.error('--base-installation and --public-source-commit require --web-component')
     if args.sha256 and not (args.hermes_image or args.ubuntu_offline or args.windows_offline):
         parser.error('--sha256 requires Hermes or offline kit verification')
     if (args.hermes_image or args.windows_offline) and not args.sha256:
@@ -712,11 +734,24 @@ def main():
     if args.windows_terminal_manifest and (not args.require_go_terminal or args.linux_package):
         parser.error('--windows-terminal-manifest requires Windows release verification with --require-go-terminal')
     require_driver = args.require_modbus_driver or args.require_esphome_board_driver
-    if require_driver and (args.hermes_image or args.ubuntu_offline or args.windows_offline or args.linux_package):
+    if require_driver and (args.hermes_image or args.ubuntu_offline or args.windows_offline or args.linux_package
+                           or args.web_component):
         parser.error('independent driver requirements apply to the release directory')
-    if args.require_web_components and (args.hermes_image or args.ubuntu_offline or args.windows_offline or args.linux_package):
+    if args.require_web_components and (args.hermes_image or args.ubuntu_offline or args.windows_offline
+                                        or args.linux_package or args.web_component):
         parser.error('independent Web component requirements apply to the release directory')
     try:
+        if args.web_component:
+            if args.desktop_component or args.require_components or args.require_center or args.require_go_terminal:
+                parser.error('--web-component verifies only the online Web component')
+            source_digests = None
+            if args.public_source_commit:
+                from tools.check_release_editions import public_sources
+                _, source_digests, _ = public_sources(ROOT, args.public_source_commit)
+            result = inspect_web_update(args.directory, args.version, args.edition, args.web_component,
+                                        args.base_installation, source_digests=source_digests)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return
         if args.hermes_image:
             if (args.desktop_component or args.edition != 'community' or args.require_go_terminal
                     or args.require_components or args.require_center):

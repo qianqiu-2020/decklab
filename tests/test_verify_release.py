@@ -165,6 +165,41 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Web service code'):
             inspect_web_assets(archive, version, 'community', station=station)
 
+    def test_online_web_offer_checks_the_earlier_station_and_channel(self):
+        from decklab_core.control_server import ControlHandler
+        from decklab_core.updates import component_name
+        from tools.build_web_assets import build
+        from tools.verify_release import inspect_web_update
+
+        base = self.root / 'station'
+        base.mkdir()
+        (base / '_internal').mkdir()
+        (base / 'installation.json').write_text('{"version":"1.19.119"}', encoding='ascii')
+        (base / 'package-version.txt').write_text('1.19.119', encoding='ascii')
+        for name in ('release-edition.txt', '_internal/release-edition.txt'):
+            (base / name).write_text('internal', encoding='ascii')
+        (base / '.collector-build-id').write_text('1' * 64, encoding='ascii')
+        (base / '.agent-build-id').write_text('2' * 64, encoding='ascii')
+        (base / 'decklab.exe').write_bytes(b'verified station host')
+        (self.root / 'index.html').write_text('browser', encoding='ascii')
+        version = '1.19.120'
+        for platform in ('linux', 'windows'):
+            with self.subTest(platform=platform), patch.object(ControlHandler, 'allowed_static', ()):
+                archive = self.root / component_name(platform + '-web-assets', version)
+                metadata = archive.with_suffix('.json')
+                build(self.root, base, version, archive, {'index.html'}, metadata_output=metadata, platform=platform)
+                source = {'index.html': hashlib.sha256(b'browser').hexdigest()}
+                result = inspect_web_update(archive, version, 'internal', platform, base, source_digests=source)
+                self.assertEqual(result['base']['station_version'], '1.19.119')
+                self.assertEqual(result['metadata']['name'], metadata.name)
+                with self.assertRaisesRegex(ValueError, 'different release channel'):
+                    inspect_web_update(archive, version, 'community', platform, base, source_digests=source)
+                with self.assertRaisesRegex(ValueError, 'newer than its base'):
+                    inspect_web_update(archive, '1.19.119', 'internal', platform, base, source_digests=source)
+                metadata.unlink()
+                with self.assertRaisesRegex(ValueError, 'compatibility metadata'):
+                    inspect_web_update(archive, version, 'internal', platform, base, source_digests=source)
+
     def test_aliases_must_match_and_installer_receipt_is_bound_to_exact_file(self):
         self.fixture()
         (self.root / 'decklab_latest_amd64.deb').write_bytes(b'different deb')
