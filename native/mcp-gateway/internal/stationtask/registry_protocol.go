@@ -1094,7 +1094,7 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 	frame, err := json.Marshal(packet)
 	if err != nil || len(frame)+1 > MaxReceiptBytes {
 		if reply.Changed != nil || reply.Replayed != nil || reply.boardLeaseReply != nil || reply.Identity != nil ||
-			reply.CaseLibrary != nil && reply.CaseLibrary.Saved ||
+			reply.CaseLibrary != nil && reply.CaseLibrary.Mutation ||
 			reply.Artifact != nil && reply.Artifact.Mutation ||
 			reply.FlashObservation != nil && reply.FlashObservation.Seen != nil ||
 			reply.FlashProbe != nil && reply.FlashProbe.Changed != nil ||

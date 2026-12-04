@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestStationRegistryShellCaseLibraryKeepsTheSavedRevision(t *testing.T) {
+func TestStationRegistryShellCaseLibraryRequiresTheSavedRevision(t *testing.T) {
 	ctx := t.Context()
 	conn, _ := desktopFixture(t)
 	const legacyID = "shell-1234567890abcdef12345678"
@@ -70,5 +70,29 @@ func TestStationRegistryShellCaseLibraryKeepsTheSavedRevision(t *testing.T) {
 	}
 	update["commands"], update["revision"] = []map[string]any{{"command": "exit", "expected": nil}}, 4
 	request("save", update, 400)
+
+	const history = `{"case":"` + legacyID + `","case_revision":4,"exit_code":0}`
+	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks (id,kind,state,result) VALUES ('fixture-task','board-test','completed',?)", history); err != nil {
+		t.Fatal(err)
+	}
+	request("delete", map[string]any{"id": "rtc-wake", "revision": 4}, 400)
+	request("delete", map[string]any{"id": legacyID}, 400)
+	request("delete", map[string]any{"id": legacyID, "revision": 4, "name": "Updated"}, 400)
+	request("delete", map[string]any{"id": legacyID, "revision": 3}, 409)
 	request("lookup", map[string]any{"id": legacyID, "revision": 4}, 200)
+	deletion := map[string]any{"id": legacyID, "revision": 4}
+	removed := request("delete", deletion, 200)
+	if removed == nil || removed.Deleted == nil || *removed.Deleted != (shellCaseVersion{ID: legacyID, Revision: 4}) {
+		t.Fatalf("wrong deletion receipt: %+v", removed)
+	}
+	request("delete", deletion, 409)
+	request("lookup", deletion, 409)
+	remaining := request("list", nil, 200)
+	if remaining == nil || remaining.Cases == nil || len(*remaining.Cases) != 1 || (*remaining.Cases)[0].ID != created.Case.ID {
+		t.Fatalf("wrong remaining cases: %+v", remaining)
+	}
+	var storedHistory string
+	if err := conn.QueryRowContext(ctx, "SELECT result FROM tasks WHERE id='fixture-task'").Scan(&storedHistory); err != nil || storedHistory != history {
+		t.Fatalf("deletion changed the saved result: %s, %v", storedHistory, err)
+	}
 }

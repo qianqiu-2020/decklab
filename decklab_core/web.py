@@ -813,18 +813,22 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
             except TaskError as error:
                 return self._json(error.status, {'ok': False, 'error': str(error)})
         if route == '/api/board-test-cases':
-            from .board_cases import save_case
+            from .board_cases import delete_case, save_case
             if self.headers.get('X-DeckLab-Actor', 'web') != 'web':
                 return self._json(403, {'error': '用例库仅限主访问身份'})
+            removing = payload.get('action') == 'delete'
             try:
                 owner = getattr(getattr(self.manager, 'tasks', None), 'registry_owner', None)
+                if removing:
+                    return self._json(200, {'deleted': delete_case(self.manager.store, payload, registry_owner=owner)})
                 return self._json(200, {'case': save_case(self.manager.store, payload, registry_owner=owner)})
             except RegistryOutcomeUnknown:
-                return self._json(503, {'error': '无法确认用例是否保存，请重新打开用例库核对'})
+                return self._json(503, {'error': '无法确认用例是否删除，请重新打开用例库核对' if removing
+                                                else '无法确认用例是否保存，请重新打开用例库核对'})
             except (TaskError, UnicodeError) as error:
                 return self._json(getattr(error, 'status', 400), {'error': str(error)})
             except sqlite3.Error:
-                return self._json(503, {'error': '保存用例失败'})
+                return self._json(503, {'error': '删除用例失败' if removing else '保存用例失败'})
         if route in ('/api/device-preferences', '/api/probe-settings') and (
                 self.headers.get('X-DeckLab-Actor', 'web') != 'web' or payload.get('actor', 'web') != 'web'):
             return self._json(403, {'error': '设备偏好仅限主访问身份'})

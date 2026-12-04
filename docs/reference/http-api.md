@@ -148,6 +148,9 @@ accepts `{name, commands, timeout}` to create a Shell case. A command entry is
 clients can still send a single `script` instead of `commands`. Include its `id` and
 `revision` to edit it. The total input is limited to 8 KiB, with a per-round timeout
 of 1–180 seconds. A stale revision returns 409. Both routes require owner access.
+To remove a saved Shell case, POST `{action:"delete", id, revision}` to the same
+route. The response gives the removed ID and revision under `deleted`. A missing
+case or changed revision returns 409. Built-in cases and past task records are preserved.
 Start a saved case through `/api/task-start` using `kind:"board-test"`, the
 case ID in `case`, and its revision in `case_revision`.
 

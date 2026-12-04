@@ -554,7 +554,8 @@ class NativeRegistryOwner:
                 if operation == 'board-case-library' and status in (400, 409, 413):
                     detail = reply.get('detail')
                     if detail in ('无法识别用例字段', '请选择要编辑的 Shell 用例', '用例已更新，请重新打开后编辑',
-                                  '用例已更新，重新选择后再运行', '用例库过大'):
+                                  '用例已更新，重新选择后再运行', '用例库过大',
+                                  '用例已更新或移除，请刷新用例库'):
                         raise TaskError(detail, status)
                 if ((operation == 'accept-board' and params.get('case_run') is not None)
                         or (operation == 'board-state' and params.get('shell_case'))) and status in (400, 409, 413):
@@ -789,10 +790,17 @@ class NativeRegistryOwner:
 
     def board_case_library(self, action, **params):
         self._require_board_runtime()
-        mutation = action == 'save'
+        mutation = action in ('save', 'delete')
 
         def consume(reply):
             result = reply.get('board_case_library')
+            if action == 'delete':
+                deleted = result.get('deleted') if isinstance(result, dict) else None
+                if (isinstance(deleted, dict) and type(deleted.get('revision')) is int
+                        and deleted == {'id': params['id'], 'revision': params['revision']}):
+                    return deleted
+                self._abort()
+                raise RegistryOutcomeUnknown(None, 'board-case-library')
             if isinstance(result, dict):
                 if action == 'list' and isinstance(result.get('cases'), list):
                     return result['cases']

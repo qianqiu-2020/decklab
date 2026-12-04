@@ -189,6 +189,21 @@ def save_case(store, payload, *, registry_owner=None):
     return saved_case(dict(id=case_id, name=name, script=script, timeout=timeout, revision=revision, commands=document))
 
 
+def delete_case(store, payload, *, registry_owner=None):
+    case_id, revision = payload.get('id'), payload.get('revision')
+    if (set(payload) != {'action', 'id', 'revision'} or payload['action'] != 'delete'
+            or not isinstance(case_id, str) or not CUSTOM_CASE.fullmatch(case_id)
+            or type(revision) is not int or not 1 <= revision < (1 << 63)):
+        raise TaskError('请选择要删除的 Shell 用例及其版本')
+    if registry_owner is not None:
+        return registry_owner.board_case_library('delete', id=case_id, revision=revision)
+    with store.lock, store.db:
+        deleted = store.db.execute('DELETE FROM board_test_cases WHERE id=? AND revision=?', (case_id, revision))
+        if deleted.rowcount != 1:
+            raise TaskError('用例已更新或移除，请刷新用例库', 409)
+    return {'id': case_id, 'revision': revision}
+
+
 def config(document):
     if not isinstance(document, dict):
         raise ValueError('board_tests must map board serials to test configuration')

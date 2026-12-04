@@ -83,6 +83,32 @@ def protected_connection():
 
 
 class ConnectionAccessTests(unittest.TestCase):
+    def test_only_owner_can_delete_the_checked_shell_case_revision(self):
+        route = '/api/board-test-cases'
+        with protected_connection() as fixture:
+            def request(payload=None, token=None):
+                return api_request(fixture.url, route, token or fixture.owner_token, payload)
+
+            draft = {'name': 'Temporary CI check', 'script': 'true', 'timeout': 5}
+            status, saved = request(draft)
+            self.assertEqual(status, 200)
+            case = saved['case']['id']
+            status, edited = request(dict(draft, id=case, revision=1))
+            self.assertEqual(status, 200)
+            self.assertEqual(edited['case']['revision'], 2)
+            deletion = {'action': 'delete', 'id': case, 'revision': 1}
+            self.assertEqual(request(deletion)[0], 409)
+            self.assertEqual(request(dict(deletion, id='rtc-wake'))[0], 400)
+            current = dict(deletion, revision=2)
+            self.assertEqual(request(current, fixture.token)[0], 403)
+            self.assertIn(edited['case'], request()[1]['cases'])
+            self.assertEqual(request(current), (200, {'deleted': {'id': case, 'revision': 2}}))
+            self.assertEqual(request(current)[0], 409)
+            status, remaining = request()
+            self.assertEqual(status, 200)
+            self.assertNotIn(case, {row['id'] for row in remaining['cases']})
+            self.assertIn('rtc-wake', {row['id'] for row in remaining['cases']})
+
     def test_windows_installer_requires_same_origin_local_owner_and_version_only(self):
         with protected_connection() as fixture:
             launch = fixture.control.open_update_installer = mock.Mock()

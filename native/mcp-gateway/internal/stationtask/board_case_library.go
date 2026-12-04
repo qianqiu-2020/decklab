@@ -36,10 +36,16 @@ type shellBoardCase struct {
 	Commands json.RawMessage `json:"commands"`
 }
 
+type shellCaseVersion struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+}
+
 type boardCaseLibraryReply struct {
-	Cases *[]shellBoardCase `json:"cases,omitempty"`
-	Case  *shellBoardCase   `json:"case,omitempty"`
-	Saved bool              `json:"-"`
+	Cases    *[]shellBoardCase `json:"cases,omitempty"`
+	Case     *shellBoardCase   `json:"case,omitempty"`
+	Deleted  *shellCaseVersion `json:"deleted,omitempty"`
+	Mutation bool              `json:"-"`
 }
 
 const shellCaseColumns = "id,name,script,timeout,revision,commands"
@@ -144,7 +150,22 @@ func saveShellBoardCase(ctx context.Context, conn *sql.Conn, req boardCaseLibrar
 			}
 		}
 	}
-	return boardCaseLibraryReply{Case: item, Saved: err == nil}, err
+	return boardCaseLibraryReply{Case: item, Mutation: err == nil}, err
+}
+
+func deleteShellBoardCase(ctx context.Context, conn *sql.Conn, version shellCaseVersion) (boardCaseLibraryReply, error) {
+	result, err := conn.ExecContext(ctx, "DELETE FROM board_test_cases WHERE id=? AND revision=?", version.ID, version.Revision)
+	if err != nil {
+		return boardCaseLibraryReply{}, err
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return boardCaseLibraryReply{}, err
+	}
+	if deleted != 1 {
+		return boardCaseLibraryReply{}, &QueueFailure{409, "用例已更新或移除，请刷新用例库"}
+	}
+	return boardCaseLibraryReply{Deleted: &version, Mutation: true}, nil
 }
 
 func handleBoardCaseLibrary(ctx context.Context, conn *sql.Conn, req boardCaseLibraryRequest) (boardCaseLibraryReply, error) {
@@ -155,6 +176,8 @@ func handleBoardCaseLibrary(ctx context.Context, conn *sql.Conn, req boardCaseLi
 		switch {
 		case req.Action == "list" && req.ID == nil && req.Revision == nil:
 			return listShellBoardCases(ctx, conn)
+		case req.Action == "delete" && shellCaseRevision(req):
+			return deleteShellBoardCase(ctx, conn, shellCaseVersion{ID: *req.ID, Revision: *req.Revision})
 		case req.Action == "lookup" && shellCaseRevision(req):
 			var item shellBoardCase
 			err := item.scan(conn.QueryRowContext(ctx,

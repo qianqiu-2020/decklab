@@ -67,6 +67,26 @@ class NativeRegistryOwnerTests(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items() if not key.startswith(('DECKLAB_', 'SERIALD_'))}
         self.env['DECKLAB_BASE'] = str(self.base)
 
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_shell_case_cleanup_through_the_native_owner(self):
+        from decklab_core.board_cases import delete_case, library, save_case
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.tasks import TaskError
+
+        with patch.dict(os.environ, dict(self.env, DECKLAB_REGISTRY_OWNER='go'), clear=True):
+            with station_lock(self.base) as guard, station_registry(guard, gateway=self.native) as (store, owner):
+                owner.claim_task_runtime()
+                draft = {'name': 'Temporary CI check', 'script': 'true', 'timeout': 5}
+                first = save_case(store, draft, registry_owner=owner)
+                case_id = first['id']
+                current = save_case(store, dict(draft, id=case_id, revision=1), registry_owner=owner)
+                deletion = {'action': 'delete', 'id': case_id, 'revision': current['revision']}
+                with self.assertRaises(TaskError) as stale:
+                    delete_case(store, dict(deletion, revision=1), registry_owner=owner)
+                self.assertEqual(stale.exception.status, 409)
+                self.assertEqual(delete_case(store, deletion, registry_owner=owner), {'id': case_id, 'revision': 2})
+                self.assertNotIn(case_id, {item['id'] for item in library(store, registry_owner=owner)['cases']})
+
     @contextmanager
     def native_owner(self, expected):
         with subprocess.Popen([str(self.native), 'station-registry-owner', str(self.base)],
