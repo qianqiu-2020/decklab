@@ -38,6 +38,10 @@ CHANNELS = frozenset(('serial', 'ssh', 'adb'))
 MAX_OFFSET = (1 << 63) - 1
 
 
+def uncertain_collector_response(error):
+    return error.status >= 500 or error.status == 408
+
+
 def resource_id(row):
     management = row.get('management') or {}
     if management.get('provider') == 'redfish':
@@ -269,8 +273,8 @@ class StationExecutor:
         try:
             owner = self.read_owner(target, actor)
         except FleetError as error:
-            if (replay and kind == 'terminal-open' and cmd.get('valid_until', 0) > time.time()
-                    and (error.status >= 500 or error.status == 408)):
+            if (replay and kind in ('terminal-open', 'renew') and cmd.get('valid_until', 0) > time.time()
+                    and uncertain_collector_response(error)):
                 return None
             raise
 
@@ -307,12 +311,7 @@ class StationExecutor:
         if saved['state'] == 'uncertain' and kind not in ('task-get', 'terminal-read', 'terminal-close'):
             raise FleetError('上次操作尚未核实，请查看原任务或终端', 409, 'lease-recovery')
         if kind == 'renew':
-            if type(args.get('ttl')) is not int or not 30 <= args['ttl'] <= 3600:
-                raise FleetError('无效的租约时长')
-            if replay:
-                raise FleetError('原续租回执未确认，请核对工位', 409, 'lease-recovery')
-            reply = self.request('/api/input-renew', actor, body={**target, 'ttl': args['ttl'], 'execution_lease': proof})
-            return {'expires': (reply.get('input_owner') or {}).get('expires')}
+            return self.renew(cmd, args.get('ttl'), actor, target, proof, owner, replay)
         target['connection_id'] = binding
         write = {**target, 'execution_lease': proof}
         grants = json.loads(saved['capabilities'])
@@ -393,6 +392,44 @@ class StationExecutor:
             self.db.execute('DELETE FROM terminals WHERE allocation=? AND sid=?', (aid, sid))
         return {'closed': True}
 
+    def renew(self, cmd, ttl, actor, target, proof, owner, replay):
+        if type(ttl) is not int or not 30 <= ttl <= 3600:
+            raise FleetError('无效的租约时长')
+        request_id = cmd['command_id']
+        if not replay:
+            before = self.renewal_expiry(owner, actor, target, proof)
+            with self.db:
+                self.db.execute('UPDATE commands SET lease_expires_before=? WHERE id=?', (before, request_id))
+            try:
+                reply = self.request('/api/input-renew', actor, body={**target, 'ttl': ttl, 'execution_lease': proof})
+                return {'expires': self.renewal_expiry(reply.get('input_owner'), actor, target, proof)}
+            except FleetError as error:
+                if not uncertain_collector_response(error):
+                    raise
+        else:
+            # A fleet command holds the only local renewal proof for this lease.
+            # Sync is serialized across Web processes. Observe its result after
+            # a lost reply without giving the original lease another extension.
+            before = self.db.execute('SELECT lease_expires_before FROM commands WHERE id=?', (request_id,)).fetchone()[0]
+            if before is not None:
+                expires = self.renewal_expiry(owner, actor, target, proof)
+                if expires != before:
+                    return {'expires': expires}
+        if before is not None and cmd.get('valid_until', 0) > time.time():
+            return None
+        raise FleetError('原续租回执未确认，请核对工位', 409, 'lease-recovery')
+
+    @staticmethod
+    def renewal_expiry(owner, actor, target, proof):
+        expires = owner.get('expires') if isinstance(owner, dict) else None
+        now = time.time()
+        if (type(expires) not in (int, float) or not now < expires <= now + 3601
+                or owner.get('serial') != target['serial'] or owner.get('state') != 'active'
+                or owner.get('actor') != actor or owner.get('id') != proof['id']
+                or owner.get('generation') != proof['generation']):
+            raise FleetError('续租回执与原占用不符', 502)
+        return expires
+
     def open_terminal(self, cmd, channel, actor, target, replay):
         request_id = cmd['command_id']
         kind = channel + '-connect'
@@ -404,7 +441,7 @@ class StationExecutor:
             else:
                 reply = self.request('/api/task-start', actor, body={**target, 'kind': kind, 'request_id': request_id})
         except FleetError as error:
-            if error.status >= 500 or error.status == 408 or (replay and error.status == 404):
+            if uncertain_collector_response(error) or (replay and error.status == 404):
                 if deadline > time.time():
                     return None
                 raise FleetError('原终端创建回执未确认', 502) from None

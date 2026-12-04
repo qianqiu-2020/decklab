@@ -89,7 +89,7 @@ class FleetNode:
                     state TEXT NOT NULL, capabilities TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, signature TEXT NOT NULL,
                     allocation TEXT NOT NULL, kind TEXT NOT NULL, receipt TEXT, pending INTEGER NOT NULL DEFAULT 1,
-                    acknowledged INTEGER NOT NULL DEFAULT 0);
+                    acknowledged INTEGER NOT NULL DEFAULT 0, lease_expires_before REAL);
                 CREATE TABLE IF NOT EXISTS terminals(allocation TEXT NOT NULL, sid TEXT NOT NULL,
                     channel TEXT NOT NULL, start_offset INTEGER, PRIMARY KEY(allocation,sid));
                 CREATE TABLE IF NOT EXISTS jobs(allocation TEXT NOT NULL, task_id TEXT NOT NULL,
@@ -100,8 +100,11 @@ class FleetNode:
             """)
             if 'start_offset' not in {column['name'] for column in db.execute('PRAGMA table_info(terminals)')}:
                 db.execute('ALTER TABLE terminals ADD COLUMN start_offset INTEGER')
-            if 'acknowledged' not in {column['name'] for column in db.execute('PRAGMA table_info(commands)')}:
+            command_columns = {column['name'] for column in db.execute('PRAGMA table_info(commands)')}
+            if 'acknowledged' not in command_columns:
                 db.execute('ALTER TABLE commands ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0')
+            if 'lease_expires_before' not in command_columns:
+                db.execute('ALTER TABLE commands ADD COLUMN lease_expires_before REAL')
             db.execute('CREATE INDEX IF NOT EXISTS commands_expiring ON commands(acknowledged) WHERE acknowledged>0')
             self._db = db
         return self._db

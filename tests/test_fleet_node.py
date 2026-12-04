@@ -527,6 +527,47 @@ class FleetNodeTests(unittest.TestCase):
         self.assertEqual(self.send(cmd)['result']['code'], 'not-issued')
         self.assertEqual(self.collector.calls.count(('/api/input-claim', 'POST')), 0)
 
+    def test_renewal_recovers_the_observed_expiry_without_a_second_post(self):
+        self.register()
+        self.assertEqual(self.send(self.claim())['status'], 'ok')
+        before = ownership_for(self.manager).current(self.sn)['expires']
+        renew = self.cmd('renew', {'ttl': 180})
+        renew['valid_until'] = int(before)
+        self.collector.lose_after = '/api/input-renew'
+        self.assertIsNone(self.send(renew))
+        observed = ownership_for(self.manager).current(self.sn)['expires']
+        self.assertGreater(observed, before)
+        # The same outbox survives a Web restart while the collector holds the lease.
+        self.executor = StationExecutor(self.node._db, self.collector.connection, self.node._lock)
+        self.collector.lose_after = '/api/input-owner'
+        self.assertIsNone(self.send(renew))
+        reply = self.send(renew)
+        self.assertEqual((reply['status'], reply['result']['expires']), ('ok', observed))
+        self.assertEqual(self.send(renew), reply)
+        self.assertEqual(self.collector.calls.count(('/api/input-renew', 'POST')), 1)
+        self.assertEqual(ownership_for(self.manager).current(self.sn)['expires'], observed)
+        self.assertEqual(self.send(self.cmd('release'))['status'], 'ok')
+
+    def test_renewal_with_no_observed_change_expires_without_retrying(self):
+        self.register()
+        self.assertEqual(self.send(self.claim())['status'], 'ok')
+        renew = self.cmd('renew', {'ttl': 180})
+        renew['valid_until'] = int(time.time()) + 5
+        request = self.executor.request
+
+        def disconnect(path, *args, **kwargs):
+            if path == '/api/input-renew':
+                raise FleetError('request connection lost before delivery', 502)
+            return request(path, *args, **kwargs)
+
+        with mock.patch.object(self.executor, 'request', side_effect=disconnect) as delivery:
+            self.assertIsNone(self.send(renew))
+            self.assertIsNone(self.send(renew))
+            with mock.patch('decklab_core.fleet_node_execution.time.time', return_value=renew['valid_until']):
+                reply = self.send(renew)
+            self.assertEqual((reply['status'], reply['result']['code']), ('unknown', 'lease-recovery'))
+            self.assertEqual(sum(call.args[0] == '/api/input-renew' for call in delivery.call_args_list), 1)
+
     def test_delayed_minimum_lease_expires_at_original_deadline(self):
         self.register()
         claim = self.claim()
