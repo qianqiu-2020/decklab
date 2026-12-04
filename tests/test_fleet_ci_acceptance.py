@@ -1,4 +1,5 @@
 from contextlib import ExitStack, contextmanager
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -9,6 +10,7 @@ import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from decklab_core import web
 from decklab_core.board_cases import save_case
@@ -21,7 +23,7 @@ from decklab_core.httpd import BoundedThreadingTCPServer
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_fleet.store import FleetStore
-from tools.fleet_ci_acceptance import CheckError, Client, Pipeline, until
+from tools.fleet_ci_acceptance import CheckError, Client, Pipeline, RejectedOperation, until
 from tools.test_fleet_station import center
 
 
@@ -30,8 +32,22 @@ MODEL = 'Fixture board running a saved case'
 
 
 @contextmanager
-def serving_collector(manager):
-    with BoundedThreadingTCPServer(('127.0.0.1', 0), web.Handler) as collector:
+def serving_collector(manager, interrupted):
+    class Handler(web.Handler):
+        def _json(self, code, payload):
+            path = urlsplit(self.path)
+            args = parse_qs(path.query)
+            observes_task = path.path == '/api/task' and 'id' in args
+            observes_serial = path.path == '/api/session' and bool(payload.get('data_b64'))
+            if (self.command == 'GET' and code == 200 and (observes_task or observes_serial)
+                    and path.path not in interrupted):
+                interrupted[path.path] = payload
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+                return
+            super()._json(code, payload)
+
+    with BoundedThreadingTCPServer(('127.0.0.1', 0), Handler) as collector:
         collector.manager = manager
         worker = threading.Thread(target=collector.serve_forever, daemon=True)
         worker.start()
@@ -95,6 +111,20 @@ def center_with_interrupted_replies(port, lose, *, tls=None):
 
 
 class CICaseTests(unittest.TestCase):
+    def test_only_unavailable_failed_reads_receive_fresh_keys_within_retry_budget(self):
+        report = {}
+        pipeline = Pipeline(None, None, report, None)
+        for status, code, count in [('failed', 'collector-read-unavailable', 5), ('unknown', 'stale-lease', 1),
+                                    ('failed', 'handle-not-in-allocation', 1)]:
+            with self.subTest(status=status, code=code), patch('tools.fleet_ci_acceptance.time.sleep'), \
+                    patch.object(pipeline, 'operation', side_effect=RejectedOperation('read_terminal', status, code)) as call:
+                with self.assertRaises(RejectedOperation):
+                    pipeline.observe('read_terminal', 'serial-live', session_id='serial', offset=15)
+                self.assertEqual(call.call_count, count)
+                self.assertEqual([invocation.args[1] for invocation in call.call_args_list],
+                                 ['serial-live'] + [f'serial-live-retry-{n}' for n in range(1, count)])
+                self.assertTrue(all(invocation.kwargs['offset'] == 15 for invocation in call.call_args_list))
+
     def test_center_ci_runs_a_saved_case_under_the_original_lease_and_observes_its_serial(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             base = Path(directory)
@@ -120,7 +150,8 @@ class CICaseTests(unittest.TestCase):
             token = registry.project_token('ci')
             center_port = stack.enter_context(center(target))
             origin = 'http://127.0.0.1:%d' % center_port
-            connection = stack.enter_context(serving_collector(manager))
+            interrupted = {}
+            connection = stack.enter_context(serving_collector(manager, interrupted))
             station = FleetNode(base / 'board-station', connection, interval=0.05)
             peer = FleetNode(base / 'private-station', connection, interval=0.05)
             stack.callback(station.close)
@@ -170,8 +201,12 @@ class CICaseTests(unittest.TestCase):
                                       connection=device.connection_id, model=MODEL, case=case['id'], revision=1,
                                       run_id='fixture-pipeline-1', timeout=5)
             report = {}
+            reobserved_leases = []
 
             def checkpoint(current):
+                if current.get('observation_retries', 0) > len(reobserved_leases):
+                    lease = direct.tool('get_allocation', allocation_id=current['allocation_id'])['allocation']
+                    reobserved_leases.append((lease['id'], lease['state'], lease['expires']))
                 if current.get('live_serial_bytes', 0) > 0:
                     observed.set()
 
@@ -182,8 +217,17 @@ class CICaseTests(unittest.TestCase):
             self.assertEqual(executed, [(case['script'], 'fleet/ci/' + report['allocation_id'], 423)])
             self.assertEqual(report['task_outcome'], 'observed')
             self.assertEqual(report['serial_marker'], 'matched')
-            self.assertGreater(report['serial_bytes'], 0)
-            self.assertGreater(report['live_serial_bytes'], 0)
+            self.assertEqual(report['observation_retries'], 2)
+            self.assertEqual(len(reobserved_leases), 2)
+            self.assertEqual(reobserved_leases[0], reobserved_leases[1])
+            self.assertEqual(reobserved_leases[0][:2], (report['allocation_id'], 'active'))
+            self.assertEqual(set(interrupted), {'/api/task', '/api/session'})
+            self.assertEqual(interrupted['/api/task']['task']['id'], report['task_id'])
+            prefix = f'DECKLAB-CASE {report["task_id"]} 1 ISSUED\n'.encode()
+            complete = prefix + f'DECKLAB-CASE {report["task_id"]} 1 RESULT {{"status":"passed"}}\n'.encode()
+            self.assertEqual(report['live_serial_bytes'], len(prefix))
+            self.assertEqual(report['serial_bytes'], len(complete))
+            self.assertEqual(report['serial_sha256'], hashlib.sha256(complete).hexdigest())
             self.assertTrue(report['released'])
             self.assertEqual(len(direct.tool('list_allocations')['allocations']), 1)
             self.assertEqual(direct.tool('get_allocation', allocation_id=report['allocation_id'])['allocation']['state'],
@@ -198,6 +242,17 @@ class CICaseTests(unittest.TestCase):
                     key = 'allocation' if name == 'request_allocation' else 'command'
                     self.assertEqual(first[2][key]['id'], repeated[2][key]['id'])
             self.assertEqual(report['transport_retries'], sum(1 for name, _ in exchanges if name in lose))
+            for tool, key in [('get_task', 'case-status-0'), ('read_terminal', 'serial-live-0')]:
+                key = options.run_id + '-' + key
+                original, _, first = exchanges[tool, key][0]
+                replay, _, second = exchanges[tool, key + '-retry-1'][0]
+                args = json.loads(original)['params']['arguments']
+                self.assertEqual(json.loads(replay)['params']['arguments'],
+                                 {**args, 'request_id': key + '-retry-1'})
+                self.assertNotEqual(first['command']['id'], second['command']['id'])
+                old = direct.tool('get_operation', allocation_id=report['allocation_id'],
+                                  command_id=first['command']['id'])['command']
+                self.assertEqual((old['status'], old['result']['code']), ('failed', 'collector-read-unavailable'))
             self.assertIsNone(ownership_for(manager).current(SERIAL))
             self.assertEqual(manager.tasks.store.get(report['task_id'])['actor'], executed[0][1])
             revision = station.snapshot()['revision']

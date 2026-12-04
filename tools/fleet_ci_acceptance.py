@@ -33,8 +33,8 @@ class CenterUnavailable(CheckError):
 
 
 class RejectedOperation(CheckError):
-    def __init__(self, tool, status):
-        self.status = status
+    def __init__(self, tool, status, code=None):
+        self.status, self.code = status, code
         super().__init__(f'{tool} ended with status {status}')
 
 
@@ -142,9 +142,11 @@ class Pipeline:
         self.serial_digest = hashlib.sha256()
         self.live_serial_bytes = 0
         self.serial_marker = False
+        self.observation_retries = 0
 
     def record(self, **values):
-        self.report.update(transport_retries=self.client.transport_retries, **values)
+        self.report.update(transport_retries=self.client.transport_retries,
+                           observation_retries=self.observation_retries, **values)
         self.checkpoint(self.report)
 
     def preflight(self):
@@ -182,11 +184,27 @@ class Pipeline:
                         lambda row: row['status'] not in ('queued', 'sent'), name, timeout, self.interval)
         require(command['id'] == command_id, 'Center returned a mismatched operation receipt')
         if command['status'] != 'ok':
-            raise RejectedOperation(name, command['status'])
+            raise RejectedOperation(name, command['status'], (command.get('result') or {}).get('code'))
         return command['result']
 
+    def observe(self, name, key, **parameters):
+        end = time.monotonic() + 30
+        for attempt, delay in enumerate(RETRY_DELAYS):
+            if delay:
+                time.sleep(delay)
+                self.observation_retries += 1
+            try:
+                # A failed mailbox entry is immutable. Use another read key
+                # while keeping the original task, session and cursor.
+                return self.operation(name, f'{key}-retry-{attempt}' if attempt else key,
+                                      timeout=end - time.monotonic(), **parameters)
+            except RejectedOperation as error:
+                if (attempt + 1 == len(RETRY_DELAYS) or time.monotonic() + RETRY_DELAYS[attempt + 1] >= end
+                        or error.status != 'failed' or error.code != 'collector-read-unavailable'):
+                    raise
+
     def read_serial(self, key, marker, *, running=False):
-        result = self.operation('read_terminal', key, session_id=self.session_id, offset=self.serial_offset)
+        result = self.observe('read_terminal', key, session_id=self.session_id, offset=self.serial_offset)
         data = base64.b64decode(result['data_b64'], validate=True)
         require(result['session_id'] == self.session_id and not result.get('gap')
                 and result['off'] == self.serial_offset + len(data), 'Serial cursor skipped output or changed session')
@@ -240,7 +258,7 @@ class Pipeline:
 
             def observe_task():
                 attempt = next(polls)
-                task = self.operation('get_task', f'case-status-{attempt}', task_id=task_id)
+                task = self.observe('get_task', f'case-status-{attempt}', task_id=task_id)
                 if task['state'] == 'running':
                     self.read_serial(f'serial-live-{attempt}', marker, running=True)
                 return task

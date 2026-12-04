@@ -239,11 +239,17 @@ class StationExecutor:
                     result.update(details_at_station=True, bytes=size)
             except FleetError as error:
                 status = 'failed'
-                if error.status >= 500 or error.status == 408 or error.code in ('stale-lease', 'lease-recovery'):
+                code = error.code or 'station-error'
+                if (kind in ('task-get', 'terminal-read') and uncertain_collector_response(error)
+                        and code not in ('stale-lease', 'lease-recovery')):
+                    # A lost read cannot leave a board action in doubt. Even
+                    # older centers keep the lease active on a failed read.
+                    code = 'collector-read-unavailable'
+                elif uncertain_collector_response(error) or error.code in ('stale-lease', 'lease-recovery'):
                     status = 'unknown'
                 elif error.status == 423 or error.code in ('input-owned', 'busy'):
                     status = 'busy'
-                result = {'error': str(error), 'code': error.code or 'station-error'}
+                result = {'error': str(error), 'code': code}
             receipt = {'command_id': command_id, 'status': status, 'result': result}
             with self.db:
                 self.db.execute('UPDATE commands SET receipt=? WHERE id=?', (json.dumps(receipt), command_id))
