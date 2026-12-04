@@ -243,7 +243,7 @@ def automatic_flashing(known=None, *, open_registry=None):
                 worker.start()
             fixture = SimpleNamespace(manager=manager, store=store, grants=grants,
                 executor=manager.flash_executor, token=Control.auth_token,
-                url='http://127.0.0.1:%d' % control.server_address[1])
+                url='http://127.0.0.1:%d' % control.server_address[1], control=control)
             try:
                 yield fixture
             finally:

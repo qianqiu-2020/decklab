@@ -23,6 +23,7 @@ SDK_IMPORT_ERROR = ''
 MCP_OWNER = ContextVar('decklab_mcp_owner', default=False)
 OWNER_TOOLS = frozenset({'set_log_alias', 'get_usb_diagnostics', 'draft_visual_case',
                          'save_visual_case', 'inspect_flash_disks'})
+FileChannel = Literal['serial', 'adb', 'ssh']
 
 
 def _sdk_server_class():
@@ -444,13 +445,15 @@ class Adapter:
     def hardware(self, device, token=None):
         return self.client(token, device).get('/api/hardware')
 
-    def tasks(self, device, offset=0, limit=20, token=None):
+    def tasks(self, device, offset=0, limit=20, token=None, category=''):
         bounded(offset, 0, 2 ** 31 - 1, 'offset')
         bounded(limit, 1, 50, 'limit')
         client = self.client(token, device or None)
         query = {'offset': offset, 'limit': limit}
         if client.serial:
             query['target_serial'] = client.serial
+        if category:
+            query['category'] = category
         return client.get('/api/tasks', **query)
 
     def task(self, device, task_id='', cancel=False, token=None, request_id=''):
@@ -462,6 +465,51 @@ class Adapter:
         if request_id:
             return client.task_by_request(request_id)
         return client.get('/api/task', id=task_id)
+
+    def create_file_artifact(self, device, connection_id, name, size, token=None):
+        client = self.file_client(device, connection_id, token)
+        return client.post('/api/artifact-create', name=name, size=size)
+
+    def file_client(self, device, connection_id, token):
+        if not connection_id:
+            raise ClientError('Use the selected connection_id from list_devices', status=409, code='connection-required')
+        return self.client(token, device, connection_id, writing=True)
+
+    @staticmethod
+    def check_file_channels(client, channels, parameters):
+        if all(channel == 'serial' for channel in channels):
+            return
+        contract = client.request('/api/capabilities').get('file_transfer')
+        if (not isinstance(contract, dict) or contract.get('automatic_fallback') is not False
+                or not isinstance(contract.get('channels'), list)
+                or not all(channel in contract['channels'] for channel in channels)
+                or any(contract.get(key) != value for key, value in parameters.items())):
+            raise ClientError('Station does not advertise the selected file transfer channels',
+                              code='unsupported-contract')
+
+    def transfer_file(self, device, connection_id, request_id, kind, path, channel,
+                      artifact_id='', overwrite=False, token=None):
+        client = self.file_client(device, connection_id, token)
+        self.check_file_channels(client, (channel,), {'channel_parameter': 'channel'})
+        parameters = dict(path=path, channel=channel, connection_id=client.connection_id)
+        if kind == 'file-upload':
+            parameters.update(artifact_id=artifact_id, overwrite=overwrite)
+        with self.writing(client):
+            return client.submit_task(kind, request_id, **parameters)
+
+    def copy_file(self, device, connection_id, path, channel, to_device, to_connection_id,
+                  to_path, to_channel, request_id, overwrite=False, token=None):
+        source = self.file_client(device, connection_id, token)
+        destination = self.file_client(to_device, to_connection_id, token)
+        if source.key == destination.key:
+            raise ClientError('Source and destination must be different devices')
+        self.check_file_channels(source, (channel, to_channel),
+                                 {'copy_channel_parameters': ['source_channel', 'destination_channel']})
+        with self.writing(source), self.writing(destination):
+            return source.submit_task('file-copy', request_id, path=path, source_channel=channel,
+                                      connection_id=source.connection_id, to_key=destination.key,
+                                      to_serial=destination.serial or '', to_connection_id=destination.connection_id,
+                                      to_path=to_path, destination_channel=to_channel, overwrite=overwrite)
 
     def flash_client(self, target, token=None, writing=False):
         if not isinstance(target, FlashTarget) or bool(target.device) == bool(target.target_id):
@@ -616,7 +664,8 @@ class Adapter:
         result = client.get('/api/artifact', id=artifact_id)
         from urllib.parse import urlencode
         if result['artifact']['direction'] == 'download' and result['artifact']['state'] == 'available':
-            result['download_url'] = client.url + '/api/artifact-download?' + urlencode({'id': artifact_id})
+            download_path = '/api/artifact-download?' + urlencode({'id': artifact_id})
+            result.update(download_path=download_path, download_url=client.url + download_path)
         return result
 
     def images(self, source='public', path='', refresh=False, device='', token=None):
@@ -969,14 +1018,48 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
         return call(ctx, adapter.hardware, device=device)
 
     @server.tool(annotations=read_only, structured_output=True)
-    def list_tasks(ctx: Context, device: str = '', offset: int = 0, limit: int = 20) -> dict[str, Any]:
-        """List tasks visible to this grant. Read existing tasks before retrying an uncertain task submission."""
-        return call(ctx, adapter.tasks, device=device, offset=offset, limit=limit)
+    def list_tasks(ctx: Context, device: str = '', offset: int = 0, limit: int = 20,
+                   category: Literal['', 'file-transfer'] = '') -> dict[str, Any]:
+        """List tasks visible to this grant. Use category=file-transfer for uploads, downloads and board copies. Read existing tasks before retrying an uncertain submission."""
+        return call(ctx, adapter.tasks, device=device, offset=offset, limit=limit, category=category)
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_task(ctx: Context, task_id: str = '', device: str = '', request_id: str = '') -> dict[str, Any]:
         """Read the original task by task_id OR this actor's request_id. Lifecycle state and physical outcome are independent; completed does not imply verification."""
         return call(ctx, adapter.task, device=device, task_id=task_id, request_id=request_id)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def create_file_artifact(device: str, connection_id: str, name: str, size: int, ctx: Context) -> dict[str, Any]:
+        """Stage an upload for the selected board. Use append_artifact and seal_artifact before upload_file. The name is metadata; the station provides no access to arbitrary local files."""
+        return call(ctx, adapter.create_file_artifact, device=device, connection_id=connection_id, name=name, size=size)
+
+    @server.tool(annotations=write, structured_output=True)
+    def upload_file(device: str, connection_id: str, path: str, artifact_id: str, request_id: str, ctx: Context,
+                    channel: FileChannel = 'serial', overwrite: bool = False,
+                    execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Send a sealed upload artifact to a board path using the selected channel. Poll get_task by task ID or the same request_id. A failed channel never switches to another."""
+        return call(ctx, adapter.transfer_file, device=device, connection_id=connection_id, request_id=request_id,
+                    kind='file-upload', path=path, channel=channel, artifact_id=artifact_id,
+                    overwrite=overwrite, execution_lease=execution_lease)
+
+    @server.tool(annotations=staging, structured_output=True)
+    def download_file(device: str, connection_id: str, path: str, request_id: str, ctx: Context,
+                      channel: FileChannel = 'serial',
+                      execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Stage a board file using the selected channel. Poll get_task for the verified artifact ID; use get_artifact to obtain its authenticated HTTP download path."""
+        return call(ctx, adapter.transfer_file, device=device, connection_id=connection_id, request_id=request_id,
+                    kind='file-download', path=path, channel=channel, execution_lease=execution_lease)
+
+    @server.tool(annotations=write, structured_output=True)
+    def copy_file(device: str, connection_id: str, path: str, to_device: str, to_connection_id: str,
+                  to_path: str, request_id: str, ctx: Context,
+                  source_channel: FileChannel = 'serial', destination_channel: FileChannel = 'serial',
+                  overwrite: bool = False, execution_lease: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Copy between two boards on the same station. Choose each channel separately and supply both connection IDs. Requires an all-device grant or owner authorization. Poll get_task for the receipt."""
+        return call(ctx, adapter.copy_file, device=device, connection_id=connection_id, path=path,
+                    channel=source_channel, to_device=to_device, to_connection_id=to_connection_id,
+                    to_path=to_path, to_channel=destination_channel, request_id=request_id,
+                    overwrite=overwrite, execution_lease=execution_lease)
 
     @server.tool(annotations=write, structured_output=True)
     def cancel_task(task_id: str, ctx: Context, device: str = '',
@@ -1167,7 +1250,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def get_artifact(artifact_id: str, ctx: Context, device: str = '') -> dict[str, Any]:
-        """Read owned artifact metadata/received offset/checksum. Available backup downloads include download_url; fetch via HTTP with the same Bearer grant, never put its token in the URL. No arbitrary host-file access."""
+        """Read owned artifact metadata, received offset and checksum. For a ready download, fetch download_path from the same origin as /mcp with the same Bearer credential in the Authorization header."""
         return call(ctx, adapter.artifact, artifact_id=artifact_id, device=device)
 
     @server.tool(annotations=write, structured_output=True)

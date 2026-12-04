@@ -1,11 +1,15 @@
 """Parity and end-to-end checks for the lightweight MCP transport. No board access."""
 import asyncio
+import base64
+from contextlib import contextmanager
+import hashlib
 import json
 import os
 import socket
 import ssl
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -51,6 +55,185 @@ if not BINARY:
 
 @unittest.skipUnless(Path(BINARY).is_file(), 'native MCP gateway not built')
 class InstalledGatewayTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'the fixture uses the Linux registry worker')
+    def test_remote_file_transfers_preserve_channels_grants_and_registry_receipts(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.device import Device
+        from decklab_core.tasks import TaskError
+        from decklabctl import Client, ClientError
+        from test_flash_discovery_integration import automatic_flashing
+
+        gateway = Path(BINARY)
+        contents = b'fixture file contents\x00'
+        checksum = hashlib.sha256(contents).hexdigest()
+        observations = []
+
+        @contextmanager
+        def open_registry(base):
+            with mock.patch.dict(os.environ, DECKLAB_REGISTRY_OWNER='go'), \
+                    mock.patch('decklab_core.native_binary.bundled_gateway', return_value=gateway), \
+                    station_lock(base) as guard, station_registry(guard) as registry:
+                yield registry
+
+        class BoardPort:
+            def __init__(self, device, channel):
+                self.device, self.channel = device, channel
+                self.written = bytearray()
+
+            def call(self, action, **payload):
+                if action == 'start':
+                    self.path, self.direction = payload['path'], payload['direction']
+                    observations.append((self.device.key, self.channel, self.direction, self.path))
+                    if self.path == '/tmp/unavailable':
+                        raise TaskError('fixture channel unavailable', 409)
+                    return dict(id='fixture-transfer', size=len(contents), chunk_size=8, sha256=checksum)
+                if action != 'finish':
+                    raise AssertionError(action)
+                if self.direction == 'upload' and self.written != contents:
+                    raise AssertionError('unexpected received contents')
+                return dict(size=len(contents), path=self.path, sha256=checksum)
+
+            def write(self, transfer, offset, data):
+                self.written.extend(data)
+                return {'offset': offset + len(data)}
+
+            def read(self, transfer, offset, size):
+                return contents[offset:offset + size]
+
+            def cleanup(self, transfer):
+                pass
+
+            def close(self):
+                pass
+
+        def port(channel):
+            def open_port(manager, device, *args):
+                return BoardPort(device, channel)
+            return open_port
+
+        original_post = Client.post
+        def lost_reply(client, route, **payload):
+            result = original_post(client, route, **payload)
+            if route == '/api/task-start' and payload.get('request_id') == 'fixture-download-lost':
+                raise ClientError('fixture transport closed after server accepted task')
+            return result
+
+        original_request = Client.request
+        def legacy_contract(client, route, *args, **kwargs):
+            result = original_request(client, route, *args, **kwargs)
+            if route == '/api/capabilities':
+                result.pop('file_transfer', None)
+            return result
+
+        with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
+                mock.patch.object(MCPHost, '_native_gateway', return_value=gateway), \
+                mock.patch('decklab_core.board_links.file_transfer_port', side_effect=port), \
+                automatic_flashing([('FIXTURE-A', 'board-a'), ('FIXTURE-B', 'board-b')],
+                                   open_registry=open_registry) as f, MCPHost(f.url) as host:
+            f.control.mcp_host = host
+            self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
+            self.assertTrue(f.manager.tasks.registry_owner.supports_transfer)
+            a, b = [f.manager.resolve(key) for key in ('board-a', 'board-b')]
+            for device in (a, b):
+                device.present = True
+                device.board.attach(device)
+                f.manager.board_registry.attach_connection(device.serial, device.connection_id)
+            uart = Device('fixture-uart-port', 'FIXTURE-UART', f.manager)
+            uart.present, uart.fd = True, 98765
+            f.manager.devices[uart.by_path] = uart
+            all_token, _ = f.grants.issue('all')
+            board_token, _ = f.grants.issue('device', serial=a.serial)
+            uart_token, _ = f.grants.issue('connection', key=uart.key, connection_id=uart.connection_id)
+
+            def rpc(token, method, **params):
+                status, response = api_request(f.url, '/mcp', token, payload={
+                    'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params},
+                    headers={'MCP-Protocol-Version': '2025-11-25',
+                             'Accept': 'application/json, text/event-stream'})
+                self.assertEqual(status, 200, response)
+                return response['result']
+
+            def tool(token, tool_name, **args):
+                called = rpc(token, 'tools/call', name=tool_name, arguments=args)
+                self.assertFalse(called.get('isError'), called)
+                return called['structuredContent']
+
+            def wait_for_task(token, task_id):
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    task = tool(token, 'get_task', task_id=task_id)['task']
+                    if task['state'] in ('completed', 'failed', 'cancelled'):
+                        return task
+                    time.sleep(.02)
+                self.fail('file transfer task did not finish')
+
+            try:
+                for token in (all_token, board_token, uart_token):
+                    tools = {item['name']: item['inputSchema'] for item in rpc(token, 'tools/list')['tools']}
+                    for name in ('upload_file', 'download_file'):
+                        self.assertEqual(tools[name]['properties']['channel']['enum'], ['serial', 'adb', 'ssh'])
+                    self.assertEqual(tools['copy_file']['properties']['destination_channel']['enum'], ['serial', 'adb', 'ssh'])
+
+                scope = {'device': a.key, 'connection_id': a.connection_id}
+                args = dict(scope, path='/tmp/legacy', channel='ssh', request_id='fixture-old-station')
+                with mock.patch.object(Client, 'request', legacy_contract):
+                    unsupported = rpc(board_token, 'tools/call', name='download_file', arguments=args)
+                self.assertIn('unsupported-contract', unsupported['content'][0]['text'])
+                self.assertTrue(unsupported.get('isError'), unsupported)
+                self.assertEqual(observations, [])
+
+                staged = tool(board_token, 'create_file_artifact', **scope, name='file.bin', size=len(contents))['artifact']
+                tool(board_token, 'append_artifact', artifact_id=staged['id'], offset=0,
+                     data_b64=base64.b64encode(contents).decode())
+                tool(board_token, 'seal_artifact', artifact_id=staged['id'])
+                upload = tool(board_token, 'upload_file', **scope, path='/tmp/uploaded', channel='adb',
+                              artifact_id=staged['id'], request_id='fixture-upload')['task']
+                upload = wait_for_task(board_token, upload['id'])
+                self.assertEqual((upload['state'], upload['outcome'], upload['result']['channel']),
+                                 ('completed', 'verified', 'adb'))
+
+                with mock.patch.object(Client, 'post', lost_reply):
+                    download = tool(board_token, 'download_file', **scope, path='/tmp/downloaded', channel='ssh',
+                                    request_id='fixture-download-lost')['task']
+                download = wait_for_task(board_token, download['id'])
+                self.assertEqual(download['result']['sha256'], checksum)
+                self.assertEqual(tool(board_token, 'get_task', request_id='fixture-download-lost')['task']['id'], download['id'])
+                status, web_receipt = api_request(f.url, '/api/task', f.token, query={'id': download['id']})
+                self.assertEqual(status, 200, web_receipt)
+                self.assertEqual(web_receipt['task']['result']['transfer'], download['result']['transfer'])
+                artifact = tool(board_token, 'get_artifact', device=a.key, artifact_id=download['result']['artifact_id'])
+                with urlopen(Request(f.url + artifact['download_path'],
+                                     headers={'Authorization': 'Bearer ' + board_token}), timeout=5) as response:
+                    self.assertEqual(response.read(), contents)
+                self.assertEqual([row for row in observations if row[3] == '/tmp/downloaded'],
+                                 [(a.key, 'ssh', 'download', '/tmp/downloaded')])
+
+                copy_args = dict(scope, path='/tmp/from-a', to_device=b.key, to_connection_id=b.connection_id,
+                                 to_path='/tmp/to-b', source_channel='ssh', destination_channel='adb',
+                                 request_id='fixture-copy')
+                denied = rpc(board_token, 'tools/call', name='copy_file', arguments=copy_args)
+                self.assertTrue(denied.get('isError'), denied)
+                copied = wait_for_task(all_token, tool(all_token, 'copy_file', **copy_args)['task']['id'])
+                self.assertEqual((copied['result']['source_channel'], copied['result']['destination_channel']), ('ssh', 'adb'))
+                self.assertIn(copied['id'], {task['id'] for task in tool(all_token, 'list_tasks', device=b.key,
+                                                                      category='file-transfer')['tasks']})
+
+                connection_scope = {'device': uart.key, 'connection_id': uart.connection_id, 'path': '/tmp/serial'}
+                args = dict(connection_scope, request_id='fixture-connection-transfer')
+                for channel in ('adb', 'ssh'):
+                    denied = rpc(uart_token, 'tools/call', name='download_file', arguments=dict(args, channel=channel))
+                    self.assertTrue(denied.get('isError'), denied)
+                serial = wait_for_task(uart_token, tool(uart_token, 'download_file', **args)['task']['id'])
+                self.assertEqual(serial['result']['channel'], 'serial')
+
+                rejected = wait_for_task(board_token, tool(board_token, 'download_file', **scope, path='/tmp/unavailable',
+                                                         channel='adb', request_id='fixture-channel-error')['task']['id'])
+                self.assertEqual(rejected['state'], 'failed')
+                self.assertEqual([row for row in observations if row[3] == '/tmp/unavailable'],
+                                 [(a.key, 'adb', 'download', '/tmp/unavailable')])
+            finally:
+                uart.fd, uart.present = None, False
+
     def test_authenticated_public_operations_and_restart(self):
         with tempfile.TemporaryDirectory() as base, mock.patch('decklab_core.mcp_host.BASE', base), \
                 mock.patch.object(MCPHost, '_native_gateway', return_value=Path(BINARY)), \
