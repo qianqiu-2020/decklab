@@ -127,7 +127,7 @@ function fixture(configuration = {}) {
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     requestAnimationFrame: fn => setImmediate(fn), cancelAnimationFrame: clearImmediate,
     addEventListener(name, fn) { (listeners[name] ||= []).push(fn); }, confirm: () => true};
-  const context = {window, document, AbortController, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
+  const context = {window, document, AbortController, URLSearchParams, setTimeout, clearTimeout, setInterval(fn, ms) { intervals.push({fn, ms}); return setInterval(fn, ms); }, clearInterval, console, Date, Math, Promise, Map, Uint8Array};
   vm.createContext(context);
   loadPreact(context); window.preact = context.preact;
   for (const file of ['static/ui-common.js', 'static/tasks.js', 'static/desktop-ui.js', 'static/desktop.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);

@@ -44,7 +44,8 @@ HTMLImageElement.prototype.decode = function () {
 window.fetch = async (url, options) => {
   const body = options && options.body ? JSON.parse(options.body) : null;
   if (body) fixture.posts.push({url, body});
-  if (url === '/api/desktop/open' && fixture.openError)
+  const desktopOpen = url === '/api/desktop/open' || url === '/api/desktop/quick-open';
+  if (desktopOpen && fixture.openError)
     return {ok:false, status:409, json:async()=>({code:fixture.openError, error:'fixture open error'})};
   if (url === '/api/components/desktop') {
     fixture.componentReads=(fixture.componentReads || 0)+1;
@@ -54,10 +55,18 @@ window.fetch = async (url, options) => {
   }
   if (url === '/api/components/desktop?status=1') return {ok:true,json:async()=>({needed:false})};
   if (url === '/api/components/desktop/install') return {ok:true,json:async()=>({state:'installed'})};
-  const setup = () => ({revision:'fixture-revision',connection:fixture.connection,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
+  const setup = () => ({revision:'fixture-revision',connection:fixture.connection,quick_connect:fixture.quick,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
   let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured, sessions: [],setup:setup()} :
-    url === '/api/desktop/open' ? {session: {id:fixture.sessionId, serial:fixture.board.serial}} : {ok: true};
-  if(url==='/api/desktop/discover')data={candidates:fixture.discovered,reason:fixture.discovered.length?'':'未发现 VNC／RDP 服务，可填写地址手工连接'};
+    desktopOpen ? {session: {id:fixture.sessionId, serial:fixture.board.serial}} : {ok: true};
+  if (url.startsWith('/api/desktop/sessions?') && fixture.holdSettings) {
+    await new Promise(finish => (fixture.settingsReads ||= []).push({url, finish, signal:options.signal}));
+  }
+  if(url==='/api/desktop/discover') {
+    data={candidates:fixture.discovered,reason:fixture.discovered.length?'':'未发现 VNC／RDP 服务，可填写地址手工连接'};
+    if (fixture.holdDiscovery) await new Promise(finish => (fixture.discoveryReads ||= []).push(finish));
+  }
+  if (url === '/api/desktop/close' && fixture.holdClose)
+    await new Promise(finish => (fixture.closes ||= []).push(finish));
   if(url.startsWith('/api/desktop/preview?')) {
     fixture.previews.push(Object.fromEntries(new URL(url, location.href).searchParams));
     const failure = fixture.previewError;
@@ -240,6 +249,53 @@ let chrome, ws;
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await until('window.fixture && fixture.ready && !document.getElementById("b-desktop").hidden', 'fixture startup');
   assert.equal(requests.includes(markdownRoute), false, 'startup does not download the assistant renderer');
+  if (process.argv.includes('--connection-only')) {
+    await evaluate(`fixture.holdSettings=true; fixture.configured=false;
+      fixture.connection={host:'192.0.2.10'}; $('b-desktop').click(); $('b-desktop').click();`);
+    await until('fixture.settingsReads?.length === 1', 'one live capability read');
+    const firstQuery = new URL(await evaluate('fixture.settingsReads[0].url'), address).searchParams;
+    assert.deepEqual([...firstQuery], [['key','fixture'],['serial','FIXTURE-SN'],['sid',''],['client_id','fixture-page']]);
+    await evaluate(`$('desktop-close').click(); fixture.connection={host:'192.0.2.11'}; $('b-desktop').click()`);
+    await until('fixture.settingsReads.length === 2', 'closed capability read is restarted');
+    assert.equal(await evaluate('fixture.settingsReads[0].signal.aborted'), true);
+    await evaluate('fixture.holdSettings=false; fixture.settingsReads[1].finish()');
+    await until("!$('desktop-connection').hidden && $('desktop-host').value === '192.0.2.11'",
+      'new settings opens for the current attachment');
+    await evaluate('fixture.settingsReads[0].finish()');
+    await delay(100);
+    assert.equal(await evaluate("$('desktop-host').value"), '192.0.2.11');
+    await evaluate(`$('desktop-setup-close').click(); fixture.connection={}; fixture.configured=true; fixture.quick=true;
+      $('b-desktop').click(); $('b-desktop').click();`);
+    await until("fixture.sent.some(message => message.type === 'observed')", 'owner quick-opens one session');
+    assert.equal(await evaluate("fixture.posts.filter(post => post.url === '/api/desktop/quick-open').length"), 1);
+    await evaluate(`$('desktop-settings').click(); fixture.holdDiscovery=true;
+      fixture.discovered=[{id:'previous',provider:'vnc',host:'192.0.2.12',port:5900}]; $('desktop-detect').click();`);
+    await until('fixture.discoveryReads?.length === 1', 'hold discovery during a live-session settings visit');
+    await evaluate(`$('desktop-setup-close').click(); $('desktop-settings').click();
+      fixture.discovered=[{id:'current',provider:'rdp',host:'192.0.2.13',port:3389}]; $('desktop-detect').click();`);
+    await until('fixture.discoveryReads.length === 2', 'reopened settings can start fresh discovery');
+    await evaluate('fixture.discoveryReads[1]()');
+    await until("$('desktop-host').value === '192.0.2.13'", 'latest discovery fills the form');
+    await evaluate('fixture.discoveryReads[0]()');
+    await delay(100);
+    assert.equal(await evaluate("$('desktop-services').value"), 'current');
+    await evaluate(`const user=$('desktop-user'); user.value='fixture-user'; user.dispatchEvent(new Event('input',{bubbles:true}));
+      fixture.holdClose=true; const form=$('desktop-connection');
+      for(let i=0;i<2;i++) form.dispatchEvent(new Event('submit',{cancelable:true,bubbles:true}));`);
+    await until('fixture.closes?.length === 1', 'one session close before applying settings');
+    assert.deepEqual(await evaluate(`fixture.posts.filter(post => post.url === '/api/desktop/close').at(-1).body`),
+      {key:'fixture',serial:'FIXTURE-SN',client_id:'fixture-page',sid:'fixture-session'});
+    await evaluate(`fixture.controller.current.connectionId='fixture-new-link'; fixture.desktop.refresh(fixture.controller.current);
+      fixture.closes[0]();`);
+    await delay(100);
+    assert.equal(await evaluate("fixture.posts.filter(post => post.url === '/api/desktop/configure').length"), 0,
+      'stale release cannot write settings for the latest attachment');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, oneCapabilityRead:true,
+      preservesSessionScope:true, cancelledSettingsIgnored:true, oneQuickOpen:true, reopenedDiscovery:true,
+      staleDiscoveryIgnored:true, duplicateSaveBlocked:true, staleReleaseCannotConfigure:true}));
+    return;
+  }
   if (process.argv.includes('--input-only')) {
     await require('./desktop-browser-input')({rpc, evaluate, until, output});
     assert.deepEqual(errors, []);

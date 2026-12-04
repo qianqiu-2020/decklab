@@ -13,32 +13,8 @@
   type Policy = typeof policies[number][0];
   type Provider = 'rdp' | 'vnc';
   type SelectChange = import('preact').TargetedEvent<HTMLSelectElement>;
-  interface SavedConnection {
-    provider?: Provider;
-    transport?: 'network' | 'usb';
-    host?: string;
-    port?: number;
-    username?: string;
-    password_saved?: boolean;
-    certificate_policy?: Policy;
-    certificate_sha256?: string;
-    allow_agent?: boolean;
-  }
-  interface Setup {
-    revision: string;
-    connection?: SavedConnection;
-    hosts?: string[];
-    os_family?: string;
-    suggested_user?: string;
-  }
-  interface Service {
-    id: string;
-    provider: Provider;
-    host: string;
-    port: number;
-    certificate_sha256?: string;
-    error?: string;
-  }
+  type Setup = DeckLabDesktopConnection.Setup;
+  type Service = DeckLabDesktopConnection.Service;
   interface Draft {
     protocol: Protocol;
     host: string;
@@ -64,7 +40,7 @@
     discovery: string;
     credentialsMessage: string;
   }
-  interface Scope {key: string; serial: string; client_id: string}
+  type Scope = DeckLabDesktopConnection.Scope;
   type Configure = Scope & {revision: string; provider: Provider; allow_agent: boolean;
     transport?: 'usb'; host?: string; port?: number; username?: string; password?: string; reuse_password?: boolean;
     certificate_policy?: Policy | ''; certificate_sha256?: string; trust_certificate?: boolean; candidate_id?: string};
@@ -259,7 +235,7 @@
         h('span', {id:'desktop-connection-status', role:'status'}, translate(state.message))));
   }
 
-  function editor(byId: (id: string) => HTMLElement, actions: Actions) {
+  function editor(byId: (id: string) => HTMLElement, actions: Actions): DeckLabDesktopConnection.Editor {
     const root = byId('desktop-connection') as HTMLFormElement;
     const state: EditorState = {draft:emptyDraft(), setup:null, visible:false, session:false, opening:false,
       detecting:false, saving:false, candidates:[], message:'', discovery:'', credentialsMessage:''};

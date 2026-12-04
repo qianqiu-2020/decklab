@@ -22,21 +22,21 @@
     var clipboardTimer = null;
     var capabilities = {}, needFullFrame = true, hasObserved = false;
     var releaseBarrier = '', pendingIntent = null;
-    var availability = null, setupValue = null, detecting = false, savingSetup = false;
-    var settingsRead = null, opening = null, sessionStage = '', seatRetry = null, seatRetried = false, reconnecting = false;
+    var sessionStage = '', seatRetry = null, seatRetried = false, reconnecting = false;
     var stageTimer = null, handoverAttempts = 0, sessionConnection = '', sessionDimensions = '';
     var componentView = null, installingComponent = '', componentPoll = null, componentDeadline = 0;
     var componentClient = global.DeckLabTasks.createClient(function (url, init) { return global.fetch(url, init); });
     var ackTimeout = options.ackTimeout || 8000;
     var chrome = global.DeckLabDesktopUI.mount($, {
-      open: openFromEntry, observe: startPreview, settings: openSettings,
+      open: openFromEntry, observe: startPreview, settings: function () { configuration.openSettings(); },
       reconnect: reconnectFromToolbar, replace: replaceSession, disconnect: disconnect,
       fullscreen: toggleFullscreen, scale: function (value) { if (surface) surface.scale(value); },
       moveWizard: function () { toolbarIntent({codes: ['MetaLeft', 'ShiftLeft', 'ArrowRight']}); },
       install: installComponent, reconnectComponent: function () { open(true); },
       copyError: function (text) { if (options.copyText && options.copyText(text, true)) status('错误详情已复制'); },
-      reconnectWithoutPin: reconnectWithoutPin, closeSetup: function () { dismissSetup(true); },
-      detect: function () { detectServices(true); }, save: saveConnection,
+      reconnectWithoutPin: function () { if (chrome.canReconnectWithoutPin()) configuration.reconnectWithoutPin(); },
+      closeSetup: function () { configuration.dismiss(true); },
+      detect: function () { configuration.discover(); }, save: function () { configuration.save(); },
       stageCommand: function (command) { return options.stageSerialCommand ? options.stageSerialCommand(command) : ''; },
       copyCommand: function (command) { return !!options.copyText && options.copyText(command, true); }
     });
@@ -66,6 +66,13 @@
     });
     var connectionLabel = global.DeckLabDesktopUI.transportLabel;
     var desktopMeta = presentation.setMetadata, status = presentation.status, overlay = presentation.overlay;
+    var configuration = global.DeckLabDesktopConnection.create({
+      editor:chrome.connection, request:client.request, getView:options.getView, version:function () { return version; },
+      current:current, clientId:options.clientId, settingsTimeout:options.settingsTimeout, isOwner:options.isOwner,
+      sessionId:function () { return sid; }, enterSettings:enterSettings, closePanel:closePanel,
+      sessionClosed:function (closing) { if (sid === closing) { sid = ''; detach(); } },
+      open:open, showScreen:function () { presentation.screen(true); }, status:status
+    });
     function loginGuide(stage, canMove) {
       var text = {'lxqt-initial':'Bianbu 首次设置。请在画面中选择语言并创建用户，进入桌面后可重新连接。',
         'lxqt-finishing':'Bianbu 用户已创建。请在向导中点击「重启系统」，重启后可再次打开桌面。',
@@ -81,7 +88,7 @@
     function connectionError(error) {
       var result = error.result || {};
       if (result.login_stage) loginGuide(result.login_stage, false);
-      var saved = setupValue && setupValue.connection;
+      var saved = configuration.setup()?.connection;
       chrome.error({
         details: result.details ? JSON.stringify(result.details, null, 2) : error.message,
         canReconnectWithoutPin: !!(result.code === 'desktop-certificate-rejected'
@@ -307,14 +314,14 @@
       var ctx = options.getView();
       if (!scope(ctx) || !ctx.connectionId || !options.canPreview()) return;
       if (presentation.observing()) { hidePanel(); return; }
-      dismissSetup(); hidePanel();
+      configuration.dismiss(); hidePanel();
       chrome.error(null); chrome.hideLogin();
       presentation.observe(ctx);
     }
     function hidePanel() {
       clearComponent();
       clearTimeout(seatRetry); seatRetry = null; handoverAttempts = 0;
-      if (settingsRead) { settingsRead.abort(); settingsRead = null; }
+      configuration.cancelRead();
       var wasVisible = visible;
       if (presentation.stopObservation()) loginGuide('');
       visible = false; pendingIntent = null;
@@ -329,9 +336,8 @@
       var ctx = options.getView(); if (ctx && ctx.term && ctx.term.focus) ctx.term.focus();
       if (global.dispatchEvent && global.Event) global.dispatchEvent(new global.Event('resize'));
     }
-    function hideSettings() { chrome.connection.hide(); }
     function closePanel() {
-      hideSettings(); hidePanel(); version++; detach();
+      configuration.hideForm(); hidePanel(); version++; configuration.closeOperations(); detach();
     }
     function refresh(ctx) {
       var canPreview = !!(scope(ctx) && ctx.connectionId && options.canPreview());
@@ -340,10 +346,8 @@
       if (attachment(ctx) === selected) return;
       chrome.error(null);
       selected = attachment(ctx); sessionStage = ''; seatRetried = false; reconnecting = false; loginGuide(''); closePanel(); target = null; sid = ''; previousSession = null;
-      availability = null; setupValue = null;
-      detecting = false; savingSetup = false;
       chrome.controls({settings:false, replace:false});
-      chrome.connection.reset();
+      configuration.reset();
     }
     function bytes(encoded) {
       if (typeof encoded !== 'string' || encoded.length > 32 * 1024 * 1024) throw new Error('桌面画面数据过大或无效');
@@ -502,87 +506,28 @@
         connection.onclose = function () { if (current(ctx, generation) && socket === connection) streamEnded('桌面连接已断开，请手动重新连接画面。'); };
       }).catch(function (error) { if (current(ctx, generation)) stop('桌面连接失败：' + error.message); });
     }
-    function connectionMessage(message) { chrome.connection.message(message); }
-    function fillSetup() { if (setupValue) chrome.connection.fill(setupValue); }
-    function syncSetupBusy() { chrome.connection.busy(opening === version, !!detecting, !!savingSetup); }
-    function showSetup(automatic) {
-      if (!setupValue) return;
+    function enterSettings() {
       hidePanel();
       if (options.prepareSetup) options.prepareSetup();
-      chrome.connection.show(!!sid); syncSetupBusy();
       presentation.screen(false); presentation.inputTools(false);
       $('desktop-panel').scrollTop = 0; desktopMeta(scope(options.getView()));
       chrome.controls({actions:false, settings:true});
-      if (automatic && setupValue.os_family !== 'buildroot') detectServices();
-    }
-    function detectServices(manual) {
-      var form = chrome.connection.discover(manual === true);
-      var ctx = options.getView();
-      if (!form || !scope(ctx) || detecting || savingSetup) return;
-      var generation = version, marker = {}; detecting = marker;
-      syncSetupBusy(); chrome.connection.discoveryMessage('正在检测 VNC／RDP…');
-      var request = Object.assign({key:ctx.key, serial:ctx.serial, client_id:options.clientId || ''}, form.endpoint);
-      client.request('/api/desktop/discover', request).then(function (data) {
-        if (!current(ctx, generation)) return;
-        chrome.connection.offered(data.candidates || [], data.reason || '',
-          !form.edited() && (manual === true || !(setupValue.connection || {}).provider));
-      }).catch(function (error) {
-        if (current(ctx, generation)) chrome.connection.discoveryMessage(error.message);
-      }).finally(function () {
-        if (detecting === marker) { detecting = false; if (current(ctx, generation)) syncSetupBusy(); }
-      });
-    }
-    function saveConnection() {
-      var ctx = options.getView(); if (!scope(ctx) || !setupValue || savingSetup || detecting || opening === version) return;
-      var generation = version, marker = {};
-      var payload = chrome.connection.makeRequest({key:ctx.key, serial:ctx.serial, client_id:options.clientId || ''});
-      if (!payload) return;
-      savingSetup = marker; syncSetupBusy(); connectionMessage('正在保存连接设置…');
-      var closing = sid;
-      var release = closing ? client.request('/api/desktop/close', {key:ctx.key, serial:ctx.serial,
-        sid:closing, client_id:options.clientId || ''}).catch(function (error) {
-        if (error.status !== 404) throw error;
-      }) : Promise.resolve();
-      release.then(function () {
-        if (!current(ctx, generation)) return;
-        if (closing && sid === closing) { sid = ''; detach(); }
-        return client.request('/api/desktop/configure', payload);
-      }).then(function (data) {
-        if (!current(ctx, generation)) return;
-        setupValue = data.setup; availability = {supported:true, setup:setupValue}; fillSetup();
-        connectionMessage('连接设置已保存'); open(true, true);
-      }).catch(function (error) { if (current(ctx, generation)) connectionMessage(error.message); })
-        .finally(function () { if (savingSetup === marker) { savingSetup = false; syncSetupBusy(); } });
     }
     function open(force, manual) {
       var ctx = options.getView(); if (!scope(ctx)) return;
       if (attachment(ctx) !== selected) refresh(ctx);
-      if (!availability) {
+      var route = configuration.openRoute(manual === true);
+      if (route === 'read') {
         showPanel(); overlay('正在读取桌面连接设置…');
-        if (settingsRead) return;
-        var waiting = version, controller = new AbortController();
-        settingsRead = controller;
-        var timer = setTimeout(function () { controller.abort(); }, options.settingsTimeout || 10000);
-        client.request(query(ctx, 'sessions'), undefined, {signal:controller.signal}).then(function (data) {
-          if (settingsRead !== controller || !current(ctx, waiting)) return;
-          availability = data; setupValue = data.setup || null;
-          if (setupValue) fillSetup();
-          open(force, manual);
-        }).catch(function (error) {
-          if (settingsRead !== controller || !current(ctx, waiting)) return;
-          var message = controller.signal.aborted ? '读取桌面设置超时，请点击「重新连接画面」重试。' : error.message;
+        configuration.read(ctx, function () { open(force, manual); }, function (message) {
           overlay(message); status(message);
-        }).finally(function () {
-          clearTimeout(timer);
-          if (settingsRead === controller) settingsRead = null;
         });
         return;
       }
-      var quick = !manual && setupValue && setupValue.quick_connect && options.isOwner();
-      if (!quick && !availability.supported && setupValue) { showSetup(true); return; }
-      hideSettings(); presentation.screen(true); presentation.inputTools(true);
-      chrome.controls({actions:true, settings:!!setupValue});
-      if (opening === version) return;
+      if (route === 'setup') { configuration.show(true); return; }
+      configuration.hideForm(); presentation.screen(true); presentation.inputTools(true);
+      chrome.controls({actions:true, settings:!!configuration.setup()});
+      if (configuration.isOpening()) return;
       if (force !== true && visible && ready && surface && target && attachment(target) === selected) { surface.focus(); return; }
       if (force !== true && target && attachment(target) === selected && socket && socket.readyState < 2) {
         showPanel(); resumePanel(target, version, socket); return;
@@ -594,72 +539,43 @@
       overlay('正在连接远程桌面…'); status('正在连接…');
       chrome.error(null);
       loginGuide('');
-      opening = generation; syncSetupBusy();
-      client.request(quick ? '/api/desktop/quick-open' : '/api/desktop/open',
-        {key: ctx.key, serial: ctx.serial, client_id: options.clientId || ''}).then(function (data) {
-        if (!current(ctx, generation)) return;
-        if (data.manual) {
+      configuration.openSession(ctx, generation, route, {
+        manual:function (stage) {
           if (presentation.observing()) return;
           if (handoverAttempts && scheduleHandover()) return;
-          handoverAttempts = 0; showSetup(true);
-          connectionMessage(loginGuide(data.login_stage, false) || '暂未能自动取得桌面入口，请选择服务并填写入口凭据。');
-          return;
-        }
-        sessionStage = data.session.login_stage || ''; loginGuide(sessionStage);
-        sid = data.session.id;
-        if (chrome.connection.isOpen()) { chrome.connection.setSession(true); return; }
-        return connect(target, generation);
-      }).catch(function (error) {
-        if (!current(ctx, generation)) return;
-        var transient = ['desktop-connection-failed', 'desktop-connection-timeout', 'desktop-connection-refused',
-          'desktop-network-failed', 'desktop-tls-failed'];
-        if (handoverAttempts && transient.includes((error.result || {}).code) && scheduleHandover()) return;
-        handoverAttempts = 0; connectionError(error);
-        if ((error.result || {}).code === 'desktop-component-missing') showComponent();
-        return client.request(query(ctx, 'sessions')).then(function (data) {
-          if (!current(ctx, generation)) return;
-          previousSession = data.sessions && data.sessions[0]; chrome.controls({replace:!!previousSession});
-        }).catch(function () {});
-      }).finally(function () {
-        if (opening !== generation) return;
-        opening = null; syncSetupBusy();
+          handoverAttempts = 0; configuration.show(true);
+          chrome.connection.message(loginGuide(stage, false) || '暂未能自动取得桌面入口，请选择服务并填写入口凭据。');
+        },
+        connected:function (session) {
+          sessionStage = session.login_stage || ''; loginGuide(sessionStage);
+          sid = session.id;
+          if (chrome.connection.isOpen()) { chrome.connection.setSession(true); return; }
+          return connect(target, generation);
+        },
+        failed:function (error) {
+          var transient = ['desktop-connection-failed', 'desktop-connection-timeout', 'desktop-connection-refused',
+            'desktop-network-failed', 'desktop-tls-failed'];
+          if (handoverAttempts && transient.includes((error.result || {}).code) && scheduleHandover()) return true;
+          handoverAttempts = 0; connectionError(error);
+          if ((error.result || {}).code === 'desktop-component-missing') showComponent();
+          return false;
+        },
+        previous:function (session) { previousSession = session; chrome.controls({replace:!!session}); }
       });
-    }
-    function dismissSetup(resume) {
-      if (!chrome.connection.isOpen()) return;
-      if (resume === true && sid && !savingSetup) {
-        hideSettings(); presentation.screen(true);
-        open(); return;
-      }
-      closePanel(); availability = null; detecting = false; savingSetup = false;
-      syncSetupBusy();
     }
     function openFromEntry() {
       if (presentation.observing()) hidePanel();
       if (chrome.connection.isOpen()) { chrome.connection.focus(); return; }
-      if (!visible && !sid) availability = null;
+      if (!visible && !sid) configuration.invalidate();
       open();
-    }
-    function openSettings() {
-      if (setupValue) { fillSetup(); showSetup(false); return; }
-      var ctx = options.getView(), generation = version;
-      client.request(query(ctx, 'sessions')).then(function (data) {
-        if (!current(ctx, generation)) return;
-        availability = data; setupValue = data.setup || null; fillSetup(); showSetup(false);
-      }).catch(function (error) { if (current(ctx, generation)) status(error.message); });
-    }
-    function reconnectWithoutPin() {
-      if (!chrome.canReconnectWithoutPin() || !setupValue || savingSetup) return;
-      fillSetup(); chrome.connection.unpin();
-      showSetup(false); saveConnection();
     }
     $('d-tabs').addEventListener('click', function (event) {
       if (presentation.windowOpen() && !presentation.isFloating()) hidePanel();
-      if (event.target && event.target.dataset && event.target.dataset.kind && event.target.dataset.kind !== 'serial') dismissSetup();
+      if (event.target && event.target.dataset && event.target.dataset.kind && event.target.dataset.kind !== 'serial') configuration.dismiss();
     }, true);
     function reconnect() {
       clearTimeout(seatRetry); seatRetry = null;
-      if (reconnecting || opening === version) return;
+      if (reconnecting || configuration.isOpening()) return;
       if (!sid || !target) { open(true); return; }
       var ctx = target, generation = version, closing = sid;
       reconnecting = true;
@@ -763,7 +679,7 @@
       global.addEventListener('decklab-language-change', function () { chrome.draw(); inputs.draw(); fullscreenLabel(); presentation.redraw(); });
     }
     return {refresh: refresh, close: closePanel, showTerminal: function () {
-      dismissSetup(); if (presentation.windowOpen() && !presentation.isFloating()) hidePanel();
+      configuration.dismiss(); if (presentation.windowOpen() && !presentation.isFloating()) hidePanel();
     }};
   }
   global.DeckLabDesktop = {create: create, createSurface: createSurface};

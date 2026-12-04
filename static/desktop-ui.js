@@ -1037,3 +1037,236 @@
     }
     Object.assign(global, { DeckLabDesktopSurface: { createSurface, integer } });
 })(window);
+
+"use strict";
+var DeckLabDesktopConnection;
+(function (DeckLabDesktopConnection) {
+    function failure(error) {
+        return error instanceof Error ? error : new Error(String(error));
+    }
+    function create(options) {
+        const { editor, request } = options;
+        let availability = null;
+        let reading = null;
+        let discovering = null;
+        let saving = null;
+        let opening = null;
+        const setup = () => availability?.setup;
+        const isOpening = () => opening === options.version();
+        const scope = ({ key, serial }) => ({ key, serial, client_id: options.clientId || '' });
+        const sessions = (view) => {
+            const { key, serial, client_id } = scope(view);
+            return '/api/desktop/sessions?' + new URLSearchParams({ key, serial, sid: options.sessionId(), client_id });
+        };
+        const syncBusy = () => editor.busy(isOpening(), !!discovering, !!saving);
+        function load(data) {
+            availability = data;
+            if (data.setup)
+                editor.fill(data.setup);
+        }
+        function cancelRead() {
+            reading?.abort();
+            reading = null;
+        }
+        function hideForm() {
+            discovering = null;
+            editor.hide();
+            syncBusy();
+        }
+        function closeOperations() {
+            cancelRead();
+            discovering = null;
+            saving = null;
+            opening = null;
+            syncBusy();
+        }
+        function reset() {
+            closeOperations();
+            availability = null;
+            editor.reset();
+        }
+        async function read(view, ready, error) {
+            if (reading)
+                return;
+            const version = options.version(), controller = new AbortController();
+            reading = controller;
+            const timer = setTimeout(() => controller.abort(), options.settingsTimeout || 10000);
+            const active = () => reading === controller && options.current(view, version);
+            try {
+                const data = await request(sessions(view), undefined, { signal: controller.signal });
+                if (!active())
+                    return;
+                load(data);
+                ready();
+            }
+            catch (caught) {
+                if (active())
+                    error(controller.signal.aborted
+                        ? '读取桌面设置超时，请点击「重新连接画面」重试。' : failure(caught).message);
+            }
+            finally {
+                clearTimeout(timer);
+                if (reading === controller)
+                    reading = null;
+            }
+        }
+        function show(automatic = false) {
+            const saved = setup();
+            if (!saved)
+                return;
+            options.enterSettings();
+            editor.show(!!options.sessionId());
+            syncBusy();
+            if (automatic && saved.os_family !== 'buildroot')
+                void discover(false);
+        }
+        function openSettings() {
+            const view = options.getView(), saved = setup();
+            if (!view?.serial)
+                return;
+            if (editor.isOpen()) {
+                editor.focus();
+                return;
+            }
+            if (saved) {
+                editor.fill(saved);
+                show();
+            }
+            else {
+                void read(view, show, options.status);
+            }
+        }
+        async function discover(manual = true) {
+            const view = options.getView(), form = editor.discover(manual);
+            if (!view?.serial || !form || !editor.isOpen() || discovering || saving)
+                return;
+            const version = options.version(), marker = {};
+            discovering = marker;
+            const active = () => discovering === marker && options.current(view, version) && editor.isOpen();
+            syncBusy();
+            editor.discoveryMessage('正在检测 VNC／RDP…');
+            try {
+                const data = await request('/api/desktop/discover', { ...scope(view), ...form.endpoint });
+                if (active())
+                    editor.offered(data.candidates || [], data.reason || '', !form.edited() && (manual || !setup()?.connection?.provider));
+            }
+            catch (caught) {
+                if (active())
+                    editor.discoveryMessage(failure(caught).message);
+            }
+            finally {
+                if (discovering === marker) {
+                    discovering = null;
+                    if (options.current(view, version))
+                        syncBusy();
+                }
+            }
+        }
+        async function save() {
+            const view = options.getView();
+            if (!view?.serial || !setup() || !editor.isOpen() || saving || discovering || isOpening())
+                return;
+            const payload = editor.makeRequest(scope(view));
+            if (!payload)
+                return;
+            const version = options.version(), marker = {};
+            const active = () => saving === marker && options.current(view, version) && editor.isOpen();
+            const closing = options.sessionId();
+            saving = marker;
+            syncBusy();
+            editor.message('正在保存连接设置…');
+            try {
+                if (closing) {
+                    try {
+                        await request('/api/desktop/close', { ...scope(view), sid: closing });
+                    }
+                    catch (caught) {
+                        if (failure(caught).status !== 404)
+                            throw caught;
+                    }
+                    if (!active())
+                        return;
+                    options.sessionClosed(closing);
+                }
+                const data = await request('/api/desktop/configure', payload);
+                if (!active())
+                    return;
+                load({ supported: true, setup: data.setup });
+                editor.message('连接设置已保存');
+                options.open(true, true);
+            }
+            catch (caught) {
+                if (active())
+                    editor.message(failure(caught).message);
+            }
+            finally {
+                if (saving === marker) {
+                    saving = null;
+                    syncBusy();
+                }
+            }
+        }
+        function dismiss(resume) {
+            if (!editor.isOpen())
+                return;
+            if (resume && options.sessionId() && !saving) {
+                hideForm();
+                options.showScreen();
+                options.open();
+                return;
+            }
+            options.closePanel();
+            availability = null;
+        }
+        function openRoute(manual) {
+            if (!availability)
+                return 'read';
+            if (!manual && setup()?.quick_connect && options.isOwner())
+                return 'quick-open';
+            return !availability.supported && setup() ? 'setup' : 'open';
+        }
+        async function openSession(view, version, route, actions) {
+            opening = version;
+            syncBusy();
+            try {
+                const reply = await request('/api/desktop/' + route, scope(view));
+                if (!options.current(view, version))
+                    return;
+                if (reply.manual)
+                    actions.manual(reply.login_stage);
+                else
+                    await actions.connected(reply.session);
+            }
+            catch (caught) {
+                if (!options.current(view, version) || actions.failed(failure(caught)))
+                    return;
+                try {
+                    const data = await request(sessions(view));
+                    if (options.current(view, version))
+                        actions.previous(data.sessions?.[0]);
+                }
+                catch (_) { /* Keep the original connection error visible. */ }
+            }
+            finally {
+                if (opening === version) {
+                    opening = null;
+                    syncBusy();
+                }
+            }
+        }
+        return { openSettings, openRoute, openSession, read, show, discover, save, dismiss, reset,
+            cancelRead, hideForm, closeOperations, isOpening, setup,
+            invalidate: () => { availability = null; },
+            reconnectWithoutPin() {
+                const saved = setup();
+                if (!saved || saving)
+                    return;
+                editor.fill(saved);
+                editor.unpin();
+                show();
+                void save();
+            } };
+    }
+    DeckLabDesktopConnection.create = create;
+})(DeckLabDesktopConnection || (DeckLabDesktopConnection = {}));
+Object.assign(window, { DeckLabDesktopConnection });
