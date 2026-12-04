@@ -182,10 +182,13 @@ class UsbTopologyTests(unittest.TestCase):
                 'key': 'direct', 'label': 'Direct', 'serial': 'SN', 'alive': True})
             manager = SimpleNamespace(all_devices=lambda: [direct], refresh_flash_presence=Mock())
             wiring = {'serial': {'state': 'identified', 'device': '/dev/ttyUSB1', 'path': '9-7'}}
-            with patch.object(usb_topology, 'USB_DEVICES', root), \
-                 patch.object(usb_topology, 'device_wiring', return_value=wiring), \
-                 patch.object(usb_topology.sys, 'platform', 'linux'):
-                tree = usb_topology.usb_tree(manager)
+            def snapshot():
+                with patch.object(usb_topology, 'USB_DEVICES', root), \
+                     patch.object(usb_topology, 'device_wiring', return_value=wiring), \
+                     patch.object(usb_topology.sys, 'platform', 'linux'):
+                    return usb_topology.usb_tree(manager)
+
+            tree = snapshot()
             hub = tree['physical'][1]
             self.assertEqual({path: tree['port_protocols'][path] for path in ('9-7', '9-1', '9-9', '4-4.4.1', '9-9.4.2')},
                              {'9-7': 480, '9-1': 5000, '9-9': 5000, '4-4.4.1': 5000, '9-9.4.2': 480})
@@ -201,6 +204,28 @@ class UsbTopologyTests(unittest.TestCase):
                 {'kind': 'hub', 'connector': '', 'paths': ['4-5'], 'network': [], 'downstream_ports': 4},
                 {'kind': 'direct_serial', 'paths': ['9-7']},
             ])
+
+            # The same companion hubs may have firmware port locations but no
+            # peer or Type-C links when the host uses separate controllers.
+            for bus, port in ((4, 4), (9, 9)):
+                hub_port = root / f'{bus}-0:1.0/usb{bus}-port{port}'
+                (hub_port / 'connector').unlink()
+                (hub_port / 'connect_type').write_text('hotplug\n')
+                (hub_port / 'location').write_text('0x80000004\n')
+            observed = snapshot()
+            coupled = next(row for row in observed['physical'] if '4-4' in row['paths'])
+            self.assertEqual(coupled['paths'], ['4-4', '9-9'])
+            self.assertEqual(coupled['slots'], slots)
+            self.assertEqual(observed['port_protocols']['9-9'], 5000)
+
+            obsolete = root / '9-0:1.0/usb9-port1'
+            (obsolete / 'connect_type').write_text('hotplug\n')
+            (obsolete / 'location').write_text('0x80000004\n')
+            self.assertFalse(any(row['paths'] == ['4-4', '9-9'] for row in snapshot()['physical']))
+            (obsolete / 'location').unlink()
+
+            (root / '9-9.4' / 'bcdDevice').write_text('9999')
+            self.assertFalse(any(row['paths'] == ['4-4', '9-9'] for row in snapshot()['physical']))
 
     def test_usb_topology_discovers_adb_once_and_drops_changed_endpoints(self):
         for changed in (False, True):

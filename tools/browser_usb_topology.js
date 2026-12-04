@@ -58,7 +58,12 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
     await rpc('Input.dispatchKeyEvent', {type:'keyDown', ...input, ...text});
     await rpc('Input.dispatchKeyEvent', {type:'keyUp', ...input});
   };
-  const legacyLinux = {...linux, physical:[]};
+  const legacyLinux = {...linux, physical:[], buses:[
+    {...linux.buses[0], children:[...linux.buses[0].children,
+      usb('2-5', 'Direct UART', 12, {bindings:[{kind:'serial', key:'direct-uart', label:'Direct board UART', device:'/dev/ttyUSB6'}]}),
+      usb('2-6', 'Direct ADB', 480, {bindings:[{kind:'adb', key:'direct-adb', label:'Direct board ADB'}]}),
+    ]}, linux.buses[1],
+  ]};
   const fixtures = JSON.stringify({linux, legacyLinux, windows}, (field, value) =>
     field === 'key' && value === uart.key ? boardKey : field === 'serial' && value === uart.serial ? boardSerial : value);
   const open = () => evaluate(`(() => {
@@ -250,12 +255,15 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
       const headings = [...cards.querySelectorAll('.usb-topology-card-head')].map(node => node.textContent);
       return {headings, managed:cards.textContent, other:document.querySelector('#usb-topology-other-devices').textContent};
     })()`);
-    assert.equal(unpaired.headings.length, 2);
+    assert.equal(unpaired.headings.length, 4);
     assert.match(unpaired.headings[0], /^2-3USB 集线器.*480 Mb\/s/);
-    assert.match(unpaired.headings[1], /^3-4USB 集线器.*5 Gb\/s/);
+    assert.equal(unpaired.headings[1], '2-5直连串口');
+    assert.equal(unpaired.headings[2], '2-6USB 设备');
+    assert.match(unpaired.headings[3], /^3-4USB 集线器.*5 Gb\/s/);
     assert.match(unpaired.managed, /Fixture Pico.*Historical board/);
+    assert.match(unpaired.managed, /Direct board UART.*Direct board ADB/);
     assert.match(unpaired.other, /Unmanaged disk/);
-    assert.doesNotMatch(unpaired.other, /Fixture Pico|Historical board/);
+    assert.doesNotMatch(unpaired.other, /Fixture Pico|Historical board|Direct board/);
     await click('usb-topology-close');
   } finally {
     await evaluate(`window.fetch = usbTopologyFixture.original; delete window.usbTopologyFixture;`);

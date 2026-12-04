@@ -179,7 +179,7 @@ const deckLabBoardLinks = (function () {
   }
   interface HubSlot {paths: string[]; device_path: string}
   interface UsbGroup {
-    kind: 'dock' | 'hub' | 'direct_serial' | 'typec';
+    kind: 'dock' | 'hub' | 'direct_serial' | 'direct_usb' | 'typec';
     paths: string[];
     connector?: string;
     downstream_ports?: number;
@@ -503,10 +503,14 @@ const deckLabBoardLinks = (function () {
     function physicalGroups(snapshot: UsbSnapshot): UsbGroup[] {
       const groups = snapshot.physical || [];
       const placed = new Set(groups.flatMap(group => group.paths));
-      // An older collector can report an active hub in the bus tree but omit its physical card.
-      const independent = snapshot.buses.flatMap(bus => bus.children
-        .filter(node => node.hub_ports && !placed.has(node.path))
-        .map(node => ({kind:'hub' as const, paths:[node.path]})));
+      const recordedPaths = new Set(snapshot.recorded?.map(row => row.path) || []);
+      // Older collectors could omit standalone hubs and direct board connections.
+      const independent = snapshot.buses.flatMap(bus => bus.children.flatMap((node): UsbGroup[] => {
+        if (placed.has(node.path)) return [];
+        if (node.hub_ports) return [{kind:'hub', paths:[node.path]}];
+        if (node.bindings.some(row => row.kind === 'serial')) return [{kind:'direct_serial', paths:[node.path]}];
+        return node.bindings.length || recordedPaths.has(node.path) ? [{kind:'direct_usb', paths:[node.path]}] : [];
+      }));
       return groups.concat(independent);
     }
     function physicalLinks(snapshot: UsbSnapshot, groups: UsbGroup[]): PhysicalLinks {
@@ -518,7 +522,8 @@ const deckLabBoardLinks = (function () {
       }
       roots.forEach(indexNode);
       const placed = new Set<string>();
-      const titles: Record<UsbGroup['kind'], string> = {dock:'带网口的 USB 扩展坞', hub:'USB 集线器', direct_serial:'直连串口',
+      const titles: Record<UsbGroup['kind'], string> = {dock:'带网口的 USB 扩展坞', hub:'USB 集线器',
+        direct_serial:'直连串口', direct_usb:'USB 设备',
         typec:snapshot.platform === 'windows' ? 'USB 设备' : 'USB-C 设备'};
       const cards: Child[] = groups.flatMap(group => {
         const branches = group.paths.map(path => byPath.get(path)).filter((node): node is UsbNode => Boolean(node));
@@ -536,13 +541,15 @@ const deckLabBoardLinks = (function () {
           if (node.speed_mbps) uplinks.set(node.speed_label || node.speed_mbps, node);
         }
         const speeds = [...uplinks.values()].sort((a, b) => (b.speed_mbps ?? 0) - (a.speed_mbps ?? 0));
-        const head = cardHeading(group.connector ? connectorName(group.connector) : branches[0].path, titles[group.kind],
+        const paths = branches.map(node => node.path).join(' / ');
+        const direct = group.kind === 'direct_serial' || group.kind === 'direct_usb';
+        const head = cardHeading(group.connector ? connectorName(group.connector) : paths, titles[group.kind],
           meta.length ? h('small', raw, meta.join(' · ')) : null,
-          group.kind !== 'direct_serial' && speeds.length ? h(Fragment, null, h('small', null, '上联速率'),
+          !direct && speeds.length ? h(Fragment, null, h('small', null, '上联速率'),
             speeds.map(node => h(Fragment, {key:node.path}, linkRate(node.speed_mbps, '上联速率', node.speed_label)))) : null,
-          group.slots ? h('code', raw, branches.map(node => node.path).join(' / ')) : null);
+          group.slots && group.connector ? h('code', raw, paths) : null);
         const body = group.slots ? physicalPorts(branches, new Map(group.slots.map(slot => [slot.paths[0], slot])), byPath)
-          : group.kind === 'direct_serial' ? nodeLine('li', branches[0], {hidePath:true}) : visibleBranches.map(node => branch(node));
+          : direct ? nodeLine('li', branches[0], {hidePath:true}) : visibleBranches.map(node => branch(node));
         return [h('li', {key:branches[0].path, class:'usb-topology-card', 'data-tone':groupTones.get(branches[0].path)},
           head, h('ul', {class:'usb-topology-card-body'}, body))];
       });

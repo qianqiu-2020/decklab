@@ -141,6 +141,12 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   await click('terminal-tools-trigger');
   await wait(id('terminal-view-menu') + '.matches(":popover-open")');
   await checkToolsPosition('Desktop');
+  const toolbarTop = await evaluate(id('terminal-tools-trigger') + '.getBoundingClientRect().top');
+  await click('b-expand');
+  await wait('Math.abs(' + id('terminal-tools-trigger') + '.getBoundingClientRect().top - ' + toolbarTop + ') > 8');
+  await evaluate('new Promise(requestAnimationFrame)');
+  await checkToolsPosition('Expanded terminal shifts the toolbar');
+  await click('b-expand');
   await evaluate(`window.displayFont = ${id('terminal-font-size')}; window.displayMenu = ${id('terminal-view-menu')};
     displayFont.focus(); displayFont.value = '20'; displayFont.dispatchEvent(new Event('change',{bubbles:true}));`);
   assert.deepEqual(await evaluate(`[displayFont === ${id('terminal-font-size')},

@@ -243,6 +243,9 @@ const deckLabTerminalWorkspace = (function (browser: Window) {
         options.setFontSize(value);
         paintTools();
       }}), tools);
+      // Moving the toolbar inside the workspace does not resize the browser.
+      const menu = $('terminal-view-menu');
+      if (menu.matches?.(':popover-open')) browser.DeckLabUI.positionActionMenu?.(menu);
     }
     const field = () => $('terminal-search') as HTMLInputElement;
 

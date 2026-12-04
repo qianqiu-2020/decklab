@@ -14,6 +14,7 @@ USB_PATH = re.compile(r'[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*')
 USB_ROOT = re.compile(r'usb([1-9][0-9]*)')
 USB_INTERFACE = re.compile(r'(.+):[0-9]+\.[0-9]+')
 TYPEC_PORT = re.compile(r'port[0-9]+')
+USB_PORT_LOCATION = re.compile(r'0x8000(?!0000)[\da-f]{4}')
 
 
 def _sysfs_text(path):
@@ -48,13 +49,41 @@ def _typec_connector(bus, port):
     return connector if TYPEC_PORT.fullmatch(connector) else ''
 
 
-def _linux_port_protocols(buses, nodes, root_counts):
-    """Report the known signaling class of a port, including any linked speed branch."""
+def _linux_root_hub_groups(buses, protocols, names, peers, locations):
+    roots = {node['path']: node for bus in buses for node in bus['children']
+             if node['hub_ports'] and not node['connector']}
+    groups = {}
+
+    def join(left, right):
+        key = min(left, right, key=_port_position)
+        groups[left] = groups[right] = key
+
+    for left in roots:
+        right = names.get(peers.get(left))
+        if right in roots and names.get(peers.get(right)) in (None, left):
+            join(left, right)
+
+    # Some hosts split speed branches between controllers without a peer link.
+    # Require unique firmware locations as well as matching USB hub layouts.
+    for paths in locations.values():
+        if len(paths) != 2:
+            continue
+        left, right = paths
+        if not (left in roots and right in roots and left not in peers and right not in peers
+                and left not in groups and right not in groups):
+            continue
+        if (protocols[left] >= 5000) != (protocols[right] >= 5000) and _hub_slots([roots[left], roots[right]]):
+            join(left, right)
+    return groups
+
+
+def _linux_port_facts(buses, nodes, root_counts):
+    """Read port capabilities and the evidence for grouped host connections."""
     hubs = [(f"usb{bus['bus']}", f"{bus['bus']}-0:1.0", f"{bus['bus']}-",
              bus['speed_mbps'], root_counts[bus['bus']]) for bus in buses]
     hubs.extend((path, path + ':1.0', path + '.', node['speed_mbps'], node['hub_ports'])
                 for path, node in nodes.items() if node['hub_ports'])
-    protocols, names, peers, connectors = {}, {}, {}, {}
+    protocols, names, peers, connectors, locations = {}, {}, {}, {}, {}
     for name, interface, prefix, speed, count in hubs:
         protocol = next((rate for rate in (5000, 480, 12) if (speed or 0) >= rate), None)
         if protocol is None:
@@ -67,8 +96,16 @@ def _linux_port_protocols(buses, nodes, root_counts):
                 peers[path] = (directory / 'peer').resolve(strict=True).name
             except (OSError, RuntimeError):
                 pass
-            if name.startswith('usb') and (connector := _typec_connector(int(name[3:]), port)):
-                connectors.setdefault(connector, []).append(path)
+            if name.startswith('usb'):
+                if connector := _typec_connector(int(name[3:]), port):
+                    connectors.setdefault(connector, []).append(path)
+                elif _sysfs_text(directory / 'connect_type') == 'hotplug':
+                    location = _sysfs_text(directory / 'location').lower()
+                    if USB_PORT_LOCATION.fullmatch(location):
+                        locations.setdefault(location, []).append(path)
+    root_groups = _linux_root_hub_groups(buses, protocols, names, peers, locations)
+    for path, root in root_groups.items():
+        protocols[path] = protocols[root] = max(protocols[path], protocols[root])
     for path, peer in peers.items():
         if peer_path := names.get(peer):
             protocols[path] = protocols[peer_path] = max(protocols[path], protocols[peer_path])
@@ -76,7 +113,7 @@ def _linux_port_protocols(buses, nodes, root_counts):
         protocol = max(protocols[path] for path in paths)
         for path in paths:
             protocols[path] = protocol
-    return protocols
+    return protocols, root_groups
 
 
 def _usb_branch(node):
@@ -120,16 +157,15 @@ def _hub_slots(branches, single=False):
     return layout
 
 
-def _physical_connections(buses, single_hubs=False):
+def _physical_connections(buses, single_hubs=False, root_groups=None):
+    root_groups = root_groups or {}
     groups = {}
     for root in buses:
         for node in root['children']:
             if node['connector']:
                 groups.setdefault(node['connector'], []).append(node)
-            elif node['hub_ports'] or any(binding['kind'] == 'serial' for binding in node['bindings']):
-                # The host can identify a USB hub without mapping its Type-C connector.
-                # Keep that branch visible without inferring a companion from its speed or product.
-                groups[node['path']] = [node]
+            elif node['hub_ports'] or node['bindings']:
+                groups.setdefault(root_groups.get(node['path'], node['path']), []).append(node)
     connections = []
     for branches in groups.values():
         connector = branches[0]['connector']
@@ -154,7 +190,7 @@ def _physical_connections(buses, single_hubs=False):
                 # Each cascaded hub occupies one port. The root has no
                 # upstream port in this count, so add back its deduction.
                 port_counts.add(ports + 1)
-        kind = 'dock' if network and billboard else 'hub' if port_counts else 'typec'
+        kind = 'dock' if network and billboard else 'hub' if port_counts else 'typec' if connector else 'direct_usb'
         row = {'kind': kind, 'connector': connector, 'paths': paths, 'network': sorted(network)}
         if kind == 'hub' and len(port_counts) == 1:
             row['downstream_ports'] = next(iter(port_counts))
@@ -464,5 +500,6 @@ def usb_tree(manager):
             elif snapshot['serial']:
                 recorded.append(dict(binding, path=path, state='registered' if state == 'registered' else 'last_verified'))
     buses = [roots[bus] for bus in sorted(roots)]
-    return {'available': True, 'buses': buses, 'recorded': recorded, 'physical': _physical_connections(buses),
-            'port_protocols': _linux_port_protocols(buses, nodes, root_counts)}
+    protocols, root_groups = _linux_port_facts(buses, nodes, root_counts)
+    return {'available': True, 'buses': buses, 'recorded': recorded,
+            'physical': _physical_connections(buses, root_groups=root_groups), 'port_protocols': protocols}

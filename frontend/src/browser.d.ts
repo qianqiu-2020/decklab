@@ -10,6 +10,7 @@ interface Window {
     showTerminalStatus(content: string | import('preact').VNode, host?: HTMLElement): () => boolean;
     clientId: string;
     loadMarkdown?: () => Promise<boolean>;
+    positionActionMenu?(menu: HTMLElement): void;
   };
   DeckLabI18n: {
     readonly locale: DeckLabLocale;
