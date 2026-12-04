@@ -215,7 +215,7 @@ const deckLabBoardTests = (function (browser) {
                 renderTeamCase();
         }
         let visualCatalog = null;
-        let visualArchive = '';
+        let visualArchive = null;
         let visualFocus = null, visualLatest = null;
         const visualHistory = { open: false, busy: false, rows: [], next: '', status: '' };
         const visualRunBusy = () => !!(visualLatest?.busy || visualFocus?.busy || visualFocus?.reading);
@@ -255,6 +255,7 @@ const deckLabBoardTests = (function (browser) {
         let loginPassword = null;
         let visualEditor = null, visualSavePending = false;
         let historyRequest = 0, catalogRequest = 0;
+        let replayRequest = null;
         let loginAccount, loginPending = false, loginRequest = 0;
         function selectSource(next) {
             if (source !== next)
@@ -304,10 +305,11 @@ const deckLabBoardTests = (function (browser) {
                 loginPassword.value = '';
         }
         function openVisualArchive() {
-            if (!visualArchive)
+            if (!visualArchive || getView()?.serial !== selected.serial)
                 return;
+            const { id, live } = visualArchive;
             dialog.close();
-            global.DeckLabDeviceAgent?.openArchive(visualArchive);
+            global.DeckLabDeviceAgent?.openArchive(id, live ? { serial: selected.serial, target: selected.label || selected.key } : undefined);
         }
         function copyVisualRun() {
             visualCopyLabel = copyText && copyText(visualCopyId, true, dialog) ? '已复制运行编号' : visualCopyId;
@@ -346,7 +348,7 @@ const deckLabBoardTests = (function (browser) {
                 disabled: visualBusy || combinedVisual(), onChange: (event) => {
                     visualCaseId = event.currentTarget.value;
                     renderVisualControls();
-                } }, visualOptions(cases).map(({ id, title }) => h('option', { key: id, value: id }, title)))), h('button', { type: 'button', id: 'board-tests-visual-run', class: 'pri', disabled: !canLaunchVisual(), onClick: launchVisual }, '运行图形用例'), h('button', { type: 'button', id: 'board-tests-visual-archive', hidden: !visualArchive, onClick: openVisualArchive }, '查看会话归档')), launchHost);
+                } }, visualOptions(cases).map(({ id, title }) => h('option', { key: id, value: id }, title)))), h('button', { type: 'button', id: 'board-tests-visual-run', class: 'pri', disabled: !canLaunchVisual(), onClick: launchVisual }, '运行图形用例'), h('button', { type: 'button', id: 'board-tests-visual-archive', hidden: !visualArchive, onClick: openVisualArchive }, visualArchive?.live ? '查看实时步骤' : '查看会话归档')), launchHost);
             mount(h('div', { class: 'board-tests-sources', role: 'group', 'aria-label': '管理图形用例' }, h('button', { type: 'button', id: 'board-tests-visual-create', disabled: visualSavePending,
                 onClick: () => openVisualEditor() }, '新建用例'), h('button', { type: 'button', id: 'board-tests-visual-history', 'aria-expanded': visualHistory.open,
                 'aria-controls': 'board-tests-visual-history-panel', onClick: toggleVisualHistory }, '执行记录'), h('button', { type: 'button', id: 'board-tests-visual-reload', onClick: () => loadVisual(undefined, false) }, '刷新目录')), visualManagementHost);
@@ -535,6 +537,7 @@ const deckLabBoardTests = (function (browser) {
                 void followVisual(visualFocus);
                 return;
             }
+            cancelVisualReplay();
             if (visualFocus && visualFocus !== visualLatest)
                 window.clearTimeout(visualFocus.timer);
             visualFocus = visualLatest?.id === id ? visualLatest : { id, busy: false };
@@ -586,13 +589,19 @@ const deckLabBoardTests = (function (browser) {
             }
         }
         async function replayVisual(runId, caseId) {
+            if (runId !== visualFocus?.id || !visualView())
+                return;
+            cancelVisualReplay();
+            const request = replayRequest = new AbortController();
             const gen = sequence, navigation = navigationRevision;
-            const active = () => current(gen) && navigation === navigationRevision && visualView() && runId === visualFocus?.id;
+            const active = () => request === replayRequest && !request.signal.aborted
+                && current(gen) && navigation === navigationRevision && visualView() && runId === visualFocus?.id
+                && getView()?.serial === selected.serial;
             try {
                 const agent = global.DeckLabDeviceAgent;
                 if (!agent)
                     throw new Error('图形回放未加载。');
-                await agent.openCaseReplay(runId, caseId, active);
+                await agent.openCaseReplay(runId, caseId, active, request.signal);
             }
             catch (error) {
                 if (active()) {
@@ -600,6 +609,10 @@ const deckLabBoardTests = (function (browser) {
                         visualFocus.problem = failure(error).message;
                     paintVisual();
                 }
+            }
+            finally {
+                if (replayRequest === request)
+                    replayRequest = null;
             }
         }
         function caseScreenshots(runId, caseId, result) {
@@ -613,14 +626,19 @@ const deckLabBoardTests = (function (browser) {
                 return h(Fragment, { key: before }, index ? ' · ' : null, h('a', { href: '/api/visual-case-screenshot?' + params, target: '_blank', rel: 'noopener' }, label));
             })) : null;
         }
+        function cancelVisualReplay() {
+            replayRequest?.abort();
+            replayRequest = null;
+        }
         function stopVisualReads() {
+            cancelVisualReplay();
             window.clearTimeout(visualFocus?.timer);
             window.clearTimeout(visualLatest?.timer);
         }
         function paintVisual() {
             const run = visualFocus?.data;
             const running = run?.state === 'running' || run?.state === 'queued';
-            visualArchive = run?.results.some(row => row.turn_id) ? run.run_id : '';
+            visualArchive = run && (running || run.results.some(row => row.turn_id)) ? { id: run.run_id, live: running } : null;
             const runId = run?.run_id || '';
             if (visualCopyId !== runId)
                 visualCopyLabel = '复制运行编号';
@@ -1262,7 +1280,7 @@ const deckLabBoardTests = (function (browser) {
             const gen = ++sequence;
             stopVisualReads();
             visualFocus = visualLatest = null;
-            visualArchive = '';
+            visualArchive = null;
             visualCatalog = null;
             Object.assign(visualHistory, { open: false, busy: false, rows: [], next: '', status: '' });
             paintVisualHistory();

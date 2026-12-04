@@ -68,7 +68,8 @@
     let pollTimer;
     let playback = null;
     let panelOpen = false, panelMode = 'directory', panelAccess = 'checking';
-    let accessNotice = '', pendingArchive = '';
+    let accessNotice = '', pendingArchive = null;
+    let liveVisual = null;
     let chatEpoch = 0, chatRead = null, earlierRead = null;
     let earlierError = '';
     function agentEntry() {
@@ -143,12 +144,12 @@
         return board && board.connection_id ? JSON.stringify([board.key, board.connection_id, board.serial || '']) : null;
     }
     function running() {
-        return pending.has(active) || conversation?.visual_run_state === 'running' ||
+        return pending.has(active) || liveVisual?.waiting || conversation?.visual_run_state === 'running' ||
             Boolean(conversation && conversation.turns.some(turn => turn.state === 'running'));
     }
     function composerContext() {
         const board = selected(), chat = conversation && conversation.chat;
-        const readonly = Boolean(chat && chat.source !== 'web');
+        const readonly = Boolean(liveVisual || chat && chat.source !== 'web');
         const wrongBoard = Boolean(chat && !readonly && chat.board !== binding(board));
         const hidden = panelAccess !== 'allowed' || panelMode === 'directory' || readonly;
         const loading = Boolean(active && !conversation && !pending.has(active));
@@ -178,9 +179,9 @@
     }
     function paintShell() {
         const { board, chat, readonly } = composerContext();
-        const name = (chat ? chat.target : board && (board.label || board.hostname || board.key)) || '设备概览';
+        const name = chat?.target || liveVisual?.target || (board && (board.label || board.hostname || board.key)) || '设备概览';
         const heading = panelAccess !== 'allowed' ? executors.web
-            : panelMode === 'directory' ? '会话' : executors[chat?.source || 'web'] || executors.web;
+            : panelMode === 'directory' ? '会话' : executors[chat?.source || (liveVisual ? 'visual' : 'web')] || executors.web;
         render(h(AgentShell, { heading, target: readonly ? name + ' · 只读' : name, readOnly: readonly }), pane);
         render(h('button', { id: 'b-device-agent', type: 'button', hidden: panelAccess === 'checking',
             'aria-controls': 'device-agent', 'aria-expanded': panelOpen, onClick: () => open(!panelOpen) }, h('svg', { className: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-robot' })), '设备助手'), entry);
@@ -612,6 +613,12 @@
             const data = await api('/api/device-agent/chats?chat_id=' + encodeURIComponent(id), undefined, request.signal);
             if (!current())
                 return;
+            if (liveVisual) {
+                if (data.chat.id !== id || data.chat.source !== 'visual' || typeof data.chat.board !== 'string'
+                    || !data.chat.board.startsWith(liveVisual.serial + ':'))
+                    throw new Error('会话与图形运行不匹配');
+                liveVisual.waiting = false;
+            }
             if (!conversation && data.chat.source !== 'web')
                 settings.open = false;
             conversation = data;
@@ -622,13 +629,41 @@
         catch (error) {
             if (!current())
                 return;
-            if (error instanceof AgentRequestError && (error.status === 401 || error.status === 403)) {
+            let problem = error;
+            const visual = liveVisual;
+            if (visual?.waiting && error instanceof AgentRequestError && error.status === 404) {
+                // The runner creates the group chat with its first case, after board and media preparation.
+                try {
+                    const status = await api('/api/visual-case-run?' + new URLSearchParams({ run_id: id }), undefined, request.signal);
+                    if (!current())
+                        return;
+                    if (status.run_id !== id || status.board?.serial !== visual.serial) {
+                        throw new Error('执行记录与图形运行不匹配');
+                    }
+                    if (status.state === 'running' || status.state === 'queued') {
+                        showChatNotice('正在等待本次运行的第一条执行步骤…');
+                    }
+                    else {
+                        visual.waiting = false;
+                        showChatNotice('本次运行已结束，尚无执行步骤。');
+                    }
+                    return;
+                }
+                catch (statusError) {
+                    if (!current())
+                        return;
+                    problem = statusError;
+                }
+            }
+            if (problem instanceof AgentRequestError && (problem.status === 401 || problem.status === 403)) {
                 showRestricted();
                 return;
             }
+            if (visual && (!(problem instanceof AgentRequestError) || problem.status < 500))
+                visual.waiting = false;
             if (!pending.has(id)) {
-                showChatNotice(errorMessage(error), true);
-                if (error instanceof AgentRequestError && error.status === 404)
+                showChatNotice(errorMessage(problem), true);
+                if (problem instanceof AgentRequestError && problem.status === 404)
                     remember('');
             }
         }
@@ -774,7 +809,7 @@
         }
         refreshLater();
     }
-    function selectChat(id) {
+    function selectChat(id, live) {
         if (panelAccess !== 'allowed')
             return;
         cancelChatReads();
@@ -783,6 +818,9 @@
         olderTurns = [];
         previous = '';
         composer.current?.clear();
+        liveVisual = live ? { ...live, waiting: true } : null;
+        if (liveVisual)
+            settings.open = false;
         lastDisplay = '';
         remember(id);
         ++composerVersion;
@@ -802,7 +840,7 @@
         $('workspace').classList.toggle('agent-open', panelOpen);
         paintShell();
         if (!show) {
-            pendingArchive = '';
+            pendingArchive = null;
             clearTimeout(pollTimer);
             cancelChatReads();
             if (panelAccess === 'allowed')
@@ -817,9 +855,9 @@
         loadMarkdown();
         settings.open = !available && (!conversation || conversation.chat.source === 'web');
         if (pendingArchive) {
-            const id = pendingArchive;
-            pendingArchive = '';
-            selectChat(id);
+            const { id, live } = pendingArchive;
+            pendingArchive = null;
+            selectChat(id, live);
         }
         else if (!active && remembered())
             selectChat(remembered());
@@ -838,15 +876,15 @@
     }
     Object.assign(global, { DeckLabDeviceAgent: {
             selectionChanged: refreshComposer,
-            openArchive(id) {
+            openArchive(id, live) {
                 if (panelAccess !== 'restricted')
-                    pendingArchive = id;
+                    pendingArchive = { id, live };
                 open(true);
             },
-            async openCaseReplay(run_id, case_id, current) {
+            async openCaseReplay(run_id, case_id, current, signal) {
                 const query = { run_id, case_id };
-                const data = await api('/api/visual-case-replay?' + new URLSearchParams(query));
-                if (!current())
+                const data = await api('/api/visual-case-replay?' + new URLSearchParams(query), undefined, signal);
+                if (signal?.aborted || !current())
                     return;
                 const steps = new Map(data.steps.map((event, index) => [index, event]));
                 const frames = new Map(Object.entries(data.frames));
@@ -973,7 +1011,7 @@
         runtimeState = modelStatus = '';
         render(null, settings);
         cancelChatReads();
-        pendingArchive = '';
+        pendingArchive = liveVisual = null;
         panelAccess = 'restricted';
         panelMode = 'directory';
         accessNotice = reason ||

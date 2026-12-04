@@ -11,7 +11,8 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
 
   const installFixture = () => {
     const original = window.fetch;
-    const fixture = window.agentReplayFixture = {original, frames:[], pending:[], started:[], slowSecond:true};
+    const fixture = window.agentReplayFixture = {original, frames:[], pending:[], started:[], slowSecond:true,
+      liveQueries:[], livePhase:'waiting', requests:[]};
     const a = {id:'fixture-a',width:320,height:200,image_digest:'same-fixture-image'};
     const duplicate = {...a,id:'fixture-duplicate'};
     const b = {id:'fixture-b',width:400,height:240};
@@ -30,6 +31,25 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
       {step:7,tool:'capture_desktop',phase:'tool-end',ok:true,at:2800,frame:invalid},
     ];
     const frames = Object.fromEntries([a,duplicate,b,invalid].map(frame => [frame.id,frame]));
+    const cases = ['FIRST', 'SECOND'].map(id => ({id,title:id + ' visual case',session:'desktop',assertion:id,steps:id}));
+    const board = {serial:'DEMO-002',key:'demo-k3'};
+    const archived = {run_id:'fixture-multi-case',title:'Previous visual run',state:'completed',stage:'desktop',board,cases,
+      results:cases.map(item => ({id:item.id,verdict:'PASS',turn_id:'turn-' + item.id}))};
+    const live = {run_id:'fixture-live-run',title:'Active visual run',state:'running',stage:'desktop',board,cases,
+      current_case:'FIRST',results:[]};
+    const history = run => ({run_id:run.run_id,title:run.title,state:run.state,created:Date.now()/1000,
+      completed:run.results.length,total:run.cases.length,verdicts:{}});
+    const liveChat = () => {
+      if (fixture.livePhase === 'waiting') return Response.json({error:'会话不存在'},{status:404});
+      const done = fixture.livePhase === 'finished';
+      return Response.json({chat:{...chat,id:live.run_id,source:'visual',target:'Pico-ITX',title:live.title,
+        board:(fixture.chatBoard || board.serial) + ':visual-runner'},
+        previous:'',visual_run_state:done ? 'completed' : 'running',turns:[{
+          id:'live-turn',state:done ? 'completed' : 'running',message:'正在检查桌面的用例',
+          answer:done ? '原运行已完成' : '',events:[{step:1,tool:'capture_desktop',phase:done ? 'tool-end' : 'tool-start',
+            ok:done,id:done ? 'live-original-receipt' : undefined}],
+        }]});
+    };
     const png = (width,height,fill) => new Promise(resolve => {
       const canvas = document.createElement('canvas');
       Object.assign(canvas,{width,height});
@@ -40,15 +60,39 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     });
     window.fetch = (resource, init) => {
       const url = new URL(resource,location.href), query = Object.fromEntries(url.searchParams);
+      fixture.requests.push({route:url.pathname, method:init?.method || 'GET', query});
       if (init?.method === 'POST') fixture.started.push(url.pathname);
       if (url.pathname === '/api/device-agent') return Promise.resolve(Response.json({available:true,configured:true}));
+      if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({revision:'fixture',cases}));
+      if (url.pathname === '/api/visual-case-run' && query.serial === board.serial) {
+        return Promise.resolve(Response.json({runs:[history(live),history(archived)],next:''}));
+      }
+      if (url.pathname === '/api/visual-case-run' && query.run_id === archived.run_id) return Promise.resolve(Response.json(archived));
+      if (url.pathname === '/api/visual-case-run' && query.run_id === live.run_id) {
+        fixture.liveQueries.push(query);
+        return Promise.resolve(Response.json(fixture.statusWithoutBoard ? {...live,board:undefined} : live));
+      }
+      if (url.pathname === '/api/device-agent/chats' && query.chat_id === live.run_id) {
+        if (fixture.holdLive) return new Promise(resolve => {
+          fixture.pendingLive = {signal:init.signal,finish:()=>resolve(liveChat())};
+        });
+        return Promise.resolve(liveChat());
+      }
       if (url.pathname === '/api/device-agent/chats') return Promise.resolve(Response.json(query.chat_id ? {
         chat, previous:'', turns:[{id:'fixture-turn',state:'completed',message:'Start',answer:'Replay ready',
           events:evidence,recorded_frames:frames}]
       } : {chats:[chat],next:''}));
-      if (url.pathname === '/api/visual-case-replay' && !query.frame_id) return Promise.resolve(Response.json({
-        run_state:'completed',steps:evidence,frames,
-      }));
+      if (url.pathname === '/api/visual-case-replay' && !query.frame_id) {
+        if (query.run_id === archived.run_id) {
+          const response = () => Response.json({run_state:'completed',frames:{[a.id]:a},steps:[evidence[1],
+            {...evidence[2],id:'receipt-' + query.case_id,decision:query.case_id + ' case click'}]});
+          if (query.case_id === 'FIRST') return new Promise(resolve => {
+            fixture.pendingCase = {signal:init.signal,finish:()=>resolve(response())};
+          });
+          return Promise.resolve(response());
+        }
+        return Promise.resolve(Response.json({run_state:'completed',steps:evidence,frames}));
+      }
       if (url.pathname !== '/api/visual-case-replay' && url.pathname !== '/api/device-agent/frame') return original(resource,init);
       fixture.frames.push({route:url.pathname,query,signal:init.signal});
       if (query.frame_id === a.id || query.frame_id === duplicate.id) return png(a.width,a.height,'#28486c');
@@ -162,9 +206,65 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     assert.deepEqual(await inPage(() => [document.querySelector('#device-agent-replay').open,
       document.querySelector('#device-agent-replay-image').width,agentReplayFixture.started]),[false,0,[]]);
 
+    await rpc('Emulation.setDeviceMetricsOverride',{width:1440,height:960,deviceScaleFactor:1,mobile:false});
+    await click('#device-agent-close');
+    await click('#grid [data-key="demo-k3"]');
+    await click('#b-board-tests');
+    await click('#board-tests-visual-tab');
+    await click('#board-tests-visual-history');
+    await shown('#board-tests-visual-history-list','Previous visual run');
+    await click('#board-tests-visual-history-list li:nth-child(2) button');
+    await shown('#board-tests-visual-results','SECOND visual case');
+    await inPage(() => document.querySelectorAll('#board-tests-visual-results details').forEach(row => {row.open = true;}));
+    await click('#board-tests-visual-results li:nth-child(1) button');
+    await until(() => evaluate('!!agentReplayFixture.pendingCase'),'first replay response remains in flight');
+    await click('#board-tests-visual-results li:nth-child(2) button');
+    await shown(player('facts'),'receipt-SECOND');
+    await evaluate('agentReplayFixture.pendingCase.finish()');
+    await inPage(async () => {await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);});
+    assert.equal(await evaluate("document.querySelector('#device-agent-replay-decision').textContent"),'SECOND case click');
+    assert.deepEqual(await inPage(() => agentReplayFixture.frames.filter(entry => entry.query.run_id === 'fixture-multi-case')
+      .map(entry => entry.query.case_id)),['SECOND']);
+    assert.equal(await evaluate('agentReplayFixture.pendingCase.signal.aborted'),true);
+    await close();
+
+    await click('#board-tests-visual-history-list li:nth-child(1) button');
+    await shown('#board-tests-visual-archive','查看实时步骤');
+    await click('#board-tests-visual-archive');
+    await shown('#device-agent-log','正在等待本次运行的第一条执行步骤');
+    assert.equal(await evaluate("document.querySelector('#device-agent-form').hidden"),true);
+    assert.ok(await evaluate('agentReplayFixture.liveQueries.length >= 2'));
+    await evaluate("agentReplayFixture.livePhase = 'running'");
+    await shown('#device-agent-log','正在执行');
+    await evaluate('agentReplayFixture.holdLive = true');
+    await until(() => evaluate('!!agentReplayFixture.pendingLive'),'hold a live review read');
+    await click('#device-agent-close');
+    assert.equal(await evaluate('agentReplayFixture.pendingLive.signal.aborted'),true);
+    await evaluate("agentReplayFixture.holdLive = false; agentReplayFixture.livePhase = 'finished'; agentReplayFixture.pendingLive.finish()");
+    assert.equal(await evaluate("document.querySelector('#device-agent').hidden"),true);
+    await click('#b-device-agent');
+    await shown('#device-agent-log','原运行已完成');
+    await shown('#device-agent-log','live-original-receipt');
+
+    await inPage(() => {
+      agentReplayFixture.chatBoard = 'OTHER-SERIAL';
+      DeckLabDeviceAgent.openArchive('fixture-live-run',{serial:'DEMO-002',target:'Pico-ITX'});
+    });
+    await shown('#device-agent-log','会话与图形运行不匹配');
+    assert.equal(await evaluate("document.querySelector('#device-agent-log').textContent.includes('live-original-receipt')"),false);
+    await inPage(() => {
+      agentReplayFixture.livePhase = 'waiting';
+      agentReplayFixture.statusWithoutBoard = true;
+      DeckLabDeviceAgent.openArchive('fixture-live-run',{serial:'DEMO-002',target:'Pico-ITX'});
+    });
+    await shown('#device-agent-log','执行记录与图形运行不匹配');
+    assert.deepEqual(await inPage(() => agentReplayFixture.requests.filter(item => item.method === 'POST' &&
+      ['/api/device-agent','/api/visual-case-run'].includes(item.route))),[]);
+
     return {originalPixels:true, exactMarkerCoordinates:true, retainedPreviousFrame:true, pendingFramesPrefetched:true,
       previousFrameCached:true,
-      groupedReceipts:true, keyboardFocusPreserved:true, playbackRestartsAndStops:true, chatAndCaseScopes:true, closeCancelsReads:true};
+      groupedReceipts:true, keyboardFocusPreserved:true, playbackRestartsAndStops:true, chatAndCaseScopes:true, closeCancelsReads:true,
+      latestCaseClickWins:true, liveCaseBeforeFirstResult:true, liveReviewReopensOriginalRun:true, liveScopeMismatchRejected:true};
   } finally {
     await evaluate('window.fetch = agentReplayFixture.original');
     await rpc('Page.removeScriptToEvaluateOnNewDocument',{identifier:preload.identifier});

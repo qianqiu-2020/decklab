@@ -215,8 +215,8 @@ const deckLabBoardTests = (function (browser: Window) {
     DeckLabTasks: {createClient(fetch: typeof browser.fetch): RequestClient};
     DeckLabTitanX: {openBoard(board: BoardSelection): void};
     DeckLabDeviceAgent?: {
-      openCaseReplay(id: string, caseId: string, active: () => boolean): Promise<void>;
-      openArchive(id: string): void;
+      openCaseReplay(id: string, caseId: string, active: () => boolean, signal?: AbortSignal): Promise<void>;
+      openArchive(id: string, live?: {serial: string; target: string}): void;
     };
   };
   const {h, render: mount, Fragment} = global.preact;
@@ -487,7 +487,7 @@ const deckLabBoardTests = (function (browser: Window) {
       if (current(view.generation) && view === teamCase) renderTeamCase();
     }
     let visualCatalog: VisualCatalog | null = null;
-    let visualArchive = '';
+    let visualArchive: {id: string; live: boolean} | null = null;
     let visualFocus: VisualObservation | null = null, visualLatest: VisualObservation | null = null;
     const visualHistory: VisualHistoryView = {open:false, busy:false, rows:[], next:'', status:''};
     const visualRunBusy = () => !!(visualLatest?.busy || visualFocus?.busy || visualFocus?.reading);
@@ -527,6 +527,7 @@ const deckLabBoardTests = (function (browser: Window) {
     let loginPassword: HTMLInputElement | null = null;
     let visualEditor: VisualEditor | null = null, visualSavePending = false;
     let historyRequest = 0, catalogRequest = 0;
+    let replayRequest: AbortController | null = null;
     let loginAccount: LoginAccount | undefined, loginPending = false, loginRequest = 0;
 
     function selectSource(next: LibrarySource) {
@@ -572,9 +573,10 @@ const deckLabBoardTests = (function (browser: Window) {
       if (loginPassword) loginPassword.value = '';
     }
     function openVisualArchive() {
-      if (!visualArchive) return;
+      if (!visualArchive || getView()?.serial !== selected.serial) return;
+      const {id, live} = visualArchive;
       dialog.close();
-      global.DeckLabDeviceAgent?.openArchive(visualArchive);
+      global.DeckLabDeviceAgent?.openArchive(id, live ? {serial:selected.serial, target:selected.label || selected.key} : undefined);
     }
     function copyVisualRun() {
       visualCopyLabel = copyText && copyText(visualCopyId, true, dialog) ? '已复制运行编号' : visualCopyId;
@@ -614,7 +616,8 @@ const deckLabBoardTests = (function (browser: Window) {
             renderVisualControls();
           }}, visualOptions(cases).map(({id, title}) => h('option', {key:id, value:id}, title)))),
         h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual}, '运行图形用例'),
-        h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive, onClick:openVisualArchive}, '查看会话归档')), launchHost);
+        h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive, onClick:openVisualArchive},
+          visualArchive?.live ? '查看实时步骤' : '查看会话归档')), launchHost);
       mount(h('div', {class:'board-tests-sources', role:'group', 'aria-label':'管理图形用例'},
         h('button', {type:'button', id:'board-tests-visual-create', disabled:visualSavePending,
           onClick:() => openVisualEditor()}, '新建用例'),
@@ -818,6 +821,7 @@ const deckLabBoardTests = (function (browser: Window) {
         void followVisual(visualFocus);
         return;
       }
+      cancelVisualReplay();
       if (visualFocus && visualFocus !== visualLatest) window.clearTimeout(visualFocus.timer);
       visualFocus = visualLatest?.id === id ? visualLatest : {id, busy:false};
       paintVisual();
@@ -864,18 +868,25 @@ const deckLabBoardTests = (function (browser: Window) {
       }
     }
     async function replayVisual(runId: string, caseId: string) {
+      if (runId !== visualFocus?.id || !visualView()) return;
+      cancelVisualReplay();
+      const request = replayRequest = new AbortController();
       const gen = sequence, navigation = navigationRevision;
-      const active = () => current(gen) && navigation === navigationRevision && visualView() && runId === visualFocus?.id;
+      const active = () => request === replayRequest && !request.signal.aborted
+        && current(gen) && navigation === navigationRevision && visualView() && runId === visualFocus?.id
+        && getView()?.serial === selected.serial;
       try {
         const agent = global.DeckLabDeviceAgent;
         if (!agent) throw new Error('图形回放未加载。');
-        await agent.openCaseReplay(runId, caseId, active);
+        await agent.openCaseReplay(runId, caseId, active, request.signal);
       }
       catch (error) {
         if (active()) {
           if (visualFocus) visualFocus.problem = failure(error).message;
           paintVisual();
         }
+      } finally {
+        if (replayRequest === request) replayRequest = null;
       }
     }
     function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
@@ -889,14 +900,20 @@ const deckLabBoardTests = (function (browser: Window) {
           h('a', {href:'/api/visual-case-screenshot?' + params, target:'_blank', rel:'noopener'}, label));
       })) : null;
     }
+    function cancelVisualReplay() {
+      replayRequest?.abort();
+      replayRequest = null;
+    }
+
     function stopVisualReads() {
+      cancelVisualReplay();
       window.clearTimeout(visualFocus?.timer);
       window.clearTimeout(visualLatest?.timer);
     }
     function paintVisual() {
       const run = visualFocus?.data;
       const running = run?.state === 'running' || run?.state === 'queued';
-      visualArchive = run?.results.some(row => row.turn_id) ? run.run_id : '';
+      visualArchive = run && (running || run.results.some(row => row.turn_id)) ? {id:run.run_id, live:running} : null;
       const runId = run?.run_id || '';
       if (visualCopyId !== runId) visualCopyLabel = '复制运行编号';
       visualCopyId = runId;
@@ -1521,7 +1538,7 @@ const deckLabBoardTests = (function (browser: Window) {
       const gen=++sequence;
       stopVisualReads();
       visualFocus = visualLatest = null;
-      visualArchive = ''; visualCatalog = null;
+      visualArchive = null; visualCatalog = null;
       Object.assign(visualHistory, {open:false, busy:false, rows:[], next:'', status:''});
       paintVisualHistory();
       closeVisualEditor();
