@@ -174,7 +174,9 @@ function harness(options = {}) {
       if (field) return field;
     }
     const boardActionHosts = {'d-name':'terminal-board-identity', 'd-dev':'terminal-board-identity',
-      'd-key':'terminal-board-identity', 'b-switch':'terminal-board-switch', 'b-rescue':'terminal-board-reconnect'};
+      'd-key':'terminal-board-identity', 'b-switch':'terminal-board-switch', 'b-rescue':'terminal-board-reconnect',
+      'b-info':'device-menu-primary', 'b-identify':'device-menu-primary', 'b-probe-settings':'device-menu-settings',
+      'b-device-diagnostics':'device-menu-diagnostic'};
     if (boardActionHosts[id]) {
       const field = findId(elements.get(boardActionHosts[id]), id);
       if (field) return field;
@@ -4791,6 +4793,23 @@ test('settings activation diagnostics read the requested node without showing co
   const report = h.get('diagnostics-body').textContent;
   assert.match(report, /保存的配置修订saved.*当前生效的配置修订active.*结果未知.*504.*请求采集器重启/);
   assert.doesNotMatch(report, /fixture\/private/);
+});
+
+test('device menu keeps its mounted controls and diagnoses only the selected board', async () => {
+  const h = await setup();
+  const ids = ['b-info','b-identify','b-probe-settings','b-device-diagnostics'];
+  const buttons = ids.map(h.get);
+  assert.deepEqual(buttons.map(button => button.tagName), Array(4).fill('button'));
+  const count = h.requests.length;
+  buttons[3].click();
+  assert.equal(h.requests.length,count);
+  h.select('A'); h.select('B');
+  assert.deepEqual(ids.map(h.get),buttons);
+  assert.equal(buttons[0].disabled,true);
+  buttons[3].click();
+  const capture = h.take('/api/activity', request => request.url.includes('capture=1'));
+  assert.match(capture.url, /key=B/);
+  assert.equal(h.requests.filter(request => request.url.includes('/api/activity?capture=1&')).length,1);
 });
 
 test('device diagnostics read the selected connection and discard late responses after switching', async () => {

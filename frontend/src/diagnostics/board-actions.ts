@@ -17,6 +17,11 @@
     select(key: string): void;
     refreshDevices(): void;
   }
+  interface DeviceMenuOptions {
+    current(): View | null;
+    isCurrent(view: View): boolean;
+    diagnostics(view: View): void;
+  }
   interface Receipt {
     ok?: boolean; error?: string; label?: string; attachment_label?: string; device_key?: string;
     serial?: string; old_serial?: string; connection_id?: string; recovered?: boolean; note?: string; hint?: string;
@@ -76,6 +81,26 @@
     legacy[0].parentNode?.insertBefore(host, legacy[0]);
     legacy.forEach(node => node.remove());
     return host;
+  }
+
+  function mountMenu(options: DeviceMenuOptions) {
+    // Keep the native popover and independently mounted share/reconnect buttons in place.
+    const primary = mountSlot('device-menu-primary', 'b-info', 'b-identify');
+    const settings = mountSlot('device-menu-settings', 'b-probe-settings');
+    const diagnostics = mountSlot('device-menu-diagnostic', 'b-device-diagnostics');
+    render(h(Fragment, null,
+      h('button', {id:'b-info', type:'button', 'aria-expanded':'false'}, icon('info'), '设备信息'),
+      h('button', {id:'b-identify', type:'button', title:'自动登录并读取板子序列号 / IP / sshd'}, icon('scan'), '识别设备')),
+      primary);
+    render(h('button', {id:'b-probe-settings', type:'button'}, icon('adjustments-horizontal'), '探测设置'), settings);
+    render(h('button', {id:'b-device-diagnostics', type:'button', 'aria-haspopup':'dialog', onClick:() => {
+      const view = options.current();
+      if (view && options.isCurrent(view)) options.diagnostics(view);
+    }}, icon('radar'), '设备诊断'), diagnostics);
+
+    const info = byId('b-info') as HTMLButtonElement;
+    const panel = byId('d-info');
+    return {setInfoAvailable(visible: boolean) { panel.hidden = info.disabled = !visible; }};
   }
 
   function bind(options: Options) {
@@ -296,5 +321,5 @@
     paint();
     return {show, updateBoard, updatePort, clear};
   }
-  Object.assign(browser, {DeckLabBoardActions:{bind}});
+  Object.assign(browser, {DeckLabBoardActions:{bind, mountMenu}});
 })(window);

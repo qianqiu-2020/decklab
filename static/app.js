@@ -2,6 +2,11 @@
   'use strict';
   var UI = window.DeckLabUI, $ = UI.byId, fmt = UI.formatBytes, ago = UI.age, copyText = UI.copyText;
   var fetch = UI.fetch;
+  var deviceMenu = window.DeckLabBoardActions.mountMenu({
+    current: function () { return terminalView.current; },
+    isCurrent: function (ctx) { return isCurrent(ctx); },
+    diagnostics: function (ctx) { diagnostics.device(ctx); }
+  });
   var renderTaskStatus = window.DeckLabTerminalTaskStatus.mount($('d-status'));
   var ownsInput = window.DeckLabTerminalInputOwner.owns;
   var inputMode = window.DeckLabTerminalInputOwner.createMode({
@@ -187,7 +192,6 @@
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   window.DeckLabSettings?.setActivationDetails(diagnostics.activation);
-  $('b-device-diagnostics').addEventListener('click', function () { diagnostics.device(terminalView.current); });
   var taskUI = window.DeckLabTasks.create({
     byId: $, fetch: fetch, age: ago,
     getView: function () { return terminalView.current; },
@@ -364,7 +368,7 @@
     var box = $('d-info');
     var selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
     var visible = window.DeckLabBoardLinks.renderDeviceInfo(box, info || {}, selected?.links, deviceDirectory.describeWiring(selected));
-    box.hidden = $('b-info').disabled = !visible;
+    deviceMenu.setInfoAvailable(visible);
   }
   var identity = window.DeckLabIdentityAssociation.create({
     current: function () { return terminalView.current; },
