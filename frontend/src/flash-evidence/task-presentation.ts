@@ -23,6 +23,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
     inspectIfNeeded(): void;
   }
   interface Options {
+    writeOptions: Pick<ReturnType<typeof deckLabFlashImageInputs.mountImageInputs>, 'verify' | 'resetAfter' | 'applyWrite'>;
     byId(id: string): HTMLElement;
     view(): View;
     status(message: string, error?: boolean): void;
@@ -74,9 +75,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
   }
 
   function createTaskPresentation(options: Options) {
-    const {translate, packageSource, readout, review, progress} = options;
-    const reset = () => (options.byId('fl-reset-after') as HTMLInputElement).checked;
-    const verify = () => (options.byId('fl-verify') as HTMLSelectElement).value;
+    const {translate, packageSource, readout, review, progress, writeOptions} = options;
 
     function taskError(task: Task) {
       const error = task.error || '', evidence = task.flash, phase = task.progress?.phase;
@@ -166,7 +165,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
           || details?.confirmation_mode !== 'full' || !plan || !digest) return null;
       if (plan.ready !== true || plan.requires_prepare === true || !(plan.id || plan.plan_id) || !Array.isArray(plan.writes) || !plan.writes.length
           || !matchesScope(plan, view)
-          || plan.verify && plan.verify !== verify() || !!plan.reset_after !== reset()) return null;
+          || plan.verify && plan.verify !== writeOptions.verify || !!plan.reset_after !== writeOptions.resetAfter) return null;
       return plan;
     }
 
@@ -214,7 +213,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
 
     function showPreparedStream(prepared: FlashStreamPreparationReceipt) {
       options.restorePreparation(prepared);
-      (options.byId('fl-reset-after') as HTMLInputElement).checked = prepared.reset_after === true;
+      writeOptions.applyWrite(undefined, prepared.reset_after === true);
       const disk = options.byId('fl-fast-storage') as HTMLSelectElement, {media, system_storage:storage} = prepared;
       if (media.includes('system') && !Array.from(disk.options || disk.children).some(item => (item as HTMLOptionElement).value === storage)) {
         const option = document.createElement('option'); option.textContent = option.value = storage; disk.appendChild(option);

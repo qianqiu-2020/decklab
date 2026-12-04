@@ -146,7 +146,9 @@ const deckLabFlashWorkspace = (function (browser: Window) {
     const navigation = byId('fl-step-setup').parentNode as HTMLOListElement;
     navigation.textContent = '';
     const backupSlots = {setup:byId('fl-board-backup'), review:byId('fl-review-backup'), run:byId('fl-result-backup')};
-    const links = byId('fl-backup-files'), keep = byId('fl-keep-backup') as HTMLInputElement;
+    const links = byId('fl-backup-files'), backupField = byId('fl-keep-field');
+    backupField.textContent = '';
+    let backupScope = '', backupVisible = false, retainBackup = false;
     function showPanels(v: View, phase: ReturnType<typeof workspacePhase>) {
       const {stage, reading} = phase;
       byId('fl-setup').hidden = stage !== 'setup';
@@ -155,19 +157,24 @@ const deckLabFlashWorkspace = (function (browser: Window) {
       byId('fl-review').hidden = !reviewVisible;
       if (links.parentNode !== backupSlots[stage]) backupSlots[stage].appendChild(links);
       const flash = v.task?.flash, candidate = v.reviewedSelection || v.plan || flash?.prepared_plan;
-      const backupScope = v.task?.id || candidate?.id || candidate?.plan_id || '';
-      if (keep.dataset.task !== backupScope) {
-        keep.dataset.task = backupScope;
-        keep.checked = false;
+      const nextScope = v.task?.id || candidate?.id || candidate?.plan_id || '';
+      if (backupScope !== nextScope) {
+        backupScope = nextScope;
+        retainBackup = false;
       }
-      byId('fl-keep-field').hidden = !(stage === 'review' && (v.selecting && flash?.temporary_snapshot && flash.nor_before
-        || candidate?.can_backup_nor && !flash?.nor_before && v.norBackupSupported));
-      keep.disabled = v.busy || v.submissionUnknown;
+      backupVisible = stage === 'review' && !!(v.selecting && flash?.temporary_snapshot && flash.nor_before
+        || candidate?.can_backup_nor && !flash?.nor_before && v.norBackupSupported);
+      backupField.hidden = !backupVisible;
+      const backupLocked = v.busy || v.submissionUnknown;
+      render(h(Fragment, null, h('input', {id:'fl-keep-backup', type:'checkbox', checked:retainBackup, disabled:backupLocked,
+        onChange:event => {
+          if (backupVisible && !backupLocked) retainBackup = event.currentTarget.checked;
+        }}), tr('保留写前 NOR 备份供下载')), backupField);
       panels.confirmation(v.flow !== 'ram' && stage !== 'run' && !reading && !v.otherPreparation);
       panels.progress({...phase, flow:v.flow, task:v.task, preview:v.preview, active:v.active, selecting:v.selecting,
         previewVisible:v.busy || !!v.preview || v.previewInSelection, reviewVisible, builtinLayout:v.builtinLayout});
     }
-    return function show(v: View) {
+    function show(v: View) {
       const phase = workspacePhase(v), buttons = actionButtons(v, phase);
       const dialog = byId('flash-dialog');
       if (dialog.dataset.stage !== phase.stage) {
@@ -178,7 +185,8 @@ const deckLabFlashWorkspace = (function (browser: Window) {
       render(h(Buttons, {actions:editActions, state:buttons, handlers}), edit);
       render(h(Buttons, {actions:runActions, state:buttons, handlers}), run);
       showPanels(v, phase);
-    };
+    }
+    return {show, retainBackup:() => backupVisible && retainBackup};
   }
   type RecoveryBinding = FlashRecoveryBinding;
   function mountFlashNotices($: (id: string) => HTMLElement) {

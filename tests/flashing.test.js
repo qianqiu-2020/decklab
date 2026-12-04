@@ -916,8 +916,12 @@ test('new previews use the current defaults, editing drops the plan and executio
   const stage = () => h.get('flash-dialog').dataset.stage;
   assert.equal(stage(),'setup');
   assert.equal(h.get('fl-reset-after').checked,true);
+  // Uncommitted element changes cannot alter the preview's write options.
+  h.get('fl-verify').value='if-supported';
+  h.get('fl-reset-after').checked=false;
   h.get('fl-plan').click(); const first = h.take('/api/flash-plan');
   assert.equal(first.payload.verify,'none'); assert.equal(first.payload.reset_after,true);
+  assert.equal(h.get('fl-verify').value,'none'); assert.equal(h.get('fl-reset-after').checked,true);
   assert.equal(stage(),'setup'); assert.equal(h.get('fl-preview-overall').hidden,false);
   first.resolve({plan:{id:'first',writes:[{storage:'disk-a',size:32}]}}); await drain();
   assert.equal(h.get('fl-review').hidden,false); h.get('fl-edit').click();

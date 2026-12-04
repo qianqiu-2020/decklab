@@ -2120,7 +2120,9 @@ const deckLabFlashWorkspace = (function (browser) {
         const navigation = byId('fl-step-setup').parentNode;
         navigation.textContent = '';
         const backupSlots = { setup: byId('fl-board-backup'), review: byId('fl-review-backup'), run: byId('fl-result-backup') };
-        const links = byId('fl-backup-files'), keep = byId('fl-keep-backup');
+        const links = byId('fl-backup-files'), backupField = byId('fl-keep-field');
+        backupField.textContent = '';
+        let backupScope = '', backupVisible = false, retainBackup = false;
         function showPanels(v, phase) {
             const { stage, reading } = phase;
             byId('fl-setup').hidden = stage !== 'setup';
@@ -2131,19 +2133,25 @@ const deckLabFlashWorkspace = (function (browser) {
             if (links.parentNode !== backupSlots[stage])
                 backupSlots[stage].appendChild(links);
             const flash = v.task?.flash, candidate = v.reviewedSelection || v.plan || flash?.prepared_plan;
-            const backupScope = v.task?.id || candidate?.id || candidate?.plan_id || '';
-            if (keep.dataset.task !== backupScope) {
-                keep.dataset.task = backupScope;
-                keep.checked = false;
+            const nextScope = v.task?.id || candidate?.id || candidate?.plan_id || '';
+            if (backupScope !== nextScope) {
+                backupScope = nextScope;
+                retainBackup = false;
             }
-            byId('fl-keep-field').hidden = !(stage === 'review' && (v.selecting && flash?.temporary_snapshot && flash.nor_before
-                || candidate?.can_backup_nor && !flash?.nor_before && v.norBackupSupported));
-            keep.disabled = v.busy || v.submissionUnknown;
+            backupVisible = stage === 'review' && !!(v.selecting && flash?.temporary_snapshot && flash.nor_before
+                || candidate?.can_backup_nor && !flash?.nor_before && v.norBackupSupported);
+            backupField.hidden = !backupVisible;
+            const backupLocked = v.busy || v.submissionUnknown;
+            render(h(Fragment, null, h('input', { id: 'fl-keep-backup', type: 'checkbox', checked: retainBackup, disabled: backupLocked,
+                onChange: event => {
+                    if (backupVisible && !backupLocked)
+                        retainBackup = event.currentTarget.checked;
+                } }), tr('保留写前 NOR 备份供下载')), backupField);
             panels.confirmation(v.flow !== 'ram' && stage !== 'run' && !reading && !v.otherPreparation);
             panels.progress({ ...phase, flow: v.flow, task: v.task, preview: v.preview, active: v.active, selecting: v.selecting,
                 previewVisible: v.busy || !!v.preview || v.previewInSelection, reviewVisible, builtinLayout: v.builtinLayout });
         }
-        return function show(v) {
+        function show(v) {
             const phase = workspacePhase(v), buttons = actionButtons(v, phase);
             const dialog = byId('flash-dialog');
             if (dialog.dataset.stage !== phase.stage) {
@@ -2154,7 +2162,8 @@ const deckLabFlashWorkspace = (function (browser) {
             render(h(Buttons, { actions: editActions, state: buttons, handlers }), edit);
             render(h(Buttons, { actions: runActions, state: buttons, handlers }), run);
             showPanels(v, phase);
-        };
+        }
+        return { show, retainBackup: () => backupVisible && retainBackup };
     }
     function mountFlashNotices($) {
         const status = $('fl-status'), task = $('fl-task-status'), skipped = $('fl-result-firmware');
@@ -3258,12 +3267,14 @@ const deckLabFlashImageInputs = (function (browser) {
     const verifySupported = (value) => typeof value === 'string'
         && Object.prototype.hasOwnProperty.call(verifyChoices, value);
     const writeDefaultsKey = 'decklab.flash-options.v1';
-    function WriteOptions({ view, change }) {
-        return h(Fragment, null, h('label', null, tr('回读校验') + ' ', h('select', { id: 'fl-verify', disabled: view.verifyLocked, title: tr(view.verifyTitle),
-            onChange: () => { if (!view.verifyLocked)
-                change(true); } }, Object.keys(verifyChoices).map(value => h('option', { key: value, value, disabled: value === 'required' && !view.requiredSupported }, tr(verifyChoices[value]))))), h('label', null, h('input', { id: 'fl-reset-after', type: 'checkbox', disabled: view.resetLocked,
-            onChange: () => { if (!view.resetLocked)
-                change(false); } }), tr('刷完自动复位')));
+    function WriteOptions({ view, verify, resetAfter, changeVerify, changeReset }) {
+        return h(Fragment, null, h('label', null, tr('回读校验') + ' ', h('select', { id: 'fl-verify', value: verify, disabled: view.verifyLocked, title: tr(view.verifyTitle),
+            onChange: (event) => {
+                if (!view.verifyLocked)
+                    changeVerify(event.currentTarget.value);
+            } }, Object.keys(verifyChoices).map(value => h('option', { key: value, value, disabled: value === 'required' && !view.requiredSupported }, tr(verifyChoices[value]))))), h('label', null, h('input', { id: 'fl-reset-after', type: 'checkbox', checked: resetAfter, disabled: view.resetLocked,
+            onChange: event => { if (!view.resetLocked)
+                changeReset(event.currentTarget.checked); } }), tr('刷完自动复位')));
     }
     const writeModes = { full: '整包刷写', partitions: '指定分区' };
     function WriteMode({ value, permitted, disabled, change }) {
@@ -3276,6 +3287,7 @@ const deckLabFlashImageInputs = (function (browser) {
         const modeField = () => $('fl-mode');
         const artifact = $('fl-artifact'), warning = $('fl-chip-warning');
         const defaults = { verify: 'none', reset_after: true };
+        let verify = defaults.verify, resetAfter = false;
         const original = $('fl-workspace'), workspace = document.createElement('span');
         workspace.style.display = 'contents';
         original.parentNode.insertBefore(workspace, original);
@@ -3350,27 +3362,32 @@ const deckLabFlashImageInputs = (function (browser) {
             applyWrite(defaults.verify);
             return defaults;
         }
-        function changeWriteDefault(verify) {
-            if (verify) {
-                const value = $('fl-verify').value;
-                if (!verifySupported(value))
-                    return;
-                defaults.verify = value;
-            }
-            else
-                defaults.reset_after = field('fl-reset-after').checked;
+        function saveWriteDefaults(verifyChanged) {
             try {
                 browser.localStorage?.setItem(writeDefaultsKey, JSON.stringify(defaults));
             }
             catch { /* Keep the in-page defaults. */ }
-            options.writeOption(verify);
+            options.writeOption(verifyChanged);
+        }
+        function changeVerify(value) {
+            if (!verifySupported(value))
+                return;
+            verify = defaults.verify = value;
+            saveWriteDefaults(true);
+        }
+        function changeReset(value) {
+            resetAfter = defaults.reset_after = value;
+            saveWriteDefaults(false);
+        }
+        function paintWrite() {
+            render(h(WriteOptions, { view, verify, resetAfter, changeVerify, changeReset }), confirmation);
         }
         function show(next) {
             view = next;
             paintMenu();
             render(h(DownloadFields, { view, options }), panel);
             render(h(SourceSelection, { view, options }), summary);
-            render(h(WriteOptions, { view, change: changeWriteDefault }), confirmation);
+            paintWrite();
             paintMode(modeField().value);
             artifact.disabled = view.artifactLocked;
             render(h('button', { id: 'fl-workspace', type: 'button', hidden: !view.workspaceVisible, disabled: view.workspaceLocked,
@@ -3398,13 +3415,15 @@ const deckLabFlashImageInputs = (function (browser) {
             urlOpen = true;
             paintMenu();
         }
-        function applyWrite(verify, resetAfter) {
-            if (verify !== undefined)
-                $('fl-verify').value = verify;
-            if (resetAfter !== undefined)
-                field('fl-reset-after').checked = resetAfter;
+        function applyWrite(policy, reset) {
+            if (policy !== undefined)
+                verify = verifySupported(policy) ? policy : '';
+            if (reset !== undefined)
+                resetAfter = reset;
+            paintWrite();
         }
         return { show, reset, downloadDraft, restoreDownload, applyWrite, loadWriteDefaults, setArtifacts, showCompatibility,
+            get verify() { return verify; }, get resetAfter() { return resetAfter; },
             get artifactId() { return selected; }, showConfirmation: (visible) => { confirmation.hidden = !visible; },
             // A missing or old field value must not widen the draft to whole-package writing.
             mode: () => modeField().value === 'full' ? 'full' : 'partitions',
@@ -5931,9 +5950,7 @@ const deckLabFlashTaskPresentation = (function (browser) {
             && !task.flash?.recovery_required && (!result || result === 'not-started');
     }
     function createTaskPresentation(options) {
-        const { translate, packageSource, readout, review, progress } = options;
-        const reset = () => options.byId('fl-reset-after').checked;
-        const verify = () => options.byId('fl-verify').value;
+        const { translate, packageSource, readout, review, progress, writeOptions } = options;
         function taskError(task) {
             const error = task.error || '', evidence = task.flash, phase = task.progress?.phase;
             const written = writeOutcome(task.result?.write_result) || writeOutcome(evidence?.write_result);
@@ -6027,7 +6044,7 @@ const deckLabFlashTaskPresentation = (function (browser) {
                 return null;
             if (plan.ready !== true || plan.requires_prepare === true || !(plan.id || plan.plan_id) || !Array.isArray(plan.writes) || !plan.writes.length
                 || !matchesScope(plan, view)
-                || plan.verify && plan.verify !== verify() || !!plan.reset_after !== reset())
+                || plan.verify && plan.verify !== writeOptions.verify || !!plan.reset_after !== writeOptions.resetAfter)
                 return null;
             return plan;
         }
@@ -6092,7 +6109,7 @@ const deckLabFlashTaskPresentation = (function (browser) {
         }
         function showPreparedStream(prepared) {
             options.restorePreparation(prepared);
-            options.byId('fl-reset-after').checked = prepared.reset_after === true;
+            writeOptions.applyWrite(undefined, prepared.reset_after === true);
             const disk = options.byId('fl-fast-storage'), { media, system_storage: storage } = prepared;
             if (media.includes('system') && !Array.from(disk.options || disk.children).some(item => item.value === storage)) {
                 const option = document.createElement('option');

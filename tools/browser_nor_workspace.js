@@ -358,6 +358,10 @@ let chrome,ws;
   assert.ok(await evaluate('document.querySelector("#fl-keep-field").checkVisibility() && !document.querySelector("#fl-keep-backup").checked'));
   assert.equal(await evaluate('document.querySelector("#fl-backup-files").parentNode.id'),'fl-review-backup');
   await evaluate('document.querySelector("#fl-keep-backup").click()');
+  await evaluate('window.backupChoice=document.querySelector("#fl-keep-backup"); DeckLabI18n.setLocale("en")');
+  await wait('document.querySelector("#fl-keep-field").textContent.includes("Keep the pre-flash NOR backup")');
+  assert.equal(await evaluate('window.backupChoice===document.querySelector("#fl-keep-backup") && window.backupChoice.checked'),true);
+  await evaluate('DeckLabI18n.setLocale("zh-CN"); delete window.backupChoice');
   assert.ok(await evaluate('document.querySelector("#fl-partitions").textContent.includes("OpenSBI v1.7")'));
   await rpc('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
   assert.ok(await evaluate(contrast('#fl-select'))>=4.5,'dark primary button contrast');
@@ -397,6 +401,7 @@ let chrome,ws;
     flash:{...current.flash,can_skip_verification:true,verify_result:'running'},result:null};
   await evaluate('DeckLabI18n.setLocale("zh-CN");ui.open('+JSON.stringify(target)+','+JSON.stringify(current)+')');
   await wait('!document.querySelector("#fl-skip-verify").hidden && !document.querySelector("#fl-skip-verify").disabled');
+  assert.equal(await evaluate('document.querySelector("#fl-keep-field").hidden && !document.querySelector("#fl-keep-backup").checked'),true);
   await evaluate('document.querySelector("#fl-skip-verify").click()');
   await wait('document.querySelector("#fl-results").textContent.includes("用户跳过，校验未完成")');
   assert.equal(verificationSkips,1);assert.equal(submissions.length,1,'skip cannot submit another flash');
@@ -548,7 +553,7 @@ let chrome,ws;
   assert.deepEqual(errors,[]);
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,unified_storage_read:true,automatic_storage_read:true,eeprom_priority_edit:true,eeprom_serial_fixture:true,full_package_preview:true,preparations,fullWrites,async_preview_progress:true,pasted_url_downloads:urlDownloads,automatic_file_upload:true,persistent_preview_error:true,submissions:submissions.length,selections:selections.length,
     verification_skips:verificationSkips,redetect_after_completed_task:true,redetect_after_failed_storage_read:true,
-    flash_result:true,flash_history:true,url_fast_selector:true,
+    flash_result:true,flash_history:true,url_fast_selector:true,scoped_backup_choice:true,
     screenshots:fs.readdirSync(out).filter(name=>name.endsWith('.png')),desktop:[1600,1100],mobile:[390,844]},null,2)+'\n');
   console.log('Flash browser workflow passed: NOR and full-package review, URL/file import, image-free read, write receipts, paginated history and URL-fast disk selection (simulated data).');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});

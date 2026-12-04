@@ -18,7 +18,7 @@ const deckLabFlashing = (function (browser: Window) {
   type Candidate = Parameters<Option<'createPackageSource'>['show']>[2][number];
   type PreviewProgress = NonNullable<ReturnType<Option<'createWorkspaceControls'>['view']>['previewProgress']>;
   type StorePicker = Parameters<ImageStore['open']>[1];
-  type FormField = 'fl-keep-backup' | 'fl-reset-after' | 'fl-firmware-local' | 'fl-files';
+  type FormField = 'fl-firmware-local' | 'fl-files';
   type Button = 'fl-download' | 'fl-plan' | 'fl-store' | 'fl-stream-use-builtin' | 'fl-stream-use-normal'
     | 'fl-fast-start' | 'fl-ram-boot' | 'fl-skip-verify';
   type Details = 'fl-identity' | 'fl-image-information-details' | 'fl-storage-details';
@@ -38,7 +38,7 @@ const deckLabFlashing = (function (browser: Window) {
 
   function create(options: FlashingOptions) {
     function $(id: FormField): HTMLInputElement;
-    function $(id: 'fl-fast-storage' | 'fl-verify'): HTMLSelectElement;
+    function $(id: 'fl-fast-storage'): HTMLSelectElement;
     function $(id: Button): HTMLButtonElement;
     function $(id: Details): HTMLDetailsElement;
     function $(id: Dialog): HTMLDialogElement;
@@ -88,7 +88,7 @@ const deckLabFlashing = (function (browser: Window) {
       fields:function () {
         var mode = imageInputs.mode();
         return {artifact:artifacts.find(item => item.id === imageInputs.artifactId), companion:firmwareInputs.choice, mode:mode,
-          verify:$('fl-verify').value, reset:!!capabilities?.reset_after_supported && $('fl-reset-after').checked,
+          verify:imageInputs.verify, reset:!!capabilities?.reset_after_supported && imageInputs.resetAfter,
           firmware:firmwareInputs.intent(mode), disk:selectors.destination()};
       },
       busy:function (value) { busy = value; },
@@ -292,13 +292,13 @@ const deckLabFlashing = (function (browser: Window) {
             && task.id !== confirmedTaskId && !task.flash?.selection_request,
           workspace:!!workspaceSelection(), fullConfirmation:!!fullConfirmation(), packageSelected:!!packageFile(selected),
           resetSupported:!!capabilities?.reset_after_supported,
-          retainBackup:!$('fl-keep-field').hidden && $('fl-keep-backup').checked,
+          retainBackup:flashWorkspace.retainBackup(),
           mode:imageInputs.mode(), bindingRevision:capabilities?.binding_revision};
       },
       selectionFields:function () {
         var mode = imageInputs.mode();
         return {artifactId:imageInputs.artifactId, mode:mode, choose:partitionView.chosen,
-          verify:$('fl-verify').value, reset:$('fl-reset-after').checked, skipEC:firmwareInputs.skipEC,
+          verify:imageInputs.verify, reset:imageInputs.resetAfter, skipEC:firmwareInputs.skipEC,
           firmware:firmwareInputs.intent(mode),
           disk:currentNOROnly() || !packageSource.inspection?.storages.some(function (item) { return item.physical_device; })
             ? '' : selectors.destination()};
@@ -339,14 +339,14 @@ const deckLabFlashing = (function (browser: Window) {
       values:fastSource.values,
       limitation:function (disk, draft) { return fastSource.limitation(streamDiskSupported(disk), draft); },
       disk:function () { return $('fl-fast-storage').value; },
-      resetAfter:function () { return $('fl-reset-after').checked; },
+      resetAfter:function () { return imageInputs.resetAfter; },
       canChooseLayout:function () {
         return !!canUseStreamBuiltinLayout() && !$('fl-stream-use-builtin').disabled && !downloadReview.isOpen();
       },
       chooseLayout:showDownloadDialog
     });
     var taskPresentation = global.DeckLabFlashEvidence.createTaskPresentation({
-      byId:$, status:status, notice:notices.task, format:format, translate:translate, paint:updateControls,
+      byId:$, writeOptions:imageInputs, status:status, notice:notices.task, format:format, translate:translate, paint:updateControls,
       view:function () {
         return {board:board, task:task, flow:flow, hasCapabilities:!!capabilities, extendedStream:extendedStream(),
           workspace:!!workspaceSelection(), inspection:inspection, selectionPlan:selectionPlan, confirmedTaskId:confirmedTaskId,
@@ -393,7 +393,7 @@ const deckLabFlashing = (function (browser: Window) {
         error:function (message) { evidence.error(message); }, rememberStream:progressView.rememberStream
       }
     });
-    var showWorkspace = global.DeckLabFlashEvidence.mountWorkspace($, {
+    var flashWorkspace = global.DeckLabFlashEvidence.mountWorkspace($, {
       edit:editPlan, new:newFlash, 'fast-start':deviceLaunch.startFast, 'ram-boot':deviceLaunch.startRam, plan:makePlan, reenter:showReenter,
       'stream-use-builtin':deviceLaunch.useBuiltinLayout, 'stream-use-normal':useNormalFlash, recover:recover,
       'skip-verify':taskObservation.skipVerification, cancel:taskObservation.cancel, select:writeConfirmation.submitSelection, start:writeConfirmation.start
@@ -428,7 +428,7 @@ const deckLabFlashing = (function (browser: Window) {
       byId:$, hasTarget:hasDownloadTarget, format:format, fastDisk:function () { return $('fl-fast-storage').value; },
       streamDiskSupported:streamDiskSupported, streamSource:fastSource, image:imageInputs, firmware:firmwareInputs,
       preparation:imagePreparation, packages:packageSource, transfer:imageTransfer, eeprom:eeprom, storage:storage, progress:progressView,
-      storageView:showStorageControls, workspaceView:showWorkspace, recoveryView:showRecovery, deleteView:imageDelete.show,
+      storageView:showStorageControls, workspaceView:flashWorkspace.show, recoveryView:showRecovery, deleteView:imageDelete.show,
       renderTarget:renderTarget, renderPreparation:renderPreparation, renderCurrentNor:renderCurrentNOR,
       showSkippedFirmware:function () { notices.skippedFirmware(fastFirmwareTables); },
       hasLiveLayout:readout.hasLiveLayout, destination:selectors.destination, lockDestination:selectors.lockDestination,
@@ -736,8 +736,8 @@ const deckLabFlashing = (function (browser: Window) {
           preparing:!!preparationPending(), hasTarget:hasDownloadTarget()};
       },
       fields:function () {
-        return {artifactId:imageInputs.artifactId, mode:imageInputs.mode(), verify:$('fl-verify').value,
-          reset:$('fl-reset-after').checked, disk:selectors.destination(), norOnly:!!currentNOROnly()};
+        return {artifactId:imageInputs.artifactId, mode:imageInputs.mode(), verify:imageInputs.verify,
+          reset:imageInputs.resetAfter, disk:selectors.destination(), norOnly:!!currentNOROnly()};
       },
       choose:partitionView.chosen, firmware:function (mode) { return firmwareInputs.intent(mode, true); },
       prepare:function (description) { return prepareDevice('normal', description); },

@@ -97,13 +97,18 @@ const deckLabFlashImageInputs = (function (browser: Window) {
   const verifySupported = (value: unknown): value is Verify => typeof value === 'string'
     && Object.prototype.hasOwnProperty.call(verifyChoices, value);
   const writeDefaultsKey = 'decklab.flash-options.v1';
-  function WriteOptions({view, change}: {view: View; change(verify: boolean): void}) {
+  function WriteOptions({view, verify, resetAfter, changeVerify, changeReset}: {
+    view: View; verify: Verify | ''; resetAfter: boolean;
+    changeVerify(value: string): void; changeReset(value: boolean): void;
+  }) {
     return h(Fragment, null,
-      h('label', null, tr('回读校验') + ' ', h('select', {id:'fl-verify', disabled:view.verifyLocked, title:tr(view.verifyTitle),
-        onChange:() => { if (!view.verifyLocked) change(true); }},
+      h('label', null, tr('回读校验') + ' ', h('select', {id:'fl-verify', value:verify, disabled:view.verifyLocked, title:tr(view.verifyTitle),
+        onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
+          if (!view.verifyLocked) changeVerify(event.currentTarget.value);
+        }},
       (Object.keys(verifyChoices) as Verify[]).map(value => h('option', {key:value, value, disabled:value === 'required' && !view.requiredSupported}, tr(verifyChoices[value]))))),
-      h('label', null, h('input', {id:'fl-reset-after', type:'checkbox', disabled:view.resetLocked,
-        onChange:() => { if (!view.resetLocked) change(false); }}), tr('刷完自动复位')));
+      h('label', null, h('input', {id:'fl-reset-after', type:'checkbox', checked:resetAfter, disabled:view.resetLocked,
+        onChange:event => { if (!view.resetLocked) changeReset(event.currentTarget.checked); }}), tr('刷完自动复位')));
   }
   const writeModes = {full:'整包刷写', partitions:'指定分区'};
   function WriteMode({value, permitted, disabled, change}: {
@@ -120,6 +125,7 @@ const deckLabFlashImageInputs = (function (browser: Window) {
     const modeField = () => $('fl-mode') as HTMLSelectElement;
     const artifact = $('fl-artifact') as HTMLSelectElement, warning = $('fl-chip-warning');
     const defaults: FlashImageWriteDefaults = {verify:'none', reset_after:true};
+    let verify: Verify | '' = defaults.verify, resetAfter = false;
     const original = $('fl-workspace'), workspace = document.createElement('span');
     workspace.style.display = 'contents';
     original.parentNode!.insertBefore(workspace, original);
@@ -185,21 +191,28 @@ const deckLabFlashImageInputs = (function (browser: Window) {
       applyWrite(defaults.verify);
       return defaults;
     }
-    function changeWriteDefault(verify: boolean) {
-      if (verify) {
-        const value = ($('fl-verify') as HTMLSelectElement).value;
-        if (!verifySupported(value)) return;
-        defaults.verify = value;
-      } else defaults.reset_after = field('fl-reset-after').checked;
+    function saveWriteDefaults(verifyChanged: boolean) {
       try { browser.localStorage?.setItem(writeDefaultsKey, JSON.stringify(defaults)); } catch { /* Keep the in-page defaults. */ }
-      options.writeOption(verify);
+      options.writeOption(verifyChanged);
+    }
+    function changeVerify(value: string) {
+      if (!verifySupported(value)) return;
+      verify = defaults.verify = value;
+      saveWriteDefaults(true);
+    }
+    function changeReset(value: boolean) {
+      resetAfter = defaults.reset_after = value;
+      saveWriteDefaults(false);
+    }
+    function paintWrite() {
+      render(h(WriteOptions, {view, verify, resetAfter, changeVerify, changeReset}), confirmation);
     }
     function show(next: View) {
       view = next;
       paintMenu();
       render(h(DownloadFields, {view, options}), panel);
       render(h(SourceSelection, {view, options}), summary);
-      render(h(WriteOptions, {view, change:changeWriteDefault}), confirmation);
+      paintWrite();
       paintMode(modeField().value);
       artifact.disabled = view.artifactLocked;
       render(h('button', {id:'fl-workspace', type:'button', hidden:!view.workspaceVisible, disabled:view.workspaceLocked,
@@ -221,11 +234,13 @@ const deckLabFlashImageInputs = (function (browser: Window) {
       ($('fl-other-sources') as HTMLDetailsElement).open = true;
       urlOpen = true; paintMenu();
     }
-    function applyWrite(verify?: string, resetAfter?: boolean) {
-      if (verify !== undefined) ($('fl-verify') as HTMLSelectElement).value = verify;
-      if (resetAfter !== undefined) field('fl-reset-after').checked = resetAfter;
+    function applyWrite(policy?: string, reset?: boolean) {
+      if (policy !== undefined) verify = verifySupported(policy) ? policy : '';
+      if (reset !== undefined) resetAfter = reset;
+      paintWrite();
     }
     return {show, reset, downloadDraft, restoreDownload, applyWrite, loadWriteDefaults, setArtifacts, showCompatibility,
+      get verify() { return verify; }, get resetAfter() { return resetAfter; },
       get artifactId() { return selected; }, showConfirmation:(visible: boolean) => { confirmation.hidden = !visible; },
       // A missing or old field value must not widen the draft to whole-package writing.
       mode:(): FlashImageMode => modeField().value === 'full' ? 'full' : 'partitions',
