@@ -1370,6 +1370,56 @@ test('ADB tabs open independent terminals on the selected USB board', async () =
   assert.equal(tabs().filter(button => button.dataset.kind === 'adb').length, 0);
 });
 
+test('ADB submission is shared across views of the same connection', async () => {
+  const h = await sshCredentialFixture();
+  const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
+  const starts = () => h.requests.filter(request => request.url === '/api/task-start');
+  connect().click();
+  const original = h.take('/api/task-start');
+  connect().emit('click');
+  const reopened = h.select('A');
+  assert.equal(connect().disabled, true);
+  connect().emit('click');
+  assert.equal(starts().length, 1);
+
+  h.select('B');
+  assert.equal(connect().disabled, false);
+  connect().click();
+  const other = h.take('/api/task-start');
+  assert.equal(other.body.connection_id, 'connection-B');
+  other.resolve({task:{id:'adb-other', state:'completed', result:{ok:true,sid:'adb-other'}}});
+  await drain();
+  const terminal = h.terminals.at(-1);
+  original.resolve({task:{id:'adb-old', state:'failed', error:'stale connection failure'}});
+  await drain();
+  assert.equal(reopened.disposed, true);
+  assert.equal(h.terminals.at(-1), terminal);
+  assert.doesNotMatch(h.get('d-status').textContent, /stale connection failure/);
+  h.select('A');
+  assert.equal(connect().disabled, false);
+});
+
+test('an ADB receipt and the start button are fenced when the board connection changes', async () => {
+  const h = await sshCredentialFixture();
+  const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
+  const starts = () => h.requests.filter(request => request.url === '/api/task-start');
+  const terminal = h.terminals.at(-1);
+  connect().click();
+  const original = h.take('/api/task-start');
+  h.intervals.find(interval => interval.delay === 3000).fn();
+  h.take('/api/devices').resolve({devices:sshBoards('replacement-A')});
+  await drain();
+  original.resolve({task:{id:'adb-old', state:'completed', result:{ok:true,sid:'adb-old'}}});
+  await drain();
+  assert.equal(h.terminals.at(-1), terminal);
+  assert.equal(connect().disabled, true);
+  connect().emit('click');
+  assert.equal(starts().length, 1, 'an old view cannot submit against the replaced connection');
+  h.select('A');
+  connect().click();
+  assert.equal(h.take('/api/task-start').body.connection_id, 'replacement-A');
+});
+
 test('ADB status offers one authorized retry for the failed task on the current connection', async () => {
   const failed = {id:'mock-adb-dropped', kind:'adb-connect', state:'failed', error:'USB ADB 已断开',
     targets:[{serial:'SN-A', connection_id:'connection-A'}],

@@ -46,12 +46,20 @@
     },
     commands: function () { commandLists.frequent(true); }
   }, function () { workspace?.updateTools(); });
+  var adbConnection = window.DeckLabTerminalSessions.createAdbConnection({
+    current: function () { return terminalView.current; }, currentConnection: connectionCurrent,
+    canRecover: function () { return boardRecoveryAuthorized; }, recoverable: window.DeckLabTasks.adbRecoverable,
+    run: function (ctx, recovery) { return taskUI.run('adb-connect', ctx, recovery); },
+    sessions: function () { return sessions; }, open: switchSession,
+    refreshTabs: function () { renderTabs(); }, showStatus: showTaskStatus
+  });
   var terminalSessions = window.DeckLabTerminalSessions.create({
     current: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     sessions: function () { return sessions; },
     setSessions: function (list) { sessions = list; },
-    open: switchSession, connectAdb: connectAdb, connectSsh: function (ctx) { ssh.connect(ctx); },
+    open: switchSession, connectAdb: adbConnection.connect, canConnectAdb: adbConnection.canConnect,
+    connectSsh: function (ctx) { ssh.connect(ctx); },
     sshSaved: function (ctx) { return ssh.settings(ctx).saved; },
     openSshSettings: function (ctx) { ssh.open(ctx); }, setInputMode: setInputMode,
     updateState: function (ctx, receipt) { terminalView.updateState(ctx, receipt); },
@@ -184,7 +192,7 @@
       }
       switchSession(result.sid);
     },
-    retryADB: function (task) { recoverAdb(terminalView.current, task); },
+    retryADB: function (task) { adbConnection.recover(terminalView.current, task); },
     retrySSH: function (task) {
       ssh.open(terminalView.current, task.result.ssh_user);
     },
@@ -356,35 +364,6 @@
       if (isCurrent(ctx)) diagnostics.task(ctx, taskId);
     } : undefined;
     renderTaskStatus(message, details, retry);
-  }
-
-  function recoverAdb(ctx, task) {
-    if (boardRecoveryAuthorized && window.DeckLabTasks.adbRecoverable(task, ctx)) connectAdb(ctx, task.id);
-  }
-  async function connectAdb(ctx, recoverFrom) {
-    if (ctx.adbConnecting || !isCurrent(ctx)) return;
-    ctx.adbConnecting = true;
-    var connection = ctx.connectionId;
-    renderTabs();
-    $('d-status').textContent = recoverFrom ? '正在恢复 USB ADB…' : '正在连接 USB ADB…';
-    try {
-      var result = await taskUI.run('adb-connect', ctx, recoverFrom ? {recover_from: recoverFrom} : undefined);
-      if (!connectionCurrent(ctx, connection)) return;
-      if (!result.ok || !result.sid) throw new Error(result.error || 'ADB 连接失败');
-      if (!sessions.some(function (s) { return s.sid === result.sid; })) {
-        sessions.push({sid: result.sid, kind: 'adb', actor: 'web', ip: result.ip});
-      }
-      switchSession(result.sid);
-    } catch (error) {
-      if (connectionCurrent(ctx, connection)) {
-        var retry = !recoverFrom && boardRecoveryAuthorized && window.DeckLabTasks.adbRecoverable(error.task, ctx)
-          ? function () { if (connectionCurrent(ctx, connection)) recoverAdb(ctx, error.task); } : undefined;
-        showTaskStatus(ctx, error.message, error.taskId, retry);
-      }
-    } finally {
-      ctx.adbConnecting = false;
-      if (isCurrent(ctx)) renderTabs();
-    }
   }
 
   function connectionCurrent(ctx, connectionId) {

@@ -57,6 +57,21 @@
     poll(): void;
   }
 
+  interface AdbTask {id: string}
+  interface AdbFailure extends Error {taskId?: string; task?: AdbTask}
+  interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string}
+  interface AdbOptions {
+    current(): View | null;
+    currentConnection(view: View, connectionId: string): boolean;
+    canRecover(): boolean;
+    recoverable(task: AdbTask, view: View): boolean;
+    run(view: View, recovery?: {recover_from: string}): Promise<AdbResult>;
+    sessions(): Session[];
+    open(sid: string): void;
+    refreshTabs(): void;
+    showStatus(view: View, message: string, taskId?: string, retry?: () => void): void;
+  }
+
   interface ControlReceipt {
     ok?: boolean;
     error?: string;
@@ -78,6 +93,7 @@
     setSessions(list: Session[]): void;
     open(sid: string): void;
     connectAdb(view: View): void;
+    canConnectAdb?(view: View): boolean;
     connectSsh(view: View): void;
     sshSaved(view: View): boolean;
     openSshSettings(view: View): void;
@@ -88,7 +104,7 @@
   }
 
   const global = browser as Window & {
-    DeckLabTerminalSessions: {create: typeof create; createSsh: typeof createSsh};
+    DeckLabTerminalSessions: {create: typeof create; createSsh: typeof createSsh; createAdbConnection: typeof createAdbConnection};
     DeckLabUI: {clientId: string};
   };
   const {h, render, Fragment, createRef} = global.preact;
@@ -112,6 +128,49 @@
     const detail = result.error || '终端操作失败';
     const controller = result.terminal_state?.controller;
     return controller ? detail + ' · ' + controllerName(controller) : detail;
+  }
+
+  function createAdbConnection(options: AdbOptions) {
+    const pending = new Set<string>();
+    function canConnect(view: View) {
+      const connection = view.connectionId;
+      return !!(view.serial && connection && options.currentConnection(view, connection) && !pending.has(connection));
+    }
+    function mayRecover(view: View, task: AdbTask) {
+      return options.canRecover() && options.recoverable(task, view);
+    }
+    function recover(view: View | null, task: AdbTask) {
+      if (view && mayRecover(view, task)) void connect(view, task.id);
+    }
+    async function connect(view: View, recoverFrom?: string) {
+      const connection = view.connectionId;
+      if (!connection || !canConnect(view)) return;
+      pending.add(connection);
+      options.refreshTabs();
+      options.showStatus(view, recoverFrom ? '正在恢复 USB ADB…' : '正在连接 USB ADB…');
+      try {
+        const result = await options.run(view, recoverFrom ? {recover_from: recoverFrom} : undefined);
+        if (!options.currentConnection(view, connection)) return;
+        if (!result.ok || !result.sid) throw new Error(result.error || 'ADB 连接失败');
+        const sid = result.sid;
+        const sessions = options.sessions();
+        if (!sessions.some(session => session.sid === sid)) {
+          sessions.push({sid, kind:'adb', actor:'web', ip:result.ip});
+        }
+        options.open(sid);
+      } catch (error) {
+        if (!options.currentConnection(view, connection)) return;
+        const failure = error instanceof Error ? error as AdbFailure : undefined;
+        const task = failure?.task;
+        const retry = !recoverFrom && task && mayRecover(view, task)
+          ? () => recover(view, task) : undefined;
+        options.showStatus(view, errorMessage(error), failure?.taskId, retry);
+      } finally {
+        pending.delete(connection);
+        if (options.current()?.connectionId === connection) options.refreshTabs();
+      }
+    }
+    return {canConnect, connect: (view: View) => { void connect(view); }, recover};
   }
   function controllerOn(view: View, session: Session) {
     return view.sid === session.sid && view.sessionController !== undefined
@@ -499,9 +558,10 @@
       const closable = sessions.filter(session => canClose(view, session));
       const saved = options.sshSaved(view);
       const adbEnabled = !!(view.serial && view.connectionId);
+      const canConnectAdb = options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting);
       return h(Fragment, null,
         sessions.map(session => h(SessionTab, {key:session.sid, view, session})),
-        h('button', {type:'button', disabled:!adbEnabled || !!view.adbConnecting,
+        h('button', {type:'button', disabled:!canConnectAdb,
           title:adbEnabled || view.adbConnecting ? '打开独立的 USB ADB 终端' : '请先连接并识别板卡',
           onClick:() => options.connectAdb(view)}, sessions.some(session => session.kind === 'adb') ? '+ ADB 会话' : 'ADB'),
         h('span', {className:'sp'}, closable.length > 1 &&
@@ -617,5 +677,5 @@
     return {renderTabs, renderControls, controllerName, takenOver: (sid: string) => takenOver.has(sid)};
   }
 
-  global.DeckLabTerminalSessions = {create, createSsh};
+  global.DeckLabTerminalSessions = {create, createSsh, createAdbConnection};
 })(window);

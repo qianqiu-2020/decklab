@@ -27,6 +27,56 @@
         const controller = result.terminal_state?.controller;
         return controller ? detail + ' · ' + controllerName(controller) : detail;
     }
+    function createAdbConnection(options) {
+        const pending = new Set();
+        function canConnect(view) {
+            const connection = view.connectionId;
+            return !!(view.serial && connection && options.currentConnection(view, connection) && !pending.has(connection));
+        }
+        function mayRecover(view, task) {
+            return options.canRecover() && options.recoverable(task, view);
+        }
+        function recover(view, task) {
+            if (view && mayRecover(view, task))
+                void connect(view, task.id);
+        }
+        async function connect(view, recoverFrom) {
+            const connection = view.connectionId;
+            if (!connection || !canConnect(view))
+                return;
+            pending.add(connection);
+            options.refreshTabs();
+            options.showStatus(view, recoverFrom ? '正在恢复 USB ADB…' : '正在连接 USB ADB…');
+            try {
+                const result = await options.run(view, recoverFrom ? { recover_from: recoverFrom } : undefined);
+                if (!options.currentConnection(view, connection))
+                    return;
+                if (!result.ok || !result.sid)
+                    throw new Error(result.error || 'ADB 连接失败');
+                const sid = result.sid;
+                const sessions = options.sessions();
+                if (!sessions.some(session => session.sid === sid)) {
+                    sessions.push({ sid, kind: 'adb', actor: 'web', ip: result.ip });
+                }
+                options.open(sid);
+            }
+            catch (error) {
+                if (!options.currentConnection(view, connection))
+                    return;
+                const failure = error instanceof Error ? error : undefined;
+                const task = failure?.task;
+                const retry = !recoverFrom && task && mayRecover(view, task)
+                    ? () => recover(view, task) : undefined;
+                options.showStatus(view, errorMessage(error), failure?.taskId, retry);
+            }
+            finally {
+                pending.delete(connection);
+                if (options.current()?.connectionId === connection)
+                    options.refreshTabs();
+            }
+        }
+        return { canConnect, connect: (view) => { void connect(view); }, recover };
+    }
     function controllerOn(view, session) {
         return view.sid === session.sid && view.sessionController !== undefined
             ? view.sessionController : session.terminal_state?.controller;
@@ -391,7 +441,8 @@
             const closable = sessions.filter(session => canClose(view, session));
             const saved = options.sshSaved(view);
             const adbEnabled = !!(view.serial && view.connectionId);
-            return h(Fragment, null, sessions.map(session => h(SessionTab, { key: session.sid, view, session })), h('button', { type: 'button', disabled: !adbEnabled || !!view.adbConnecting,
+            const canConnectAdb = options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting);
+            return h(Fragment, null, sessions.map(session => h(SessionTab, { key: session.sid, view, session })), h('button', { type: 'button', disabled: !canConnectAdb,
                 title: adbEnabled || view.adbConnecting ? '打开独立的 USB ADB 终端' : '请先连接并识别板卡',
                 onClick: () => options.connectAdb(view) }, sessions.some(session => session.kind === 'adb') ? '+ ADB 会话' : 'ADB'), h('span', { className: 'sp' }, closable.length > 1 &&
                 h('button', { type: 'button', className: 'session-close-all', disabled: closing,
@@ -516,7 +567,7 @@
         }
         return { renderTabs, renderControls, controllerName, takenOver: (sid) => takenOver.has(sid) };
     }
-    global.DeckLabTerminalSessions = { create, createSsh };
+    global.DeckLabTerminalSessions = { create, createSsh, createAdbConnection };
 })(window);
 
 "use strict";
