@@ -1,4 +1,6 @@
 import hashlib
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -10,11 +12,14 @@ from decklab_core.updates import MODBUS_COMPONENTS, component_name
 from tools.build_native_gateway import gateway_source_inputs
 from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, check_windows_worker_source, worker_name
 from tools.check_release_editions import (XTERM_GO_LICENSE, checkout_crlf_hash, community_windows_checkout,
-                                         compare, inspect_shared_modbus, inspect_shared_ubuntu_offline,
+                                         compare, inspect_paired_windows_offline, inspect_shared_modbus,
+                                         inspect_shared_ubuntu_offline, main,
                                          public_native_gateway, public_sources, public_terminal_sources,
                                          public_windows_rows, terminal_rows, xterm_go_license_checkout)
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
-from tools.verify_release import browser_source_digest, browser_source_files, shipped_station_sources, source_digest
+from tools.verify_release import (browser_source_digest, browser_source_files, release_file, shipped_station_sources,
+                                  source_digest)
+from tools.windows_offline import offline_names as windows_offline_names
 
 
 class ReleaseEditionTests(unittest.TestCase):
@@ -144,6 +149,52 @@ class ReleaseEditionTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'missing manifest'):
                     inspect_shared_ubuntu_offline(directories, '1.2.3', {})
                 self.assertEqual(verify.call_count, 2)
+
+    def test_windows_offline_pair_binds_installers_and_receipts_to_each_edition(self):
+        version = '1.2.3'
+        names = windows_offline_names(version)
+        approved = {role + '_sha256': str(i) * 64 for i, role in enumerate(('docker', 'wsl', 'hermes'))}
+        with TemporaryDirectory() as folder:
+            directories = {edition: Path(folder) / edition for edition in ('community', 'internal')}
+            candidates = self.candidates()
+            reports = {}
+            for edition, directory in directories.items():
+                directory.mkdir()
+                manifest = directory / names['manifest']
+                manifest.write_text(edition, encoding='utf-8')
+                setup = {'name': names['setup'], 'size': 21, 'sha256': hashlib.sha256(edition.encode()).hexdigest()}
+                receipt = dict(setup, name=names['receipt'], size=22)
+                candidates[edition]['windows_complete_receipt'] = receipt
+                candidates[edition]['assets']['windows'] = setup
+                reports[edition] = {'files': {'setup': setup, 'receipt': receipt}}
+
+            def inspect(directory, selected_version, edition, **pins):
+                self.assertEqual((directory, selected_version, pins), (directories[edition], version, approved))
+                return reports[edition]
+
+            with patch('tools.windows_offline.inspect_windows_offline', side_effect=inspect) as verify:
+                def pair():
+                    return inspect_paired_windows_offline(directories, version, candidates, **approved)
+
+                verified = pair()
+                self.assertEqual(verify.call_count, 2)
+                self.assertEqual(verified['internal']['manifest'], release_file(directories['internal'] / names['manifest']))
+                self.assertEqual(candidates['internal']['assets'], {'windows': reports['internal']['files']['setup']})
+                for role, message in (('setup', 'installer'), ('receipt', 'install receipt')):
+                    with self.subTest(role=role):
+                        original = reports['internal']['files'][role]
+                        reports['internal']['files'][role] = reports['community']['files'][role]
+                        with self.assertRaisesRegex(ValueError, message + ' differs from the verified release: internal'):
+                            pair()
+                        reports['internal']['files'][role] = original
+
+    def test_windows_offline_requires_approved_digests_before_reading_candidates(self):
+        arguments = ['check_release_editions.py', '--version', '1.2.3', '--public-source', 'missing',
+                     '--community', 'community', '--internal', 'internal', '--require-windows-offline']
+        with patch('sys.argv', arguments), redirect_stderr(StringIO()) as diagnostic, self.assertRaises(SystemExit) as error:
+            main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn('Windows offline verification needs approved', diagnostic.getvalue())
 
     def test_ubuntu_offline_verification_binds_shared_and_edition_specific_assets(self):
         names = offline_names('1.2.3')

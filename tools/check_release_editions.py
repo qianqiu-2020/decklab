@@ -22,6 +22,7 @@ from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_
                                   release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
 from tools.windows_frozen_inputs import NODE_SCRIPTS
+from tools.windows_offline import RECEIPT as WINDOWS_COMPLETE_RECEIPT, SHA256 as OFFLINE_SHA256
 
 
 LEGACY_WINDOWS_CHECKOUT_ASSETS = frozenset(('vendor/addon-fit.js', 'vendor/xterm.css', 'vendor/xterm.js'))
@@ -184,9 +185,10 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                                       terminal_sources=terminal_sources, terminal_manifests=linux_workers,
                                       station_registry=station_registry)
     station = {}
-    complete_name = 'windows-install-verification.json'
+    complete_name = WINDOWS_COMPLETE_RECEIPT
     complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'],
                                              edition, station_registry=station_registry)
+    complete_receipt_file = release_file(directory / complete_name)
     assets.update(inspect_components(version, edition, directory, directory, station_sources=station,
                                     native_sources=native, windows_sdk_manifest=complete_receipt.get(WINDOWS_DESKTOP_SDK),
                                     terminal_sources=terminal_sources, terminal_manifests=linux_workers,
@@ -219,6 +221,7 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
                              'browser': receipt.get('browser_source_files'),
                              'receipt': release_file(directory / name)}
     return {'assets': assets, 'linux': {'complete': complete, 'station': station}, 'windows': receipts,
+            'windows_complete_receipt': complete_receipt_file,
             'native': native, 'windows_rows': rows, 'terminal_workers': {'linux': linux_workers, 'windows': windows_workers}}
 
 
@@ -266,6 +269,22 @@ def inspect_shared_ubuntu_offline(directories, version, candidates, *, required=
 
     return {edition: {role: descriptor for role, descriptor in inspected.items() if role not in package_roles}
             for edition, inspected in assets.items()}
+
+
+def inspect_paired_windows_offline(directories, version, candidates, **checks):
+    from tools.windows_offline import inspect_windows_offline, offline_names
+
+    if directories['community'].resolve() == directories['internal'].resolve():
+        raise ValueError('Use a separate Windows offline staging directory for each edition')
+    kits = {}
+    for edition, directory in directories.items():
+        inspected = inspect_windows_offline(directory, version, edition, **checks)
+        if inspected['files']['setup'] != candidates[edition]['assets']['windows']:
+            raise ValueError('Windows offline installer differs from the verified release: ' + edition)
+        if inspected['files']['receipt'] != candidates[edition]['windows_complete_receipt']:
+            raise ValueError('Windows offline install receipt differs from the verified release: ' + edition)
+        kits[edition] = {**inspected, 'manifest': release_file(directory / offline_names(version)['manifest'])}
+    return kits
 
 
 def source_rows(candidates, reference, windows, community_checkout=None):
@@ -413,6 +432,15 @@ def main():
                         help='require the same independently installable Modbus archives in both editions')
     parser.add_argument('--require-ubuntu-offline', action='store_true',
                         help='require the complete Ubuntu offline installation assets in both editions')
+    parser.add_argument('--require-windows-offline', action='store_true',
+                        help='require both local Windows offline kits with the verified complete installers')
+    parser.add_argument('--community-windows-offline', type=Path, metavar='DIR',
+                        help='community Windows offline staging (defaults to --community)')
+    parser.add_argument('--internal-windows-offline', type=Path, metavar='DIR',
+                        help='internal Windows offline staging (defaults to --internal)')
+    parser.add_argument('--windows-offline-docker-sha256', help='approved SHA-256 for the Docker Desktop installer')
+    parser.add_argument('--windows-offline-wsl-sha256', help='approved SHA-256 for the WSL MSI')
+    parser.add_argument('--windows-offline-hermes-sha256', help='approved SHA-256 for the shared Hermes archive')
     parser.add_argument('--require-go-terminal', action='store_true',
                         help='require the pinned native terminal worker in both profiles on both platforms and editions')
     parser.add_argument('--windows-terminal-manifest', type=Path,
@@ -426,6 +454,12 @@ def main():
         parser.error('--windows-terminal-manifest requires --require-go-terminal')
     if args.xterm_go_source and not (args.community_windows_checkout_crlf and args.require_go_terminal):
         parser.error('--xterm-go-source requires --community-windows-checkout-crlf and --require-go-terminal')
+    windows_offline_checks = {role + '_sha256': getattr(args, 'windows_offline_' + role + '_sha256')
+                              for role in ('docker', 'wsl', 'hermes')}
+    verify_windows_offline = (args.require_windows_offline or args.community_windows_offline
+                              or args.internal_windows_offline or any(windows_offline_checks.values()))
+    if verify_windows_offline and not all(OFFLINE_SHA256.fullmatch(value or '') for value in windows_offline_checks.values()):
+        parser.error('Windows offline verification needs approved --windows-offline-{docker,wsl,hermes}-sha256 digests')
     try:
         version_key(args.version)
         if args.community.resolve() == args.internal.resolve():
@@ -453,6 +487,12 @@ def main():
             candidates[edition]['assets'].update(offline)
         report = compare(args.version, candidates, commit, reference, python, native, rows, terminal,
                          community_checkout=checkout, xterm_checkout=xterm_checkout)
+        if verify_windows_offline:
+            windows_offline_directories = {edition: getattr(args, edition + '_windows_offline') or directory
+                                           for edition, directory in directories.items()}
+            report['windows_offline'] = inspect_paired_windows_offline(
+                windows_offline_directories, args.version, candidates, **windows_offline_checks,
+                terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest)
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:
