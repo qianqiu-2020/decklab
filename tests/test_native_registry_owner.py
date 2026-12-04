@@ -202,6 +202,40 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             self.assertEqual(old.sessions(serial)[0]['status'], 'interrupted')
             self.assertEqual(TaskStore(old).request_digest({'command': 'id'}), digest)
 
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_indexes_existing_retirements_during_startup(self):
+        from contextlib import closing
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.tasks import TaskError
+
+        serial, active, retired = 'FIXTURE-RETIRED', 'a' * 24, 'b' * 24
+        index = "SELECT 1 FROM sqlite_master WHERE type='index' AND name='retired_serial_attachment'"
+        for per_board_audit in ('0', '1'):
+            path = self.base / per_board_audit / 'registry.sqlite3'
+            env = dict(self.env, DECKLAB_REGISTRY_OWNER='go', DECKLAB_TERMINAL_AUDIT_PER_BOARD=per_board_audit)
+            with self.subTest(per_board_audit=per_board_audit), patch.dict(os.environ, env, clear=True):
+                with closing(Store(path)) as old:
+                    old.bind({'serial': serial}, '', '', 'Fixture')
+                    with old.db:
+                        old.db.executemany('INSERT INTO connection_identities VALUES(?,?,1)',
+                                           ((active, serial), (retired, serial)))
+                        old.db.execute("INSERT INTO events(serial,ts,actor,action,detail) "
+                                       "VALUES(?,1,'web','serial-attachment-retired',?)", (serial, retired))
+                    self.assertIsNone(old.db.execute(index).fetchone())
+
+                for _ in range(2):
+                    with station_lock(path.parent) as guard, station_registry(guard, gateway=self.native) as (_, owner):
+                        owner.claim_task_runtime()
+                        target = dict(actor='web', serial=serial, client_id='fixture', uart_path='usb-fixture')
+                        owner.board_lease('serial-write-access', connection_id=active, **target)
+                        with self.assertRaises(TaskError) as denied:
+                            owner.board_lease('serial-write-access', connection_id=retired, **target)
+                        self.assertEqual(denied.exception.status, 409)
+                    with closing(Store(path)) as old:
+                        self.assertIsNotNone(old.db.execute(index).fetchone())
+                        events = old.db.execute("SELECT detail FROM events WHERE action='serial-attachment-retired'")
+                        self.assertEqual([row['detail'] for row in events], [retired])
+
     @unittest.skipUnless(sys.platform == 'linux', 'guarded symlink case uses Linux')
     def test_production_rejects_a_registry_symlink_before_initialization(self):
         from contextlib import closing

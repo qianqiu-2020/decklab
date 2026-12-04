@@ -996,6 +996,12 @@ func RecoverStation(ctx context.Context, db *sql.Conn) (int, error) {
 
 func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool) (int, error) {
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (int, error) {
+		// Every authenticated UART write checks for an attachment retirement.
+		// Create the index at startup, including for registries that have never switched boards.
+		if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS retired_serial_attachment
+			ON events(detail) WHERE action='serial-attachment-retired'`); err != nil {
+			return 0, err
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.kind,t.state,t.result,d.document,x.serial
 			FROM tasks t LEFT JOIN flash_details d ON d.task_id=t.id LEFT JOIN `+boardSingleTarget+`
 			WHERE t.state IN ('queued','running')`)

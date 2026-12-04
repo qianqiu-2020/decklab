@@ -152,10 +152,6 @@ func boardSwitch(ctx context.Context, db *sql.Conn, req boardSwitchRequest) (boa
 		if req.Action == "check" {
 			return boardSwitchReply{Checked: true}, nil
 		}
-		if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS retired_serial_attachment
-			ON events(detail) WHERE action='serial-attachment-retired'`); err != nil {
-			return boardSwitchReply{}, err
-		}
 		for _, row := range rows {
 			if err := forgetSwitchUSB(ctx, tx, req.Serial, row); err != nil {
 				return boardSwitchReply{}, err
