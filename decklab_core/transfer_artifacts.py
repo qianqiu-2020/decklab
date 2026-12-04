@@ -348,7 +348,8 @@ class TransferArtifacts:
             row = self.get(artifact_id, actor, serial)
             with self._guard:
                 reading = self._readers.get(artifact_id, 0)
-            if reading or self._maintenance_protected(row['task_id']) or row['state'] in ('claimed', 'writing', 'sealing'):
+            if (reading or self._maintenance_protected(row['task_id']) or self._download_in_flight(row)
+                    or row['state'] in ('claimed', 'writing', 'sealing')):
                 raise TaskError('artifact is owned by an active task', 409)
             self._update(artifact_id, expected=row, state='deleted', updated=time.time())
             self._unlink(artifact_id)
@@ -415,6 +416,9 @@ class TransferArtifacts:
             return self.store.db.execute('SELECT 1 FROM flash_resource_holds WHERE task_id=? LIMIT 1',
                                          (task_id,)).fetchone() is not None
 
+    def _download_in_flight(self, row):
+        return row['state'] == 'available' and self._task_state(row['task_id']) in ('queued', 'running')
+
     def recover(self):
         """Run after task restart recovery; never replay board commands."""
         for row, _ in self._scan('recover'):
@@ -455,6 +459,8 @@ class TransferArtifacts:
                     continue
                 ttl = self.policy.idle_seconds if current['state'] == 'receiving' else self.policy.ready_seconds
                 if current['state'] not in ('receiving', 'ready', 'available') or (not temporary and current['updated'] + ttl > now):
+                    continue
+                if self._download_in_flight(current):
                     continue
                 self._update(row['id'], expected=current, state='expired', updated=now)
                 self._unlink(row['id'])

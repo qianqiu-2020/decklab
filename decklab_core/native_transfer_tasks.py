@@ -3,6 +3,10 @@ from .native_desktop_tasks import NativeDesktopTaskStore
 
 
 class NativeTransferTaskStore(NativeDesktopTaskStore):
+    @property
+    def finalizes_transfer_outcome(self):
+        return self.owner.ready.get('atomic_transfer_results') is True
+
     def accept(self, kind, actor, client_id, targets, request_id, input_digest, active, limit, closing):
         return self.owner.accept_transfer(kind=kind, actor=actor, client_id=client_id, targets=targets,
                                           request_id=request_id, input_digest=input_digest,

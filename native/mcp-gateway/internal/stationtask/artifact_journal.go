@@ -292,7 +292,9 @@ func changeArtifact(ctx context.Context, tx *sql.Tx, req artifactJournalRequest)
 		if err != nil {
 			return nil, err
 		}
-		if task.Protected {
+		inFlightDownload := current.State == "available" && row.State != "failed" &&
+			(task.State == "running" || task.State == "queued")
+		if task.Protected || inFlightDownload {
 			return nil, &QueueFailure{409, "artifact is owned by an active task"}
 		}
 	}

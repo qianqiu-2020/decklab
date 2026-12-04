@@ -518,6 +518,8 @@ class NativeRegistryOwner:
                 status = self._reply_status(reply)
                 if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
+                if operation == 'transfer-state' and status == 409 and reply.get('detail') == '下载产物缺失或与传输回执不匹配':
+                    raise TaskError(reply['detail'], status)
                 if operation == 'flash-observation' and reply.get('detail') in _FLASH_OBSERVATION_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
                 if operation == 'flash-probe' and reply.get('detail') in _FLASH_PROBE_ERRORS.get(status, ()):

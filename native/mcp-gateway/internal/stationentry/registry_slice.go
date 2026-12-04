@@ -310,6 +310,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		Recovered             *int   `json:"recovered,omitempty"`
 		Guarded               bool   `json:"guarded,omitempty"`
 		TerminalAuditParallel bool   `json:"terminal_audit_parallel,omitempty"`
+		AtomicTransferResults bool   `json:"atomic_transfer_results,omitempty"`
 	}
 	ready := acknowledgement{Version: attach.Version, Epoch: attach.Epoch, Status: "ready", ApplicationID: registryAppID,
 		Schema: attach.Schema, SQLite: version, SQLiteSource: sourceID, Runtime: attach.Runtime, Guarded: guarded}
@@ -368,6 +369,7 @@ func serveRegistrySlice(input io.Reader, output io.Writer, base string) (err err
 		ready.TerminalAuditParallel = true
 	}
 	ready.Recovered = recovered
+	ready.AtomicTransferResults = attach.Runtime == stationRuntime || production
 	if err := json.NewEncoder(output).Encode(ready); err != nil {
 		return err
 	}

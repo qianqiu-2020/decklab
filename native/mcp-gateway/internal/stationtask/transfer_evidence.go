@@ -172,6 +172,10 @@ func validateTransferProgress(raw json.RawMessage, kind string, targets []transf
 }
 
 func validateTransferResult(raw json.RawMessage, kind string, targets []transferTarget) bool {
+	return decodeTransferResult(raw, kind, targets) != nil
+}
+
+func decodeTransferResult(raw json.RawMessage, kind string, targets []transferTarget) *transferResult {
 	var result transferResult
 	if !decodeTransferDocument(raw, &result) || !result.OK || len(result.Path) > 1024 ||
 		result.Size == nil || result.Transfer.TotalBytes == nil || *result.Size != *result.Transfer.TotalBytes ||
@@ -182,17 +186,24 @@ func validateTransferResult(raw json.RawMessage, kind string, targets []transfer
 		result.Transfer.Stages[len(result.Transfer.Stages)-1].Phase != "completed" ||
 		result.RateDiagnostics.EffectiveKiBS < 0 || result.RateDiagnostics.TotalSeconds < 0 ||
 		result.RateDiagnostics.SourceKiBS < 0 || result.RateDiagnostics.DestinationKiBS < 0 {
-		return false
+		return nil
 	}
 	if kind == "file-download" {
-		return artifactID.MatchString(result.ArtifactID) && result.Name != "" && result.Name == result.Transfer.Destination.Name &&
-			result.Path == result.Transfer.Source.Path && result.SourceDevice == "" && result.DestinationDevice == ""
+		if !artifactID.MatchString(result.ArtifactID) || result.Name == "" || result.Name != result.Transfer.Destination.Name ||
+			result.Path != result.Transfer.Source.Path || result.SourceDevice != "" || result.DestinationDevice != "" {
+			return nil
+		}
+	} else {
+		if result.ArtifactID != "" || result.Name != "" || result.Path != result.Transfer.Destination.Path {
+			return nil
+		}
+		if kind == "file-copy" {
+			if result.SourceDevice != result.Transfer.Source.Device || result.DestinationDevice != result.Transfer.Destination.Device {
+				return nil
+			}
+		} else if result.SourceDevice != "" || result.DestinationDevice != "" {
+			return nil
+		}
 	}
-	if result.ArtifactID != "" || result.Name != "" || result.Path != result.Transfer.Destination.Path {
-		return false
-	}
-	if kind == "file-copy" {
-		return result.SourceDevice == result.Transfer.Source.Device && result.DestinationDevice == result.Transfer.Destination.Device
-	}
-	return result.SourceDevice == "" && result.DestinationDevice == ""
+	return &result
 }

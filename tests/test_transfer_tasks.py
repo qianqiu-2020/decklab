@@ -1,6 +1,7 @@
 """Run collector-owned copies on fake shell/serial boards, never hardware."""
 import hashlib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,10 +10,79 @@ import unittest
 from unittest import mock
 
 from board_shell_fixture import board_path, board_shell
+from decklab_core.collector_runtime import station_lock, station_registry
 from decklab_core.demo import DemoManager
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.tasks import TaskError
+
+
+NATIVE_GATEWAY = os.environ.get('DECKLAB_TEST_NATIVE_GATEWAY')
+
+
+@unittest.skipUnless(NATIVE_GATEWAY, 'set the native gateway under test')
+class NativeDownloadReceiptTests(unittest.TestCase):
+    def test_sealed_download_stays_protected_until_the_original_task_commits(self):
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            stack.enter_context(mock.patch.dict(os.environ, {'DECKLAB_REGISTRY_OWNER': 'go', 'DECKLAB_HARDWARE': ''}))
+            for module in ('device', 'devices'):
+                stack.enter_context(mock.patch(f'decklab_core.{module}.LOG_ROOT', str(root / 'logs')))
+            guard = stack.enter_context(station_lock(root))
+            store, owner = stack.enter_context(station_registry(guard, gateway=Path(NATIVE_GATEWAY).resolve()))
+            manager = DemoManager(store, registry_owner=owner)
+            stack.callback(manager.close)
+            device = manager.resolve('demo-k1')
+            content = b'The simulated board file\n' * 128
+            device.files['/payload.bin'] = content
+            actions = TaskActions(manager)
+            payload = {'kind': 'file-download', 'connection_id': device.connection_id,
+                       'request_id': 'fixture-download', 'path': '/payload.bin'}
+            artifacts = manager.artifacts
+            sealed, authorize_finish = threading.Event(), threading.Event()
+            original_seal = artifacts.seal
+            snapshot = {}
+
+            def pause_after_seal(*args, **kwargs):
+                artifact = original_seal(*args, **kwargs)
+                snapshot.update(artifact)
+                sealed.set()
+                self.assertTrue(authorize_finish.wait(5), 'test did not release the original file task')
+                return artifact
+
+            with mock.patch.object(artifacts, 'seal', side_effect=pause_after_seal), \
+                 mock.patch.object(owner, 'transfer_state', wraps=owner.transfer_state) as transitions:
+                response = actions.start(payload, device, 'web')
+                self.assertEqual(response.status, 202, response.payload)
+                task_id = response.payload['task']['id']
+                with manager.tasks._lock:
+                    worker = manager.tasks._active[task_id][1]
+                try:
+                    self.assertTrue(sealed.wait(5), manager.tasks.store.get(task_id))
+                    task = manager.tasks.store.get(task_id)
+                    self.assertEqual((task['state'], task['outcome']), ('running', 'issued'), task)
+                    self.assertEqual(snapshot['task_id'], task_id)
+                    with self.assertRaisesRegex(TaskError, 'artifact is owned by an active task'):
+                        artifacts.remove(snapshot['id'])
+                    with self.assertRaisesRegex(TaskError, 'artifact is owned by an active task'):
+                        artifacts._update(snapshot['id'], expected=snapshot, state='deleted')
+                    artifacts.expire(now=snapshot['updated'] + artifacts.policy.ready_seconds + 1)
+                    self.assertEqual(artifacts.get(snapshot['id'])['state'], 'available')
+                finally:
+                    authorize_finish.set()
+                    worker.join(5)
+                self.assertFalse(worker.is_alive())
+                self.assertFalse(any(call.kwargs.get('outcome') == 'verified' for call in transitions.call_args_list))
+
+            task = actions.start(payload, device, 'web').payload['task']
+            self.assertEqual(task['id'], task_id)
+            self.assertEqual((task['state'], task['outcome']), ('completed', 'verified'), task)
+            self.assertEqual(task['result']['artifact_id'], snapshot['id'])
+            self.assertEqual(task['result']['sha256'], hashlib.sha256(content).hexdigest())
+            with artifacts.open(snapshot['id']) as reader:
+                self.assertEqual(reader.read(), content)
+            artifacts.remove(snapshot['id'])
+            self.assertEqual(artifacts.get(snapshot['id'])['state'], 'deleted')
 
 
 @contextmanager

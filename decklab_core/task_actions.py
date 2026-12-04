@@ -506,10 +506,9 @@ class TaskActions:
             except OSError as error:
                 # An OS exception can include the private artifact staging path.
                 raise TaskError('文件传输 I/O 失败', 502) from error
-            # Existing file adapters compare the source/destination SHA-256 and
-            # complete the transfer before returning. This is file-content
-            # evidence, not a board boot or whole-storage verification claim.
-            context.mark_outcome('verified')
+            # Older task stores require the verification marker before completion.
+            if not getattr(context.store, 'finalizes_transfer_outcome', False):
+                context.mark_outcome('verified')
             return result
         return execute
 

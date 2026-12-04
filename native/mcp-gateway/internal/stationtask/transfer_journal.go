@@ -40,6 +40,7 @@ type transferTransition struct {
 
 var errTransferAdmission = &QueueFailure{400, "invalid file transfer task"}
 var errTransferTransition = &QueueFailure{400, "invalid file transfer task transition"}
+var errTransferArtifact = &QueueFailure{409, "下载产物缺失或与传输回执不匹配"}
 
 func checkTransferTargets(ctx context.Context, tx *sql.Tx, targets []transferTarget) error {
 	for _, target := range targets {
@@ -194,9 +195,10 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 	return desktopTransaction(ctx, conn, func(tx *sql.Tx) (bool, error) {
 		row := request{Event: req.Event, Cancelled: req.Cancelled, Entered: req.Entered}
 		var saved sql.NullString
+		var actor string
 		var cancelled bool
-		err := tx.QueryRowContext(ctx, "SELECT kind,state,result,cancel_requested FROM tasks WHERE id=?", req.TaskID).
-			Scan(&row.Kind, &row.State, &saved, &cancelled)
+		err := tx.QueryRowContext(ctx, "SELECT kind,state,actor,result,cancel_requested FROM tasks WHERE id=?", req.TaskID).
+			Scan(&row.Kind, &row.State, &actor, &saved, &cancelled)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !transferTaskKind(row.Kind) {
 			return false, &QueueFailure{404, "task not found"}
 		}
@@ -241,20 +243,37 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 				return false, err
 			}
 			if req.Event == "complete" {
-				if outcome != "verified" || !validateTransferResult(req.Result, row.Kind, targets) {
+				receipt := decodeTransferResult(req.Result, row.Kind, targets)
+				if receipt == nil {
 					return false, errTransferTransition
+				}
+				if row.Kind == "file-download" {
+					source := receipt.Transfer.Source
+					var matches bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_artifacts
+						WHERE id=? AND task_id=? AND actor=? AND direction='download' AND state='available'
+						AND serial=coalesce((SELECT serial FROM connection_identities WHERE connection_id=?),?)
+						AND name=? AND size=? AND received=size AND sha256=?)`, receipt.ArtifactID, req.TaskID, actor,
+						source.ConnectionID, source.Serial, receipt.Name, *receipt.Size, receipt.SHA256).Scan(&matches); err != nil {
+						return false, err
+					}
+					if !matches {
+						return false, errTransferArtifact
+					}
 				}
 				result, err = readJournalResult(sql.NullString{String: string(req.Result), Valid: true})
 				if err != nil {
 					return false, err
 				}
-				state = "completed"
+				state, outcome = "completed", "verified"
 			} else if req.Progress != nil {
 				if !validateTransferProgress(req.Progress, row.Kind, targets) {
 					return false, errTransferTransition
 				}
 			} else {
-				outcome = req.Outcome
+				// Acknowledge the marker sent by older collectors. Only the
+				// final receipt can publish a verified result.
+				return true, nil
 			}
 		case "fail":
 			plan, err := decide(row)
@@ -300,7 +319,7 @@ func transferRecordedError(message string, cancelled bool) string {
 		"upload offset mismatch", "download offset mismatch", "upload checksum mismatch",
 		"staged upload size changed", "staged upload checksum changed", "source checksum changed",
 		"source transfer offset mismatch", "destination transfer offset mismatch", "destination SHA-256 mismatch",
-		"source file changed during transfer", "文件传输 I/O 失败", "artifact is owned by an active task",
+		"source file changed during transfer", "文件传输 I/O 失败", "下载产物缺失或与传输回执不匹配", "artifact is owned by an active task",
 		"artifact not found", "artifact quota exceeded", "insufficient free space for artifact",
 		"原 USB 调试连接不可用，未执行文件操作", "原板卡连接已变化，未执行文件操作",
 		"板卡或启动编号已变化，未执行文件操作", "无法经本板串口核实 SSH 主机身份和启动编号",
