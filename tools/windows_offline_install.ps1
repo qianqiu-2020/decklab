@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $Version = '@DECKLAB_VERSION@'
 $Edition = '@DECKLAB_EDITION@'
+$DeckLabExeSha256 = '@DECKLAB_EXE_SHA256@'
 $Files = @{
 # RELEASE_FILES
 }
@@ -72,17 +73,24 @@ switch ($Action) {
         if ($result.ExitCode -ne 0) { throw "Docker Desktop setup exit code $($result.ExitCode)" }
     }
     'LoadHermes' {
-        $image = Get-CheckedAsset 'hermes'
         if (-not $DeckLabPath) { throw 'Provide the path to the installed decklab.exe with -DeckLabPath.' }
         $installation = Get-Item -LiteralPath $DeckLabPath
+        if ($installation.PSIsContainer -or ($installation.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            $installation.Name -ne 'decklab.exe') {
+            throw 'Provide the path to the installed decklab.exe with -DeckLabPath.'
+        }
         $releaseEdition = Join-Path $installation.DirectoryName '_internal\release-edition.txt'
-        if ($installation.Name -ne 'decklab.exe' -or (Get-Content -LiteralPath $releaseEdition -Raw).Trim() -ne $Edition) {
+        if ((Get-Content -LiteralPath $releaseEdition -Raw).Trim() -ne $Edition) {
             throw 'Use the DeckLab installation from the same release edition.'
         }
         $versionFile = Join-Path $installation.DirectoryName 'package-version.txt'
         if ((Get-Content -LiteralPath $versionFile -Raw).Trim() -ne $Version) {
             throw 'Use the DeckLab installation from the same version.'
         }
+        if ((Get-FileHash -LiteralPath $installation.FullName -Algorithm SHA256).Hash -ne $DeckLabExeSha256) {
+            throw 'Installed decklab.exe differs from the complete setup verified for this kit. Install DeckLab from this kit first.'
+        }
+        $image = Get-CheckedAsset 'hermes'
         # Force Desktop's local Linux daemon, independently of a remote Docker host in the shell.
         $previousContext = $env:DOCKER_CONTEXT
         $previousHost = $env:DOCKER_HOST

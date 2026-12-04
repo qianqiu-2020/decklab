@@ -30,7 +30,7 @@ Windows 原生 DeckLab 和 Edge 管理本机板卡。普通上位机用例使用
 .\decklab-1.19.117-windows-amd64-offline.ps1 -Action InstallDocker
 ```
 
-启动 Docker Desktop，等待本机 Linux 容器引擎就绪。然后以同一账户导入 Hermes，路径换成安装向导所选目录。
+启动 Docker Desktop，等待本机 Linux 容器引擎就绪。然后以同一账户导入 Hermes，路径换成安装向导所选目录。若脚本报告 `decklab.exe` 摘要不符，请先运行这套介质的 `InstallDeckLab`，再导入 Hermes。
 
 ```powershell
 .\decklab-1.19.117-windows-amd64-offline.ps1 -Action LoadHermes -DeckLabPath 'D:\DeckLab\decklab.exe'

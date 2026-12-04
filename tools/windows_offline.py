@@ -14,10 +14,12 @@ sys.path.insert(0, str(ROOT))
 from decklab_core.hermes_component import image_inputs
 from decklab_core.updates import package_name, version_key
 from decklab_core.version import __version__
+from tools.windows_app_sources import INSTALLED_SOURCE_ROWS_SCHEMA
 
 PLATFORM = 'windows-amd64'
 RECEIPT = 'windows-install-verification.json'
 INSTALLER = ROOT / 'tools/windows_offline_install.ps1'
+HERMES_IMPORTER = 'decklab_core/hermes_component.py'
 VENDOR = {
     'docker': ('docker-desktop-x64.exe', 2 * 1024**3, bytes.fromhex('4d5a')),
     'wsl': ('wsl-x64.msi', 1024**3, bytes.fromhex('d0cf11e0a1b11ae1')),
@@ -75,25 +77,36 @@ def _document(directory, version, edition, *, docker_sha256, wsl_sha256, hermes_
     if not SHA256.fullmatch(hermes_sha256 or ''):
         raise ValueError('Provide the approved SHA-256 for the Hermes image')
     names = offline_names(version)
-    files = {
-        'docker': inspect_vendor(directory / names['docker'], 'docker', docker_sha256),
-        'wsl': inspect_vendor(directory / names['wsl'], 'wsl', wsl_sha256),
-        'setup': release_file(regular_file(directory / names['setup'])),
-    }
+    setup = release_file(regular_file(directory / names['setup']))
     receipt = regular_file(directory / names['receipt'], 2 * 1024 ** 2)
-    report = check_windows_receipt(receipt, version, files['setup']['sha256'], edition,
+    report = check_windows_receipt(receipt, version, setup['sha256'], edition,
                                    terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest)
     if report.get('profile') != 'complete' or report.get('platform') != PLATFORM:
         raise ValueError('Windows offline requires the installed-file receipt of the x64 complete setup')
+    host_digest = report.get('web_host_sha256')
+    if not isinstance(host_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', host_digest):
+        raise ValueError('Windows installed-file receipt lacks the verified decklab.exe digest')
+    importer = hashlib.sha256((ROOT / HERMES_IMPORTER).read_bytes()).hexdigest()
+    sources = report.get('application_source_files')
+    if (type(report.get('installed_source_rows_schema')) is not int
+            or report['installed_source_rows_schema'] != INSTALLED_SOURCE_ROWS_SCHEMA
+            or not isinstance(sources, dict) or sources.get(HERMES_IMPORTER) != importer):
+        raise ValueError('Windows installed-file receipt lacks the matching frozen Hermes importer')
     _, workers = image_inputs()
     if report.get('hermes_worker_files') != {name: hashlib.sha256(contents).hexdigest()
                                               for name, contents in workers.items()}:
         raise ValueError('Windows installed-file receipt lacks the matching Hermes worker files')
-    files['receipt'] = release_file(receipt)
+    files = {
+        'setup': setup,
+        'receipt': release_file(receipt),
+        'docker': inspect_vendor(directory / names['docker'], 'docker', docker_sha256),
+        'wsl': inspect_vendor(directory / names['wsl'], 'wsl', wsl_sha256),
+    }
     hermes = inspect_hermes_archive(directory / names['hermes'], version, hermes_sha256)
     files['hermes'] = {key: hermes[key] for key in ('name', 'size', 'sha256')}
     return {'schema': 1, 'version': version, 'edition': edition, 'platform': PLATFORM,
-            'files': files, 'hermes_image': hermes['image'], 'hermes_image_id': hermes['image_id']}
+            'files': files, 'decklab_exe_sha256': host_digest, 'hermes_importer_sha256': importer,
+            'hermes_image': hermes['image'], 'hermes_image_id': hermes['image_id']}
 
 
 def installer_bytes(document):
@@ -103,7 +116,8 @@ def installer_bytes(document):
     )
     launcher = INSTALLER.read_text(encoding='utf-8')
     return launcher.replace('# RELEASE_FILES', entries).replace('@DECKLAB_VERSION@', document['version']).replace(
-        '@DECKLAB_EDITION@', document['edition']).replace('\n', '\r\n').encode('utf-8')
+        '@DECKLAB_EDITION@', document['edition']).replace('@DECKLAB_EXE_SHA256@', document['decklab_exe_sha256']).replace(
+        '\n', '\r\n').encode('utf-8')
 
 
 def _render(document):

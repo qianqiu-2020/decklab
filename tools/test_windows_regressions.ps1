@@ -6,10 +6,12 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Push-Location $root
 try {
     if ($PackagingOnly) {
-        $suites = @('test_windows_portable', 'test_windows_entrypoint', 'test_windows_web_update', 'test_bundle_manifest')
+        $suites = @('test_windows_portable', 'test_windows_entrypoint', 'test_windows_web_update',
+                    'test_windows_offline', 'test_bundle_manifest')
     } else {
         $suites = @('test_request_json', 'test_collector_injection', 'test_serial_log',
                     'test_windows_build_env', 'test_windows_portable', 'test_windows_entrypoint', 'test_windows_web_update',
+                    'test_windows_offline',
                     'test_mcp', 'test_mcp_integration', 'test_mcp_host',
                     'test_mcp_host_proxy', 'test_session_contract', 'test_protocol',
                     'test_transactions', 'test_profiles', 'test_cli',

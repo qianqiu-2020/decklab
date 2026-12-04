@@ -54,7 +54,7 @@ python3 tools/verify_release.py "$OFFLINE_DIRECTORY" --version "$VERSION" --edit
   --windows-offline --docker-sha256 "$DOCKER_SHA256" --wsl-sha256 "$WSL_SHA256" --sha256 "$HERMES_SHA256"
 ```
 
-生成的 `decklab-<版本>-windows-amd64-offline.json` 和同名 `.ps1` 绑定完整包、已安装文件回执、Hermes 镜像和两个厂商安装文件。安装回执核对了完整包中的 Hermes 构建脚本和 worker，脚本在 Windows 上执行第三方安装文件前复核已审核的摘要、Windows 信任的 Authenticode 签名及发布者身份。工位包和公开发布流程沿用原有体积与渠道。完整介质的第三方附件可在本地准备，与公开附件分开交付。 [断网工位安装步骤](../operations/install-windows.md#windows-x64-完整离线安装)
+生成的 `decklab-<版本>-windows-amd64-offline.json` 和同名 `.ps1` 绑定完整包、已安装文件回执、Hermes 镜像和两个厂商安装文件。构建时从完整包回执核对冻结的 Hermes 导入器、构建脚本和 worker，并将 `decklab.exe` 摘要写入清单及启动器。导入 Hermes 前，启动器再次核对实际运行的 `decklab.exe`。执行厂商安装文件前，脚本复核已审核的摘要、Windows 信任的 Authenticode 签名及发布者身份。完整介质的第三方附件可在本地准备，与公开附件分开交付。[断网工位安装步骤](../operations/install-windows.md#windows-x64-完整离线安装)
 
 ### Ubuntu 22.04 离线安装介质
 
