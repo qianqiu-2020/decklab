@@ -173,3 +173,33 @@ class GuardedCOMWebTests(unittest.TestCase):
             connect.assert_called_once()
             old_write.assert_not_called()
             audit.assert_not_called()
+
+    def test_invalid_ready_never_sends_input_or_downgrades(self):
+        with self.web_com() as (fixture, worker, connect, old_write, audit):
+            thread, results = self.launch(lambda: self.request(fixture))
+            send_frame(worker, native._READY, b'')
+            self.assertEqual(worker.recv(1), b'')
+            thread.join(3)
+            status, body = results[0]
+            self.assertEqual((status, body['code'], body['written_bytes']),
+                             (503, 'com-write-not-started', 0))
+            connect.assert_called_once()
+            old_write.assert_not_called()
+            audit.assert_not_called()
+
+    def test_wrong_operation_receipt_cannot_confirm_an_approved_write(self):
+        with self.web_com() as (fixture, worker, connect, old_write, audit):
+            thread, results = self.launch(lambda: self.request(fixture))
+            send_frame(worker, native._READY, _OPERATION)
+            self.assertEqual(read_input(worker), (native._INPUT, b'hello'))
+            proof = challenge(worker, 1, 0)
+            self.assertEqual(read_input(worker), (native._COM_ANSWER, proof + b'\x01'))
+            other = native._COM_RECEIPT.pack(bytes(16), 5, 0)
+            send_frame(worker, native._COM_RESULT, other)
+            thread.join(3)
+            status, body = results[0]
+            self.assertEqual((status, body['code'], body['written_bytes']),
+                             (503, 'com-write-unknown', 0))
+            connect.assert_called_once()
+            old_write.assert_not_called()
+            audit.assert_not_called()
