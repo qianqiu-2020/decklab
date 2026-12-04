@@ -70,43 +70,76 @@ class TaskActions:
         digest = hashlib.sha256(serial.encode()).hexdigest()[:16]
         return f'boot-marker-{connection}-{digest}'
 
-    def start_legacy_marker(self, payload):
+    def start_legacy_identify(self, payload):
         """Keep the existing synchronous CLI but journal each original UART request."""
-        serial = payload.get('serial', '')
-        connection = payload.get('connection_id', '')
+        invalid = validate_identify_request(payload, 'web')
+        if invalid is not None:
+            return invalid
+        marker = payload.get('init_boot_marker', False)
+        operation = '/boot 标记' if marker else '设备识别'
         if not isinstance(payload.get('key'), str) or not payload['key'] or 'kind' in payload:
-            return response(400, {'ok': False, 'error': '创建 /boot 标记需要原设备和连接编号'})
-        try:
-            reference = self._marker_request_id(serial, connection)
-        except TaskError as error:
-            return response(error.status, {'ok': False, 'error': str(error)})
-        request_id = payload.get('request_id', reference)
-        request = dict(payload, kind='identify', actor='web', serial=serial, request_id=request_id)
+            return response(400, {'ok': False, 'error': '识别需要指定原设备'})
+        if 'request_id' in payload and not isinstance(payload['request_id'], str):
+            return response(400, {'ok': False, 'error': 'invalid request_id'})
+        request = dict(payload, kind='identify', actor='web')
+        if marker:
+            serial = request.setdefault('serial', '')
+            try:
+                marker_id = self._marker_request_id(serial, request.get('connection_id'))
+            except TaskError as error:
+                return response(error.status, {'ok': False, 'error': str(error)})
+            request.setdefault('request_id', marker_id)
+        elif 'request_id' in request and ('serial' not in request or not request.get('connection_id')):
+            return response(400, {'ok': False, 'error': '复查识别请求需要原板号和连接编号'})
         admitted = self.pending_attachment_replay(request, 'web')
         if admitted is None:
             device = self.manager.resolve(request['key'])
-            if device is None or device.connection_id != connection or device.serial != serial:
-                return response(409, {'ok': False, 'error': '原串口已变化，未创建 /boot 标记'})
+            if device is None:
+                return response(409 if marker else 404, {'ok': False, 'error': '未找到原设备'})
+            # Older clients may provide only the key. Pin it to the current
+            # attachment now, then let native admission recheck both values.
+            serial = request.setdefault('serial', device.serial or '')
+            connection = request.setdefault('connection_id', device.connection_id)
+            if connection != device.connection_id or serial != (device.serial or ''):
+                return response(409, {'ok': False, 'error': '原串口已变化，未执行识别'})
+            request.setdefault('request_id', secrets.token_hex(16))
             admitted = self.start(request, device, 'web')
         if admitted.status != 202:
+            if admitted.status == 503:
+                return self._identify_unconfirmed(marker, {'request_id': request['request_id']})
             return admitted
         task = admitted.payload['task']
+        reference = {'task_id': task['id'], 'request_id': request['request_id']}
         with self.tasks._lock:
             active = self.tasks._active.get(task['id'])
         if active:
             active[1].join(timeout=34)
-        task = self.tasks.store.get(task['id'])
-        reference = {'task_id': task['id'], 'request_id': request_id}
+        try:
+            task = self.tasks.store.get(task['id'])
+        except RegistryUnavailable:
+            task = None
+        if (task is None or task['state'] in ('queued', 'running')
+                or task.get('outcome') in ('issued', 'unknown')):
+            return self._identify_unconfirmed(marker, reference)
+        result = task.get('result') or {}
         if task['state'] == 'completed':
-            return response(200, dict(task.get('result') or {}, **reference))
-        if task['state'] in ('queued', 'running') or task.get('outcome') in ('issued', 'unknown'):
-            return response(503, dict(reference, ok=False, code='boot-marker-outcome-unknown',
-                                      error='原 /boot 标记结果待核对。任务编号 ' + task['id']))
-        refusal = (task.get('result') or {}).get('boot_marker_refusal')
+            return response(200, {'device_key': request['key'], **result, **reference})
+        refusal = result.get('boot_marker_refusal')
         if refusal:
             return response(502, dict(reference, ok=False,
                                       error='/boot 标记初始化失败: ' + refusal['reason']))
-        return response(502, dict(reference, ok=False, error=task.get('error') or '/boot 标记初始化失败'))
+        detail = {name: result[name] for name in ('code', 'identity_confirmation') if name in result}
+        return response(502, dict(reference, **detail, ok=False, error=task.get('error') or operation + '失败'))
+
+    @staticmethod
+    def _identify_unconfirmed(marker, reference):
+        operation = '/boot 标记' if marker else '设备识别'
+        code = 'boot-marker-outcome-unknown' if marker else 'identify-outcome-unknown'
+        if reference.get('task_id'):
+            identifier = '任务编号 ' + reference['task_id']
+        else:
+            identifier = '请求编号 ' + reference['request_id']
+        return response(503, dict(reference, ok=False, code=code, error='原' + operation + '结果待核对。' + identifier))
 
     def start(self, payload, device, actor):
         try:

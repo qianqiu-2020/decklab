@@ -10,6 +10,7 @@ from unittest import mock
 from decklab_core.devices import Manager
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
+from decklab_core.tasks import RegistryUnavailable
 from decklab_core.transactions import TransactionError
 from decklab_core.results import response
 from decklab_core import web
@@ -115,6 +116,25 @@ class TaskActionTests(unittest.TestCase):
         self.assertEqual(task['state'], 'failed')
         self.assertIsNone(task['result'])
         self.assertNotIn('private archive', json.dumps(task))
+
+    def test_go_legacy_identify_returns_original_task_for_unknown_receipt(self):
+        owner = mock.Mock(supports_board=True)
+        task_id = '1' * 24
+        with mock.patch.object(self.manager.tasks, 'registry_owner', owner), \
+                mock.patch('decklab_core.board_ownership.ownership_for', return_value=None), \
+                mock.patch.object(TaskActions, 'start', return_value=response(202, {'task': {'id': task_id}})) as start, \
+                mock.patch.object(self.manager.tasks.store, 'get', side_effect=RegistryUnavailable()):
+            status, _ = self.http('/api/identify', {'key': 'board'}, actor='agent')
+            self.assertEqual(status, 403)
+            start.assert_not_called()
+            status, result = self.http('/api/identify', {'key': 'board', 'actor': 'agent'})
+        self.assertEqual(status, 503)
+        self.assertEqual(result['code'], 'identify-outcome-unknown')
+        self.assertEqual(result['task_id'], task_id)
+        request, device, actor = start.call_args.args
+        self.assertEqual((device, actor), (self.device, 'web'))
+        self.assertEqual(request, {'key': 'board', 'kind': 'identify', 'actor': 'web', 'serial': 'SN1',
+                                   'connection_id': self.device.connection_id, 'request_id': result['request_id']})
 
     def test_failed_ssh_task_retains_retry_account_but_no_credentials(self):
         failure = {'ok': False, 'error': 'SSH 认证失败，请填写用户和密码',

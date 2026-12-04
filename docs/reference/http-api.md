@@ -427,7 +427,7 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | `/api/input-renew` | `ttl` and `execution_lease={id,generation,token}` for an existing board lease |
 | `/api/input-release` | Console ownership `id`, or the original board `execution_lease`; recovery additionally requires `process_stopped_confirmed=true` and a reason |
 | `/api/operation-cancel` | Active operation `id` |
-| `/api/identify` | Optional `init_boot_marker=true` or web-only `association={nonce,serial,reason}`; active shell probe, may log in |
+| `/api/identify` | Active serial shell probe, may log in. Optional `init_boot_marker=true` or `association={nonce,serial,reason}`. On Go-owned stations the primary operator's request is backed by an identify task and returns `task_id` and `request_id` after admission. To safely retry an explicit `request_id`, supply the original `serial` (empty for an unidentified connection) and `connection_id`. |
 | `/api/probe` | Sends CR to request a prompt; this writes to the shared console |
 | `/api/ssh-enable` | Explicitly install/start SSH from an already-root serial shell; requires authorization for board changes |
 | `/api/label` | `label`. The main Web operator can rename without moving archives. Pending serial attachments require expected `serial=""` and `connection_id`. Their display label leaves the API key and board registry intact. |
