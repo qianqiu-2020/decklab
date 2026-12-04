@@ -731,6 +731,48 @@ test('lost preview response recovers its original request without submitting a n
   assert.equal(h.requests.some(r=>r.url==='/api/flash-plan'||r.url==='/api/task-start'),false);
 });
 
+test('an uncertain loader preview admission can only look up its original request', async () => {
+  const h = harness(), target = {target_id:'preview-loader', target_generation:'loader-generation', mode:'loader'};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities}); await drain();
+  h.get('fl-cache').click(); h.chooseImage(artifact);
+  h.get('fl-plan').click();
+  const preview = h.take('/api/flash-plan'), requestId = preview.payload.request_id;
+  preview.resolve({ok:false, error:'registry outcome unknown', request_id:requestId, task_id:'loader-preview'}, 503);
+  await drain();
+  assert.equal(h.get('fl-recover').hidden, false);
+  assert.equal(h.get('fl-plan').disabled, true);
+  assert.equal(h.get('fl-start').disabled, true);
+  h.get('fl-recover').click();
+  const lookup = h.take('/api/task?request_id=');
+  const query = new URL(lookup.url,'http://test').searchParams;
+  assert.equal(query.get('request_id'),requestId);
+  assert.equal(query.get('target_generation'),target.target_generation);
+  lookup.resolve({task:{id:'loader-preview', kind:'flash-preview', request_id:requestId, state:'completed',
+    result:{plan:{id:'loader-plan', target_id:target.target_id, target_generation:target.target_generation,
+      writes:[{storage:'disk-a', partition:'rootfs', size:32}]}}}}); await drain();
+  assert.equal(h.get('fl-start').disabled, false);
+  assert.equal(h.requests.some(r=>r.url==='/api/flash-plan'||r.url==='/api/task-start'),false);
+});
+
+test('a loader preview with a retained recovery receipt keeps its original attempt visible', async () => {
+  const h = harness(), target = {target_id:'retained-loader', target_generation:'retained-generation', mode:'loader'};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities}); await drain();
+  h.get('fl-cache').click(); h.chooseImage(artifact);
+  h.get('fl-plan').click();
+  const preview = h.take('/api/flash-plan');
+  preview.resolve({task:{id:'retained-loader-preview', kind:'flash-preview', request_id:preview.payload.request_id,
+    state:'interrupted', error:'loader stopped status unknown', flash:{attempt_id:'original-preview-attempt',
+      recovery_required:true, write_result:'not-started'}}},202); await drain();
+  assert.equal(h.get('fl-start').disabled, true);
+  assert.equal(h.get('fl-recovery-field').hidden, false);
+  assert.match(h.get('fl-task-id').textContent,/retained-loader-preview/);
+  assert.equal(h.requests.some(r=>r.url==='/api/flash-plan'||r.url==='/api/task-start'),false);
+});
+
 test('preview recovery permits one lookup and rejects a different request receipt', async () => {
   const h = harness(); await open(h); h.get('fl-plan').click();
   h.take('/api/flash-plan').reject(new Error('network response lost')); await drain();

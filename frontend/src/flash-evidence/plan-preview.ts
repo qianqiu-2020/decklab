@@ -133,9 +133,9 @@
       return response.task;
     }
 
-    function failure(error: unknown, bootrom: boolean) {
+    function failure(error: unknown) {
       const details = error && typeof error === 'object' ? error as Failure : {};
-      const lostAdmission = bootrom && (details.status || 0) >= 500 && !!requestId && details.result?.request_id === requestId;
+      const lostAdmission = (details.status || 0) >= 500 && !!requestId && details.result?.request_id === requestId;
       return {uncertain: lostAdmission || !responseReceived && !details.result && !details.permanent,
         retained: details.result?.recovery_required ? details.result.task_id : undefined,
         task: details.task};

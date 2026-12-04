@@ -4084,9 +4084,9 @@
                 throw new Error('恢复占用回执与原任务不匹配。');
             return response.task;
         }
-        function failure(error, bootrom) {
+        function failure(error) {
             const details = error && typeof error === 'object' ? error : {};
-            const lostAdmission = bootrom && (details.status || 0) >= 500 && !!requestId && details.result?.request_id === requestId;
+            const lostAdmission = (details.status || 0) >= 500 && !!requestId && details.result?.request_id === requestId;
             return { uncertain: lostAdmission || !responseReceived && !details.result && !details.permanent,
                 retained: details.result?.recovery_required ? details.result.task_id : undefined,
                 task: details.task };
@@ -6196,4 +6196,105 @@
         return { open, setFlow, canWatchUSB, openImageWorkspace };
     }
     Object.assign(browser.DeckLabFlashEvidence, { createWorkspaceLifecycle });
+})(window);
+
+"use strict";
+/* Submit an ordinary flash preview and keep the original task when admission is uncertain. */
+(function (browser) {
+    'use strict';
+    function needsDevicePreparation(plan, mode) {
+        return mode === 'full' && plan.requires_prepare === true && plan.ready === false && plan.confirm_after_prepare === true;
+    }
+    function errorText(error) {
+        return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+            ? error.message : String(error);
+    }
+    function createPreviewSubmission(options) {
+        const waitMessage = '正在核对镜像和现场布局…';
+        const enabled = (view) => view.flow === 'normal' && view.allowed;
+        async function start() {
+            let view = options.view();
+            if (!view.board || !enabled(view))
+                return;
+            const page = view.page;
+            if (page && !view.hasTarget && (!view.capabilities || view.capabilities.supported === false)) {
+                if (!await options.prepare('当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再预览写入范围。'))
+                    return;
+                view = options.view();
+                if (view.page !== page || view.flow !== 'normal')
+                    return;
+                if (options.autoRead()) {
+                    await options.readStorage();
+                    return;
+                }
+            }
+            const { board, capabilities, sequence } = view;
+            if (!board || !capabilities || !enabled(view))
+                return;
+            const fields = options.fields(), nativeBootrom = capabilities.bootrom_preview_supported === true;
+            const preparing = view.preparing && !nativeBootrom;
+            const selections = preparing || fields.mode === 'full' ? [] : options.choose();
+            if (selections.some(item => !item.artifact_id)) {
+                options.status('请选择至少一个分区及其载荷。');
+                return;
+            }
+            const id = options.requestId(), current = () => options.current(board, sequence);
+            const payload = { ...options.scope(board), artifact_id: fields.artifactId, mode: fields.mode, selections,
+                binding_revision: capabilities.binding_revision, verify: fields.verify,
+                reset_after: !!capabilities.reset_after_supported && fields.reset,
+                ...(fields.mode === 'full' && !fields.norOnly && fields.disk ? { target_storage: fields.disk } : {}),
+                request_id: id, ...options.firmware(fields.mode) };
+            options.begin(id);
+            options.remember(board, id);
+            const pending = options.request(board, sequence, id, waitMessage);
+            options.readyToWait(waitMessage);
+            try {
+                const result = await pending.submit(payload);
+                if (!result || !current())
+                    return;
+                if (nativeBootrom) {
+                    if (await options.adoptLoader(result, pending.receipt(), board, sequence, id) && current())
+                        options.showPrepared(result, board);
+                    return;
+                }
+                const value = options.normalize(result, { action: 'request', mode: fields.mode, preparing }, board);
+                if (result.inspection && Array.isArray(result.inspection.storages))
+                    options.inspection(result.inspection);
+                options.accept(value);
+                if (needsDevicePreparation(value, fields.mode)) {
+                    await options.prepareForReview(value);
+                    return;
+                }
+                options.renderPlan(value);
+                options.status(options.prepareOnly(value, fields.mode) ? '需要先准备临时刷机环境，读取布局后再选择实际写入范围。'
+                    : '计划已准备，请核对板卡和全部写入范围后开始。');
+            }
+            catch (error) {
+                if (!current())
+                    return;
+                const failure = pending.failure(error);
+                options.reject(failure.uncertain);
+                options.status(failure.uncertain ? '预览提交结果未确认，请查询原任务；不会自动重新提交。' : errorText(error), true);
+                if (failure.task?.flash?.recovery_required)
+                    options.observe(failure.task, board, sequence);
+                else if (failure.retained) {
+                    try {
+                        const retained = await pending.readRetained(failure.retained);
+                        if (retained && current())
+                            options.observe(retained, board, sequence);
+                    }
+                    catch (readError) {
+                        if (current())
+                            options.status(errorText(readError));
+                    }
+                }
+            }
+            finally {
+                if (current())
+                    options.finish();
+            }
+        }
+        return { start };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { createPreviewSubmission, needsDevicePreparation });
 })(window);

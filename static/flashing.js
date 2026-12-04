@@ -597,9 +597,7 @@
     function prepareOnly(value) {
       return planPreview.prepareOnly(value, imageInputs.mode());
     }
-    function needsDevicePreparation(value, mode) {
-      return mode === 'full' && value.requires_prepare === true && value.ready === false && value.confirm_after_prepare === true;
-    }
+    function needsDevicePreparation(value, mode) { return global.DeckLabFlashEvidence.needsDevicePreparation(value, mode); }
     function fullConfirmation() { return workspaceControls.fullConfirmation(task); }
     function systemPlan(value) { return workspaceControls.systemPlan(value); }
     function selectionExpired(current) { return workspaceControls.selectionExpired(current); }
@@ -785,70 +783,37 @@
       review.show(value, {observed:task && task.flash || {}, inventory:board?.diskInventory, capabilities:capabilities,
         nor:norContext(), prepareOnly:!!prepareOnly(value), beforeComparison:partitions.beforeComparison});
     }
-    async function makePlan() {
-      if (!board || $('fl-plan').disabled || $('fl-plan').hidden) return;
-      if (pageBoard && !hasDownloadTarget() && (!capabilities || capabilities.supported === false)) {
-        if (!await prepareDevice('normal', '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再预览写入范围。')) return;
-        if (storage.canAutoRead()) {
-          await storage.read(); return;
-        }
-        if ($('fl-plan').disabled || $('fl-plan').hidden) return;
-      }
-      var selected = board, seq = sequence;
-      var nativeBootrom = capabilities?.bootrom_preview_supported === true, preparing = preparationPending() && !nativeBootrom;
-      var chosen = preparing || imageInputs.mode() === 'full' ? [] : partitionView.chosen();
-      if (chosen.some(function (item) { return !item.artifact_id; })) {
-        status('请选择至少一个分区及其载荷。'); return;
-      }
-      invalidatePlan(); busy = true; previewTask = null; previewRequestId = id(); updateControls();
-      operationReference(selected, previewRequestId);
-      var waitMessage = '正在核对镜像和现场布局…';
-      var pending = previewRequest(selected, seq, previewRequestId, waitMessage);
-      $('fl-stage-body').scrollTop = 0;
-      setProgress('checking-upload', 0, 0, true); status(waitMessage);
-      try {
-        var payload = Object.assign(scope(selected), {
-          artifact_id: imageInputs.artifactId, mode: imageInputs.mode(), selections: chosen,
-          binding_revision: capabilities.binding_revision, verify: $('fl-verify').value,
-          reset_after: !!(capabilities && capabilities.reset_after_supported && $('fl-reset-after').checked) });
-        if (payload.mode === 'full' && !currentNOROnly() && selectors.destination()) payload.target_storage = selectors.destination();
-        payload.request_id = previewRequestId;
-        Object.assign(payload, firmwareInputs.intent(payload.mode, true));
-        var result = await pending.submit(payload);
-        if (!result || !same(selected, seq)) return;
-        if (nativeBootrom) {
-          if (await adoptPreparedPreview(result, pending.receipt(), selected, seq, payload.request_id)) usePreview(result, selected);
-          return;
-        }
-        var value = planPreview.normalizePreview(result, {action:'request', mode:payload.mode, preparing:preparing}, selected);
-        if (result.inspection && Array.isArray(result.inspection.storages)) {
-          inspection = result.inspection; renderPartitions(); renderStorages();
-        }
+    var previewSubmission = global.DeckLabFlashEvidence.createPreviewSubmission({
+      view:function () {
+        return {board:board, page:pageBoard, capabilities:capabilities, sequence:sequence, flow:flow,
+          allowed:$('flash-dialog').open && !$('fl-plan').disabled && !$('fl-plan').hidden,
+          preparing:!!preparationPending(), hasTarget:hasDownloadTarget()};
+      },
+      fields:function () {
+        return {artifactId:imageInputs.artifactId, mode:imageInputs.mode(), verify:$('fl-verify').value,
+          reset:$('fl-reset-after').checked, disk:selectors.destination(), norOnly:!!currentNOROnly()};
+      },
+      choose:partitionView.chosen, firmware:function (mode) { return firmwareInputs.intent(mode, true); },
+      prepare:function (description) { return prepareDevice('normal', description); },
+      autoRead:storage.canAutoRead, readStorage:storage.read,
+      scope:scope, requestId:id, current:same, remember:operationReference, request:previewRequest,
+      begin:function (id) { invalidatePlan(); busy = true; previewTask = null; previewRequestId = id; updateControls(); },
+      finish:function () { busy = false; previewTask = null; updateControls(); },
+      readyToWait:function (message) {
+        $('fl-stage-body').scrollTop = 0; setProgress('checking-upload', 0, 0, true); status(message);
+      },
+      normalize:planPreview.normalizePreview, adoptLoader:adoptPreparedPreview, showPrepared:usePreview,
+      inspection:function (value) { inspection = value; renderPartitions(); renderStorages(); },
+      accept:function (value) {
         plan = value; requestId = id();
         previewRequestId = ''; previewProgress = null; setProgress('image-ready', 0, 0, false);
-        if (needsDevicePreparation(plan, payload.mode)) {
-          await writeConfirmation.submitPlan(plan, true);
-          return;
-        }
-        renderPlan(value); status(prepareOnly(value) ? '需要先准备临时刷机环境，读取布局后再选择实际写入范围。'
-          : '计划已准备，请核对板卡和全部写入范围后开始。');
-      } catch (error) {
-        if (same(selected, seq)) {
-          var failure = pending.failure(error, nativeBootrom);
-          if (failure.uncertain) {
-            submissionUnknown = true; status('预览提交结果未确认，请查询原任务；不会自动重新提交。', true);
-          } else { previewRequestId = ''; status(error.message, true); }
-          if (nativeBootrom && failure.task?.flash?.recovery_required) observe(failure.task, selected, seq);
-          else if (failure.retained) {
-            try {
-              var retained = await pending.readRetained(failure.retained);
-              if (retained && same(selected, seq)) observe(retained, selected, seq);
-            } catch (readError) { if (same(selected, seq)) status(readError.message); }
-          }
-        }
-      }
-      finally { if (same(selected, seq)) { busy = false; previewTask = null; updateControls(); } }
-    }
+      },
+      prepareForReview:function (value) { return writeConfirmation.submitPlan(value, true); },
+      renderPlan:renderPlan, prepareOnly:planPreview.prepareOnly,
+      reject:function (uncertain) { if (uncertain) submissionUnknown = true; else previewRequestId = ''; },
+      observe:observe, status:status
+    });
+    function makePlan() { return previewSubmission.start(); }
     function renderTask(current) { taskPresentation.renderTask(current); }
     function missingFlashTarget(current) { return workspaceControls.missingFlashTarget(current); }
     function taskError(current) { return taskPresentation.taskError(current); }
