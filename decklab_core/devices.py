@@ -733,7 +733,7 @@ class Manager:
                 for key, d in existing.items():
                     if plan[key][0] and self.devices.get(key) is d:
                         d.present = False
-                        d.stop.set()
+                        d.stop_capture()
                         if d.thread and d.thread.is_alive():
                             stopping.append(d.thread)
             for thread in stopping:
@@ -873,7 +873,7 @@ class Manager:
                 if not released:
                     # Fence the old connection before allowing the manager to
                     # rediscover it. An external helper cannot inherit it.
-                    d.stop.set()
+                    d.stop_capture()
             elif fd is not None:
                 try:
                     (close_handle or os.close)(fd)
@@ -959,7 +959,7 @@ class Manager:
                                 else 'serial-reader-disconnected')
                 d.flush_capture_events()
             if not d.capture_paused.is_set() or d.stop.is_set():
-                d.stop.set()
+                d.stop_capture()
                 d.dead = True
                 d.present = False
                 d.close_log()
@@ -1022,7 +1022,7 @@ class Manager:
                         device.thread = threading.Thread(target=self._capture, args=(device,), daemon=True)
                         device.thread.start()
                 elif not manual_rescue and permit['resume'] and not thread.is_alive():
-                    device.stop.set()
+                    device.stop_capture()
                     device.dead = True
                     device.present = False
                     device.close_log()
@@ -1047,7 +1047,7 @@ class Manager:
                                if d.present and d.serial and d.identity]
             finally:
                 for d in devices:
-                    d.stop.set()
+                    d.stop_capture()
                 try:
                     if self.tasks is not None:
                         self.tasks.close(timeout=None)

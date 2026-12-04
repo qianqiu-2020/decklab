@@ -78,7 +78,7 @@ class WindowsManager(Manager):
             views = [self._board_view(board) for board in self.boards.values()]
             devices = list({id(d): d for d in list(self.devices.values()) + views}.values())
         for device in devices:
-            device.stop.set()
+            device.stop_capture()
             handle = device.fd
             for cancel in ('cancel_read', 'cancel_write'):
                 try:
@@ -163,6 +163,7 @@ class WindowsManager(Manager):
                         device._say('%s 读取中断: %s' % (device.dev, error))
                     break
         finally:
+            device.transactions.interrupt_guarded_write()
             self._close_reader(device)
             if opened:
                 device.capture_event('serial-collector-stopped' if self.stopping.is_set()
@@ -170,7 +171,7 @@ class WindowsManager(Manager):
                                      else 'serial-reader-disconnected')
                 device.flush_capture_events()
             if not device.capture_paused.is_set() or device.stop.is_set():
-                device.stop.set()
+                device.stop_capture()
                 device.dead = True
                 device.present = False
                 device.close_log()

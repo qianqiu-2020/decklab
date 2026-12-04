@@ -41,6 +41,7 @@ from .session_base import SSHAuthenticationError, SSHTargetUnidentified, valid_s
 from .native_terminal_journal import terminal_journal
 from .tasks import RegistryUnavailable
 from . import ssh_native
+from .adb_native import NativeComCapture
 
 
 class Device:
@@ -316,12 +317,17 @@ class Device:
         os.makedirs(path, exist_ok=True)
         return path
 
+    def stop_capture(self):
+        self.stop.set()
+        self.transactions.interrupt_guarded_write()
+
     def detach_identity(self, connection_id=None, line_ending=None):
         """Start a new logical connection on the same UART before a physical board swap."""
         self.visibility.finish(self.visibility.token, discard=True)
         self.record = None
         self.newline = self.profile.line_ending if line_ending is None else line_ending
         self.connection_id = connection_id or secrets.token_hex(12)
+        self.transactions.interrupt_guarded_write()
         self.adb_wiring = {}
         self.log.clear_preview()
         self.terminal.screen.close()
@@ -580,7 +586,7 @@ class Device:
         self.visibility.finish(self.visibility.token)
         self.log.close()
 
-    def _write(self, text):
+    def _write(self, text, *, guarded_com=False):
         with self.cv:
             self.terminal.input_pending = True
         with self.write_lock:
@@ -592,8 +598,14 @@ class Device:
             if self.stop.is_set() or not self.present or self.fd is None:
                 return False, '设备未打开或已重新枚举'
             if sys.platform == 'win32':
+                encoded = text.encode('utf-8', 'replace')
+                if (guarded_com and lease is not None and isinstance(self.fd, NativeComCapture)
+                        and self.fd.guarded_write_supported):
+                    # A typed failure escapes the context so a cancellation
+                    # recheck cannot hide an uncertain or partial receipt.
+                    self.fd.write_guarded(encoded, lease)
+                    return True, ''
                 try:
-                    encoded = text.encode('utf-8', 'replace')
                     if self.fd.write(encoded) != len(encoded):
                         return False, 'COM 写入不完整'
                     return True, ''
@@ -602,7 +614,7 @@ class Device:
             return write_serial(os.path.join(BY_PATH, self.by_path), text,
                                 identity=self.identity, cancel=lease or self.stop)
 
-    def send(self, text, *, after_write=None):
+    def send(self, text, *, after_write=None, guarded_com=False):
         # probing 布尔值的检查/赋值并不原子;所有写入口共用事务锁才不会串话。
         if self.file_transfer.active:
             return False, '串口文件传输中，请完成或取消后再输入'
@@ -612,7 +624,7 @@ class Device:
                     self.terminal.input_pending = True
                     self.terminal.authority = (lease.actor, lease.client_id)
                     self.terminal.screen.control(lease.actor, lease.client_id, takeover=True)
-                result = self._write(text)
+                result = self._write(text, guarded_com=True) if guarded_com else self._write(text)
                 lease.input_written = result[0]
                 if lease.input_written and after_write is not None:
                     after_write()

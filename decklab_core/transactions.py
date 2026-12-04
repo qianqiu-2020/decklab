@@ -28,9 +28,43 @@ class ConsoleLease:
         self.external_cancel = None
         self.input_written = False
         self.defer_native_registry = defer_native_registry
+        self._interrupt_lock = threading.Lock()
+        self._interrupt = None
+
+    @contextmanager
+    def interrupt_on_cancel(self, interrupt):
+        with self._interrupt_lock:
+            self._interrupt = interrupt
+            cancelled = self.cancelled.is_set()
+        try:
+            if cancelled:
+                interrupt()
+            yield
+        finally:
+            with self._interrupt_lock:
+                self._interrupt = None
+
+    def cancel(self, *, guarded_write_only=False):
+        with self._interrupt_lock:
+            interrupt = self._interrupt
+            if guarded_write_only and interrupt is None:
+                return
+            self.cancelled.set()
+        if interrupt is not None:
+            interrupt()
+
+    def check_local(self):
+        if self.cancelled.is_set() or self.external_cancel is not None and self.external_cancel.is_set():
+            raise TransactionError('cancelled', '控制台操作已取消')
+        if self.device.connection_id != self.connection_id or self.device.stop is not self.stop:
+            raise TransactionError('stale', '设备连接已变化，取消旧操作')
+        if self.require_open and (self.stop.is_set() or self.device.fd is None):
+            raise TransactionError('disconnected', '串口连接已停止')
+        if time.monotonic() >= self.deadline:
+            raise TransactionError('timeout', '控制台操作超时，可能已执行部分命令', 504)
 
     def check(self, *, recheck_registry=False):
-        self.check_attachment()
+        self.check_local()
         transactions = self.device.transactions
         if self.defer_native_registry and not recheck_registry:
             # Linux validates the exact write-only fd before is_set consults
@@ -42,18 +76,7 @@ class ConsoleLease:
                                      recheck_registry=recheck_registry)
         else:
             transactions.check_owner(self.actor, self.client_id)
-        if self.defer_native_registry and recheck_registry:
-            self.check_attachment()
-        if self.require_open and (self.stop.is_set() or self.device.fd is None):
-            raise TransactionError('disconnected', '串口连接已停止')
-        if time.monotonic() >= self.deadline:
-            raise TransactionError('timeout', '控制台操作超时，可能已执行部分命令', 504)
-
-    def check_attachment(self):
-        if self.cancelled.is_set() or self.external_cancel is not None and self.external_cancel.is_set():
-            raise TransactionError('cancelled', '控制台操作已取消')
-        if self.device.connection_id != self.connection_id or self.device.stop is not self.stop:
-            raise TransactionError('stale', '设备连接已变化，取消旧操作')
+        self.check_local()
 
     def is_set(self):
         try:
@@ -223,7 +246,7 @@ class SerialTransactions:
                 if owner and not takeover:
                     raise TransactionError('input-owned', '串口输入已由 %s 占用' % owner['actor'], 423)
                 if self._active and (self._active.actor != actor or self._active.client_id != client_id):
-                    self._active.cancelled.set()
+                    self._active.cancel()
                 if takeover:
                     if self._return_owner and self._same(self._return_owner, actor, client_id):
                         self._return_owner = None
@@ -262,7 +285,7 @@ class SerialTransactions:
                 self._owner.pop('return_controller', None)
             current = dict(self._owner) if self._owner else None
             if self._active and self._same(owner, self._active.actor, self._active.client_id):
-                self._active.cancelled.set()
+                self._active.cancel()
         self._wake()
         return current
 
@@ -382,6 +405,11 @@ class SerialTransactions:
         with self._state_lock:
             return self._active.snapshot() if self._active else None
 
+    def interrupt_guarded_write(self):
+        with self._state_lock:
+            if self._active is not None:
+                self._active.cancel(guarded_write_only=True)
+
     def cancel(self, transaction_id, actor='web'):
         with self._state_lock:
             lease = self._active
@@ -389,7 +417,7 @@ class SerialTransactions:
                 raise TransactionError('not-found', '控制台操作已结束或已被其他操作替代', 404)
             if actor != 'web' and actor != lease.actor:
                 raise TransactionError('forbidden', '只能取消自己发起的控制台操作', 403)
-            lease.cancelled.set()
+            lease.cancel()
         self._wake()
 
 

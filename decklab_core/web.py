@@ -7,6 +7,7 @@ import re
 import shutil
 import sqlite3
 import threading
+import sys
 import time
 from urllib.parse import urlparse, parse_qs, quote
 
@@ -16,6 +17,7 @@ from .config import BY_PATH, LOG_ROOT, RESCUE_BIN
 from .transport import try_rescue
 from .log_archive import read_epoch, search_epochs
 from .boot_compare import compare_boots
+from .adb_native import guarded_com_write_enabled
 from .actions import DeviceActions, capabilities
 from .queries import ArchiveQueries, ArchiveDownload, SessionQueries, open_archive
 from . import __version__
@@ -979,7 +981,11 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
                 with transactions.task_scope(threading.Event(), expected, d.stop):
                     # Explicit Web UART input checks the lease and holds in
                     # board admission, then rechecks them before writing.
-                    if web_serial_input:
+                    local_com_cancel = (actor == 'web' and route == '/api/operation-cancel'
+                                        and sys.platform == 'win32' and guarded_com_write_enabled())
+                    if web_serial_input or local_com_cancel:
+                        # Cancellation verifies the exact local lease before the
+                        # audit may wait for an outstanding registry request.
                         transactions.check_task_attachment()
                     elif route == '/api/session-send' and str(payload.get('sid') or 'serial') == 'serial':
                         transactions.check_context(registry_wait_outside_maintenance=True)

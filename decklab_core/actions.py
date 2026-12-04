@@ -17,6 +17,7 @@ from .hardware import ACTIONS, host_adapter
 from .terminal_backend import SharedTerminal, control_session, screen_for
 from .session_base import SessionBase
 from .native_terminal_journal import terminal_journal
+from .adb_native import GuardedCOMWriteError, guarded_com_write_enabled
 from .tasks import RegistryOutcomeUnknown, RegistryUnavailable, TaskError
 
 
@@ -90,13 +91,23 @@ class DeviceActions:
                 return response(503, {'ok': False, 'code': 'input-audit-unavailable',
                                       'error': '无法打开终端输入审计，命令尚未发送。'})
             audit_in_send = audit is not None and transactions.native_linux_input(actor)
-            if audit_in_send:
-                try:
+            try:
+                if audit_in_send:
                     ok, err = d.send(text, after_write=lambda: d.record_input(sid, actor, text, audit=audit))
-                except (OSError, sqlite3.Error, TaskError):
-                    return self._input_audit_unconfirmed()
-            else:
-                ok, err = d.send(text)
+                elif web_serial_input and guarded_com_write_enabled():
+                    ok, err = d.send(text, guarded_com=True)
+                else:
+                    ok, err = d.send(text)
+            except GuardedCOMWriteError as error:
+                result = {'ok': False, 'code': error.code, 'error': str(error),
+                          'written_bytes': error.written_bytes}
+                if error.operation_id is not None:
+                    result['operation_id'] = error.operation_id
+                return response(503, result)
+            except (OSError, sqlite3.Error, TaskError):
+                if not audit_in_send:
+                    raise
+                return self._input_audit_unconfirmed()
         else:
             s = d.get_session(sid)
             if not s:

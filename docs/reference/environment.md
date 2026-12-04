@@ -118,6 +118,7 @@ process for a single request. The search term stays out of the command line.
 | `DECKLAB_REGISTRY_OWNER` | Hardware-role launch setting. Defaults to `python`. Select `go` to use the bundled native registry on Linux and Windows. A requested Go start fails if the guarded worker cannot take ownership. Demo mode stays on Python. |
 | `DECKLAB_HANDOFF` | `<base>/collector-handoff.json`; short-lived same-host connection handoff |
 | `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`; Windows `Windows COM` display value, discovery uses pySerial |
+| `DECKLAB_NATIVE_COM_GUARDED_WRITE` | Windows hardware backend only. Set to `1` to enable cancellable writes from the authenticated Web serial terminal when the worker that opened the COM port supports them. Unset by default. Use the original terminal to review an unconfirmed result before sending again. |
 | `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands and file steps when both the worker and the selected ADB shell v2 transport support them. Set to `0` to select the ADB client. Set to `1` to require a compatible worker for durable commands. File steps and legacy shells can use the ADB client. The collector records the engine in the durable command receipt. |
 | `DECKLAB_RESCUE_BIN` | Linux source `/usr/local/sbin/decklab-rescue.sh`; Ubuntu `/usr/libexec/decklab/rescue.sh`; no Windows USB helper |
 | `DECKLAB_AUTH_TOKEN` | Empty: open access. Nonempty: primary Basic/Bearer credential; browser Basic username is `decklab` |

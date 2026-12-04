@@ -2,6 +2,7 @@
 import atexit
 import errno
 import json
+import os
 import re
 import select
 import socket
@@ -9,8 +10,10 @@ import struct
 import subprocess
 import threading
 import time
+from contextlib import suppress
 
 from .adb_protocol import read_exact
+from .transactions import TransactionError
 
 
 _HEADER = struct.Struct('<BI')
@@ -30,6 +33,11 @@ _COMMAND_START = 13
 _COMMAND_STARTED = 14
 _COMMAND_UNSUPPORTED = 15
 _CONTROL_CONFLICT = 17
+_COM_CHALLENGE = 20
+_COM_ANSWER = 21
+_COM_RESULT = 22
+_COM_CHALLENGE_FIELDS = struct.Struct("<16sII")
+_COM_RECEIPT = struct.Struct("<16sIB")
 _MAX_FRAME = 1024 * 1024
 
 
@@ -39,6 +47,7 @@ class StationAdbWorker:
         self._process = self._bootstrap = None
         self._binary = None
         self._com_supported = False
+        self._com_guarded_write = False
         self._ssh_supported = False
         self._adb_command_supported = False
         self._adb_transfer_supported = False
@@ -59,6 +68,7 @@ class StationAdbWorker:
         process, self._process, self._bootstrap = self._process, None, None
         self._binary = None
         self._com_supported = False
+        self._com_guarded_write = False
         self._ssh_supported = False
         self._adb_command_supported = False
         self._adb_transfer_supported = False
@@ -113,6 +123,7 @@ class StationAdbWorker:
                     raise ValueError
                 self._bootstrap = port, key
                 self._com_supported = info.get('com_capture') is True
+                self._com_guarded_write = info.get('com_guarded_write') is True
                 self._ssh_supported = info.get('ssh_terminal') is True
                 self._adb_command_supported = info.get('adb_command') is True
                 self._adb_transfer_supported = info.get('adb_transfer') is True
@@ -139,6 +150,13 @@ class StationAdbWorker:
     def supports_com(self, binary):
         self.bootstrap(binary)
         return self._com_supported
+
+    def com_bootstrap(self, binary):
+        endpoint = self.bootstrap(binary)
+        with self._lock:
+            if self._bootstrap != endpoint:
+                raise ConnectionError('Windows COM 采集组件已变化')
+            return endpoint, self._com_guarded_write
 
     def supports_ssh(self, binary):
         self.bootstrap(binary)
@@ -207,11 +225,16 @@ class NativeAdbTerminal:
         self._sock = sock
 
     @classmethod
-    def _connect(cls, binary, operation, *, timeout, **parameters):
-        port, key = _worker.bootstrap(binary)
+    def _connect(cls, binary, operation, *, timeout, com_endpoint=None, **parameters):
+        guarded_com = False
+        if operation == 'open-com':
+            com_endpoint, guarded_com = _worker.com_bootstrap(binary)
+        port, key = com_endpoint if com_endpoint is not None else _worker.bootstrap(binary)
         request = json.dumps({'key': key, 'operation': operation, **parameters})
         sock = socket.create_connection(('127.0.0.1', port), timeout=timeout)
         terminal = cls(sock)
+        terminal.com_endpoint = (port, key) if operation == 'open-com' else None
+        terminal.com_guarded_write = guarded_com
         try:
             sock.sendall(request.encode() + b'\n')
             return terminal
@@ -494,11 +517,25 @@ class NativeUartCapture:
                 self._transport._sock.shutdown(socket.SHUT_WR)
 
 
+class GuardedCOMWriteError(OSError):
+    def __init__(self, code, written_bytes, message, operation_id=None):
+        super().__init__(message)
+        self.code = code
+        self.written_bytes = written_bytes
+        self.operation_id = operation_id.hex() if operation_id is not None else None
+
+
+def guarded_com_write_enabled():
+    return os.environ.get('DECKLAB_NATIVE_COM_GUARDED_WRITE') == '1'
+
+
 class NativeComCapture(NativeUartCapture):
     def __init__(self, transport, binary, session):
         super().__init__(transport)
         self._binary = binary
         self._session = session
+        self.guarded_write_supported = getattr(transport, 'com_guarded_write', False) is True
+        self._com_endpoint = getattr(transport, 'com_endpoint', None)
 
     @classmethod
     def open(cls, binary, *, port, settings, verify):
@@ -551,6 +588,98 @@ class NativeComCapture(NativeUartCapture):
                 return struct.unpack('<I', reply)[0]
             except OSError as error:
                 raise OSError('Windows COM 未确认写入结果，可能已发送部分内容') from error
+        finally:
+            transport.close()
+
+    def write_guarded(self, data, lease):
+        if not data or len(data) > _MAX_FRAME:
+            raise GuardedCOMWriteError('com-write-not-started', 0, 'Windows COM 写入数据长度无效')
+        if not self.guarded_write_supported or self._com_endpoint is None:
+            raise GuardedCOMWriteError('com-write-not-started', 0, 'Windows COM 写入授权通道不可用')
+
+        def check_attachment():
+            lease.check_local()
+            if lease.device.fd is not self:
+                raise TransactionError('stale', '串口已重新枚举')
+
+        check_attachment()
+        try:
+            # Reuse the endpoint and key that opened the current COM handle.
+            # Reconnecting to a restarted worker would use a different handle.
+            transport = NativeAdbTerminal._connect(
+                self._binary, 'write-com-guarded', timeout=max(.001, lease.deadline - time.monotonic()),
+                com_endpoint=self._com_endpoint, com_session=self._session)
+        except OSError as error:
+            raise GuardedCOMWriteError('com-write-not-started', 0, 'Windows COM 未确认开始写入') from error
+        try:
+            def interrupt():
+                # The separate write socket keeps its read half for the receipt.
+                # This callback may run while the submitter waits for registry I/O.
+                with suppress(OSError):
+                    transport._sock.shutdown(socket.SHUT_WR)
+
+            with lease.interrupt_on_cancel(interrupt):
+                check_attachment()
+                try:
+                    channel, operation_id = transport._read_frame()
+                    if channel != _READY or len(operation_id) != 16:
+                        raise ConnectionError('Windows COM 开始回执无效')
+                except OSError as error:
+                    raise GuardedCOMWriteError('com-write-not-started', 0, 'Windows COM 未确认开始写入') from error
+                check_attachment()
+                transport._sock.settimeout(max(.001, lease.deadline + 1 - time.monotonic()))
+                accepted = ordinal = 0
+                approved = payload_sent = False
+                try:
+                    transport._sock.sendall(_HEADER.pack(_INPUT, len(data)) + data)
+                    payload_sent = True
+                except OSError:
+                    interrupt()
+                try:
+                    while True:
+                        channel, reply = transport._read_frame(raise_remote_error=False)
+                        if channel == _COM_RESULT:
+                            break
+                        if channel != _COM_CHALLENGE or len(reply) != _COM_CHALLENGE_FIELDS.size:
+                            raise ConnectionError('Windows COM 写入授权请求无效')
+                        _, attempt, prefix = _COM_CHALLENGE_FIELDS.unpack(reply)
+                        if (attempt != ordinal + 1 or not accepted <= prefix < len(data)
+                                or prefix > accepted and not approved):
+                            raise ConnectionError('Windows COM 写入授权顺序无效')
+                        ordinal, accepted = attempt, prefix
+                        approved = False
+                        if not payload_sent:
+                            continue
+                        try:
+                            check_attachment()
+                            lease.check(recheck_registry=True)
+                            check_attachment()
+                            transport._sock.sendall(_HEADER.pack(_COM_ANSWER, len(reply) + 1) + reply + b'\x01')
+                            approved = True
+                        except TransactionError:
+                            interrupt()
+                        except OSError:
+                            # An authorization frame may have reached the driver.
+                            approved = True
+                            interrupt()
+                    if len(reply) != _COM_RECEIPT.size:
+                        raise ConnectionError('Windows COM 写入回执无效')
+                    received_id, written, status = _COM_RECEIPT.unpack(reply)
+                    if (received_id != operation_id or not accepted <= written <= len(data)
+                            or written > accepted and not approved or not 0 <= status <= 4
+                            or status == 0 and (not approved or written != len(data))
+                            or status in (1, 2, 3) and written == len(data)):
+                        raise ConnectionError('Windows COM 写入回执与请求不一致')
+                except OSError as error:
+                    raise GuardedCOMWriteError('com-write-unknown', accepted,
+                                               'Windows COM 写入结果未确认，请查看原会话输出',
+                                               operation_id) from error
+                if status == 0:
+                    return written
+                codes = ('', 'com-write-denied', 'com-write-cancelled', 'com-write-failed', 'com-write-unknown')
+                messages = ('', 'Windows COM 写入未获授权', 'Windows COM 写入已取消', 'Windows COM 写入失败',
+                            'Windows COM 写入结果未确认，请查看原会话输出')
+                raise GuardedCOMWriteError(codes[status], written, messages[status], operation_id)
         finally:
             transport.close()
 
