@@ -19,7 +19,7 @@ from build_deb import build, collector_build_id, __version__
 
 
 CHECK = r'''
-import importlib.util, os, pathlib, pwd, stat, subprocess, time
+import grp, importlib.util, os, pathlib, pwd, stat, subprocess, time
 from urllib.request import urlopen
 import json
 
@@ -40,6 +40,25 @@ def install(path):
     result = command('dpkg', '--force-confold', '-i', path)
     print(result, flush=True)
     return result
+def agent_ready():
+    unit = 'decklab-agent-runner.service'
+    socket = pathlib.Path('/run/decklab-agent-runner/control.sock')
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if socket.is_socket() and subprocess.run(['systemctl', 'is-active', '--quiet', unit]).returncode == 0:
+            break
+        time.sleep(.1)
+    else:
+        subprocess.run(['systemctl', '--no-pager', 'status', unit], check=False)
+        raise AssertionError('installed Agent runner did not start')
+    pid = command('systemctl', 'show', '--property=MainPID', '--value', unit).strip()
+    assert pathlib.Path('/proc', pid).stat().st_uid == pwd.getpwnam('decklab').pw_uid
+    if pathlib.Path('/lib/systemd/system/decklab-agent-runner.service.d/60-docker.conf').is_file():
+        group = grp.getgrnam('docker')
+        status = pathlib.Path('/proc', pid, 'status').read_text()
+        groups = next(line.split()[1:] for line in status.splitlines() if line.startswith('Groups:'))
+        assert str(group.gr_gid) in groups, 'Agent runner did not receive the requested Docker group'
+    print('PASS: installed Agent service and socket, with the Docker group when requested', flush=True)
 def credentials(phase):
     subprocess.run(['sudo', '-u', 'decklab', 'python3', '/tmp/installed_ssh_credentials_check.py',
                     '--phase', phase, '--database', str(base / 'ssh-credentials-fixture.sqlite3')],
@@ -87,6 +106,7 @@ if previous:
     assert not pathlib.Path('/run/decklab-collector-restart-required').exists()
     first = upgraded
     print('PASS: published 1.7.0 thin package upgrade preserves configuration and runtime data', flush=True)
+agent_ready()
 subprocess.run(['python3', '/tmp/installed_mcp_check.py', '--url', 'http://127.0.0.1:8898'],
                check=True, timeout=30)
 account = pwd.getpwnam('decklab')

@@ -17,6 +17,14 @@ case "$1" in
       echo 'DeckLab requires the decklab service group.' >&2
       exit 1
     fi
+    if [ -f /lib/systemd/system/decklab-agent-runner.service.d/60-docker.conf ] &&
+       ! getent group docker >/dev/null; then
+      # The package opted into system Docker access, but Docker can be installed later.
+      addgroup --system docker
+      if [ -d /run/systemd/system ] && systemctl is-failed --quiet decklab-agent-runner.service; then
+        systemctl reset-failed decklab-agent-runner.service
+      fi
+    fi
     if [ -x /usr/libexec/decklab/titanx/edge ]; then
       install -d -o decklab -g decklab -m 0700 /var/lib/decklab-workbench
     fi
