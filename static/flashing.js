@@ -28,6 +28,24 @@
     var targetView = global.DeckLabFlashEvidence.mountTargets({
       byId:$, select:chooseTarget, discover:discover, bind:function () { if (pageBoard) options.bindControl(pageBoard); }
     });
+    var downloadTargets = global.DeckLabFlashEvidence.createTargetDiscovery({
+      request:client.request, scope:scope, current:same, canRefresh:canWatchUSB,
+      view:function () { return {board:board, page:pageBoard, sequence:sequence, epoch:downloadEpoch}; },
+      canDiscover:function () {
+        return !busy && !uploading && !downloadControl?.request_id && !(task && ['queued', 'running'].includes(task.state));
+      },
+      isOpen:function () { return $('flash-dialog').open; },
+      canBind:function () { return !!options.canBind?.(); },
+      hasTarget:hasDownloadTarget, readWiring:getDownloadWiring,
+      reset:function (keepWiring) {
+        var wiring = downloadWiring;
+        resetDiscovery();
+        if (keepWiring) downloadWiring = wiring;
+      },
+      setWiring:function (wiring) { downloadWiring = wiring; },
+      setBusy:function (value) { busy = value; },
+      select:selectTarget, draw:renderTarget, controls:updateControls, status:status
+    });
     var showStorageControls = global.DeckLabFlashEvidence.mountStorageControls($, {
       prepare:readDeviceStorage, readNormal:function () { return readNOR(); },
       readFast:fastReadStorage, toggleSlots:toggleStorageSlots
@@ -97,12 +115,11 @@
       byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
       hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
     });
-    var board = null, capabilities = null, artifacts = [], plan = null, task = null, discovered = [];
+    var board = null, capabilities = null, artifacts = [], plan = null, task = null;
     var flow = 'normal';
-    var scanningUSB = false, openingView = null, preferredUSB = '';
+    var openingView = null;
     var pageBoard = null, preparingBoard = false, downloadWiring = null, downloadControl = null;
     var downloadEpoch = 0;
-    var discoveryReason = '', manualUSBChoices = false;
     var fastFirmwareTables = new Set();
     var loaderLinkSpeed = null;
     var reenterOffer = null, reenterCheckedTask = '';
@@ -361,8 +378,8 @@
         present:true, observingTask:false, mode:latest.mode, label:latest.label || selected.label, chip:latest.chip || selected.chip,
         console_link:latest.console_link, usb:latest.usb, device:latest.device, usb_location:latest.usb_location,
         usb_link_speed:latest.usb_link_speed});
-      discovered = discovered.map(item => (item.target_id || item.id) === targetId ? {...item, ...latest} : item);
-      preferredUSB = targetId;
+      downloadTargets.update(targetId, latest);
+      downloadTargets.prefer(targetId);
       capabilities = latest;
       return true;
     }
@@ -982,7 +999,7 @@
     }
     function renderTarget() {
       var active = task && ['queued', 'running'].includes(task.state);
-      targetView.show({board:board, pageBoard:pageBoard, discovered:discovered, manual:manualUSBChoices,
+      targetView.show({board:board, pageBoard:pageBoard, discovered:downloadTargets.targets, manual:downloadTargets.manual,
         linked:hasDownloadTarget(), chip:capabilities?.chip,
         loaderSpeed:loaderLinkSpeed, ram:flow === 'ram', busy:busy, preparing:preparingBoard,
         locked:busy || preparingBoard || submissionUnknown || !!active || uploading,
@@ -1073,7 +1090,7 @@
         target_generation: target.target_generation || target.generation, label: target.label, serial: target.serial || '',
         present:target.present, product:target.product, usb:target.usb, chip:target.chip, mode:target.mode,
         device:target.device, usb_location:target.usb_location, console_link:target.console_link, usb_link_speed:target.usb_link_speed };
-      preferredUSB = selected.target_id;
+      downloadTargets.prefer(selected.target_id);
       selectors.restoreDestination('');
       rememberImage(); board = selected; var seq = ++sequence; clearTimeout(pollTimer); ++eventSequence;
       if (flow === 'fast') setFastDisks(null);
@@ -1102,7 +1119,7 @@
         if (pageBoard && resolvedSerial !== pageBoard.serial || manualBoard && (
             ['mismatch', 'ambiguous'].includes((resolved.console_link || {}).state) ||
             resolvedSerial && manualBoard.serial && resolvedSerial !== manualBoard.serial)) {
-          if (manualBoard) { pageBoard = manualBoard; manualUSBChoices = true; }
+          if (manualBoard) { pageBoard = manualBoard; downloadTargets.allowManual(true); }
           board = pageBoard || {}; busy = false; updateControls();
           status('USB 设备身份已变化，请检查当前开发板的接线。', true); return;
         }
@@ -1114,8 +1131,7 @@
         Object.assign(selected, {mode:resolved.mode, product:resolved.product || selected.product, console_link:resolved.console_link,
           usb_location:resolved.usb_location, usb:resolved.usb, device:resolved.device,
           usb_link_speed:resolved.usb_link_speed});
-        discovered = discovered.map(function (item) { return (item.target_id || item.id) === selected.target_id
-          ? Object.assign({}, item, {chip:selected.chip, mode:selected.mode, usb_link_speed:selected.usb_link_speed}) : item; });
+        downloadTargets.update(selected.target_id, {chip:selected.chip, mode:selected.mode, usb_link_speed:selected.usb_link_speed});
         renderTarget();
         if (selected.fastInventoryReceipt?.result.target_generation === selected.target_generation) {
           selected.fastInventory = selected.fastInventoryReceipt.flash.storage_inventory;
@@ -1144,45 +1160,6 @@
       } else if (link.state === 'bind-failed') {
         status(translate('已找到对应串口，但未能自动绑定：') + (link.reason || ''), true);
       }
-    }
-    async function flashTargets() {
-      var result;
-      try { result = await client.request('/api/flash-discover'); }
-      catch (error) {
-        if (error.result && Array.isArray(error.result.targets) && error.result.targets.length) result = error.result;
-        else throw error;
-      }
-      var targets = result.targets || result.devices || [];
-      if (!Array.isArray(targets)) throw new Error('下载设备列表格式无效。');
-      return {targets: targets, reason: result.reason, available: result.available !== false};
-    }
-    async function findBoardTarget(targets, context, attempted, stillWaiting) {
-      var candidates = targets.filter(function (target) { return target.present !== false; });
-      function conflicting(target) {
-        var link = target.console_link || {};
-        return ['mismatch','ambiguous'].includes(link.state)
-          && [target.serial, link.serial, link.usb_serial].includes(context.serial);
-      }
-      if (candidates.some(conflicting)) throw new Error(translate('USB 与串口身份冲突，请核对当前开发板接线。'));
-      var matched = candidates.filter(function (target) { return targetView.linkedSerial(target) === context.serial; });
-      if (matched.length === 1) return {target:matched[0]};
-      if (matched.length > 1) throw new Error(translate('同一序列号对应多个 USB 设备，请检查接线。'));
-      // BootROM may lack a serial in the USB descriptor. Probe identity only;
-      // never infer board identity from the number of connected devices.
-      for (var candidate of candidates) {
-        if (stillWaiting && !stillWaiting()) return null;
-        if (pageBoard !== context || candidate.serial || ['mismatch','ambiguous'].includes((candidate.console_link || {}).state)) continue;
-        var targetId = candidate.target_id || candidate.id, generation = candidate.target_generation || candidate.generation;
-        if (!targetId || !generation || attempted.has(generation)) continue;
-        attempted.add(generation);
-        var probe;
-        try { probe = await client.request('/api/flash-target', scope({target_id:targetId, target_generation:generation})); }
-        catch (error) { if (error.result && error.result.recovery_required) throw error; continue; }
-        if (probe.target && conflicting(probe.target)) throw new Error(translate('USB 与串口身份冲突，请核对当前开发板接线。'));
-        if (probe.target && targetView.linkedSerial(probe.target) === context.serial) return {target:probe.target, probe:probe};
-        if (probe.target) Object.assign(candidate, probe.target);
-      }
-      return null;
     }
     function downloadScope(context) {
       return {key:context.key, serial:context.serial, connection_id:context.connection_id};
@@ -1241,7 +1218,7 @@
           || latest.board_serial !== pending.serial || latest.serial && latest.serial !== pending.serial || latest.present !== true)
         throw new Error('原 USB 刷机连接已变化，请重新检测设备并提交刷机。');
       var target = Object.assign({}, latest, confirmed);
-      discovered = discovered.filter(item => (item.target_id || item.id) !== target.target_id).concat(target);
+      downloadTargets.remember(target);
       await selectTarget(target, true, {target:target, capabilities:latest});
       if (!currentView()) return false;
       if (!hasDownloadTarget() || board.target_id !== target.target_id || board.target_generation !== target.target_generation)
@@ -1274,14 +1251,6 @@
     }
     function hasDownloadTarget() {
       return !!(board && board.target_id && board.present !== false && capabilities);
-    }
-    function manualDownloadMessage() {
-      if (discoveryReason) return discoveryReason;
-      if (!manualUSBChoices && discovered.some(target => target.present !== false)) return '已检测到下载设备，但与当前板卡身份不匹配。请核对串口和刷机线。';
-      return manualUSBChoices ? 'USB 下载设备已出现。请选择本次要刷写的 USB 设备。'
-        : pageBoard?.connection_id && options.canBind?.()
-          ? '尚未连接下载设备。绑定控制槽位后可在这里进入下载模式，也可以手动进入，页面会自动识别。'
-          : '尚未连接下载设备。请手动进入下载模式，页面会自动识别。';
     }
     function canReenter() {
       return reenterOffer && task && task.id === reenterOffer.taskId
@@ -1335,7 +1304,7 @@
         if (reenter) {
           if (!controlled) {
             // Legacy stations identify the new connection in the browser.
-            var before = await flashTargets();
+            var before = await downloadTargets.enumerate();
             if (!currentView()) return false;
             previous = new Set(before.targets.map(function (target) { return target.target_generation || target.generation; }));
             previous.add(reenter.selected.target_generation);
@@ -1346,7 +1315,7 @@
           if (hasDownloadTarget()) { downloadControl = null; return true; }
         }
         var wiring = reenter ? reenter.wiring : downloadWiring;
-        if (!wiring) throw new Error(translate(manualDownloadMessage()));
+        if (!wiring) throw new Error(translate(downloadTargets.manualMessage()));
         if (downloadControl) throw new Error(translate('尚未核对到该板的 USB 身份，请检查原控制任务和刷机线。'));
         if (!reenter && (action || controlled)) {
           var confirmed = await showDownloadDialog('进入下载模式？',
@@ -1384,15 +1353,15 @@
         status('正在等待当前开发板的 USB 下载连接…');
         var attempted = new Set(), deadline = Date.now() + 20000;
         do {
-          var result = await flashTargets();
+          var result = await downloadTargets.enumerate();
           if (!currentView()) return false;
           var fresh = previous ? result.targets.filter(function (target) {
             return !previous.has(target.target_generation || target.generation);
           }) : result.targets;
-          var match = await findBoardTarget(fresh, context, attempted);
+          var match = await downloadTargets.findBoard(fresh, context, attempted, currentView);
           if (!currentView()) return false;
           if (match) {
-            discovered = result.targets;
+            downloadTargets.replace(result.targets);
             await selectTarget(match.target, true, match.probe);
             if (hasDownloadTarget() && !task) {
               downloadControl = null;
@@ -1416,7 +1385,7 @@
       board = pageBoard ? Object.assign({}, pageBoard) : {};
       capabilities = null; task = null; inspection = null; payloadCandidates = [];
       previewTask = null; previewRequestId = ''; reenterOffer = null;
-      downloadWiring = null; manualUSBChoices = false; discoveryReason = '';
+      downloadWiring = null; downloadTargets.resetHints();
       if (flow === 'fast') setFastDisks(null);
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
       $('flash-dialog').dataset.taskState = '';
@@ -1433,98 +1402,7 @@
         && !openingView && !busy && !preparingBoard && !uploading && !submissionUnknown
         && !downloadReview.isOpen() && !downloadControl && !task && !plan && !previewTask;
     }
-    async function refreshUSB() {
-      if (scanningUSB || !canWatchUSB()) return;
-      var selected = board, seq = sequence;
-      var stillWaiting = () => same(selected, seq) && canWatchUSB();
-      scanningUSB = true;
-      try {
-        var result = await flashTargets();
-        if (!stillWaiting() || !result.available) return;
-        var targets = result.targets;
-        var current = targets.find(t => t.present !== false && (t.target_id || t.id) === selected?.target_id);
-        var stable = current && (current.target_generation || current.generation) === selected.target_generation;
-        if ((!selected?.target_id || stable) && targetView.inventoryKey(targets) === targetView.inventoryKey(discovered)) return;
-        if (selected?.target_id && !stable) {
-          var wiring = downloadWiring;
-          resetDiscovery();
-          downloadWiring = wiring;
-          selected = board; seq = sequence;
-        }
-        discovered = targets; discoveryReason = result.reason || '';
-        var present = targets.filter(t => t.present !== false);
-        if (pageBoard) manualUSBChoices = !stable && present.some(manualFlashTarget);
-        if (stable) {
-          // The same connection can renegotiate its speed without invalidating the operator's draft.
-          if ('usb_link_speed' in current) selected.usb_link_speed = current.usb_link_speed;
-          if (current.usb?.port_path || current.device?.port_path || current.usb_location) {
-            selected.usb = current.usb; selected.device = current.device; selected.usb_location = current.usb_location;
-          }
-          if (current.mode) selected.mode = current.mode;
-        }
-        renderTarget();
-        if (stable) return;
-        var match;
-        if (pageBoard && pageBoard.serial) {
-          match = await findBoardTarget(present, pageBoard, new Set(), stillWaiting);
-          if (!stillWaiting()) return;
-        } else if (!pageBoard) {
-          var target = preferredUSB ? present.find(t => (t.target_id || t.id) === preferredUSB)
-            : present.length === 1 ? present[0] : null;
-          if (target) match = {target:target};
-        }
-        if (match) await selectTarget(match.target, true, match.probe, null, true);
-        else {
-          status(pageBoard ? manualDownloadMessage() : discoveryReason || (present.length
-            ? '请选择本次要刷写的 USB 设备。' : '等待开发板进入下载模式并连接 USB。'));
-          updateControls();
-        }
-      } catch (error) {
-        if (stillWaiting() && !hasDownloadTarget()) status(error.message, true);
-      } finally { scanningUSB = false; }
-    }
-
-    async function discover(expectedTargetId) {
-      if (busy || uploading || downloadControl?.request_id || task && ['queued', 'running'].includes(task.state)) return;
-      busy = true; resetDiscovery();
-      var selected = board, seq = sequence;
-      status('正在检测下载模式设备…');
-      try {
-        var result = await flashTargets();
-        if (!same(selected, seq)) return;
-        discovered = result.targets;
-        renderTarget();
-        if (pageBoard) {
-          var candidates = expectedTargetId ? discovered.filter(target => (target.target_id || target.id) === expectedTargetId) : discovered;
-          var match = pageBoard.serial && await findBoardTarget(candidates, pageBoard, new Set());
-          if (!same(selected, seq)) return;
-          if (match) {
-            busy = false; await selectTarget(match.target, true, match.probe); return !!(board.target_id && capabilities);
-          }
-          var wiring = pageBoard.serial && await getDownloadWiring(pageBoard).catch(function () { return null; });
-          if (!same(selected, seq)) return;
-          downloadWiring = wiring;
-          manualUSBChoices = discovered.some(manualFlashTarget);
-          discoveryReason = result.reason || '';
-          renderTarget();
-          status(wiring && !manualUSBChoices && !discoveryReason ? '' : manualDownloadMessage());
-          return true;
-        }
-        if (!discovered.length) {
-          status(result.reason || '未检测到下载模式设备，请检查 USB 数据线和下载模式。');
-        } else if (discovered.length > 1) {
-          status('检测到多个下载设备，请按 USB 位置选择本次刷写目标。');
-        }
-        busy = false; updateControls();
-        var original = expectedTargetId && discovered.find(function (target) {
-          return target.present !== false && (target.target_id || target.id) === expectedTargetId;
-        });
-        if (original) await selectTarget(original, true);
-        else if (!expectedTargetId && discovered.length === 1) await selectTarget(discovered[0], true);
-        else if (expectedTargetId) status('准备已结束。请重新选择原来的 USB 刷机设备。');
-      } catch (error) { if (same(selected, seq)) status(error.message); }
-      finally { if (same(selected, seq)) { busy = false; updateControls(); } }
-    }
+    function discover(expectedTargetId) { return downloadTargets.discover(expectedTargetId); }
     function renderPlan(value) {
       if (value.reset_after) status('本次写入和所选校验成功后，将自动复位；复位请求不自动重发。');
       renderReplacementInfo(value);
@@ -1853,7 +1731,7 @@
       if (!normal) busy = true;
       updateControls();
       try {
-        var result = await flashTargets();
+        var result = await downloadTargets.enumerate();
         if (!same(selected, seq)) return;
         var generation = (current.result || {}).target_generation;
         if (!generation) throw new Error(translate('缺少磁盘列表对应的 USB 连接，请重新检测设备。'));
@@ -1862,7 +1740,7 @@
             && (candidate.target_generation || candidate.generation) === generation;
         });
         if (!target) throw new Error(translate('读取后 USB 连接已变化，请重新检测设备。'));
-        discovered = result.targets;
+        downloadTargets.replace(result.targets);
         if (normal) {
           var attached = Object.assign({}, target, {target_id:selected.target_id, target_generation:generation});
           var refreshed = current.flash.storage_inventory_only || current.flash.native_priority === 'native-boot-priority-v1'
@@ -2359,7 +2237,7 @@
           && (busy || task || plan || submissionUnknown || selectedPreparation())) {
         $('flash-dialog').show(); return;
       }
-      preferredUSB = selected?.target_id || '';
+      downloadTargets.prefer(selected?.target_id || '');
       workspaceSession = {};
       reenterOffer = null; reenterCheckedTask = '';
       downloadReview.close();
@@ -2382,7 +2260,7 @@
       inspection = null; payloadCandidates = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = '';
       downloadRetry = false; automaticDownloadIdentity = '';
       imageInputs.reset();
-      fastSource.reset(); manualUSBChoices = false; setFastDisks(null);
+      fastSource.reset(); downloadTargets.resetHints(); setFastDisks(null);
       $('fl-image-tools').open = false;
       $('fl-image-information-details').open = false;
       selectors.restoreDestination(''); showRecovery(null);
@@ -2394,7 +2272,7 @@
       $('fl-system').hidden = true; $('fl-system').dataset.signature = '';
       clearPartitions();
       setProgress('', 0, 0, false); renderBackups();
-      discovered = []; renderTarget();
+      downloadTargets.replace([]); renderTarget();
       updateControls(); $('flash-dialog').show(); status('正在读取刷机能力…');
       if (downloadControl?.request_id) {
         await resumeControlledDownload();
@@ -2490,7 +2368,7 @@
       downloadReview.close();
     }
     async function resumeHistoryLayout(record, current, close) {
-      var usb = await flashTargets();
+      var usb = await downloadTargets.enumerate();
       if (!current()) return;
       var target = usb.targets.find(function (item) {
         return item.present !== false && (item.target_id || item.id) === record.flash.target_id
@@ -2532,14 +2410,14 @@
     function chooseTarget(target) {
       var manualBoard = pageBoard;
       if (pageBoard) {
-        if (!manualUSBChoices || !target || !manualFlashTarget(target) || busy || preparingBoard || submissionUnknown) return;
-        pageBoard = null; manualUSBChoices = false; downloadWiring = null; downloadControl = null;
+        if (!downloadTargets.manual || !target || !manualFlashTarget(target) || busy || preparingBoard || submissionUnknown) return;
+        pageBoard = null; downloadTargets.allowManual(false); downloadWiring = null; downloadControl = null;
       }
       workspaceSession = {};
       if (flow === 'fast') setFastDisks(null);
       if (target) selectTarget(target, true, null, manualBoard);
       else if (!busy && !(task && ['queued', 'running'].indexOf(task.state) >= 0)) {
-        preferredUSB = ''; board = {}; ++sequence; ++eventSequence; clearTimeout(pollTimer);
+        downloadTargets.prefer(''); board = {}; ++sequence; ++eventSequence; clearTimeout(pollTimer);
         task = null; capabilities = null; inspection = null; payloadCandidates = [];
         sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
         renderStorages();
@@ -2802,7 +2680,7 @@
       updateControls();
     });
     updateControls();
-    return { open: open, refreshUSB:refreshUSB, discover: function () { return open(null, null, true, 'normal'); },
+    return { open: open, refreshUSB:downloadTargets.refreshUSB, discover: function () { return open(null, null, true, 'normal'); },
       refreshWiring: function () {
         if (pageBoard && $('flash-dialog').open && !task && !preparingBoard && !hasDownloadTarget()) discover();
       } };

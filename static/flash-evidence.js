@@ -2098,6 +2098,236 @@
             t.present !== false, linkedSerial(t), t.console_link?.state, t.serial, t.chip, t.mode,
             t.label || t.product, portOf(t), t.usb_link_speed])).sort());
     }
+    const generationOf = (target) => target.target_generation || target.generation;
+    function createTargetDiscovery(options) {
+        let targets = [], preferred = '', reason = '', manual = false;
+        let refresh = null;
+        function resetHints() { manual = false; reason = ''; }
+        function current(view) {
+            return options.isOpen() && options.current(view.board, view.sequence) && options.view().epoch === view.epoch;
+        }
+        function manualMessage() {
+            const page = options.view().page;
+            if (reason)
+                return reason;
+            if (!manual && targets.some(target => target.present !== false))
+                return '已检测到下载设备，但与当前板卡身份不匹配。请核对串口和刷机线。';
+            if (manual)
+                return 'USB 下载设备已出现。请选择本次要刷写的 USB 设备。';
+            return page?.connection_id && options.canBind()
+                ? '尚未连接下载设备。绑定控制槽位后可在这里进入下载模式，也可以手动进入，页面会自动识别。'
+                : '尚未连接下载设备。请手动进入下载模式，页面会自动识别。';
+        }
+        async function enumerate() {
+            let result;
+            try {
+                result = await options.request('/api/flash-discover');
+            }
+            catch (caught) {
+                const reported = caught.result;
+                if (!Array.isArray(reported?.targets) || !reported.targets.length)
+                    throw caught;
+                result = reported;
+            }
+            const entries = result.targets || result.devices || [];
+            if (!Array.isArray(entries))
+                throw new Error('下载设备列表格式无效。');
+            return { targets: entries, reason: result.reason, available: result.available !== false };
+        }
+        async function findBoard(entries, context, attempted, stillWaiting) {
+            if (!stillWaiting())
+                return null;
+            const candidates = entries.filter(target => target.present !== false);
+            function conflicts(target) {
+                const link = target.console_link;
+                return (link?.state === 'mismatch' || link?.state === 'ambiguous')
+                    && [target.serial, link.serial, link.usb_serial].includes(context.serial);
+            }
+            const identityConflict = () => new Error(tr('USB 与串口身份冲突，请核对当前开发板接线。'));
+            if (candidates.some(conflicts))
+                throw identityConflict();
+            const matched = candidates.filter(target => linkedSerial(target) === context.serial);
+            if (matched.length === 1)
+                return { target: matched[0], probe: undefined };
+            if (matched.length > 1)
+                throw new Error(tr('同一序列号对应多个 USB 设备，请检查接线。'));
+            // BootROM may have no serial in its USB descriptor. Identity must come
+            // from a probe of this exact attachment, never from the number of devices.
+            for (const candidate of candidates) {
+                if (!stillWaiting() || options.view().page !== context)
+                    return null;
+                const state = candidate.console_link?.state;
+                if (candidate.serial || state === 'mismatch' || state === 'ambiguous')
+                    continue;
+                const id = idOf(candidate), generation = generationOf(candidate);
+                if (!id || !generation || attempted.has(generation))
+                    continue;
+                attempted.add(generation);
+                let probe;
+                try {
+                    probe = await options.request('/api/flash-target', options.scope({ target_id: id, target_generation: generation }));
+                }
+                catch (caught) {
+                    if (!stillWaiting())
+                        return null;
+                    if (caught.result?.recovery_required)
+                        throw caught;
+                    continue;
+                }
+                if (!stillWaiting() || options.view().page !== context)
+                    return null;
+                if (!probe.target)
+                    continue;
+                if (conflicts(probe.target))
+                    throw identityConflict();
+                if (linkedSerial(probe.target) === context.serial)
+                    return { target: probe.target, probe };
+                Object.assign(candidate, probe.target);
+            }
+            return null;
+        }
+        async function refreshUSB() {
+            if (!options.canRefresh() || refresh && current(refresh.view))
+                return;
+            const scan = { view: options.view() };
+            refresh = scan;
+            const waiting = () => current(scan.view) && options.canRefresh();
+            try {
+                const result = await enumerate();
+                if (!waiting() || !result.available)
+                    return;
+                const selected = scan.view.board;
+                const live = result.targets.find(target => target.present !== false && idOf(target) === selected?.target_id);
+                const stable = !!(live && selected && generationOf(live) === selected.target_generation);
+                if ((!selected?.target_id || stable) && inventoryKey(result.targets) === inventoryKey(targets))
+                    return;
+                if (selected?.target_id && !stable) {
+                    options.reset(true);
+                    scan.view = options.view();
+                }
+                targets = result.targets;
+                reason = result.reason || '';
+                const present = targets.filter(target => target.present !== false);
+                const page = scan.view.page;
+                if (page)
+                    manual = !stable && present.some(target => eligible(target, page));
+                if (stable && selected && live) {
+                    // Negotiated speed and stage can change on an unchanged connection.
+                    if ('usb_link_speed' in live)
+                        selected.usb_link_speed = live.usb_link_speed;
+                    if (live.usb?.port_path || live.device?.port_path || live.usb_location) {
+                        selected.usb = live.usb;
+                        selected.device = live.device;
+                        selected.usb_location = live.usb_location;
+                    }
+                    if (live.mode)
+                        selected.mode = live.mode;
+                }
+                options.draw();
+                if (stable)
+                    return;
+                let match;
+                if (page?.serial) {
+                    match = await findBoard(present, page, new Set(), waiting);
+                }
+                else if (!page) {
+                    const target = preferred ? present.find(entry => idOf(entry) === preferred)
+                        : present.length === 1 ? present[0] : undefined;
+                    if (target)
+                        match = { target, probe: undefined };
+                }
+                if (!waiting())
+                    return;
+                if (match)
+                    await options.select(match.target, true, match.probe, null, true);
+                else {
+                    options.status(page ? manualMessage() : reason || (present.length
+                        ? '请选择本次要刷写的 USB 设备。' : '等待开发板进入下载模式并连接 USB。'));
+                    options.controls();
+                }
+            }
+            catch (caught) {
+                if (waiting() && !options.hasTarget())
+                    options.status(caught.message, true);
+            }
+            finally {
+                if (refresh === scan)
+                    refresh = null;
+            }
+        }
+        async function discover(expectedTargetId) {
+            if (!options.canDiscover())
+                return;
+            options.setBusy(true);
+            options.reset(false);
+            const view = options.view(), waiting = () => current(view);
+            options.status('正在检测下载模式设备…');
+            try {
+                const result = await enumerate();
+                if (!waiting())
+                    return;
+                targets = result.targets;
+                options.draw();
+                if (view.page) {
+                    const page = view.page;
+                    const candidates = expectedTargetId ? targets.filter(target => idOf(target) === expectedTargetId) : targets;
+                    const match = page.serial && await findBoard(candidates, page, new Set(), waiting);
+                    if (!waiting())
+                        return;
+                    if (match) {
+                        options.setBusy(false);
+                        await options.select(match.target, true, match.probe);
+                        return options.hasTarget();
+                    }
+                    const wiring = page.serial ? await options.readWiring(page).catch(() => null) : null;
+                    if (!waiting())
+                        return;
+                    options.setWiring(wiring);
+                    manual = targets.some(target => eligible(target, page));
+                    reason = result.reason || '';
+                    options.draw();
+                    options.status(wiring && !manual && !reason ? '' : manualMessage());
+                    return true;
+                }
+                if (!targets.length)
+                    options.status(result.reason || '未检测到下载模式设备，请检查 USB 数据线和下载模式。');
+                else if (targets.length > 1)
+                    options.status('检测到多个下载设备，请按 USB 位置选择本次刷写目标。');
+                options.setBusy(false);
+                options.controls();
+                const original = expectedTargetId && targets.find(target => target.present !== false && idOf(target) === expectedTargetId);
+                if (original)
+                    await options.select(original, true);
+                else if (!expectedTargetId && targets.length === 1)
+                    await options.select(targets[0], true);
+                else if (expectedTargetId)
+                    options.status('准备已结束。请重新选择原来的 USB 刷机设备。');
+            }
+            catch (caught) {
+                if (waiting())
+                    options.status(caught.message);
+            }
+            finally {
+                // A hidden workspace can discard a result and still release its busy flag.
+                if (options.current(view.board, view.sequence)) {
+                    options.setBusy(false);
+                    options.controls();
+                }
+            }
+        }
+        return { discover, refreshUSB, enumerate, findBoard, manualMessage, resetHints,
+            get targets() { return targets; },
+            get manual() { return manual; },
+            allowManual(value) { manual = value; },
+            prefer(id) { preferred = id; },
+            replace(entries) { targets = entries; },
+            update(id, patch) {
+                targets = targets.map(target => idOf(target) === id ? { ...target, ...patch } : target);
+            },
+            remember(target) {
+                targets = targets.filter(entry => idOf(entry) !== idOf(target)).concat(target);
+            } };
+    }
     function Picker({ view, select }) {
         const { discovered, board, pageBoard } = view;
         const choices = pageBoard ? discovered.filter(t => eligible(t, pageBoard)) : discovered.slice();
@@ -2232,7 +2462,7 @@
                 render(tr(partitionNote(v)), note);
         };
     }
-    Object.assign(browser.DeckLabFlashEvidence, { mountTargets, mountStorageControls });
+    Object.assign(browser.DeckLabFlashEvidence, { mountTargets, mountStorageControls, createTargetDiscovery });
 })(window);
 
 "use strict";

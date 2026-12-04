@@ -176,7 +176,26 @@ async function run({evaluate, rpc, out, mock, posts}) {
     [slow,fast,slow,fast].map(t => [t.target_id,t.target_generation]));
   assert.deepEqual(posts,[],'the workflow only reads simulated target capabilities');
   await frame('06-downgraded-link');
-  persist({passed:true});
+
+  await click('fl-close');
+  const unknown = [1, 2].map(n => ({...slow, target_id:'unknown-usb-' + n,
+    target_generation:'unknown-generation-' + n, serial:'', usb:{port_path:[1, n]}}));
+  mock.targets.splice(0, mock.targets.length, ...unknown);
+  const oldProbe = mock.hold(unknown[0].target_id);
+  await evaluate("document.querySelector('#grid .dev[data-key=musepi2]').click()");
+  await click('b-device-fast-flash');
+  await until(() => typeof oldProbe.release === 'function', 'board-scoped BootROM identification in flight');
+  const beforeClose = mock.probes.length;
+  const beforeReply = await probeResponses();
+  await click('fl-close');
+  oldProbe.release();
+  await until(async () => await probeResponses() > beforeReply, 'closed workspace received the previous USB reply');
+  await waitPaint();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(mock.probes.length, beforeClose, 'one delayed BootROM reply must not probe another USB target after close');
+  assert.equal((await read()).open, false);
+
+  persist({passed:true, closedBootromDiscoveryStopsProbing:true});
   console.log('USB target selection, live link details, reordering and stale capabilities passed.');
 }
 
