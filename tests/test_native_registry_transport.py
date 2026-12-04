@@ -275,6 +275,34 @@ class NativeRegistryTransportTests(unittest.TestCase):
                 self.assertEqual(owner.loss_reason(), f'reply-timeout ({operation})')
                 self.assertFalse(owner.available())
 
+    def test_worker_exit_after_reply_eof_keeps_the_safe_failure_reason(self):
+        program = '''
+            import os
+            import time
+
+            assert read()['operation'] == 'board-directory'
+            os.close(sys.stdout.fileno())
+            time.sleep(.03)
+            sys.exit(68)
+        '''
+        with self.owner(program, clean_exit=False) as owner:
+            with self.assertRaises(RegistryUnavailable):
+                owner.board_directory('lookup', serial='BOARD-A')
+            self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (worker exit 68, database-connection-lost)')
+
+    def test_oversized_flash_preview_is_rejected_before_sending(self):
+        program = '''
+            request = read()
+            assert request['operation'] == 'board-directory' and request['sequence'] == 1
+            reply(request, directory={'record': {'detected_at': None}})
+            assert sys.stdin.buffer.read() == b''
+        '''
+        with self.owner(program) as owner:
+            with self.assertRaises(TaskError) as rejected:
+                owner.flash_preview('accept', manifest='x' * (3 << 20))
+            self.assertEqual(rejected.exception.status, 400)
+            self.assertEqual(owner.board_directory('lookup', serial='BOARD-A'), {'record': {'detected_at': None}})
+
     def test_board_directory_retryable_reply_does_not_stop_owner(self):
         program = '''
             first = read()

@@ -23,6 +23,7 @@ MAX_REQUEST = 8192
 MAX_BOARD_STATE = 72 << 10
 MAX_FLASH_OBSERVATION = 128 << 10
 MAX_FLASH_PROBE = 1 << 20
+MAX_FLASH_PLAN = 3 << 20
 MAX_IMAGE_TASK = 9 << 20
 MAX_REPLY = (20 << 20) + 1
 MAX_PARALLEL_AUDITS = 32
@@ -31,6 +32,9 @@ MAX_PARALLEL_SERIAL_AUTHORIZATIONS = 32
 ADMISSION_TIMEOUT = 2
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
+_WORKER_EXIT_REASONS = {65: 'invalid-request-frame', 66: 'reply-failed', 67: 'worker-deadline',
+                        68: 'database-connection-lost', 69: 'attachment-guard-lost',
+                        70: 'worker-operation-failed'}
 
 _ERRORS = {400: 'invalid task registry request', 403: 'task access denied', 404: 'task not found',
            409: 'task request conflict', 413: 'task query response too large'}
@@ -237,12 +241,17 @@ class NativeRegistryOwner:
         with self._wire:
             if self._loss is not None:
                 reason, exit_status = self._loss
-                return reason if exit_status is None else f'{reason} (worker exit {exit_status})'
-            proc = self._proc
-            exit_status = None if proc is None else proc.poll()
+            else:
+                reason = 'worker-exited'
+                proc = self._proc
+                exit_status = None if proc is None else proc.poll()
+                if exit_status is None:
+                    return self._attachment_loss() or 'channel-closed'
         if exit_status is not None:
-            return f'worker-exited (worker exit {exit_status})'
-        return self._attachment_loss() or 'channel-closed'
+            worker_reason = _WORKER_EXIT_REASONS.get(exit_status)
+            detail = f', {worker_reason}' if worker_reason else ''
+            return f'{reason} (worker exit {exit_status}{detail})'
+        return reason
 
     def _attachment_loss(self):
         if not self._station_held():
@@ -373,6 +382,12 @@ class NativeRegistryOwner:
                     limit = MAX_REQUEST if 0 in self._pending else MAX_REPLY
                 raw = proc.stdout.readline(limit + 1)
                 if not raw:
+                    # EOF on the pipe may precede the kernel publishing the
+                    # exit status. Give the worker a bounded chance to report it.
+                    try:
+                        proc.wait(timeout=.1)
+                    except subprocess.TimeoutExpired:
+                        pass
                     self._fail_channel('reply-pipe-closed')
                     return
                 if len(raw) > limit or not raw.endswith(b'\n'):
@@ -407,11 +422,11 @@ class NativeRegistryOwner:
                  'terminal-journal': 192 << 10, 'terminal-audit': 192 << 10,
                  'terminal-audit-record': 192 << 10,
                  'transfer-state': MAX_BOARD_STATE, 'flash-observation': MAX_FLASH_OBSERVATION,
-                 'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': (3 << 20),
+                 'flash-probe': MAX_FLASH_PROBE, 'flash-prepare': MAX_FLASH_PLAN,
                  'check-control-wiring': MAX_FLASH_PROBE,
                  'control-download': MAX_FLASH_PROBE,
                  'image-prepare': MAX_IMAGE_TASK, 'image-download': MAX_IMAGE_TASK,
-                 'flash-preview': MAX_IMAGE_TASK, 'device-preferences': MAX_IMAGE_TASK
+                 'flash-preview': MAX_FLASH_PLAN, 'device-preferences': MAX_IMAGE_TASK
                  }.get(request['operation'], MAX_REQUEST)
         pending = queue.SimpleQueue()
         with self._wire:

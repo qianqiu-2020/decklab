@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -18,6 +19,10 @@ func run() error {
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		var registryFailure interface{ RegistryExitCode() int }
+		if errors.As(err, &registryFailure) {
+			os.Exit(registryFailure.RegistryExitCode())
+		}
 		os.Exit(1)
 	}
 }

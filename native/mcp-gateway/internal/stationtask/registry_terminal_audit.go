@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"sync"
 )
@@ -175,12 +176,12 @@ func (dispatch *registryAuditDispatch) commit(ctx context.Context, reply registr
 	reply.ReceiptReply = readFailure(503, terminalAuditUnavailable.Detail)
 	if ctx.Err() == nil {
 		if err := dispatch.audit.guard.Confirm(); err != nil {
-			dispatch.fail(err)
+			dispatch.fail(errors.Join(errRegistryGuard, err))
 			return
 		}
 		err := job.commit(ctx)
 		if err := dispatch.audit.guard.Confirm(); err != nil {
-			dispatch.fail(err)
+			dispatch.fail(errors.Join(errRegistryGuard, err))
 			return
 		}
 		if err == nil && ctx.Err() == nil {

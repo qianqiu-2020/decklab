@@ -157,7 +157,7 @@ func TestRegistryDoesNotAcknowledgeAmbiguousMutation(t *testing.T) {
 			mutations++
 			return false, errors.Join(ErrJournalConnection, &QueueFailure{503, "cancel connection lost"})
 		})
-	if !errors.Is(err, ErrJournalConnection) || mutations != 1 || output.Len() != 0 {
+	if !errors.Is(err, ErrJournalConnection) || RegistryFailureCode(err) != 68 || mutations != 1 || output.Len() != 0 {
 		t.Fatalf("ambiguous update was acknowledged or retried: error=%v, calls=%d, replies=%s", err, mutations, &output)
 	}
 }
@@ -265,7 +265,7 @@ func TestRegistryDoesNotProcessAnotherFrameAfterPartialAcknowledgment(t *testing
 			mutations++
 			return true, nil
 		})
-	if !errors.Is(err, io.ErrShortWrite) || mutations != 1 {
+	if !errors.Is(err, io.ErrShortWrite) || RegistryFailureCode(err) != 66 || mutations != 1 {
 		t.Fatalf("did not close after losing a mutation acknowledgment: %v, %d calls", err, mutations)
 	}
 }

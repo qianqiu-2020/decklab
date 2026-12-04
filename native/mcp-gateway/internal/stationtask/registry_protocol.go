@@ -28,6 +28,29 @@ const registryRequestTimeout = 8 * time.Second
 
 var errRegistryFrame = errors.New("invalid registry request frame")
 var errRegistryRequestDeadline = errors.New("registry request exceeded its deadline")
+var errRegistryReply = errors.New("registry reply failed")
+var errRegistryGuard = errors.New("registry attachment guard failed")
+
+// RegistryFailureCode is the private process contract with NativeRegistryOwner.
+// Never put a request, path, or database error string in the exit status.
+func RegistryFailureCode(err error) int {
+	switch {
+	case errors.Is(err, errRegistryReply):
+		return 66
+	case errors.Is(err, errRegistryGuard):
+		return 69
+	case errors.Is(err, errRegistryFrame):
+		return 65
+	case errors.Is(err, ErrJournalConnection), errors.Is(err, sql.ErrConnDone):
+		return 68
+	case errors.Is(err, context.DeadlineExceeded):
+		return 67
+	case errors.Is(err, context.Canceled):
+		return 69
+	default:
+		return 70
+	}
+}
 
 type registryHeader struct {
 	Version   int    `json:"version"`
@@ -431,6 +454,9 @@ func serveRegistryWithRuntime(ctx context.Context, input io.Reader, output io.Wr
 			return err
 		}
 		line, err := readRegistryFrame(reader, frameLimit)
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if errors.Is(err, io.EOF) && len(line) == 0 {
 			return nil
 		}
@@ -1099,7 +1125,7 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 			reply.FlashObservation != nil && reply.FlashObservation.Seen != nil ||
 			reply.FlashProbe != nil && reply.FlashProbe.Changed != nil ||
 			reply.FlashPrepare != nil && (reply.FlashPrepare.Changed != nil || reply.FlashPrepare.Replayed != nil) {
-			return errors.New("cannot acknowledge registry transition")
+			return errors.Join(errRegistryReply, errors.New("cannot acknowledge registry transition"))
 		}
 		failure := readFailure(503, "task receipt unavailable")
 		if err == nil {
@@ -1107,13 +1133,16 @@ func writeRegistryReply(output io.Writer, reply registryReply) error {
 		}
 		frame, err = json.Marshal(registryReply{Version: reply.Version, Sequence: reply.Sequence, ReceiptReply: failure})
 		if err != nil {
-			return err
+			return errors.Join(errRegistryReply, err)
 		}
 	}
 	frame = append(frame, '\n')
 	n, err := output.Write(frame)
 	if err == nil && n != len(frame) {
-		return io.ErrShortWrite
+		err = io.ErrShortWrite
 	}
-	return err
+	if err != nil {
+		return errors.Join(errRegistryReply, err)
+	}
+	return nil
 }

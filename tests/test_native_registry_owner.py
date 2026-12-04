@@ -223,6 +223,18 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             self.assertEqual(TaskStore(old).request_digest({'command': 'id'}), digest)
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_worker_reports_framing_failure_without_request_data(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from decklab_core.tasks import RegistryUnavailable
+
+        with patch.dict(os.environ, dict(self.env, DECKLAB_REGISTRY_OWNER='go'), clear=True):
+            with station_lock(self.base) as guard, station_registry(guard, gateway=self.native) as (_, owner):
+                owner.claim_task_runtime()
+                with self.assertRaises(RegistryUnavailable):
+                    owner._call('board-directory', {'BadField': 'private-request-value'})
+                self.assertEqual(owner.loss_reason(), 'reply-pipe-closed (worker exit 65, invalid-request-frame)')
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_production_indexes_existing_retirements_during_startup(self):
         from contextlib import closing
         from decklab_core.collector_runtime import station_lock, station_registry

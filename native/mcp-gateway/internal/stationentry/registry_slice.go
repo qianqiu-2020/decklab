@@ -35,7 +35,21 @@ const guardedRegistryVersion = 2
 
 var registryEpochPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
-func init() { runRegistryService = serveRegistrySlice }
+type registryServiceError struct{ error }
+
+func (failure registryServiceError) Unwrap() error { return failure.error }
+func (failure registryServiceError) RegistryExitCode() int {
+	return stationtask.RegistryFailureCode(failure.error)
+}
+
+func init() {
+	runRegistryService = func(input io.Reader, output io.Writer, base string) error {
+		if err := serveRegistrySlice(input, output, base); err != nil {
+			return registryServiceError{err}
+		}
+		return nil
+	}
+}
 
 type registryAttach struct {
 	Version       int     `json:"version"`
