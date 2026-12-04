@@ -12,7 +12,8 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     const result = {id:screen.id, answer:'该轮已归档', verdict:'PASS', turn_id:'saved-agent-turn',
       screenshot:{id:'original-final'}, input_observations:[{frame:{id:'original-input'}}],
       desktop_connection:{provider:'vnc',transport:'usb'}};
-    const fixture = window.visualHistoryFixture = {starts:[], history:[], liveReads:0, complete:false};
+    const fixture = window.visualHistoryFixture = {starts:[], history:[], replays:[], frames:[], liveReads:0, complete:false};
+    const frame = {id:'archive-frame', width:32, height:24};
     let liveID;
     const observed = () => ({run_id:liveID, state:fixture.complete ? 'completed' : 'running',
       stage:'desktop', cases:[screen], current_case:fixture.complete ? undefined : screen.id,
@@ -21,6 +22,20 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
       const url = new URL(input instanceof Request ? input.url : input, location.href);
       if (url.pathname === '/api/visual-case-catalog')
         return Promise.resolve(Response.json({revision:'fixture-catalogue',cases:[screen]}));
+      if (url.pathname === '/api/visual-case-replay') {
+        const query = Object.fromEntries(url.searchParams);
+        if (query.frame_id) {
+          fixture.frames.push(query);
+          const canvas = document.createElement('canvas');
+          Object.assign(canvas,{width:frame.width,height:frame.height});
+          canvas.getContext('2d').fillRect(0,0,frame.width,frame.height);
+          return new Promise(resolve => canvas.toBlob(blob => resolve(new Response(blob,{headers:{'Content-Type':'image/png'}}))));
+        }
+        fixture.replays.push(query);
+        return new Promise(resolve => fixture.finishReplay = () => resolve(Response.json({run_state:'completed',
+          steps:[{tool:'capture_desktop',phase:'tool-end',ok:true,frame}],
+          frames:{[frame.id]:frame}})));
+      }
       if (url.pathname !== '/api/visual-case-run') return fetch(input, options);
       if (options?.method === 'POST') {
         const body = JSON.parse(options.body);
@@ -52,7 +67,25 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   const board = '[data-key="' + boardKey + '"]';
   await until(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(board) + '))'), 'station devices');
   await evaluate(`window.visualNode = name => document.getElementById('board-tests-visual-' + name);
-    document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click(); visualNode('tab').click();`);
+    document.querySelector(${JSON.stringify(board)}).click(); document.getElementById('b-board-tests').click();`);
+  const library = () => evaluate(`['local','team','visual'].map(source => {
+    const tab = document.getElementById('board-tests-' + source + '-tab');
+    const panel = document.getElementById('board-tests-' + source);
+    return [tab.getAttribute('aria-pressed'), tab.getAttribute('aria-controls'), panel.hidden];
+  })`);
+  const sourceState = active => ['local','team','visual']
+    .map(source => [String(source === active), 'board-tests-' + source, source !== active]);
+  assert.deepEqual(await library(),sourceState('local'));
+  assert.ok(await evaluate(`document.getElementById('board-tests-board').textContent.includes(${JSON.stringify(serial)})`));
+  await evaluate(`window.visualLaunchHost = visualNode('launch'); document.getElementById('board-tests-team-tab').click()`);
+  assert.deepEqual(await library(),sourceState('team'));
+  assert.equal(await evaluate(`document.getElementById('titanx-setup-open').hidden`),false);
+  await evaluate(`visualNode('tab').focus();`);
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13,text:'\r',unmodifiedText:'\r'});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+  assert.deepEqual(await library(),sourceState('visual'));
+  assert.ok(await evaluate(`document.activeElement === visualNode('tab') && visualLaunchHost === visualNode('launch') &&
+    document.getElementById('titanx-setup-open').hidden`));
   await until(() => evaluate(`visualNode('run') && !visualNode('run').disabled`), 'ready for visual run');
   await evaluate(`visualNode('run').click(); visualNode('run').click(); visualNode('history').click();`);
   await until(() => evaluate(`visualNode('results').textContent.includes('运行中') &&
@@ -93,6 +126,20 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     ['已归档的一组用例','更早的一组用例']);
   assert.ok(await evaluate(`!visualNode('history-status').textContent.includes('没有图形用例执行记录')`));
 
+  await evaluate(`visualNode('results').querySelector('button').click()`);
+  await until(() => evaluate(`visualHistoryFixture.replays.length === 1`), 'read archived replay manifest');
+  await evaluate(`document.getElementById('board-tests-local-tab').click(); visualNode('tab').click();`);
+  assert.deepEqual(await library(),sourceState('visual'));
+  await evaluate(`visualHistoryFixture.finishReplay(); new Promise(requestAnimationFrame)`);
+  assert.equal(await evaluate(`document.getElementById('device-agent-replay').open`),false, 'a departed tab cannot reopen a dialog');
+  assert.equal(await evaluate(`visualHistoryFixture.frames.length`),0);
+  await evaluate(`visualNode('results').querySelector('button').click(); visualHistoryFixture.finishReplay();`);
+  await until(() => evaluate(`document.getElementById('device-agent-replay').open &&
+    visualHistoryFixture.frames.length === 1`), 'explicitly reopen the original archive after switching tabs');
+  assert.deepEqual(await evaluate(`visualHistoryFixture.replays`),
+    [{run_id:'archive-one',case_id:'SCREEN'},{run_id:'archive-one',case_id:'SCREEN'}]);
+  await evaluate(`document.querySelector('#device-agent-replay button[type="submit"]').click()`);
+
   await evaluate(`visualHistoryFixture.complete = true;`);
   await until(() => evaluate(`!visualNode('run').disabled`), 'active run completes in the background');
   assert.equal(await evaluate(`visualNode('copy-run').value`), 'archive-one');
@@ -103,5 +150,5 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
   const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
   assert.deepEqual(queriedSerials,[serial]);
   return {archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
-    blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true, return_to_latest:true};
+    blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true, return_to_latest:true, keyboard_source_navigation:true, stale_replay_rejected:true};
 };

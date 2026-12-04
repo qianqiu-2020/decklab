@@ -193,6 +193,20 @@
     problem?: string;
   }
   interface OptionEntry {id: string | number; title: string}
+  const librarySources = [
+    {id:'local', label:'本地用例'},
+    {id:'team', label:'TitanX 团队用例'},
+    {id:'visual', label:'图形用例'},
+  ] as const;
+  type LibrarySource = typeof librarySources[number]['id'];
+  interface LibraryProps {
+    source: LibrarySource;
+    board: BoardSelection | undefined;
+    panels: Record<LibrarySource, (host: HTMLElement | null) => void>;
+    select(source: LibrarySource): void;
+    openTitanX(): void;
+    close(): void;
+  }
   type ButtonClick = import('preact').TargetedMouseEvent<HTMLButtonElement>;
   type ControlEvent<T extends HTMLElement> = import('preact').TargetedEvent<T>;
   type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
@@ -275,9 +289,29 @@
       h('span', {id:'board-tests-edit-status', role:'status'}, editor.status));
   }
 
+  function CaseLibrary({source, board, panels, select, openTitanX, close}: LibraryProps) {
+    const icon = (name: string) => h('svg', {class:'icon', 'aria-hidden':'true'},
+      h('use', {href:'/static/icons.svg#i-' + name}));
+    return h(Fragment, null,
+      h('header', {class:'board-tests-head'},
+        h('div', null, h('h2', {id:'board-tests-title'}, '用例库'),
+          h('small', {id:'board-tests-board', 'data-i18n-ignore':''}, board && (board.label || board.key) + ' · SN ' + board.serial)),
+        h('button', {id:'board-tests-close', type:'button', class:'icon-button', 'aria-label':'关闭', title:'关闭',
+          onClick:close}, icon('close'))),
+      h('div', {class:'board-tests-body'},
+        h('div', {class:'case-toolbar'},
+          h('div', {class:'board-tests-sources is-tabs', role:'group', 'aria-label':'用例来源'},
+            librarySources.map(({id, label}) => h('button', {key:id, id:'board-tests-' + id + '-tab',
+              type:'button', 'aria-pressed':source === id, 'aria-controls':'board-tests-' + id,
+              onClick:() => select(id)}, label))),
+          h('button', {id:'titanx-setup-open', type:'button', hidden:source !== 'team', onClick:openTitanX},
+            icon('settings'), '工位接入')),
+        librarySources.map(({id}) => h(id === 'local' ? 'div' : 'section',
+          {key:id, id:'board-tests-' + id, hidden:source !== id, ref:panels[id]}))));
+  }
+
   interface Elements {
-    (id: 'b-board-tests' | 'board-tests-close' | 'board-tests-local-tab'
-      | 'board-tests-team-tab' | 'board-tests-visual-tab' | 'titanx-setup-open'): HTMLButtonElement;
+    (id: 'b-board-tests'): HTMLButtonElement;
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: 'board-tests-case-name'): HTMLInputElement;
     (id: string): HTMLElement;
@@ -290,6 +324,24 @@
     const dialog = $('board-tests-dialog');
     // Selection is set before a dialog starts requests or accepts action events.
     let selected: BoardSelection;
+    let source: LibrarySource = 'local', navigationRevision = 0;
+    const teamView = () => source === 'team';
+    const visualView = () => source === 'visual';
+    // Move the original panel contents into stable hosts so their own Preact roots,
+    // form input, and archived evidence survive navigation in current and installed pages.
+    const panels = Object.fromEntries(librarySources.map(({id}) => {
+      const content = Array.from($('board-tests-' + id).childNodes);
+      return [id, (host: HTMLElement | null) => {
+        if (host && !host.hasChildNodes()) host.append(...content);
+      }];
+    })) as LibraryProps['panels'];
+    function renderLibrary() {
+      mount(h(CaseLibrary, {source, board:selected, panels, select:selectSource,
+        openTitanX:() => { if (dialog.open && teamView()) global.DeckLabTitanX.openBoard(selected); },
+        close:() => dialog.close()}), dialog);
+    }
+    dialog.replaceChildren();
+    renderLibrary();
     let task: BoardTask | null = null;
     let timer: number | undefined;
     let sequence = 0, followSequence = 0, pending = false;
@@ -306,7 +358,7 @@
     let canCreate = false, nextCommandKey = 0, definitionKey = 0;
     let viewedCase: LocalCase | null = null, draft: CaseEditor | null = null;
     const active = () => !!task && ['queued','running'].includes(task.state);
-    let teamRequest = 0, detailRequest = 0, teamView = false;
+    let teamRequest = 0, detailRequest = 0;
     const team: TeamBrowserView = {
       group:'', groups:null, draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
     };
@@ -360,7 +412,7 @@
         n => n.toString(16).padStart(2,'0')).join('');
       pending = true;
       trackRequest(rid);
-      selectSource(false);
+      selectSource('local');
       render();
       try {
         const receipt = await client.request<TaskReply>('/api/task-start',
@@ -435,7 +487,7 @@
       if (current(view.generation) && view === teamCase) renderTeamCase();
     }
     let visualCatalog: VisualCatalog | null = null;
-    let visualArchive = '', visualView = false;
+    let visualArchive = '';
     let visualFocus: VisualObservation | null = null, visualLatest: VisualObservation | null = null;
     const visualHistory: VisualHistoryView = {open:false, busy:false, rows:[], next:'', status:''};
     const visualRunBusy = () => !!(visualLatest?.busy || visualFocus?.busy || visualFocus?.reading);
@@ -477,28 +529,23 @@
     let historyRequest = 0, catalogRequest = 0;
     let loginAccount: LoginAccount | undefined, loginPending = false, loginRequest = 0;
 
-    function selectSource(source: boolean | 'visual') {
-      teamView = source === true;
-      visualView = source === 'visual';
-      if (!visualView) {
+    function selectSource(next: LibrarySource) {
+      if (source !== next) navigationRevision++;
+      source = next;
+      const visual = visualView();
+      if (!visual) {
         stopVisualReads();
         historyRequest++;
         visualHistory.busy = false;
+        clearLoginPassword();
+        closeVisualEditor();
       }
-      teamSection.hidden = !teamView;
-      $('titanx-setup-open').hidden = !teamView;
-      $('board-tests-local').hidden = teamView || visualView;
-      $('board-tests-visual').hidden = !visualView;
-      $('board-tests-team-tab').setAttribute('aria-pressed', String(teamView));
-      $('board-tests-local-tab').setAttribute('aria-pressed', String(!teamView && !visualView));
-      $('board-tests-visual-tab').setAttribute('aria-pressed', String(visualView));
+      renderLibrary();
       detailRequest++;
-      if (!visualView) clearLoginPassword();
-      if (!visualView) closeVisualEditor();
       teamCase = null;
-      if (teamView) loadTeam(team.page);
+      if (teamView()) loadTeam(team.page);
       else teamRequest++;
-      if (visualView) {
+      if (visual) {
         loadVisual();
         if (visualHistory.open) loadVisualHistory();
       }
@@ -658,7 +705,7 @@
       const gen = sequence, request = ++catalogRequest;
       try {
         const data = await client.request<VisualCatalog>('/api/visual-case-catalog');
-        if (!current(gen) || !visualView || request !== catalogRequest) return;
+        if (!current(gen) || !visualView() || request !== catalogRequest) return;
         visualCatalog = data;
         if (!visualFocus) visualStatus = data.cases.length ? '' : '工位尚未载入图形用例目录';
         populateVisual(preferred);
@@ -668,7 +715,7 @@
           if (visualLatest && visualLatest !== visualFocus && visualLatest.busy) void followVisual(visualLatest);
         }
       } catch (error) {
-        if (current(gen) && visualView && request === catalogRequest) {
+        if (current(gen) && visualView() && request === catalogRequest) {
           visualStatus = failure(error).message;
           renderVisualControls();
         }
@@ -722,7 +769,7 @@
     async function writeVisualCase(editor: VisualEditor, action: VisualEditorAction) {
       if (editor !== visualEditor || editor.pending || visualSavePending) return;
       const gen = sequence, original = editor.original;
-      const active = () => current(gen) && visualView && editor === visualEditor;
+      const active = () => current(gen) && visualView() && editor === visualEditor;
       const fields = {
         title:editor.values.title.trim(), steps:editor.values.steps.trim(), assertion:editor.values.assertion.trim(),
       };
@@ -740,7 +787,7 @@
         const entry = await client.request<VisualCase>('/api/visual-case-definition', request);
         if (!active()) {
           // A submitted save can finish after changing views. Refresh the catalogue without changing selection.
-          if (action === 'save' && dialog.open && visualView) await loadVisual(undefined, false);
+          if (action === 'save' && dialog.open && visualView()) await loadVisual(undefined, false);
           return;
         }
         if (action === 'draft') {
@@ -750,7 +797,7 @@
           closeVisualEditor();
           if (!visualRunBusy()) visualStage = 'desktop';
           await loadVisual(visualRunBusy() ? undefined : entry.id, false);
-          if (current(gen) && visualView && !visualRunBusy() && visualCaseId === entry.id) {
+          if (current(gen) && visualView() && !visualRunBusy() && visualCaseId === entry.id) {
             definitionOpen = true;
             renderVisualControls();
           }
@@ -800,7 +847,7 @@
       visualHistory.busy = true;
       visualHistory.status = '正在读取执行记录…';
       paintVisualHistory();
-      const active = () => current(gen) && visualView && visualHistory.open && request === historyRequest;
+      const active = () => current(gen) && visualView() && visualHistory.open && request === historyRequest;
       try {
         const data = await client.request<{runs: VisualHistory[]; next: string}>('/api/visual-case-run?' +
           new URLSearchParams({serial:selected.serial, before}));
@@ -817,8 +864,8 @@
       }
     }
     async function replayVisual(runId: string, caseId: string) {
-      const gen = sequence;
-      const active = () => current(gen) && visualView && runId === visualFocus?.id;
+      const gen = sequence, navigation = navigationRevision;
+      const active = () => current(gen) && navigation === navigationRevision && visualView() && runId === visualFocus?.id;
       try {
         const agent = global.DeckLabDeviceAgent;
         if (!agent) throw new Error('图形回放未加载。');
@@ -881,7 +928,7 @@
       })), visualResults);
     }
     function watching(observation: VisualObservation, gen: number) {
-      return current(gen) && visualView && (observation === visualFocus || observation === visualLatest);
+      return current(gen) && visualView() && (observation === visualFocus || observation === visualLatest);
     }
     function updateVisualRun(observation: VisualObservation, run: VisualRun) {
       if (run.run_id !== observation.id) throw new Error('任务响应与请求不匹配');
@@ -947,7 +994,7 @@
         observation.problem = error.message;
         if (error.status >= 400 && error.status < 500) {
           observation.busy = false;
-          if (error.status === 409 && visualView) loadVisual(undefined, false);
+          if (error.status === 409 && visualView()) loadVisual(undefined, false);
           return;
         }
         observation.uncertain = true;
@@ -998,7 +1045,7 @@
 
     async function loadTeam(page: number) {
       const gen = sequence, request = ++teamRequest, query = team.query;
-      const actual = () => current(gen) && teamView && request === teamRequest;
+      const actual = () => current(gen) && teamView() && request === teamRequest;
       detailRequest++;
       teamCase = null;
       team.picked = null;
@@ -1035,9 +1082,6 @@
         if (actual()) { team.busy = false; renderTeamBrowser(); }
       }
     }
-    $('board-tests-team-tab').addEventListener('click', () => selectSource(true));
-    $('board-tests-local-tab').addEventListener('click', () => selectSource(false));
-    $('board-tests-visual-tab').addEventListener('click', () => selectSource('visual'));
     function scope() {
       return {key:selected.key,serial:selected.serial,connection_id:selected.connectionId || ''};
     }
@@ -1413,7 +1457,7 @@
     }
     function render() {
       renderLocalControls();
-      if (teamView && teamCase) renderTeamCase();
+      if (teamView() && teamCase) renderTeamCase();
       const box = $('board-tests-result');
       if (!task) { mount(null, box); return; }
       const result = task.result || {};
@@ -1495,7 +1539,7 @@
       } catch (_) {}
       const retry = existing ? null : linkedRetry(selected.serial);
       team.groups = null;
-      selectSource(!!retry);
+      selectSource(retry ? 'team' : 'local');
       window.clearTimeout(timer);
       task=null; pending=false; lookingUp=false; requestId=null; runningId=null; round=null;
       cases=[];allowedBuiltins=[];canCreate=false;
@@ -1503,8 +1547,6 @@
       hideDefinition();
       resetInspector();
       try { requestId=global.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
-      const name = selected.label || selected.key;
-      $('board-tests-board').textContent=name+' · SN '+selected.serial;
       runHistory.clear();
       mount(null, $('board-tests-rounds'));
       if (!dialog.open) dialog.showModal();
@@ -1538,9 +1580,7 @@
         if (current(gen)) render();
       } catch(error) { if(current(gen)) message(failure(error).message); }
     }
-    $('titanx-setup-open').addEventListener('click', () => global.DeckLabTitanX.openBoard(selected));
     $('b-board-tests').addEventListener('click',()=>open());
-    $('board-tests-close').addEventListener('click',()=>dialog.close());
     dialog.addEventListener('close',()=>{
       if (!dialog.open) {
         sequence++;
