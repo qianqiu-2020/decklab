@@ -484,6 +484,27 @@ test('readback can be skipped explicitly without cancelling or restarting the or
   assert.equal(writing.get('fl-skip-verify').hidden,true);
 });
 
+test('an older poll for the same task cannot undo acknowledged skip verification', async () => {
+  const h = harness(), target = {target_id:'skip-usb',target_generation:'original-loader'};
+  const verifying = {id:'skip-task',kind:'flash',state:'running',progress:{phase:'verifying-system',done:10,total:32},
+    flash_targets:[{target_id:target.target_id,generation:target.target_generation}],flash:{can_skip_verification:true}};
+  h.api.open(target,verifying); await drain();
+  const firstPoll = [...h.timers.values()][0]; firstPoll(); await drain();
+  const oldRead = h.take('/api/task?id=');
+  h.get('fl-skip-verify').click();
+  const request = h.take('/api/flash-selection');
+  request.resolve({task:{...verifying,flash:{...verifying.flash,verify_skip_requested:true}}}); await drain();
+  assert.equal(h.get('fl-skip-verify').disabled,true);
+
+  oldRead.resolve({task:verifying}); await drain();
+  assert.equal(h.get('fl-skip-verify').disabled,true);
+  h.get('fl-skip-verify').click();
+  assert.equal(h.requests.some(r=>r.url === '/api/flash-selection'),false);
+  const latestPoll = [...h.timers.values()][0]; latestPoll(); await drain();
+  h.take('/api/task?id=').resolve({task:{...verifying,state:'completed',result:{write_result:'completed',verify_result:'skipped'}}}); await drain();
+  assert.match(h.get('fl-results').textContent,/用户跳过，校验未完成/);
+});
+
 test('full package is directly previewed without opening or submitting storage backup', async () => {
   const h=harness(),pkg={id:'full-firmware',name:'Firmware.tar.gz',size:1024};
   h.api.open({target_id:'direct-full',target_generation:'direct-generation'});
@@ -1601,6 +1622,22 @@ test('reopening recovery with a new attempt discards the old evidence and receip
   assert.match(h.get('fl-task-id').textContent, /second-hold/);
   assert.equal(h.get('fl-recovery-field').hidden, false);
   assert.equal(h.requests.some(entry => ['/api/flash-recovery','/api/task-start'].includes(entry.url)), false);
+});
+
+test('a release receipt for the same task and another attempt keeps recovery pending', async () => {
+  const h = harness();
+  const failed = {id:'recover-attempt',kind:'flash',state:'failed',result:{write_result:'partial-or-unknown'},
+    flash:{attempt_id:'reviewed-attempt',recovery_required:true}};
+  h.api.open(board,failed); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  h.get('fl-recovery-reason').value = 'Reviewed the original process';
+  h.get('fl-recovery-reason').emit('input');
+  h.get('fl-release').click();
+  const release = h.take('/api/flash-recovery');
+  assert.equal(release.payload.attempt_id,failed.flash.attempt_id);
+  release.resolve({task:{...failed,flash:{attempt_id:'other-attempt',recovery_required:false}}}); await drain();
+  assert.equal(h.get('fl-recovery-field').hidden,false);
+  assert.match(h.get('fl-status').textContent,/尚未确认释放/);
+  assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
 test('failed inspection cleanup opens its retained recovery task without replaying inspection', async () => {

@@ -229,12 +229,32 @@
       },
       chooseLayout:showDownloadDialog
     });
+    var taskObservation = global.DeckLabFlashEvidence.createTaskObservation({
+      view:function () { return {board:board, task:task, preview:previewTask, sequence:sequence, busy:busy,
+        flow:flow, open:$('flash-dialog').open, hasCapabilities:!!capabilities, requestId:requestId}; },
+      current:same, query:query, taskQuery:taskQuery, scope:scope, request:client.request, operationReference:operationReference,
+      setFlow:applyFlow, retainedTask:retainedTask, streamPreparation:streamPreparation, preparedStream:preparedStream,
+      fastPreparationBlocks:fastPreparationBlocks, resetCancelled:resetCancelled,
+      clearCapabilities:function () { capabilities = null; }, adoptCapabilities:restoreCachedCapabilities,
+      renderTask:renderTask, showPrepared:showPreparedStream, offerReenter:offerReenter, observeInventory:storage.observeReadout,
+      adoptOriginal:function () { submissionUnknown = false; plan = null; },
+      translate:translate, status:status, busy:function (value) { busy = value; }, paint:updateControls,
+      maySkip:function () { return !$('fl-skip-verify').disabled; },
+      trace:{
+        reset:resetEventDisplay, startPage:function (truncated) { evidence.startPage(truncated); }, append:appendEvent,
+        flush:function (current, stream) {
+          if (stream) { progressView.rememberStream(current.progress); progressView.showStream(current); }
+          evidence.flush();
+        },
+        error:function (message) { evidence.error(message); }, rememberStream:progressView.rememberStream
+      }
+    });
     var showWorkspace = global.DeckLabFlashEvidence.mountWorkspace($, {
       edit:editPlan, new:newFlash, 'fast-start':deviceLaunch.startFast, 'ram-boot':deviceLaunch.startRam, plan:makePlan, reenter:showReenter,
       'stream-use-builtin':deviceLaunch.useBuiltinLayout, 'stream-use-normal':useNormalFlash, recover:recover,
-      'skip-verify':skipVerification, cancel:cancelWorkspaceTask, select:writeConfirmation.submitSelection, start:writeConfirmation.start
+      'skip-verify':taskObservation.skipVerification, cancel:taskObservation.cancel, select:writeConfirmation.submitSelection, start:writeConfirmation.start
     }, {progress:progressView.showStage, confirmation:imageInputs.showConfirmation});
-    var showRecovery = global.DeckLabFlashEvidence.mountRecovery($('fl-recovery-field'), releaseRecovery);
+    var showRecovery = global.DeckLabFlashEvidence.mountRecovery($('fl-recovery-field'), taskObservation.release);
     var downloadReview = global.DeckLabFlashEvidence.mountDownloadReview($('fl-reenter-dialog'));
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format, {
       controls:partitionControls, beforeComparison:beforeComparison,
@@ -261,14 +281,14 @@
     var fastFirmwareTables = new Set();
     var loaderLinkSpeed = null;
     var reenterOffer = null, reenterCheckedTask = '';
-    var sequence = 0, busy = false, requestId = '', cursor = 0;
+    var sequence = 0, busy = false, requestId = '';
     var workspaceSession = {};
     var selectionRequestId = '', selectionPlan = null, payloadCandidates = [], inspection = null;
     var partitionPreview = null;
-    var eventSequence = 0, pollTimer = null, submissionUnknown = false;
+    var submissionUnknown = false;
     var sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
     var renderedBackup = '';
-    var previewTask = null, previewRequestId = '', pendingCancel = null;
+    var previewTask = null, previewRequestId = '';
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
     var rememberedImage = null, firmwareCatalogue = '';
     try { rememberedImage = JSON.parse(global.sessionStorage && global.sessionStorage.getItem('decklab-flash-image') || 'null'); } catch (_) {}
@@ -469,30 +489,6 @@
     function taskQuery(selected, limit) {
       return '/api/tasks?limit=' + limit + '&offset=0'
         + (selected.target_id ? '' : '&target_serial=' + encodeURIComponent(selected.serial)) + query(selected);
-    }
-    function restoreTaskScope(current, selected) {
-      var targets = current.flash_targets || [], adopted = false;
-      // A USB-target task reached through its serial console must keep using
-      // the task's own USB scope; the serial board may have no flash binding.
-      if (!selected.target_id && targets.length === 1 && targets[0].target_id) {
-        selected.serialIdentity = selected.serial || selected.key;
-        selected.target_id = targets[0].target_id; adopted = true;
-      }
-      var snapshot = targets.find(function (target) {
-        return target.target_id === selected.target_id;
-      });
-      if (!snapshot) return false;
-      selected.target_generation = snapshot.generation || snapshot.target_generation;
-      var details = current.flash || {};
-      if (details.native_execute === 'native-ready-flash-v1' && details.bootrom_workspace === true
-          && details.prepared_loader_observed === true && details.target_id === selected.target_id
-          && details.target_generation === selected.target_generation && /^[0-9a-f]{24}$/.test(details.prepared_target_generation))
-        selected.target_generation = details.prepared_target_generation;
-      var serials = current.board_targets || [];
-      selected.serial = current.flash && typeof current.flash.request_serial === 'string' ? current.flash.request_serial
-        : serials.length === 1 ? (typeof serials[0] === 'string' ? serials[0] : serials[0].serial || '') : '';
-      selected.observingTask = true;
-      return adopted;
     }
     function same(selected, seq) { return board === selected && sequence === seq; }
     function format(size) { return options.formatBytes(size); }
@@ -741,8 +737,7 @@
         active:!!active, selecting:!!selecting, fullConfirmation:!!fullConfirmation(), otherPreparation:!!fastPreparationBlocks(task),
         expired:!!selectionExpired(task), confirmedTaskId:confirmedTaskId, preparingReviewId:preparingReviewTaskId,
         storageRead:!!storage.isStorageRead(task), busy:busy, uploading:imageTransfer.active, preparingBoard:preparingBoard,
-        submissionUnknown:submissionUnknown, cancelPending:!!pendingCancel && same(pendingCancel.board, pendingCancel.sequence)
-          && pendingCancel.id === (previewTask || task)?.id,
+        submissionUnknown:submissionUnknown, cancelPending:taskObservation.cancelling,
         retryBeforeWriting:!!failedBeforeWriting(task), mediaMismatch:!!streamMediaMismatch(), reenter:!!canReenter(),
         fallback:!!streamLayoutFallback(), builtinLayout:!!canUseStreamBuiltinLayout(),
         fastReady:!!(fast || canResolve) && fastSourceView.ready && (!fastSourceView.system || !!$('fl-fast-storage').value),
@@ -1011,7 +1006,7 @@
         device:target.device, usb_location:target.usb_location, console_link:target.console_link, usb_link_speed:target.usb_link_speed };
       downloadTargets.prefer(selected.target_id);
       selectors.restoreDestination('');
-      rememberImage(); board = selected; var seq = ++sequence; clearTimeout(pollTimer); ++eventSequence;
+      rememberImage(); board = selected; var seq = ++sequence; taskObservation.stopPolling();
       if (flow === 'fast') storage.setFastDisks(null);
       sourceInspection = null; sourceCatalogue = null; sourceAnalysedId='';
       busy = true; capabilities = null; task = null; inspection = null; payloadCandidates = [];
@@ -1020,7 +1015,7 @@
       invalidatePlan(); clearPartitions();
       evidence.clearTask();
       notices.task('');
-      resetEventLog();
+      taskObservation.resetTrace();
       updateControls(); status('正在读取下载设备身份和刷机能力…');
       try {
         // Recover a running task before any USB probe tries to acquire its
@@ -1197,7 +1192,7 @@
     }
     function resetDiscovery() {
       rememberImage();
-      clearTimeout(pollTimer); ++eventSequence; ++sequence;
+      taskObservation.stopPolling(); ++sequence;
       board = pageBoard ? Object.assign({}, pageBoard) : {};
       capabilities = null; task = null; inspection = null; payloadCandidates = [];
       previewTask = null; previewRequestId = ''; reenterOffer = null;
@@ -1209,7 +1204,7 @@
       clearPartitions();
       renderStorages();
       notices.task(''); evidence.clearTask();
-      resetEventLog(); renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
+      taskObservation.resetTrace(); renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
       imageInputs.applyWrite(undefined, writeOptions.reset_after);
       invalidatePlan();
     }
@@ -1407,130 +1402,54 @@
         && fastSource.validURL(current.flash.source_url || '')
         && !new URL(current.flash.source_url).pathname.toLowerCase().endsWith('.zip');
     }
-    function resetEventLog() {
-      cursor = 0; fastFirmwareTables.clear();
+    function resetEventDisplay() {
+      fastFirmwareTables.clear();
       loaderLinkSpeed = null;
       progressView.resetTask();
       evidence.reset();
     }
-    async function loadEvents(selected, seq, current) {
-      var eventSeq = ++eventSequence;
-      function currentTrace() { return same(selected, seq) && task && task.id === current.id && eventSeq === eventSequence; }
-      try {
-        var result;
-        do {
-          result = await client.request('/api/flash-events?id=' + encodeURIComponent(current.id)
-            + '&after=' + cursor + query(selected));
-          if (!currentTrace()) return;
-          evidence.startPage(!!result.truncated_before);
-          (result.events || []).forEach(function (event) {
-            if (current.flash?.operation === 'stream' && !task.progress?.stream && event.event === 'progress') progressView.rememberStream(event);
-            if (event.event === 'firmware-skipped') fastFirmwareTables.add(event.partition);
-            var speed = event.event === 'usb-link' && Number.isInteger(event.usb_link_speed) && targetView.speedLabel(event.usb_link_speed);
-            if (speed) loaderLinkSpeed = event.usb_link_speed;
-            evidence.append(event, speed || undefined);
-          });
-          var next = result.next_after === undefined ? cursor : result.next_after;
-          if (next <= cursor) break;
-          cursor = next;
-        } while (result.has_more);
-        if (current.flash?.operation === 'stream') {
-          progressView.rememberStream(task.progress);
-          progressView.showStream(task);
-        }
-        evidence.flush(); updateControls();
-      } catch (error) {
-        if (currentTrace()) evidence.error(error.message);
-      }
+    function appendEvent(event) {
+      if (event.event === 'firmware-skipped') fastFirmwareTables.add(event.partition);
+      var speed = event.event === 'usb-link' && Number.isInteger(event.usb_link_speed) && targetView.speedLabel(event.usb_link_speed);
+      if (speed) loaderLinkSpeed = event.usb_link_speed;
+      evidence.append(event, speed || undefined);
     }
-    async function restoreTaskCapabilities(current, selected, seq) {
-      try {
-        // A prepared task retains its original generation. Read cached service
-        // capabilities without probing USB or replacing the task's write scope.
-        var result = await client.request('/api/flash-capabilities?target_id=' + encodeURIComponent(selected.target_id)
-          + (selected.serial ? '&serial=' + encodeURIComponent(selected.serial) : ''));
-        if (!same(selected, seq) || !task || task.id !== current.id || capabilities) return;
-        capabilities = result.capabilities || result;
-        // Restore the original full-plan choice when resuming its confirmation.
-        var original = taskWriteOptions(current);
-        imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
-        // Do not renderCapabilities: it resets image, mode and partition choices.
-        updateControls();
-      } catch (error) {
-        if (same(selected, seq) && task && task.id === current.id)
-          status(translate('能力读取失败，请重新打开刷机面板：') + error.message, true);
-      }
+    function restoreCachedCapabilities(value, current) {
+      capabilities = value;
+      var original = taskWriteOptions(current);
+      imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
+      // Rendering the full capabilities panel would reset image and partition choices.
+      updateControls();
     }
-    function observe(current, selected, seq) {
-      if (!same(selected, seq)) return;
-      if (current.kind === 'ram-boot') applyFlow('ram');
-      else if ((current.flash || {}).operation === 'stream' || streamPreparation(current)) applyFlow('fast');
-      var prepared = preparedStream(current, selected);
-      var originalRequest = current.request_id || current.flash && current.flash.request_id;
-      if (originalRequest) {
-        if (retainedTask(current) || prepared) operationReference(selected, 'write/' + originalRequest);
-        else if ($('flash-dialog').open && operationReference(selected) === 'write/' + originalRequest)
-          operationReference(selected, null);
-      }
-      if (current.state === 'cancelled' && !current.flash?.recovery_required
-          && (current.flash?.write_result === 'not-started' || !current.flash?.write_result && current.flash?.operation === 'nor-workspace' && !current.flash.selection_request)) {
-        // Drop the task's original USB generation before enabling new board operations.
-        var resumeUSB = selected.target_id && (streamPreparation(current) || fastPreparationBlocks(task)
-          || flow === 'normal' && current.flash?.operation === 'nor-workspace');
-        busy = false;
-        if (resumeUSB && $('flash-dialog').open) {
-          task = null;
-          discover(selected.target_id);
-          return;
-        }
-        resetDiscovery();
-        status('任务已取消，尚未写盘。可重新选择镜像。');
+    function resetCancelled(selected, redetect) {
+      busy = false;
+      if (redetect && $('flash-dialog').open) {
+        task = null;
+        discover(selected.target_id);
         return;
       }
-      var restoring = !capabilities && (!task || task.id !== current.id) && selected.target_id;
-      if (restoreTaskScope(current, selected)) {
-        // Serial-board capabilities describe a different scope; reload the
-        // task's USB target capabilities instead of reusing them.
-        capabilities = null; restoring = true;
-      }
-      if (task && task.id !== current.id) {
-        resetEventLog();
-      }
-      renderTask(current); loadEvents(selected, seq, current);
-      if (prepared) {
-        fastSource.restorePreparation(prepared);
-        $('fl-reset-after').checked = prepared.reset_after === true;
-        var disk = $('fl-fast-storage');
-        if (prepared.media.includes('system') && !Array.from(disk.options || disk.children).some(function (item) {
-          return item.value === prepared.system_storage;
-        })) text('option', prepared.system_storage, disk).value = prepared.system_storage;
-        disk.value = prepared.system_storage;
-        var media = [];
-        if (prepared.media.includes('system')) media.push(translate('目标系统盘') + ' · ' +
-          (prepared.system_storage === 'auto' ? translate('自动选择唯一可用系统盘') : prepared.system_storage));
-        if (prepared.media.includes('nor')) media.push(translate('NOR 启动固件'));
-        status(translate('刷机环境已就绪。请核对镜像和写入介质，再确认覆盖。') + '\n' + media.join(' · ')
-          + '\n' + translate('如需更换镜像或介质，请重新进入下载模式后再准备。'));
-        notices.task('');
-        progressView.showExecution(false);
-        updateControls();
-      }
-      offerReenter(current, selected, seq);
-      if (storage.observeReadout(current, selected, seq)) return;
-      if (restoring) restoreTaskCapabilities(current, selected, seq);
-      clearTimeout(pollTimer);
-      if (['queued', 'running'].indexOf(current.state) < 0) return;
-      pollTimer = setTimeout(async function poll() {
-        try {
-          var result = await client.request('/api/task?id=' + encodeURIComponent(current.id) + query(selected));
-          if (same(selected, seq)) observe(result.task, selected, seq);
-        } catch (error) {
-          if (!same(selected, seq)) return;
-          status('任务查询失败：' + error.message);
-          if ([401, 403, 404].indexOf(error.status) < 0) pollTimer = setTimeout(poll, 2000);
-        }
-      }, 1000);
+      resetDiscovery();
+      status('任务已取消，尚未写盘。可重新选择镜像。');
     }
+    function showPreparedStream(prepared) {
+      fastSource.restorePreparation(prepared);
+      $('fl-reset-after').checked = prepared.reset_after === true;
+      var disk = $('fl-fast-storage');
+      if (prepared.media.includes('system') && !Array.from(disk.options || disk.children).some(function (item) {
+        return item.value === prepared.system_storage;
+      })) text('option', prepared.system_storage, disk).value = prepared.system_storage;
+      disk.value = prepared.system_storage;
+      var media = [];
+      if (prepared.media.includes('system')) media.push(translate('目标系统盘') + ' · ' +
+        (prepared.system_storage === 'auto' ? translate('自动选择唯一可用系统盘') : prepared.system_storage));
+      if (prepared.media.includes('nor')) media.push(translate('NOR 启动固件'));
+      status(translate('刷机环境已就绪。请核对镜像和写入介质，再确认覆盖。') + '\n' + media.join(' · ')
+        + '\n' + translate('如需更换镜像或介质，请重新进入下载模式后再准备。'));
+      notices.task('');
+      progressView.showExecution(false);
+      updateControls();
+    }
+    function observe(current, selected, seq) { taskObservation.observe(current, selected, seq); }
     function adoptNormalInventory(target, generation, refreshedCapabilities, current, inventory) {
       Object.assign(board, target, {target_generation:generation, observingTask:false,
         diskInventory:inventory, priorityInventory:inventory.boot_priority_editable ? current : null});
@@ -1576,38 +1495,7 @@
         finally { if (same(selected, seq)) { busy = false; previewTask = null; updateControls(); } }
         return;
       }
-      try {
-        var result = await client.request(taskQuery(selected, 100));
-        if (!same(selected, seq)) return;
-        var current = (result.tasks || []).find(function (entry) {
-          return entry.kind === 'flash' && (!requestId || entry.flash && entry.flash.request_id === requestId);
-        });
-        if (current) { submissionUnknown = false; plan = null; observe(current, selected, seq); }
-        else status('未找到原刷机任务；请在任务记录中核实，勿直接重新提交。');
-      } catch (error) { if (same(selected, seq)) status(error.message); }
-      updateControls();
-    }
-    async function releaseRecovery(binding, reason) {
-      if (busy || !board || !task || !task.flash || !task.flash.recovery_required
-          || !binding.attemptId || binding.taskId !== task.id || binding.attemptId !== task.flash.attempt_id
-          || ['queued', 'running'].includes(task.state)) return;
-      var selected = board, seq = sequence, current = task;
-      function matches() {
-        return same(selected, seq) && task?.id === binding.taskId && task?.flash?.attempt_id === binding.attemptId;
-      }
-      busy = true; updateControls(); status('正在核对并释放恢复占用…');
-      try {
-        var result = await client.request('/api/flash-recovery', Object.assign(scope(selected), {
-          id: current.id, attempt_id: binding.attemptId, reason: reason, confirm_stopped: true }));
-        if (!matches()) return;
-        if (!result.task) result = await client.request('/api/task?id=' + encodeURIComponent(current.id) + query(selected));
-        if (!matches()) return;
-        if (!result.task || result.task.id !== current.id || !result.task.flash || result.task.flash.recovery_required !== false)
-          throw new Error('恢复占用尚未确认释放，请重新查询原任务。');
-        observe(result.task, selected, seq);
-        status('已释放恢复占用；这不表示写入成功，原任务结果保持不变。');
-      } catch (error) { if (matches()) status(error.message); }
-      finally { if (same(selected, seq)) { busy = false; updateControls(); } }
+      await taskObservation.findOriginal(selected, seq, requestId);
     }
     async function selectDownloadedImage(artifact) {
       addSource(artifact);
@@ -1689,7 +1577,7 @@
       rememberImage();
       imageInputs.applyWrite(writeOptions.verify, writeOptions.reset_after);
       // Copy so task-scope restoration never mutates the caller's device row.
-      board = Object.assign({}, selected || {}); selected = board; var seq = ++sequence; clearTimeout(pollTimer);
+      board = Object.assign({}, selected || {}); selected = board; var seq = ++sequence; taskObservation.stopPolling();
       if (selected.target_id) selected.discoveryGeneration = selected.target_generation || selected.generation;
       if (!selected.key || selected.target_id || identity(pageBoard) !== identity(selected)
           || pageBoard.connection_id !== selected.connection_id) downloadControl.reset();
@@ -1698,7 +1586,7 @@
       $('flash-dialog').dataset.entry = pageBoard ? 'device' : 'home';
       $('fl-setup').insertBefore($('fl-connect'), $(pageBoard ? 'fl-image-section' : 'fl-fast'));
       downloadWiring = null;
-      busy = false; previewTask = null; previewRequestId = ''; capabilities = null; artifacts = []; task = null; $('flash-dialog').dataset.taskState = ''; progressView.showExecution(false); resetEventLog(); ++eventSequence;
+      busy = false; previewTask = null; previewRequestId = ''; capabilities = null; artifacts = []; task = null; $('flash-dialog').dataset.taskState = ''; progressView.showExecution(false); taskObservation.resetTrace();
       inspection = null; payloadCandidates = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = '';
       imageTransfer.reset();
       imageInputs.reset();
@@ -1847,11 +1735,11 @@
       if (flow === 'fast') storage.setFastDisks(null);
       if (target) selectTarget(target, true, null, manualBoard);
       else if (!busy && !(task && ['queued', 'running'].indexOf(task.state) >= 0)) {
-        downloadTargets.prefer(''); board = {}; ++sequence; ++eventSequence; clearTimeout(pollTimer);
+        downloadTargets.prefer(''); board = {}; ++sequence; taskObservation.stopPolling();
         task = null; capabilities = null; inspection = null; payloadCandidates = [];
         sourceInspection = null; sourceCatalogue = null; sourceAnalysedId = '';
         renderStorages();
-        resetEventLog(); invalidatePlan(); clearPartitions();
+        taskObservation.resetTrace(); invalidatePlan(); clearPartitions();
         evidence.clearTask();
         status('选择下载模式设备');
       }
@@ -1957,39 +1845,6 @@
     }
     $('fl-fast-storage').addEventListener('input', updateControls);
     $('fl-fast-storage').addEventListener('change', updateControls);
-    async function skipVerification() {
-      if (!board || !task || $('fl-skip-verify').disabled) return;
-      var selected = board, seq = sequence, current = task;
-      busy = true; updateControls(); status('正在请求跳过剩余回读校验…');
-      try {
-        var result = await client.request('/api/flash-selection', Object.assign(scope(selected), {
-          id: current.id, action: 'skip-verification'}));
-        if (same(selected, seq) && task?.id === current.id) observe(result.task, selected, seq);
-      } catch (error) {
-        if (same(selected, seq) && task?.id === current.id) status(error.result ? error.message : '跳过请求结果未确认；将继续查询原任务。', true);
-      } finally { if (same(selected, seq)) { busy = false; updateControls(); } }
-    }
-    async function cancelWorkspaceTask() {
-      var selected = board, seq = sequence, current = previewTask || task, preview = !!previewTask;
-      if (!current || !preview && !selected) return;
-      var pending = {board:selected, sequence:seq, id:current.id};
-      pendingCancel = pending;
-      updateControls();
-      function currentTask() {
-        return same(selected, seq) && current.id === (preview ? previewTask : task)?.id;
-      }
-      try {
-        var payload = preview ? {id:current.id} : Object.assign(scope(selected), {id:current.id});
-        var result = await client.request('/api/task-cancel', payload);
-        if (!preview && currentTask()) observe(result.task, selected, seq);
-      } catch (error) { if (currentTask()) status(error.message); }
-      finally {
-        if (pendingCancel === pending) {
-          pendingCancel = null;
-          if (currentTask()) updateControls();
-        }
-      }
-    }
     if (global.addEventListener) global.addEventListener('decklab-language-change', function () {
       if (!board || !$('flash-dialog').open) return;
       renderTarget(); renderStorages(); renderPartitions();

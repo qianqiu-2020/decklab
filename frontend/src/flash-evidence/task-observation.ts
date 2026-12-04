@@ -1,0 +1,289 @@
+/* Track the admitted task, its USB scope and the receipts for explicit recovery actions. */
+(function (browser: Window) {
+  'use strict';
+
+  type Flow = 'normal' | 'fast' | 'ram';
+  interface Target {target_id?: string; target_generation?: string; generation?: string}
+  interface Board extends Target {serial?: string; key?: string; serialIdentity?: string; observingTask?: boolean}
+  interface Progress {phase?: string; stream?: object}
+  interface Task {
+    id: string;
+    kind: string;
+    state: string;
+    request_id?: string;
+    progress?: Progress;
+    flash_targets?: Target[];
+    board_targets?: (string | {serial?: string})[];
+    flash?: {
+      request_id?: string; request_serial?: string; operation?: string; recovery_required?: boolean; write_result?: string;
+      selection_request?: object; attempt_id?: string; native_execute?: string; bootrom_workspace?: boolean;
+      prepared_loader_observed?: boolean; target_id?: string; target_generation?: string; prepared_target_generation?: string;
+    };
+  }
+  interface Event {event?: string; partition?: string; usb_link_speed?: number}
+  interface EventPage {events?: Event[]; next_after?: number; has_more?: boolean; truncated_before?: boolean}
+  interface Prepared {media: string[]; system_storage: string; reset_after?: boolean}
+  interface View {board: Board | null; task: Task | null; preview: Task | null; sequence: number; busy: boolean;
+    flow: Flow; open: boolean; hasCapabilities: boolean; requestId: string}
+  interface Binding {taskId: string; attemptId: string}
+  interface Options {
+    view(): View;
+    current(board: Board | null, sequence: number): boolean;
+    query(board: Board): string;
+    taskQuery(board: Board, limit: number): string;
+    scope(board: Board): object;
+    request<T extends object>(url: string, payload?: object): Promise<T>;
+    operationReference(board: Board, value?: string | null): string | null;
+    setFlow(flow: Flow): void;
+    retainedTask(task: Task): boolean;
+    streamPreparation(task: Task): boolean;
+    preparedStream(task: Task, board: Board): Prepared | null;
+    fastPreparationBlocks(task: Task | null): boolean;
+    resetCancelled(board: Board, redetect: boolean): void;
+    clearCapabilities(): void;
+    adoptCapabilities(capabilities: object, task: Task): void;
+    renderTask(task: Task): void;
+    showPrepared(prepared: Prepared): void;
+    offerReenter(task: Task, board: Board, sequence: number): void;
+    observeInventory(task: Task, board: Board, sequence: number): boolean;
+    adoptOriginal(): void;
+    translate(message: string): string;
+    status(message: string, error?: boolean): void;
+    busy(value: boolean): void;
+    paint(): void;
+    maySkip(): boolean;
+    trace: {
+      reset(): void; startPage(truncated: boolean): void; append(event: Event): void;
+      flush(task: Task, stream: boolean): void; error(message: string): void;
+      rememberStream(event: Event): void;
+    };
+  }
+
+  const active = (task: Task) => task.state === 'queued' || task.state === 'running';
+  const errorText = (error: unknown) => error && typeof error === 'object' && 'message' in error
+    ? String(error.message) : String(error);
+  const statusCode = (error: unknown) => error && typeof error === 'object' && 'status' in error ? Number(error.status) : 0;
+  const hasResponse = (error: unknown) => !!(error && typeof error === 'object' && 'result' in error && error.result);
+  const beforeWrite = (task: Task) => task.state === 'cancelled' && !task.flash?.recovery_required &&
+    (task.flash?.write_result === 'not-started' || !task.flash?.write_result && task.flash?.operation === 'nor-workspace' && !task.flash.selection_request);
+
+  function restoreScope(task: Task, board: Board) {
+    const targets = task.flash_targets || [];
+    // A task recovered through its UART still owns the original USB attachment.
+    const adopted = !board.target_id && targets.length === 1 && !!targets[0].target_id;
+    if (adopted) {
+      board.serialIdentity = board.serial || board.key;
+      board.target_id = targets[0].target_id;
+    }
+    const snapshot = targets.find(target => target.target_id === board.target_id);
+    if (!snapshot) return false;
+    board.target_generation = snapshot.generation || snapshot.target_generation;
+    const details = task.flash;
+    if (details?.native_execute === 'native-ready-flash-v1' && details.bootrom_workspace === true
+        && details.prepared_loader_observed === true && details.target_id === board.target_id
+        && details.target_generation === board.target_generation && /^[0-9a-f]{24}$/.test(details.prepared_target_generation || ''))
+      board.target_generation = details.prepared_target_generation;
+    const serials = task.board_targets || [], serial = serials[0];
+    board.serial = typeof details?.request_serial === 'string' ? details.request_serial
+      : serials.length === 1 ? typeof serial === 'string' ? serial : serial.serial || '' : '';
+    board.observingTask = true;
+    return adopted;
+  }
+
+  function createTaskObservation(options: Options) {
+    let cursor = 0, traceRevision = 0, pollRevision = 0;
+    let pollTimer: number | undefined;
+    let pendingCancel: {board: Board | null; sequence: number; id: string} | null = null;
+
+    function stopPolling() {
+      ++pollRevision;
+      clearTimeout(pollTimer);
+    }
+
+    function resetTrace() {
+      cursor = 0;
+      ++traceRevision;
+      options.trace.reset();
+    }
+
+    function matches(board: Board | null, sequence: number, id: string, preview = false) {
+      const view = options.view();
+      return options.current(board, sequence) && (preview ? view.preview : view.task)?.id === id;
+    }
+
+    async function loadEvents(board: Board, sequence: number, task: Task) {
+      const revision = ++traceRevision, stream = task.flash?.operation === 'stream';
+      const current = () => revision === traceRevision && matches(board, sequence, task.id);
+      try {
+        let page: EventPage;
+        do {
+          page = await options.request('/api/flash-events?id=' + encodeURIComponent(task.id) + '&after=' + cursor + options.query(board));
+          if (!current()) return;
+          options.trace.startPage(!!page.truncated_before);
+          for (const event of page.events || []) {
+            if (stream && !options.view().task?.progress?.stream && event.event === 'progress') options.trace.rememberStream(event);
+            options.trace.append(event);
+          }
+          const next = page.next_after ?? cursor;
+          if (next <= cursor) break;
+          cursor = next;
+        } while (page.has_more);
+        const currentTask = options.view().task;
+        if (currentTask) options.trace.flush(currentTask, stream);
+        options.paint();
+      } catch (error) {
+        if (current()) options.trace.error(errorText(error));
+      }
+    }
+
+    async function restoreCachedCapabilities(task: Task, board: Board, sequence: number) {
+      try {
+        // Query cached capabilities without probing USB or replacing the saved write scope.
+        const result = await options.request<{capabilities?: object}>('/api/flash-capabilities?target_id=' + encodeURIComponent(board.target_id || '')
+          + (board.serial ? '&serial=' + encodeURIComponent(board.serial) : ''));
+        if (!matches(board, sequence, task.id) || options.view().hasCapabilities) return;
+        options.adoptCapabilities(result.capabilities || result, task);
+      } catch (error) {
+        if (matches(board, sequence, task.id))
+          options.status(options.translate('能力读取失败，请重新打开刷机面板：') + errorText(error), true);
+      }
+    }
+
+    function observe(task: Task, board: Board, sequence: number) {
+      if (!options.current(board, sequence) || !task?.id) return;
+      stopPolling();
+      if (task.kind === 'ram-boot') options.setFlow('ram');
+      else if (task.flash?.operation === 'stream' || options.streamPreparation(task)) options.setFlow('fast');
+      const view = options.view();
+      const prepared = options.preparedStream(task, board);
+      const request = task.request_id || task.flash?.request_id;
+      if (request) {
+        const original = 'write/' + request;
+        if (options.retainedTask(task) || prepared) options.operationReference(board, original);
+        else if (view.open && options.operationReference(board) === original) options.operationReference(board, null);
+      }
+      if (beforeWrite(task)) {
+        const redetect = !!(board.target_id && (options.streamPreparation(task) || options.fastPreparationBlocks(view.task)
+          || view.flow === 'normal' && task.flash?.operation === 'nor-workspace'));
+        options.resetCancelled(board, redetect);
+        return;
+      }
+      let restoring = !view.hasCapabilities && view.task?.id !== task.id && !!board.target_id;
+      if (restoreScope(task, board)) {
+        options.clearCapabilities();
+        restoring = true;
+      }
+      if (view.task && view.task.id !== task.id) resetTrace();
+      options.renderTask(task);
+      void loadEvents(board, sequence, task);
+      if (prepared) options.showPrepared(prepared);
+      options.offerReenter(task, board, sequence);
+      if (options.observeInventory(task, board, sequence)) return;
+      if (restoring) void restoreCachedCapabilities(task, board, sequence);
+      if (!active(task)) return;
+
+      const revision = pollRevision;
+      const current = () => revision === pollRevision && matches(board, sequence, task.id);
+      async function poll() {
+        if (!current()) return;
+        try {
+          const {task: receipt} = await options.request<{task?: Task}>('/api/task?id=' + encodeURIComponent(task.id) + options.query(board));
+          if (!current()) return;
+          if (receipt?.id !== task.id) throw new Error('任务响应与请求不匹配');
+          observe(receipt, board, sequence);
+        } catch (error) {
+          if (!current()) return;
+          options.status('任务查询失败：' + errorText(error));
+          if (![401, 403, 404].includes(statusCode(error))) pollTimer = setTimeout(poll, 2000);
+        }
+      }
+      pollTimer = setTimeout(poll, 1000);
+    }
+
+    async function findOriginal(board: Board, sequence: number, requestId: string) {
+      const current = () => options.current(board, sequence) && options.view().requestId === requestId;
+      try {
+        const result = await options.request<{tasks?: Task[]}>(options.taskQuery(board, 100));
+        if (!current()) return;
+        const task = result.tasks?.find(entry => entry.kind === 'flash' && (!requestId || entry.flash?.request_id === requestId));
+        if (task) {
+          options.adoptOriginal();
+          observe(task, board, sequence);
+        } else options.status('未找到原刷机任务；请在任务记录中核实，勿直接重新提交。');
+      } catch (error) { if (current()) options.status(errorText(error)); }
+      if (current()) options.paint();
+    }
+
+    async function release(binding: Binding, reason: string) {
+      const {board, task, sequence, busy} = options.view();
+      if (busy || !board || !task?.flash?.recovery_required || !binding.attemptId || binding.taskId !== task.id
+          || binding.attemptId !== task.flash.attempt_id || active(task)) return;
+      const current = () => matches(board, sequence, task.id) && options.view().task?.flash?.attempt_id === binding.attemptId;
+      options.busy(true);
+      options.paint();
+      options.status('正在核对并释放恢复占用…');
+      try {
+        let {task: receipt} = await options.request<{task?: Task}>('/api/flash-recovery',
+          {...options.scope(board), id:task.id, attempt_id:binding.attemptId, reason, confirm_stopped:true});
+        if (!current()) return;
+        if (!receipt) ({task: receipt} = await options.request<{task?: Task}>('/api/task?id=' + encodeURIComponent(task.id) + options.query(board)));
+        if (!current()) return;
+        if (receipt?.id !== task.id || receipt.flash?.recovery_required !== false
+            || receipt.flash.attempt_id && receipt.flash.attempt_id !== binding.attemptId)
+          throw new Error('恢复占用尚未确认释放，请重新查询原任务。');
+        observe(receipt, board, sequence);
+        options.status('已释放恢复占用；这不表示写入成功，原任务结果保持不变。');
+      } catch (error) { if (current()) options.status(errorText(error)); }
+      finally { if (options.current(board, sequence)) { options.busy(false); options.paint(); } }
+    }
+
+    async function skipVerification() {
+      const {board, sequence, task} = options.view();
+      if (!board || !task || !options.maySkip()) return;
+      const current = () => matches(board, sequence, task.id);
+      options.busy(true);
+      options.paint();
+      options.status('正在请求跳过剩余回读校验…');
+      try {
+        const {task: receipt} = await options.request<{task?: Task}>('/api/flash-selection',
+          {...options.scope(board), id:task.id, action:'skip-verification'});
+        if (!current()) return;
+        if (receipt?.id !== task.id) throw new Error('跳过请求结果未确认；将继续查询原任务。');
+        observe(receipt, board, sequence);
+      } catch (error) {
+        if (current()) options.status(hasResponse(error) ? errorText(error) : '跳过请求结果未确认；将继续查询原任务。', true);
+      } finally { if (options.current(board, sequence)) { options.busy(false); options.paint(); } }
+    }
+
+    async function cancel() {
+      const {board, sequence, preview, task} = options.view(), original = preview || task;
+      if (!original || !preview && !board) return;
+      const pending = {board, sequence, id:original.id};
+      pendingCancel = pending;
+      options.paint();
+      const current = () => matches(board, sequence, original.id, !!preview);
+      try {
+        const payload = !preview && board ? {...options.scope(board), id:original.id} : {id:original.id};
+        const {task: receipt} = await options.request<{task?: Task}>('/api/task-cancel', payload);
+        if (preview || !board || !current()) return;
+        if (receipt?.id !== original.id) throw new Error('取消结果未确认；将继续查询原任务。');
+        observe(receipt, board, sequence);
+      } catch (error) { if (current()) options.status(errorText(error)); }
+      finally {
+        if (pendingCancel === pending) {
+          pendingCancel = null;
+          if (current()) options.paint();
+        }
+      }
+    }
+
+    return {observe, stopPolling, resetTrace, findOriginal, release, skipVerification, cancel,
+      get cancelling() {
+        const view = options.view(), task = view.preview || view.task;
+        return !!pendingCancel && pendingCancel.id === task?.id && options.current(pendingCancel.board, pendingCancel.sequence);
+      }
+    };
+  }
+
+  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createTaskObservation});
+})(window);
