@@ -1461,19 +1461,7 @@ let chrome, ws;
   assert.equal(flashSubmissions.length,norSubmissions,'final confirmation continues the same task');
   // Deletion touches this fixture's in-memory artifact list only.
   await evaluate('document.querySelector("#fl-close").click()');flashRecords.splice(0);
-  await evaluate('document.querySelector("#b-fast-flash").click()');
-  for (let n=0;n<40 && !await evaluate('document.querySelector("#fl-device").options.length===3');n++) await delay(50);
-  await evaluate('const select=document.querySelector("#fl-device");select.value="fixture-usb-2";select.dispatchEvent(new Event("change"));');
-  const beforeLegacyClick = posts.filter(url=>url==='/api/flash-stream').length;
-  await evaluate('const src=document.querySelector("#fl-fast-url");src.value="https://images.example/os.tar.gz";src.dispatchEvent(new Event("input"));');
-  for (let n=0;n<40 && await evaluate('document.querySelector("#fl-fast-start").disabled');n++) await delay(50);
-  assert.equal(await evaluate('document.querySelector("#fl-fast-start").disabled'),false);
-  assert.equal(await evaluate('document.querySelector("#fl-fast-nor-field").getClientRects().length'),0);
-  assert.equal(await evaluate('document.querySelector("#fl-fast-checksum-field").getClientRects().length'),0);
-  await evaluate('document.querySelector("#fl-fast-url").value="https://images.example/os.zip";document.querySelector("#fl-fast-url").dispatchEvent(new Event("input"));document.querySelector("#fl-fast-start").click();');
-  assert.equal(await evaluate('document.querySelector("#fl-fast-start").disabled'),true);
-  assert.equal(posts.filter(url=>url==='/api/flash-stream').length,beforeLegacyClick);
-  await evaluate('document.querySelector("#fl-close").click()');
+  // The fast-source fixture supplies the legacy executor and its own USB attachment.
   // A separate fixture scenario replaces the backend tasks. Drop the old in-page observer too.
   await rpc('Page.reload',{ignoreCache:true});
   for(let n=0;n<50 && !await evaluate('document.querySelectorAll("#grid>.dev").length===5');n++)await delay(100);

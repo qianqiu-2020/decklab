@@ -11,12 +11,22 @@ $Files = @{
 # RELEASE_FILES
 }
 
+function Get-AssetSha256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
 function Get-CheckedAsset([string]$Role) {
     $entry = $Files[$Role]
     $path = Join-Path $PSScriptRoot $entry.Name
     $item = Get-Item -LiteralPath $path
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        $item.Length -ne $entry.Size -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.Sha256) {
+        $item.Length -ne $entry.Size -or (Get-AssetSha256 $path) -ne $entry.Sha256) {
         throw "Windows offline kit asset differs from the checked release: $($entry.Name)"
     }
     $path
@@ -87,7 +97,7 @@ switch ($Action) {
         if ((Get-Content -LiteralPath $versionFile -Raw).Trim() -ne $Version) {
             throw 'Use the DeckLab installation from the same version.'
         }
-        if ((Get-FileHash -LiteralPath $installation.FullName -Algorithm SHA256).Hash -ne $DeckLabExeSha256) {
+        if ((Get-AssetSha256 $installation.FullName) -ne $DeckLabExeSha256) {
             throw 'Installed decklab.exe differs from the complete setup verified for this kit. Install DeckLab from this kit first.'
         }
         $image = Get-CheckedAsset 'hermes'

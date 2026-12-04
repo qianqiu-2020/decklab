@@ -22,9 +22,9 @@ def run(*args, **kwargs):
 
 def checkout():
     commit = run('git', 'rev-parse', 'HEAD', capture_output=True, text=True).stdout.strip()
-    status = run('git', 'status', '--porcelain', '--untracked-files=no', capture_output=True, text=True)
+    status = run('git', 'status', '--porcelain', capture_output=True, text=True)
     if status.stdout:
-        raise ValueError('Commit tracked source changes before building a versioned installer.')
+        raise ValueError('Use a clean checkout to build a versioned installer.')
     return commit
 
 
@@ -137,5 +137,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError as error:
+        sys.exit(f'{Path(error.cmd[0]).name} failed with exit code {error.returncode}. See the build output.')
+    except (OSError, ValueError) as error:
         sys.exit(str(error))

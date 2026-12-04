@@ -276,7 +276,7 @@ jobs:
           for module in "${modules[@]}"; do
             case "$module" in
               test_console_visibility|test_sse|test_terminal_backend|test_terminal_geometry|test_terminal_state) terminal+=("$module") ;;
-              test_websocket_io) protocol+=("$module") ;;
+              test_websocket_io|test_ha_native) protocol+=("$module") ;;
               *) remaining+=("$module") ;;
             esac
           done
