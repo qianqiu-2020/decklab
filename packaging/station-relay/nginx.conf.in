@@ -30,6 +30,7 @@ http {
     server_name @PUBLIC_HOST@;
     ssl_client_certificate /ingress-ca/reader.crt;
     if ($host != @PUBLIC_HOST@) { return 421; }
+    @READER_INGRESS_LEAF_CHECK@
     location = /__station { return 404; }
     location ^~ /__station/ { return 404; }
     location / {
@@ -56,6 +57,7 @@ http {
     server_name @CONNECTOR_HOST@;
     ssl_client_certificate /ingress-ca/connector.crt;
     if ($host != @CONNECTOR_HOST@) { return 421; }
+    @CONNECTOR_INGRESS_LEAF_CHECK@
     location ~ "^/__station/(?:read-link|flow/[0-9a-f]{32})$" {
       if ($request_method != GET) { return 405; }
       if ($http_ssl_client_verify != SUCCESS) { return 403; }

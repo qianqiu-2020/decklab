@@ -17,9 +17,11 @@
 | `connector_ingress_identity` | 注册入口访问后端使用的独立客户端证书、密钥和后端 CA，键名同上。 |
 | `station_client_ca` | 注册入口验证工位证书的 `ca.crt`，按组织要求配置吊销信息。 |
 | `backend_tls_secret` | 工作负载前置 nginx 的 `tls.crt`、`tls.key`，SAN 包含 `backend_tls_name`。 |
-| `ingress_client_ca` | `reader.crt` 与 `connector.crt` 分别是两个 Ingress 客户端角色的独立信任根。每个角色只信任该工位对应的客户端身份。 |
+| `ingress_client_ca` | `reader.crt` 与 `connector.crt` 分别是两个 Ingress 客户端角色的信任根。未指定叶证书时，每个角色使用只签发其专用客户端身份的信任根。 |
 
 `station_leaf_sha256` 填工位客户端叶证书的 DER SHA-256。注册和数据通道都校验该值。换证时必须同时更新该指纹，重新建立出站连接。Ingress 验证工位证书后把叶证书传到连接器监听，该监听要求对应 Ingress 的客户端证书，并从受信头重建身份。浏览器监听只转发应用需要的头。后端两个 TLS 端口应只向入口控制器开放。Pod 自身按角色校验证书。
+
+组织 PKI 为两个角色使用同一个 CA 时，可以在 overlay 同时设置 `reader_ingress_leaf` 和 `connector_ingress_leaf`。每项填入对应 `tls.crt` 中的单张公开客户端叶证书 PEM 文本。两个角色使用各自的证书，前置 Nginx 在通过 CA 校验后还核对该端口的确切客户端叶证书。任一角色换证时，同步更新对应的公开叶证书并重新加载工作负载配置。
 
 ## 准备和验收
 

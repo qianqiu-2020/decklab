@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Render the two authenticated ingress-nginx routes for one outbound workstation."""
 import argparse
+from base64 import b64decode
 import json
 from pathlib import Path
 import re
+import ssl
+from urllib.parse import quote
 
 if __package__:
     from .render_station_ingress import hostname, label, subdomain
@@ -15,14 +18,32 @@ IMAGE = re.compile(r'[a-z0-9][a-z0-9.:-]*/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{
 ANNOTATION = 'nginx.ingress.kubernetes.io/'
 SECRETS = ('entry_tls_secret', 'reader_ingress_identity', 'connector_ingress_identity',
            'station_client_ca', 'backend_tls_secret', 'ingress_client_ca')
+INGRESS_LEAVES = ('reader_ingress_leaf', 'connector_ingress_leaf')
+
+
+def ingress_leaf(value):
+    lines = value.strip().splitlines()
+    if len(lines) < 3 or lines[0] != '-----BEGIN CERTIFICATE-----' or lines[-1] != '-----END CERTIFICATE-----':
+        raise ValueError('Supply one public ingress leaf certificate per role')
+    try:
+        der = b64decode(''.join(lines[1:-1]), validate=True)
+    except ValueError:
+        raise ValueError('Invalid ingress leaf certificate PEM') from None
+    if not der.startswith(b'\x30'):
+        raise ValueError('Invalid ingress leaf certificate DER')
+    # Compare exactly what Nginx derives from the TLS peer, including canonical PEM wrapping.
+    escaped = quote(ssl.DER_cert_to_PEM_cert(der), safe='')
+    if len(escaped) > 3500:
+        raise ValueError('Ingress leaf certificate is too long for the Nginx directive')
+    return escaped
 
 
 def validate(data):
     keys = {'namespace', 'name', 'ingress_class', 'public_host', 'connector_host',
             'backend_tls_name', 'relay_image', 'nginx_image', 'station_leaf_sha256', *SECRETS}
-    if (not isinstance(data, dict) or not keys <= data.keys() <= keys | {'node_arch'}
+    if (not isinstance(data, dict) or not keys <= data.keys() <= keys | {'node_arch', *INGRESS_LEAVES}
             or not all(isinstance(v, str) for v in data.values())):
-        raise ValueError('Supply the string settings from overlay.example.json, with optional node_arch')
+        raise ValueError('Supply the string settings from overlay.example.json and any documented optional settings')
     if 'node_arch' in data:
         label(data['node_arch'])
     for key in ('namespace', 'name'):
@@ -46,6 +67,10 @@ def validate(data):
             raise ValueError(f'{key} must reference an approved registry image by sha256 digest')
     if not re.fullmatch('[0-9a-fA-F]{64}', data['station_leaf_sha256']):
         raise ValueError('Supply the SHA-256 of the enrolled station client certificate (DER)')
+    leaves = {key: ingress_leaf(data[key]) for key in INGRESS_LEAVES if key in data}
+    if leaves and len(set(leaves.values())) != 2:
+        raise ValueError('Supply two distinct ingress leaf certificates together')
+    return leaves
 
 
 def ingress_config(data, role):
@@ -82,11 +107,14 @@ def ingress_config(data, role):
 
 
 def render(data):
-    validate(data)
+    leaves = validate(data)
     namespace, name = data['namespace'], data['name']
     labels = {'app.kubernetes.io/name': 'decklab-station-relay', 'app.kubernetes.io/instance': name}
     conf = (ASSETS / 'nginx.conf.in').read_text(encoding='utf-8')
     conf = conf.replace('@PUBLIC_HOST@', data['public_host']).replace('@CONNECTOR_HOST@', data['connector_host'])
+    for key in INGRESS_LEAVES:
+        check = f'    if ($ssl_client_escaped_cert != "{leaves[key]}") {{ return 403; }}\n' if key in leaves else ''
+        conf = conf.replace(f'    @{key.upper()}_CHECK@\n', check)
 
     def object_(api, kind, suffix, **fields):
         return {'apiVersion': api, 'kind': kind, 'metadata': {

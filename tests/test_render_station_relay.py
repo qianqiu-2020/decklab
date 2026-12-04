@@ -1,6 +1,9 @@
 import argparse
 import json
+from pathlib import Path
+import ssl
 import unittest
+from urllib.parse import quote
 
 from tools import render_station_relay as relay
 
@@ -81,6 +84,29 @@ class StationRelayManifestTests(unittest.TestCase):
         self.assertIn('proxy_pass_request_headers off;', enroll)
         self.assertIn('proxy_set_header X-DeckLab-Connector-Cert $http_ssl_client_cert;', enroll)
         self.assertIn('location / { return 404; }', enroll)
+        self.assertNotIn('$ssl_client_escaped_cert', conf)
+
+    def test_both_role_leaves_are_pinned_to_their_tls_listener(self):
+        reader_cert = (Path(__file__).parent / 'fixtures/backend-tls/certificate.pem').read_text(encoding='ascii')
+        der = ssl.PEM_cert_to_DER_cert(reader_cert)
+        # Only the rendered comparison is exercised here. Nginx verifies the actual signature.
+        connector_cert = ssl.DER_cert_to_PEM_cert(der[:-1] + bytes([der[-1] ^ 1]))
+        items = relay.render(dict(self.overlay, reader_ingress_leaf=reader_cert,
+                                  connector_ingress_leaf=connector_cert))['items']
+        reader, connector = items[0]['data']['nginx.conf'].split('listen 8446 ssl;')
+        for config, valid, wrong in ((reader, reader_cert, connector_cert), (connector, connector_cert, reader_cert)):
+            canonical = ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(valid))
+            self.assertIn(f'if ($ssl_client_escaped_cert != "{quote(canonical, safe="")}") {{ return 403; }}', config)
+            self.assertNotIn(quote(wrong, safe=''), config)
+
+    def test_rejects_partial_duplicate_chain_and_invalid_role_certificate_inputs(self):
+        certificate = (Path(__file__).parent / 'fixtures/backend-tls/certificate.pem').read_text(encoding='ascii')
+        for options in (dict(reader_ingress_leaf=certificate),
+                        dict(reader_ingress_leaf=certificate, connector_ingress_leaf='\n' + certificate),
+                        dict(reader_ingress_leaf=certificate, connector_ingress_leaf=certificate * 2),
+                        dict(reader_ingress_leaf=certificate, connector_ingress_leaf='not a certificate')):
+            with self.subTest(options=tuple(options)), self.assertRaises(ValueError):
+                relay.render(dict(self.overlay, **options))
 
 
 if __name__ == '__main__':
