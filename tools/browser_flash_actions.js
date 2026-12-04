@@ -270,9 +270,33 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.deepEqual([layout.builtin_layout_from,layout.builtin_layout_sha256,layout.target_generation],
     [stream.id,bianbu,'attachment-3']);
   assert.equal(Object.hasOwn(layout,'url'),false);
+
+  await click('fl-close');
+  mock.tasks.clear();
+  const preparedPlan = {id:'checked-original',ready:true,target_id:'usb-2',target_generation:'unrelated-attachment',
+    layout_digest:'layout-after-prepare',writes:[{storage:'emmc',partition:'rootfs',size:1048576}]};
+  const evidenceTask = {id:'recover-prepared',kind:'flash',state:'running',progress:{phase:'awaiting-selection'},
+    flash_targets:[{target_id:'usb-2',generation:'attachment-2'}],flash:{operation:'flash',target_id:'usb-2',
+      target_generation:'attachment-2',write_result:'not-started',confirmation_mode:'full',prepared_plan:preparedPlan,
+      inspection:{layout_digest:'layout-after-prepare',storages:[storage]}}};
+  mock.tasks.set(evidenceTask.id,evidenceTask);
+  await click('b-flash-discover');
+  await wait(el('fl-device')+'.options.length===3 && !'+el('fl-device')+'.disabled','enumerate attachments for original task');
+  await change('fl-device','usb-2');
+  await wait(el('fl-task-id')+'.textContent.includes("recover-prepared")','original preparing task restored');
+  await stage('normal','setup');
+  assert.match(await evaluate(el('fl-select')+'.textContent'),/预览固件写入与擦除范围/);
+  assert.doesNotMatch(await evaluate(el('fl-preview')+'.textContent'),/rootfs/);
+  await capture('09-unrelated-prepared-receipt');
+  evidenceTask.flash.prepared_plan={...preparedPlan,target_generation:'attachment-2'};
+  await stage('normal','review');
+  assert.match(await evaluate(el('fl-select')+'.textContent'),/确认固件范围并刷写/);
+  assert.match(await evaluate(el('fl-preview')+'.textContent'),/rootfs/);
+  assert.equal(hits('/api/flash-selection').length,1,'restoring a reviewed plan does not issue any write');
+  await capture('10-matching-prepared-receipt');
   assert.deepEqual(posts,[],'unexpected POST outside the allowed flash fixtures');
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser:(await rpc('Browser.getVersion')).product,
-    shots,requests:mock.requests,extraPosts:posts},null,2)+'\n');
+    shots,requests:mock.requests,extraPosts:posts,preparedAttachmentChecked:true},null,2)+'\n');
   console.log('Normal, URL and RAM actions, approval boundaries and stale results passed.');
 }
 module.exports={fixture,run};

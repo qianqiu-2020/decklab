@@ -1603,6 +1603,15 @@ test('current run shows writes in order and keeps bulk probes in the collapsed p
   assert.match(h.get('fl-event-status').textContent, /执行记录已复制/);
 });
 
+test('a NOR-specific phase preserves an uncertain final write receipt and diagnostic', async () => {
+  const h=harness();
+  h.api.open(board,{id:'uncertain-nor',kind:'flash',state:'failed',
+    error:'NOT CONFIRMED （诊断 010101010101）: protocol-failed', progress:{phase:'writing-nor',partition:'uboot'},
+    flash:{operation:'stream',write_result:'not-started'},result:{write_result:{status:'partial-or-unknown'}}});
+  h.take('/api/flash-capabilities').resolve(capabilities);await drain();
+  assert.match(h.get('fl-task-status').textContent,/NOR 分区写入未确认.*uboot.*010101010101/);
+});
+
 test('EC and NOR use timed steps without feeding firmware speed into the system-disk ETA', async () => {
   const mib=1024**2, diskSize=12*1024*mib, total=diskSize+3*mib+512;
   let now=1795662000000;
@@ -2330,6 +2339,29 @@ test('BootROM full preview prepares the board and exposes its checked plan for o
   h.get('fl-select').click(); const commit = h.take('/api/flash-selection');
   assert.equal(commit.payload.id, current.id); assert.equal(commit.payload.plan_id, 'nor-checked');
   assert.ok(commit.payload.request_id); assert.equal(commit.payload.preview, undefined);
+});
+
+test('a recovered prepared plan only reaches review when it is ready and matches the original attachment and layout', async () => {
+  const target = {target_id:'recover-bootrom',target_generation:'recover-attachment'};
+  const valid = {id:'prepared-previous',ready:true,layout_digest:'live-layout',target_id:target.target_id,
+    target_generation:target.target_generation,writes:[{storage:'active',partition:'fsbl',size:456}],
+    erase_ranges:[{storage:'active',offset:0,size:8388608}]};
+  for (const mismatch of [{ready:false}, {requires_prepare:true}, {target_generation:'unrelated-attachment'},
+    {layout_digest:'old-layout'}, {target_id:'different-target'}, {writes:[]}]) {
+    const h = harness();
+    const task = {id:'recovered-prepared-task',kind:'flash',state:'running',progress:{phase:'awaiting-selection'},
+      flash:{confirmation_mode:'full',write_result:'not-started',prepared_plan:{...valid,...mismatch},
+        inspection:{layout_digest:'live-layout',storages:[]}}};
+    h.api.open(target,task); await drain();
+    assert.equal(h.get('flash-dialog').dataset.stage,'setup');
+    assert.doesNotMatch(h.get('fl-preview').textContent,/擦除风险范围|fsbl/);
+    assert.match(h.get('fl-select').textContent,/预览固件写入与擦除范围/);
+    h.get('fl-select').click();
+    const preview=h.take('/api/flash-selection');
+    assert.equal(preview.payload.preview,true);
+    assert.equal(preview.payload.plan_id,undefined);
+    assert.equal(preview.payload.id,task.id);
+  }
 });
 
 test('BootROM preparation cannot acquire a hidden storage-write scope', async () => {
@@ -3428,6 +3460,20 @@ test('a new ZIP can request the published archive checksum and offers ordinary f
     flash:{operation:'stream',source_url:url,write_result:'not-started'}}}); await drain();
   assert.equal(h.get('fl-stream-use-normal').hidden, false);
   assert.equal(h.get('fl-stream-use-builtin').hidden, true);
+});
+
+test('a completed or uncertain stream write receipt suppresses redo offers from an older failure snapshot', async () => {
+  for (const write_result of ['completed','partial-or-unknown',{status:'unknown-or-partial'}]) {
+    const h=harness();
+    const failed={id:'stream-result',kind:'flash',state:'failed',error:'分区表后置: stream-layout-builtin-available',
+      result:{write_result},flash:{operation:'stream',write_result:'not-started',source_url:'https://images.example/os.tar.gz',
+        target_id:scopedUSB.target_id,target_generation:scopedUSB.target_generation,
+        builtin_layout:{system_disk:'nvme:0',choices:[{name:'Debian.tar.gz',family:'debian',archive_sha256:'a'.repeat(64)}]}}};
+    h.api.open(scopedUSB,failed,null,'fast');await drain();
+    assert.equal(h.get('fl-stream-use-normal').hidden,true);
+    assert.equal(h.get('fl-stream-use-builtin').hidden,true);
+    assert.doesNotMatch(h.get('fl-execution-title').textContent,/等待确认分区表/);
+  }
 });
 
 test('built-in layout selection offers the filename match, accepts manual choice and waits for disk confirmation', async () => {

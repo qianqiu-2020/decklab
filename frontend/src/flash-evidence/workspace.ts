@@ -36,7 +36,7 @@ interface FlashRecoveryBinding {taskId: string; attemptId?: string}
   function workspacePhase(v: View) {
     const {task, active, selecting} = v, flash = task?.flash;
     const notStarted = !flash?.write_result || flash.write_result === 'not-started';
-    const reviewing = !v.otherPreparation && (v.hasSelectionPlan || (selecting && v.fullConfirmation && flash?.prepared_plan) || v.plan);
+    const reviewing = !v.otherPreparation && (v.hasSelectionPlan || v.plan);
     const preparingReview = !!(active && task && !selecting && task.id !== v.confirmedTaskId && !flash?.selection_request
       && notStarted && (task.id === v.preparingReviewId || flash?.plan?.requires_prepare && flash.plan.confirm_after_prepare));
     const reading = !!(active && !selecting && (v.storageRead || task?.kind === 'nor-backup')

@@ -718,6 +718,7 @@
         '识别板上存储介质时失去原 USB 刷机连接。': 'The original USB flashing connection was lost while identifying board storage.',
         '读取系统盘版本信息时失去原 USB 刷机连接。': 'The original USB flashing connection was lost while reading system disk version information.',
         '写入系统盘分区表时失去原 USB 刷机连接。': 'The original USB flashing connection was lost while writing the system disk partition table.',
+        '写入 NOR 时失去原 USB 刷机连接。': 'The original USB flashing connection was lost while writing NOR.',
         '刷写时失去原 USB 刷机连接。': 'The original USB flashing connection was lost while writing.',
         '回读校验时失去原 USB 刷机连接。': 'The original USB flashing connection was lost during readback verification.',
         '回读 NOR 时失去原 USB 刷机连接。': 'The original USB flashing connection was lost during NOR readback.',

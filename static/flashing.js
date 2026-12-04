@@ -303,6 +303,34 @@
       },
       chooseLayout:showDownloadDialog
     });
+    var taskPresentation = global.DeckLabFlashEvidence.createTaskPresentation({
+      byId:$, status:status, notice:notices.task, format:format, translate:translate, paint:updateControls,
+      view:function () {
+        return {board:board, task:task, flow:flow, hasCapabilities:!!capabilities, extendedStream:extendedStream(),
+          workspace:!!workspaceSelection(), inspection:inspection, selectionPlan:selectionPlan, confirmedTaskId:confirmedTaskId,
+          backupKey:renderedBackup, busy:busy, plan:plan, previewTask:previewTask, previewRequestId:previewRequestId,
+          previewProgress:previewProgress, loaderSpeed:loaderLinkSpeed, configuration:capabilities?.flash_configuration};
+      },
+      adoptTask:function (current) { task = current; },
+      applyTaskOptions:function (current) {
+        var original = taskWriteOptions(current);
+        imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
+      },
+      clearPreviewProgress:function () { previewProgress = null; },
+      configuration:function (value) { capabilities.flash_configuration = value; },
+      rememberBackupKey:function (key) { renderedBackup = key; },
+      awaitingSelection:awaitingSelection, expiredSelection:selectionExpired, missingTarget:missingFlashTarget,
+      fastPreparationBlocks:fastPreparationBlocks, streamPreparation:streamPreparation,
+      storageRead:storage.isStorageRead, validURL:fastSource.validURL, packageSource:packageSource,
+      readout:{backups:renderBackups, system:renderSystemInventory, storages:renderStorages, partitions:renderPartitions},
+      review:{
+        setInspection:function (value, candidates) { inspection = value; payloadCandidates = candidates; },
+        clear:function () { selectionRequestId = ''; selectionPlan = null; review.reset(); },
+        accept:function (value) { selectionPlan = value; renderPlan(value); }
+      },
+      progress:progressView, showTask:function (current, layout, blocked) { return evidence.showTask(current, layout, blocked); },
+      restorePreparation:fastSource.restorePreparation
+    });
     var taskObservation = global.DeckLabFlashEvidence.createTaskObservation({
       view:function () { return {board:board, task:task, preview:previewTask, sequence:sequence, busy:busy,
         flow:flow, open:$('flash-dialog').open, hasCapabilities:!!capabilities, requestId:requestId}; },
@@ -379,7 +407,8 @@
       streamLayoutFallback:function () { return !!streamLayoutFallback(); },
       streamMediaMismatch:function () { return !!streamMediaMismatch(); },
       canUseStreamBuiltinLayout:function () { return !!canUseStreamBuiltinLayout(); },
-      canReenter:function () { return !!canReenter(); }
+      canReenter:function () { return !!canReenter(); },
+      failedBeforeWriting:failedBeforeWriting
     });
     var board = null, capabilities = null, artifacts = [], plan = null, task = null;
     var flow = 'normal';
@@ -605,10 +634,6 @@
       }
       return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     }
-    function text(tag, value, parent) {
-      var node = document.createElement(tag); node.textContent = value;
-      if (parent) parent.appendChild(node); return node;
-    }
     function selectPayloadMode(artifact) {
       if (artifact && /\.(itb|ext[234]|f2fs|squashfs|ubifs|dtb)$/i.test(artifact.name || '')
           && !(task && ['queued', 'running'].includes(task.state))) {
@@ -674,7 +699,7 @@
     function fullConfirmation() { return workspaceControls.fullConfirmation(task); }
     function systemPlan(value) { return workspaceControls.systemPlan(value); }
     function selectionExpired(current) { return workspaceControls.selectionExpired(current); }
-    function failedBeforeWriting(current) { return workspaceControls.failedBeforeWriting(current); }
+    function failedBeforeWriting(current) { return global.DeckLabFlashEvidence.failedBeforeWriting(current); }
     function preparationPending() { return workspaceControls.preparationPending(capabilities); }
     function taskWriteOptions(current) {
       var details = current.flash || {};
@@ -719,15 +744,7 @@
     }
     function renderReplacementInfo(value) { partitions.showPreview(value); }
     function setProgress(phase, done, total, active, report) {
-      var title = task?.flash?.native_priority === 'native-boot-priority-v1' ? '修改板上启动介质'
-        : previewProgress || previewRequestId ? '预览写入范围'
-        : storage.isStorageRead(task) || task && task.kind === 'nor-backup' && phase !== 'writing' && !/^verifying/.test(phase || '') && phase !== 'resetting'
-          ? '读取设备存储' : flow === 'ram' ? '内存启动' : flow === 'fast' ? 'URL 极速刷机' : '刷写与校验';
-      var calculating = previewTask ? ['queued','running'].includes(previewTask.state) && !plan
-        : !!previewRequestId && busy && !plan || !!(workspaceSelection() && previewProgress && previewProgress.active && !selectionPlan);
-      progressView.setPhase(title, phase, done, total, active, report, task,
-        {link:loaderLinkSpeed ?? board?.usb_link_speed, configuration:capabilities?.flash_configuration},
-        {calculating:calculating, model:previewProgress});
+      taskPresentation.setProgress(phase, done, total, active, report);
     }
     function paintPartitionRows() { partitions.paint(); }
     function clearPartitions() { partitions.clear(); }
@@ -939,120 +956,13 @@
       }
       finally { if (same(selected, seq)) { busy = false; previewTask = null; updateControls(); } }
     }
-    function renderTask(current) {
-      if (!task || task.id !== current.id || task.state !== current.state
-          || (task.progress || {}).phase !== (current.progress || {}).phase) status('');
-      if (task && task.id !== current.id) { packageSource.clear(); }
-      if ((!task || task.id !== current.id) && capabilities) {
-        var original = taskWriteOptions(current);
-        imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
-      }
-      task = current; $('flash-dialog').dataset.taskState = current.state;
-      if (packageSource.checkTaskScope()) {
-        inspection = null; selectionRequestId = ''; selectionPlan = null;
-        review.reset();
-      }
-      var result = current.result || {}, details = current.flash || {};
-      var p = streamPreparation(current) ? details.preview_progress || current.progress || {} : current.progress || {};
-      if (details.operation === 'calibrate' && current.state === 'completed' && details.configuration && capabilities)
-        capabilities.flash_configuration = details.configuration;
-      if (!awaitingSelection(current)) previewProgress = null;
-      renderBackups(); renderSystemInventory();
-      if (workspaceSelection() && details.storage_inventory) renderStorages();
-      if (packageSource.taskInspection(details.write_inspection, details.plan)) {
-        inspection = packageSource.inspection; payloadCandidates = details.payload_candidates || []; renderPartitions();
-      }
-      var backupSignature = [details.nor_before && details.nor_before.artifact && details.nor_before.artifact.id,
-        details.nor_after && details.nor_after.artifact && details.nor_after.artifact.id].join('/');
-      if (renderedBackup !== backupSignature) {
-        renderedBackup = backupSignature; renderPartitions();
-      }
-      if (!packageSource.inspection && awaitingSelection(current) && details.inspection && details.inspection !== inspection) {
-        var changed = !inspection || (inspection.layout_digest || '') !== (details.inspection.layout_digest || '');
-        inspection = details.inspection;
-        payloadCandidates = Array.isArray(details.payload_candidates) ? details.payload_candidates : [];
-        if (changed) { selectionRequestId = ''; selectionPlan = null; renderPartitions(); renderStorages(); }
-      }
-      if (current.state === 'running' && awaitingSelection(current) && !details.selection_request && current.id !== confirmedTaskId
-          && fullConfirmation() && details.prepared_plan && !selectionPlan) {
-        var checked = details.prepared_plan;
-        if (checked.ready === true && (checked.id || checked.plan_id) && (checked.writes || []).length
-            && inspection && inspection.layout_digest && (!checked.verify || checked.verify === $('fl-verify').value)
-            && !!checked.reset_after === $('fl-reset-after').checked) selectionPlan = checked;
-        renderPlan(checked);
-      }
-      if (details.operation === 'stream') progressView.rememberStream(p);
-      if (!progressView.showStream(current))
-        setProgress(p.phase, p.done, p.total, ['queued', 'running'].includes(current.state), p);
-      var showingResult = evidence.showTask(current, canUseStreamBuiltinLayout(), fastPreparationBlocks(current));
-      if (showingResult && !awaitingSelection(current)) progressView.showExecution(true);
-      var remaining = Math.max(0, Math.ceil((details.selection_deadline || 0) - Date.now() / 1000));
-      notices.task(selectionExpired(current) ? translate(details.recovery_required ? '确认已超时。请先处理恢复占用。' : '确认已超时，本次未开始写入。请重新检测设备。') : taskError(current) || (current.cancel_requested
-        ? streamPreparation(current) ? '已请求取消准备，等待执行器停止。' : '已请求取消；等待执行器确认停止，可能已部分写入。'
-        : fastPreparationBlocks(current)
-          ? '这块板正在等待普通刷机确认。点「结束准备」释放板卡后，即可继续 URL 极速刷机。'
-        : awaitingSelection(current) && details.selection_deadline
-          ? translate('确认剩余') + ' · ' + Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0')
-          : board && board.observingTask && !['queued', 'running'].includes(current.state)
-            ? '新刷写请先重新检测设备。' : ''));
-      updateControls();
-      packageSource.inspectIfNeeded();
-    }
+    function renderTask(current) { taskPresentation.renderTask(current); }
     function missingFlashTarget(current) { return workspaceControls.missingFlashTarget(current); }
-    function taskError(current) {
-      var error = current.error || '', progress = current.progress || {};
-      var flash = current.flash || {}, written = current.result?.write_result || flash.write_result;
-      var diagnostic = error.match(/（诊断 [a-f0-9]+）/);
-      if (missingFlashTarget(current)) {
-        var stage = {
-          'reading-nor': '读取 NOR 时失去原 USB 刷机连接。',
-          'reading-system-layout': '识别板上存储介质时失去原 USB 刷机连接。',
-          'reading-system-metadata': '读取系统盘版本信息时失去原 USB 刷机连接。',
-          'writing-gpt': '写入系统盘分区表时失去原 USB 刷机连接。',
-          'writing': '刷写时失去原 USB 刷机连接。',
-          'verifying': '回读校验时失去原 USB 刷机连接。',
-          'verifying-nor': '回读 NOR 时失去原 USB 刷机连接。',
-          'verifying-system': '回读系统盘时失去原 USB 刷机连接。'
-        }[progress.phase] || '找不到本次操作绑定的 USB 刷机设备。';
-        var messages = [translate(stage)];
-        var backupSize = flash.nor_before?.artifact?.size;
-        if (written === 'not-started' && Number.isSafeInteger(backupSize) && backupSize > 0)
-          messages.push(translate('已读完 NOR') + '（' + format(backupSize) + '）。');
-        if (written === 'not-started') messages.push(translate('本次未写盘。'));
-        else if (written === 'completed') messages.push(translate('写入已完成，请重新连接后核对校验或启动结果。'));
-        else messages.push(translate('写入结果需要核对，请查看原任务后再操作。'));
-        if (flash.recovery_required) messages.push(translate('请先处理恢复占用。'));
-        else if (failedBeforeWriting(current)) messages.push(translate('请检查刷机 USB 连接，然后点击「重新检测设备」。'));
-        if (diagnostic) messages.push(diagnostic[0]);
-        return messages.join(' ');
-      }
-      if (progress.phase === 'writing' && progress.component === 'Firmware' && progress.partition
-          && written === 'unknown' && error.endsWith(': protocol-failed')) {
-        return translate('NOR 分区写入未确认，请先回读核对。') + ' · ' + progress.partition + (diagnostic ? ' ' + diagnostic[0] : '');
-      }
-      return error;
-    }
-    function streamLayoutFallback() {
-      return flow === 'fast' && failedBeforeWriting(task)
-        && task.flash.operation === 'stream' && fastSource.validURL(task.flash.source_url || '')
-        && /: (?:stream-layout-order|stream-layout-builtin-available|stream-range-unsupported|archive-checksum-unavailable|image-invalid)$/.test(task.error || '');
-    }
-    function streamMediaMismatch() {
-      return flow === 'fast' && failedBeforeWriting(task) && task.flash.operation === 'stream'
-        && /: stream-layout-media-mismatch$/.test(task.error || '');
-    }
-    function canUseStreamBuiltinLayout() {
-      return flow === 'fast' && extendedStream() && hasBuiltinLayoutOffer(task)
-        && !!board?.target_id && board.target_id === task.flash.target_id
-        && (board.target_generation || board.generation) === task.flash.target_generation;
-    }
-    function hasBuiltinLayoutOffer(current) {
-      return failedBeforeWriting(current) && current.flash.operation === 'stream'
-        && /: stream-layout-builtin-available$/.test(current.error || '')
-        && !!current.flash.builtin_layout?.choices?.length
-        && fastSource.validURL(current.flash.source_url || '')
-        && !new URL(current.flash.source_url).pathname.toLowerCase().endsWith('.zip');
-    }
+    function taskError(current) { return taskPresentation.taskError(current); }
+    function streamLayoutFallback() { return taskPresentation.streamLayoutFallback(); }
+    function streamMediaMismatch() { return taskPresentation.streamMediaMismatch(); }
+    function canUseStreamBuiltinLayout() { return taskPresentation.canUseStreamBuiltinLayout(); }
+    function hasBuiltinLayoutOffer(current) { return taskPresentation.hasBuiltinLayoutOffer(current); }
     function resetEventDisplay() {
       fastFirmwareTables.clear();
       loaderLinkSpeed = null;
@@ -1082,24 +992,7 @@
       resetDiscovery();
       status('任务已取消，尚未写盘。可重新选择镜像。');
     }
-    function showPreparedStream(prepared) {
-      fastSource.restorePreparation(prepared);
-      $('fl-reset-after').checked = prepared.reset_after === true;
-      var disk = $('fl-fast-storage');
-      if (prepared.media.includes('system') && !Array.from(disk.options || disk.children).some(function (item) {
-        return item.value === prepared.system_storage;
-      })) text('option', prepared.system_storage, disk).value = prepared.system_storage;
-      disk.value = prepared.system_storage;
-      var media = [];
-      if (prepared.media.includes('system')) media.push(translate('目标系统盘') + ' · ' +
-        (prepared.system_storage === 'auto' ? translate('自动选择唯一可用系统盘') : prepared.system_storage));
-      if (prepared.media.includes('nor')) media.push(translate('NOR 启动固件'));
-      status(translate('刷机环境已就绪。请核对镜像和写入介质，再确认覆盖。') + '\n' + media.join(' · ')
-        + '\n' + translate('如需更换镜像或介质，请重新进入下载模式后再准备。'));
-      notices.task('');
-      progressView.showExecution(false);
-      updateControls();
-    }
+    function showPreparedStream(prepared) { taskPresentation.showPreparedStream(prepared); }
     function observe(current, selected, seq) { taskObservation.observe(current, selected, seq); }
     function adoptNormalInventory(target, generation, refreshedCapabilities, current, inventory) {
       Object.assign(board, target, {target_generation:generation, observingTask:false,

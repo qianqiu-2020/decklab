@@ -78,6 +78,7 @@
     streamMediaMismatch(): boolean;
     canUseStreamBuiltinLayout(): boolean;
     canReenter(): boolean;
+    failedBeforeWriting(task: Task | null): boolean;
   }
 
   const activeTask = (task?: Task | null) => task?.state === 'queued' || task?.state === 'running';
@@ -87,7 +88,6 @@
   const fastPreparationBlocks = (flow: FlashWorkspaceFlow, task?: Task | null) => flow === 'fast' && task?.state === 'running'
     && awaitingSelection(task) && task.flash?.operation !== 'stream' && task.flash?.write_result === 'not-started' && !task.flash.selection_request;
   const selectionExpired = (task?: Task | null) => task?.state === 'failed' && task.error === 'flash partition selection timed out; storage was not written';
-  const failedBeforeWriting = (task?: Task | null) => task?.state === 'failed' && task.flash?.write_result === 'not-started' && !task.flash.recovery_required;
   const missingFlashTarget = (task: Task) => (task.error || '').endsWith(': target-not-found');
   // Supported BootROM targets may still need an image-provided loader before reading the live layout.
   const preparationPending = (capabilities?: Capabilities | null) => capabilities?.can_prepare_from_image === true || capabilities?.preparable === true;
@@ -229,7 +229,7 @@
         fullConfirmation:confirmFull, otherPreparation:fastPreparationBlocks(flow, task), expired:selectionExpired(task),
         confirmedTaskId:state.confirmedTaskId, preparingReviewId:state.preparingReviewId, storageRead:storage.isStorageRead(task),
         busy, uploading:transfer.active, preparingBoard, submissionUnknown, cancelPending:options.cancellingTask(),
-        retryBeforeWriting:failedBeforeWriting(task), mediaMismatch:options.streamMediaMismatch(), reenter:options.canReenter(),
+        retryBeforeWriting:options.failedBeforeWriting(task), mediaMismatch:options.streamMediaMismatch(), reenter:options.canReenter(),
         fallback:options.streamLayoutFallback(), builtinLayout:options.canUseStreamBuiltinLayout(),
         fastReady:(fast || canResolve) && fastSource.ready && (!fastSource.system || !!options.fastDisk()),
         fastPrepare:capabilities?.stream_prepare_only === true && !task, fastPrepared:options.preparedStream(task, board),
@@ -247,7 +247,7 @@
     }
 
     return {update, imageReady, needsWorkspaceDisk, diskSelectionMessage, awaitingSelection, fastPreparationBlocks, fullConfirmation, workspaceSelection,
-      failedBeforeWriting, selectionExpired, missingFlashTarget, norContext, preparationPending, systemPlan};
+      selectionExpired, missingFlashTarget, norContext, preparationPending, systemPlan};
   }
 
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createWorkspaceControls});
