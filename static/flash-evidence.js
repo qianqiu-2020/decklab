@@ -5454,7 +5454,88 @@
         }
         return { select, choose, loadOpened, capabilityReason };
     }
-    Object.assign(browser.DeckLabFlashEvidence, { createTargetEntry });
+    function createConnectedTarget(options) {
+        const { image, firmware, targets, status } = options;
+        function hasAttachment(view = options.view()) {
+            return !!view.board?.target_id && view.board.present !== false && !!view.capabilities;
+        }
+        function renderTarget() {
+            const view = options.view();
+            const { board, page, capabilities, loaderSpeed, busy, preparing, uncertain, task } = view;
+            const pending = busy || preparing || uncertain;
+            options.picker({ board, pageBoard: page, discovered: targets.targets, manual: targets.manual,
+                linked: hasAttachment(view), chip: capabilities?.chip, loaderSpeed, ram: view.flow === 'ram', busy, preparing,
+                locked: pending || active(task) || view.transferring,
+                canDiscover: !!board?.target_id && capabilities?.supported === false && !options.preparationPending(),
+                offerBinding: !!page?.connection_id && !view.wired && !!options.canBind?.(), bindLocked: pending || !!task });
+        }
+        function showAttachment(board) {
+            if (board.target_id)
+                targets.update(board.target_id, { chip: board.chip, mode: board.mode, usb_link_speed: board.usb_link_speed });
+            renderTarget();
+            options.restoreFastDisks(board);
+        }
+        function renderCapabilities(capabilities) {
+            const { board, sequence, flow } = options.view(), { verify, reset_after } = options.writeOptions;
+            const { chip } = capabilities;
+            if (board && chip && /^(k1|k3)$/i.test(chip))
+                board.chip = chip;
+            options.renderSystem();
+            image.applyWrite(verify, capabilities.reset_after_supported === true && reset_after);
+            const saved = options.savedImage(), artifacts = (capabilities.artifacts || []).slice();
+            options.setArtifacts(artifacts);
+            image.setArtifacts(artifacts, saved?.id);
+            options.showFirmware(saved?.firmware);
+            const companion = artifacts.find(item => item.id === firmware.choice);
+            if (companion)
+                options.prepareImage(companion);
+            if (board)
+                options.resumeDownload(board, sequence);
+            options.renderPartitions();
+            options.renderStorages();
+            const pending = options.preparationPending();
+            const modes = capabilities.modes || (pending ? ['partitions'] : ['full', 'partitions']);
+            const initialMode = modes.includes('full') ? 'full' : modes[0] || 'full';
+            image.setWriteModes(modes, saved?.mode && modes.includes(saved.mode) ? saved.mode : initialMode);
+            if (saved && image.artifactId === saved.id)
+                firmware.restoreLoader(saved.loader_source || '');
+            const retained = artifacts.find(item => item.id === image.artifactId);
+            if (retained)
+                options.prepareImage(retained);
+            options.byId('fl-storage-details').open = image.mode() === 'partitions';
+            const unsupported = capabilities.supported === false && !pending;
+            if (unsupported)
+                status(options.capabilityReason(), true);
+            else if (flow === 'ram')
+                status(options.ramStatus());
+            else if (flow === 'fast')
+                status(capabilities.stream_flash_supported ? '' : '当前设备不支持 URL 极速刷机。');
+            else if (capabilities.nor_workspace_supported)
+                status('');
+            else if (pending)
+                status('已检测到 BootROM；上传刷机包后可准备临时环境并读取布局，此阶段不写存储。');
+            else if (capabilities.reason === 'live-gpt-unavailable' && modes.includes('full'))
+                status('可选择整包刷写，由镜像重建 GPT。');
+            else
+                status('');
+            options.paint();
+        }
+        function beginSelection(board) {
+            targets.prefer(board.target_id || '');
+            options.clearDestination();
+            const sequence = options.replaceBoard(board);
+            options.stopPolling();
+            if (options.view().flow === 'fast')
+                options.clearFastDisks();
+            options.clearPackage();
+            options.clearAttachmentEvidence();
+            options.paint();
+            status('正在读取下载设备身份和刷机能力…');
+            return sequence;
+        }
+        return { hasAttachment, renderTarget, showAttachment, renderCapabilities, beginSelection };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { createTargetEntry, createConnectedTarget });
 })(window);
 
 "use strict";

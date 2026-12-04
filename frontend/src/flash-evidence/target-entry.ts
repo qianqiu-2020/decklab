@@ -19,11 +19,14 @@
     target_id?: string; target_generation?: string;
     chip?: string; supported?: boolean; reason?: string; diagnostic?: string; controlled_download_supported?: boolean;
     board_serial?: string; stream_flash_extended?: boolean; eeprom_identity_supported?: boolean;
+    reset_after_supported?: boolean; stream_flash_supported?: boolean; nor_workspace_supported?: boolean;
+    modes?: string[]; artifacts?: CapabilityArtifact[];
   }
   interface Probe extends Capabilities {target?: Target; capabilities?: Capabilities}
   interface Task {id: string; state: string}
   interface Artifact {id: string; firmware?: Artifact}
-  interface RememberedImage {id: string; firmware?: string; mode?: string}
+  interface CapabilityArtifact extends Artifact {name: string}
+  interface RememberedImage {id?: string; firmware?: string; mode?: string; loader_source?: string}
   interface View {
     page: Target | null; flow: Flow; task: Task | null; busy: boolean; preparing: boolean; uncertain: boolean;
     transferring: boolean; open: boolean;
@@ -55,6 +58,48 @@
     restoreImage(image: Artifact, saved: RememberedImage): void;
     status(message: string, error?: boolean): void;
     translate(message: string): string;
+  }
+  interface ConnectedView {
+    board: Target | null; page: Target | null; capabilities: Capabilities | null; flow: Flow; sequence: number;
+    task: Task | null; busy: boolean; preparing: boolean; uncertain: boolean; transferring: boolean;
+    loaderSpeed: number | null; wired: boolean;
+  }
+  interface TargetPickerView {
+    board: Target | null; pageBoard: Target | null; discovered: Target[]; manual: boolean; linked: boolean;
+    chip?: string; loaderSpeed: number | null; ram: boolean; busy: boolean; preparing: boolean;
+    locked: boolean; canDiscover: boolean; offerBinding: boolean; bindLocked: boolean;
+  }
+  type Verification = 'none' | 'if-supported' | 'required';
+  interface ConnectedOptions {
+    byId(id: string): HTMLElement;
+    view(): ConnectedView;
+    picker(view: TargetPickerView): void;
+    targets: {targets: Target[]; manual: boolean; prefer(id: string): void; update(id: string, details: Partial<Target>): void};
+    canBind?(): boolean;
+    preparationPending(): boolean;
+    capabilityReason(): string;
+    ramStatus(): string;
+    writeOptions: {verify: Verification; reset_after: boolean};
+    savedImage(): RememberedImage | null;
+    image: {artifactId: string; mode(): string; setArtifacts(items: CapabilityArtifact[], preferred?: string): void;
+      applyWrite(verify: Verification, resetAfter: boolean): void; setWriteModes(modes: string[], value: string): void};
+    firmware: {choice: string; restoreLoader(source: string): void};
+    setArtifacts(items: CapabilityArtifact[]): void;
+    showFirmware(selected?: string): void;
+    prepareImage(artifact: CapabilityArtifact): void;
+    resumeDownload(board: Target, sequence: number): void;
+    renderSystem(): void;
+    renderPartitions(): void;
+    renderStorages(): void;
+    clearDestination(): void;
+    replaceBoard(board: Target): number;
+    stopPolling(): void;
+    clearFastDisks(): void;
+    clearPackage(): void;
+    clearAttachmentEvidence(): void;
+    restoreFastDisks(board: Target): void;
+    paint(): void;
+    status(message: string, error?: boolean): void;
   }
 
   const idOf = (target: Target) => target.target_id || target.id;
@@ -210,5 +255,79 @@
     return {select, choose, loadOpened, capabilityReason};
   }
 
-  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createTargetEntry});
+  function createConnectedTarget(options: ConnectedOptions) {
+    const {image, firmware, targets, status} = options;
+
+    function hasAttachment(view = options.view()) {
+      return !!view.board?.target_id && view.board.present !== false && !!view.capabilities;
+    }
+
+    function renderTarget() {
+      const view = options.view();
+      const {board, page, capabilities, loaderSpeed, busy, preparing, uncertain, task} = view;
+      const pending = busy || preparing || uncertain;
+      options.picker({board, pageBoard:page, discovered:targets.targets, manual:targets.manual,
+        linked:hasAttachment(view), chip:capabilities?.chip, loaderSpeed, ram:view.flow === 'ram', busy, preparing,
+        locked:pending || active(task) || view.transferring,
+        canDiscover:!!board?.target_id && capabilities?.supported === false && !options.preparationPending(),
+        offerBinding:!!page?.connection_id && !view.wired && !!options.canBind?.(), bindLocked:pending || !!task});
+    }
+
+    function showAttachment(board: Target) {
+      if (board.target_id) targets.update(board.target_id, {chip:board.chip, mode:board.mode, usb_link_speed:board.usb_link_speed});
+      renderTarget();
+      options.restoreFastDisks(board);
+    }
+
+    function renderCapabilities(capabilities: Capabilities) {
+      const {board, sequence, flow} = options.view(), {verify, reset_after} = options.writeOptions;
+      const {chip} = capabilities;
+      if (board && chip && /^(k1|k3)$/i.test(chip)) board.chip = chip;
+      options.renderSystem();
+      image.applyWrite(verify, capabilities.reset_after_supported === true && reset_after);
+      const saved = options.savedImage(), artifacts = (capabilities.artifacts || []).slice();
+      options.setArtifacts(artifacts);
+      image.setArtifacts(artifacts, saved?.id);
+      options.showFirmware(saved?.firmware);
+      const companion = artifacts.find(item => item.id === firmware.choice);
+      if (companion) options.prepareImage(companion);
+      if (board) options.resumeDownload(board, sequence);
+      options.renderPartitions();
+      options.renderStorages();
+      const pending = options.preparationPending();
+      const modes = capabilities.modes || (pending ? ['partitions'] : ['full', 'partitions']);
+      const initialMode = modes.includes('full') ? 'full' : modes[0] || 'full';
+      image.setWriteModes(modes, saved?.mode && modes.includes(saved.mode) ? saved.mode : initialMode);
+      if (saved && image.artifactId === saved.id) firmware.restoreLoader(saved.loader_source || '');
+      const retained = artifacts.find(item => item.id === image.artifactId);
+      if (retained) options.prepareImage(retained);
+      (options.byId('fl-storage-details') as HTMLDetailsElement).open = image.mode() === 'partitions';
+      const unsupported = capabilities.supported === false && !pending;
+      if (unsupported) status(options.capabilityReason(), true);
+      else if (flow === 'ram') status(options.ramStatus());
+      else if (flow === 'fast') status(capabilities.stream_flash_supported ? '' : '当前设备不支持 URL 极速刷机。');
+      else if (capabilities.nor_workspace_supported) status('');
+      else if (pending) status('已检测到 BootROM；上传刷机包后可准备临时环境并读取布局，此阶段不写存储。');
+      else if (capabilities.reason === 'live-gpt-unavailable' && modes.includes('full')) status('可选择整包刷写，由镜像重建 GPT。');
+      else status('');
+      options.paint();
+    }
+
+    function beginSelection(board: Target) {
+      targets.prefer(board.target_id || '');
+      options.clearDestination();
+      const sequence = options.replaceBoard(board);
+      options.stopPolling();
+      if (options.view().flow === 'fast') options.clearFastDisks();
+      options.clearPackage();
+      options.clearAttachmentEvidence();
+      options.paint();
+      status('正在读取下载设备身份和刷机能力…');
+      return sequence;
+    }
+
+    return {hasAttachment, renderTarget, showAttachment, renderCapabilities, beginSelection};
+  }
+
+  Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {createTargetEntry, createConnectedTarget});
 })(window);

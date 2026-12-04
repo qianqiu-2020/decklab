@@ -154,11 +154,8 @@
       beginManualChoice:function () { workspaceSession = {}; if (flow === 'fast') storage.setFastDisks(null); },
       clearManualChoice:clearTargetSelection,
       manualAllowed:function () { return downloadTargets.manual; }, eligible:targetView.eligible, linkedSerial:targetView.linkedSerial,
-      showCapabilities:function (value) { capabilities = value; renderCapabilities(); },
-      showAttachment:function (selected) {
-        downloadTargets.update(selected.target_id, {chip:selected.chip, mode:selected.mode, usb_link_speed:selected.usb_link_speed});
-        renderTarget(); storage.restoreFastDisks(selected);
-      },
+      showCapabilities:function (value) { capabilities = value; connectedTarget.renderCapabilities(value); },
+      showAttachment:function (selected) { connectedTarget.showAttachment(selected); },
       discover:discover, paint:updateControls, hasTarget:hasDownloadTarget,
       readWiring:function (page) { return downloadControl.readWiring(page); },
       showWiring:function (wiring) { downloadWiring = wiring; updateControls(); },
@@ -451,6 +448,24 @@
       if (typeof savedOptions.reset_after === 'boolean') writeOptions.reset_after = savedOptions.reset_after;
     }
     imageInputs.applyWrite(writeOptions.verify);
+    var connectedTarget = global.DeckLabFlashEvidence.createConnectedTarget({
+      byId:$, view:function () {
+        return {board:board, page:pageBoard, capabilities:capabilities, flow:flow, sequence:sequence, task:task,
+          busy:busy, preparing:preparingBoard, uncertain:submissionUnknown, transferring:imageTransfer.active,
+          loaderSpeed:loaderLinkSpeed, wired:!!downloadWiring};
+      },
+      picker:targetView.show, targets:downloadTargets, canBind:function () { return !!options.canBind?.(); },
+      preparationPending:preparationPending, capabilityReason:capabilityReason, ramStatus:ramImageStatus,
+      writeOptions:writeOptions, savedImage:function () { return imageSelection.saved; }, image:imageInputs, firmware:firmwareInputs,
+      setArtifacts:function (items) { artifacts = items; }, showFirmware:renderFirmwareOptions,
+      prepareImage:imagePreparation.prepare, resumeDownload:imageTransfer.resumeDownload,
+      renderSystem:renderSystemInventory, renderPartitions:renderPartitions, renderStorages:renderStorages,
+      clearDestination:function () { selectors.restoreDestination(''); },
+      replaceBoard:function (selected) { rememberImage(); board = selected; return ++sequence; },
+      stopPolling:taskObservation.stopPolling, clearFastDisks:function () { storage.setFastDisks(null); },
+      clearPackage:packageSource.clear, clearAttachmentEvidence:clearAttachmentEvidence,
+      restoreFastDisks:storage.restoreFastDisks, paint:updateControls, status:status
+    });
     var workspaceLifecycle = global.DeckLabFlashEvidence.createWorkspaceLifecycle({
       byId:$, translate:translate, pageHidden:function () { return !!document.hidden; },
       view:function () {
@@ -685,58 +700,12 @@
       };
     }
     function capabilityReason() { return targetEntry.capabilityReason(capabilities); }
-    function renderCapabilities() {
-      if (board && /^(k1|k3)$/i.test(capabilities.chip)) {
-        board.chip = capabilities.chip;
-      }
-      var storages = capabilities.storages || [];
-      renderSystemInventory();
-      imageInputs.applyWrite(writeOptions.verify, capabilities.reset_after_supported === true && writeOptions.reset_after);
-      var saved = imageSelection.saved;
-      artifacts = (capabilities.artifacts || []).slice();
-      imageInputs.setArtifacts(artifacts, saved && saved.id);
-      renderFirmwareOptions(saved && saved.firmware);
-      var retainedFirmware = artifacts.find(function (item) { return item.id === firmwareInputs.choice; });
-      if (retainedFirmware) imagePreparation.prepare(retainedFirmware);
-      imageTransfer.resumeDownload(board, sequence);
-      renderPartitions(); renderStorages();
-      var modes = preparationPending() ? capabilities.modes || ['partitions'] : capabilities.modes || ['full', 'partitions'];
-      imageInputs.setWriteModes(modes, saved && modes.includes(saved.mode) ? saved.mode
-        : modes.includes('full') ? 'full' : modes[0] || 'full');
-      if (saved && imageInputs.artifactId === saved.id) {
-        firmwareInputs.restoreLoader(saved.loader_source || '');
-      }
-      var retainedSource = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-      if (retainedSource) imagePreparation.prepare(retainedSource);
-      $('fl-storage-details').open = imageInputs.mode() === 'partitions';
-      status(capabilities.supported === false && !preparationPending() ? capabilityReason()
-        : flow === 'ram' ? ramImageStatus()
-        : flow === 'fast' ? (capabilities.stream_flash_supported ? '' : '当前设备不支持 URL 极速刷机。')
-        : capabilities.nor_workspace_supported ? ''
-        : preparationPending() ? '已检测到 BootROM；上传刷机包后可准备临时环境并读取布局，此阶段不写存储。'
-        : capabilities.reason === 'live-gpt-unavailable' && modes.includes('full') ? '可选择整包刷写，由镜像重建 GPT。'
-        : '', capabilities.supported === false && !preparationPending());
-      updateControls();
-    }
-    function renderTarget() {
-      var active = task && ['queued', 'running'].includes(task.state);
-      targetView.show({board:board, pageBoard:pageBoard, discovered:downloadTargets.targets, manual:downloadTargets.manual,
-        linked:hasDownloadTarget(), chip:capabilities?.chip,
-        loaderSpeed:loaderLinkSpeed, ram:flow === 'ram', busy:busy, preparing:preparingBoard,
-        locked:busy || preparingBoard || submissionUnknown || !!active || imageTransfer.active,
-        canDiscover:!!board?.target_id && capabilities?.supported === false && !preparationPending(),
-        offerBinding:!!(pageBoard?.connection_id && !downloadWiring && options.canBind && options.canBind()),
-        bindLocked:busy || preparingBoard || submissionUnknown || !!task});
-    }
+    function renderTarget() { connectedTarget.renderTarget(); }
     function selectTarget(target, fresh, probed, manualBoard, automatic) {
       return targetEntry.select(target, fresh, probed, manualBoard, automatic);
     }
-    function beginTargetSelection(selected) {
-      downloadTargets.prefer(selected.target_id);
-      selectors.restoreDestination('');
-      rememberImage(); board = selected; var seq = ++sequence; taskObservation.stopPolling();
-      if (flow === 'fast') storage.setFastDisks(null);
-      packageSource.clear();
+    function beginTargetSelection(selected) { return connectedTarget.beginSelection(selected); }
+    function clearAttachmentEvidence() {
       busy = true; capabilities = null; task = null; inspection = null; payloadCandidates = [];
       eeprom.resetBoot();
       renderedBackup = ''; $('flash-dialog').dataset.taskState = ''; renderBackups(); renderSystemInventory(); setProgress('', 0, 0, false);
@@ -744,12 +713,8 @@
       evidence.clearTask();
       notices.task('');
       taskObservation.resetTrace();
-      updateControls(); status('正在读取下载设备身份和刷机能力…');
-      return seq;
     }
-    function hasDownloadTarget() {
-      return !!(board && board.target_id && board.present !== false && capabilities);
-    }
+    function hasDownloadTarget() { return connectedTarget.hasAttachment(); }
     function showDownloadDialog(title, description, label, choices) {
       return downloadReview.ask({title:title, description:description, label:label, board:pageBoardName(), choices:choices});
     }
