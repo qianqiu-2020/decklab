@@ -43,7 +43,13 @@ func newBridge(base, key string) (*bridge, error) {
 	}}, nil
 }
 
-func (b *bridge) post(ctx context.Context, path string, payload []byte, headers http.Header, out any) error {
+const maxBridgeResult = 8 << 20
+
+// The visual API permits a 6 MiB Base64 screenshot and another 6 MiB
+// of input observations. MCP carries both in structuredContent and text.
+const maxVisualScreenshotResult = maxBridgeResult + 4*(6<<20)
+
+func (b *bridge) post(ctx context.Context, path string, payload []byte, headers http.Header, out any, limit int64) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, b.base+path, bytes.NewReader(payload))
 	if err != nil {
 		return errors.New("invalid private bridge URL")
@@ -60,9 +66,8 @@ func (b *bridge) post(ctx context.Context, path string, payload []byte, headers 
 		return errors.New("DeckLab control bridge unavailable; check the original operation before retrying")
 	}
 	defer response.Body.Close()
-	const maxResult = 8 << 20
-	data, err := io.ReadAll(io.LimitReader(response.Body, maxResult+1))
-	if err != nil || len(data) > maxResult || response.StatusCode != http.StatusOK || json.Unmarshal(data, out) != nil {
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || int64(len(data)) > limit || response.StatusCode != http.StatusOK || json.Unmarshal(data, out) != nil {
 		return errors.New("invalid DeckLab control bridge reply; check the original operation before retrying")
 	}
 	return nil
@@ -110,8 +115,12 @@ func (b *bridge) handler(tool *mcp.Tool) (mcp.ToolHandler, error) {
 		if err != nil {
 			return nil, err
 		}
+		limit := int64(maxBridgeResult)
+		if arguments, ok := instance.(map[string]any); ok && tool.Name == "run_board_visual_test" && arguments["include_screenshot"] == true {
+			limit = maxVisualScreenshotResult
+		}
 		var raw json.RawMessage
-		if err := b.post(ctx, "/call", payload, req.Extra.Header, &raw); err != nil {
+		if err := b.post(ctx, "/call", payload, req.Extra.Header, &raw, limit); err != nil {
 			return toolError(err.Error()), nil
 		}
 		var result mcp.CallToolResult
@@ -136,7 +145,7 @@ func service(b *bridge, proxyKey string) (http.Handler, error) {
 	var c catalog
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := b.post(ctx, "/catalog", nil, nil, &c); err != nil {
+	if err := b.post(ctx, "/catalog", nil, nil, &c, maxBridgeResult); err != nil {
 		return nil, err
 	}
 	if len(c.Tools) == 0 || len(proxyKey) < 32 {

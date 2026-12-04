@@ -75,6 +75,92 @@ class InstalledGatewayTests(unittest.TestCase):
         self.assertEqual(json.loads(metadata['text'])['frame'], frame)
         self.assertEqual(picture, {'type': 'image', 'data': image, 'mimeType': 'image/png'})
 
+    def test_visual_test_returns_full_size_before_and_after_images(self):
+        from struct import pack
+        import zlib
+
+        from decklab_core.device_agent import SCREEN_LIMIT
+        from test_flash_discovery_integration import automatic_flashing
+
+        width, height = 1400, 1120
+
+        def chunk(kind, data):
+            return pack('>I', len(data)) + kind + data + pack('>I', zlib.crc32(kind + data))
+
+        def screenshot(frame_id, color):
+            scanline = b'\0' + color * width
+            png = (b'\x89PNG\r\n\x1a\n'
+                   + chunk(b'IHDR', pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+                   + chunk(b'IDAT', zlib.compress(scanline * height, level=0))
+                   + chunk(b'IEND', b''))
+            return {'frame': {'id': frame_id, 'width': width, 'height': height},
+                    'png_base64': base64.b64encode(png).decode('ascii')}, hashlib.sha256(png).digest()
+
+        before, before_hash = screenshot('before', b'\x9c\x1d\x57')
+        after, after_hash = screenshot('after', b'\x18\x42\xce')
+        self.assertLessEqual(len(before['png_base64']), SCREEN_LIMIT)
+        self.assertLessEqual(len(after['png_base64']), SCREEN_LIMIT)
+        self.assertGreater(len(before['png_base64']) + len(after['png_base64']), 8 << 20)
+        receipt = {'tool': 'click_desktop', 'ok': True, 'outcome': 'acknowledged',
+                   'frame_id': 'before', 'id': 'fixture-click-receipt', 'input': {'x': 340, 'y': 220}}
+
+        def run(_config, _message, tools, _assertion, **_callbacks):
+            tools.desktop.screenshot = before
+            tools.desktop.retain_before_input()
+            tools.desktop.screenshot = after
+            return {'answer': 'Fixture visible', 'verdict': 'PASS', 'tools': [receipt]}
+
+        serial = 'FIXTURE-VISUAL'
+        with (tempfile.TemporaryDirectory() as base,
+              mock.patch('decklab_core.mcp_host.BASE', base),
+              mock.patch('decklab_core.control_server.BASE', base),
+              mock.patch('decklab_core.device_agent.configuration', return_value=('fixture',) * 5),
+              mock.patch('decklab_core.device_agent.runtime_state', return_value='ready'),
+              mock.patch('decklab_core.device_agent.DesktopTurn.open_reserved'),
+              mock.patch('decklab_core.device_agent.DesktopTurn.close', return_value=True),
+              mock.patch('decklab_core.device_agent.run', side_effect=run) as runner,
+              automatic_flashing([(serial, 'fixture-visual')]) as fixture,
+              MCPHost(fixture.url, demo_gateway=Path(BINARY)) as host):
+            fixture.control.mcp_host = host
+            self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
+            device = fixture.manager.resolve('fixture-visual')
+            device.present, device.fd = True, 98765
+            device.board.attach(device)
+            token, _ = fixture.grants.issue('device', serial)
+
+            def call(name, **arguments):
+                status, reply = api_request(fixture.url, '/mcp', token, payload={
+                    'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': name, 'arguments': arguments}}, headers={
+                    'MCP-Protocol-Version': '2025-11-25', 'Accept': 'application/json, text/event-stream'})
+                self.assertEqual(status, 200)
+                result = reply['result']
+                if result.get('isError'):
+                    self.fail(result['content'][0]['text'][:200])
+                return result
+
+            try:
+                call('claim_board', device=device.key)
+                try:
+                    result = call('run_board_visual_test', device=device.key, connection_id=device.connection_id,
+                                  message='Inspect the fixture', assertion='Fixture is visible', desktop='interact',
+                                  include_screenshot=True)
+                    runner.assert_called_once()
+                finally:
+                    call('release_board', device=device.key)
+            finally:
+                device.fd, device.present = None, False
+
+        data = result['structuredContent']
+        self.assertEqual(data['verdict'], 'PASS')
+        self.assertTrue(data['desktop_cleanup_confirmed'])
+        self.assertEqual(data['tools'], [receipt])
+        self.assertEqual(json.loads(result['content'][0]['text']), data)
+        observation, = data['screenshots_before_input']
+        for output, original, digest in ((observation, before, before_hash), (data['screenshot'], after, after_hash)):
+            self.assertEqual(output['frame'], original['frame'])
+            self.assertEqual(hashlib.sha256(base64.b64decode(output['png_base64'])).digest(), digest)
+
     @unittest.skipUnless(sys.platform == 'linux' and hasattr(os, 'pidfd_open'),
                          'the production registry fixture needs Linux pidfd support')
     def test_remote_file_transfers_preserve_channels_grants_and_registry_receipts(self):

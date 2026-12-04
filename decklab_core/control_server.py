@@ -168,6 +168,24 @@ def _mcp_authority(value):
     return host, port
 
 
+def _mcp_reply_limit(body):
+    limit = 8 * 1024 * 1024
+    try:
+        request = load_object(body)
+    except (ValueError, UnicodeError):
+        return limit
+    params = request.get('params')
+    if (request.get('method') == 'tools/call' and isinstance(params, dict)
+            and params.get('name') == 'run_board_visual_test'):
+        args = params.get('arguments')
+        if isinstance(args, dict) and args.get('include_screenshot') is True:
+            from .device_agent import SCREEN_LIMIT
+            # The final frame and the set of input observations each have this
+            # limit. MCP carries them in both structuredContent and text.
+            return limit + 4 * SCREEN_LIMIT
+    return limit
+
+
 PUBLIC_ORIGIN = station_https_origin(os.environ.get('DECKLAB_PUBLIC_ORIGIN', ''))
 
 
@@ -1288,8 +1306,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             # This worker uses stateless JSON responses, never an unbounded SSE
             # stream. Read before sending headers so oversized responses fail
             # atomically instead of exposing an apparently successful prefix.
-            data = result.read(8 * 1024 * 1024 + 1)
-            if len(data) > 8 * 1024 * 1024:
+            reply_limit = _mcp_reply_limit(body)
+            data = result.read(reply_limit + 1)
+            if len(data) > reply_limit:
                 return self._json(502, {'error': 'MCP response exceeded the service limit'})
             self.send_response(result.status)
             for name in ('Content-Type', 'WWW-Authenticate', 'Allow', 'Mcp-Session-Id',
