@@ -668,6 +668,20 @@ test('lost preview response recovers its original request without submitting a n
   assert.equal(h.requests.some(r=>r.url==='/api/flash-plan'||r.url==='/api/task-start'),false);
 });
 
+test('recovering a completed preview without write scope leaves Confirm disabled', async () => {
+  const h = harness(); await open(h); h.get('fl-plan').click();
+  const lost = h.take('/api/flash-plan');
+  lost.reject(new Error('network response lost')); await drain();
+  h.get('fl-recover').click();
+  const recovered = h.take('/api/task?request_id=');
+  assert.ok(recovered.url.includes(lost.payload.request_id));
+  recovered.resolve({task:{id:'incomplete-preview', state:'completed', result:{plan:{id:'missing-writes'}}}}); await drain();
+  assert.match(h.get('fl-status').textContent, /缺少写入范围/);
+  assert.equal(h.get('fl-start').disabled, true);
+  h.get('fl-start').click();
+  assert.equal(h.requests.some(request => ['/api/flash-plan', '/api/task-start'].includes(request.url)), false);
+});
+
 test('selection timeout has a persistent recovery entry which only detects devices', async () => {
   const h=harness(),expired={...norReady,state:'failed',error:'flash partition selection timed out; storage was not written'};
   h.api.open(norTarget,expired);await drain();
@@ -2038,14 +2052,17 @@ test('refresh follows the same native BootROM preview through handoff without pr
   assert.equal(refreshed.requests.some(entry => ['/api/flash-target','/api/flash-plan','/api/task-start'].includes(entry.url)),false);
 });
 
-test('a wrong handoff generation or changed board keeps native BootROM Confirm disabled', async () => {
-  for (const changed of ['receipt', 'connection']) {
+test('a wrong handoff generation, malformed receipt or changed board keeps native BootROM Confirm disabled', async () => {
+  for (const changed of ['receipt', 'manifest', 'connection']) {
     const h = harness(), preview = await submitBootromPreview(h), current = bootromPreview(preview.payload.request_id);
     const completed = completedBootromPreview(current);
     if (changed === 'receipt') completed.flash.prepared_target_generation = 'different-generation';
+    if (changed === 'manifest') completed.flash_targets = {target_id:nativeBootromTarget.target_id};
     preview.resolve({task:completed},202); await drain();
     if (changed === 'connection') {
       h.take('/api/flash-capabilities?').resolve({...nativeLoaderCaps, board_serial:'another-board'}); await drain();
+    } else {
+      assert.equal(h.requests.some(entry => entry.url.startsWith('/api/flash-capabilities?')),false);
     }
     assert.equal(h.get('fl-start').disabled,true);
     h.get('fl-start').click();

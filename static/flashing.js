@@ -25,6 +25,7 @@
       refreshUploadSelection:function () { imageInputs.setArtifacts(artifacts, imageInputs.artifactId); }
     });
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
+    var planPreview = global.DeckLabFlashEvidence.planPreview;
     var catalogueView = global.DeckLabFlashEvidence.mountCatalogue($('fl-image-information'), $('fl-image-information-details'), {
       format:format, review:review, client:client, requestId:id, begin:beginTableRevision, apply:useTableRevision, status:status,
       artifact:function (id) { return artifacts.find(function (item) { return item.id === id; }); }
@@ -345,50 +346,31 @@
       notices.task(current.error || '');
     }
     function usePreview(result) {
-      var value = result.plan || result;
-      if (result.requires_prepare || value.requires_prepare) { value.requires_prepare = true; value.ready = false; }
-      if (!(value.id || value.plan_id || result.plan_id)) throw new Error('刷机计划缺少写入范围，不能执行。');
-      if (value.ready !== false && (!Array.isArray(value.writes) || !value.writes.length)) throw new Error('刷机计划缺少写入范围，不能执行。');
+      var value = planPreview.normalizePreview(result, {action:'resume'});
       if (value.mode) imageInputs.setMode(value.mode);
       if (value.loader_source) firmwareInputs.restoreLoader(value.loader_source);
       if (value.firmware_table) renderFirmwareOptions('table:' + value.firmware_table);
       if(value.firmware_artifact_id){(value.components||[]).forEach(function(component){if(component.id&&!artifacts.some(function(item){return item.id===component.id;}))artifacts.push(component);});renderFirmwareOptions(value.firmware_artifact_id);}
 
-      plan = value; plan.id = value.id || value.plan_id || result.plan_id; requestId = id();
+      plan = value; requestId = id();
       if (result.inspection) { inspection = result.inspection; renderPartitions(); renderStorages(); }
       previewRequestId = ''; previewProgress = null; setProgress('image-ready', 0, 0, false); renderPlan(plan);
       status('计划已准备，请核对板卡和全部写入范围后开始。');
     }
     async function adoptPreparedPreview(result, current, selected, seq, request) {
-      var value = result.plan, details = current?.flash || {};
-      var targetId = details.target_id, original = details.target_generation, prepared = details.prepared_target_generation;
-      var serial = details.request_serial, generation = selected.target_generation || selected.generation;
-      var sameBoard = selected.target_id ? selected.target_id === targetId && (!selected.serial || selected.serial === serial)
-        : selected.serial === serial;
-      var changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
-      if (current?.kind !== 'flash-preview' || current.state !== 'completed' || details.bootrom_preview !== true
-          || !request || (current.request_id || details.request_id) !== request
-          || !targetId || !original || !prepared || original === prepared || !serial
-          || !current.flash_targets?.some(target => target.target_id === targetId && target.generation === original)
-          || !sameBoard || generation && generation !== original && generation !== prepared
-          || !value || value.target_id !== targetId || value.target_generation !== prepared
-          || result.requires_prepare || value.requires_prepare || value.ready === false || value.confirm_after_prepare
-          || !(value.id || value.plan_id) || !Array.isArray(value.writes) || !value.writes.length)
-        throw new Error(changed);
-      var preparedTarget = {target_id:targetId, target_generation:prepared, serial:serial};
-      var reply = await client.request('/api/flash-capabilities?' + query(preparedTarget).slice(1));
+      var verified = await planPreview.verifyPreparedTarget(result, current, selected, request,
+        function (target) { return client.request('/api/flash-capabilities?' + query(target).slice(1)); },
+        function () { return same(selected, seq); });
+      if (!verified) return false;
       if (!same(selected, seq)) return false;
-      var latest = reply.capabilities || reply;
-      if (latest.target_id !== targetId || latest.target_generation !== prepared || latest.board_serial !== serial
-          || latest.binding_revision !== value.binding_revision || latest.present !== true
-          || latest.supported !== true || latest.mode !== 'loader') throw new Error(changed);
+      var preparedTarget = verified.target, latest = verified.capabilities;
       if (!selected.target_id) selected.serialIdentity = selected.serial || selected.key;
-      Object.assign(selected, preparedTarget, {generation:prepared,
+      Object.assign(selected, preparedTarget, {generation:preparedTarget.target_generation,
         present:true, observingTask:false, mode:latest.mode, label:latest.label || selected.label, chip:latest.chip || selected.chip,
         console_link:latest.console_link, usb:latest.usb, device:latest.device, usb_location:latest.usb_location,
         usb_link_speed:latest.usb_link_speed});
-      downloadTargets.update(targetId, latest);
-      downloadTargets.prefer(targetId);
+      downloadTargets.update(preparedTarget.target_id, latest);
+      downloadTargets.prefer(preparedTarget.target_id);
       capabilities = latest;
       return true;
     }
@@ -579,7 +561,7 @@
       updateControls();
     }
     function prepareOnly(value) {
-      return value && value.ready === false && imageInputs.mode() === 'partitions' && !(value.writes || []).length;
+      return planPreview.prepareOnly(value, imageInputs.mode());
     }
     function needsDevicePreparation(value, mode) {
       return mode === 'full' && value.requires_prepare === true && value.ready === false && value.confirm_after_prepare === true;
@@ -1367,17 +1349,11 @@
           if (await adoptPreparedPreview(result, previewTask, selected, seq, payload.request_id)) usePreview(result);
           return;
         }
-        var value = result.plan || result;
-        if (result.requires_prepare || value.requires_prepare) { value.requires_prepare = true; value.ready = false; }
-        if (preparing && payload.mode === 'partitions' && (value.ready !== false || !Array.isArray(value.writes) || value.writes.length
-            || value.write_layout !== false)) throw new Error('刷机准备计划包含存储写入，不能执行。');
+        var value = planPreview.normalizePreview(result, {action:'request', mode:payload.mode, preparing:preparing});
         if (result.inspection && Array.isArray(result.inspection.storages)) {
           inspection = result.inspection; renderPartitions(); renderStorages();
         }
-        if (!(value.id || value.plan_id || result.plan_id)
-            || !prepareOnly(value) && (!Array.isArray(value.writes) || !value.writes.length))
-          throw new Error('刷机计划缺少写入范围，不能执行。');
-        plan = value; plan.id = value.id || value.plan_id || result.plan_id; requestId = id();
+        plan = value; requestId = id();
         previewRequestId = ''; previewProgress = null; setProgress('image-ready', 0, 0, false);
         if (needsDevicePreparation(plan, payload.mode)) {
           await writeConfirmation.submitPlan(plan, true);
@@ -1782,8 +1758,9 @@
             if (same(selected, seq)) previewUpdate(current);
           });
           if (!same(selected, seq)) return;
-          if (recovered.plan && (recovered.plan.id || recovered.plan.plan_id)) {
-            plan = recovered.plan; plan.id = plan.id || plan.plan_id; requestId = id(); renderPlan(plan);
+          if (recovered.plan) {
+            plan = planPreview.normalizePreview(recovered, {action:'resume'});
+            requestId = id(); renderPlan(plan);
             if (recovered.inspection) { inspection = recovered.inspection; renderPartitions(); renderStorages(); }
             previewRequestId = ''; status('计划已准备，请核对板卡和全部写入范围后开始。');
           }
