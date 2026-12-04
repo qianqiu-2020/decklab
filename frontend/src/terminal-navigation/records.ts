@@ -1,5 +1,5 @@
 /* Terminal sidebar navigation. Its child panels and the running xterm keep their mounts. */
-(function (browser: Window) {
+const deckLabTerminalRecords = (function (browser: Window) {
   'use strict';
 
   const {h, Fragment, render} = browser.preact;
@@ -171,5 +171,7 @@
     return {open, toggle, visible:(tab: Panel) => !panel.hidden && selected === tab};
   }
 
-  Object.assign(browser, {DeckLabTerminalRecords:{create}});
+  const registered = {create};
+  Object.assign(browser, {DeckLabTerminalRecords:registered});
+  return registered;
 })(window);

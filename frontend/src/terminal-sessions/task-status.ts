@@ -1,5 +1,5 @@
 /* Controls attached to a single terminal connection's task status. */
-(function (global: Window) {
+const deckLabTerminalTaskStatus = (function (global: Window) {
   'use strict';
 
   function mount(host: HTMLElement) {
@@ -28,5 +28,7 @@
     };
   }
 
-  Object.assign(global, {DeckLabTerminalTaskStatus:{mount}});
+  const registered = {mount};
+  Object.assign(global, {DeckLabTerminalTaskStatus:registered});
+  return registered;
 })(window);

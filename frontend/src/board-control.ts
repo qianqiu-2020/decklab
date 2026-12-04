@@ -1,5 +1,5 @@
 /* Board power and boot controls. Capabilities and wiring revisions come from the station. */
-(function (browser: Window) {
+const deckLabBoardControl = (function (browser: Window) {
   'use strict';
 
   const buttons = [
@@ -200,5 +200,7 @@
     dialog.addEventListener('close', () => { if (!dialog.open && active) clear(); });
     return {refresh, close, bind, invalidate() { retryCapabilities = true; refresh(options.getView()); }};
   }
-  Object.assign(global, {DeckLabBoardControl:{create}});
+  const api = {create};
+  Object.assign(global, {DeckLabBoardControl:api});
+  return api;
 })(window);

@@ -58,6 +58,22 @@ interface TerminalColorRange {
   color: string;
 }
 
+interface TerminalInputLease {
+  id?: string;
+  actor?: string;
+  client_id?: string;
+  scope?: string;
+  serial?: string;
+  generation?: number;
+  state?: string;
+  return_controller?: TerminalInputLease;
+}
+
+interface TerminalCommandEntry {row: number; column: number; prompt: string; command: string}
+interface TerminalDecoration {isDisposed: boolean; dispose(): void; line?: number; highlightRow?: number}
+interface TerminalMarker extends TerminalDecoration {line: number}
+interface TerminalDecorationOptions {marker: TerminalMarker; x: number; width: number; foregroundColor: string}
+
 interface FlashStageProgress {
   active?: boolean; updated: number; state?: string; sample_count?: number;
   stages?: {phase: string; state: string; elapsed_seconds?: number; estimated_seconds?: number}[];

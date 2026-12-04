@@ -1,5 +1,5 @@
 /* Workstation settings, with separate drafts for a service node and device preferences. */
-(function (browser: Window) {
+const deckLabSettings = (function (browser: Window) {
   'use strict';
 
   type NodeTarget = 'web' | 'backend';
@@ -933,5 +933,9 @@
 
   const trigger = document && UI?.byId('b-settings');
   trigger?.addEventListener('click', () => { void openSettings('web'); });
-  global.DeckLabSettings = {validateBrowser, setActivationDetails(open) { activationDetails = open; }};
+  const registered = {validateBrowser, setActivationDetails(open: (target: NodeTarget) => void) {
+    activationDetails = open;
+  }};
+  Object.assign(global, {DeckLabSettings:registered});
+  return registered;
 })(window);

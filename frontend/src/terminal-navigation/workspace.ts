@@ -1,5 +1,5 @@
 /* Workspace controls keep the live xterm, history sidebar and archive preview mounted. */
-(function (browser: Window) {
+const deckLabTerminalWorkspace = (function (browser: Window) {
   'use strict';
 
   const {h, Fragment, render} = browser.preact;
@@ -356,5 +356,7 @@
     return {open, createView, viewSelected, focusTerminal};
   }
 
-  Object.assign(browser, {DeckLabTerminalWorkspace:{create, createLifecycle}});
+  const registered = {create, createLifecycle};
+  Object.assign(browser, {DeckLabTerminalWorkspace:registered});
+  return registered;
 })(window);

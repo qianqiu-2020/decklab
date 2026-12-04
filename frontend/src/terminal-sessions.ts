@@ -1,7 +1,7 @@
-(function (browser: Window) {
+const deckLabTerminalSessions = (function (browser: Window) {
   'use strict';
 
-  interface Controller {actor?: string; client_id?: string; scope?: string}
+  type Controller = TerminalInputLease;
   interface TerminalState {controller?: Controller | null; control_revision?: number; release_supported?: boolean}
   interface Session {
     sid: string;
@@ -49,7 +49,7 @@
     selectTerminalSerial(): View | null;
     stageSerialCommand(command: string): string;
     copyText(text: string, silent: boolean): boolean;
-    run(view: View, credentials?: SshCredentials): Promise<SshResult>;
+    run(view: View, credentials?: SshCredentials): Promise<SshResult | null>;
     refreshTabs(): void;
     showFailure(view: View, text: string, taskId?: string): void;
     adopt(view: View, key: string, serial?: string): void;
@@ -58,7 +58,7 @@
     poll(): void;
   }
 
-  interface AdbTask {id: string}
+  type AdbTask = NonNullable<Parameters<typeof deckLabTasks.adbRecoverable>[0]>;
   interface AdbFailure extends Error {taskId?: string; task?: AdbTask}
   interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string}
   interface AdbOptions {
@@ -66,7 +66,7 @@
     currentConnection(view: View, connectionId: string): boolean;
     canRecover(): boolean;
     recoverable(task: AdbTask, view: View): boolean;
-    run(view: View, recovery?: {recover_from: string}): Promise<AdbResult>;
+    run(view: View, recovery?: {recover_from: string}): Promise<AdbResult | null>;
     sessions(): Session[];
     open(sid: string): void;
     refreshTabs(): void;
@@ -191,7 +191,7 @@
       try {
         const result = await options.run(view, recoverFrom ? {recover_from: recoverFrom} : undefined);
         if (!options.currentConnection(view, connection)) return;
-        if (!result.ok || !result.sid) throw new Error(result.error || 'ADB 连接失败');
+        if (!result?.ok || !result.sid) throw new Error(result?.error || 'ADB 连接失败');
         const sid = result.sid;
         const sessions = options.sessions();
         if (!sessions.some(session => session.sid === sid)) {
@@ -533,7 +533,7 @@
         const result = await request;
         view = attempt.view;
         if (!options.currentConnection(view, connectionId)) return;
-        if (!result.ok || !result.sid) throw Object.assign(new Error(result.error || '建立 SSH 会话失败'), {result});
+        if (!result?.ok || !result.sid) throw Object.assign(new Error(result?.error || '建立 SSH 会话失败'), {result});
         if (result.ssh_credentials_saved) {
           const board = options.board(view.key);
           const username = submittedUser || settings(view).user;
@@ -839,5 +839,7 @@
     return {renderTabs, renderControls, controllerName, takenOver: (sid: string) => takenOver.has(sid)};
   }
 
-  global.DeckLabTerminalSessions = {create, createSsh, createAdbConnection, createSessionList, createArchiveTabs};
+  const registered = {create, createSsh, createAdbConnection, createSessionList, createArchiveTabs};
+  Object.assign(global, {DeckLabTerminalSessions:registered});
+  return registered;
 })(window);

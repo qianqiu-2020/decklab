@@ -1,5 +1,5 @@
 // Same-origin Web links and Streamable HTTP grants.
-(function (browser: Window) {
+const deckLabSharing = (function (browser: Window) {
   'use strict';
 
   interface Board {
@@ -524,7 +524,9 @@
     }
     paintPageShare();
   }
-  Object.assign(global, {DeckLabSharing:{selectionChanged}});
+  const registered = {selectionChanged};
+  Object.assign(global, {DeckLabSharing:registered});
   paintPageShare();
   void loadAccess();
+  return registered;
 })(window);

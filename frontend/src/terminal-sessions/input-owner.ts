@@ -1,13 +1,10 @@
 /* Serial input ownership uses the existing collector leases. */
-(function (browser: Window) {
+const deckLabTerminalInputOwner = (function (browser: Window) {
   'use strict';
   const {h, render, Fragment} = browser.preact;
   const translate = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
 
-  interface Owner {
-    id: string; actor: string; client_id?: string; return_controller?: Owner;
-    scope?: string; serial?: string; generation?: number; state?: string;
-  }
+  type Owner = TerminalInputLease;
   interface View {
     key: string; serial?: string; sid: string; connectionId?: string;
     inputOwner?: Owner | null; ownerPending?: boolean;
@@ -215,5 +212,7 @@
     return {refresh};
   }
 
-  Object.assign(browser, {DeckLabTerminalInputOwner: {create, createMode, owns}});
+  const registered = {create, createMode, owns};
+  Object.assign(browser, {DeckLabTerminalInputOwner:registered});
+  return registered;
 })(window);

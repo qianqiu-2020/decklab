@@ -1,4 +1,4 @@
-(function (global: Window) {
+const deckLabBootCompare = (function (global: Window) {
   'use strict';
 
   type Side = 'left' | 'right';
@@ -162,8 +162,8 @@
     paint();
   }
 
-  function open(selected: Board | undefined, available: Board[] = []) {
-    devices = available.filter(board => !!board.serial);
+  function open(selected: Pick<Board, 'key'> | undefined, available: (Omit<Board, 'serial'> & {serial?: string})[] = []) {
+    devices = available.filter((board): board is Board => !!board.serial);
     if (!devices.length) return;
     invalidateRequests();
     const key = devices.find(board => board.key === selected?.key)?.key || devices[0].key;
@@ -179,5 +179,7 @@
     sides.forEach(side => { void fetchBoots(side); });
   }
 
-  Object.assign(global, {DeckLabBootCompare:{open}});
+  const registered = {open};
+  Object.assign(global, {DeckLabBootCompare:registered});
+  return registered;
 })(window);

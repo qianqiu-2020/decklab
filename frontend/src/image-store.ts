@@ -1,5 +1,5 @@
 // Repository browsing and durable cache downloads. No board write is submitted.
-(function (browser: Window) {
+const deckLabImageStore = (function (browser: Window) {
   'use strict';
   type Source = 'public' | 'internal' | 'local';
   type Chip = 'k1' | 'k3';
@@ -760,5 +760,7 @@
     paintStore();
     return {open:open};
   }
-  global.DeckLabImageStore = {create:create};
+  const registered = {create:create};
+  Object.assign(global, {DeckLabImageStore:registered});
+  return registered;
 })(window);

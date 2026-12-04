@@ -1,10 +1,10 @@
 // Browser clipboard gestures feed the same terminal paste and ordered input paths as the keyboard.
-(function (browser: Window) {
+const deckLabTerminalClipboard = (function (browser: Window) {
   'use strict';
   interface View {
     key: string; sid: string; readonly: boolean; kind: string; connectionId?: string;
     term: {getSelection(): string; clearSelection(): void; focus(): void};
-    paste(text: string): void;
+    paste?(text: string): void;
   }
   interface Options {
     byId(id: string): HTMLElement;
@@ -59,7 +59,7 @@
         for (const char of chars) options.send(char, ctx, true, true);
         notice('正在逐字符粘贴 ' + chars.length + ' 字符');
       } else {
-        ctx.paste(text);
+        ctx.paste?.(text);
         notice('已粘贴 ' + text.length + ' 字符');
       }
     }
@@ -133,4 +133,5 @@
     return {copySelection, reset};
   }
   Object.assign((browser as Window & {DeckLabTerminalView: object}).DeckLabTerminalView, {mountClipboard});
+  return {mountClipboard};
 })(window);

@@ -1,4 +1,4 @@
-(function (browser: Window) {
+const deckLabTerminalActivity = (function (browser: Window) {
   'use strict';
 
   type ActivityKind = 'ssh' | 'adb';
@@ -234,4 +234,5 @@
   }
 
   Object.assign(global.DeckLabTerminalSessions, {createActivity, renderActivity});
+  return {createActivity, renderActivity};
 })(window);

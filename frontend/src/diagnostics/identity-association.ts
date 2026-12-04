@@ -1,10 +1,10 @@
 /* Human confirmation of a live serial connection's association with an archived device. */
-(function (browser: Window) {
+const deckLabIdentityAssociation = (function (browser: Window) {
   'use strict';
 
   interface View {key: string; serial?: string; connectionId?: string}
   interface Board {key: string; dev?: string; by_path?: string; serial?: string; alive?: boolean; connection_id?: string}
-  interface Receipt {ok: boolean; error?: string; serial?: string; device_key?: string; ips?: string[]; identified?: boolean; sshd?: string}
+  interface Receipt {ok?: boolean; error?: string; serial?: string; device_key?: string; ips?: string[]; identified?: boolean; sshd?: string}
   interface Offer {
     nonce: string; serial: string; connection_id: string;
     label?: string; hostname?: string; last_dev?: string; last_path?: string; last_seen?: number;
@@ -14,7 +14,7 @@
     current(): View | null;
     currentConnection(view: View, connectionId?: string): boolean;
     board(key: string): Board | undefined;
-    run(view: View, association?: Proof): Promise<Receipt>;
+    run(view: View, association?: Proof): Promise<Receipt | null>;
     adopt(view: View, key: string, serial?: string): void;
     showInfo(receipt: Receipt): void;
     refreshDevices(): void;
@@ -114,8 +114,8 @@
       try {
         const receipt = await options.run(view, proof);
         if (!live()) return;
-        if (selection.promotedSerial && (receipt.serial !== selection.promotedSerial || receipt.device_key !== selection.view.key)) return;
-        if (!receipt.ok) { status.textContent = ' 失败：' + (receipt.error || ''); return; }
+        if (selection.promotedSerial && (receipt?.serial !== selection.promotedSerial || receipt.device_key !== selection.view.key)) return;
+        if (!receipt?.ok) { status.textContent = ' 失败：' + (receipt?.error || ''); return; }
         if (receipt.serial !== undefined || receipt.ips !== undefined) {
           if (receipt.device_key) options.adopt(selection.view, receipt.device_key, receipt.serial);
           options.showInfo(receipt);
@@ -164,7 +164,8 @@
     dialog.addEventListener('cancel', () => { if (active) actions.cancel(active); });
     dialog.addEventListener('close', () => { if (!dialog.open) clearPrompt(); });
     ui.byId('b-identify').addEventListener('click', () => { void identify(options.current()); });
-    function followArchive(view: View, board: Board) {
+    function followArchive(view: View | null, board: Board) {
+      if (!view) return;
       const submitted = request;
       const samePort = submitted?.view === view && !view.serial && board.alive && board.serial
         && submitted.connectionId && submitted.connectionId === board.connection_id
@@ -186,5 +187,7 @@
     }};
   }
 
-  Object.assign(browser, {DeckLabIdentityAssociation:{create}});
+  const registered = {create};
+  Object.assign(browser, {DeckLabIdentityAssociation:registered});
+  return registered;
 })(window);

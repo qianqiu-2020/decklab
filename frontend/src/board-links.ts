@@ -1,4 +1,4 @@
-(function () {
+const deckLabBoardLinks = (function () {
   'use strict';
 
   interface BoardLink {
@@ -691,5 +691,7 @@
     dialog.addEventListener('close', () => { if (!dialog.open) resetRequests(); });
   }
 
-  Object.assign(window, {DeckLabBoardLinks: {renderDeviceInfo, describeUsbPath, usbRate, bindUsbTopology}});
+  const registered = {renderDeviceInfo, describeUsbPath, usbRate, bindUsbTopology};
+  Object.assign(window, {DeckLabBoardLinks:registered});
+  return registered;
 }());

@@ -1,5 +1,5 @@
 // Durable task history and operation watchers survive terminal/device switches.
-(function (browser: Window) {
+const deckLabTasks = (function (browser: Window) {
   'use strict';
 
   interface TaskContext {key: string; serial?: string; connectionId?: string}
@@ -26,13 +26,24 @@
     name?: string;
     sid?: string;
     serial?: string;
+    ip?: string;
+    ssh_user?: string;
+    ssh_credentials_saved?: boolean;
+    ssh_credentials_note?: string;
+    device_key?: string;
+    ips?: string[];
+    identified?: boolean;
+    sshd?: string;
     path?: string;
     size?: number;
+    written_bytes?: number;
+    payload_bytes?: number;
     code?: string;
     ok?: boolean;
     adb_receipt?: CommandReceipt;
     ssh_receipt?: CommandReceipt;
     serial_receipt?: CommandReceipt;
+    serial_artifact_id?: string;
     cleanup_confirmed?: boolean;
     recovery_confirmation?: object;
   }
@@ -55,6 +66,7 @@
     progress?: TaskProgress;
     result?: TaskResult;
     targets?: {serial?: string; resolved_serial?: string; connection_id?: string}[];
+    flash_targets?: {target_id: string; generation?: string; target_generation?: string}[];
   }
   interface TaskFailure extends Error {
     status?: number;
@@ -164,11 +176,11 @@
       .map(label => global.DeckLabI18n?.translate(label) || label).join(' → ');
   }
   function adbRecoverable(task: Task | null | undefined, ctx: TaskContext | null | undefined) {
-    return task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
+    return !!(task?.kind === 'adb-connect' && task.state === 'failed' && !!ctx?.serial
       && task.targets?.some(function (target) { return target.serial === ctx.serial && target.connection_id === ctx.connectionId; })
       && task.progress?.stages?.some(function (step) {
         return step.phase === 'adb-usb-transport-closed' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(step.endpoint || '');
-      });
+      }));
   }
   function errorMessage(message?: string) {
     if (message === 'artifact quota exceeded') {
@@ -649,4 +661,5 @@
     phaseLabel: phaseLabel, adbRecoverable: adbRecoverable, fileTransferRoute: fileTransferRoute,
     fileTransferName: fileTransferName, stateLabel: (state?: string) => lookup(states, state), isActive: active };
   global.DeckLabTasks = taskModule;
+  return taskModule;
 })(window);

@@ -1,4 +1,4 @@
-(function (browser: Window) {
+const deckLabFileTransfer = (function (browser: Window) {
   'use strict';
 
   interface Board {key: string; serial?: string; connection_id?: string; alive?: boolean}
@@ -52,7 +52,7 @@
     cancel_requested?: boolean;
     progress?: TransferProgress;
     result?: TransferResult;
-    targets?: {serial: string; connection_id?: string; resolved_serial?: string}[];
+    targets?: {serial?: string; connection_id?: string; resolved_serial?: string}[];
   }
   interface DeviceScope {key: string; serial: string; actor: 'web'}
   interface TransferSource extends DeviceScope {connection_id?: string; path: string}
@@ -636,5 +636,7 @@
     }
   }
 
-  Object.assign(global, {DeckLabFileTransfer: {open, review: openReview}});
+  const registered = {open, review: openReview};
+  Object.assign(global, {DeckLabFileTransfer:registered});
+  return registered;
 })(window);

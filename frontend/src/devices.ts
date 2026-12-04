@@ -1,5 +1,5 @@
 /* Device directory state and coordination with the terminal and Preact views. */
-(function (global: Window) {
+const deckLabDevices = (function (global: Window) {
   'use strict';
 
   type ById = (id: string) => HTMLElement;
@@ -15,7 +15,7 @@
     identity_status?: string;
     ips?: string[];
   }
-  interface InputOwner {actor?: string; client_id?: string; scope?: string; id?: string; generation?: number; state?: string}
+  type InputOwner = TerminalInputLease;
   interface Wire {state: string; path?: string; device?: string; attachment?: string; mode?: string; speed_mbps?: number}
   type Wiring = Partial<Record<'serial' | 'adb' | 'flash', Wire>>;
   interface Link {state: string; label?: string; capabilities?: string[]; location?: string}
@@ -608,11 +608,14 @@
       rememberInfo(board: Board | null | undefined) { lastInfoIdentity = infoFingerprint(board); },
       renderUsageHistory, describeWiring,
       advanceOwnership() { ownershipRevision++; },
-      find(key: string) { return lastDevices.find(board => board.key === key); },
+      find(key: string | null) { return lastDevices.find(board => board.key === key); },
+      get items() { return lastDevices; },
+      get selected() { return selKey; },
     };
-    Object.defineProperty(controller, 'items', {get: () => lastDevices});
-    Object.defineProperty(controller, 'selected', {get: () => selKey});
-    return controller;
+    return Object.defineProperties(controller, {
+      items: {enumerable:false, configurable:false},
+      selected: {enumerable:false, configurable:false},
+    });
   }
 
   function bindUsbTopology(byId: ById, fetch: BrowserFetch, openDevice: (key: string) => void) {
@@ -623,5 +626,7 @@
     components.DeckLabDeviceShortcuts.bind(byId, jump);
   }
 
-  Object.assign(global, {DeckLabDevices: {create, bindShortcuts, bindUsbTopology}});
+  const registered = {create, bindShortcuts, bindUsbTopology};
+  Object.assign(global, {DeckLabDevices:registered});
+  return registered;
 })(window);

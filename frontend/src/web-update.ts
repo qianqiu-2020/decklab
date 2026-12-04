@@ -1,4 +1,4 @@
-(function (browser: Window) {
+const deckLabWebUpdate = (function (browser: Window) {
   'use strict';
 
   type Component = 'web' | 'package';
@@ -259,5 +259,7 @@
     });
     return {observeAccess};
   }
-  global.DeckLabWebUpdate = {create};
+  const registered = {create};
+  Object.assign(global, {DeckLabWebUpdate:registered});
+  return registered;
 })(window);

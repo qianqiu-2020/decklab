@@ -1,5 +1,5 @@
 /* Diagnostics share one report model across the Web, device and task entry points. */
-(function (global: Window) {
+const deckLabDiagnostics = (function (global: Window) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;
@@ -49,7 +49,7 @@
     rescue_note?: string;
     serial_health?: {running?: boolean; status?: string; reason?: string;
       last_attempt?: number; last_success?: number; next_check?: number};
-    input_owner?: Controller;
+    input_owner?: Controller | null;
     operation?: {kind?: string; id?: string};
     capture_events?: CaptureEvent[];
     probe_mode?: string;
@@ -558,5 +558,7 @@
       selectionChanged: () => { if (active?.context && dialog.open) dialog.close(); },
     };
   }
-  Object.assign(global, {DeckLabDiagnostics: {create}});
+  const registered = {create};
+  Object.assign(global, {DeckLabDiagnostics:registered});
+  return registered;
 })(window);

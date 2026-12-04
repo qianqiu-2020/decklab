@@ -2,7 +2,7 @@
 "use strict";
 // Owns one terminal view: lifetime, IO, geometry, redraw and ordered input.
 // Device selection, archive navigation and session catalogs are injected.
-(function (browser) {
+const deckLabTerminalView = (function (browser) {
     'use strict';
     const global = browser;
     const { h, render: mount, Fragment } = global.preact;
@@ -64,7 +64,7 @@
         }
         updateArchiveFontSize();
         function isCurrent(ctx) {
-            return !!ctx && view === ctx && ctx.gen === loopGen;
+            return !!view && view === ctx && view.gen === loopGen;
         }
         function terminalVisible(ctx) {
             if (!isCurrent(ctx))
@@ -1332,12 +1332,14 @@
             setComposerReadonly
         };
     }
-    global.DeckLabTerminalView = { create: create };
+    const registered = { create: create };
+    Object.assign(global, { DeckLabTerminalView: registered });
+    return registered;
 })(window);
 
 "use strict";
 // Browser clipboard gestures feed the same terminal paste and ordered input paths as the keyboard.
-(function (browser) {
+const deckLabTerminalClipboard = (function (browser) {
     'use strict';
     function mountClipboard(options) {
         const $ = options.byId, doc = document;
@@ -1399,7 +1401,7 @@
                 notice('正在逐字符粘贴 ' + chars.length + ' 字符');
             }
             else {
-                ctx.paste(text);
+                ctx.paste?.(text);
                 notice('已粘贴 ' + text.length + ' 字符');
             }
         }
@@ -1499,6 +1501,7 @@
         return { copySelection, reset };
     }
     Object.assign(browser.DeckLabTerminalView, { mountClipboard });
+    return { mountClipboard };
 })(window);
 
 "use strict";

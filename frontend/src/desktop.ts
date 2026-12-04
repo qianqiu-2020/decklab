@@ -1,6 +1,6 @@
 // Native VNC/RDP sessions remain on the collector. Only display updates and input
 // events cross this viewer; no target credentials or desktop protocol run here.
-(function (browser: Window & typeof globalThis) {
+const deckLabDesktop = (function (browser: Window & typeof globalThis) {
   'use strict';
 
   interface View {
@@ -789,5 +789,7 @@
       configuration.dismiss(); if (presentation.windowOpen() && !presentation.isFloating()) hidePanel();
     }};
   }
-  Object.assign(global, {DeckLabDesktop:{create, createSurface}});
+  const registered = {create, createSurface};
+  Object.assign(global, {DeckLabDesktop:registered});
+  return registered;
 })(window);

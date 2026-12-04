@@ -1,5 +1,5 @@
 // Board archive selection and boot search. Terminal tabs remain owned by app.
-(function (global: Window) {
+const deckLabArchives = (function (global: Window) {
   'use strict';
 
   interface ArchiveFile {name: string; size: number; date?: string; alias?: string; kind?: string}
@@ -20,7 +20,7 @@
     key: string;
     serial?: string;
     sid: string;
-    connectionId: string;
+    connectionId?: string;
     logsSeq: number;
     archiveConnection?: string;
     archiveConnections?: ArchiveConnection[];
@@ -1171,5 +1171,7 @@
       }
     };
   }
-  Object.assign(global, {DeckLabArchives: {create}});
+  const api = {create};
+  Object.assign(global, {DeckLabArchives:api});
+  return api;
 })(window);

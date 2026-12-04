@@ -1,5 +1,5 @@
 /* Per-port probe preferences share the existing diagnostics Web asset. */
-(function (browser: Window) {
+const deckLabProbeSettings = (function (browser: Window) {
   'use strict';
 
   type Mode = 'linux' | 'custom' | 'manual';
@@ -167,5 +167,7 @@
     return {close, check() { if (active && !current(active)) close(); }};
   }
 
-  Object.assign(browser, {DeckLabProbeSettings:{create}});
+  const registered = {create};
+  Object.assign(browser, {DeckLabProbeSettings:registered});
+  return registered;
 })(window);

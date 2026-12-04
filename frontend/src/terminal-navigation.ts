@@ -1,9 +1,9 @@
 // Terminal buffer navigation, reusable commands and archived command history.
-(function (global: Window) {
+const deckLabTerminalNavigation = (function (global: Window) {
   'use strict';
 
   interface SearchMatch {row: number; col: number}
-  interface CommandEntry {row: number; column: number; prompt: string; command: string}
+  type CommandEntry = TerminalCommandEntry;
   interface FrequentCommand {command: string; use_count?: number}
   interface ArchivedCommand {
     command: string;
@@ -23,14 +23,8 @@
     getLine(row: number): TerminalTextLine | undefined;
   }
 
-  interface Decoration {
-    isDisposed: boolean;
-    dispose(): void;
-    line?: number;
-    highlightRow?: number;
-  }
-
-  interface Marker extends Decoration {line: number}
+  type Decoration = TerminalDecoration;
+  type Marker = TerminalMarker;
   interface Terminal {
     buffer: {active: TerminalBuffer};
     rows: number;
@@ -40,7 +34,7 @@
     select(column: number, row: number, length: number): void;
     scrollToLine(row: number): void;
     registerMarker?(offset: number): Marker | undefined;
-    registerDecoration?(options: {marker: Marker; x: number; width: number; foregroundColor: string}): Decoration | undefined;
+    registerDecoration?(options: TerminalDecorationOptions): Decoration | undefined;
   }
 
   interface NavigationView {
@@ -424,5 +418,7 @@
       scheduleNavigation: scheduleCommandNav, jump: jumpToCommand, renderFrequent, renderArchived, mountCommands
     };
   }
-  Object.assign(global, {DeckLabTerminalNavigation: {create}});
+  const registered = {create};
+  Object.assign(global, {DeckLabTerminalNavigation:registered});
+  return registered;
 })(window);

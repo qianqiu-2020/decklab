@@ -2,7 +2,7 @@
 "use strict";
 // Native VNC/RDP sessions remain on the collector. Only display updates and input
 // events cross this viewer; no target credentials or desktop protocol run here.
-(function (browser) {
+const deckLabDesktop = (function (browser) {
     'use strict';
     const global = browser;
     function failure(error) {
@@ -1036,5 +1036,7 @@
                     hidePanel();
             } };
     }
-    Object.assign(global, { DeckLabDesktop: { create, createSurface } });
+    const registered = { create, createSurface };
+    Object.assign(global, { DeckLabDesktop: registered });
+    return registered;
 })(window);

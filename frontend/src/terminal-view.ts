@@ -1,13 +1,13 @@
 // Owns one terminal view: lifetime, IO, geometry, redraw and ordered input.
 // Device selection, archive navigation and session catalogs are injected.
-(function (browser: Window & typeof globalThis) {
+const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
   'use strict';
 
   type Kind = 'serial' | 'log' | 'ssh' | 'adb';
   type Mode = 'text' | 'shell' | 'firmware';
   interface Geometry {cols: number; rows: number}
   interface Cell {width: number; height: number}
-  interface Owner {actor?: string; client_id?: string; scope?: string}
+  type Owner = TerminalInputLease;
   interface Gap {from: number; to: number}
   interface Board {
     serial?: string;
@@ -70,13 +70,13 @@
     error?: string;
     terminal_state?: TerminalState;
   }
-  interface TerminalLine {translateToString(trimRight: boolean): string}
   interface TerminalBuffer {
+    length: number;
     type: 'normal' | 'alternate';
     baseY: number;
     cursorY: number;
     viewportY: number;
-    getLine(row: number): TerminalLine | undefined;
+    getLine(row: number): TerminalTextLine | undefined;
   }
   interface TerminalOptions {
     convertEol: boolean;
@@ -106,11 +106,17 @@
     onResize?(handle: () => void): unknown;
     dispose(): void;
     clear(): void;
+    focus(): void;
+    getSelection(): string;
+    select(column: number, row: number, length: number): void;
     clearSelection(): void;
     reset(): void;
     refresh(first: number, last: number): void;
     resize(cols: number, rows: number): void;
     scrollLines(lines: number): void;
+    scrollToLine(row: number): void;
+    registerMarker?(offset: number): TerminalMarker | undefined;
+    registerDecoration?(options: TerminalDecorationOptions): TerminalDecoration | undefined;
     write(data: string | Uint8Array, done?: () => void): void;
   }
   interface Fit {fit(): void; proposeDimensions(): Geometry | undefined}
@@ -151,11 +157,11 @@
     searchQuery: string;
     searchMatch: number;
     archiveSearchQuery?: string;
-    navEntries: unknown[];
+    navEntries: TerminalCommandEntry[];
     navSelected: number;
     navTimer: number;
     navRendered: boolean;
-    commandDecorations: unknown[];
+    commandDecorations: TerminalDecoration[];
     commandColorSignature: string;
     renderQueue: Payload[];
     renderEpoch: number;
@@ -214,7 +220,7 @@
     scheduleCommandNav(ctx: View): void;
     renderCommandNav(ctx: View): void;
     clearTerminalSearch(focus: boolean): void;
-    searchTerminal(direction: number): void;
+    searchTerminal(direction: -1 | 1): void;
     loadCommands(): void;
     copyText(text: string, silent?: boolean): unknown;
     copySel(ctx: View): unknown;
@@ -298,8 +304,8 @@
       $('d-archive').style?.setProperty?.('--terminal-font-size', preferredFontSize + 'px');
     }
     updateArchiveFontSize();
-    function isCurrent(ctx?: View | null): ctx is View {
-      return !!ctx && view === ctx && ctx.gen === loopGen;
+    function isCurrent(ctx?: unknown): ctx is View {
+      return !!view && view === ctx && view.gen === loopGen;
     }
     function terminalVisible(ctx?: View | null): ctx is View {
       if (!isCurrent(ctx)) return false;
@@ -1325,5 +1331,7 @@
       setComposerReadonly
     };
   }
-  global.DeckLabTerminalView = { create: create };
+  const registered = { create: create };
+  Object.assign(global, {DeckLabTerminalView:registered});
+  return registered;
 })(window);

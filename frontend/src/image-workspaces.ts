@@ -1,5 +1,5 @@
 // Owner-only host file inspection. Edited bytes become a new reviewed image.
-(function (browser: Window) {
+const deckLabImageWorkspaces = (function (browser: Window) {
   'use strict';
   interface FileEntry {name: string; size: number}
   interface HostEntry {name: string; path: string; size?: number}
@@ -419,5 +419,7 @@
     }
     return {open};
   }
-  global.DeckLabImageWorkspaces = {create};
+  const registered = {create};
+  Object.assign(global, {DeckLabImageWorkspaces:registered});
+  return registered;
 })(window);

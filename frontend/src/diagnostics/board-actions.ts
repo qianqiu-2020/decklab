@@ -1,10 +1,10 @@
 /* The existing device heading and menu are shared with discovery and translation. */
-(function (browser: Window) {
+const deckLabBoardActions = (function (browser: Window) {
   'use strict';
 
   interface View {key: string; serial?: string; connectionId?: string}
   interface Board {
-    key: string; serial?: string; connection_id?: string; label: string; dev?: string; attachment_label?: string; alive?: boolean;
+    key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
   }
   type Action = 'label' | 'switch-mode' | 'rescue';
   interface Heading extends View {label: string; port: string; alive: boolean}
@@ -321,5 +321,7 @@
     paint();
     return {show, updateBoard, updatePort, clear};
   }
-  Object.assign(browser, {DeckLabBoardActions:{bind, mountMenu}});
+  const api = {bind, mountMenu};
+  Object.assign(browser, {DeckLabBoardActions:api});
+  return api;
 })(window);

@@ -1,5 +1,5 @@
 // Board test controls observe durable collector-side tasks.
-(function (browser: Window) {
+const deckLabBoardTests = (function (browser: Window) {
   'use strict';
 
   interface BoardSelection {key: string; serial: string; label?: string; connectionId?: string}
@@ -1687,5 +1687,7 @@
     paintInspector();
     return {open};
   }
-  global.DeckLabBoardTests={create};
+  const registered = {create};
+  Object.assign(global, {DeckLabBoardTests:registered});
+  return registered;
 })(window);
