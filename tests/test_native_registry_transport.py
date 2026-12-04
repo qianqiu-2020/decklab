@@ -7,13 +7,14 @@ import sys
 import tempfile
 from textwrap import dedent
 import threading
+from time import monotonic
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from decklab_core.collector_runtime import monitor_registry
 from decklab_core.native_registry_owner import NativeRegistryOwner
-from decklab_core.tasks import RegistryOutcomeUnknown
+from decklab_core.tasks import RegistryOutcomeUnknown, RegistryUnavailable
 
 
 PEER = '''
@@ -146,14 +147,80 @@ class NativeRegistryTransportTests(unittest.TestCase):
     def test_registry_timeout_reports_operation_without_echoing_input(self):
         program = '''
             request = read()
-            assert request['operation'] == 'terminal-audit-record'
+            assert request['sequence'] == 1 and request['operation'].startswith('terminal-audit')
             sys.stdin.buffer.read()
         '''
-        with self.owner(program, clean_exit=False) as owner, \
-                patch('decklab_core.native_registry_owner.TIMEOUT', .2):
-            with self.assertRaises(RegistryOutcomeUnknown):
-                self.record(owner, 'BOARD-A')
-            self.assertEqual(owner.loss_reason(), 'reply-timeout (terminal-audit-record)')
+        for parallel, operation in ((True, 'terminal-audit-record'), (False, 'terminal-audit')):
+            with self.subTest(parallel=parallel), self.owner(program, parallel=parallel, clean_exit=False) as owner, \
+                    patch('decklab_core.native_registry_owner.TIMEOUT', .2):
+                with self.assertRaises(RegistryOutcomeUnknown):
+                    self.record(owner, 'BOARD-A')
+                self.assertEqual(owner.loss_reason(), f'reply-timeout ({operation})')
+                self.assertFalse(owner.available())
+
+    def test_registry_queue_wait_does_not_spend_the_worker_reply_budget(self):
+        program = '''
+            import time
+
+            for sequence in (1, 2):
+                request = read()
+                assert request['sequence'] == sequence
+                time.sleep(.15)
+                reply(request, terminal_audit={'audit_key': str(sequence)})
+            assert sys.stdin.buffer.read() == b''
+        '''
+        calls = (
+            ('_lock', lambda owner: owner.terminal_audit('prepare', serial='BOARD-A')),
+            ('_audit_slots', lambda owner: self.record(owner, 'BOARD-A')),
+        )
+        for field, request in calls:
+            with self.subTest(admission=field), ThreadPoolExecutor(max_workers=1) as threads, \
+                    self.owner(program) as owner:
+                gate = threading.Lock()
+                waiting = threading.Event()
+                clock_offset = 0
+
+                def acquire(*, timeout):
+                    waiting.set()
+                    return gate.acquire(timeout=timeout)
+
+                gate_proxy = SimpleNamespace(acquire=acquire, release=gate.release)
+                clock = SimpleNamespace(monotonic=lambda: monotonic() + clock_offset)
+                with (patch.object(owner, field, gate_proxy),
+                      patch('decklab_core.native_registry_owner.ADMISSION_TIMEOUT', 2),
+                      patch('decklab_core.native_registry_owner.TIMEOUT', 2),
+                      patch('decklab_core.native_registry_owner.time', clock)):
+                    with gate:
+                        initial = threads.submit(request, owner)
+                        self.assertTrue(waiting.wait(1))
+                        # Represent a caller getting its turn just before the queue limit.
+                        clock_offset = 1.95
+                    self.assertEqual(initial.result(timeout=3), {'audit_key': '1'})
+                    self.assertTrue(owner.available())
+                    self.assertEqual(request(owner), {'audit_key': '2'})
+                self.assertEqual(owner._sequence, 2)
+
+    def test_registry_admission_timeout_does_not_dispatch_or_stop_owner(self):
+        program = '''
+            request = read()
+            assert request['sequence'] == 1 and request['action'] == 'commands'
+            reply(request, terminal_audit={'audit_key': '', 'commands': []})
+            assert sys.stdin.buffer.read() == b''
+        '''
+        for field, request, failure in (
+                ('_lock', lambda owner: owner.terminal_audit('prepare', serial='BOARD-A'), RegistryUnavailable),
+                ('_audit_slots', lambda owner: self.record(owner, 'BOARD-A'), RegistryOutcomeUnknown)):
+            with self.subTest(admission=field), self.owner(program) as owner:
+                gate = threading.Lock()
+                with (patch.object(owner, field, gate), gate,
+                      patch('decklab_core.native_registry_owner.ADMISSION_TIMEOUT', .05)):
+                    with self.assertRaises(failure) as observed:
+                        request(owner)
+                    self.assertIs(type(observed.exception), failure)
+                    self.assertEqual(owner._sequence, 0)
+                    self.assertTrue(owner.available())
+                self.assertEqual(owner.terminal_audit('commands', serial='BOARD-A', limit=1),
+                                 {'audit_key': '', 'commands': []})
 
     def test_monitor_preserves_reason_before_shutdown(self):
         program = '''

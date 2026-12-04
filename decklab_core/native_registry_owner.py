@@ -25,6 +25,8 @@ MAX_FLASH_PROBE = 1 << 20
 MAX_IMAGE_TASK = 9 << 20
 MAX_REPLY = (20 << 20) + 1
 MAX_PARALLEL_AUDITS = 32
+# Local contention must not shorten the deadline for a request given to Go.
+ADMISSION_TIMEOUT = 2
 TIMEOUT = 10
 EXIT_TIMEOUT = 3
 
@@ -437,13 +439,13 @@ class NativeRegistryOwner:
         return reply['status']
 
     def _record_parallel_audit(self, fields):
-        deadline = time.monotonic() + TIMEOUT
-        if not self._audit_slots.acquire(timeout=TIMEOUT):
+        if not self._audit_slots.acquire(timeout=ADMISSION_TIMEOUT):
             raise RegistryOutcomeUnknown(None, 'terminal-audit')
         try:
             if reason := self._attachment_loss():
                 self._abort(reason)
-            reply = self._dispatch(dict(fields, version=VERSION, operation='terminal-audit-record'), deadline)
+            reply = self._dispatch(dict(fields, version=VERSION, operation='terminal-audit-record'),
+                                   time.monotonic() + TIMEOUT)
             status = self._reply_status(reply)
             if status in (400, 409, 429, 503):
                 raise _unavailable()
@@ -456,16 +458,15 @@ class NativeRegistryOwner:
             self._audit_slots.release()
 
     def _call(self, operation, params, *, mutates=False, consume=None):
-        deadline = time.monotonic() + TIMEOUT
-        if not self._lock.acquire(timeout=TIMEOUT):
+        if not self._lock.acquire(timeout=ADMISSION_TIMEOUT):
             raise _unavailable()
         try:
-            if self._closed or self._proc is None or time.monotonic() >= deadline:
+            if self._closed or self._proc is None:
                 raise _unavailable()
             if reason := self._attachment_loss():
                 self._abort(reason)
             try:
-                reply = self._dispatch(dict(params, version=VERSION, operation=operation), deadline)
+                reply = self._dispatch(dict(params, version=VERSION, operation=operation), time.monotonic() + TIMEOUT)
                 status = self._reply_status(reply)
                 if operation == 'artifact' and reply.get('detail') in _ARTIFACT_ERRORS.get(status, ()):
                     raise TaskError(reply['detail'], status)
