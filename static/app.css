@@ -250,8 +250,9 @@
   .menu-trigger::after{content:"";width:5px;height:5px;border-right:1px solid currentColor;
     border-bottom:1px solid currentColor;transform:translateY(-2px) rotate(45deg);margin-left:4px}
   .menu-trigger[aria-expanded="true"]{background:var(--accent-soft);color:var(--accent)}
-  .action-menu{position:fixed;inset:auto;margin:0;padding:6px;width:max-content;min-width:200px;
-    max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);overflow:auto;
+  .action-menu{position:fixed;inset:auto;margin:0;padding:6px;width:max-content;
+    min-width:min(200px,var(--action-menu-width,calc(100vw - 16px)));
+    max-width:var(--action-menu-width,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;
     border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}
   .action-menu:popover-open{display:flex;flex-direction:column;gap:2px}
   .action-menu button{width:100%;min-height:34px;justify-content:flex-start;text-align:left;

@@ -119,25 +119,47 @@
     }
     // Native popovers own Escape, focus and outside-click dismissal; top-layer
     // menus stay usable inside the scrolling header and terminal toolbars.
-    var menuDocument = global.document;
+    const menuDocument = global.document;
     if (menuDocument && menuDocument.querySelectorAll) {
-        menuDocument.querySelectorAll('.action-menu[popover]').forEach(function (menu) {
+        const actionMenu = '.action-menu[popover]';
+        const position = (menu) => {
             const trigger = menuDocument.querySelector('[popovertarget="' + menu.id + '"]');
             if (!trigger)
                 return;
-            const position = () => {
-                var open = menu.matches(':popover-open');
-                trigger.setAttribute('aria-expanded', String(open));
-                if (!open)
-                    return;
-                var rect = trigger.getBoundingClientRect();
-                var width = menu.offsetWidth, height = menu.offsetHeight;
-                menu.style.left = Math.max(8, Math.min(rect.right - width, global.innerWidth - width - 8)) + 'px';
-                menu.style.top = (rect.bottom + height + 8 <= global.innerHeight ? rect.bottom + 4
-                    : Math.max(8, rect.top - height - 4)) + 'px';
-            };
-            menu.addEventListener('toggle', position);
-            global.addEventListener('resize', position);
+            const open = menu.matches(':popover-open');
+            trigger.setAttribute('aria-expanded', String(open));
+            if (!open)
+                return;
+            const margin = 8, gap = 4;
+            const viewport = global.visualViewport;
+            const left = (viewport?.offsetLeft || 0) + margin, top = (viewport?.offsetTop || 0) + margin;
+            const right = left + (viewport?.width ?? global.innerWidth) - 2 * margin;
+            const bottom = top + (viewport?.height ?? global.innerHeight) - 2 * margin;
+            const rect = trigger.getBoundingClientRect();
+            menu.style.setProperty('--action-menu-width', Math.max(0, right - left) + 'px');
+            const below = Math.max(top, rect.bottom + gap);
+            const above = Math.min(bottom, rect.top - gap);
+            const contentHeight = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
+            const placeBelow = bottom - below >= contentHeight || bottom - below >= above - top;
+            menu.style.maxHeight = Math.max(0, placeBelow ? bottom - below : above - top) + 'px';
+            const width = menu.offsetWidth;
+            menu.style.left = Math.max(left, Math.min(rect.right - width, right - width)) + 'px';
+            menu.style.top = (placeBelow ? below : above - menu.offsetHeight) + 'px';
+        };
+        // Workspaces can mount or replace the trigger and menu after this script.
+        menuDocument.addEventListener('toggle', event => {
+            const menu = event.target;
+            if (menu?.matches?.(actionMenu))
+                position(menu);
+        }, true);
+        const positionOpenMenus = () => {
+            menuDocument.querySelectorAll(actionMenu + ':popover-open').forEach(position);
+        };
+        global.addEventListener('resize', positionOpenMenus);
+        global.addEventListener('scroll', positionOpenMenus, { capture: true, passive: true });
+        global.visualViewport?.addEventListener('resize', positionOpenMenus);
+        global.visualViewport?.addEventListener('scroll', positionOpenMenus);
+        menuDocument.querySelectorAll(actionMenu).forEach(menu => {
             menu.addEventListener('click', function (event) {
                 if (event.target?.closest?.('button') && menu.matches(':popover-open'))
                     menu.hidePopover();

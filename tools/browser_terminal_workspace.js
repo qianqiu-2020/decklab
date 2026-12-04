@@ -21,6 +21,30 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
     await rpc('Input.dispatchKeyEvent',{...params,type:'keyDown'});
     await rpc('Input.dispatchKeyEvent',{...params,type:'keyUp'});
   }
+  async function checkToolsPosition(label) {
+    const bounds = await evaluate(`(() => {
+      const trigger = ${id('terminal-tools-trigger')};
+      const menu = ${id('terminal-view-menu')};
+      const button = trigger.getBoundingClientRect();
+      const popup = menu.getBoundingClientRect();
+      const viewport = window.visualViewport;
+      return {
+        open: menu.matches(':popover-open'), expanded: trigger.getAttribute('aria-expanded'),
+        button: button.toJSON(), popup: popup.toJSON(),
+        left: viewport.offsetLeft, right: viewport.offsetLeft + viewport.width,
+        top: viewport.offsetTop, bottom: viewport.offsetTop + viewport.height
+      };
+    })()`);
+    assert.ok(bounds.open, label + ' opens the toolbar menu');
+    const {button, popup, left, right, top, bottom} = bounds;
+    const wantedLeft = Math.max(left + 8, Math.min(button.right - popup.width, right - popup.width - 8));
+    assert.ok(Math.abs(popup.left - wantedLeft) <= 2 && popup.right <= right - 7,
+      label + ' anchors horizontally to the tool button: ' + JSON.stringify({button, popup, left, right}));
+    assert.ok((Math.abs(popup.top - button.bottom - 4) <= 2 || Math.abs(button.top - popup.bottom - 4) <= 2) &&
+      popup.top >= top + 7 && popup.bottom <= bottom - 7,
+    label + ' stays next to the tool button and inside the visible viewport: ' + JSON.stringify({button, popup, top, bottom}));
+    assert.equal(bounds.expanded, 'true');
+  }
 
   // Simulate a live serial stream and record only the query scope of archive searches.
   await evaluate(`window.workspaceTerminals = [];
@@ -100,7 +124,8 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   await click('b-device-pane');
   assert.equal(await evaluate('localStorage.getItem("decklab-pane-collapsed")'),'0');
   await click('terminal-tools-trigger');
-  assert.ok(await evaluate(id('terminal-view-menu') + '.matches(":popover-open")'));
+  await wait(id('terminal-view-menu') + '.matches(":popover-open")');
+  await checkToolsPosition('Desktop');
   await evaluate(`window.displayFont = ${id('terminal-font-size')}; window.displayMenu = ${id('terminal-view-menu')};
     displayFont.focus(); displayFont.value = '20'; displayFont.dispatchEvent(new Event('change',{bubbles:true}));`);
   assert.deepEqual(await evaluate(`[displayFont === ${id('terminal-font-size')},
@@ -112,6 +137,17 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   await click('b-command-nav');
   assert.equal(await attr('b-command-nav','aria-expanded'),'true');
   assert.ok(await evaluate(`displayMenu === ${id('terminal-view-menu')} && displayMenu.matches(':popover-open')`));
+  await checkToolsPosition('Record sidebar');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:540,deviceScaleFactor:1,mobile:true});
+  await wait('innerWidth === 390');
+  await evaluate('new Promise(requestAnimationFrame)');
+  await checkToolsPosition('Narrow viewport');
+  await rpc('Emulation.setPageScaleFactor',{pageScaleFactor:1.25});
+  await wait('visualViewport.scale > 1');
+  await evaluate('new Promise(requestAnimationFrame)');
+  await checkToolsPosition('Zoomed viewport');
+  await rpc('Emulation.setPageScaleFactor',{pageScaleFactor:1});
+  await rpc('Emulation.setDeviceMetricsOverride',{width:1500,height:1200,deviceScaleFactor:1,mobile:false});
   await click('b-command-nav');
   assert.equal(await attr('b-command-nav','aria-expanded'),'false');
   await click('terminal-tools-trigger');
