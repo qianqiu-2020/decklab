@@ -14,7 +14,7 @@ from build_deb import build, __version__
 
 
 CHECK = r'''
-import importlib.util, json, os, pathlib, pwd, signal, socket, stat, subprocess, time
+import importlib.util, json, os, pathlib, pwd, signal, socket, stat, subprocess, sys, time
 from urllib.request import urlopen
 
 assert importlib.util.find_spec('mcp') is None, 'Target system Python must have no MCP SDK'
@@ -130,7 +130,11 @@ try:
         first_health = json.load(response)
     first_pid = first_health['pid']
     metadata = json.loads(pathlib.Path('/usr/lib/decklab/installation.json').read_bytes())
-    assert first_health['registry_owner'] == metadata.get('registry_owner_default', 'python'), first_health
+    declared_owner = metadata.get('registry_owner_default', 'python')
+    expected_owner = sys.argv[1] if len(sys.argv) > 1 else declared_owner
+    assert declared_owner == expected_owner, f'Package defaults to {declared_owner}, expected {expected_owner}'
+    assert first_health['registry_owner'] == expected_owner, first_health
+    print(f'PASS: installed collector uses {expected_owner} as the default registry owner', flush=True)
     installed_id = pathlib.Path('/usr/lib/decklab/.collector-build-id').read_bytes()
     stop(control)
     subprocess.run(['dpkg', '--force-confold', '-i', '/tmp/decklab.deb'], check=True)
@@ -344,6 +348,8 @@ def main():
     parser.add_argument('--package', type=Path, help='test this already-built package instead of building')
     parser.add_argument('--desktop-component', type=Path, help='install matching addon on a station package offline')
     parser.add_argument('--upgrade-from', type=Path, help='published prior package to install first (thin or bundled MCP)')
+    parser.add_argument('--expect-registry-owner', choices=('go', 'python'),
+                        help='require this registry owner in the package and running collector without an override')
     args = parser.parse_args()
     for path in (args.package, args.upgrade_from, args.desktop_component):
         if path is not None and not path.is_file():
@@ -396,7 +402,9 @@ def main():
                                                         text=True).strip()
                 upgrade = LEGACY_UPGRADE if previous_name == 'seriald' else STATION_UPGRADE
                 subprocess.run(['docker', 'exec', name, 'python3', '-c', upgrade], check=True, timeout=60)
-            subprocess.run(['docker', 'exec', name, 'python3', '/tmp/check.py'], check=True, timeout=180)
+            check_args = [args.expect_registry_owner] if args.expect_registry_owner else []
+            subprocess.run(['docker', 'exec', name, 'python3', '/tmp/check.py', *check_args],
+                           check=True, timeout=180)
             subprocess.run(['docker', 'inspect', '--format', '{{.Image}}', name], check=True)
         finally:
             if created:
