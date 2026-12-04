@@ -11,8 +11,8 @@ const cache = [
 function fixture() {
   const targets = ['a','b'].map((suffix,index) => ({target_id:'usb-'+suffix,target_generation:'attachment-'+suffix,
     label:'Fixture '+suffix,chip:'k3',mode:'loader',present:true,usb:{port_path:[1,index+2]},stream_flash_extended:true}));
-  const downloads=[], probes=[], storageReads=[], directories=[], uploads=[], tasks=new Map();
-  let nextProbe=null, storagePolls=0, finishUploadCleanup;
+  const downloads=[], downloadPolls=[], probes=[], storageReads=[], directories=[], uploads=[], tasks=new Map();
+  let nextProbe=null, holdDownload=false, storagePolls=0, finishUploadCleanup;
   function serve(req,res,url,json) {
     const route=url.pathname;
     if (req.method==='GET') {
@@ -26,6 +26,7 @@ function fixture() {
         if (!task) {res.statusCode=404;json({error:'Unknown fixture task'});}
         else {
           if (task.kind==='nor-backup' && task.state==='running') task.progress.done=++storagePolls;
+          if (task.kind==='image-download') downloadPolls.push(task.id);
           json({task});
         }
       } else return false;
@@ -72,7 +73,8 @@ function fixture() {
         const id='download-'+downloads.length;
         const artifact={id:String(downloads.length).repeat(24),name:new URL(body.url).pathname.split('/').pop(),
           state:'ready',sha256:body.sha256 || '0'.repeat(64),size:65536};
-        tasks.set(id,{id,kind:'image-download',state:'completed',result:{artifact}});
+        tasks.set(id,{id,kind:'image-download',state:holdDownload?'running':'completed',result:{artifact}});
+        holdDownload=false;
         json({task:{id,kind:'image-download',state:'running'}});
         return;
       }
@@ -87,9 +89,11 @@ function fixture() {
     });
     return true;
   }
-  return {serve,targets,downloads,probes,storageReads,directories,uploads,finishUploadCleanup() {finishUploadCleanup();},
+  return {serve,targets,downloads,downloadPolls,probes,storageReads,directories,uploads,finishUploadCleanup() {finishUploadCleanup();},
     get storagePolls(){return storagePolls;},
     hold(id) {nextProbe={id};return nextProbe;},
+    holdNextDownload() {holdDownload=true;},
+    finishDownload(id) {tasks.get(id).state='completed';},
     finishRead() {tasks.get('read-fixture-storage').state='completed';}
   };
 }
@@ -107,7 +111,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
       multiple:$('fl-files').multiple,accept:$('fl-files').accept,status:$('fl-status').textContent};
   })()`);
   const persist=extra=>fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser,frames,probes:mock.probes,
-    downloads:mock.downloads,directories:mock.directories,storageReads:mock.storageReads,storagePolls:mock.storagePolls,
+    downloads:mock.downloads,downloadPolls:mock.downloadPolls,directories:mock.directories,storageReads:mock.storageReads,storagePolls:mock.storagePolls,
     uploads:mock.uploads,otherPosts:posts,...extra},null,2)+'\n');
   async function until(fn,label) {
     for(let n=0;n<130;n++) {if(await fn()) return; await new Promise(resolve=>setTimeout(resolve,55));}
@@ -246,6 +250,26 @@ async function run({evaluate,rpc,out,mock,posts}) {
     if (action==='enter') await frame('02-url-and-checksum');
   }
   assert.equal(new Set(mock.downloads.map(d=>d.request_id)).size,3);
+
+  mock.holdNextDownload();
+  const restoredTask = 'download-4', storageKey = 'decklab-image-download:' + oldBoard.target_id;
+  const originalPolls = () => mock.downloadPolls.filter(id=>id===restoredTask).length;
+  await change('fl-url','https://images.example.test/recovered.img');
+  await until(()=>originalPolls()>0,'observe the running download before reload');
+  assert.equal(await evaluate('sessionStorage.getItem('+JSON.stringify(storageKey)+')'),restoredTask);
+  await evaluate('window.beforeDownloadReload=true');
+  await rpc('Page.reload',{ignoreCache:true});
+  await wait("!window.beforeDownloadReload && document.querySelectorAll('.dev').length > 0",'reload the workbench');
+  const pollsBeforeRestore = originalPolls();
+  await open('normal');await choose(oldBoard,true);
+  await until(()=>originalPolls()>=pollsBeforeRestore+2,'restore and poll the original download');
+  assert.equal(mock.downloads.length,4,'reload does not submit a second download');
+  assert.equal(await evaluate(el('fl-download-cancel')+'.hidden'),false);
+  mock.finishDownload(restoredTask);
+  await wait(el('fl-source-summary')+'.textContent.includes("recovered.img")','use the completed download after reload');
+  assert.equal(await evaluate('sessionStorage.getItem('+JSON.stringify(storageKey)+')'),null);
+  await frame('download-resumed-after-reload');
+
   await choose(nextBoard);
   await change('fl-verify','if-supported');
   if (!await evaluate(el('fl-reset-after')+'.checked')) await click('fl-reset-after');
@@ -305,7 +329,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
     [true,streamURL,true,true,true]);
   await frame('05-fast-options-after-old-receipt');
   assert.deepEqual(posts,[]);
-  persist({passed:true,keyboardMode:true,partialUploadCancelled:true});
-  console.log('Image binding, keyboard write mode, acknowledged upload cancellation, scoped downloads and preserved drafts passed.');
+  persist({passed:true,keyboardMode:true,partialUploadCancelled:true,resumedDownload:restoredTask});
+  console.log('Image binding, keyboard write mode, upload cancellation, scoped downloads, reload recovery and preserved drafts passed.');
 }
 module.exports={fixture,run};

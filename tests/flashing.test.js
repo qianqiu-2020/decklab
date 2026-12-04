@@ -2336,6 +2336,8 @@ test('refresh resumes the same backend image download without submitting another
   const storage = new Map(), first = harness(storage); await open(first);
   first.get('fl-url').value = 'https://images.example/opensbi.itb'; first.get('fl-download').click();
   first.take('/api/image-download').resolve({task:{id:'persistent-image-task', kind:'image-download', state:'running'}}); await drain();
+  const downloadReference = 'decklab-image-download:SN-1';
+  assert.equal(storage.get(downloadReference), 'persistent-image-task');
   const refreshed = harness(storage); await open(refreshed);
   const resumed = refreshed.take('/api/task?id=persistent-image-task');
   resumed.resolve({task:{id:'persistent-image-task', kind:'image-download', state:'running'}}); await drain();
@@ -2343,7 +2345,7 @@ test('refresh resumes the same backend image download without submitting another
   refreshed.take('/api/task?id=persistent-image-task').resolve({task:{id:'persistent-image-task', kind:'image-download', state:'completed',
     result:{artifact:{id:'restored-image',name:'opensbi.itb',size:16,sha256:'b'.repeat(64),state:'ready'}}}}); await drain();
   assert.equal(refreshed.get('fl-artifact').value,'restored-image');
-  assert.equal(storage.has('decklab-flash-download:SN-1'),false);
+  assert.equal(storage.has(downloadReference),false);
   assert.equal(JSON.parse(storage.get('decklab-flash-image')).id,'restored-image');
 });
 

@@ -3,8 +3,27 @@
   'use strict';
   function create(options) {
     var $ = options.byId, client = global.DeckLabTasks.createClient(options.fetch);
-    var progressView = global.DeckLabFlashEvidence.mountProgress($, format, cancelUpload);
+    var progressView = global.DeckLabFlashEvidence.mountProgress($, format, function () { return imageTransfer.cancelUpload(); });
     var notices = global.DeckLabFlashEvidence.mountFlashNotices($), status = notices.status;
+    var imageTransfer = global.DeckLabFlashEvidence.createImageTransfer({
+      request:client.request, current:same, scope:scope, imageScope:imageScope,
+      view:function () { return {board:board, sequence:sequence, flow:flow, busy:busy}; },
+      activeBoardTask:function () { return !!task && ['queued', 'running'].includes(task.state); },
+      selectionTask:function (activeOnly) {
+        if (task && (!activeOnly || ['queued', 'running'].includes(task.state)) && awaitingSelection(task)) return task.id;
+      },
+      canUpload:function (companion) { return !$(companion ? 'fl-firmware-local' : 'fl-files').disabled; },
+      canDownload:function () { return !$('fl-download').disabled; },
+      draft:function () { return imageInputs.downloadDraft(); },
+      ramSource:ramSource, firmwareSource:function (name) { return firmwareInputs.accepts(name); },
+      newRequestId:id, clientId:options.clientId || '', translate:translate, errorMessage:global.DeckLabTasks.errorMessage,
+      busy:function (value) { busy = value; updateControls(); },
+      repaint:updateControls, invalidate:invalidatePlan, status:status,
+      progress:progressView.setTransfer, notice:progressView.setTransferNotice,
+      acceptUpload:function (artifact) { artifacts.push(artifact); },
+      uploaded:selectUploadedImages, downloaded:selectDownloadedImage, afterUpload:afterImageUpload,
+      refreshUploadSelection:function () { imageInputs.setArtifacts(artifacts, imageInputs.artifactId); }
+    });
     var review = global.DeckLabFlashEvidence.mountReview($('fl-preview'), format);
     var catalogueView = global.DeckLabFlashEvidence.mountCatalogue($('fl-image-information'), $('fl-image-information-details'), {
       format:format, review:review, client:client, requestId:id, begin:beginTableRevision, apply:useTableRevision, status:status,
@@ -32,7 +51,7 @@
       request:client.request, scope:scope, current:same, canRefresh:canWatchUSB,
       view:function () { return {board:board, page:pageBoard, sequence:sequence, epoch:downloadEpoch}; },
       canDiscover:function () {
-        return !busy && !uploading && !downloadControl?.request_id && !(task && ['queued', 'running'].includes(task.state));
+        return !busy && !imageTransfer.active && !downloadControl?.request_id && !(task && ['queued', 'running'].includes(task.state));
       },
       isOpen:function () { return $('flash-dialog').open; },
       canBind:function () { return !!options.canBind?.(); },
@@ -65,14 +84,14 @@
       readFast:fastReadStorage, toggleSlots:toggleStorageSlots
     });
     var imageInputs = global.DeckLabFlashEvidence.mountImageInputs({
-      byId:$, upload:upload, directory:function () { openWorkspace(true); }, download:downloadImage,
+      byId:$, upload:imageTransfer.upload, directory:function () { openWorkspace(true); }, download:imageTransfer.downloadImage,
       store:function (local) { chooseSource(local ? {source:'local'} : undefined); },
-      cancelDownload:cancelDownload, clear:clearSource, writeOption:changeWriteOption, writeMode:changeMode,
+      cancelDownload:imageTransfer.cancelDownload, clear:clearSource, writeOption:changeWriteOption, writeMode:changeMode,
       format:format, select:selectArtifact, openWorkspace:function () { openWorkspace(false); }
     });
     var imageDelete = global.DeckLabFlashEvidence.mountImageDelete({byId:$, format:format, begin:beginImageDelete, status:status});
     var firmwareInputs = global.DeckLabFlashEvidence.mountFirmwareInputs({
-      byId:$, scope:firmwarePickScope, store:options.openImageStore, upload:upload, accept:setFirmware, select:setFirmware,
+      byId:$, scope:firmwarePickScope, store:options.openImageStore, upload:imageTransfer.upload, accept:setFirmware, select:setFirmware,
       selectTable:function () {
         var main = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
         if (main) delete main.firmware;
@@ -110,7 +129,7 @@
       status:status, observe:observe, inspectSource:inspectSource,
       view:function () {
         var selected = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-        return {board:board, sequence:sequence, task:task, plan:plan, busy:busy, uploading:uploading,
+        return {board:board, sequence:sequence, task:task, plan:plan, busy:busy, uploading:imageTransfer.active,
           submissionUnknown:submissionUnknown, requestId:requestId, selectionPlan:selectionPlan,
           selectionRequestId:selectionRequestId, catalogue:sourceCatalogue, inspection:inspection,
           awaitingSelection:!!task && ['queued','running'].includes(task.state) && awaitingSelection(task)
@@ -199,15 +218,13 @@
     var fastFirmwareTables = new Set();
     var loaderLinkSpeed = null;
     var reenterOffer = null, reenterCheckedTask = '';
-    var sequence = 0, busy = false, uploading = false, requestId = '', cursor = 0;
-    var imageUpload = null;
+    var sequence = 0, busy = false, requestId = '', cursor = 0;
     var workspaceSession = {};
     var selectionRequestId = '', selectionPlan = null, payloadCandidates = [], inspection = null;
     var partitionPreview = null;
     var eventSequence = 0, pollTimer = null, submissionUnknown = false;
     var sourceInspection = null, sourceCatalogue = null, sourceAnalysedId = '';
-    var downloadTask = null, downloadTimer = null, downloadRequest = null, downloadRetry = false, cancellingDownload = null;
-    var renderedBackup = '', automaticDownloadIdentity = '';
+    var renderedBackup = '';
     var previewTask = null, previewRequestId = '', pendingCancel = null;
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
     var imagePreparations = Object.create(null), imagePreparationCancels = new Set(), rememberedImage = null, firmwareCatalogue = '';
@@ -277,10 +294,10 @@
       if (imageInputs.mode() === 'full' && !firmwareInputs.table && firmwareInputs.choice) sources.push(firmwareInputs.choice);
       catalogueView.show(sources.map(function (id) {
         return {id:id, name:artifacts.find(item => item.id === id)?.name, job:imagePreparations[id]};
-      }), imageInputs.mode(), firmwareInputs.table, !!(busy || uploading || submissionUnknown || preparingImage(task)));
+      }), imageInputs.mode(), firmwareInputs.table, !!(busy || imageTransfer.active || submissionUnknown || preparingImage(task)));
     }
     function beginTableRevision() {
-      if (busy || uploading || submissionUnknown || preparingImage(task)) return;
+      if (busy || imageTransfer.active || submissionUnknown || preparingImage(task)) return;
       var seq = sequence, primary = imageInputs.artifactId, firmware = firmwareInputs.choice, mode = imageInputs.mode();
       busy = true; invalidatePlan();
       return {
@@ -524,31 +541,6 @@
       return adopted;
     }
     function same(selected, seq) { return board === selected && sequence === seq; }
-    function downloadReference(selected, value) {
-      try {
-        if (!global.sessionStorage) return null;
-        var key = 'decklab-image-download:' + (selected.target_id || selected.serial || selected.key);
-        if (value === undefined) return global.sessionStorage.getItem(key);
-        if (value) global.sessionStorage.setItem(key, value);
-        else global.sessionStorage.removeItem(key);
-      } catch (_) { /* A private browser may disable storage; backend tasks still persist. */ }
-      return null;
-    }
-    async function resumeDownload(selected, seq) {
-      var current = downloadReference(selected);
-      if (!current || task && ['queued', 'running'].includes(task.state)) return;
-      try {
-        var result = await client.request('/api/task?id=' + encodeURIComponent(current));
-        if (!same(selected, seq) || task && ['queued', 'running'].includes(task.state)) return;
-        if (!result.task || result.task.id !== current || result.task.kind !== 'image-download') {
-          downloadReference(selected, null); return;
-        }
-        downloadTask = result.task;
-        busy = true; uploading = true; updateControls();
-        renderDownloadProgress();
-        watchDownload(selected, seq, downloadTask);
-      } catch (_) { if (same(selected, seq)) downloadReference(selected, null); }
-    }
     function format(size) { return options.formatBytes(size); }
     function id() {
       if (global.crypto && global.crypto.getRandomValues) {
@@ -725,8 +717,8 @@
       var ecSource = companion || primary, firmwarePreparation = imagePreparations[firmwareInputs.choice];
       var unsupportedK1NOR = firmwareInputs.show({flow:flow, mode:imageInputs.mode(), primary:primary, packaged:!!packageFile(primary),
         norOnly:!!onlyNOR, k1NorUnavailable:k1NorUnavailable, loaderSources:preparable && capabilities.loader_sources || [],
-        pending:!!(busy || preparingBoard || uploading || submissionUnknown), active:!!active, selecting:!!selecting,
-        workspace:!!workspace, observing:!!board?.observingTask, pickingImage:!!pickingImage, retryLocked:!!(busy || uploading || active),
+        pending:!!(busy || preparingBoard || imageTransfer.active || submissionUnknown), active:!!active, selecting:!!selecting,
+        workspace:!!workspace, observing:!!board?.observingTask, pickingImage:!!pickingImage, retryLocked:!!(busy || imageTransfer.active || active),
         preparation:firmwarePreparation, cancelling:!!cancellingImage(firmwarePreparation), companionNor:!!norOnlySource(companion),
         ecSource:ecSource?.id, ec:imagePreparations[ecSource?.id]?.result?.preparation?.ec});
       renderCurrentNOR();
@@ -740,9 +732,9 @@
         preferBackup:readNORWorkspace, k1:capabilities?.chip === 'k1', norUnavailable:k1NorUnavailable,
         normal:{
           available:storageReadAction, reading:readingStorage,
-          prepareLocked:busy || uploading || preparingBoard || submissionUnknown || !!active || !!downloadControl || !!previewTask
+          prepareLocked:busy || imageTransfer.active || preparingBoard || submissionUnknown || !!active || !!downloadControl || !!previewTask
             || !!board?.observingTask || !!task?.flash?.recovery_required,
-          readLocked:busy || uploading || !!active || submissionUnknown || !!board?.observingTask || !storageReadable,
+          readLocked:busy || imageTransfer.active || !!active || submissionUnknown || !!board?.observingTask || !storageReadable,
           readout:readout.hasLiveLayout() || !!board?.diskInventory || !!(storageTask &&
             (storageTask.storage_inventory || storageTask.nor_before || storageTask.nor_after
               || ['nor-workspace', 'storage-inventory'].includes(storageTask.operation)))
@@ -752,32 +744,32 @@
       });
       var deleteVisible = !!imageInputs.artifactId;
       var deleteLocked = imageDelete.show({board:board, sequence:sequence, visible:deleteVisible, artifact:primary,
-        locked:busy || preparingBoard || uploading || submissionUnknown || !!active || !!board?.observingTask || !board});
+        locked:busy || preparingBoard || imageTransfer.active || submissionUnknown || !!active || !!board?.observingTask || !board});
       if (selecting) uploadAvailable = true;
-      selectors.lockDestination(!!(busy || submissionUnknown || (workspace ? uploading : preparingBoard || active)));
+      selectors.lockDestination(!!(busy || submissionUnknown || (workspace ? imageTransfer.active : preparingBoard || active)));
       var requiredSupported = !capabilities || capabilities.nor_workspace_supported || (capabilities.verification?.required !== false
         && capabilities.readback_supported !== false && !(capabilities.storages || []).some(function (store) { return store.verify === false; }));
       imageInputs.show({flow:flow, source:primary ? primary.name + ' · ' + format(primary.directory_bytes || primary.size) : '',
         sourceLocked:busy || preparingBoard || submissionUnknown || !!active && !selecting && !pickingImage || !uploadAvailable,
-        directoryLocked:busy || preparingBoard || uploading || !!active && !pickingImage || !options.openImageWorkspace,
-        uploading:uploading, retry:downloadRetry, downloading:!!downloadTask && ['queued', 'running'].includes(downloadTask.state),
-        cancelPending:!!cancellingDownload && same(cancellingDownload.board, cancellingDownload.seq) && downloadTask?.id === cancellingDownload.id,
+        directoryLocked:busy || preparingBoard || imageTransfer.active || !!active && !pickingImage || !options.openImageWorkspace,
+        uploading:imageTransfer.active, retry:imageTransfer.retry, downloading:imageTransfer.downloading,
+        cancelPending:imageTransfer.cancelPending,
         clearable:deleteVisible, clearLocked:deleteLocked,
         artifactLocked:busy || preparingBoard || submissionUnknown || !!active,
         modeLocked:k1NorOnly || busy || preparingBoard || submissionUnknown || !!active && !workspace
           || !workspace && !!preparable && !(capabilities.modes || []).includes('full'),
         allWriteModes:!!workspace,
-        workspaceVisible:!!primary, workspaceLocked:busy || preparingBoard || uploading || !!active || !options.openImageWorkspace
+        workspaceVisible:!!primary, workspaceLocked:busy || preparingBoard || imageTransfer.active || !!active || !options.openImageWorkspace
           || !(primary && /\.directory$/i.test(primary.name)) && (!capabilities || capabilities.image_preparation_supported)
             && selectedPreparation()?.state !== 'completed',
-        verifyLocked:!!k1NorOnly || busy || submissionUnknown || (selecting ? uploading : preparingBoard || !!active),
-        resetLocked:busy || preparingBoard || uploading || submissionUnknown || !!preparedStream(task, board) || !!active && !selecting
+        verifyLocked:!!k1NorOnly || busy || submissionUnknown || (selecting ? imageTransfer.active : preparingBoard || !!active),
+        resetLocked:busy || preparingBoard || imageTransfer.active || submissionUnknown || !!preparedStream(task, board) || !!active && !selecting
           || (capabilities ? !capabilities.reset_after_supported : !!active),
         requiredSupported:!!requiredSupported, verifyTitle:requiredSupported ? '' : capabilities.supported === false || preparable
           ? '回读支持待确认' : '当前下载环境不支持写后回读校验。'});
-      progressView.showTransfer({visible:uploading, canCancel:!!imageUpload && !imageUpload.sealing,
-        cancelling:!!imageUpload?.controller.signal.aborted});
-      if (nor && selecting && !uploading) {
+      progressView.showTransfer({visible:imageTransfer.active, canCancel:imageTransfer.canCancelUpload,
+        cancelling:imageTransfer.cancellingUpload});
+      if (nor && selecting && !imageTransfer.active) {
         var preview = task.flash && task.flash.preview_progress;
         previewProgress = preview && preview.active && !selectionPlan && preview.stages ? preview : null;
         if (previewProgress) setProgress(preview.phase, preview.done, preview.total, true);
@@ -794,7 +786,7 @@
         flow:flow, task:task, preview:previewTask, plan:plan, hasSelectionPlan:!!selectionPlan,
         active:!!active, selecting:!!selecting, fullConfirmation:!!fullConfirmation(), otherPreparation:!!fastPreparationBlocks(task),
         expired:!!selectionExpired(task), confirmedTaskId:confirmedTaskId, preparingReviewId:preparingReviewTaskId,
-        storageRead:!!isStorageRead(task), busy:busy, uploading:uploading, preparingBoard:preparingBoard,
+        storageRead:!!isStorageRead(task), busy:busy, uploading:imageTransfer.active, preparingBoard:preparingBoard,
         submissionUnknown:submissionUnknown, cancelPending:!!pendingCancel && same(pendingCancel.board, pendingCancel.sequence)
           && pendingCancel.id === (previewTask || task)?.id,
         retryBeforeWriting:!!failedBeforeWriting(task), mediaMismatch:!!streamMediaMismatch(), reenter:!!canReenter(),
@@ -873,10 +865,6 @@
       partitionPreview = value || sourceCatalogue;
       paintPartitionRows();
     }
-    function renderDownloadProgress() {
-      var progress = downloadTask.progress || {};
-      progressView.setTransfer(translate('下载镜像到控制机'), progress.done, progress.total);
-    }
     function setProgress(phase, done, total, active, report) {
       var title = task?.flash?.native_priority === 'native-boot-priority-v1' ? '修改板上启动介质'
         : previewProgress || previewRequestId ? '预览写入范围'
@@ -893,7 +881,7 @@
       var selecting = active && awaitingSelection(task) && task.id !== confirmedTaskId && !(task.flash || {}).selection_request;
       var nor = norContext() && !(sourceInspection && sourceInspection.storages.some(function (item) { return item.physical_device; }));
       return {nor:nor, selecting:selecting, wholePackage:!!sourceCatalogue && imageInputs.mode() === 'full',
-        busy:busy || uploading || submissionUnknown || !!active && !selecting, payloads:sourceCatalogue ? payloadCandidates : undefined};
+        busy:busy || imageTransfer.active || submissionUnknown || !!active && !selecting, payloads:sourceCatalogue ? payloadCandidates : undefined};
     }
     function paintPartitionRows() { partitionView.paint(partitionPreview?.payload_metadata); }
     function openPartitionFile(row, currentRow) {
@@ -1027,7 +1015,7 @@
       renderFirmwareOptions(saved && saved.firmware);
       var retainedFirmware = artifacts.find(function (item) { return item.id === firmwareInputs.choice; });
       if (retainedFirmware) prepareSource(retainedFirmware);
-      resumeDownload(board, sequence);
+      imageTransfer.resumeDownload(board, sequence);
       renderPartitions(); renderStorages();
       var modes = preparationPending() ? capabilities.modes || ['partitions'] : capabilities.modes || ['full', 'partitions'];
       imageInputs.setWriteModes(modes, saved && modes.includes(saved.mode) ? saved.mode
@@ -1052,7 +1040,7 @@
       targetView.show({board:board, pageBoard:pageBoard, discovered:downloadTargets.targets, manual:downloadTargets.manual,
         linked:hasDownloadTarget(), chip:capabilities?.chip,
         loaderSpeed:loaderLinkSpeed, ram:flow === 'ram', busy:busy, preparing:preparingBoard,
-        locked:busy || preparingBoard || submissionUnknown || !!active || uploading,
+        locked:busy || preparingBoard || submissionUnknown || !!active || imageTransfer.active,
         canDiscover:!!board?.target_id && capabilities?.supported === false && !preparationPending(),
         offerBinding:!!(pageBoard?.connection_id && !downloadWiring && options.canBind && options.canBind()),
         bindLocked:busy || preparingBoard || submissionUnknown || !!task});
@@ -1072,7 +1060,7 @@
         select.value = previouslySelected;
     }
     async function selectTarget(target, fresh, probed, manualBoard, automatic) {
-      if (!target || busy || uploading || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
+      if (!target || busy || imageTransfer.active || task && ['queued', 'running'].indexOf(task.state) >= 0) return;
       var selected = { target_id: target.target_id || target.id, serialIdentity: pageBoard && pageBoard.serial,
         discoveryGeneration: target.target_generation || target.generation,
         stream_flash_extended: target.stream_flash_extended, eeprom_identity_supported: target.eeprom_identity_supported,
@@ -1389,7 +1377,7 @@
     }
     function canWatchUSB() {
       return $('flash-dialog').open && !document.hidden && $('flash-dialog').dataset.stage === 'setup'
-        && !openingView && !busy && !preparingBoard && !uploading && !submissionUnknown
+        && !openingView && !busy && !preparingBoard && !imageTransfer.active && !submissionUnknown
         && !downloadReview.isOpen() && !downloadControl && !task && !plan && !previewTask;
     }
     function discover(expectedTargetId) { return downloadTargets.discover(expectedTargetId); }
@@ -1527,7 +1515,7 @@
           : board && board.observingTask && !['queued', 'running'].includes(current.state)
             ? '新刷写请先重新检测设备。' : ''));
       updateControls();
-      if (workspaceSelection() && !busy && !uploading && !sourceCatalogue && sourceAnalysedId !== sourceIdentity() && imageReady()
+      if (workspaceSelection() && !busy && !imageTransfer.active && !sourceCatalogue && sourceAnalysedId !== sourceIdentity() && imageReady()
           && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) { inspectSource(); }
     }
     function missingFlashTarget(current) {
@@ -1795,7 +1783,7 @@
         && !awaitingSelection(current);
     }
     async function readNOR(inventoryOnly, includeVersions) {
-      if (!board || busy || uploading || submissionUnknown || task && ['queued', 'running'].includes(task.state)
+      if (!board || busy || imageTransfer.active || submissionUnknown || task && ['queued', 'running'].includes(task.state)
           || !canReadBoardStorage()) return;
       if (capabilities.storage_inventory_only === true || inventoryOnly === undefined && preferReadOnlyInventory()) {
         inventoryOnly = true;
@@ -1894,156 +1882,40 @@
       } catch (error) { if (matches()) status(error.message); }
       finally { if (same(selected, seq)) { busy = false; updateControls(); } }
     }
-    async function watchDownload(selected, seq, current) {
-      try {
-        var result = await client.request('/api/task?id=' + encodeURIComponent(current.id));
-        if (!same(selected, seq) || !downloadTask || downloadTask.id !== current.id) return;
-        if (!result.task || result.task.id !== current.id) throw new Error('下载任务响应与请求不匹配');
-        downloadTask = result.task;
-        if (['queued', 'running'].includes(downloadTask.state)) {
-          renderDownloadProgress();
-          downloadTimer = setTimeout(function () { watchDownload(selected, seq, downloadTask); }, 700);
-          return;
-        }
-        uploading = false; busy = false; updateControls();
-        downloadReference(selected, null); downloadRequest = null;
-        if (downloadTask.state !== 'completed') throw new Error(global.DeckLabTasks.errorMessage(downloadTask.error) || '镜像下载未完成');
-        var artifact = (downloadTask.result || {}).artifact;
-        if (!artifact || artifact.state !== 'ready') throw new Error('镜像尚未准备好');
-        artifact.preparation_task = (downloadTask.result || {}).preparation_task;
-        addSource(artifact);
-        downloadRequest = null;
-        status(flow === 'ram' ? ramImageStatus() : capabilities ? '镜像已下载并校验 SHA-256；请选择写入范围并预览。' : imageWaitingForBoard());
-        if (workspaceSelection() && packageFile(artifact)) { imageInputs.setMode('full'); await inspectSource(); }
-      } catch (error) {
-        if (!same(selected, seq)) return;
-        if (downloadTask && ['queued', 'running'].includes(downloadTask.state)) {
-          progressView.setTransferNotice('下载任务仍在后端运行，正在重新查询原任务…');
-          downloadTimer = setTimeout(function () { watchDownload(selected, seq, downloadTask); }, 1500);
-        } else { busy = false; uploading = false; downloadRetry = true; updateControls(); status(error.message); }
-      }
-    }
-    async function downloadImage(automatic) {
-      if (!board || busy || uploading || $('fl-download').disabled) return;
-      var selected = board, seq = sequence, draft = imageInputs.downloadDraft(), url = draft.url, sha = draft.sha256;
-      if (!url) { status('请输入镜像 URL。'); return; }
-      var identity = url + '\n' + sha + '\n' + JSON.stringify(scope(selected));
-      if (automatic && automaticDownloadIdentity === identity && !downloadRetry) return;
-      invalidatePlan();
-      if (!/^https?:\/\/[^\s]+$/i.test(url)) { status('请输入有效的 HTTP 或 HTTPS 镜像链接。', true); return; }
-      if (sha && !/^[a-f0-9]{64}$/.test(sha)) { status('SHA-256 必须为 64 位十六进制字符。', true); return; }
-      automaticDownloadIdentity = identity;
-      if (!downloadRequest || downloadRequest.identity !== identity) downloadRequest = { identity: identity, id: id() };
-      downloadRetry = false; busy = true; uploading = true; updateControls(); status('');
-      progressView.setTransfer(translate('正在提交镜像下载任务…'));
-      try {
-        var payload = Object.assign(imageScope(selected), {
-          url: url, sha256: sha, request_id: downloadRequest.id, client_id: options.clientId || '' });
-        if (task && awaitingSelection(task) && selected.target_id) payload.task_id = task.id;
-        var result = await client.request('/api/image-download', payload);
-        if (!same(selected, seq)) return;
-        downloadTask = result.task; downloadReference(selected, downloadTask.id); updateControls();
-        renderDownloadProgress();
-        watchDownload(selected, seq, downloadTask);
-      } catch (error) {
-        if (same(selected, seq)) { busy = false; uploading = false; downloadRetry = true; updateControls(); status(error.message + '；重试将查询原请求。'); }
-      }
+    async function selectDownloadedImage(artifact) {
+      addSource(artifact);
+      status(flow === 'ram' ? ramImageStatus() : capabilities ? '镜像已下载并校验 SHA-256；请选择写入范围并预览。' : imageWaitingForBoard());
+      if (workspaceSelection() && packageFile(artifact)) { imageInputs.setMode('full'); await inspectSource(); }
     }
     function imageScope(selected) {
       if (task?.flash?.operation === 'storage-inventory' || isStorageRead(task)) return {};
       if ((task && awaitingSelection(task)) || (capabilities && (capabilities.supported !== false || preparationPending()))) return scope(selected);
       return {};
     }
-    async function upload(input, companion) {
-      if (busy || !board || (companion ? $('fl-firmware-local').disabled : $('fl-files').disabled)) return;
-      var files = Array.from(input.files || []);
-      if (flow === 'ram' && (files.length !== 1 || !ramSource(files[0]))) {
-        input.value = ''; status('请选择一个原始系统镜像包（tar.gz、tgz、tar 或 zip）。', true); return;
+    function selectUploadedImages(uploaded) {
+      if (uploaded.length === 1) addSource(uploaded[0]);
+      else {
+        var firmware = uploaded.find(function (item) { return /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name); });
+        var os = uploaded.find(function (item) { return item !== firmware && packageFile(item); });
+        if (firmware && os && uploaded.length === 2) { os.firmware = firmware; addSource(os); }
+        else { addSource(uploaded[uploaded.length-1]); uploaded.forEach(function (item) { prepareSource(item,item.preparation_task); }); }
       }
-      if (companion && files.length && (!firmwareInputs.accepts(files[0].name) || /\.directory$/i.test(files[0].name))) {
-        input.value = ''; status('请选择 tar.gz、tgz、tar 或 zip 固件包。', true); return;
+      status(task && ['queued', 'running'].includes(task.state) && awaitingSelection(task)
+        ? (norContext() ? '' : '载荷已准备，请在原任务选择实际分区并预览。')
+        : flow === 'ram' ? ramImageStatus()
+        : !capabilities ? imageWaitingForBoard()
+        : preparationPending()
+        ? '镜像已准备；请预览仅加载临时环境和读取布局的准备步骤。'
+        : capabilities && capabilities.supported === false
+        ? '镜像已准备；设备尚未提供刷机所需能力：' + capabilityReason()
+        : '镜像已准备，服务端已计算 SHA-256；请生成写入预览。');
+    }
+    async function afterImageUpload(companion, fileCount) {
+      if (!task && canAutoReadStorage()) await readNOR();
+      else if (!companion && fileCount === 1 && workspaceSelection()
+          && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) {
+        imageInputs.setMode('full'); await inspectSource();
       }
-      if (!files.length) { status('请选择要上传的镜像文件。'); return; }
-      var selected = board, seq = sequence, binding = imageScope(board);
-      var operation = {controller:new AbortController(), sealing:false, cleanupFailed:false};
-      imageUpload = operation;
-      busy = true; uploading = true; invalidatePlan(); updateControls();
-      status('');
-      try {
-        for (var file of files) {
-          operation.controller.signal.throwIfAborted();
-          operation.sealing = false; updateControls();
-          var label = translate('上传镜像文件') + ' · ' + file.name;
-          if (same(selected, seq)) progressView.setTransfer(label, 0, file.size);
-          var artifact = null, sealed = false;
-          try {
-            var staging = Object.assign({}, binding, { name: file.name, size: file.size });
-            if (task && ['queued', 'running'].indexOf(task.state) >= 0 && awaitingSelection(task)) staging.task_id = task.id;
-            if (binding.target_id || binding.key) artifact = (await client.request('/api/artifact-create', staging)).artifact;
-            else artifact = (await client.request('/api/image-workspace', Object.assign({action:'stage'}, staging))).artifact;
-            for (var offset = 0; offset < file.size;) {
-              operation.controller.signal.throwIfAborted();
-              var chunk = new Uint8Array(await file.slice(offset, offset + 1024 * 1024).arrayBuffer());
-              operation.controller.signal.throwIfAborted();
-              if (!chunk.length) throw new Error('本地文件读取失败');
-              var raw = '';
-              for (var i = 0; i < chunk.length; i++) raw += String.fromCharCode(chunk[i]);
-              var appended = (await client.request('/api/artifact-append', Object.assign({}, binding, {
-                id: artifact.id, offset: offset, data_b64: btoa(raw) }), {signal:operation.controller.signal})).artifact;
-              operation.controller.signal.throwIfAborted();
-              offset += chunk.length;
-              if (appended.received !== offset) throw new Error('暂存偏移不匹配');
-              if (same(selected, seq)) progressView.setTransfer(label, offset, file.size);
-            }
-            operation.controller.signal.throwIfAborted();
-            operation.sealing = true; updateControls();
-            if (same(selected, seq)) progressView.setTransfer(translate('正在校验镜像') + ' · ' + file.name, file.size, file.size);
-            var sealedResult = await client.request('/api/artifact-seal', Object.assign({}, binding, { id: artifact.id, prepare_image: flow === 'normal' }));
-            var completed = sealedResult.artifact; completed.preparation_task = sealedResult.preparation_task;
-            if (completed.size !== file.size || !/^[a-f0-9]{64}$/.test(completed.sha256)) throw new Error('暂存文件校验失败');
-            sealed = true;
-            if (same(selected, seq)) {
-              if (companion) companion(completed);
-              else artifacts.push(completed);
-            }
-          } finally {
-            if (artifact && !sealed) await client.request('/api/artifact-delete', Object.assign({}, binding, { id: artifact.id }))
-              .catch(function (error) { operation.cleanupFailed = error.status !== 404; });
-          }
-        }
-        if (same(selected, seq)) {
-          if (companion) { status(''); return; }
-          if (files.length === 1) addSource(artifacts[artifacts.length - 1]);
-          else {
-            var uploaded = artifacts.slice(-files.length), firmware = uploaded.find(function (item) { return /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name); });
-            var os = uploaded.find(function (item) { return item !== firmware && packageFile(item); });
-            if (firmware && os && uploaded.length === 2) { os.firmware = firmware; addSource(os); }
-            else { addSource(uploaded[uploaded.length-1]); uploaded.forEach(function (item) { prepareSource(item,item.preparation_task); }); }
-          }
-          status(task && ['queued', 'running'].indexOf(task.state) >= 0 && awaitingSelection(task)
-            ? (norContext() ? '' : '载荷已准备，请在原任务选择实际分区并预览。')
-            : flow === 'ram' ? ramImageStatus()
-            : !capabilities ? imageWaitingForBoard()
-            : preparationPending()
-            ? '镜像已准备；请预览仅加载临时环境和读取布局的准备步骤。'
-            : capabilities && capabilities.supported === false
-            ? '镜像已准备；设备尚未提供刷机所需能力：' + capabilityReason()
-            : '镜像已准备，服务端已计算 SHA-256；请生成写入预览。');
-        }
-      } catch (error) {
-        if (same(selected, seq)) {
-          imageInputs.setArtifacts(artifacts, imageInputs.artifactId);
-          status(operation.controller.signal.aborted ? (operation.cleanupFailed
-            ? '已取消上传，控制机尚未确认清理暂存文件。' : '已取消上传。') : error.message);
-        }
-      }
-      finally { if (same(selected, seq)) {
-        imageUpload = null; input.value = ''; busy = false; uploading = false; updateControls();
-        if (!operation.controller.signal.aborted && !task && canAutoReadStorage()) await readNOR();
-        else if (!operation.controller.signal.aborted && !companion && files.length === 1 && workspaceSelection() && packageFile(artifacts.find(function (item) { return item.id === imageInputs.artifactId; }))) {
-          imageInputs.setMode('full'); await inspectSource();
-        }
-      } }
     }
     function ramImageStatus() {
       if (pageBoard && !board.target_id) return '';
@@ -2070,7 +1942,7 @@
       finally { if (openingView === opening) openingView = null; }
     }
     async function openFlashDialog(selected, existing, detect, requestedFlow) {
-      if (uploading || preparingBoard) { $('flash-dialog').show(); return; }
+      if (imageTransfer.active || preparingBoard) { $('flash-dialog').show(); return; }
       var identity = function (value) { return value && (value.target_id || value.serial || value.key); };
       if (!existing && board && (!requestedFlow || requestedFlow === flow)
           && (selected ? (identity(board) === identity(selected)
@@ -2101,7 +1973,7 @@
       downloadWiring = null;
       busy = false; previewTask = null; previewRequestId = ''; capabilities = null; artifacts = []; task = null; $('flash-dialog').dataset.taskState = ''; progressView.showExecution(false); resetEventLog(); ++eventSequence;
       inspection = null; payloadCandidates = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = '';
-      downloadRetry = false; automaticDownloadIdentity = '';
+      imageTransfer.reset();
       imageInputs.reset();
       fastSource.reset(); downloadTargets.resetHints(); setFastDisks(null);
       $('fl-image-tools').open = false;
@@ -2128,12 +2000,12 @@
       if (!selected.key && !selected.serial && !selected.target_id && !detect) {
         imageInputs.setArtifacts(artifacts); renderFirmwareOptions('');
         status('请选择下载模式设备。');
-        updateControls(); resumeDownload(selected, seq);
+        updateControls(); imageTransfer.resumeDownload(selected, seq);
         var saved = rememberedImage;
         if (saved) {
           try {
             var library = await client.request('/api/image-library');
-            if (!same(selected, seq) || uploading || imageInputs.artifactId) return;
+            if (!same(selected, seq) || imageTransfer.active || imageInputs.artifactId) return;
             var main = library.artifacts.find(function (item) { return item.id === saved.id; });
             if (main) {
               main.firmware = library.artifacts.find(function (item) { return item.id === saved.firmware; });
@@ -2282,16 +2154,11 @@
       else if (reviewed && !(task && awaitingSelection(task))) makePlan();
       else if (verify && workspaceSelection()) inspectSource();
     }
-    function cancelUpload() {
-      if (!imageUpload || imageUpload.sealing || imageUpload.controller.signal.aborted) return false;
-      imageUpload.controller.abort();
-      return true;
-    }
     // Disk changes explicitly request inspection. Polls must not replay a failed inspection.
     function sourceIdentity() { return [task && task.id, imageInputs.artifactId, firmwareInputs.choice, imageInputs.mode(), $('fl-verify').value, firmwareInputs.ecChecked].join('/'); }
     async function inspectSource() {
       var artifact = artifacts.find(function (item) { return item.id === imageInputs.artifactId; });
-      if (!workspaceSelection() || busy || uploading || !packageFile(artifact) || !imageReady()) return;
+      if (!workspaceSelection() || busy || imageTransfer.active || !packageFile(artifact) || !imageReady()) return;
       sourceAnalysedId = sourceIdentity();
       var selected = board, seq = sequence, current = task, artifactId = artifact.id;
       var targetStorage = currentNOROnly() || sourceInspection && !sourceInspection.storages.some(function (item) { return item.physical_device; })
@@ -2370,7 +2237,7 @@
       if (!$('flash-dialog').open || epoch !== downloadEpoch || flow !== 'normal'
           || (original.key ? original.key !== pageBoard?.key : original.target_id !== board?.target_id)) return;
       imageInputs.restoreDownload(source.source_url, source.source_sha256);
-      await downloadImage(true);
+      await imageTransfer.downloadImage(true);
     }
     async function fastReadStorage(includeVersions) {
       if (pageBoard && !hasDownloadTarget()
@@ -2388,20 +2255,6 @@
     }
     $('fl-fast-storage').addEventListener('input', updateControls);
     $('fl-fast-storage').addEventListener('change', updateControls);
-    async function cancelDownload() {
-      if (!downloadTask) return;
-      var pending = {id:downloadTask.id, board:board, seq:sequence};
-      cancellingDownload = pending; updateControls();
-      function current() { return same(pending.board, pending.seq) && downloadTask?.id === pending.id; }
-      try { await client.request('/api/task-cancel', {id:pending.id}); }
-      catch (error) { if (current()) status(error.message); }
-      finally {
-        if (cancellingDownload === pending) {
-          cancellingDownload = null;
-          if (current()) updateControls();
-        }
-      }
-    }
     async function skipVerification() {
       if (!board || !task || $('fl-skip-verify').disabled) return;
       var selected = board, seq = sequence, current = task;

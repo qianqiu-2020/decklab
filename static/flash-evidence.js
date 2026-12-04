@@ -3480,3 +3480,330 @@
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountImageDelete });
 })(window);
+
+"use strict";
+/* Stage local images and observe control-machine downloads without issuing flash commands. */
+(function (browser) {
+    'use strict';
+    const running = (item) => item?.state === 'queued' || item?.state === 'running';
+    const errorText = (error) => typeof error === 'object' && error && 'message' in error
+        ? String(error.message) : String(error);
+    const validDigest = (sha256) => /^[a-f0-9]{64}$/.test(sha256);
+    const chunkSize = 1024 * 1024;
+    function reference(board, id) {
+        try {
+            const key = 'decklab-image-download:' + (board.target_id || board.serial || board.key);
+            if (id === undefined)
+                return browser.sessionStorage.getItem(key);
+            if (id)
+                browser.sessionStorage.setItem(key, id);
+            else
+                browser.sessionStorage.removeItem(key);
+        }
+        catch (_) { /* Backend download tasks survive when storage is unavailable. */ }
+        return null;
+    }
+    function createImageTransfer(options) {
+        const { request, translate, status, progress } = options;
+        let active = false;
+        let uploadAttempt = null;
+        let download = null;
+        let timer;
+        let restore = null;
+        let downloadRequest = null;
+        let autoStarted = '', retry = false;
+        let cancellation = null;
+        function setBusy(value) {
+            active = value;
+            options.busy(value);
+        }
+        function reset() {
+            clearTimeout(timer);
+            download = null;
+            restore = null;
+            cancellation = null;
+            retry = false;
+            autoStarted = '';
+        }
+        function showDownload(task) {
+            progress(translate('下载镜像到控制机'), task.progress?.done, task.progress?.total);
+        }
+        function current(view) {
+            return options.current(view.board, view.sequence);
+        }
+        function polling(view, id) {
+            return current(view) && download?.id === id;
+        }
+        async function watchDownload(view, id) {
+            try {
+                const result = await request('/api/task?id=' + encodeURIComponent(id));
+                if (!polling(view, id))
+                    return;
+                if (result.task?.id !== id)
+                    throw new Error('下载任务响应与请求不匹配');
+                download = result.task;
+                if (running(download)) {
+                    showDownload(download);
+                    timer = setTimeout(() => watchDownload(view, id), 700);
+                    return;
+                }
+                setBusy(false);
+                reference(view.board, null);
+                downloadRequest = null;
+                if (download.state !== 'completed')
+                    throw new Error(options.errorMessage(download.error) || '镜像下载未完成');
+                const artifact = download.result?.artifact;
+                if (artifact?.state !== 'ready')
+                    throw new Error('镜像尚未准备好');
+                artifact.preparation_task = download.result?.preparation_task;
+                await options.downloaded(artifact);
+            }
+            catch (error) {
+                if (!polling(view, id))
+                    return;
+                if (running(download)) {
+                    options.notice('下载任务仍在后端运行，正在重新查询原任务…');
+                    timer = setTimeout(() => watchDownload(view, id), 1500);
+                }
+                else {
+                    retry = true;
+                    setBusy(false);
+                    status(errorText(error));
+                }
+            }
+        }
+        function follow(view, task) {
+            download = task;
+            setBusy(true);
+            showDownload(task);
+            void watchDownload(view, task.id);
+        }
+        async function resumeDownload(board, sequence) {
+            if (active || options.activeBoardTask() || (restore?.board === board && restore.sequence === sequence))
+                return;
+            const id = reference(board);
+            if (!id)
+                return;
+            const view = { ...options.view(), board, sequence };
+            restore = view;
+            try {
+                const result = await request('/api/task?id=' + encodeURIComponent(id));
+                if (!current(view) || active || options.activeBoardTask())
+                    return;
+                if (result.task?.id !== id || result.task.kind !== 'image-download') {
+                    reference(board, null);
+                    return;
+                }
+                follow(view, result.task);
+            }
+            catch (_) {
+                if (current(view) && !active && reference(board) === id)
+                    reference(board, null);
+            }
+            finally {
+                if (restore === view)
+                    restore = null;
+            }
+        }
+        async function downloadImage(automatic) {
+            const view = options.view();
+            const board = view.board;
+            if (!board || view.busy || active || !options.canDownload())
+                return;
+            const { url, sha256 } = options.draft();
+            if (!url) {
+                status('请输入镜像 URL。');
+                return;
+            }
+            const identity = url + '\n' + sha256 + '\n' + JSON.stringify(options.scope(board));
+            if (automatic && autoStarted === identity && !retry)
+                return;
+            options.invalidate();
+            if (!/^https?:\/\/[^\s]+$/i.test(url)) {
+                status('请输入有效的 HTTP 或 HTTPS 镜像链接。', true);
+                return;
+            }
+            if (sha256 && !validDigest(sha256)) {
+                status('SHA-256 必须为 64 位十六进制字符。', true);
+                return;
+            }
+            autoStarted = identity;
+            if (downloadRequest?.identity !== identity)
+                downloadRequest = { identity, id: options.newRequestId() };
+            retry = false;
+            setBusy(true);
+            status('');
+            progress(translate('正在提交镜像下载任务…'));
+            const bound = { ...view, board };
+            try {
+                const payload = { ...options.imageScope(board), url, sha256, request_id: downloadRequest.id, client_id: options.clientId };
+                const taskId = board.target_id && options.selectionTask(false);
+                const result = await request('/api/image-download', taskId ? { ...payload, task_id: taskId } : payload);
+                if (!current(bound))
+                    return;
+                reference(board, result.task.id);
+                follow(bound, result.task);
+            }
+            catch (error) {
+                if (!current(bound))
+                    return;
+                retry = true;
+                setBusy(false);
+                status(errorText(error) + '；重试将查询原请求。');
+            }
+        }
+        async function cancelDownload() {
+            const view = options.view(), board = view.board;
+            if (!board || !download || !running(download) || cancellation && polling(cancellation.view, cancellation.downloadId))
+                return;
+            const pending = { downloadId: download.id, view: { ...view, board } };
+            cancellation = pending;
+            options.repaint();
+            try {
+                await request('/api/task-cancel', { id: pending.downloadId });
+            }
+            catch (error) {
+                if (polling(pending.view, pending.downloadId))
+                    status(errorText(error));
+            }
+            finally {
+                if (cancellation === pending) {
+                    cancellation = null;
+                    if (polling(pending.view, pending.downloadId))
+                        options.repaint();
+                }
+            }
+        }
+        async function stageFile(file, view, binding, attempt) {
+            const { signal } = attempt.controller;
+            signal.throwIfAborted();
+            attempt.sealing = false;
+            options.repaint();
+            const label = translate('上传镜像文件') + ' · ' + file.name;
+            if (current(view))
+                progress(label, 0, file.size);
+            let stagedId = '', sealed = false;
+            try {
+                const taskId = options.selectionTask(true);
+                const staging = { ...binding, name: file.name, size: file.size, ...(taskId ? { task_id: taskId } : {}) };
+                const { artifact } = binding.target_id || binding.key
+                    ? await request('/api/artifact-create', staging)
+                    : await request('/api/image-workspace', { action: 'stage', ...staging });
+                stagedId = artifact.id;
+                for (let offset = 0; offset < file.size;) {
+                    signal.throwIfAborted();
+                    const chunk = new Uint8Array(await file.slice(offset, offset + chunkSize).arrayBuffer());
+                    signal.throwIfAborted();
+                    if (!chunk.length)
+                        throw new Error('本地文件读取失败');
+                    let raw = '';
+                    for (let i = 0; i < chunk.length; i++)
+                        raw += String.fromCharCode(chunk[i]);
+                    const appended = await request('/api/artifact-append', { ...binding, id: stagedId, offset, data_b64: btoa(raw) }, { signal });
+                    signal.throwIfAborted();
+                    offset += chunk.length;
+                    if (appended.artifact.received !== offset)
+                        throw new Error('暂存偏移不匹配');
+                    if (current(view))
+                        progress(label, offset, file.size);
+                }
+                signal.throwIfAborted();
+                attempt.sealing = true;
+                options.repaint();
+                if (current(view))
+                    progress(translate('正在校验镜像') + ' · ' + file.name, file.size, file.size);
+                const completed = await request('/api/artifact-seal', { ...binding, id: stagedId, prepare_image: view.flow === 'normal' });
+                if (completed.artifact.size !== file.size || !validDigest(completed.artifact.sha256))
+                    throw new Error('暂存文件校验失败');
+                sealed = true;
+                completed.artifact.preparation_task = completed.preparation_task;
+                return completed.artifact;
+            }
+            finally {
+                // Cleanup intentionally has its own request and survives the browser abort signal.
+                if (stagedId && !sealed)
+                    await request('/api/artifact-delete', { ...binding, id: stagedId }).catch((error) => {
+                        attempt.cleanupFailed = !(typeof error === 'object' && error && 'status' in error && error.status === 404);
+                    });
+            }
+        }
+        async function upload(input, companion) {
+            const view = options.view(), board = view.board;
+            if (!board || view.busy || active || !options.canUpload(!!companion))
+                return;
+            const files = Array.from(input.files || []);
+            if (view.flow === 'ram' && (files.length !== 1 || !options.ramSource(files[0]))) {
+                input.value = '';
+                status('请选择一个原始系统镜像包（tar.gz、tgz、tar 或 zip）。', true);
+                return;
+            }
+            if (companion && files.length && (!options.firmwareSource(files[0].name) || /\.directory$/i.test(files[0].name))) {
+                input.value = '';
+                status('请选择 tar.gz、tgz、tar 或 zip 固件包。', true);
+                return;
+            }
+            if (!files.length) {
+                status('请选择要上传的镜像文件。');
+                return;
+            }
+            const bound = { ...view, board }, binding = options.imageScope(board);
+            const attempt = { controller: new AbortController(), sealing: false, cleanupFailed: false };
+            uploadAttempt = attempt;
+            setBusy(true);
+            options.invalidate();
+            status('');
+            try {
+                const completed = [];
+                for (const file of files) {
+                    const artifact = await stageFile(file, bound, binding, attempt);
+                    if (!current(bound))
+                        continue;
+                    if (companion)
+                        companion(artifact);
+                    else {
+                        completed.push(artifact);
+                        options.acceptUpload(artifact);
+                    }
+                }
+                if (current(bound)) {
+                    if (companion)
+                        status('');
+                    else
+                        options.uploaded(completed);
+                }
+            }
+            catch (error) {
+                if (!current(bound))
+                    return;
+                options.refreshUploadSelection();
+                status(attempt.controller.signal.aborted ? (attempt.cleanupFailed
+                    ? '已取消上传，控制机尚未确认清理暂存文件。' : '已取消上传。') : errorText(error));
+            }
+            finally {
+                if (current(bound)) {
+                    uploadAttempt = null;
+                    input.value = '';
+                    setBusy(false);
+                    if (!attempt.controller.signal.aborted)
+                        await options.afterUpload(!!companion, files.length);
+                }
+            }
+        }
+        function cancelUpload() {
+            if (!uploadAttempt || uploadAttempt.sealing || uploadAttempt.controller.signal.aborted)
+                return false;
+            uploadAttempt.controller.abort();
+            return true;
+        }
+        return {
+            upload, cancelUpload, downloadImage, cancelDownload, resumeDownload, reset,
+            get active() { return active; },
+            get retry() { return retry; },
+            get downloading() { return running(download); },
+            get cancelPending() { return !!cancellation && polling(cancellation.view, cancellation.downloadId); },
+            get canCancelUpload() { return !!uploadAttempt && !uploadAttempt.sealing; },
+            get cancellingUpload() { return !!uploadAttempt?.controller.signal.aborted; }
+        };
+    }
+    Object.assign(browser.DeckLabFlashEvidence, { createImageTransfer });
+})(window);
