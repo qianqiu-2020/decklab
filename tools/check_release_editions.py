@@ -1,5 +1,6 @@
 """Check both editions' release candidates and compare their shipped application code offline."""
 import argparse
+from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path, PurePosixPath
@@ -14,12 +15,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core.updates import package_name, version_key
 from tools.build_modbus_driver import PLATFORMS as MODBUS_PLATFORMS, archive_name as modbus_archive, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
-from tools.build_terminal_worker import check_windows_worker_source, check_worker_provenance, terminal_source_digests
+from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker_source, check_worker_provenance,
+                                         terminal_source_digests)
 from tools.verify_release import (STATION_RECEIPT, WINDOWS_DESKTOP_SDK, browser_source_digest, browser_source_files,
                                   check_windows_receipt, fingerprint, inspect_components, inspect_linux_packages,
                                   release_file, source_digest)
 from tools.windows_app_sources import ENTRY_MODULES, INSTALLED_SOURCE_ROWS_SCHEMA
 from tools.windows_frozen_inputs import NODE_SCRIPTS
+
+
+LEGACY_WINDOWS_CHECKOUT_ASSETS = frozenset(('vendor/addon-fit.js', 'vendor/xterm.css', 'vendor/xterm.js'))
+BROWSER_CHECKOUT_SUFFIXES = frozenset(('.css', '.js', '.sh', '.svg', '.txt'))
+XTERM_GO_LICENSE = 'xterm-go-LICENSE'
+# gitpod-io/xterm-go LICENSE at XTERM_GO_REVISION, before any checkout conversion.
+XTERM_GO_LICENSE_LF_SHA256 = 'e625cb3be4cc70b4d7555ad71e0fb4a1485c3020e82a9763de711658e00f939d'
 
 
 def public_sources(repository, revision):
@@ -120,6 +129,49 @@ def public_windows_rows(repository, commit, reference):
     return sources
 
 
+def checkout_crlf_hash(data, path):
+    if b'\r' in data or b'\0' in data:
+        raise ValueError('Expected reviewed LF text for Windows checkout: ' + path)
+    data.decode('utf-8')
+    return sha256(data.replace(b'\n', b'\r\n')).hexdigest()
+
+
+def community_windows_checkout(repository, commit, reference, windows_rows):
+    """Derive the exact CI checkout from the reviewed Git objects for allowed paths."""
+    if windows_rows is None:
+        raise ValueError('Windows checkout comparison requires installed source rows')
+    windows_entries = {name + '.py' for name in ENTRY_MODULES}
+    rows = {'python': dict(windows_rows), 'browser': browser_source_files(reference)}
+    changes = {}
+    git = ['git', '--no-replace-objects', '-C', str(repository)]
+    for kind, entries in rows.items():
+        for path, original in entries.items():
+            if kind == 'python':
+                allowed = path in windows_entries or (path.startswith('decklab_core/') and path.endswith('.py'))
+            else:
+                allowed = (path == 'index.html' or path in LEGACY_WINDOWS_CHECKOUT_ASSETS or
+                           (path.startswith('static/') and PurePosixPath(path).suffix in BROWSER_CHECKOUT_SUFFIXES))
+            if not allowed:
+                continue
+            raw = subprocess.check_output([*git, 'cat-file', 'blob', f'{commit}:{path}'])
+            if sha256(raw).hexdigest() != original:
+                raise ValueError('Reviewed Git blob differs from public source inventory: ' + path)
+            converted = checkout_crlf_hash(raw, path)
+            if converted != original:
+                changes[path] = {'git_blob_sha256': original, 'checkout_crlf_sha256': converted}
+                entries[path] = converted
+    return {'rows': rows, 'changes': changes}
+
+
+def xterm_go_license_checkout(repository):
+    git = ['git', '--no-replace-objects', '-C', str(repository)]
+    raw = subprocess.check_output([*git, 'cat-file', 'blob', f'{XTERM_GO_REVISION}:LICENSE'])
+    if sha256(raw).hexdigest() != XTERM_GO_LICENSE_LF_SHA256:
+        raise ValueError('Pinned xterm-go license differs from its audited SHA-256')
+    return {'upstream_revision': XTERM_GO_REVISION, 'git_blob_sha256': XTERM_GO_LICENSE_LF_SHA256,
+            'checkout_crlf_sha256': checkout_crlf_hash(raw, XTERM_GO_LICENSE)}
+
+
 def inspect_candidate(directory, version, edition, public_center, *, collect_native=False, collect_rows=False,
                       terminal_sources=None, windows_terminal_manifest=None, station_registry=False):
     linux = directory / package_name('linux', version)
@@ -164,7 +216,8 @@ def inspect_candidate(directory, version, edition, public_center, *, collect_nat
         if collect_rows and type(receipt.get('installed_source_rows_schema')) is int \
                 and receipt['installed_source_rows_schema'] == INSTALLED_SOURCE_ROWS_SCHEMA:
             rows[profile] = {'python': receipt.get('application_source_files'),
-                             'browser': receipt.get('browser_source_files')}
+                             'browser': receipt.get('browser_source_files'),
+                             'receipt': release_file(directory / name)}
     return {'assets': assets, 'linux': {'complete': complete, 'station': station}, 'windows': receipts,
             'native': native, 'windows_rows': rows, 'terminal_workers': {'linux': linux_workers, 'windows': windows_workers}}
 
@@ -215,7 +268,7 @@ def inspect_shared_ubuntu_offline(directories, version, candidates, *, required=
             for edition, inspected in assets.items()}
 
 
-def source_rows(candidates, reference, windows):
+def source_rows(candidates, reference, windows, community_checkout=None):
     """Match exact hashes in the installer receipts and Linux package payloads."""
     def linux_rows(files):
         return {'python': {name: digest for name, digest in files.items() if name.endswith('.py')
@@ -245,7 +298,10 @@ def source_rows(candidates, reference, windows):
                 artifact = platform if profile == 'complete' else platform + '-station'
                 proven[key] = {'evidence': 'deb-payload' if platform == 'linux' else 'installed-windows-receipt',
                                'installer_sha256': result['assets'].get(artifact, {}).get('sha256')}
-                for kind, expected in references[platform].items():
+                checkout = community_checkout if platform == 'windows' and edition == 'community' else None
+                if platform == 'windows' and observed.get('receipt') is not None:
+                    proven[key]['receipt'] = observed['receipt']
+                for kind, expected in (checkout['rows'] if checkout is not None else references[platform]).items():
                     actual = valid_rows(observed.get(kind))
                     proven[key][kind] = actual
                     differences = sorted(name for name in expected.keys() | (actual or {}).keys()
@@ -256,7 +312,7 @@ def source_rows(candidates, reference, windows):
             'different_paths': discrepancies}
 
 
-def terminal_rows(candidates, sources):
+def terminal_rows(candidates, sources, xterm_checkout=None):
     """Compare the worker and notices within each target OS, binding every installation to its own installer."""
     observed = {}
     differences = []
@@ -274,14 +330,24 @@ def terminal_rows(candidates, sources):
                 workers[edition + '-' + profile] = {'installer_sha256': installer, 'files': manifest['sha256'],
                                                     'go_version': manifest['go_version']}
         first = workers['community-complete']
-        if any(row['files'] != first['files'] for row in workers.values()):
-            differences.append(platform)
+        for profile, row in workers.items():
+            expected = first['files']
+            if platform == 'windows' and xterm_checkout is not None:
+                license_hash = 'checkout_crlf_sha256' if profile.startswith('community-') else 'git_blob_sha256'
+                expected = dict(expected)
+                expected[XTERM_GO_LICENSE] = xterm_checkout[license_hash]
+                if row['go_version'] != first['go_version']:
+                    differences.append(platform)
+                    break
+            if row['files'] != expected:
+                differences.append(platform)
+                break
         observed[platform] = workers
     return {'public_sources': sources, 'platforms': observed, 'different_payloads': differences}
 
 
 def compare(version, candidates, commit, reference, windows_python, public_native=None, windows_rows=None,
-            terminal_sources=None):
+            terminal_sources=None, *, community_checkout=None, xterm_checkout=None):
     if terminal_sources is not None:
         # The pinned public source also contains server-side JS for rebuilding a legacy Node package.
         reference = {name: digest for name, digest in reference.items() if name not in NODE_SCRIPTS}
@@ -302,10 +368,16 @@ def compare(version, candidates, commit, reference, windows_python, public_nativ
                 fingerprints['native-gateway'][f'windows-{edition}-{profile}'] = receipt.get('native-gateway')
                 fingerprints['native-gateway'][f'linux-{edition}-{profile}'] = (result.get('native') or {}).get(profile)
             fingerprints['browser'][f'linux-{edition}-{profile}'] = browser_source_digest(result['linux'][profile])
-    mismatched = [name for name, digests in fingerprints.items()
-                  if len(set(digests.values())) != 1 or
-                  any(not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest)
-                      for digest in digests.values())]
+    checkout_digests = {}
+    if community_checkout is not None:
+        checkout_digests = {kind: source_digest(rows) for kind, rows in community_checkout['rows'].items()}
+    mismatched = []
+    for name, digests in fingerprints.items():
+        expected = digests['public-commit']
+        if any(not isinstance(digest, str) or not re.fullmatch('[0-9a-f]{64}', digest)
+               or digest != (checkout_digests.get(name, expected) if key.startswith('windows-community-') else expected)
+               for key, digest in digests.items()):
+            mismatched.append(name)
     report = {
         'schema': 1, 'version': version, 'public_commit': commit, 'application_matches': not differences and not mismatched,
         'assets': {edition: data['assets'] for edition, data in candidates.items()},
@@ -313,11 +385,16 @@ def compare(version, candidates, commit, reference, windows_python, public_nativ
         'source_digests': fingerprints, 'missing_or_different_digests': mismatched,
     }
     if windows_rows is not None:
-        rows = source_rows(candidates, reference, windows_rows)
+        rows = source_rows(candidates, reference, windows_rows, community_checkout)
         report['installed_source_rows'] = rows
         report['application_matches'] = report['application_matches'] and not rows['different_paths']
+    if community_checkout is not None:
+        report['community_windows_checkout'] = {'line_endings': 'lf-to-crlf', 'source_digests': checkout_digests,
+                                                'converted_files': community_checkout['changes']}
+        if xterm_checkout is not None:
+            report['community_windows_checkout'][XTERM_GO_LICENSE] = xterm_checkout
     if terminal_sources is not None:
-        workers = terminal_rows(candidates, terminal_sources)
+        workers = terminal_rows(candidates, terminal_sources, xterm_checkout)
         report['terminal_workers'] = workers
         report['application_matches'] = report['application_matches'] and not workers['different_payloads']
     return report
@@ -340,9 +417,15 @@ def main():
                         help='require the pinned native terminal worker in both profiles on both platforms and editions')
     parser.add_argument('--windows-terminal-manifest', type=Path,
                         help='original terminal-worker/source.json for older Windows Go installation receipts')
+    parser.add_argument('--community-windows-checkout-crlf', action='store_true',
+                        help='compare approved community Windows CI receipts against exact CRLF checkout bytes')
+    parser.add_argument('--xterm-go-source', type=Path,
+                        help='pinned upstream xterm-go Git checkout for a community Windows checkout-converted license')
     args = parser.parse_args()
     if args.windows_terminal_manifest and not args.require_go_terminal:
         parser.error('--windows-terminal-manifest requires --require-go-terminal')
+    if args.xterm_go_source and not (args.community_windows_checkout_crlf and args.require_go_terminal):
+        parser.error('--xterm-go-source requires --community-windows-checkout-crlf and --require-go-terminal')
     try:
         version_key(args.version)
         if args.community.resolve() == args.internal.resolve():
@@ -351,6 +434,9 @@ def main():
         center = build_public_center(args.public_source, commit, args.version)
         native, station_registry = public_native_gateway(args.public_source, commit, with_build_mode=True)
         rows = public_windows_rows(args.public_source, commit, reference)
+        checkout = (community_windows_checkout(args.public_source, commit, reference, rows)
+                    if args.community_windows_checkout_crlf else None)
+        xterm_checkout = xterm_go_license_checkout(args.xterm_go_source) if args.xterm_go_source else None
         terminal = public_terminal_sources(args.public_source, commit) if args.require_go_terminal else None
         candidates = {edition: inspect_candidate(getattr(args, edition), args.version, edition, center,
                                                 collect_native=native is not None, collect_rows=rows is not None,
@@ -365,7 +451,8 @@ def main():
                                                       required=args.require_ubuntu_offline)
         for edition, offline in offline_assets.items():
             candidates[edition]['assets'].update(offline)
-        report = compare(args.version, candidates, commit, reference, python, native, rows, terminal)
+        report = compare(args.version, candidates, commit, reference, python, native, rows, terminal,
+                         community_checkout=checkout, xterm_checkout=xterm_checkout)
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:

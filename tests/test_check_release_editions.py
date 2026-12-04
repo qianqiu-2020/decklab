@@ -9,10 +9,12 @@ from unittest.mock import patch
 from decklab_core.updates import MODBUS_COMPONENTS, component_name
 from tools.build_native_gateway import gateway_source_inputs
 from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, check_windows_worker_source, worker_name
-from tools.check_release_editions import (compare, inspect_shared_modbus, public_native_gateway, public_sources,
-                                         inspect_shared_ubuntu_offline, public_terminal_sources, public_windows_rows)
+from tools.check_release_editions import (XTERM_GO_LICENSE, checkout_crlf_hash, community_windows_checkout,
+                                         compare, inspect_shared_modbus, inspect_shared_ubuntu_offline,
+                                         public_native_gateway, public_sources, public_terminal_sources,
+                                         public_windows_rows, terminal_rows, xterm_go_license_checkout)
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
-from tools.verify_release import browser_source_digest, browser_source_files, shipped_station_sources
+from tools.verify_release import browser_source_digest, browser_source_files, shipped_station_sources, source_digest
 
 
 class ReleaseEditionTests(unittest.TestCase):
@@ -270,6 +272,115 @@ class ReleaseEditionTests(unittest.TestCase):
         self.assertEqual(report['missing_or_different_digests'], [])
         self.assertEqual(report['installed_source_rows']['different_paths'],
                          {'windows-community-station': {'python': ['decklab_core/common.py']}})
+
+    def test_community_windows_checkout_compares_only_named_text_against_reviewed_git_bytes(self):
+        source = {'index.html': b'<main>Case \xc3\xa9</main>\n',
+                  'static/app.js': b'function test() {\n    return 1;\n}\n',
+                  'static/picture.png': b'\x89PNG\0\n',
+                  'vendor/xterm.js': b'// reviewed legacy asset\n',
+                  'vendor/preact/core.js': b'// preserved upstream asset\n',
+                  'decklab_core/common.py': b'# common\nanswer = 1\n',
+                  'decklab_windows.py': b'# Windows\n'}
+        raw = {name: hashlib.sha256(data).hexdigest() for name, data in source.items()}
+        reference = {name: digest for name, digest in raw.items() if name != 'decklab_windows.py'}
+        windows = {name: digest for name, digest in raw.items() if name.endswith('.py')}
+        converted_paths = set(raw) - {'static/picture.png', 'vendor/preact/core.js'}
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            git = ['git', '-C', folder, '-c', 'core.autocrlf=false']
+            subprocess.run([*git, 'init', '-q'], check=True)
+            for name, data in source.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*git, '-c', 'user.name=Fixture', '-c', 'user.email=operator@example.test',
+                            'commit', '-qm', 'fixture'], check=True)
+            commit = subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip()
+            (root / 'static/app.js').write_text('Unreviewed working tree.')
+            checkout = community_windows_checkout(root, commit, reference, windows)
+            with self.assertRaisesRegex(ValueError, 'differs from public source inventory'):
+                mismatched = dict(reference, **{'static/app.js': 'f' * 64})
+                community_windows_checkout(root, commit, mismatched, windows)
+        self.assertEqual(set(checkout['changes']), converted_paths)
+        for name in converted_paths:
+            self.assertEqual(checkout['changes'][name], {
+                'git_blob_sha256': raw[name],
+                'checkout_crlf_sha256': hashlib.sha256(source[name].replace(b'\n', b'\r\n')).hexdigest(),
+            })
+
+        candidates = self.candidates()
+        for edition, candidate in candidates.items():
+            for profile in ('complete', 'station'):
+                candidate['linux'][profile] = dict(reference)
+                observed = (checkout['rows'] if edition == 'community' else
+                            {'python': windows, 'browser': browser_source_files(reference)})
+                candidate.setdefault('windows_rows', {})[profile] = {
+                    kind: dict(rows) for kind, rows in observed.items()}
+                candidate['windows'][profile] = {kind: source_digest(rows) for kind, rows in observed.items()}
+
+        def run(allow_checkout=True):
+            return compare('1.2.3', candidates, commit, reference, source_digest(windows), windows_rows=windows,
+                           community_checkout=checkout if allow_checkout else None)
+
+        self.assertTrue(run()['application_matches'])
+        self.assertFalse(run(False)['application_matches'])
+        for edition, kind, path, altered in (
+            ('community', 'python', 'decklab_core/common.py', b'# common\r\nanswer  = 1\r\n'),
+            ('community', 'browser', 'static/app.js', source['static/app.js']),
+            ('community', 'browser', 'static/picture.png', b'\x89PNG\0\r\n'),
+            ('community', 'browser', 'vendor/preact/core.js', b'// preserved upstream asset\r\n'),
+            ('internal', 'python', 'decklab_windows.py', b'# Windows\r\n'),
+        ):
+            with self.subTest(edition=edition, path=path):
+                rows = candidates[edition]['windows_rows']['complete'][kind]
+                old = rows[path]
+                rows[path] = hashlib.sha256(altered).hexdigest()
+                # Leave the aggregate unchanged to also test the underlying installed rows.
+                self.assertFalse(run()['application_matches'])
+                rows[path] = old
+        candidates['community']['windows']['station']['python'] = source_digest(windows)
+        self.assertEqual(run()['missing_or_different_digests'], ['python'])
+
+    def test_checkout_text_transform_rejects_non_utf8_nul_and_mixed_newlines(self):
+        for payload in (b'\xff\n', b'\0\n', b'line\r\nmixed\n'):
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                checkout_crlf_hash(payload, 'static/app.js')
+
+    def test_audited_xterm_license_preserves_every_other_terminal_worker_hash(self):
+        candidates = self.candidates()
+        sources = {'main.go': '0' * 64}
+        approved = b'Published license text.\n'
+        original = hashlib.sha256(approved).hexdigest()
+        converted = hashlib.sha256(approved.replace(b'\n', b'\r\n')).hexdigest()
+        with patch('tools.check_release_editions.subprocess.check_output', return_value=approved):
+            with self.assertRaisesRegex(ValueError, 'audited SHA-256'):
+                xterm_go_license_checkout(Path('upstream'))
+            with patch('tools.check_release_editions.XTERM_GO_LICENSE_LF_SHA256', original):
+                checkout = xterm_go_license_checkout(Path('upstream'))
+        self.assertEqual(checkout['checkout_crlf_sha256'], converted)
+        for edition, candidate in candidates.items():
+            candidate['terminal_workers'] = {}
+            for platform in ('linux', 'windows'):
+                candidate['terminal_workers'][platform] = {}
+                for profile in ('complete', 'station'):
+                    worker = self.worker(platform + '-amd64', sources)
+                    worker['sha256'][XTERM_GO_LICENSE] = converted if platform == 'windows' and edition == 'community' else original
+                    candidate['terminal_workers'][platform][profile] = worker
+                    key = platform + ('-station' if profile == 'station' else '')
+                    candidate['assets'][key] = {'sha256': 'a' * 64}
+        self.assertEqual(terminal_rows(candidates, sources)['different_payloads'], ['windows'])
+        self.assertEqual(terminal_rows(candidates, sources, checkout)['different_payloads'], [])
+        files = candidates['internal']['terminal_workers']['windows']['complete']['sha256']
+        for name, altered in ((XTERM_GO_LICENSE, converted), ('Go-LICENSE', converted),
+                              (worker_name('windows-amd64'), converted)):
+            with self.subTest(name=name):
+                old = files[name]
+                files[name] = altered
+                self.assertEqual(terminal_rows(candidates, sources, checkout)['different_payloads'], ['windows'])
+                files[name] = old
+        candidates['internal']['terminal_workers']['windows']['complete']['go_version'] = 'go1.0.0'
+        self.assertEqual(terminal_rows(candidates, sources, checkout)['different_payloads'], ['windows'])
 
     def test_windows_source_rows_read_committed_entry_and_activate_only_for_new_archives(self):
         with TemporaryDirectory() as tmp:
