@@ -142,12 +142,25 @@ class HermesComponentTests(unittest.TestCase):
                 self.assertEqual(device_agent.docker_runtime_state('docker'), state)
 
     def test_docker_desktop_can_be_discovered_without_a_process_path_refresh(self):
-        with TemporaryDirectory() as directory, \
-                patch.object(hermes_component.sys, 'platform', 'win32'), \
+        for variable, location in (('ProgramFiles', 'Docker/Docker'), ('LOCALAPPDATA', 'Programs/DockerDesktop')):
+            with self.subTest(variable=variable), TemporaryDirectory() as directory, \
+                    patch.object(hermes_component.sys, 'platform', 'win32'), \
+                    patch.object(hermes_component.shutil, 'which', return_value=None) as which, \
+                    patch.dict(hermes_component.os.environ, {variable: directory}, clear=True):
+                path = Path(directory) / location / 'resources/bin/docker.exe'
+                self.assertIsNone(device_agent.docker_command())
+                path.parent.mkdir(parents=True)
+                path.touch()
+                self.assertEqual(device_agent.docker_command(), str(path))
+                with patch.object(hermes_component.sys, 'platform', 'linux'):
+                    self.assertIsNone(device_agent.docker_command())
+                which.return_value = str(Path(directory) / 'from-path/docker.exe')
+                self.assertEqual(device_agent.docker_command(), which.return_value)
+
+    def test_docker_desktop_does_not_consult_relative_fallback_directories(self):
+        with patch.object(hermes_component.sys, 'platform', 'win32'), \
                 patch.object(hermes_component.shutil, 'which', return_value=None), \
-                patch.dict(device_agent.os.environ, {'ProgramFiles': directory}):
-            path = Path(directory) / 'Docker/Docker/resources/bin/docker.exe'
+                patch.dict(hermes_component.os.environ, {'LOCALAPPDATA': 'relative'}, clear=True), \
+                patch.object(Path, 'is_file') as is_file:
             self.assertIsNone(device_agent.docker_command())
-            path.parent.mkdir(parents=True)
-            path.touch()
-            self.assertEqual(device_agent.docker_command(), str(path))
+            is_file.assert_not_called()

@@ -31,10 +31,11 @@ def docker_command():
     if not docker and sys.platform == 'win32':
         # An already running DeckLab host does not receive Docker Desktop's
         # updated PATH after a user installs it.
-        root = Path(os.environ.get('ProgramFiles', ''))
-        candidate = root / 'Docker/Docker/resources/bin/docker.exe'
-        if root.is_absolute() and candidate.is_file():
-            return str(candidate)
+        for variable, location in (('ProgramFiles', 'Docker/Docker'), ('LOCALAPPDATA', 'Programs/DockerDesktop')):
+            root = Path(os.environ.get(variable, ''))
+            candidate = root / location / 'resources/bin/docker.exe'
+            if root.is_absolute() and candidate.is_file():
+                return str(candidate)
     return docker
 
 
