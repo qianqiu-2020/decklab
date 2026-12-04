@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 
 from decklab_core import updates
 from tools.check_published_editions import audit_channel, candidate_assets, read_release, summarize
+from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 
 class PublishedEditionTests(unittest.TestCase):
@@ -97,6 +98,57 @@ class PublishedEditionTests(unittest.TestCase):
         report = summarize(channels, self.version)
         self.assertEqual(report['result'], 'artifact_mismatch')
         self.assertEqual(report['shared_modbus_differences'], list(updates.MODBUS_COMPONENTS))
+
+    def test_ubuntu_offline_metadata_binds_public_urls_and_shared_assets(self):
+        data = self.metadata()
+        names = offline_names(self.version)
+        data['components'] = {role: {'name': names[key], 'size': 1196807684 if key == 'hermes' else 150,
+                                     'sha256': 'b' * 64} for key, role in OFFLINE_ASSETS.items()}
+        public = {'tag_name': 'v' + self.version, 'draft': False, 'prerelease': False, 'assets': [
+            {'name': asset['name'], 'size': asset['size'], 'state': 'uploaded', 'digest': 'sha256:' + asset['sha256'],
+             'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + asset['name']}
+            for asset in (*data['packages'].values(), *data['components'].values())]}
+        data['components'][OFFLINE_ASSETS['manifest']]['sha256'] = 'c' * 64
+        first = read_release('public', lambda _: self.response(public))
+        second = read_release('internal', lambda _: self.response(data), self.base)
+        self.assertEqual(first['assets'][OFFLINE_ASSETS['hermes']]['size'], 1196807684)
+        self.assertNotEqual(first['assets'][OFFLINE_ASSETS['manifest']], second['assets'][OFFLINE_ASSETS['manifest']])
+        channels = {'community': {'latest': first, 'requested': first},
+                    'internal': {'latest': second, 'requested': second}}
+        self.assertEqual(summarize(channels, self.version)['result'], 'both_current')
+
+        internal_apt = data['components'][OFFLINE_ASSETS['apt']]
+        internal_apt['sha256'] = 'f' * 64
+        channels['internal']['requested'] = read_release('internal', lambda _: self.response(data), self.base)
+        report = summarize(channels, self.version)
+        self.assertEqual(report['result'], 'artifact_mismatch')
+        self.assertEqual(report['shared_ubuntu_offline_differences'], [OFFLINE_ASSETS['apt']])
+
+        installer = next(asset for asset in public['assets'] if asset['name'] == names['installer'])
+        installer['browser_download_url'] = 'https://example.test/unversioned'
+        self.assertEqual(read_release('public', lambda _: self.response(public))['status'], 'invalid_metadata')
+        del data['components'][OFFLINE_ASSETS['installer']]
+        self.assertEqual(read_release('internal', lambda _: self.response(data), self.base)['status'], 'invalid_metadata')
+        data['components'] = {OFFLINE_ASSETS['hermes']: data['components'][OFFLINE_ASSETS['hermes']]}
+        self.assertEqual(read_release('internal', lambda _: self.response(data), self.base)['status'], 'published')
+
+    def test_ubuntu_offline_candidate_requires_both_complete_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            standard = {role: {} for role in ('linux', 'windows', 'center', 'linux-station', 'linux-desktop',
+                                              'windows-station', 'windows-desktop')}
+            offline = {role: {'sha256': 'b' * 64} for role in OFFLINE_ASSETS.values()}
+            assets = {edition: {**standard, **offline} for edition in ('community', 'internal')}
+            assets['internal'][OFFLINE_ASSETS['manifest']] = {'sha256': 'c' * 64}
+
+            def read_candidates():
+                path.write_text(json.dumps({'schema': 1, 'version': self.version, 'assets': assets}))
+                return candidate_assets(path, self.version)
+
+            self.assertEqual(read_candidates(), assets)
+            del assets['internal'][OFFLINE_ASSETS['installer']]
+            with self.assertRaisesRegex(ValueError, 'complete Ubuntu offline kits'):
+                read_candidates()
 
     def test_reading_latest_and_version_independently_detects_asset_mismatch(self):
         old = self.metadata()

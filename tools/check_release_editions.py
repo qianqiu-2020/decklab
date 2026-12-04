@@ -186,6 +186,35 @@ def inspect_shared_modbus(directories, version, *, required=False):
     return assets
 
 
+def inspect_shared_ubuntu_offline(directories, version, candidates, *, required=False):
+    from tools.ubuntu_offline import inspect_ubuntu_offline, offline_names
+
+    names = offline_names(version)
+    if not required:
+        paths = (directory / names[role] for directory in directories.values()
+                 for role in ('apt', 'manifest', 'installer'))
+        if not any(path.exists() or path.is_symlink() for path in paths):
+            return {}
+
+    assets = {edition: inspect_ubuntu_offline(directory, version, edition)['assets']
+              for edition, directory in directories.items()}
+    for role in ('linux-offline-apt', 'linux-hermes-image'):
+        if assets['community'][role] != assets['internal'][role]:
+            raise ValueError('Both editions must deliver the same Ubuntu offline asset: ' + role)
+
+    package_roles = ('linux-station', 'linux-desktop', 'linux-titanx')
+    for edition, inspected in assets.items():
+        expected = candidates[edition]['assets']
+        for role in package_roles:
+            if role == 'linux-titanx' and role not in inspected:
+                continue
+            if inspected[role] != expected.get(role):
+                raise ValueError('Ubuntu offline package differs from the verified release: ' + edition + ' ' + role)
+
+    return {edition: {role: descriptor for role, descriptor in inspected.items() if role not in package_roles}
+            for edition, inspected in assets.items()}
+
+
 def source_rows(candidates, reference, windows):
     """Match exact hashes in the installer receipts and Linux package payloads."""
     def linux_rows(files):
@@ -305,6 +334,8 @@ def main():
     parser.add_argument('--internal', type=Path, required=True, help='internal candidate files and installation receipts')
     parser.add_argument('--require-modbus-driver', action='store_true',
                         help='require the same independently installable Modbus archives in both editions')
+    parser.add_argument('--require-ubuntu-offline', action='store_true',
+                        help='require the complete Ubuntu offline installation assets in both editions')
     parser.add_argument('--require-go-terminal', action='store_true',
                         help='require the pinned native terminal worker in both profiles on both platforms and editions')
     parser.add_argument('--windows-terminal-manifest', type=Path,
@@ -326,10 +357,14 @@ def main():
                                                 terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest,
                                                 station_registry=station_registry)
                       for edition in ('community', 'internal')}
-        driver_assets = inspect_shared_modbus({name: getattr(args, name) for name in candidates}, args.version,
-                                            required=args.require_modbus_driver)
+        directories = {name: getattr(args, name) for name in candidates}
+        driver_assets = inspect_shared_modbus(directories, args.version, required=args.require_modbus_driver)
         for edition, drivers in driver_assets.items():
             candidates[edition]['assets'].update(drivers)
+        offline_assets = inspect_shared_ubuntu_offline(directories, args.version, candidates,
+                                                      required=args.require_ubuntu_offline)
+        for edition, offline in offline_assets.items():
+            candidates[edition]['assets'].update(offline)
         report = compare(args.version, candidates, commit, reference, python, native, rows, terminal)
         report['internal_build_records'] = []
         for path in args.internal_build_record:

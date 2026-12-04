@@ -10,7 +10,8 @@ from decklab_core.updates import MODBUS_COMPONENTS, component_name
 from tools.build_native_gateway import gateway_source_inputs
 from tools.build_terminal_worker import NOTICES, XTERM_GO_REVISION, check_windows_worker_source, worker_name
 from tools.check_release_editions import (compare, inspect_shared_modbus, public_native_gateway, public_sources,
-                                         public_terminal_sources, public_windows_rows)
+                                         inspect_shared_ubuntu_offline, public_terminal_sources, public_windows_rows)
+from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 from tools.verify_release import browser_source_digest, browser_source_files, shipped_station_sources
 
 
@@ -124,6 +125,63 @@ class ReleaseEditionTests(unittest.TestCase):
                 path.unlink()
                 with self.assertRaises(FileNotFoundError):
                     inspect_shared_modbus(directories, '1.2.3')
+
+    def test_ubuntu_offline_check_is_opt_in_unless_ubuntu_attachments_are_present(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            directories = {edition: root / edition for edition in ('community', 'internal')}
+            for directory in directories.values():
+                directory.mkdir()
+            names = offline_names('1.2.3')
+            (directories['community'] / names['hermes']).touch()
+            self.assertEqual(inspect_shared_ubuntu_offline(directories, '1.2.3', {}), {})
+            with patch('tools.ubuntu_offline.inspect_ubuntu_offline', side_effect=ValueError('missing manifest')) as verify:
+                with self.assertRaisesRegex(ValueError, 'missing manifest'):
+                    inspect_shared_ubuntu_offline(directories, '1.2.3', {}, required=True)
+                (directories['internal'] / names['apt']).touch()
+                with self.assertRaisesRegex(ValueError, 'missing manifest'):
+                    inspect_shared_ubuntu_offline(directories, '1.2.3', {})
+                self.assertEqual(verify.call_count, 2)
+
+    def test_ubuntu_offline_verification_binds_shared_and_edition_specific_assets(self):
+        names = offline_names('1.2.3')
+        directories = {edition: Path(edition) for edition in ('community', 'internal')}
+        candidates = self.candidates()
+        inspected = {}
+        for index, edition in enumerate(directories, 1):
+            package_roles = ('linux-station', 'linux-desktop') + (('linux-titanx',) if edition == 'internal' else ())
+            packages = {role: {'name': role + '.deb', 'size': 10, 'sha256': str(index) * 64}
+                        for role in package_roles}
+            candidates[edition]['assets'] = packages
+            inspected[edition] = {**packages, **{role: {'name': names[key], 'size': 20,
+                                                       'sha256': str(index if key in ('manifest', 'installer') else 0) * 64}
+                                                  for key, role in OFFLINE_ASSETS.items()}}
+        def inspect(directory, version, edition):
+            self.assertEqual((directory, version), (directories[edition], '1.2.3'))
+            return {'assets': inspected[edition]}
+
+        with patch('tools.ubuntu_offline.inspect_ubuntu_offline', side_effect=inspect):
+            def paired():
+                return inspect_shared_ubuntu_offline(directories, '1.2.3', candidates, required=True)
+
+            assets = paired()
+            self.assertEqual(set(assets['internal']), set(OFFLINE_ASSETS.values()))
+            for key in ('manifest', 'installer'):
+                role = OFFLINE_ASSETS[key]
+                self.assertNotEqual(assets['internal'][role], assets['community'][role])
+            for key in ('apt', 'hermes'):
+                role = OFFLINE_ASSETS[key]
+                original = inspected['internal'][role]
+                inspected['internal'][role] = dict(original, sha256='f' * 64)
+                with self.assertRaisesRegex(ValueError, role):
+                    paired()
+                inspected['internal'][role] = original
+            for role in ('linux-station', 'linux-desktop', 'linux-titanx'):
+                original = inspected['internal'][role]
+                inspected['internal'][role] = dict(original, sha256='f' * 64)
+                with self.assertRaisesRegex(ValueError, role):
+                    paired()
+                inspected['internal'][role] = original
 
     def test_missing_or_different_file_and_stale_receipt_distinguished(self):
         editions = self.candidates()

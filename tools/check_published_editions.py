@@ -11,11 +11,58 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from decklab_core import updates
+from decklab_core.hermes_component import MAX_ARCHIVE as MAX_HERMES_ARCHIVE
+from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 COMPONENTS = ('linux-station', 'linux-desktop', 'windows-station', 'windows-desktop')
 PRIVATE_COMPONENTS = ('linux-titanx', 'windows-titanx')
 OPTIONAL_COMPONENTS = tuple(platform + '-' + kind for platform in ('linux','windows')
                             for kind in ('web-assets','web-assets-metadata')) + updates.MODBUS_COMPONENTS
+UBUNTU_OFFLINE_ROLES = tuple(OFFLINE_ASSETS[key] for key in ('apt', 'manifest', 'installer'))
+SHARED_UBUNTU_ROLES = (OFFLINE_ASSETS['apt'], OFFLINE_ASSETS['hermes'])
+
+
+def read_ubuntu_offline_assets(data, version, base):
+    names = offline_names(version)
+    if base:
+        components = data.get('components', {})
+        if not isinstance(components, dict):
+            return {}
+        selected = tuple(OFFLINE_ASSETS) if any(role in components for role in UBUNTU_OFFLINE_ROLES) else ('hermes',)
+        if selected == ('hermes',) and OFFLINE_ASSETS['hermes'] not in components:
+            return {}
+        entries = {OFFLINE_ASSETS[key]: components[OFFLINE_ASSETS[key]] for key in selected}
+    else:
+        files = data['assets']
+        ubuntu_names = {names[key] for key in ('apt', 'manifest', 'installer')}
+        present = {item.get('name') for item in files}
+        selected = tuple(OFFLINE_ASSETS) if present & ubuntu_names else ('hermes',)
+        if selected == ('hermes',) and names['hermes'] not in present:
+            return {}
+        entries = {}
+        for key in selected:
+            name = names[key]
+            matches = [item for item in files if item.get('name') == name]
+            url = f'{updates.PROJECT}/releases/download/v{version}/{name}'
+            if (len(matches) != 1 or matches[0].get('state') != 'uploaded'
+                    or matches[0].get('browser_download_url') != url):
+                raise ValueError('missing, duplicate, or invalid Ubuntu offline attachment: ' + name)
+            digest = matches[0].get('digest', '')
+            if not isinstance(digest, str) or not digest.startswith('sha256:'):
+                raise ValueError('missing Ubuntu offline attachment SHA-256: ' + name)
+            entries[OFFLINE_ASSETS[key]] = {'name': name, 'size': matches[0].get('size'), 'sha256': digest[7:]}
+
+    result = {}
+    for key in selected:
+        role = OFFLINE_ASSETS[key]
+        entry = entries[role]
+        limit = MAX_HERMES_ARCHIVE if key == 'hermes' else updates.MAX_PACKAGE
+        if (entry.get('name') != names[key] or type(entry.get('size')) is not int
+                or not 0 < entry['size'] <= limit or not isinstance(entry.get('sha256'), str)
+                or not re.fullmatch(r'[0-9a-f]{64}', entry['sha256'])):
+            raise ValueError('invalid Ubuntu offline attachment metadata: ' + role)
+        result[role] = {field: entry[field] for field in ('name', 'size', 'sha256')}
+    return result
 
 
 def read_release(url, opener, base=None, requested=None):
@@ -70,6 +117,7 @@ def read_release(url, opener, base=None, requested=None):
             if (type(center['size']) is not int or not 0 < center['size'] <= updates.MAX_PACKAGE
                     or not re.fullmatch('[a-f0-9]{64}', center['sha256'])):
                 raise ValueError('invalid center metadata')
+        assets.update(read_ubuntu_offline_assets(data, version, base))
         missing = sorted({'linux', 'windows'} - assets.keys())
         if missing:
             return {'status': 'incomplete', 'version': version, 'assets': assets, 'missing_installers': missing}
@@ -130,20 +178,30 @@ def shared_modbus_differences(assets):
             if role not in community or role not in internal or community[role] != internal[role]]
 
 
+def shared_ubuntu_offline_differences(assets):
+    community, internal = assets['community'], assets['internal']
+    if not (community.keys() | internal.keys()).intersection(UBUNTU_OFFLINE_ROLES):
+        return []
+    return [role for role in OFFLINE_ASSETS.values() if role not in community or role not in internal
+            or (role in SHARED_UBUNTU_ROLES and community[role] != internal[role])]
+
+
 def summarize(channels, version):
     status = {edition: state['requested']['status'] for edition, state in channels.items()}
     count = sum(value == 'published' for value in status.values())
     latest = {edition: state['latest'].get('version') for edition, state in channels.items()}
     payload_status = {asset['status'] for channel in channels.values() for asset in channel.get('downloads', {}).values()}
-    modbus = shared_modbus_differences({edition: channel['requested']['assets'] for edition, channel in channels.items()}) \
-        if count == 2 and set(channels) == {'community', 'internal'} else []
+    paired_assets = {edition: channel['requested']['assets'] for edition, channel in channels.items()} \
+        if count == 2 and set(channels) == {'community', 'internal'} else {}
+    modbus = shared_modbus_differences(paired_assets) if paired_assets else []
+    ubuntu_offline = shared_ubuntu_offline_differences(paired_assets) if paired_assets else []
     error = {'request_error', 'invalid_metadata', 'wrong_version'}
     if any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested')):
         outcome = 'check_failed'
     elif any(state.get('candidate_asset_differences') or state.get('latest_matches_versioned_assets') is False
              for state in channels.values()):
         outcome = 'artifact_mismatch'
-    elif modbus:
+    elif modbus or ubuntu_offline:
         outcome = 'artifact_mismatch'
     elif payload_status - {'verified'}:
         outcome = 'download_verification_failed'
@@ -163,6 +221,8 @@ def summarize(channels, version):
               'version': version, 'checked_at': datetime.now(timezone.utc).isoformat()}
     if modbus:
         report['shared_modbus_differences'] = modbus
+    if ubuntu_offline:
+        report['shared_ubuntu_offline_differences'] = ubuntu_offline
     return report
 
 
@@ -176,12 +236,15 @@ def candidate_assets(path, version):
     for edition in ('community', 'internal'):
         names = set(report['assets'][edition])
         names.difference_update(OPTIONAL_COMPONENTS)
+        names.difference_update(OFFLINE_ASSETS.values())
         if edition == 'internal':
             names.difference_update(PRIVATE_COMPONENTS)
         if names != required:
             raise ValueError('Candidate report must contain both complete distributions')
     if shared_modbus_differences(report['assets']):
         raise ValueError('Candidate report must contain the same two Modbus archives in both editions')
+    if shared_ubuntu_offline_differences(report['assets']):
+        raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
     return report['assets']
 
 
