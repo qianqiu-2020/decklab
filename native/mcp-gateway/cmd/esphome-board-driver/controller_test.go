@@ -15,12 +15,13 @@ const (
 	describeRequest = `{"jsonrpc":"2.0","id":"describe","method":"driver.describe","params":{"protocol":1}}` + "\n"
 	resetZero       = `{"jsonrpc":"2.0","id":"execute","method":"control.execute","params":{"protocol":1,"serial":"BOARD","controller":"fixture","port":"COM12","slot":0,"action":"reset"}}` + "\n"
 	statusZero      = "b0=0 b1=0 b2=0 b3=0\r\n"
+	readLimit       = 16 * 1024
 )
 
 func TestDescribeAndAcceptExplicitSlotZero(t *testing.T) {
 	var output bytes.Buffer
 	var invoked []any
-	code := serve(strings.NewReader(describeRequest+resetZero+resetZero), &output, options{"fixture", 115200},
+	code := serve(strings.NewReader(describeRequest+resetZero+resetZero), &output, options{controller: "fixture", baud: 115200},
 		func(port string, baud int, action string, slot int) error {
 			invoked = append(invoked, port, baud, action, slot)
 			return nil
@@ -55,7 +56,7 @@ func TestRejectsInvalidBoardBindingBeforeOpeningPort(t *testing.T) {
 	}
 	for _, line := range requests {
 		var output bytes.Buffer
-		code := serve(strings.NewReader(describeRequest+line), &output, options{"fixture", 115200},
+		code := serve(strings.NewReader(describeRequest+line), &output, options{controller: "fixture", baud: 115200},
 			func(string, int, string, int) error {
 				t.Fatal("unsafe request reached the serial port")
 				return nil
@@ -128,5 +129,48 @@ func TestControlSendsNothingElseAfterWriteFailure(t *testing.T) {
 	s := &scriptedConsole{writeErr: io.ErrClosedPipe}
 	if err := exchange(context.Background(), s, "reset", 0); !errors.Is(err, io.ErrClosedPipe) || len(s.commands) != 0 {
 		t.Fatalf("commands %q, error %v", s.commands, err)
+	}
+}
+
+func TestFourSlotProfileReportsOnlyVerifiedAcknowledgements(t *testing.T) {
+	options := options{controller: "fixture", baud: 115200, profile: fourSlotProfile}
+	for _, tc := range []struct {
+		name    string
+		action  string
+		slot    string
+		command string
+		ack     string
+		exit    int
+	}{
+		{"fastboot on last slot", "enter-download", "3", "fastboot 3\n", "ok: fastboot 3\r\n", 0},
+		{"power on sends three seconds", "power-on", "0", "power 0 3\n", "ok: power 0 3\r\n", 0},
+		{"power off sends eight seconds", "power-off", "0", "power 0 8\n", "ok: power 0 8\r\n", 0},
+		{"power cannot run on slot one", "power-off", "1", "", "", 2},
+		{"local write without acknowledgement", "enter-download", "0", "fastboot 0\n", "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := strings.Replace(strings.Replace(resetZero, `"reset"`, `"`+tc.action+`"`, 1), `"slot":0`, `"slot":`+tc.slot, 1)
+			console := &scriptedConsole{responses: map[string]string{
+				"help\n":   "reset <n> | fastboot <n> | power <n> [sec] | status\r\n",
+				"status\n": statusZero,
+				tc.command: tc.ack,
+			}}
+			var output bytes.Buffer
+			code := serve(strings.NewReader(describeRequest+request), &output, options,
+				func(_ string, _ int, action string, slot int) error {
+					return exchangeFourSlot(context.Background(), console, action, slot)
+				})
+			expected := []string(nil)
+			if tc.command != "" {
+				expected = []string{"help\n", "status\n", tc.command}
+			}
+			if code != tc.exit || !reflect.DeepEqual(expected, console.commands) ||
+				strings.Contains(output.String(), `"outcome":"acknowledged"`) != (tc.exit == 0) {
+				t.Fatalf("exit %d, sent %q, replies %s", code, console.commands, output.String())
+			}
+			if !strings.Contains(output.String(), `"actions":["reset","enter-download","power-on","power-off"]`) {
+				t.Fatalf("unrecognized four-slot capabilities: %s", output.String())
+			}
+		})
 	}
 }

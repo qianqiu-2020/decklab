@@ -12,18 +12,36 @@ import (
 	"io"
 	"os"
 
+	"decklab/mcp-gateway/internal/esphomeboard"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
 const (
-	protocol = 1
-	driverID = "esphome-board"
-	maxFrame = 8 * 1024
+	protocol        = 1
+	driverID        = "esphome-board"
+	maxFrame        = 8 * 1024
+	resetProfile    = "reset-only"
+	fourSlotProfile = "four-slot"
 )
 
 type options struct {
 	controller string
 	baud       int
+	profile    string
+}
+
+func (o options) actions() []string {
+	if o.profile == fourSlotProfile {
+		return []string{"reset", "enter-download", "power-on", "power-off"}
+	}
+	return []string{"reset"}
+}
+
+func (o options) allows(action string, slot int) bool {
+	if o.profile == fourSlotProfile {
+		return esphomeboard.Supports(action, slot)
+	}
+	return action == "reset" && 0 <= slot && slot <= 3
 }
 
 type request struct {
@@ -85,7 +103,7 @@ func serve(input io.Reader, output io.Writer, config options, execute func(strin
 		replyError(-32602, "Invalid driver description request")
 		return 2
 	}
-	description := map[string]any{"id": driverID, "protocol": protocol, "actions": []string{"reset"}}
+	description := map[string]any{"id": driverID, "protocol": protocol, "actions": config.actions()}
 	if err := encoder.Encode(reply{Version: "2.0", ID: req.ID, Result: description}); err != nil {
 		return 2
 	}
@@ -98,7 +116,7 @@ func serve(input io.Reader, output io.Writer, config options, execute func(strin
 	}
 	p := req.Params
 	if req.Method != "control.execute" || p.Protocol != protocol || p.Controller != config.controller ||
-		p.Action != "reset" || p.Serial == "" || p.Port == "" || p.Slot == nil || *p.Slot < 0 || *p.Slot > 3 {
+		p.Serial == "" || p.Port == "" || p.Slot == nil || !config.allows(p.Action, *p.Slot) {
 		replyError(-32602, "Invalid controller binding")
 		return 2
 	}
@@ -122,10 +140,16 @@ func main() {
 	config := options{}
 	flag.StringVar(&config.controller, "controller", "", "configured controller ID")
 	flag.IntVar(&config.baud, "baud", 115200, "controller console bitrate")
+	flag.StringVar(&config.profile, "profile", resetProfile, "controller capability profile (reset-only or four-slot)")
 	flag.Parse()
-	if flag.NArg() != 0 || config.controller == "" || config.baud < 1200 || config.baud > 115200 {
+	if flag.NArg() != 0 || config.controller == "" || config.baud < 1200 || config.baud > 115200 ||
+		(config.profile != resetProfile && config.profile != fourSlotProfile) {
 		flag.Usage()
 		os.Exit(2)
 	}
-	os.Exit(serve(os.Stdin, os.Stdout, config, executeControl))
+	execute := executeControl
+	if config.profile == fourSlotProfile {
+		execute = executeFourSlot
+	}
+	os.Exit(serve(os.Stdin, os.Stdout, config, execute))
 }
