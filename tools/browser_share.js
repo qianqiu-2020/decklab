@@ -14,7 +14,8 @@ function installFixture() {
   const grantSecrets = new Map();
   const grants = [];
   const fixture = window.shareFixture = {
-    mode, station, local, web: [], issued: [], revoked: [], clipboardAttempts: 0, promptCalls: 0,
+    mode, station, local, web: [], issued: [], revoked: [], clipboardAttempts: 0, nativeCopies: 0, promptCalls: 0,
+    get pathCount() { return webPaths.length; },
     linkMatches(field, index, selection) {
       try {
         const url = new URL(field.value);
@@ -35,10 +36,21 @@ function installFixture() {
     },
   };
   Object.defineProperty(navigator, 'clipboard', {configurable:true, value: {
-    writeText() { fixture.clipboardAttempts++; return Promise.reject(new Error('Fixture copy denied')); },
+    writeText() {
+      fixture.clipboardAttempts++;
+      if (fixture.holdClipboard) {
+        fixture.holdClipboard = false;
+        return new Promise((_,reject) => { fixture.denyClipboard = () => reject(new Error('Fixture copy denied')); });
+      }
+      return Promise.reject(new Error('Fixture copy denied'));
+    },
   }});
   const execCommand = document.execCommand.bind(document);
-  document.execCommand = (command, ...args) => command === 'copy' ? false : execCommand(command, ...args);
+  document.execCommand = (command, ...args) => {
+    if (command !== 'copy') return execCommand(command, ...args);
+    fixture.nativeCopies++;
+    return false;
+  };
   window.prompt = () => { fixture.promptCalls++; return null; };
   window.fetch = async (input, options) => {
     const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
@@ -63,7 +75,12 @@ function installFixture() {
       const path = '/share/' + dummy();
       webPaths.push(path);
       fixture.shareStarted = Date.now();
-      return reply({path, expires_in:fixture.expiry || 86400});
+      const duration = fixture.expiry || 86400;
+      if (fixture.holdWeb) {
+        fixture.holdWeb = false;
+        return new Promise(resolve => { fixture.finishWeb = () => resolve(reply({path,expires_in:duration})); });
+      }
+      return reply({path, expires_in:duration});
     }
     if (url.pathname === '/api/agent-grants') return reply({grants});
     if (url.pathname === '/api/agent-share') {
@@ -159,6 +176,32 @@ module.exports = async function checkShare({evaluate, rpc, until}) {
       }
       return false;
     })()`, 'custom share expiry uses the returned duration');
+
+    await evaluate('shareFixture.holdWeb = true');
+    await menu('device-menu', '#b-device-share');
+    await wait(`!!shareFixture.finishWeb && ${by('#b-device-share')}.disabled`, 'hold the former device share reply');
+    await board('demo-k1');
+    await check(`!${by('#b-device-share')}.disabled && !(${fallback})`, 'switching boards leaves the new share action ready');
+    const newPathIndex = await evaluate('shareFixture.pathCount');
+    await menu('device-menu', '#b-device-share');
+    await wait(`(() => { const field = ${fallback}; return !!field && shareFixture.linkMatches(field, ${newPathIndex}, 'demo-k1'); })()`,
+      'the new board receives its own default link');
+    const newCopyCount = await evaluate('shareFixture.clipboardAttempts');
+    await evaluate('shareFixture.finishWeb()');
+    await paint();
+    await check(`shareFixture.clipboardAttempts === ${newCopyCount} && shareFixture.linkMatches((${fallback}), ${newPathIndex}, 'demo-k1')`,
+      'a late web receipt neither copies the old URL nor replaces the current fallback');
+
+    await evaluate('shareFixture.holdClipboard = true');
+    await menu('device-menu', '#b-device-share');
+    await wait('!!shareFixture.denyClipboard', 'hold the current native Clipboard result');
+    const nativeCopies = await evaluate('shareFixture.nativeCopies');
+    await board('demo-k3');
+    await evaluate('shareFixture.denyClipboard()');
+    await paint();
+    await check(`!(${fallback}) && shareFixture.nativeCopies === ${nativeCopies} &&
+      !${by('#b-device-share')}.disabled && !${by('#device-share-status')}.textContent`,
+      'a rejected copy cannot select the previous board link after a switch');
 
     await click('#b-agent-share');
     await wait(`${by('#agent-share-dialog')}.open && ${status('#agent-share-hint', 'DEMO-002')} &&

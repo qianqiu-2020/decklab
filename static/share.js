@@ -6,21 +6,38 @@
     const global = browser;
     const { h, render, Fragment } = global.preact;
     const doc = global.document;
-    const siteLink = doc.getElementById('b-share');
     const siteStatus = doc.getElementById('share-status');
-    const deviceLink = doc.getElementById('b-device-share');
     const deviceStatus = doc.getElementById('device-share-status');
-    const siteAgent = doc.getElementById('b-agent-share-all');
-    const deviceAgent = doc.getElementById('b-agent-share');
     const host = doc.getElementById('agent-share-dialog');
     if (!host)
         return;
     const dialog = host;
     if (dialog.firstChild)
         dialog.textContent = '';
+    const platformActions = shareSlot('web-share-platform-controls', 'b-share', 'b-agent-share-all');
+    const deviceAction = shareSlot('web-share-device-control', 'b-device-share');
+    const agentAction = shareSlot('web-share-agent-control', 'b-agent-share');
     let access = {};
+    let accessLoaded = false;
     let view = null;
-    let pageSharing = false;
+    let pendingPage = null;
+    let deviceSelection = selectedIdentity();
+    const feedback = { site: { text: '' }, device: { text: '' } };
+    function shareSlot(id, ...legacyIds) {
+        const current = doc.getElementById(id);
+        if (current)
+            return current;
+        const old = legacyIds.map(name => doc.getElementById(name));
+        const slot = doc.createElement('span');
+        slot.id = id;
+        slot.style.display = 'contents';
+        old[0].parentNode?.insertBefore(slot, old[0]);
+        old.forEach(button => button.remove());
+        return slot;
+    }
+    function selectedIdentity(board = global.DeckLabShareSelection?.()) {
+        return board ? JSON.stringify([board.key, board.serial || '', board.connection_id || '']) : '';
+    }
     const unavailable = '服务端 MCP 尚未启用，请联系上位机管理员。';
     function errorText(error) {
         return error instanceof Error ? error.message : String(error);
@@ -336,19 +353,40 @@
         void loadGrants(current);
     }
     function canPageShare() { return !!(access.open_access || access.share_enabled); }
+    function selectLink(field) {
+        if (field) {
+            field.focus();
+            field.select();
+        }
+    }
     function ShareLinkStatus({ text, url }) {
         return h(Fragment, null, text, url && h('input', {
-            id: 'share-link-copy', type: 'url', readOnly: true, autoComplete: 'off', spellcheck: false,
-            'aria-label': '请手动复制文本框中的内容。', 'data-i18n-ignore': '', value: url,
-            ref: (field) => { if (field) {
-                field.focus();
-                field.select();
-            } },
+            key: url, id: 'share-link-copy', type: 'url', readOnly: true, autoComplete: 'off', spellcheck: false,
+            'aria-label': '请手动复制文本框中的内容。', 'data-i18n-ignore': '', value: url, ref: selectLink,
         }));
     }
-    function shareStatus(text, source, url) {
-        render(h(ShareLinkStatus, { text, url: source === siteLink ? url : undefined }), siteStatus);
-        render(h(ShareLinkStatus, { text, url: source === deviceLink ? url : undefined }), deviceStatus);
+    function shareButton(id, icon, label, title, hidden, disabled, onClick) {
+        return h('button', { id, type: 'button', title, hidden, disabled, onClick }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + icon })), label);
+    }
+    function paintPageShare() {
+        render(h(ShareLinkStatus, feedback.site), siteStatus);
+        render(h(ShareLinkStatus, feedback.device), deviceStatus);
+        const page = canPageShare(), busy = !!pendingPage;
+        const agent = !!access.agent_share_enabled;
+        const noAgent = '当前访问凭证无权生成 Agent 授权';
+        render(h(Fragment, null, shareButton('b-share', 'link', '网页链接（全部设备）', '创建可访问全部设备的网页链接', !page, busy || !page, () => { void sharePage('site'); }), shareButton('b-agent-share-all', 'robot', 'AI 授权（全部设备）', agent ? '默认授权全部设备，可在授权范围中更改' : noAgent, false, !agent, () => openAgent('all'))), platformActions);
+        render(shareButton('b-device-share', 'link', '此设备链接（全站权限）', page ? '链接默认打开此设备；网页授权仍可访问全部设备' : '当前凭证无权创建网页分享链接', !accessLoaded, busy || !page, () => { void sharePage('device'); }), deviceAction);
+        render(shareButton('b-agent-share', 'robot', 'AI 接入', agent ? '默认仅授权此设备，可在授权范围中更改' : noAgent, false, !agent, () => openAgent('device')), agentAction);
+    }
+    function selectionChanged() {
+        const board = selectedIdentity();
+        if (deviceSelection === board)
+            return;
+        deviceSelection = board;
+        feedback.device = { text: '' };
+        if (pendingPage?.source === 'device')
+            pendingPage = null;
+        paintPageShare();
     }
     function linkNotice(copied, open, lifetime) {
         if (open)
@@ -358,18 +396,23 @@
         }
         return copied ? '链接已复制，24 小时有效' : '链接已生成，24 小时有效';
     }
-    function syncPageButtons() {
-        siteLink.disabled = deviceLink.disabled = pageSharing || !canPageShare();
-    }
     async function sharePage(source) {
-        if (!canPageShare() || pageSharing)
+        selectionChanged();
+        if (!canPageShare() || pendingPage)
             return;
-        const board = source === deviceLink ? global.DeckLabShareSelection?.() : null;
+        const board = source === 'device' ? global.DeckLabShareSelection?.() : null;
         const target = board?.serial || board?.key;
+        if (source === 'device' && !target)
+            return;
+        const request = { source, target, board: selectedIdentity(board) };
+        const current = () => pendingPage === request &&
+            (request.source === 'site' || selectedIdentity() === request.board);
         const open = !!access.open_access;
-        pageSharing = true;
-        syncPageButtons();
-        shareStatus('正在创建分享链接…');
+        pendingPage = request;
+        feedback.site = { text: '' };
+        feedback.device = { text: '' };
+        feedback[source] = { text: '正在创建分享链接…' };
+        paintPageShare();
         try {
             const lan = lanUrl();
             if (!lan)
@@ -378,6 +421,8 @@
             let url = new URL('/', lan), lifetime;
             if (!open) {
                 const result = await reply(await global.fetch('/api/share-link', { method: 'POST' }), '创建失败');
+                if (!current())
+                    return;
                 if (typeof result.path !== 'string' || !/^\/share\/[A-Za-z0-9_.-]+$/.test(result.path))
                     throw new Error('创建失败');
                 url = new URL(result.path, lan);
@@ -385,53 +430,50 @@
                     throw new Error('创建失败');
                 lifetime = result.expires_in;
             }
-            if (target)
-                url.hash = 'device=' + encodeURIComponent(target);
+            if (!current())
+                return;
+            if (request.target)
+                url.hash = 'device=' + encodeURIComponent(request.target);
             try {
-                await clipboard(url.href, () => pageSharing);
-                shareStatus(linkNotice(true, open, lifetime));
+                await clipboard(url.href, current);
+                if (current())
+                    feedback[source] = { text: linkNotice(true, open, lifetime) };
             }
             catch (_) {
-                shareStatus(linkNotice(false, open, lifetime), source, url.href);
+                if (current())
+                    feedback[source] = { text: linkNotice(false, open, lifetime), url: url.href };
             }
         }
         catch (error) {
-            shareStatus('分享失败：' + errorText(error));
+            if (current())
+                feedback[source] = { text: '分享失败：' + errorText(error) };
         }
         finally {
-            pageSharing = false;
-            syncPageButtons();
+            if (pendingPage === request) {
+                if (!current())
+                    feedback[source] = { text: '' };
+                pendingPage = null;
+                paintPageShare();
+            }
         }
     }
-    siteLink.addEventListener('click', () => { void sharePage(siteLink); });
-    deviceLink.addEventListener('click', () => { void sharePage(deviceLink); });
-    siteAgent.addEventListener('click', () => openAgent('all'));
-    deviceAgent.addEventListener('click', () => openAgent('device'));
     dialog.addEventListener('close', () => { if (!dialog.open)
         dismiss(); });
     async function loadAccess() {
         try {
             access = await reply(await global.fetch('/api/access', { cache: 'no-store' }), '读取授权失败');
+            accessLoaded = true;
             global.DeckLabI18n?.setDefaultLocale?.(access.default_language);
-            siteLink.hidden = !canPageShare();
-            deviceLink.hidden = false;
-            syncPageButtons();
-            deviceLink.title = canPageShare()
-                ? '链接默认打开此设备；网页授权仍可访问全部设备' : '当前凭证无权创建网页分享链接';
-            const entry = Array.from(deviceLink.childNodes).find(node => node.nodeType === 3 && node.nodeValue?.trim());
-            if (entry)
-                entry.nodeValue = '此设备链接（全站权限）';
-            const agent = !!access.agent_share_enabled;
-            siteAgent.disabled = deviceAgent.disabled = !agent;
-            siteAgent.title = agent ? '默认授权全部设备，可在授权范围中更改' : '当前访问凭证无权生成 Agent 授权';
-            deviceAgent.title = agent ? '默认仅授权此设备，可在授权范围中更改' : '当前访问凭证无权生成 Agent 授权';
             if (view)
                 paint(view);
         }
         catch (_) {
-            siteLink.hidden = deviceLink.hidden = true;
-            siteAgent.disabled = deviceAgent.disabled = true;
+            access = {};
+            accessLoaded = false;
         }
+        paintPageShare();
     }
+    Object.assign(global, { DeckLabSharing: { selectionChanged } });
+    paintPageShare();
     void loadAccess();
 })(window);

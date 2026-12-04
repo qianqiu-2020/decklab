@@ -93,6 +93,7 @@
     onSelect: function (key, sid) {
       if (diagnostics) diagnostics.selectionChanged();
       identity.close(); probeSettings.close(); ssh.close(); deviceDirectory.selectionChanged(key); curSid = sid;
+      window.DeckLabSharing?.selectionChanged();
       if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     },
     clearTerminalSearch: function (focus) { clearTerminalSearch(focus); },
@@ -547,6 +548,7 @@
     if (desktop) desktop.close();
     identity.close(); probeSettings.close(); ssh.close();
     disposeView(); boardActions.clear(); deviceDirectory.selectionChanged(null);
+    window.DeckLabSharing?.selectionChanged();
     workspace.showDetail(false);
     if (window.DeckLabDeviceAgent) window.DeckLabDeviceAgent.selectionChanged();
     markSelected(); pollDevices();
