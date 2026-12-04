@@ -89,6 +89,7 @@ class PackageDocsTests(unittest.TestCase):
                 route_tool = root / 'examples' / 'render_station_ingress.py'
                 help_text = subprocess.check_output([sys.executable, str(route_tool), '--help'], text=True)
                 self.assertIn('--gateway-pod', help_text)
+                self.assertIn('`reset <slot>`', (root / 'examples/esphome-board-driver.md').read_text(encoding='utf-8'))
                 count = 0
                 for path in outputs:
                     if path.suffix != '.md':

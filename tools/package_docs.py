@@ -35,6 +35,7 @@ def document_map(platform):
     pairs['packaging/kubernetes/station-https/ingress-nginx.yaml.example'] = (
         'examples/station-https-ingress-nginx.yaml.example')
     pairs['packaging/station-relay/README.md'] = 'examples/station-relay.md'
+    pairs['packaging/esphome-board-driver/README.md'] = 'examples/esphome-board-driver.md'
     pairs['tools/check_station_https.py'] = 'examples/check_station_https.py'
     pairs['tools/render_station_ingress.py'] = 'examples/render_station_ingress.py'
     pairs['tools/ingress_controller_probe.py'] = 'examples/ingress_controller_probe.py'
