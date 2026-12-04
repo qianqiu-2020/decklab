@@ -159,6 +159,7 @@ const deckLabBoardTests = (function (browser: Window) {
   interface VisualRun {
     run_id: string;
     state: string;
+    board?: {serial: string};
     cases: VisualCase[];
     results: VisualResult[];
     stage?: string;
@@ -913,14 +914,17 @@ const deckLabBoardTests = (function (browser: Window) {
     function paintVisual() {
       const run = visualFocus?.data;
       const running = run?.state === 'running' || run?.state === 'queued';
-      visualArchive = run && (running || run.results.some(row => row.turn_id)) ? {id:run.run_id, live:running} : null;
+      const interruptedCase = run?.state === 'interrupted' ? run.current_case || run.stopped_at : undefined;
+      const interruptedReplay = interruptedCase && run?.board?.serial === selected.serial ? interruptedCase : undefined;
+      visualArchive = run && (running || interruptedReplay || run.results.some(row => row.turn_id))
+        ? {id:run.run_id, live:running} : null;
       const runId = run?.run_id || '';
       if (visualCopyId !== runId) visualCopyLabel = '复制运行编号';
       visualCopyId = runId;
       if (visualFocus) {
         const stage = running && run.stage === 'post-setup' ? run.login?.desktop_handoff ? '桌面用例' : '登录与锁屏' : '';
         visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
-          run.media?.state === 'preparing' ? '正在准备媒体样例' : '', run.results.length + ' / ' + run.cases.length,
+          running && run.media?.state === 'preparing' ? '正在准备媒体样例' : '', run.results.length + ' / ' + run.cases.length,
           run.error, run.release_identity?.error, run.lease_released === false ? '请核对原板卡占用' : '']
           .filter(Boolean).join(' · ') : '正在读取执行记录…');
       }
@@ -931,15 +935,15 @@ const deckLabBoardTests = (function (browser: Window) {
       // An update for the same run keeps the user's expanded result and focus.
       mount(h(Fragment, null, run.cases.map(item => {
         const row = rows.get(item.id);
-        const state = row ? verdicts[row.verdict] : run.current_case === item.id ? '运行中'
-          : run.stopped_at === item.id ? '执行中断' : running ? '等待执行' : '未执行';
+        const state = row ? verdicts[row.verdict] : interruptedCase === item.id || run.stopped_at === item.id ? '执行中断'
+          : running ? run.current_case === item.id ? '运行中' : '等待执行' : '未执行';
         const {provider, transport} = row?.desktop_connection || {};
         return h('li', {key:run.run_id + '/' + item.id}, h('details', null,
           h('summary', null, item.title + ' · ' + state),
           h('p', null, row?.answer || item.requirement || item.assertion),
           provider && h('p', null, [provider.toUpperCase(),
             transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
-          (row?.turn_id || row?.screenshot || row?.input_observations?.length) ?
+          (row?.turn_id || row?.screenshot || row?.input_observations?.length || interruptedReplay === item.id) ?
             h('button', {type:'button', onClick:() => replayVisual(run.run_id, item.id)}, '查看执行回放') : null,
           caseScreenshots(run.run_id, item.id, row)));
       })), visualResults);

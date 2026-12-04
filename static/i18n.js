@@ -1684,6 +1684,8 @@
         "查看实时步骤": "View live steps",
         "正在等待本次运行的第一条执行步骤…": "Waiting for the first step of this run…",
         "本次运行已结束，尚无执行步骤。": "This run ended without recording any steps.",
+        "执行中断": "Interrupted",
+        "结果待核对": "Result needs verification",
         "会话与图形运行不匹配": "The conversation does not match the graphical test run",
         "执行记录与图形运行不匹配": "The execution record does not match the graphical test run",
         "本阶段全部用例": "All cases in this stage",

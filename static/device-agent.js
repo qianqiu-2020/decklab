@@ -144,8 +144,12 @@
         return board && board.connection_id ? JSON.stringify([board.key, board.connection_id, board.serial || '']) : null;
     }
     function running() {
-        return pending.has(active) || liveVisual?.waiting || conversation?.visual_run_state === 'running' ||
-            Boolean(conversation && conversation.turns.some(turn => turn.state === 'running'));
+        if (pending.has(active) || liveVisual?.waiting)
+            return true;
+        const state = conversation?.visual_run_state;
+        if (state)
+            return state === 'queued' || state === 'running';
+        return Boolean(conversation?.turns.some(turn => turn.state === 'running'));
     }
     function composerContext() {
         const board = selected(), chat = conversation && conversation.chat;
@@ -560,6 +564,10 @@
                 .map(turn => [turn.id, turn])).values()];
         if (outgoing && !turns.some(turn => turn.id === outgoing.id))
             turns.push(outgoing);
+        // The suite reports a stopped runner before an unfinished chat turn expires.
+        if (conversation?.visual_run_state === 'interrupted') {
+            return turns.map(turn => turn.state === 'running' ? { ...turn, state: 'interrupted' } : turn);
+        }
         return turns;
     }
     function ChatTimeline({ turns, source, cursor, notice, warnings }) {
