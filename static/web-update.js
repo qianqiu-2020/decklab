@@ -13,7 +13,7 @@ const deckLabWebUpdate = (function (browser) {
         return receipt?.version === install.version && (receipt.component || 'package') === install.component;
     }
     const { h, Fragment, render } = global.preact;
-    function UpdateDialog({ offer, busy, hidePackage, hideWeb, installStatus, close, check, start, copy }) {
+    function UpdateDialog({ offer, busy, hidePackage, hideWeb, installStatus, following, close, check, start, copy }) {
         const { notes, web, pkg } = offer;
         const command = pkg && !pkg.windows ? 'sudo decklab-update ' + pkg.version : '';
         const manualCommand = !!command && !pkg?.local;
@@ -24,7 +24,7 @@ const deckLabWebUpdate = (function (browser) {
         return h(Fragment, null, h('div', { className: 'agent-share-head' }, h('strong', { id: 'update-title' }, 'DeckLab 更新'), h('button', { id: 'update-close', type: 'button', onClick: close }, '关闭')), h('p', { id: 'update-status', role: 'status' }, offer.status), h('section', { id: 'update-notes', className: 'update-notes', 'aria-labelledby': 'update-notes-title', hidden: !notes }, h('h3', { id: 'update-notes-title' }, '发布说明'), notes && 'html' in notes ? h('div', { ...notesProps, dangerouslySetInnerHTML: { __html: notes.html } })
             : h('div', notesProps, notes?.text)), h('section', { id: 'update-web', className: 'update-web', 'aria-label': '网页组件更新', hidden: !web }, h('div', { id: 'update-web-summary' }, web && h('p', null, h('strong', null, '网页组件'), ' ', h('span', { 'data-i18n-ignore': '' }, 'v' + web.version + ' · ' + global.DeckLabUI.formatBytes(web.size)))), h('p', null, '网页更新期间，板卡任务继续运行。'), h('div', { className: 'agent-share-actions' }, h('button', { id: 'update-open-web', className: 'pri', type: 'button',
             disabled: busy, hidden: !web || hideWeb, onClick: () => start('web') }, '仅更新网页'))), h('section', { id: 'update-install', hidden: !pkg }, h('p', null, '请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。'), h('p', { id: 'update-instructions' }, instructions), h('p', { id: 'update-command-row', hidden: !manualCommand }, h('code', { id: 'update-command', 'data-i18n-ignore': '' }, command)), h('div', { className: 'agent-share-actions' }, h('button', { id: 'update-open-installer', className: 'pri', type: 'button', disabled: busy,
-            hidden: !pkg?.local || hidePackage, onClick: () => start('package') }, '立即更新'), h('button', { id: 'update-copy', type: 'button', hidden: !manualCommand, onClick: () => copy(command) }, '复制安装命令'), h('a', { id: 'update-download', href: pkg?.url, rel: 'noopener noreferrer' }, '下载安装包'))), h('p', { id: 'update-install-status', role: 'status', hidden: !installStatus }, installStatus), h('div', { className: 'agent-share-actions' }, h('button', { id: 'update-check', type: 'button', disabled: busy, onClick: check }, '检查更新')));
+            hidden: !pkg?.local || hidePackage, onClick: () => start('package') }, '立即更新'), h('button', { id: 'update-copy', type: 'button', hidden: !manualCommand, onClick: () => copy(command) }, '复制安装命令'), h('a', { id: 'update-download', href: pkg?.url, rel: 'noopener noreferrer' }, '下载安装包'))), h('p', { id: 'update-install-status', role: 'status', hidden: !installStatus }, installStatus), h('div', { className: 'agent-share-actions' }, h('button', { id: 'update-check', type: 'button', disabled: busy && !following, onClick: check }, following ? '检查进度' : '检查更新')));
     }
     function RefreshNotice({ label, version }) {
         return h(Fragment, null, h('span', { role: 'status' }, h('span', { id: 'web-refresh-label' }, label), ' ', h('span', { id: 'web-refresh-version', 'data-i18n-ignore': '' }, version)), h('button', { id: 'web-refresh-page', type: 'button', onClick: () => browser.location.reload() }, '刷新页面'));
@@ -71,18 +71,24 @@ const deckLabWebUpdate = (function (browser) {
         let checking, starting = false, installing = null;
         let pagePackage, pageWeb;
         let installPoll;
+        let lastFailure;
         function followInstallation(remaining = 120) {
             installPoll = undefined;
-            if (!installing || remaining === 0)
+            if (!installing)
                 return;
+            if (remaining === 0) {
+                installStatus = '更新仍未确认。可检查进度，DeckLab 将继续读取原回执。';
+                draw();
+                return;
+            }
             installPoll = global.setTimeout(() => {
-                followInstallation(remaining - 1);
                 refreshAccess();
+                followInstallation(remaining - 1);
             }, 1000);
         }
         function draw() {
             render(h(UpdateDialog, { offer, busy: !!checking || starting || !!installing, hidePackage, hideWeb, installStatus,
-                close, check, start, copy: command => { if (command)
+                following: !!installing, close, check, start, copy: command => { if (command)
                     void copyText(command); } }), dialog);
         }
         // A closed dialog can discard an offer lookup. An installation already
@@ -100,8 +106,12 @@ const deckLabWebUpdate = (function (browser) {
                 draw();
         }
         async function check() {
-            if (!dialog.open || checking || starting || installing)
+            if (!dialog.open || checking || starting)
                 return;
+            if (installing) {
+                refreshAccess();
+                return;
+            }
             const request = checking = new AbortController();
             offer = { status: '正在检查更新…' };
             installStatus = '';
@@ -136,11 +146,19 @@ const deckLabWebUpdate = (function (browser) {
             starting = true;
             installStatus = web ? '正在下载并校验网页组件…' : '正在下载并校验安装包…';
             draw();
+            const attempt = { version, component, restart: web ? undefined : offer.pkg?.windows ? 'windows' : 'linux',
+                earlierFailure: lastFailure };
+            const controller = web ? new AbortController() : undefined;
+            const replyTimeout = controller && global.setTimeout(() => controller.abort(), 12000);
             try {
                 // The local installer accepts an exact payload with no board client ID.
                 const response = await browser.fetch('/api/update-install', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(web ? { version, component: 'web' } : { version }) });
-                const result = await response.json();
+                    body: JSON.stringify(web ? { version, component: 'web' } : { version }), signal: controller?.signal });
+                const result = await response.json().catch(() => ({}));
+                if (!response.ok && response.status < 500) {
+                    installStatus = result.error || '启动更新失败';
+                    return;
+                }
                 if (!response.ok || (result.component || 'package') !== component
                     || (result.version && result.version !== version)
                     || (web ? result.state !== 'install-started' : result.state !== 'installer-opened' && result.state !== 'install-started')) {
@@ -151,10 +169,15 @@ const deckLabWebUpdate = (function (browser) {
                     installStatus = '正在安装更新，DeckLab 将自动重新启动。';
                 followInstallation();
             }
-            catch (error) {
-                installStatus = message(error);
+            catch {
+                // The installer can outlive this HTTP response, including a Web restart.
+                // Reconcile the existing request over /api/access without issuing another POST.
+                installing = { ...attempt, unconfirmed: true };
+                installStatus = '更新请求暂未确认，正在核对原更新回执…';
+                followInstallation();
             }
             finally {
+                global.clearTimeout(replyTimeout);
                 starting = false;
                 draw();
             }
@@ -179,11 +202,25 @@ const deckLabWebUpdate = (function (browser) {
                     render(h(RefreshNotice, { label: global.DeckLabI18n?.translate(label) || label, version: 'v' + (packageChanged ? packageVersion : webVersion || packageVersion) }), refreshNotice);
                 }
             }
+            const receipt = access.update_install_status, failure = access.update_install_failure;
+            lastFailure = failure;
+            const pending = receipt?.state === 'downloading' || receipt?.state === 'installing';
+            if (!installing && !starting && pending && receipt.version && targetVersion.test(receipt.version)
+                && (!receipt.component || receipt.component === 'package' || receipt.component === 'web')) {
+                discardCheck();
+                const web = receipt.component === 'web';
+                installing = { version: receipt.version, component: web ? 'web' : 'package', restart: web ? undefined : 'linux' };
+                const label = global.DeckLabI18n?.translate('正在更新') || '正在更新';
+                offer = { status: label + ' v' + receipt.version };
+                followInstallation();
+            }
             if (!installing)
                 return;
             const { component, restart, version } = installing;
-            const receipt = access.update_install_status, failure = access.update_install_failure;
-            const failed = matches(failure, installing), matching = matches(receipt, installing);
+            const matching = matches(receipt, installing);
+            const oldFailure = installing.earlierFailure;
+            const failed = matches(failure, installing) && (!installing.unconfirmed || !matches(oldFailure, installing)
+                || failure?.exit_code !== oldFailure?.exit_code || failure?.error !== oldFailure?.error);
             const installed = component === 'web' ? webVersion === version && matching && receipt?.state === 'installed'
                 : restart === 'linux' ? access.version === version && matching && receipt?.state === 'installed'
                     : packageVersion === version;
@@ -201,8 +238,11 @@ const deckLabWebUpdate = (function (browser) {
                 installPoll = undefined;
                 draw();
             }
-            else if (matching && receipt?.state === 'installing') {
-                const next = component === 'web' ? '正在安装网页组件…' : '正在安装更新，DeckLab 将自动重新启动。';
+            else if (matching && pending) {
+                installing.unconfirmed = false;
+                const next = receipt?.state === 'installing'
+                    ? component === 'web' ? '正在安装网页组件…' : '正在安装更新，DeckLab 将自动重新启动。'
+                    : component === 'web' ? '正在下载并校验网页组件…' : '正在下载并校验安装包…';
                 if (installStatus !== next) {
                     installStatus = next;
                     draw();

@@ -18,7 +18,7 @@ const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/deck
 const installs = [], access = [], checks = [], errors = [];
 const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[reference](https://docs.example.test/release)\n\n![sample](/inert-update-image)\n\n<i data-note>raw text</i>';
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
-let holdInstall = false, deferredInstall;
+let holdInstall = false, deferredInstall, dropWebReply = false;
 let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
@@ -56,6 +56,12 @@ const server = http.createServer(async (request, response) => {
       installs.push({method:request.method, type:request.headers['content-type'], body});
       if (body.component === 'web') {
         webStatus = 'downloading';
+        if (dropWebReply) {
+          dropWebReply = false;
+          response.writeHead(200, {'Content-Type':'application/json', 'Content-Length':'80'});
+          response.write('{"ok":true,', () => response.destroy());
+          return;
+        }
         const reply = () => json(response, {ok:true, state:'install-started', component:'web'});
         if (holdInstall) {
           holdInstall = false;
@@ -302,8 +308,43 @@ const server = http.createServer(async (request, response) => {
     update_install_status:{version:latest,state:'installed'}});
   await until(`${fullButton}.hidden && /已安装/.test(${installStatus})`, 'verified package activation');
   assert.match(await evaluate(element('web-refresh-label')+'.textContent'), /服务端已更新/);
+
+  // The service can start reloading after accepting the update but before returning its response.
+  webStatus = '';
+  const earlierFailure = {version:latest, component:'web', exit_code:1, error:'旧的失败回执'};
+  accessOverride = {update_install_failure:earlierFailure, update_install_status:undefined};
+  const beforeLostReply = await evaluate('DeckLabUI.clientId');
+  await rpc('Page.navigate', {url:address});
+  await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(beforeLostReply)} &&
+    ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'baseline before the interrupted response');
+  await press('decklab-version');
+  await until(`${webButton}.checkVisibility() && !${webButton}.disabled`, 'web offer before interrupted response');
+  dropWebReply = true;
+  await press('update-open-web');
+  await wait(() => installs.length === 3, 'accepted web install with dropped HTTP reply');
+  const progressButton = element('update-check');
+  await until(`${webButton}.disabled && !${progressButton}.disabled && ${progressButton}.textContent === '检查进度'`,
+    'browser follows an unknown submission outcome');
+  await readAccess('downloading', {update_install_failure:earlierFailure, update_install_status:undefined});
+  assert.doesNotMatch(await evaluate(installStatus), /旧的失败回执/, 'stale receipt does not resolve the new request');
+  await evaluate(`${webButton}.click(); ${fullButton}.click()`);
+  assert.equal(installs.length, 3, 'an unknown response is not a reason to submit again');
+  await readAccess('installing');
+  await until(`/正在安装网页组件/.test(${installStatus})`, 'receipt from the original install after the response was lost');
+
+  const activePage = await evaluate('DeckLabUI.clientId');
+  await rpc('Page.navigate', {url:address});
+  await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(activePage)} &&
+    ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'reload during web installation');
+  await press('decklab-version');
+  await until(`${element('update-check')}.textContent === '检查进度' && !${element('update-check')}.disabled &&
+    /正在安装网页组件/.test(${installStatus})`, 'reloaded page follows the running install');
+  await press('update-check');
+  webStatus = 'installed';
+  await until(`!${refreshNotice}.hidden && /已更新/.test(${installStatus})`, 'verified original install completes after reload');
+  assert.equal(installs.length, 3);
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, installs, access, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
+  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
     browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png']}, null, 2) + '\n');
   console.log(`ok - Chromium separates ${platform} web-only and full updates, observes each web receipt, and reloads without a package or collector version change`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
