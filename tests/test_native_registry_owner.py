@@ -551,6 +551,50 @@ class NativeRegistryOwnerTests(unittest.TestCase):
             self.assertIsNone(old.sessions(serial)[0]['ended'])
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_production_inventory_projects_fastboot_identity_conflicts(self):
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from test_connection_access import api_request
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard, gateway=self.native) as registry:
+                yield registry
+
+        target, peer = 'FIXTURE-CONFLICT', 'FIXTURE-CLEAR'
+        known = [(target, 'duplicate'), (peer, 'unaffected')]
+        paths = {target: '2-3', peer: '2-4'}
+
+        def wiring(_manager, _device, snapshot):
+            return {'flash': {'state': 'verified', 'path': paths[snapshot['serial']]}}
+
+        for schema in (16, 17):
+            overrides = {**self.env, 'DECKLAB_REGISTRY_OWNER': 'go',
+                         'DECKLAB_TERMINAL_AUDIT_PER_BOARD': str(int(schema == 17))}
+            with self.subTest(schema=schema), patch.dict(os.environ, overrides, clear=True), \
+                    patch('decklab_core.board_links.uart_native.station_gateway', return_value=self.native), \
+                    patch('decklab_core.usb_topology.device_wiring', side_effect=wiring), \
+                    automatic_flashing(known, open_registry=open_registry) as fixture:
+                self.assertIsNone(fixture.manager.store)
+                self.assertEqual(fixture.manager.tasks.registry_owner.ready['schema'], schema)
+
+                def fastboot_links():
+                    status, result = api_request(fixture.url, '/api/devices', fixture.token)
+                    self.assertEqual(status, 200, result)
+                    return {row['serial']: row['links']['fastboot'] for row in result['devices']}
+
+                before = fastboot_links()
+                self.assertEqual(set(before), {target, peer})
+                self.assertTrue(all(link['capabilities'] == ['flash'] for link in before.values()))
+                catalogue = fixture.manager.board_registry
+                catalogue.mark_conflict(target)
+                self.assertTrue(catalogue.has_conflict(target))
+                after = fastboot_links()
+                self.assertEqual(after[peer], before[peer])
+                self.assertEqual(after[target], dict(before[target], state='ambiguous', capabilities=[]))
+                self.assertEqual(fixture.executor.discoveries, [])
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_login_reads_legacy_flash_evidence_from_native_board_catalogue(self):
         from decklab_core.device import Device
         from decklab_core.native_board_catalogue import NativeBoardCatalogue
