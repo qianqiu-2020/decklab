@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from decklab_core.board_ownership import ownership_for
 from decklab_core.devices import Manager
 from decklab_core.fleet_node import FleetNode, center_origin
 from decklab_core.fleet_node_execution import FleetError, StationExecutor
+from decklab_core.results import response
 from decklab_core.storage import Store
 
 
@@ -470,6 +472,51 @@ class FleetNodeTests(unittest.TestCase):
         self.assertEqual(self.send(self.cmd('release'))['status'], 'busy')
         self.assertEqual(self.send(self.cmd('terminal-close', {'session_id': 'serial'}))['status'], 'ok')
         self.assertEqual(self.send(self.cmd('release'))['status'], 'busy')
+
+    def test_network_terminal_recovers_original_session_after_collectors_reply_is_lost(self):
+        self.register()
+        self.assertEqual(self.send(self.claim(['adb', 'ssh']))['status'], 'ok')
+        for channel in ('adb', 'ssh'):
+            with self.subTest(channel=channel):
+                command = self.cmd('terminal-open', {'channel': channel})
+                command['valid_until'] = int(time.time()) + 30
+                effect, finish = threading.Event(), threading.Event()
+                sid = channel + '-original-session'
+
+                def connect(*_args, **_kwargs):
+                    effect.set()
+                    self.assertTrue(finish.wait(4))
+                    return response(200, {'ok': True, 'sid': sid})
+
+                try:
+                    with mock.patch.object(web.DeviceActions, 'execute', side_effect=connect) as open_session:
+                        self.collector.lose_after = '/api/task-start'
+                        self.assertIsNone(self.send(command))
+                        self.assertTrue(effect.wait(2))
+                        self.collector.lose_after = '/api/task'
+                        self.assertIsNone(self.send(command))
+                        self.collector.lose_after = '/api/input-owner'
+                        self.assertIsNone(self.send(command))
+                        self.assertIsNone(self.send(command))
+                        self.assertIsNone(self.node._db.execute('SELECT receipt FROM commands WHERE id=?',
+                            (command['command_id'],)).fetchone()[0])
+                        self.assertEqual(self.node._db.execute('SELECT state FROM allocations WHERE id=?',
+                            (self.aid,)).fetchone()[0], 'active')
+                        finish.set()
+                        for _ in range(100):
+                            receipt = self.send(command)
+                            if receipt is not None:
+                                break
+                            time.sleep(.01)
+                        self.assertEqual(receipt['status'], 'ok', receipt)
+                        self.assertEqual(receipt['result']['session_id'], sid)
+                        self.assertEqual(self.send(command), receipt)
+                        self.assertEqual(open_session.call_count, 1)
+                finally:
+                    finish.set()
+        self.assertEqual(self.collector.calls.count(('/api/task-start', 'POST')), 2)
+        self.assertNotIn(('/api/adb-connect', 'POST'), self.collector.calls)
+        self.assertNotIn(('/api/ssh-connect', 'POST'), self.collector.calls)
 
     def test_pause_and_expired_delivery_never_claim(self):
         self.register()

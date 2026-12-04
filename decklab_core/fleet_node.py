@@ -267,8 +267,8 @@ class FleetNode:
                     acknowledged=0 WHERE pending=0 AND acknowledged>0 AND acknowledged<=?""", (now - 900,))
                 self._last_sync, self._error = time.time(), ''
             if commands and not self._stop.is_set():
-                executor.process(commands[0], self._config_locked)
-            return bool(commands)
+                return executor.process(commands[0], self._config_locked) is not None
+            return False
 
     def _config_locked(self):
         with self._lock:

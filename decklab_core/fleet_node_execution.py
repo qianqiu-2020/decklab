@@ -224,6 +224,8 @@ class StationExecutor:
                 if deadline and deadline <= time.time() and not prior:
                     raise FleetError('操作已过期，工位尚未执行', 409, 'not-issued')
                 result = self.execute(cmd, args, current_config(), bool(prior))
+                if result is None:
+                    return None  # The center will deliver the same operation on the next heartbeat.
                 status = 'ok'
                 # Large task reports remain available by their original ID at
                 # the station. A single report must not stop the heartbeat queue.
@@ -264,7 +266,14 @@ class StationExecutor:
         actor = saved['actor']
         proof = {'id': saved['lease_id'], 'token': saved['token'], 'generation': saved['generation']}
         target = {'key': saved['key'], 'serial': serial}
-        owner = self.read_owner(target, actor)
+        try:
+            owner = self.read_owner(target, actor)
+        except FleetError as error:
+            if (replay and kind == 'terminal-open' and cmd.get('valid_until', 0) > time.time()
+                    and (error.status >= 500 or error.status == 408)):
+                return None
+            raise
+
         def our_owner(observed):
             return bool(observed and observed.get('id') == proof['id'] and observed.get('generation') == proof['generation']
                         and observed.get('actor') == actor)
@@ -325,13 +334,13 @@ class StationExecutor:
                 raise FleetError('不支持此终端通道')
             if channel not in json.loads(saved['capabilities']):
                 raise FleetError('此次分配没有授权该通道', 403)
-            if replay and channel != 'serial':
-                raise FleetError('原终端创建回执未确认', 502)
             if channel == 'serial':
                 sid = 'serial'
                 start_offset = self.serial_tail(actor, target)
             else:
-                sid = self.request('/api/' + channel + '-connect', actor, body=write).get('sid')
+                sid = self.open_terminal(cmd, channel, actor, write, replay)
+                if sid is None:
+                    return None
                 start_offset = 0
             if not isinstance(sid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', sid):
                 raise FleetError('工位终端回执缺少会话编号', 502)
@@ -383,6 +392,43 @@ class StationExecutor:
         with self.db:
             self.db.execute('DELETE FROM terminals WHERE allocation=? AND sid=?', (aid, sid))
         return {'closed': True}
+
+    def open_terminal(self, cmd, channel, actor, target, replay):
+        request_id = cmd['command_id']
+        kind = channel + '-connect'
+        deadline = cmd.get('valid_until', 0)
+        query = {'request_id': request_id, 'serial': target['serial']}
+        try:
+            if replay:
+                reply = self.request('/api/task', actor, query=query)
+            else:
+                reply = self.request('/api/task-start', actor, body={**target, 'kind': kind, 'request_id': request_id})
+        except FleetError as error:
+            if error.status >= 500 or error.status == 408 or (replay and error.status == 404):
+                if deadline > time.time():
+                    return None
+                raise FleetError('原终端创建回执未确认', 502) from None
+            raise
+
+        task = reply.get('task')
+        targets = task.get('targets') if isinstance(task, dict) else None
+        if (not isinstance(targets, list) or len(targets) != 1 or not isinstance(targets[0], dict)
+                or task.get('request_id') != request_id or task.get('actor') != actor or task.get('kind') != kind
+                or targets[0].get('serial') != target['serial'] or targets[0].get('connection_id') != target['connection_id']):
+            raise FleetError('工位终端任务回执与原分配不符', 502)
+        state = task.get('state')
+        if state in ('queued', 'running') and deadline > time.time():
+            return None
+        result = task.get('result') if isinstance(task.get('result'), dict) else {}
+        if state == 'completed' and result.get('ok') is True:
+            sid = result.get('sid')
+            if isinstance(sid, str) and sid != 'serial' and re.fullmatch(r'[A-Za-z0-9_-]{1,100}', sid):
+                return sid
+        if state in ('cancelled', 'failed') and task.get('outcome') not in ('issued', 'unknown'):
+            code = result.get('code')
+            raise FleetError('工位未能打开原终端任务', 409,
+                             code if isinstance(code, str) and re.fullmatch('[a-z0-9-]{1,64}', code) else '')
+        raise FleetError('原终端创建结果待核对', 502)
 
     def serial_tail(self, actor, target):
         # A nonblocking read past the end returns the collector's current byte
