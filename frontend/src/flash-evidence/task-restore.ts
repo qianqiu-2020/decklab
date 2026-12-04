@@ -12,6 +12,7 @@ const deckLabFlashTaskRestore = (function (browser: Window) {
     target_generation?: string;
     discoveryGeneration?: string;
     fastInventoryReceipt?: Task;
+    stream_flash_extended?: boolean;
   }
   interface StreamPreparation {
     target_id: string;
@@ -189,5 +190,75 @@ const deckLabFlashTaskRestore = (function (browser: Window) {
     return {loadHistory, operationReference, preparedStream, reconnectInventory, retainedTask, streamPreparation};
   }
 
-  return {createTaskRestore};
+  interface RecoveryView {
+    board: Target | null; sequence: number; busy: boolean; flow: 'normal' | 'fast' | 'ram';
+    requestId: string; previewRequestId: string;
+  }
+  interface DownloadChoice {value: string; text: string}
+  interface RecoveryOptions {
+    view(): RecoveryView;
+    control: {readonly recoverable: boolean; resume(): Promise<unknown>};
+    recoverLaunch(): Promise<unknown>;
+    recoverPreview(id: string, target: Target, sequence: number): Promise<unknown>;
+    recoverWrite(target: Target, sequence: number, id: string): Promise<unknown>;
+    enumerate(): Promise<{targets: Target[]}>;
+    openFast(target: Target, record: Task): Promise<unknown>;
+    boardName(): string;
+    nextDownloadEpoch(): void;
+    downloadReview: {
+      ask(view: {title: string; description: string; label: string; board: string; choices?: DownloadChoice[]}): Promise<string | null>;
+      close(): void;
+    };
+    translate(message: string): string;
+  }
+
+  function createRecoveryNavigation(options: RecoveryOptions) {
+    async function recover() {
+      const {board, busy, sequence, flow, requestId, previewRequestId} = options.view();
+      if (!board || busy) return;
+      if (options.control.recoverable) await options.control.resume();
+      else if (requestId && flow !== 'normal') await options.recoverLaunch();
+      else if (previewRequestId) await options.recoverPreview(previewRequestId, board, sequence);
+      else await options.recoverWrite(board, sequence, requestId);
+    }
+
+    async function resumeHistoryLayout(record: Task, current: () => boolean, close: () => void) {
+      const {board, sequence, flow} = options.view();
+      const stillCurrent = () => {
+        const view = options.view();
+        return current() && view.board === board && view.sequence === sequence && view.flow === flow;
+      };
+      const id = record.flash?.target_id, generation = record.flash?.target_generation;
+      const changed = () => new Error(options.translate('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
+      if (!stillCurrent()) return;
+      if (typeof id !== 'string' || !id || typeof generation !== 'string' || !generation) throw changed();
+      let targets: Target[];
+      try { ({targets} = await options.enumerate()); }
+      catch (error) {
+        if (stillCurrent()) throw error;
+        return;
+      }
+      if (!stillCurrent()) return;
+      const matches = targets.filter(target => target.present !== false && (target.target_id || target.id) === id
+        && (target.target_generation || target.generation) === generation);
+      if (matches.length !== 1) throw changed();
+      const [target] = matches;
+      if (target.stream_flash_extended !== true) throw new Error(options.translate('当前刷机工具不支持内置分区表。'));
+      close();
+      await options.openFast({...target, target_id:id, target_generation:generation}, record);
+    }
+
+    function showDownloadDialog(title: string, description: string, label: string, choices?: DownloadChoice[]) {
+      return options.downloadReview.ask({title, description, label, board:options.boardName(), choices});
+    }
+
+    function closeDownloadConfirmation() {
+      options.nextDownloadEpoch();
+      options.downloadReview.close();
+    }
+
+    return {recover, resumeHistoryLayout, showDownloadDialog, closeDownloadConfirmation};
+  }
+
+  return {createTaskRestore, createRecoveryNavigation};
 })(window);

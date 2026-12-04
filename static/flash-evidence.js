@@ -91,7 +91,7 @@ const deckLabFlashViews = (function (global) {
     function history(options) {
         const dialog = options.byId('fl-history-dialog');
         const state = { entries: [], note: '', offset: 0, next: false };
-        let version = 0;
+        let version = 0, resumeAttempt = 0;
         const pageSize = 10;
         function current(generation) { return dialog.open && version === generation; }
         function draw() { render(h(HistoryDialog, { state, actions }), dialog); }
@@ -163,13 +163,15 @@ const deckLabFlashViews = (function (global) {
             const generation = version;
             if (!current(generation) || !state.entries.includes(entry) || entry.resuming)
                 return;
+            const attempt = ++resumeAttempt;
+            const currentResume = () => current(generation) && resumeAttempt === attempt;
             entry.resuming = true;
             draw();
             try {
-                await options.resumeLayout(entry.record, () => current(generation), () => dialog.close());
+                await options.resumeLayout(entry.record, currentResume, () => dialog.close());
             }
             catch (error) {
-                if (current(generation))
+                if (currentResume())
                     state.note = errorText(error);
             }
             finally {
@@ -2781,7 +2783,63 @@ const deckLabFlashTaskRestore = (function (browser) {
         }
         return { loadHistory, operationReference, preparedStream, reconnectInventory, retainedTask, streamPreparation };
     }
-    return { createTaskRestore };
+    function createRecoveryNavigation(options) {
+        async function recover() {
+            const { board, busy, sequence, flow, requestId, previewRequestId } = options.view();
+            if (!board || busy)
+                return;
+            if (options.control.recoverable)
+                await options.control.resume();
+            else if (requestId && flow !== 'normal')
+                await options.recoverLaunch();
+            else if (previewRequestId)
+                await options.recoverPreview(previewRequestId, board, sequence);
+            else
+                await options.recoverWrite(board, sequence, requestId);
+        }
+        async function resumeHistoryLayout(record, current, close) {
+            const { board, sequence, flow } = options.view();
+            const stillCurrent = () => {
+                const view = options.view();
+                return current() && view.board === board && view.sequence === sequence && view.flow === flow;
+            };
+            const id = record.flash?.target_id, generation = record.flash?.target_generation;
+            const changed = () => new Error(options.translate('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
+            if (!stillCurrent())
+                return;
+            if (typeof id !== 'string' || !id || typeof generation !== 'string' || !generation)
+                throw changed();
+            let targets;
+            try {
+                ({ targets } = await options.enumerate());
+            }
+            catch (error) {
+                if (stillCurrent())
+                    throw error;
+                return;
+            }
+            if (!stillCurrent())
+                return;
+            const matches = targets.filter(target => target.present !== false && (target.target_id || target.id) === id
+                && (target.target_generation || target.generation) === generation);
+            if (matches.length !== 1)
+                throw changed();
+            const [target] = matches;
+            if (target.stream_flash_extended !== true)
+                throw new Error(options.translate('当前刷机工具不支持内置分区表。'));
+            close();
+            await options.openFast({ ...target, target_id: id, target_generation: generation }, record);
+        }
+        function showDownloadDialog(title, description, label, choices) {
+            return options.downloadReview.ask({ title, description, label, board: options.boardName(), choices });
+        }
+        function closeDownloadConfirmation() {
+            options.nextDownloadEpoch();
+            options.downloadReview.close();
+        }
+        return { recover, resumeHistoryLayout, showDownloadDialog, closeDownloadConfirmation };
+    }
+    return { createTaskRestore, createRecoveryNavigation };
 })(window);
 
 "use strict";
@@ -5068,24 +5126,35 @@ const deckLabFlashTaskObservation = (function (browser) {
         }
         async function findOriginal(board, sequence, requestId) {
             const current = () => options.current(board, sequence) && options.view().requestId === requestId;
+            const missing = '未找到原刷机任务；请在任务记录中核实，勿直接重新提交。';
+            if (!current() || options.view().busy)
+                return;
+            if (!requestId) {
+                options.status(missing);
+                return;
+            }
+            options.busy(true);
+            options.paint();
             try {
-                const result = await options.request(options.taskQuery(board, 100));
+                const { task } = await options.request('/api/task?request_id=' + encodeURIComponent(requestId) + options.query(board));
                 if (!current())
                     return;
-                const task = result.tasks?.find(entry => entry.kind === 'flash' && (!requestId || entry.flash?.request_id === requestId));
-                if (task) {
-                    options.adoptOriginal();
-                    observe(task, board, sequence);
-                }
-                else
-                    options.status('未找到原刷机任务；请在任务记录中核实，勿直接重新提交。');
+                const echoed = [task?.request_id, task?.flash?.request_id].filter(Boolean);
+                if (!task?.id || task.kind !== 'flash' || !echoed.length || echoed.some(value => value !== requestId))
+                    throw new Error(options.translate('任务响应与请求不匹配'));
+                options.adoptOriginal();
+                observe(task, board, sequence);
             }
             catch (error) {
                 if (current())
-                    options.status(errorText(error));
+                    options.status(statusCode(error) === 404 ? missing : errorText(error));
             }
-            if (current())
-                options.paint();
+            finally {
+                if (current()) {
+                    options.busy(false);
+                    options.paint();
+                }
+            }
         }
         async function release(binding, reason) {
             const { board, task, sequence, busy } = options.view();

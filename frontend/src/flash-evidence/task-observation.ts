@@ -30,7 +30,6 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
     view(): View;
     current(board: Board | null, sequence: number): boolean;
     query(board: Board): string;
-    taskQuery(board: Board, limit: number): string;
     scope(board: Board): object;
     request<T extends object>(url: string, payload?: object): Promise<T>;
     operationReference(board: Board, value?: string | null): string | null;
@@ -202,16 +201,21 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
 
     async function findOriginal(board: Board, sequence: number, requestId: string) {
       const current = () => options.current(board, sequence) && options.view().requestId === requestId;
+      const missing = '未找到原刷机任务；请在任务记录中核实，勿直接重新提交。';
+      if (!current() || options.view().busy) return;
+      if (!requestId) { options.status(missing); return; }
+      options.busy(true);
+      options.paint();
       try {
-        const result = await options.request<{tasks?: Task[]}>(options.taskQuery(board, 100));
+        const {task} = await options.request<{task?: Task}>('/api/task?request_id=' + encodeURIComponent(requestId) + options.query(board));
         if (!current()) return;
-        const task = result.tasks?.find(entry => entry.kind === 'flash' && (!requestId || entry.flash?.request_id === requestId));
-        if (task) {
-          options.adoptOriginal();
-          observe(task, board, sequence);
-        } else options.status('未找到原刷机任务；请在任务记录中核实，勿直接重新提交。');
-      } catch (error) { if (current()) options.status(errorText(error)); }
-      if (current()) options.paint();
+        const echoed = [task?.request_id, task?.flash?.request_id].filter(Boolean);
+        if (!task?.id || task.kind !== 'flash' || !echoed.length || echoed.some(value => value !== requestId))
+          throw new Error(options.translate('任务响应与请求不匹配'));
+        options.adoptOriginal();
+        observe(task, board, sequence);
+      } catch (error) { if (current()) options.status(statusCode(error) === 404 ? missing : errorText(error)); }
+      finally { if (current()) { options.busy(false); options.paint(); } }
     }
 
     async function release(binding: Binding, reason: string) {

@@ -235,7 +235,7 @@ const deckLabFlashViews = (function (global: Window) {
   function history(options: EvidenceOptions) {
     const dialog = options.byId('fl-history-dialog') as HTMLDialogElement;
     const state: History = {entries:[], note:'', offset:0, next:false};
-    let version = 0;
+    let version = 0, resumeAttempt = 0;
     const pageSize = 10;
 
     function current(generation: number) { return dialog.open && version === generation; }
@@ -294,12 +294,14 @@ const deckLabFlashViews = (function (global: Window) {
     async function resume(entry: HistoryEntry) {
       const generation = version;
       if (!current(generation) || !state.entries.includes(entry) || entry.resuming) return;
+      const attempt = ++resumeAttempt;
+      const currentResume = () => current(generation) && resumeAttempt === attempt;
       entry.resuming = true;
       draw();
       try {
-        await options.resumeLayout(entry.record, () => current(generation), () => dialog.close());
+        await options.resumeLayout(entry.record, currentResume, () => dialog.close());
       } catch (error) {
-        if (current(generation)) state.note = errorText(error);
+        if (currentResume()) state.note = errorText(error);
       } finally {
         entry.resuming = false;
         if (current(generation)) draw();

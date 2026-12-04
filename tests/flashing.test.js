@@ -1553,8 +1553,16 @@ test('lost flash submission locks start and queries original request rather than
   assert.ok(partitionRows(h).every(row=>row.checkbox.disabled&&row.artifactSelect.disabled));
   assert.equal(h.get('fl-all-partitions').disabled,true);
   h.get('fl-start').click(); assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
-  h.get('fl-recover').click(); h.take('/api/tasks').resolve({tasks: [{id: 'original', kind: 'flash', state: 'completed',
-    progress: {}, flash: {request_id: request.payload.request_id}, result: {write_result: 'written', verify_result: 'unsupported', boot_result: 'not-requested'}}]}); await drain();
+  h.get('fl-recover').click();
+  const lookup = h.take('/api/task?request_id=');
+  const query = new URL(lookup.url, 'http://test').searchParams;
+  assert.equal(query.get('request_id'), request.payload.request_id);
+  assert.equal(query.get('serial'), board.serial);
+  assert.equal(h.get('fl-recover').disabled, true);
+  h.get('fl-recover').click();
+  assert.equal(h.requests.some(entry => entry.url.startsWith('/api/task?request_id=')), false);
+  lookup.resolve({task: {id: 'original', kind: 'flash', state: 'completed', request_id:request.payload.request_id,
+    progress: {}, result: {write_result: 'written', verify_result: 'unsupported', boot_result: 'not-requested'}}}); await drain();
   assert.match(h.get('fl-results').textContent, /写入完成.*不支持回读校验/);
   assert.equal(h.get('fl-recover').hidden, true);
 });
@@ -1569,8 +1577,13 @@ test('ordinary flash rejects a mismatched admission receipt and keeps the origin
   assert.equal(h.get('fl-recover').hidden,false);
   assert.equal(h.requests.some(entry => entry.url.startsWith('/api/flash-events')),false);
   h.get('fl-recover').click();
-  h.take('/api/tasks').resolve({tasks:[{id:'original-task', kind:'flash', state:'running',
-    flash:{request_id:request.payload.request_id}, progress:{phase:'writing', done:4,total:32}}]});
+  h.take('/api/task?request_id=').resolve({task:{id:'wrong-lookup',kind:'flash',state:'running',request_id:'wrong-request'}});
+  await drain();
+  assert.equal(h.get('fl-recover').hidden,false);
+  assert.equal(h.requests.some(entry => entry.url.startsWith('/api/flash-events')),false);
+  h.get('fl-recover').click();
+  h.take('/api/task?request_id=').resolve({task:{id:'original-task', kind:'flash', state:'running',
+    flash:{request_id:request.payload.request_id}, progress:{phase:'writing', done:4,total:32}}});
   await drain();
   assert.match(h.get('fl-task-id').textContent, /original-task/);
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'), false);
@@ -2863,7 +2876,7 @@ test('image-free NOR preparation posts no payload or write scope and recovers an
   assert.equal(h.get('fl-read-nor').disabled,true);assert.equal(h.get('fl-recover').hidden,false);
   assert.equal(h.get('fl-files').disabled,true);
   h.get('fl-read-nor').click();assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
-  h.get('fl-recover').click();h.take('/api/tasks').resolve({tasks:[{...norReady,flash:{...norReady.flash,request_id:request.payload.request_id}}]});await drain();
+  h.get('fl-recover').click();h.take('/api/task?request_id=').resolve({task:{...norReady,flash:{...norReady.flash,request_id:request.payload.request_id}}});await drain();
   assert.match(h.get('fl-task-id').textContent,/nor-task/);
   assert.equal(h.get('fl-recover').hidden,true);
 });
@@ -4592,14 +4605,18 @@ test('flash history pagination drops late old command replies', async () => {
   assert.equal(h.get('fl-history-next').disabled, true);
 });
 
-test('flash history resumes a pending built-in layout only on the same USB connection', async () => {
-  const h = harness(), sha = 'a'.repeat(64);
-  const record = {id:'b'.repeat(24),kind:'flash',state:'failed',created:1,
+function streamHistoryRecord(id, target = scopedUSB) {
+  const sha = 'a'.repeat(64);
+  return {id,kind:'flash',state:'failed',created:1,
     error:'等待分区表: stream-layout-builtin-available',flash:{operation:'stream',
       source_url:'https://images.example/os.tar.gz',write_result:'not-started',media:['system','nor'],
-      target_id:scopedUSB.target_id,target_generation:scopedUSB.target_generation,
+      target_id:target.target_id,target_generation:target.target_generation,
       builtin_layout:{system_disk:'nvme:0',recommended_sha256:sha,
         choices:[{name:'Debian.tar.gz',family:'debian',archive_sha256:sha}]}}};
+}
+
+test('flash history resumes a pending built-in layout only on the same USB connection', async () => {
+  const h = harness(), record = streamHistoryRecord('b'.repeat(24));
   h.get('fl-history').click();
   h.take('/api/tasks?category=flashing').resolve({tasks:[record]}); await drain();
   const row = h.get('fl-history-list').children[0];
@@ -4617,6 +4634,44 @@ test('flash history resumes a pending built-in layout only on the same USB conne
   h.get('fl-stream-use-builtin').click(); await drain();
   assert.match(h.get('fl-reenter-description').textContent,/nvme:0.*NOR/s);
   assert.equal(h.requests.some(r => r.url === '/api/flash-stream'),false);
+});
+
+test('flash history refuses an incomplete attachment or ambiguous USB discovery', async () => {
+  for (const missing of [true, false]) {
+    const h = harness(), target = missing ? {...scopedUSB,target_generation:undefined} : scopedUSB;
+    const record = streamHistoryRecord('b'.repeat(24), target);
+    h.get('fl-history').click();
+    h.take('/api/tasks?category=flashing').resolve({tasks:[record]}); await drain();
+    const resume = h.get('fl-history-list').children[0].children.find(node => node.textContent === '继续确认分区表');
+    resume.click();
+    if (h.requests.some(entry => entry.url==='/api/flash-discover'))
+      h.take('/api/flash-discover').resolve({targets:missing ? [target] : [target, {...target}]});
+    await drain();
+    assert.match(h.get('fl-history-status').textContent,/连接已变化/);
+    assert.equal(h.get('fl-history-dialog').open,true);
+    assert.equal(h.get('flash-dialog').open,false);
+    assert.equal(h.requests.some(entry => entry.payload),false);
+  }
+});
+
+test('only the latest history click may reopen a built-in flash review', async () => {
+  const h = harness(), second = {...scopedUSB,target_id:'another-usb',target_generation:'another-generation'};
+  const firstRecord = streamHistoryRecord('b'.repeat(24)), secondRecord = streamHistoryRecord('c'.repeat(24), second);
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:[firstRecord, secondRecord]}); await drain();
+  const resume = index => h.get('fl-history-list').children[index].children.find(node => node.textContent === '继续确认分区表');
+  resume(0).click();
+  const early = h.take('/api/flash-discover');
+  resume(1).click();
+  const latest = h.take('/api/flash-discover');
+  early.resolve({targets:[scopedUSB,second]}); await drain();
+  assert.equal(h.get('fl-history-dialog').open,true);
+  assert.equal(h.get('flash-dialog').open,false);
+  latest.resolve({targets:[scopedUSB,second]}); await drain();
+  assert.equal(h.get('fl-history-dialog').open,false);
+  assert.match(h.get('fl-task-id').textContent,new RegExp(secondRecord.id));
+  assert.equal(h.get('fl-stream-use-builtin').hidden,false);
+  assert.equal(h.requests.some(entry => entry.payload),false);
 });
 
 (async () => {

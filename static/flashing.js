@@ -333,7 +333,7 @@
     var taskObservation = global.DeckLabFlashEvidence.createTaskObservation({
       view:function () { return {board:board, task:task, preview:previewTask, sequence:sequence, busy:busy,
         flow:flow, open:$('flash-dialog').open, hasCapabilities:!!capabilities, requestId:requestId}; },
-      current:same, query:query, taskQuery:taskQuery, scope:scope, request:client.request, operationReference:operationReference,
+      current:same, query:query, scope:scope, request:client.request, operationReference:operationReference,
       setFlow:applyFlow, retainedTask:retainedTask, streamPreparation:streamPreparation, preparedStream:preparedStream,
       fastPreparationBlocks:fastPreparationBlocks, resetCancelled:resetCancelled,
       clearCapabilities:function () { capabilities = null; }, adoptCapabilities:restoreCachedCapabilities,
@@ -671,7 +671,7 @@
     }
     function hasDownloadTarget() { return connectedTarget.hasAttachment(); }
     function showDownloadDialog(title, description, label, choices) {
-      return downloadReview.ask({title:title, description:description, label:label, board:pageBoardName(), choices:choices});
+      return recoveryNavigation.showDownloadDialog(title, description, label, choices);
     }
     function canReenter() { return downloadPreparation.canReenter(); }
     function showReenter() { return downloadPreparation.showReenter(); }
@@ -761,17 +761,16 @@
       packageSource.clear();
       return requestId;
     }
-    async function recover() {
-      if (!board || busy) return;
-      if (downloadControl.recoverable) { await downloadControl.resume(); return; }
-      var selected = board, seq = sequence;
-      if (requestId && flow !== 'normal') { await deviceLaunch.recover(); return; }
-      if (previewRequestId) {
-        await previewRestore.recover(previewRequestId, selected, seq);
-        return;
-      }
-      await taskObservation.findOriginal(selected, seq, requestId);
-    }
+    var recoveryNavigation = global.DeckLabFlashEvidence.createRecoveryNavigation({
+      view:function () {
+        return {board:board, sequence:sequence, busy:busy, flow:flow, requestId:requestId, previewRequestId:previewRequestId};
+      },
+      control:downloadControl, recoverLaunch:deviceLaunch.recover, recoverPreview:previewRestore.recover, recoverWrite:taskObservation.findOriginal,
+      enumerate:downloadTargets.enumerate,
+      openFast:function (target, record) { return open(target, record, false, 'fast'); },
+      boardName:pageBoardName, nextDownloadEpoch:function () { ++downloadEpoch; }, downloadReview:downloadReview, translate:translate
+    });
+    function recover() { return recoveryNavigation.recover(); }
     function ramImageStatus() {
       if (pageBoard && !board.target_id) return '';
       if (!capabilities) return '请选择下载模式设备。';
@@ -789,22 +788,8 @@
     function setFirmware(firmware) { return imageSelection.setFirmware(firmware); }
     function firmwarePickScope() { return imageSelection.firmwarePickScope(); }
     function openWorkspace(empty) { workspaceLifecycle.openImageWorkspace(empty); }
-    function closeDownloadConfirmation() {
-      downloadEpoch++;
-      downloadReview.close();
-    }
-    async function resumeHistoryLayout(record, current, close) {
-      var usb = await downloadTargets.enumerate();
-      if (!current()) return;
-      var target = usb.targets.find(function (item) {
-        return item.present !== false && (item.target_id || item.id) === record.flash.target_id
-          && (item.target_generation || item.generation) === record.flash.target_generation;
-      });
-      if (!target) throw new Error(translate('原 USB 刷机连接已变化，请重新检测设备并提交刷机。'));
-      if (target.stream_flash_extended !== true) throw new Error(translate('当前刷机工具不支持内置分区表。'));
-      close();
-      await open(target, record, false, 'fast');
-    }
+    function closeDownloadConfirmation() { recoveryNavigation.closeDownloadConfirmation(); }
+    function resumeHistoryLayout(record, current, close) { return recoveryNavigation.resumeHistoryLayout(record, current, close); }
     $('fl-close').addEventListener('click', function () { closeDownloadConfirmation(); $('flash-dialog').close(); });
     $('flash-dialog').addEventListener('close', function () {
       if (!$('flash-dialog').open) {
