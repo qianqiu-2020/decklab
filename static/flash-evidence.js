@@ -1080,7 +1080,10 @@
             ? h('strong', { id: 'fl-preview-phase', role: 'status' }, props.title)
             : h('h3', { id: 'fl-execution-title' }, props.title), h('span', { id: props.preview ? 'fl-overall-text' : 'fl-progress-text', role: props.preview ? undefined : 'status' }, props.text));
     }
-    function mountProgress(byId, format) {
+    function ImageTransfer({ meter, view, cancel }) {
+        return h(Fragment, null, h('div', { class: 'fl-image-transfer-head' }, h('div', { id: 'fl-image-transfer-text' }, view.cancelling ? translate('正在取消上传…') : meter.text), h('button', { id: 'fl-upload-cancel', type: 'button', hidden: !view.canCancel, disabled: view.cancelling, onClick: cancel }, translate('取消上传'))), h('progress', { id: 'fl-image-transfer-progress', 'aria-labelledby': 'fl-image-transfer-text', max: meter.max, value: meter.value }));
+    }
+    function mountProgress(byId, format, cancelUpload) {
         let sample = null, transfer = null, timing;
         let counters = {};
         let execution = { title: translate('刷写与校验'), text: translate('尚未开始') };
@@ -1090,9 +1093,13 @@
         const titleHost = byId('fl-execution-title').parentNode;
         const previewHost = byId('fl-preview-phase').parentNode;
         const readStatus = byId('fl-read-status');
-        titleHost.textContent = previewHost.textContent = '';
+        const transferHost = byId('fl-image-transfer');
+        let transferView = { visible: false, canCancel: false, cancelling: false };
+        let transferMeter = { text: '', max: 1 };
+        titleHost.textContent = previewHost.textContent = transferHost.textContent = '';
         render(h(ProgressHeading, execution), titleHost);
         render(h(ProgressHeading, { title: '', text: '', preview: true }), previewHost);
+        paintTransfer();
         function paintExecution(title, text) {
             execution = { title, text };
             render(h(ProgressHeading, execution), titleHost);
@@ -1156,19 +1163,37 @@
             paintExecution(title, text);
             progress('fl-progress').hidden = view.builtinLayout || finishedWrite || !task.progress?.total;
         }
+        function paintTransfer() {
+            transferHost.hidden = !transferView.visible;
+            render(h(ImageTransfer, { meter: transferMeter, view: transferView, cancel: () => {
+                    if (!transferView.visible || !transferView.canCancel || transferView.cancelling || !cancelUpload())
+                        return;
+                    transferView = { ...transferView, cancelling: true };
+                    paintTransfer();
+                } }), transferHost);
+        }
+        function showTransfer(view) {
+            transferView = view;
+            if (!view.visible) {
+                transfer = null;
+                transferMeter = { text: '', max: 1 };
+            }
+            paintTransfer();
+        }
+        function setTransferNotice(label) {
+            transferMeter = { ...transferMeter, text: translate(label) };
+            paintTransfer();
+        }
         function setTransfer(label, done = 0, total = 0) {
             done = Math.max(0, Number(done) || 0);
             total = Math.max(0, Number(total) || 0);
-            const bar = progress('fl-image-transfer-progress'), now = Date.now();
-            bar.max = total || 1;
-            if (total)
-                bar.value = Math.min(done, total);
-            else
-                bar.removeAttribute('value');
+            const now = Date.now();
             transfer = sampleFor(transfer, label, done, total, now);
-            byId('fl-image-transfer-text').textContent = label
+            const text = label
                 + (total ? ' · ' + format(done) + ' / ' + format(total) + ' · ' + Math.floor(100 * Math.min(done, total) / total) + '%'
                     : done ? ' · ' + format(done) : '') + remaining(transfer, done, total, now);
+            transferMeter = { text, max: total || 1, value: total ? Math.min(done, total) : undefined };
+            paintTransfer();
         }
         function setPreview(preview, label) {
             if (!preview.calculating) {
@@ -1270,8 +1295,8 @@
             render(h(Stream, { counters, format, now: Date.now() }), streamBox);
             return true;
         }
-        return { setPhase, setTransfer, preparationStages, rememberStream, showStream, showStage, showExecution, resetPreview,
-            resetTransfer() { transfer = null; }, resetTask() { counters = {}; sample = null; timing = undefined; } };
+        return { setPhase, setTransfer, setTransferNotice, showTransfer, preparationStages, rememberStream, showStream, showStage,
+            showExecution, resetPreview, resetTask() { counters = {}; sample = null; timing = undefined; } };
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountProgress });
 })(window);
@@ -1949,6 +1974,22 @@
             showPanels(v, phase);
         };
     }
+    function mountFlashNotices($) {
+        const status = $('fl-status'), task = $('fl-task-status'), skipped = $('fl-result-firmware');
+        for (const host of [status, task, skipped])
+            host.textContent = '';
+        return {
+            status(message, failed = false) {
+                status.dataset.error = failed ? 'true' : '';
+                render(tr(message), status);
+            },
+            task(message) { render(tr(message), task); },
+            skippedFirmware(tables) {
+                skipped.hidden = !tables.size;
+                render(tables.size > 0 ? tr('包内 NOR 固件已跳过') + ' · ' + [...tables].join('、') : null, skipped);
+            },
+        };
+    }
     function mountRecovery(root, release) {
         // The older installed pages include the original form inside this fieldset.
         root.textContent = '';
@@ -2009,7 +2050,7 @@
             }
         };
     }
-    Object.assign(browser.DeckLabFlashEvidence, { mountWorkspace, mountRecovery, mountDownloadReview });
+    Object.assign(browser.DeckLabFlashEvidence, { mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices });
 })(window);
 
 "use strict";
@@ -2255,9 +2296,15 @@
             onChange: () => { if (!view.resetLocked)
                 options.writeOption(false); } }), tr('刷完自动复位')));
     }
+    const writeModes = { full: '整包刷写', partitions: '指定分区' };
+    function WriteMode({ value, permitted, disabled, change }) {
+        return h(Fragment, null, tr('刷写方式'), h('select', { id: 'fl-mode', value, disabled, onChange: change }, Object.entries(writeModes).map(([mode, label]) => h('option', { key: mode, value: mode, disabled: !permitted.includes(mode) }, tr(label)))));
+    }
     function mountImageInputs(options) {
         const $ = options.byId, menu = $('fl-local').parentNode, panel = $('fl-url-panel');
         const summary = $('fl-source-summary').parentNode, confirmation = $('fl-confirm-options');
+        const modeHost = $('fl-mode').parentNode;
+        const modeField = () => $('fl-mode');
         const artifact = $('fl-artifact'), warning = $('fl-chip-warning');
         const original = $('fl-workspace'), workspace = document.createElement('span');
         workspace.style.display = 'contents';
@@ -2265,12 +2312,12 @@
         original.remove();
         const field = (id) => $(id);
         let urlOpen = !panel.hidden;
-        let selected = '';
+        let selected = '', permittedModes = Object.keys(writeModes);
         let choices = new Map();
         let view = { flow: 'normal', sourceLocked: true, directoryLocked: true, uploading: false, retry: false, downloading: false,
             cancelPending: false, clearable: false, clearLocked: true, verifyLocked: true, resetLocked: true, requiredSupported: true, verifyTitle: '',
-            artifactLocked: true, workspaceVisible: false, workspaceLocked: true };
-        for (const host of [menu, panel, summary, confirmation])
+            artifactLocked: true, workspaceVisible: false, workspaceLocked: true, modeLocked: false, allWriteModes: false };
+        for (const host of [menu, panel, summary, confirmation, modeHost])
             host.textContent = '';
         artifact.textContent = '';
         // Keep the existing native field for installed page shells and their integration hooks.
@@ -2312,18 +2359,24 @@
                         field('fl-url').focus();
                 } }), menu);
         }
+        function paintMode(value) {
+            render(h(WriteMode, { value, permitted: view.allWriteModes ? Object.keys(writeModes) : permittedModes,
+                disabled: view.modeLocked, change: options.writeMode }), modeHost);
+        }
         function show(next) {
             view = next;
             paintMenu();
             render(h(DownloadFields, { view, options }), panel);
             render(h(SourceSelection, { view, options }), summary);
             render(h(WriteOptions, { view, options }), confirmation);
+            paintMode(modeField().value);
             artifact.disabled = view.artifactLocked;
             render(h('button', { id: 'fl-workspace', type: 'button', hidden: !view.workspaceVisible, disabled: view.workspaceLocked,
                 onClick: () => { if (view.workspaceVisible && !view.workspaceLocked)
                     options.openWorkspace(); } }, tr('打开工作目录')), workspace);
         }
         setArtifacts([]);
+        paintMode('full');
         show(view);
         function reset() {
             field('fl-files').value = '';
@@ -2350,7 +2403,11 @@
                 field('fl-reset-after').checked = resetAfter;
         }
         return { show, reset, downloadDraft, restoreDownload, applyWrite, setArtifacts, showCompatibility,
-            get artifactId() { return selected; }, showConfirmation: (visible) => { confirmation.hidden = !visible; } };
+            get artifactId() { return selected; }, showConfirmation: (visible) => { confirmation.hidden = !visible; },
+            mode: () => modeField().value,
+            setMode(value) { modeField().value = value; },
+            setWriteModes(permitted, value) { permittedModes = permitted; paintMode(value); },
+            focusMode: () => modeField().focus() };
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountImageInputs });
 })(window);

@@ -178,6 +178,21 @@
     };
   }
   interface RecoveryBinding {taskId: string; attemptId?: string}
+  function mountFlashNotices($: (id: string) => HTMLElement) {
+    const status = $('fl-status'), task = $('fl-task-status'), skipped = $('fl-result-firmware');
+    for (const host of [status, task, skipped]) host.textContent = '';
+    return {
+      status(message: string, failed = false) {
+        status.dataset.error = failed ? 'true' : '';
+        render(tr(message), status);
+      },
+      task(message: string) { render(tr(message), task); },
+      skippedFirmware(tables: Set<string>) {
+        skipped.hidden = !tables.size;
+        render(tables.size > 0 ? tr('包内 NOR 固件已跳过') + ' · ' + [...tables].join('、') : null, skipped);
+      },
+    };
+  }
 
   function mountRecovery(root: HTMLElement, release: (binding: RecoveryBinding, reason: string) => void) {
     // The older installed pages include the original form inside this fieldset.
@@ -261,5 +276,5 @@
   }
 
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence,
-    {mountWorkspace, mountRecovery, mountDownloadReview});
+    {mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices});
 })(window);

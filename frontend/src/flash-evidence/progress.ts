@@ -198,8 +198,18 @@
       : h('h3', {id:'fl-execution-title'}, props.title),
     h('span', {id:props.preview ? 'fl-overall-text' : 'fl-progress-text', role:props.preview ? undefined : 'status'}, props.text));
   }
+  interface TransferView {visible: boolean; canCancel: boolean; cancelling: boolean}
+  interface TransferMeter {text: string; max: number; value?: number}
+  function ImageTransfer({meter, view, cancel}: {meter: TransferMeter; view: TransferView; cancel(): void}) {
+    return h(Fragment, null,
+      h('div', {class:'fl-image-transfer-head'},
+        h('div', {id:'fl-image-transfer-text'}, view.cancelling ? translate('正在取消上传…') : meter.text),
+        h('button', {id:'fl-upload-cancel', type:'button', hidden:!view.canCancel, disabled:view.cancelling, onClick:cancel},
+          translate('取消上传'))),
+      h('progress', {id:'fl-image-transfer-progress', 'aria-labelledby':'fl-image-transfer-text', max:meter.max, value:meter.value}));
+  }
 
-  function mountProgress(byId: (id: string) => HTMLElement, format: Bytes) {
+  function mountProgress(byId: (id: string) => HTMLElement, format: Bytes, cancelUpload: () => boolean) {
     let sample: Sample | null = null, transfer: Sample | null = null, timing: Timing | undefined;
     let counters: Counters = {};
     let execution = {title:translate('刷写与校验'), text:translate('尚未开始')};
@@ -209,9 +219,13 @@
     const titleHost = byId('fl-execution-title').parentNode as HTMLElement;
     const previewHost = byId('fl-preview-phase').parentNode as HTMLElement;
     const readStatus = byId('fl-read-status');
-    titleHost.textContent = previewHost.textContent = '';
+    const transferHost = byId('fl-image-transfer');
+    let transferView: TransferView = {visible:false, canCancel:false, cancelling:false};
+    let transferMeter: TransferMeter = {text:'', max:1};
+    titleHost.textContent = previewHost.textContent = transferHost.textContent = '';
     render(h(ProgressHeading, execution), titleHost);
     render(h(ProgressHeading, {title:'', text:'', preview:true}), previewHost);
+    paintTransfer();
     function paintExecution(title: string, text: string) {
       execution = {title, text};
       render(h(ProgressHeading, execution), titleHost);
@@ -270,16 +284,32 @@
       progress('fl-progress').hidden = view.builtinLayout || finishedWrite || !task.progress?.total;
     }
 
+    function paintTransfer() {
+      transferHost.hidden = !transferView.visible;
+      render(h(ImageTransfer, {meter:transferMeter, view:transferView, cancel:() => {
+        if (!transferView.visible || !transferView.canCancel || transferView.cancelling || !cancelUpload()) return;
+        transferView = {...transferView, cancelling:true};
+        paintTransfer();
+      }}), transferHost);
+    }
+    function showTransfer(view: TransferView) {
+      transferView = view;
+      if (!view.visible) { transfer = null; transferMeter = {text:'', max:1}; }
+      paintTransfer();
+    }
+    function setTransferNotice(label: string) {
+      transferMeter = {...transferMeter, text:translate(label)};
+      paintTransfer();
+    }
     function setTransfer(label: string, done = 0, total = 0) {
       done = Math.max(0, Number(done) || 0); total = Math.max(0, Number(total) || 0);
-      const bar = progress('fl-image-transfer-progress'), now = Date.now();
-      bar.max = total || 1;
-      if (total) bar.value = Math.min(done, total);
-      else bar.removeAttribute('value');
+      const now = Date.now();
       transfer = sampleFor(transfer, label, done, total, now);
-      byId('fl-image-transfer-text').textContent = label
+      const text = label
         + (total ? ' · ' + format(done) + ' / ' + format(total) + ' · ' + Math.floor(100 * Math.min(done, total) / total) + '%'
           : done ? ' · ' + format(done) : '') + remaining(transfer, done, total, now);
+      transferMeter = {text, max:total || 1, value:total ? Math.min(done, total) : undefined};
+      paintTransfer();
     }
     function setPreview(preview: Preview, label: string) {
       if (!preview.calculating) { resetPreview(); return; }
@@ -364,8 +394,8 @@
       render(h(Stream, {counters, format, now:Date.now()}), streamBox);
       return true;
     }
-    return {setPhase, setTransfer, preparationStages, rememberStream, showStream, showStage, showExecution, resetPreview,
-      resetTransfer() { transfer = null; }, resetTask() { counters = {}; sample = null; timing = undefined; }};
+    return {setPhase, setTransfer, setTransferNotice, showTransfer, preparationStages, rememberStream, showStream, showStage,
+      showExecution, resetPreview, resetTask() { counters = {}; sample = null; timing = undefined; }};
   }
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountProgress});
 })(window);

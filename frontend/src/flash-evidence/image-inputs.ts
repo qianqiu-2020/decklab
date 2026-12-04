@@ -10,7 +10,7 @@
   interface Options {
     byId(id: string): HTMLElement; upload(input: HTMLInputElement): void; store(local: boolean): void;
     directory(): void; download(automatic: boolean): void; cancelDownload(): void; clear(): void;
-    writeOption(verify: boolean): void; format(size?: number): string;
+    writeOption(verify: boolean): void; writeMode(): void; format(size?: number): string;
     select(artifactId: string): void; openWorkspace(): void;
   }
   interface View {
@@ -18,6 +18,7 @@
     retry: boolean; downloading: boolean; cancelPending: boolean; clearable: boolean; clearLocked: boolean;
     verifyLocked: boolean; resetLocked: boolean; requiredSupported: boolean; verifyTitle: string;
     artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
+    modeLocked: boolean; allWriteModes: boolean;
   }
   interface Props {view: View; options: Options}
   function SourceMenu({view, options, urlOpen, toggle}: Props & {urlOpen: boolean; toggle(): void}) {
@@ -82,9 +83,19 @@
       h('label', null, h('input', {id:'fl-reset-after', type:'checkbox', disabled:view.resetLocked,
         onChange:() => { if (!view.resetLocked) options.writeOption(false); }}), tr('刷完自动复位')));
   }
+  const writeModes = {full:'整包刷写', partitions:'指定分区'};
+  function WriteMode({value, permitted, disabled, change}: {
+    value: string; permitted: readonly string[]; disabled: boolean; change(): void;
+  }) {
+    return h(Fragment, null, tr('刷写方式'),
+      h('select', {id:'fl-mode', value, disabled, onChange:change}, Object.entries(writeModes).map(([mode, label]) =>
+        h('option', {key:mode, value:mode, disabled:!permitted.includes(mode)}, tr(label)))));
+  }
   function mountImageInputs(options: Options) {
     const $ = options.byId, menu = $('fl-local').parentNode as HTMLElement, panel = $('fl-url-panel');
     const summary = $('fl-source-summary').parentNode as HTMLElement, confirmation = $('fl-confirm-options');
+    const modeHost = $('fl-mode').parentNode as HTMLElement;
+    const modeField = () => $('fl-mode') as HTMLSelectElement;
     const artifact = $('fl-artifact') as HTMLSelectElement, warning = $('fl-chip-warning');
     const original = $('fl-workspace'), workspace = document.createElement('span');
     workspace.style.display = 'contents';
@@ -92,12 +103,12 @@
     original.remove();
     const field = (id: string) => $(id) as HTMLInputElement;
     let urlOpen = !panel.hidden;
-    let selected = '';
+    let selected = '', permittedModes: readonly string[] = Object.keys(writeModes);
     let choices = new Map<string, Artifact>();
     let view: View = {flow:'normal', sourceLocked:true, directoryLocked:true, uploading:false, retry:false, downloading:false,
       cancelPending:false, clearable:false, clearLocked:true, verifyLocked:true, resetLocked:true, requiredSupported:true, verifyTitle:'',
-      artifactLocked:true, workspaceVisible:false, workspaceLocked:true};
-    for (const host of [menu, panel, summary, confirmation]) host.textContent = '';
+      artifactLocked:true, workspaceVisible:false, workspaceLocked:true, modeLocked:false, allWriteModes:false};
+    for (const host of [menu, panel, summary, confirmation, modeHost]) host.textContent = '';
     artifact.textContent = '';
     // Keep the existing native field for installed page shells and their integration hooks.
     // The typed selection is the source of the image bound to the preview and its receipts.
@@ -134,17 +145,23 @@
         if (urlOpen) field('fl-url').focus();
       }}), menu);
     }
+    function paintMode(value: string) {
+      render(h(WriteMode, {value, permitted:view.allWriteModes ? Object.keys(writeModes) : permittedModes,
+        disabled:view.modeLocked, change:options.writeMode}), modeHost);
+    }
     function show(next: View) {
       view = next;
       paintMenu();
       render(h(DownloadFields, {view, options}), panel);
       render(h(SourceSelection, {view, options}), summary);
       render(h(WriteOptions, {view, options}), confirmation);
+      paintMode(modeField().value);
       artifact.disabled = view.artifactLocked;
       render(h('button', {id:'fl-workspace', type:'button', hidden:!view.workspaceVisible, disabled:view.workspaceLocked,
         onClick:() => { if (view.workspaceVisible && !view.workspaceLocked) options.openWorkspace(); }}, tr('打开工作目录')), workspace);
     }
     setArtifacts([]);
+    paintMode('full');
     show(view);
     function reset() {
       field('fl-files').value = ''; field('fl-url').value = ''; field('fl-url-sha256').value = '';
@@ -164,7 +181,11 @@
       if (resetAfter !== undefined) field('fl-reset-after').checked = resetAfter;
     }
     return {show, reset, downloadDraft, restoreDownload, applyWrite, setArtifacts, showCompatibility,
-      get artifactId() { return selected; }, showConfirmation:(visible: boolean) => { confirmation.hidden = !visible; }};
+      get artifactId() { return selected; }, showConfirmation:(visible: boolean) => { confirmation.hidden = !visible; },
+      mode:() => modeField().value,
+      setMode(value: string) { modeField().value = value; },
+      setWriteModes(permitted: readonly string[], value: string) { permittedModes = permitted; paintMode(value); },
+      focusMode:() => modeField().focus()};
   }
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountImageInputs});
 })(window);

@@ -11,8 +11,8 @@ const cache = [
 function fixture() {
   const targets = ['a','b'].map((suffix,index) => ({target_id:'usb-'+suffix,target_generation:'attachment-'+suffix,
     label:'Fixture '+suffix,chip:'k3',mode:'loader',present:true,usb:{port_path:[1,index+2]},stream_flash_extended:true}));
-  const downloads=[], probes=[], storageReads=[], directories=[], tasks=new Map();
-  let nextProbe=null, storagePolls=0;
+  const downloads=[], probes=[], storageReads=[], directories=[], uploads=[], tasks=new Map();
+  let nextProbe=null, storagePolls=0, finishUploadCleanup;
   function serve(req,res,url,json) {
     const route=url.pathname;
     if (req.method==='GET') {
@@ -31,7 +31,8 @@ function fixture() {
       } else return false;
       return true;
     }
-    if (req.method!=='POST' || !['/api/flash-target','/api/image-download','/api/task-start','/api/image-workspace'].includes(route)) return false;
+    if (req.method!=='POST' || !['/api/flash-target','/api/image-download','/api/task-start','/api/image-workspace',
+      '/api/artifact-create','/api/artifact-append','/api/artifact-delete','/api/artifact-seal'].includes(route)) return false;
     let raw='';
     req.on('data',chunk=>{raw+=chunk;});
     req.on('end',()=>{
@@ -42,6 +43,19 @@ function fixture() {
       }
       const target=targets.find(t=>t.target_id===body.target_id && t.target_generation===body.target_generation);
       if (!target) {res.statusCode=409;json({error:'Expected a scoped fixture attachment'});return;}
+      if (route.startsWith('/api/artifact-')) {
+        uploads.push({route, id:body.id, name:body.name, size:body.size, offset:body.offset, generation:body.target_generation});
+        if (route==='/api/artifact-create') return json({artifact:{id:'fixture-partial-upload'}});
+        if (body.id!=='fixture-partial-upload') {res.statusCode=409;return json({error:'Unexpected fixture artifact'});}
+        if (route==='/api/artifact-delete') {finishUploadCleanup=()=>json({ok:true}); return;}
+        if (route==='/api/artifact-append') {
+          if (body.offset===0) json({artifact:{received:Buffer.from(body.data_b64,'base64').length}});
+          // The second request stays in flight until the browser aborts it.
+          return;
+        }
+        res.statusCode=409;
+        return json({error:'The paused upload must not be sealed'});
+      }
       const supports=target===targets[1];
       if (route==='/api/flash-target') {
         probes.push(body);
@@ -73,7 +87,8 @@ function fixture() {
     });
     return true;
   }
-  return {serve,targets,downloads,probes,storageReads,directories,get storagePolls(){return storagePolls;},
+  return {serve,targets,downloads,probes,storageReads,directories,uploads,finishUploadCleanup() {finishUploadCleanup();},
+    get storagePolls(){return storagePolls;},
     hold(id) {nextProbe={id};return nextProbe;},
     finishRead() {tasks.get('read-fixture-storage').state='completed';}
   };
@@ -92,7 +107,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
       multiple:$('fl-files').multiple,accept:$('fl-files').accept,status:$('fl-status').textContent};
   })()`);
   const persist=extra=>fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser,frames,probes:mock.probes,
-    downloads:mock.downloads,directories:mock.directories,storageReads:mock.storageReads,storagePolls:mock.storagePolls,otherPosts:posts,...extra},null,2)+'\n');
+    downloads:mock.downloads,directories:mock.directories,storageReads:mock.storageReads,storagePolls:mock.storagePolls,
+    uploads:mock.uploads,otherPosts:posts,...extra},null,2)+'\n');
   async function until(fn,label) {
     for(let n=0;n<130;n++) {if(await fn()) return; await new Promise(resolve=>setTimeout(resolve,55));}
     const state=await options();persist({failed:label,state});throw new Error(label+' '+JSON.stringify(state));
@@ -163,6 +179,37 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.ok(await evaluate(el('fl-chip-warning') + '.hidden && !' + el('fl-plan') + '.disabled'));
   assert.deepEqual(await evaluate(`[window.cachedSelect===${el('fl-artifact')},window.cachedOption.isConnected,
     ${el('fl-workspace')}.hidden,${el('fl-workspace')}.disabled]`), [true,true,false,false]);
+  const mode = el('fl-mode');
+  await evaluate(`window.cachedMode=${mode};window.cachedMode.focus();`);
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'End',code:'End',windowsVirtualKeyCode:35});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'End',code:'End',windowsVirtualKeyCode:35});
+  await wait(mode+'.value==="partitions"','switch the write mode from the keyboard');
+  assert.ok(await evaluate(`window.cachedMode===${mode} && document.activeElement===${mode}`));
+  await rpc('Input.dispatchKeyEvent',{type:'keyDown',key:'Home',code:'Home',windowsVirtualKeyCode:36});
+  await rpc('Input.dispatchKeyEvent',{type:'keyUp',key:'Home',code:'Home',windowsVirtualKeyCode:36});
+  await wait(mode+'.value==="full"','return to whole-image mode');
+
+  const uploadFile=path.resolve(out,'paused-upload-fixture.bin');
+  fs.writeFileSync(uploadFile,Buffer.alloc(2*1024**2,0x3f));
+  const {root}=await rpc('DOM.getDocument');
+  const {nodeId}=await rpc('DOM.querySelector',{nodeId:root.nodeId,selector:'#fl-files'});
+  await rpc('DOM.setFileInputFiles',{nodeId,files:[uploadFile]});
+  await until(()=>mock.uploads.length===3,'hold the second chunk after 1 MiB is received');
+  await wait('!'+el('fl-image-transfer')+'.hidden && '+el('fl-image-transfer-text')+'.textContent.includes("50%")',
+    'show progress while uploading');
+  assert.equal(await evaluate(el('fl-image-transfer-progress')+'.value'),1024**2);
+  await click('fl-upload-cancel');
+  await until(()=>mock.uploads.length===4,'clean up only the incomplete artifact after abort');
+  assert.equal(await evaluate(el('fl-upload-cancel')+'.disabled'),true);
+  assert.match(await evaluate(el('fl-image-transfer-text')+'.textContent'),/正在取消上传/);
+  await click('fl-upload-cancel');
+  assert.deepEqual(mock.uploads.map(request=>request.route),
+    ['/api/artifact-create','/api/artifact-append','/api/artifact-append','/api/artifact-delete']);
+  assert.equal(mock.uploads.at(-1).id,'fixture-partial-upload');
+  assert.ok(mock.uploads.every(request=>request.generation===oldBoard.target_generation));
+  mock.finishUploadCleanup();
+  await wait(el('fl-image-transfer')+'.hidden && '+el('fl-status')+'.textContent.includes("已取消上传")','archive cancellation result');
+  assert.equal(await evaluate(el('fl-artifact')+'.value'),cache[1].id);
   await click('fl-source-clear');
   assert.deepEqual(await evaluate(`[${el('fl-artifact')}.value,${el('fl-workspace')}.hidden,${el('fl-plan')}.disabled]`), ['',true,true]);
   await toggleMore();await click('fl-directory');
@@ -258,7 +305,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
     [true,streamURL,true,true,true]);
   await frame('05-fast-options-after-old-receipt');
   assert.deepEqual(posts,[]);
-  persist({passed:true});
-  console.log('Image binding, model mismatch, source inputs, download events, preserved drafts and scoped write options passed.');
+  persist({passed:true,keyboardMode:true,partialUploadCancelled:true});
+  console.log('Image binding, keyboard write mode, acknowledged upload cancellation, scoped downloads and preserved drafts passed.');
 }
 module.exports={fixture,run};
