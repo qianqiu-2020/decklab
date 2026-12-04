@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,7 @@ var (
 	ErrReceipt   = errors.New("Home Assistant invalid service receipt")
 	slotKey      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}/[0-4]$`)
 	entityAction = regexp.MustCompile(`^(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode|power_on|power_off)$`)
+	powerKey     = regexp.MustCompile(`^button\.([a-z0-9_]*board_0_power_key)$`)
 	tokenPattern = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 )
 
@@ -44,6 +46,9 @@ func (target Target) Valid() bool {
 	if !target.validAuth() || !slotKey.MatchString(target.Key) {
 		return false
 	}
+	if powerKey.MatchString(target.Entity) {
+		return target.Key[len(target.Key)-1:] == "0" && (target.Action == "power-on" || target.Action == "power-off")
+	}
 	match := entityAction.FindStringSubmatch(target.Entity)
 	if match == nil || match[2] != target.Key[len(target.Key)-1:] {
 		return false
@@ -65,11 +70,12 @@ func Prepare(ctx context.Context, target Target) (*Session, error) {
 		return nil, err
 	}
 	match := entityAction.FindStringSubmatch(target.Entity)
-	if match == nil {
+	power := powerKey.FindStringSubmatch(target.Entity)
+	if match == nil && power == nil {
 		return nil, ErrState
 	}
 	service := "/api/services/switch/turn_on"
-	if match[1] == "button" {
+	if power != nil || match[1] == "button" {
 		service = "/api/services/button/press"
 	}
 	session := &Session{client: client, authorization: "Bearer " + target.Token, entity: target.Entity, service: service}
@@ -81,7 +87,62 @@ func Prepare(ctx context.Context, target Target) (*Session, error) {
 	if !ok || state["entity_id"] != target.Entity || state["state"] == "unavailable" {
 		return nil, ErrState
 	}
+	if power != nil {
+		seconds := 8
+		if target.Action == "power-on" {
+			seconds = 3
+		}
+		if err := session.prepareDuration(ctx, "number."+power[1]+"_duration", seconds); err != nil {
+			return nil, err
+		}
+	}
 	return session, nil
+}
+
+func (session *Session) prepareDuration(ctx context.Context, entity string, seconds int) error {
+	readDuration := func(ctx context.Context) (float64, error) {
+		value, err := session.request(ctx, http.MethodGet, "/api/states/"+entity, nil)
+		if err != nil {
+			return 0, err
+		}
+		state, ok := value.(map[string]any)
+		raw, isString := state["state"].(string)
+		actual, err := strconv.ParseFloat(raw, 64)
+		if !ok || state["entity_id"] != entity || !isString || err != nil {
+			return 0, ErrState
+		}
+		return actual, nil
+	}
+	actual, err := readDuration(ctx)
+	if err != nil || actual == float64(seconds) {
+		return err
+	}
+	body, err := json.Marshal(map[string]any{"entity_id": entity, "value": seconds})
+	if err != nil {
+		return err
+	}
+	receipt, err := session.request(ctx, http.MethodPost, "/api/services/number/set_value", body)
+	if err != nil {
+		return err
+	}
+	if _, ok := receipt.([]any); !ok {
+		return ErrReceipt
+	}
+	verify, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		actual, err := readDuration(verify)
+		if err != nil || actual == float64(seconds) {
+			return err
+		}
+		select {
+		case <-verify.Done():
+			return ErrState
+		case <-ticker.C:
+		}
+	}
 }
 
 func (session *Session) request(ctx context.Context, method, path string, body []byte) (any, error) {

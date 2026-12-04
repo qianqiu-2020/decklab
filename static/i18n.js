@@ -1268,6 +1268,8 @@
         'USB 串口接线': 'USB serial wiring', 'Home Assistant 网络接线': 'Home Assistant wiring',
         '先识别开发板，再绑定串口控制器。': 'Identify the board before binding a serial controller.',
         '串口控制器': 'Serial controller', '请选择控制器': 'Select a controller',
+        '控制板本地编号': 'Local controller number', '保存编号': 'Save number',
+        '已保存控制板编号': 'Controller number saved', '电源按键': 'Power button',
         '请选择开发板': 'Select a board', '请选择槽位': 'Select a slot', '槽位': 'Slot',
         '已绑定的控制器未连接': 'The bound controller is disconnected',
         '未检测到可绑定的 USB 串口控制器。': 'No USB serial controller is available to bind.',

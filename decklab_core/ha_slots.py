@@ -15,6 +15,8 @@ from .websocket_io import _protocol_modules
 from .tasks import TaskError
 
 SUFFIX = re.compile(r'(switch|button)\.[a-z0-9_]*board_([0-4])_(reset|fastboot_mode|power_on|power_off)\Z')
+POWER_KEY = re.compile(r'button\.([a-z0-9_]*board_0_power_key)\Z')
+POWER_DURATION = {'power-on': 3, 'power-off': 8}
 CONTROLLER_ID = re.compile(r'[a-zA-Z0-9_-]{1,100}')
 
 
@@ -133,6 +135,8 @@ def inventory(url, token):
     areas, devices, entities = registries(url, token)
     areas = {a['area_id']: a['name'] for a in areas}
     devices = {d['id']: d for d in devices}
+    enabled = {(row.get('device_id'), row.get('entity_id')) for row in entities
+               if row.get('platform') == 'esphome' and not row.get('disabled_by')}
     slots = {}
     for row in entities:
         device = row.get('device_id')
@@ -144,16 +148,50 @@ def inventory(url, token):
         area = areas.get(row.get('area_id') or dev.get('area_id'), '')
         match = SUFFIX.fullmatch(entity)
         action = entity_action(match)
-        if not action or not isinstance(device, str) or not CONTROLLER_ID.fullmatch(device):
+        if not isinstance(device, str) or not CONTROLLER_ID.fullmatch(device):
             continue
-        number = int(match[2])
+        power_key = POWER_KEY.fullmatch(entity)
+        if not action and (not power_key or (device, 'number.' + power_key[1] + '_duration') not in enabled):
+            continue
+        number = int(match[2]) if action else 0
         key = device + '/' + str(number)
         slot = slots.setdefault(key, dict(device=device, number=number, name=name or device, area=area,
                                           entities={}))
+        if not action:
+            if 'power_key' in slot:
+                raise TaskError('同一控制器槽位存在重复电源按钮，请核对 Home Assistant', 409)
+            slot['power_key'] = entity
+            continue
         if action in slot['entities']:
             raise TaskError('同一控制器槽位存在重复控制实体，请核对 Home Assistant', 409)
         slot['entities'][action] = entity
     return slots
+
+
+def prepare_timed_power(url, token, duration_entity, seconds, check):
+    path = '/api/states/' + duration_entity
+
+    def read_duration():
+        check()
+        state = request(url, token, path, None)
+        try:
+            if state['entity_id'] == duration_entity:
+                return float(state['state'])
+        except (KeyError, TypeError, ValueError):
+            pass
+        raise TaskError('槽位电源按键时长不可用', 409)
+
+    if read_duration() == seconds:
+        return
+    check()
+    reply = request(url, token, '/api/services/number/set_value', {'entity_id': duration_entity, 'value': seconds})
+    if not isinstance(reply, list):
+        raise TaskError('Home Assistant 回执无效', 502)
+    deadline = time.monotonic() + 2
+    while read_duration() != seconds:
+        if time.monotonic() >= deadline:
+            raise TaskError('未确认槽位电源按键时长，未按下电源按钮', 409)
+        time.sleep(.1)
 
 
 @dataclass(frozen=True)
@@ -175,6 +213,8 @@ class SlotAction:
         check()
         slot = inventory(self.url, self.token).get(self.key, {})
         entity = slot.get('entities', {}).get(self.action)
+        if not entity and self.key.endswith('/0') and self.action in POWER_DURATION:
+            entity = slot.get('power_key')
         if not entity or self.entity and self.entity != entity:
             raise TaskError('槽位离线或实体已变化，请重新检测接线', 409)
         target = self if self.entity else replace(self, entity=entity)
@@ -183,6 +223,10 @@ class SlotAction:
                 state = request(self.url, self.token, '/api/states/' + entity, None)
                 if not isinstance(state, dict) or state.get('entity_id') != entity or state.get('state') == 'unavailable':
                     raise TaskError('槽位实体不可用，请检查控制器连接', 409)
+                power_key = POWER_KEY.fullmatch(entity)
+                if power_key:
+                    prepare_timed_power(self.url, self.token, 'number.' + power_key[1] + '_duration',
+                                        POWER_DURATION[self.action], check)
             check()
             if outcome:
                 outcome('issued')

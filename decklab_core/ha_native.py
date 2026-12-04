@@ -97,9 +97,13 @@ class HomeAssistantSession:
 
 @contextmanager
 def home_assistant_session(action, check):
+    from .ha_slots import POWER_KEY
+
     try:
         binary = bundled_gateway()
         supported = binary is not None and adb_native._worker.supports_home_assistant(binary)
+        if supported and POWER_KEY.fullmatch(action.entity):
+            supported = adb_native._worker.supports_home_assistant_timed_power(binary)
     except (RuntimeError, OSError):
         raise TaskError('Home Assistant 连接失败或回执无效', 502) from None
     if not supported:

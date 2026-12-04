@@ -71,6 +71,7 @@ const server = http.createServer(async (req, res) => {
   }
   const slots = groups.flatMap(name => (name === 'North' ? [0,1,2,3] : [1,2,3,4]).map(number => ({
     key:name+'/'+number, name, area:'Lab', entities:{reset:'reset','enter-download':'download'}, present:true,
+    timed_power:number === 0,
     serial:bindings.get(name+'/'+number)?.serial || '', allow_agent:!!bindings.get(name+'/'+number)?.allow_agent,
     occupied_online:name==='South' && number===1 && !!bindings.get('South/1')?.serial,
     suspended:handoff?.key===name+'/'+number
@@ -187,16 +188,19 @@ async function test() {
       await wait(`!!${select('board')}`);
       assert.equal(await evaluate(select('controller') + '.value'), usbController.key);
       assert.equal(await evaluate('document.querySelector(".wiring-network").open'), false);
+      await choose('#wiring-local-board','A');
+      await choose('#wiring-local-slot','0');
+      assert.equal(await evaluate(save + '.disabled'), false);
       await evaluate(`(() => {
         const input = document.querySelector('#wiring-controller-number');
         input.value = '7'; input.dispatchEvent(new Event('input', {bubbles:true}));
-        input.closest('.wiring-source').querySelector('button').click();
       })()`);
+      assert.equal(await evaluate(save + '.disabled'), true);
+      await evaluate('document.querySelector("#wiring-controller-number").closest(".wiring-source").querySelector("button").click()');
       await wait('window.wiringSaved === 4');
       assert.deepEqual(usbRequests.at(-1), {action:'number-serial', revision:'v1', controller_key:usbController.key,
         connection_id:usbController.connection_id, number:7});
-      await choose('#wiring-local-board','A');
-      await choose('#wiring-local-slot','0');
+      assert.equal(await evaluate(save + '.disabled'), false);
       await evaluate(save + '.click()');
       await wait(closed);
       assert.deepEqual(usbRequests.at(-1), {...serialSave, allow_agent:false});
@@ -212,6 +216,8 @@ async function test() {
     assert.equal(await evaluate(rows+'.length'),4, await evaluate('document.querySelector(".wiring-footer").textContent'));
     assert.deepEqual(await evaluate('Array.from('+rows+', row => row.querySelector("strong").textContent)'),
                      ['槽位 0','槽位 1','槽位 2','槽位 3']);
+    assert.match(await evaluate(rows+'[0].textContent'), /电源按键/);
+    assert.doesNotMatch(await evaluate(rows+'[1].textContent'), /电源按键/);
     async function type(selector,value) {
       await evaluate(`(()=>{ const e=document.querySelector(${JSON.stringify(selector)}); e.focus();
         e.value=${JSON.stringify(value)}; e.dispatchEvent(new Event('input', {bubbles:true})); })()`);

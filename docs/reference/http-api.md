@@ -241,7 +241,10 @@ under the controller recorded by that scan. `save` accepts an empty `changes`
 object to store the controller credential without binding a board. Home
 Assistant checks control permission when the selected action is sent. The
 registry lists controller and entity metadata visible to the credentials used
-for discovery.
+for discovery. Slot rows report `timed_power` when the slot has both a power
+button and its duration control. For this Home Assistant fallback, the station
+sets the duration through the upstream `/api/services/number/set_value` service,
+reads it back, then sends one upstream `/api/services/button/press` request.
 
 Session packets contain `off`, `alive` and `data_b64`. Decode bytes incrementally
 for split UTF-8 characters. `off` is the position after returned bytes; if

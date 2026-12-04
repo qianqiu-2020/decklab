@@ -59,6 +59,7 @@ class StationAdbWorker:
         self._bmc_observe_supported = False
         self._home_assistant_supported = False
         self._home_assistant_inventory_supported = False
+        self._home_assistant_timed_power_supported = False
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
         self._task_recovery_supported = False
@@ -82,6 +83,7 @@ class StationAdbWorker:
         self._bmc_observe_supported = False
         self._home_assistant_supported = False
         self._home_assistant_inventory_supported = False
+        self._home_assistant_timed_power_supported = False
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
         self._task_recovery_supported = False
@@ -138,7 +140,8 @@ class StationAdbWorker:
                 self._bmc_supported = info.get('bmc_control') is True
                 self._bmc_observe_supported = info.get('bmc_observe') is True
                 self._home_assistant_supported = info.get('home_assistant_control') is True
-                self._home_assistant_inventory_supported = info.get('ha') == 1
+                self._home_assistant_inventory_supported = info.get('ha') in (1, 2)
+                self._home_assistant_timed_power_supported = info.get('ha') == 2
                 self._flash_snapshot_supported = info.get('flash_snapshot') is True
                 self._task_issue_supported = info.get('task_issue') is True
                 self._task_recovery_supported = info.get('task_recovery') is True
@@ -217,6 +220,10 @@ class StationAdbWorker:
     def supports_home_assistant_inventory(self, binary):
         self.bootstrap(binary)
         return self._home_assistant_inventory_supported
+
+    def supports_home_assistant_timed_power(self, binary):
+        self.bootstrap(binary)
+        return self._home_assistant_timed_power_supported
 
     def supports_bmc(self, binary):
         self.bootstrap(binary)

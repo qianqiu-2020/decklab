@@ -19,13 +19,21 @@ from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.tasks import TaskCancelled, TaskError
 from decklab_core.web_settings import WebSettings
-from ha_fixture import (CONTROLLER, DOWNLOAD, REGISTRY_COMMANDS, RESET, SIBLING_DOWNLOAD, SIBLING_RESET,
+from ha_fixture import (CONTROLLER, DOWNLOAD, REGISTRY_COMMANDS, RESET, SET_NUMBER, SIBLING_DOWNLOAD, SIBLING_RESET,
                         SIBLING_SLOT, SLOT, TOKEN, ha_fixture)
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SWITCH_SERVICE = '/api/services/switch/turn_on'
 BUTTON_SERVICE = '/api/services/button/press'
+POWER_KEY = 'button.controllera_board_0_power_key'
+POWER_DURATION = 'number.controllera_board_0_power_key_duration'
+
+
+def add_power_entities(state):
+    for entity, value in ((POWER_KEY, 'unknown'), (POWER_DURATION, '8.0')):
+        state['entities'].append({'entity_id':entity, 'device_id':CONTROLLER, 'platform':'esphome'})
+        state['states'][entity] = {'entity_id':entity, 'state':value}
 
 
 @unittest.skipUnless(shutil.which('go'), 'requires the Go station gateway build')
@@ -93,6 +101,47 @@ class NativeHomeAssistantTests(unittest.TestCase):
             self.assertEqual(error.exception.status, 409)
             self.assertEqual(state['requests'], [])
             self.assertEqual(len(state['websocket_messages']), 4)
+
+    def test_slot_zero_timed_power_confirms_duration_before_press_on_both_transports(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), ha_fixture() as (origin, state), ExitStack() as stack:
+                add_power_entities(state)
+                if legacy:
+                    stack.enter_context(patch.object(self.worker, 'supports_home_assistant_timed_power', return_value=False))
+                    stack.enter_context(patch('decklab_core.ha_slots.request', wraps=request))
+                for action, seconds in (('power-on', 3), ('power-off', 8)):
+                    state['requests'].clear()
+                    outcomes = []
+                    def observe(value):
+                        if value == 'issued':
+                            self.assertEqual(float(state['states'][POWER_DURATION]['state']), seconds)
+                            self.assertFalse(any(path == BUTTON_SERVICE for _, path, _, _ in state['requests']))
+                        outcomes.append(value)
+                    SlotAction(origin, TOKEN, SLOT, action, '', False).run(lambda: None, outcome=observe)
+                    self.assertEqual(outcomes, ['issued', 'acknowledged'])
+                    self.assertEqual([record[:3] for record in state['requests']], [
+                        ('GET', '/api/states/' + POWER_KEY, None),
+                        ('GET', '/api/states/' + POWER_DURATION, None),
+                        ('POST', SET_NUMBER, {'entity_id':POWER_DURATION, 'value':seconds}),
+                        ('GET', '/api/states/' + POWER_DURATION, None),
+                        ('POST', BUTTON_SERVICE, {'entity_id':POWER_KEY}),
+                    ])
+
+    def test_timed_power_requires_duration_on_the_same_controller_and_confirmation(self):
+        with ha_fixture() as (origin, state):
+            add_power_entities(state)
+            target = SlotAction(origin, TOKEN, SLOT, 'power-on', '', False)
+            state['entities'][-1]['device_id'] = 'another-controller'
+            outcome = Mock()
+            with self.assertRaisesRegex(TaskError, '槽位离线或实体已变化'):
+                target.run(lambda: None, outcome=outcome)
+            self.assertEqual(state['requests'], [])
+            state['entities'][-1]['device_id'] = CONTROLLER
+            state['update_numbers'] = False
+            with self.assertRaises(TaskError):
+                target.run(lambda: None, outcome=outcome)
+            outcome.assert_not_called()
+            self.assertEqual([path for method, path, _, _ in state['requests'] if method == 'POST'], [SET_NUMBER])
 
     def test_readable_entities_require_each_controllers_own_control_permission(self):
         with ha_fixture() as (origin, state):

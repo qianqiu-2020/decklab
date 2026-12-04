@@ -402,7 +402,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"bmc_observe":            true,
 		"home_assistant_control": true,
 		// This optional capability keeps the banner inside old readers' 512-byte limit.
-		"ha":                    1,
+		"ha":                    2,
 		"flash_snapshot":        true,
 		"task_issue":            true,
 		"task_recovery":         true,

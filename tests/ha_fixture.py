@@ -21,7 +21,8 @@ REGISTRY_COMMANDS = (
     ('config/device_registry/list', 'devices'),
     ('config/entity_registry/list', 'entities'),
 )
-SERVICES = ('/api/services/switch/turn_on', '/api/services/button/press')
+SET_NUMBER = '/api/services/number/set_value'
+SERVICES = ('/api/services/switch/turn_on', '/api/services/button/press', SET_NUMBER)
 
 
 @contextmanager
@@ -36,7 +37,7 @@ def ha_fixture():
         'states': {entity: {'entity_id': entity, 'state': 'unknown'} for entity in ENTITIES},
         'get_status': 200, 'post_status': 200, 'post_body': [],
         'post_redirect': '', 'drop_ack': False, 'after_post': None,
-        'read_tokens': {TOKEN}, 'control_tokens': {},
+        'read_tokens': {TOKEN}, 'control_tokens': {}, 'update_numbers': True,
     }
     module, events = _protocol_modules()
 
@@ -99,6 +100,8 @@ def ha_fixture():
                 status = state['post_status'] if state['post_status'] != 200 else 307
                 self.reply(status, location=state['post_redirect'])
                 return
+            if self.path == SET_NUMBER and state['post_status'] == 200 and state['update_numbers']:
+                state['states'][body['entity_id']]['state'] = str(float(body['value']))
             self.reply(state['post_status'], state['post_body'])
 
         def websocket(self):

@@ -375,6 +375,7 @@ class ControlSlots:
                 s = inventory.get(key) or saved_slots[key]
                 binding = saved_slots.get(key) or old.get(key, {})
                 rows.append({'key': key, 'name': s['name'], 'area': s['area'], 'entities': s['entities'],
+                             'timed_power': bool(s.get('power_key')),
                              'present': key in inventory, 'serial': binding.get('serial', ''),
                              'occupied_online': self._online(binding.get('serial', '')),
                              'suspended': bool(binding.get('suspended_on')), 'legacy': key in old, 'allow_agent': binding.get('allow_agent', False)})
