@@ -133,6 +133,10 @@ function harness(options = {}) {
       const field = findId(elements.get(id.startsWith('update-') ? 'update-dialog' : 'web-refresh-notice'), id);
       if (field) return field;
     }
+    if (id.startsWith('diagnostics-') && id !== 'diagnostics-dialog') {
+      const field = findId(elements.get('diagnostics-dialog'), id);
+      if (field) return field;
+    }
     if (id === 'd-command-history' || id.startsWith('command-history-')) {
       const control = findId(commandHistory, id);
       if (control) return control;
@@ -4889,7 +4893,63 @@ test('device diagnostics read the selected connection and discard late responses
   old.resolve({}, 502);
   await drain();
   assert.equal(h.get('diagnostics-dialog').open, false);
+  assert.equal(h.get('diagnostics-copy').disabled, true);
+  assert.equal(h.get('diagnostics-body').textContent, '');
   assert.doesNotMatch(h.get('diagnostics-body').textContent, /HTTP 502/);
+});
+
+test('diagnostics copy the current report and remove it when scoped access fails on refresh', async () => {
+  let copied;
+  const h = harness({execCommand() { copied = h.document.body.children.at(-1).value; return true; }});
+  h.take('/api/devices').resolve({devices:[{key:'A', label:'A', dev:'COM5', serial:'', alive:true, connection_id:'current'}]});
+  await drain(); h.select('A');
+  const scoped = r => new URL(r.url, 'http://example.test').searchParams.get('connection_id') === 'current';
+  h.take('/api/sessions', scoped).resolve({sessions:[{sid:'serial',kind:'serial'}]});
+  h.get('b-device-diagnostics').click();
+  assert.equal(h.get('diagnostics-title').textContent, '设备诊断');
+  assert.equal(h.get('diagnostics-copy').disabled, true);
+  h.take('/api/sessions', scoped).resolve({sessions:[]});
+  h.take('/api/activity', scoped).resolve({});
+  await drain();
+  const copy = h.get('diagnostics-copy');
+  copy.click();
+  assert.match(copied, /^设备诊断[\s\S]*串口 COM5/);
+  h.get('diagnostics-refresh').click();
+  assert.equal(copy.disabled, true);
+  h.take('/api/sessions', scoped).resolve({error:'scope denied'}, 403);
+  h.take('/api/activity', scoped).resolve({});
+  await drain();
+  assert.equal(h.get('diagnostics-copy'), copy);
+  assert.equal(copy.disabled, true);
+  assert.equal(h.get('diagnostics-body').textContent, '');
+  assert.match(h.get('diagnostics-status').textContent, /读取诊断失败.*HTTP 403/);
+  copied = undefined;
+  copy.emit('click');
+  assert.equal(copied, undefined);
+});
+
+test('native diagnostic close clears the report and rejects an earlier dialog response', async () => {
+  const h = harness();
+  const dialog = h.get('diagnostics-dialog');
+  const open = () => h.get('b-system-diagnostics').click();
+  open();
+  const previousWeb = h.take('/healthz'), previousCollector = h.take('/api/health');
+  dialog.close();
+  dialog.emit('close');
+  assert.equal(h.get('diagnostics-body').textContent, '');
+  open();
+  h.take('/healthz').resolve({version:'current-web'});
+  h.take('/api/health').resolve({version:'current-collector'});
+  await drain();
+  previousWeb.resolve({version:'previous-web'});
+  previousCollector.resolve({version:'previous-collector'});
+  await drain();
+  assert.match(h.get('diagnostics-body').textContent, /current-web.*current-collector/);
+  assert.doesNotMatch(h.get('diagnostics-body').textContent, /previous-/);
+  h.get('diagnostics-close').click();
+  assert.equal(dialog.open, false);
+  assert.equal(h.get('diagnostics-body').textContent, '');
+  assert.equal(h.get('diagnostics-copy').disabled, true);
 });
 
 test('device diagnostics show ADB control and board execution outside serial input ownership', async () => {

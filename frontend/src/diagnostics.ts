@@ -145,9 +145,13 @@ const deckLabDiagnostics = (function (global: Window) {
     canRecover: () => boolean;
   }
   interface OpenReport {
+    label: string;
     context: DeviceContext | null;
     load: () => Promise<Report>;
     revision: number;
+    status: string;
+    busy: boolean;
+    report: Report | null;
   }
   interface ReportProps {
     report: Report;
@@ -188,6 +192,10 @@ const deckLabDiagnostics = (function (global: Window) {
 
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
+  }
+
+  function accessDenied(error: unknown): boolean {
+    return error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403);
   }
 
   function sideError(result: PromiseSettledResult<unknown>): string {
@@ -241,23 +249,38 @@ const deckLabDiagnostics = (function (global: Window) {
       task ? h(TaskReportActions, {...props, task}) : null);
   }
 
+  function DiagnosticsDialog({view, close, refresh, copy, copyText, loadSerial, recoverTask}: {
+    view: OpenReport | null;
+    close: () => void;
+    refresh: (view: OpenReport) => void;
+    copy: (view: OpenReport) => void;
+  } & Omit<ReportProps, 'report'>) {
+    const report = view?.report;
+    return h(Fragment, null,
+      h('div', {className:'agent-share-head'},
+        h('strong', {id:'diagnostics-title'}, view?.label || '诊断详情'),
+        h('button', {id:'diagnostics-close', type:'button', onClick:close}, '关闭')),
+      h('p', {id:'diagnostics-status', role:'status'}, view?.status || ''),
+      h('div', {id:'diagnostics-body'}, report ? h(ReportContent, {report, copyText, loadSerial, recoverTask}) : null),
+      h('div', {className:'agent-share-actions'},
+        h('button', {id:'diagnostics-refresh', type:'button', disabled:!view || view.busy,
+          onClick:() => { if (view) refresh(view); }}, '刷新详情'),
+        h('button', {id:'diagnostics-copy', type:'button', disabled:!!view?.busy || !report?.sections.length,
+          onClick:() => { if (view) copy(view); }}, '复制详情')));
+  }
+
   function create(options: DiagnosticsOptions) {
-    const $ = options.byId;
-    const dialog = $('diagnostics-dialog') as HTMLDialogElement;
-    const title = $('diagnostics-title'), status = $('diagnostics-status'), body = $('diagnostics-body');
-    const copy = $('diagnostics-copy') as HTMLButtonElement;
-    const refreshButton = $('diagnostics-refresh') as HTMLButtonElement;
+    const dialog = options.byId('diagnostics-dialog') as HTMLDialogElement;
     const tasks = (global as Window & {DeckLabTasks: {
       phaseLabel(phase?: string): string | undefined;
       createClient(fetch: typeof window.fetch): {request<T extends object>(url: string, payload: object): Promise<T>};
     }}).DeckLabTasks;
     const taskClient = tasks.createClient(options.fetch);
     let active: OpenReport | null = null;
-    let report: Report | null = null;
 
     async function request<T>(url: string): Promise<T> {
       const response = await options.fetch(url, {cache:'no-store'});
-      if (!response.ok) throw new Error('HTTP ' + response.status);
+      if (!response.ok) throw Object.assign(new Error('HTTP ' + response.status), {status:response.status});
       return response.json();
     }
 
@@ -328,10 +351,14 @@ const deckLabDiagnostics = (function (global: Window) {
         request<{sessions?: TerminalSession[]}>('/api/sessions?' + scope),
         request<{capture_events?: CaptureEvent[]}>('/api/activity?capture=1&' + scope),
       ]);
+      // Session reads have the same board scope as this dialog. A denial
+      // must not leave the last successful board snapshot available to copy.
+      const sessionResponse = results[1];
+      if (sessionResponse.status === 'rejected' && accessDenied(sessionResponse.reason)) throw sessionResponse.reason;
       const health = board.serial_health || {}, info = board.info || {}, uart = board.serial_settings || {};
       const hardware = results[0].status === 'fulfilled' ? results[0].value || {} : {};
       const wiring = hardware.wiring || {};
-      const sessions = results[1].status === 'fulfilled' ? results[1].value?.sessions : undefined;
+      const sessions = sessionResponse.status === 'fulfilled' ? sessionResponse.value?.sessions : undefined;
       const capture = results[2].status === 'fulfilled' ? results[2].value?.capture_events : undefined;
       const owner = board.input_owner || {}, operation = board.operation || {};
       const sections: Section[] = [], section = addTo(sections);
@@ -459,22 +486,26 @@ const deckLabDiagnostics = (function (global: Window) {
       return active === state && dialog.open && (!state.context || options.isCurrent(state.context));
     }
 
-    function renderBody() {
-      render(report ? h(ReportContent, {report, copyText:options.copyText, loadSerial, recoverTask}) : null, body);
+    function draw() {
+      const view = active, report = view?.report;
+      render(h(DiagnosticsDialog, {view, close, refresh, copy:copyReport, loadSerial, recoverTask,
+        copyText:text => {
+          if (view && current(view) && view.report === report) options.copyText(text);
+        }}), dialog);
     }
 
     async function recoverTask(view: Report) {
       const state = active, task = view.task, recovery = task?.recovery;
-      if (!state || !task || !recovery || recovery.submitted || refreshButton.disabled || !options.canRecover()
-          || !current(state) || report !== view) return;
+      if (!state || !task || !recovery || recovery.submitted || state.busy || !options.canRecover()
+          || !current(state) || state.report !== view) return;
       if (!global.confirm(translate('仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？'))) return;
       const reason = global.prompt(translate('填写已确认原执行停止的核查说明（必填）'))?.trim();
       if (!reason) return;
       const revision = state.revision;
-      const latest = () => current(state) && report === view && state.revision === revision;
+      const latest = () => current(state) && state.report === view && state.revision === revision;
       recovery.submitted = true;
-      refreshButton.disabled = true;
-      renderBody();
+      state.busy = true;
+      draw();
       try {
         const {task: receipt} = await taskClient.request<{task: Task}>('/api/task-recovery', {
           id:task.id, expected_updated:recovery.updated, process_stopped_confirmed:true, reason,
@@ -484,87 +515,102 @@ const deckLabDiagnostics = (function (global: Window) {
             || receipt.result?.recovery_confirmation?.confirmed_stopped !== true) {
           throw new Error(translate('任务响应与请求不匹配'));
         }
-        report = {...describeTask(state.context, receipt), windowLog:view.windowLog};
-        status.textContent = translate('已人工恢复执行占用；原任务结果保持不变');
-        renderBody();
+        state.report = {...describeTask(state.context, receipt), windowLog:view.windowLog};
+        state.status = translate('已人工恢复执行占用；原任务结果保持不变');
       } catch (error) {
-        if (latest()) status.textContent = [translate('恢复尚未确认'), errorText(error),
-          translate('请先查询原操作，不重复恢复')].join(' · ');
+        if (latest()) {
+          state.status = [translate('恢复尚未确认'), errorText(error), translate('请先查询原操作，不重复恢复')].join(' · ');
+        }
       } finally {
-        if (current(state) && state.revision === revision) refreshButton.disabled = false;
+        if (current(state) && state.revision === revision) {
+          state.busy = false;
+          draw();
+        }
       }
     }
 
     async function loadSerial(view: Report) {
       const state = active, url = view.task?.serialUrl;
-      if (!state || !current(state) || report !== view || !url || view.readingWindow || view.windowLog) return;
+      if (!state || !current(state) || state.report !== view || !url || view.readingWindow || view.windowLog) return;
+      const revision = state.revision;
+      const latest = () => current(state) && state.report === view && state.revision === revision;
       view.readingWindow = true;
-      renderBody();
+      draw();
       try {
         const log = await request<WindowLog>(url);
-        if (current(state) && report === view) view.windowLog = log;
+        if (latest()) view.windowLog = log;
       } catch (error) {
-        if (current(state) && report === view) status.textContent = errorText(error);
+        if (latest()) state.status = errorText(error);
       } finally {
         view.readingWindow = false;
-        if (current(state) && report === view) renderBody();
+        if (current(state) && state.report === view) draw();
       }
     }
 
-    async function refresh() {
-      const state = active;
-      if (!state) return;
+    async function refresh(state: OpenReport) {
+      if (!current(state) || state.busy) return;
       const revision = ++state.revision;
       const latest = () => current(state) && revision === state.revision;
-      copy.disabled = true;
-      refreshButton.disabled = true;
-      status.textContent = '正在读取诊断…';
+      state.busy = true;
+      state.status = '正在读取诊断…';
+      draw();
       try {
         const next = await state.load();
         if (!latest()) return;
-        report = next;
-        renderBody();
-        status.textContent = translate('读取时间') + ' ' + new Date().toLocaleString();
+        state.report = next;
+        state.status = translate('读取时间') + ' ' + new Date().toLocaleString();
       } catch (error) {
-        if (latest()) status.textContent = translate('读取诊断失败') + ' · ' + errorText(error);
+        if (latest()) {
+          if (accessDenied(error)) state.report = null;
+          state.status = translate('读取诊断失败') + ' · ' + errorText(error);
+        }
       } finally {
         if (latest()) {
-          copy.disabled = !report?.sections.length;
-          refreshButton.disabled = false;
+          state.busy = false;
+          draw();
         }
       }
     }
 
     function open(label: string, context: DeviceContext | null, load: OpenReport['load']) {
-      report = null;
-      renderBody();
-      title.textContent = label;
-      active = {context, load, revision:0};
+      const view: OpenReport = {label, context, load, revision:0, status:'', busy:false, report:null};
+      active = view;
+      draw();
       if (!dialog.open) dialog.showModal();
-      void refresh();
+      void refresh(view);
     }
 
-    refreshButton.addEventListener('click', refresh);
-    $('diagnostics-close').addEventListener('click', () => dialog.close());
-    copy.addEventListener('click', () => {
-      const lines = (report?.sections || []).flatMap(section => [
+    function copyReport(state: OpenReport) {
+      if (!current(state) || state.busy || !state.report?.sections.length) return;
+      const lines = state.report.sections.flatMap(section => [
         translate(section.title),
         ...section.fields.map(([label, value]) => translate(label || '') + ' ' + String(value)),
       ]);
-      options.copyText([translate(title.textContent || ''), status.textContent, ...lines].join('\n'));
-    });
-    dialog.addEventListener('close', () => {
-      if (dialog.open) return;
+      options.copyText([translate(state.label), translate(state.status), ...lines].join('\n'));
+    }
+
+    function clear() {
       active = null;
-      report = null;
-      renderBody();
+      draw();
+    }
+
+    function close() {
+      dialog.close();
+      clear();
+    }
+
+    dialog.addEventListener('close', () => {
+      if (!dialog.open && active) clear();
     });
+    // Previous Web shells contain the same dialog with static controls.
+    dialog.textContent = '';
+    draw();
     return {
       system: () => open('运行状态', null, system),
       activation: (target: string) => open('配置应用详情', null, () => activation(target)),
       device: (ctx: DeviceContext | null) => { if (ctx) open('设备诊断', ctx, () => device(ctx)); },
       task: (ctx: DeviceContext | null, id: string) => open('任务详情', ctx, () => task(ctx, id)),
-      selectionChanged: () => { if (active?.context && dialog.open) dialog.close(); },
+      selectionChanged: () => { if (active?.context && dialog.open) close(); },
     };
   }
   const registered = {create};
