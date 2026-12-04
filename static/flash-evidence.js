@@ -4110,8 +4110,14 @@
             && (value.ready !== false || !Array.isArray(value.writes) || value.writes.length || value.write_layout !== false))
             throw new Error('刷机准备计划包含存储写入，不能执行。');
         const id = value.id || value.plan_id || result.plan_id;
-        const needsWrites = review.action === 'request' ? !prepareOnly(value, review.mode) : value.ready !== false;
-        if (!id || needsWrites && (!Array.isArray(value.writes) || !value.writes.length))
+        const mode = review.mode || value.mode;
+        // Older live-inspection plans have an explicit empty partition scope and may omit preparation flags.
+        const partitionPreparation = mode === 'partitions' && value.write_layout !== true
+            && Array.isArray(value.writes) && value.writes.length === 0;
+        const fullPreparation = mode === 'full' && value.requires_prepare === true && value.confirm_after_prepare === true;
+        const valid = value.ready === false ? partitionPreparation || fullPreparation
+            : Array.isArray(value.writes) && value.writes.length > 0;
+        if (!id || !valid)
             throw new Error('刷机计划缺少写入范围，不能执行。');
         return Object.assign(value, { id });
     }
@@ -4174,8 +4180,9 @@
             options.useCapabilities(capabilities, target.target_id);
             return true;
         }
-        function show(result, selected) {
-            const value = normalizePreview(result, { action: 'resume' }, selected);
+        function show(result, selected, originalMode) {
+            const mode = originalMode || result.plan?.mode || result.mode || options.mode();
+            const value = normalizePreview(result, { action: 'resume', mode }, selected);
             options.restorePlan(value, result.inspection);
             return value;
         }
@@ -4208,7 +4215,7 @@
                 return;
             if (native && !await adopt(result, pending.receipt(), selected, sequence, original || ''))
                 return;
-            const plan = show(result, selected);
+            const plan = show(result, selected, intent.mode);
             if (!native && continuing && options.needsDevicePreparation(plan, intent.mode))
                 await options.prepareForReview(plan);
         }

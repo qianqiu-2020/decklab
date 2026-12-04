@@ -815,6 +815,20 @@ test('recovering an original preview with no plan explains why confirmation is u
   assert.equal(h.requests.some(request => ['/api/flash-plan', '/api/task-start'].includes(request.url)), false);
 });
 
+test('a recovered plan marked not ready must explicitly describe a supported preparation step', async () => {
+  const h = harness(); await open(h); h.get('fl-plan').click();
+  const lost = h.take('/api/flash-plan');
+  lost.reject(new Error('network response lost')); await drain();
+  h.get('fl-recover').click();
+  h.take('/api/task?request_id=').resolve({task:{id:'not-ready-preview', kind:'flash-preview',
+    request_id:lost.payload.request_id, state:'completed', result:{plan:{id:'incomplete-plan', mode:'full', ready:false, writes:[]}}}});
+  await drain();
+  assert.match(h.get('fl-status').textContent, /缺少写入范围/);
+  assert.equal(h.get('fl-start').disabled, true);
+  h.get('fl-start').click();
+  assert.equal(h.requests.some(request => ['/api/flash-plan', '/api/task-start'].includes(request.url)), false);
+});
+
 test('original loader preview recovery restores a held device without another preview', async () => {
   const h = harness(); await open(h); h.get('fl-plan').click();
   const lost = h.take('/api/flash-plan');

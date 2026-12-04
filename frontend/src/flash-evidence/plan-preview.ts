@@ -87,7 +87,7 @@
     usb_link_speed?: number;
   }
   interface CapabilitiesReply extends Capabilities {capabilities?: Capabilities}
-  type Review = {action: 'request'; mode: string; preparing: boolean} | {action: 'resume'};
+  type Review = {action: 'request'; mode: string; preparing: boolean} | {action: 'resume'; mode?: string};
   const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
 
   function createPreviewRequest(client: Client, selected: Target, query: string, requestId: string | undefined,
@@ -162,8 +162,14 @@
         && (value.ready !== false || !Array.isArray(value.writes) || value.writes.length || value.write_layout !== false))
       throw new Error('刷机准备计划包含存储写入，不能执行。');
     const id = value.id || value.plan_id || result.plan_id;
-    const needsWrites = review.action === 'request' ? !prepareOnly(value, review.mode) : value.ready !== false;
-    if (!id || needsWrites && (!Array.isArray(value.writes) || !value.writes.length))
+    const mode = review.mode || value.mode;
+    // Older live-inspection plans have an explicit empty partition scope and may omit preparation flags.
+    const partitionPreparation = mode === 'partitions' && value.write_layout !== true
+      && Array.isArray(value.writes) && value.writes.length === 0;
+    const fullPreparation = mode === 'full' && value.requires_prepare === true && value.confirm_after_prepare === true;
+    const valid = value.ready === false ? partitionPreparation || fullPreparation
+      : Array.isArray(value.writes) && value.writes.length > 0;
+    if (!id || !valid)
       throw new Error('刷机计划缺少写入范围，不能执行。');
     return Object.assign(value, {id});
   }
@@ -201,6 +207,7 @@
     query(target: Target): string;
     current(target: Target, sequence: number): boolean;
     reference(target: Target, value?: null): string | null;
+    mode(): string;
     pendingId(): string;
     enqueue(id: string): void;
     finish(): void;
@@ -250,8 +257,9 @@
       return true;
     }
 
-    function show(result: Result, selected: Target) {
-      const value = normalizePreview(result, {action:'resume'}, selected);
+    function show(result: Result, selected: Target, originalMode?: string) {
+      const mode = originalMode || result.plan?.mode || result.mode || options.mode();
+      const value = normalizePreview(result, {action:'resume', mode}, selected);
       options.restorePlan(value, result.inspection);
       return value;
     }
@@ -282,7 +290,7 @@
       const result = await pending.watch(task);
       if (!result || !options.current(selected, sequence)) return;
       if (native && !await adopt(result, pending.receipt(), selected, sequence, original || '')) return;
-      const plan = show(result, selected);
+      const plan = show(result, selected, intent.mode);
       if (!native && continuing && options.needsDevicePreparation(plan, intent.mode)) await options.prepareForReview(plan);
     }
 

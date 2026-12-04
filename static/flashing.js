@@ -485,7 +485,7 @@
     function beginTableRevision() { return imageSelection.beginTableRevision(); }
     function useTableRevision(previousId, revised, preparation) { return imageSelection.useTableRevision(previousId, revised, preparation); }
     var previewRestore = planPreview.createPreviewRestore({
-      client:client, query:query, current:same, reference:operationReference,
+      client:client, query:query, current:same, reference:operationReference, mode:imageInputs.mode,
       pendingId:function () { return previewRequestId; },
       enqueue:function (original) { busy = true; previewRequestId = original; updateControls(); },
       finish:function () { busy = false; previewTask = null; updateControls(); },
