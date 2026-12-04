@@ -102,14 +102,15 @@ jobs:
         run: |
           python tools/build_deb.py --runtime 'build/linux-mcp/${{ matrix.arch }}/runtime' --terminal-worker build/terminal-worker-linux --output dist
           python tools/verify_release.py dist/decklab_*_amd64.deb --linux-package --version "$(python -c 'from decklab_core import __version__; print(__version__)')" --require-go-terminal
-      - name: Verify native archive search, registry and MCP replay from the package
+      - name: Verify native archive search, registry, flash calibration and MCP replay from the package
         run: |
           # The registry tests also exercise the Windows serial scan.
           python -m pip install 'pyserial>=3.5,<4'
           package_root=$(mktemp -d)
+          trap 'rm -rf "$package_root"' EXIT
           dpkg-deb -x dist/decklab_*_amd64.deb "$package_root"
           DECKLAB_TEST_NATIVE_GATEWAY="$package_root/usr/lib/decklab/decklab-mcp-gateway" PYTHONPATH=tests \
-            python -m unittest test_native_archive_search test_native_registry_owner \
+            python -m unittest test_native_archive_search test_native_registry_owner test_native_flash_calibration \
             test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
       - name: Build and verify a separate desktop component
         run: |

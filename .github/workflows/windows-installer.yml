@@ -118,12 +118,12 @@ jobs:
       - name: Packaged Web and backend roles over TLS with simulated boards
         shell: pwsh
         run: .\build\windows-venv\Scripts\python.exe tools/test_split_nodes.py --exe dist/decklab/decklab.exe
-      - name: Verify image content through the packaged Go MCP gateway
+      - name: Verify flash calibration and image content through the packaged Go gateway
         shell: pwsh
         run: |
           $env:DECKLAB_TEST_NATIVE_GATEWAY = (Resolve-Path dist/decklab/decklab-mcp-gateway.exe).Path
           $env:PYTHONPATH = 'tests'
-          .\build\windows-venv\Scripts\python.exe -m unittest test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
+          .\build\windows-venv\Scripts\python.exe -m unittest test_native_flash_calibration test_native_mcp.InstalledGatewayTests.test_replay_image_preserves_mime_type_through_go_transport
       - name: Verify install and upgrade preserve runtime data
         shell: pwsh
         run: .\tools\test_windows_installer.ps1
