@@ -1,5 +1,6 @@
 """Board input ownership with fake connections and private temporary SQLite."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import io
 import json
 import os
@@ -90,9 +91,35 @@ class BoardOwnershipTests(unittest.TestCase):
         self.manager = Manager(self.store)
         self.addCleanup(self.manager.close)
         self.device = self.manager.resolve('board-a')
-        self.device.fd, self.device.present = 98765, True
+        if sys.platform == 'win32':
+            self.device.fd = mock.Mock(spec=['close', 'write'])
+            self.device.fd.write.side_effect = len
+        else:
+            self.device.fd = 98765
+        self.device.present = True
         self.owner = ownership_for(self.manager)
         self.actions = DeviceActions(self.manager)
+
+    @contextmanager
+    def serial_writer(self, *, before_posix_write=None, on_write=None):
+        """Record bytes at the transport boundary on both operating systems."""
+        write = mock.Mock(side_effect=on_write or len)
+        if sys.platform == 'win32':
+            with mock.patch.object(self.device.fd, 'write', write):
+                yield write
+            return
+
+        def write_fd(_path, text, *, identity, cancel):
+            # write_serial checks cancellation after verifying the write-only fd.
+            if before_posix_write is not None:
+                before_posix_write()
+            if cancel.is_set():
+                return False, 'terminal stopped before writing'
+            data = text.encode('utf-8', 'replace')
+            return write(data) == len(data), ''
+
+        with mock.patch('decklab_core.device.write_serial', side_effect=write_fd):
+            yield write
 
     def claim(self, actor='platform', serial='BOARD-A'):
         return self.owner.claim(serial, actor)['execution_lease']
@@ -219,7 +246,7 @@ class BoardOwnershipTests(unittest.TestCase):
                 self.assertTrue(other_finish.wait(3))
 
         with (ThreadPoolExecutor(max_workers=2) as callers, mock.patch.object(self.store, 'lock', registry),
-              mock.patch('decklab_core.device.write_serial') as write):
+              self.serial_writer() as write):
             other = callers.submit(unrelated_operation)
             pending = callers.submit(run)
             try:
@@ -282,7 +309,7 @@ class BoardOwnershipTests(unittest.TestCase):
 
         with (ThreadPoolExecutor(max_workers=2) as callers, mock.patch.object(self.store, 'lock', registry),
               mock.patch.object(maintenance, 'operation', side_effect=intercept),
-              mock.patch('decklab_core.device.write_serial', return_value=(True, '')) as write):
+              self.serial_writer() as write):
             other = callers.submit(enter_other)
             try:
                 self.assertTrue(other_admitted.wait(2))
@@ -315,7 +342,7 @@ class BoardOwnershipTests(unittest.TestCase):
             else:
                 self.assertEqual(status, 200)
                 self.assertTrue(result['ok'])
-                write.assert_called_once()
+                write.assert_called_once_with(b'echo fixture\r')
                 self.assertEqual(self.store.events(self.device.serial)[0]['action'], action)
         self.assertFalse(maintenance._active)
 
@@ -343,7 +370,7 @@ class BoardOwnershipTests(unittest.TestCase):
         with (ThreadPoolExecutor(max_workers=1) as callers,
               mock.patch.object(self.owner, 'check', wraps=self.owner.check) as owner_check,
               mock.patch.object(maintenance, 'operation', wait_before_admission),
-              mock.patch('decklab_core.device.write_serial') as write):
+              self.serial_writer() as write):
             pending = callers.submit(self.send_via_handler, None, expected_connection=expected_connection)
             try:
                 self.assertTrue(entered.wait(2))
@@ -364,7 +391,7 @@ class BoardOwnershipTests(unittest.TestCase):
         proof = self.owner.claim(serial, 'web', client)['execution_lease']
         with (self.owner.scope('web', client, proof), self.owner.maintenance.operation(serial),
               mock.patch.object(self.device.transactions, 'check_owner', wraps=self.device.transactions.check_owner) as check,
-              mock.patch('decklab_core.device.write_serial') as write):
+              self.serial_writer() as write):
             self.expire()
             status, denied = self.send_via_handler(None, proof, expected_connection=False)
             check.assert_called_once()
@@ -411,7 +438,7 @@ class BoardOwnershipTests(unittest.TestCase):
                     maintenance._lock.release()
 
         with (ThreadPoolExecutor(max_workers=2) as callers, mock.patch.object(self.store, 'lock', registry),
-              mock.patch.object(target, method, intercept), mock.patch('decklab_core.device.write_serial') as write):
+              mock.patch.object(target, method, intercept), self.serial_writer() as write):
             other = callers.submit(enter_other)
             try:
                 self.assertTrue(other_entered.wait(2))
@@ -445,48 +472,46 @@ class BoardOwnershipTests(unittest.TestCase):
         serial = self.device.serial
         registry_check = maintenance.check
 
-        def tty_write(path, text, identity, cancel):
-            self.assertEqual(check.call_count, 1)
+        def verify_admission():
             self.assertTrue(maintenance.admitted_web_serial(serial, 'terminal-fixture'))
             with self.assertRaises(TransactionError) as busy:
                 self.owner.claim(serial, 'fleet/fixture')
             self.assertEqual(busy.exception.code, 'busy')
-            self.assertFalse(cancel.is_set())
+
+        def before_posix_write():
+            self.assertEqual(check.call_count, 1)
+            verify_admission()
+
+        def on_write(data):
             self.assertEqual(check.call_count, 2)
-            return True, ''
+            if sys.platform == 'win32':
+                verify_admission()
+            return len(data)
 
         with (mock.patch.object(maintenance, 'check', wraps=registry_check) as check,
-              mock.patch('decklab_core.device.write_serial', side_effect=tty_write) as write):
+              self.serial_writer(before_posix_write=before_posix_write, on_write=on_write) as write):
             status, result = self.send_via_handler(None)
         self.assertEqual(status, 200, result)
         self.assertTrue(result['ok'])
         self.assertEqual(check.call_count, 2)
-        write.assert_called_once()
+        write.assert_called_once_with(b'echo fixture\r')
         self.assertFalse(maintenance.admitted_web_serial(serial, 'terminal-fixture'))
         self.assertTrue(any(row['action'] == 'session-send' for row in self.store.events(serial)))
 
     def test_unleased_web_final_write_rechecks_durable_authority(self):
         maintenance = self.owner.maintenance
         original = maintenance.check
-        issued = []
-
         def check_registry(serial, **options):
             if check.call_count > 1:
                 raise TransactionError('input-owned', 'fixture revoked', 423)
             return original(serial, **options)
 
-        def tty_write(path, text, identity, cancel):
-            if cancel.is_set():
-                return False, 'terminal stopped before writing'
-            issued.append(text)
-            return True, ''
-
         with (mock.patch.object(maintenance, 'check', side_effect=check_registry) as check,
-              mock.patch('decklab_core.device.write_serial', side_effect=tty_write)):
+              self.serial_writer() as write):
             status, result = self.send_via_handler(None)
         self.assertEqual(status, 503, result)
         self.assertEqual(check.call_count, 2)
-        self.assertFalse(issued)
+        write.assert_not_called()
         self.assertFalse(any(row['action'] == 'session-send' for row in self.store.events(self.device.serial)))
 
     def test_only_explicit_web_serial_input_uses_registry_contention_admission(self):
@@ -496,7 +521,7 @@ class BoardOwnershipTests(unittest.TestCase):
                                    ('session-send', 'web', None), ('session-send', 'agent-fixture', 'serial')):
             with (self.subTest(action=action, actor=actor, sid=sid),
                   mock.patch.object(maintenance, 'operation', wraps=maintenance.operation) as operation,
-                  mock.patch('decklab_core.device.write_serial', return_value=(True, ''))):
+                  self.serial_writer()):
                 self.actions.execute(action, {'sid': sid, 'actor': 'web', 'data': 'echo fixture\r'}, self.device, actor)
                 self.assertTrue(operation.call_args_list)
                 self.assertTrue(all(not call.kwargs.get('web_serial_input') for call in operation.call_args_list))
@@ -527,7 +552,7 @@ class BoardOwnershipTests(unittest.TestCase):
 
         with (ThreadPoolExecutor(max_workers=1) as callers, mock.patch.object(self.store, 'lock', registry),
               mock.patch.object(transactions, 'check_context', side_effect=check_context),
-              mock.patch('decklab_core.device.write_serial') as write):
+              self.serial_writer() as write):
             pending = callers.submit(run)
             try:
                 self.assertTrue(reached.wait(2))
@@ -805,15 +830,11 @@ class BoardOwnershipTests(unittest.TestCase):
         self.owner.check('BOARD-B', 'other')
 
     def test_automatic_terminal_replies_do_not_bypass_board_ownership(self):
-        from contextlib import nullcontext
-        handle = mock.Mock()
-        handle.write.return_value = len('\x1b[2;1R')
-        with mock.patch('decklab_core.device.write_serial', return_value=(True, '')) as write:
-            with mock.patch.object(self.device, 'fd', handle) if sys.platform == 'win32' else nullcontext():
-                self.assertTrue(self.device._protocol_reply('\x1b[2;1R', self.device.connection_id))
-                self.claim()
-                self.assertFalse(self.device._protocol_reply('\x1b[2;1R', self.device.connection_id))
-                self.assertEqual(handle.write.call_count if sys.platform == 'win32' else write.call_count, 1)
+        with self.serial_writer() as write:
+            self.assertTrue(self.device._protocol_reply('\x1b[2;1R', self.device.connection_id))
+            self.claim()
+            self.assertFalse(self.device._protocol_reply('\x1b[2;1R', self.device.connection_id))
+            write.assert_called_once_with(b'\x1b[2;1R')
 
     def test_ssh_parser_replies_remain_passive_during_board_ownership(self):
         from decklab_core.session_base import SessionBase
