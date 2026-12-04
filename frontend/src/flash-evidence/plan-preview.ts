@@ -14,6 +14,7 @@
   }
   interface Result extends Plan {plan?: Plan}
   interface Target {
+    key?: string;
     target_id?: string;
     target_generation?: string;
     generation?: string;
@@ -21,6 +22,7 @@
   }
   interface PreparedTarget {target_id: string; target_generation: string; serial: string}
   interface Task {
+    id: string;
     kind?: string;
     state: string;
     request_id?: string;
@@ -34,6 +36,17 @@
       prepared_target_generation?: string;
     };
   }
+  interface Client {
+    request<T extends object>(url: string, payload?: object): Promise<T>;
+    watch(task: Task, scope: {key: string; serial: string}, update: (current: Task) => void,
+      current: () => boolean): Promise<Result | null>;
+  }
+  interface Failure {
+    status?: number;
+    permanent?: boolean;
+    result?: {request_id?: string; recovery_required?: boolean; task_id?: string};
+    task?: Task;
+  }
   interface Capabilities {
     target_id?: string;
     target_generation?: string;
@@ -46,6 +59,60 @@
   interface CapabilitiesReply extends Capabilities {capabilities?: Capabilities}
   type Review = {action: 'request'; mode: string; preparing: boolean} | {action: 'resume'};
   const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
+
+  function createPreviewRequest(client: Client, selected: Target, query: string, requestId: string | undefined,
+    isCurrent: () => boolean, update: (task: Task) => void) {
+    const scope = {key: selected.key || '', serial: selected.serial || ''};
+    let responseReceived = false;
+    let latest: Task | null = null;
+
+    function checked(task: Task | undefined): Task {
+      const receiptRequest = task?.request_id || task?.flash?.request_id;
+      if (!task?.id || (task.kind && task.kind !== 'flash-preview')
+          || (requestId && receiptRequest && receiptRequest !== requestId))
+        throw new Error('刷机预览回执与原请求不匹配。');
+      return task;
+    }
+
+    function watch(task: Task): Promise<Result | null> {
+      if (!isCurrent()) return Promise.resolve(null);
+      return client.watch(checked(task), scope, current => {
+        if (!isCurrent()) return;
+        latest = checked(current);
+        update(latest);
+      }, isCurrent);
+    }
+
+    async function submit(payload: object): Promise<Result | null> {
+      const result = await client.request<Result & {task?: Task}>('/api/flash-plan', payload);
+      responseReceived = true;
+      if (!isCurrent()) return null;
+      return result.task ? watch(result.task) : result;
+    }
+
+    async function lookup(): Promise<Task | null> {
+      if (!requestId) throw new Error('刷机预览缺少原请求编号。');
+      const response = await client.request<{task?: Task}>('/api/task?request_id=' + encodeURIComponent(requestId) + query);
+      return isCurrent() ? checked(response.task) : null;
+    }
+
+    async function readRetained(id: string): Promise<Task | null> {
+      const response = await client.request<{task?: Task}>('/api/task?id=' + encodeURIComponent(id) + query);
+      if (!isCurrent()) return null;
+      if (response.task?.id !== id) throw new Error('恢复占用回执与原任务不匹配。');
+      return response.task;
+    }
+
+    function failure(error: unknown, bootrom: boolean) {
+      const details = error && typeof error === 'object' ? error as Failure : {};
+      const lostAdmission = bootrom && (details.status || 0) >= 500 && !!requestId && details.result?.request_id === requestId;
+      return {uncertain: lostAdmission || !responseReceived && !details.result && !details.permanent,
+        retained: details.result?.recovery_required ? details.result.task_id : undefined,
+        task: details.task};
+    }
+
+    return {submit, watch, lookup, readRetained, failure, receipt: () => latest};
+  }
 
   function prepareOnly(value: Plan | null, mode: string): boolean {
     return !!value && value.ready === false && mode === 'partitions' && !(value.writes || []).length;
@@ -100,5 +167,5 @@
   }
 
   const evidence = (browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence;
-  Object.assign(evidence, {planPreview: {prepareOnly, normalizePreview, verifyPreparedTarget}});
+  Object.assign(evidence, {planPreview: {prepareOnly, normalizePreview, verifyPreparedTarget, createPreviewRequest}});
 })(window);

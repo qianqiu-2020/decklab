@@ -689,6 +689,21 @@ test('lost preview response recovers its original request without submitting a n
   assert.equal(h.requests.some(r=>r.url==='/api/flash-plan'||r.url==='/api/task-start'),false);
 });
 
+test('preview recovery permits one lookup and rejects a different request receipt', async () => {
+  const h = harness(); await open(h); h.get('fl-plan').click();
+  h.take('/api/flash-plan').reject(new Error('network response lost')); await drain();
+  h.get('fl-recover').click(); const lookup = h.take('/api/task?request_id=');
+  h.get('fl-recover').click();
+  assert.equal(h.requests.some(r => r.url.startsWith('/api/task?request_id=')),false);
+  lookup.resolve({task:{id:'other-preview', kind:'flash-preview', request_id:'different-request', state:'completed',
+    result:{plan:{id:'other-plan', writes:[{storage:'disk-a', partition:'rootfs', size:32}]}}}}); await drain();
+  assert.match(h.get('fl-status').textContent,/预览回执与原请求不匹配/);
+  assert.equal(h.get('fl-start').disabled,true);
+  assert.equal(h.get('fl-recover').hidden,false);
+  h.get('fl-start').click();
+  assert.equal(h.requests.some(r => r.url === '/api/task-start' || r.url === '/api/flash-plan'),false);
+});
+
 test('recovering a completed preview without write scope leaves Confirm disabled', async () => {
   const h = harness(); await open(h); h.get('fl-plan').click();
   const lost = h.take('/api/flash-plan');

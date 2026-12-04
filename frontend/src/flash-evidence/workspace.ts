@@ -101,7 +101,7 @@
       reenter: {label:'重新进入下载模式', hidden:!v.reenter},
       'stream-use-builtin': {label:'使用内置分区表', hidden:!v.builtinLayout, disabled:locked, primary:true},
       'stream-use-normal': {label:'下载镜像并改用普通刷机', hidden:!v.fallback, disabled:locked},
-      recover: {label:'查询原任务', hidden:!v.submissionUnknown},
+      recover: {label:'查询原任务', hidden:!v.submissionUnknown, disabled:v.busy},
       'skip-verify': {label:skipRequested ? '正在跳过校验…' : '跳过剩余校验',
         hidden:!verifying, disabled:!verifying || v.busy || task?.cancel_requested || skipRequested},
       cancel: {label:cancelLabel, hidden:cancelDisabled && !active && !preview, disabled:cancelDisabled},

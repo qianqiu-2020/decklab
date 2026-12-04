@@ -1901,7 +1901,7 @@
             reenter: { label: '重新进入下载模式', hidden: !v.reenter },
             'stream-use-builtin': { label: '使用内置分区表', hidden: !v.builtinLayout, disabled: locked, primary: true },
             'stream-use-normal': { label: '下载镜像并改用普通刷机', hidden: !v.fallback, disabled: locked },
-            recover: { label: '查询原任务', hidden: !v.submissionUnknown },
+            recover: { label: '查询原任务', hidden: !v.submissionUnknown, disabled: v.busy },
             'skip-verify': { label: skipRequested ? '正在跳过校验…' : '跳过剩余校验',
                 hidden: !verifying, disabled: !verifying || v.busy || task?.cancel_requested || skipRequested },
             cancel: { label: cancelLabel, hidden: cancelDisabled && !active && !preview, disabled: cancelDisabled },
@@ -3912,6 +3912,57 @@
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
 (function (browser) {
     const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
+    function createPreviewRequest(client, selected, query, requestId, isCurrent, update) {
+        const scope = { key: selected.key || '', serial: selected.serial || '' };
+        let responseReceived = false;
+        let latest = null;
+        function checked(task) {
+            const receiptRequest = task?.request_id || task?.flash?.request_id;
+            if (!task?.id || (task.kind && task.kind !== 'flash-preview')
+                || (requestId && receiptRequest && receiptRequest !== requestId))
+                throw new Error('刷机预览回执与原请求不匹配。');
+            return task;
+        }
+        function watch(task) {
+            if (!isCurrent())
+                return Promise.resolve(null);
+            return client.watch(checked(task), scope, current => {
+                if (!isCurrent())
+                    return;
+                latest = checked(current);
+                update(latest);
+            }, isCurrent);
+        }
+        async function submit(payload) {
+            const result = await client.request('/api/flash-plan', payload);
+            responseReceived = true;
+            if (!isCurrent())
+                return null;
+            return result.task ? watch(result.task) : result;
+        }
+        async function lookup() {
+            if (!requestId)
+                throw new Error('刷机预览缺少原请求编号。');
+            const response = await client.request('/api/task?request_id=' + encodeURIComponent(requestId) + query);
+            return isCurrent() ? checked(response.task) : null;
+        }
+        async function readRetained(id) {
+            const response = await client.request('/api/task?id=' + encodeURIComponent(id) + query);
+            if (!isCurrent())
+                return null;
+            if (response.task?.id !== id)
+                throw new Error('恢复占用回执与原任务不匹配。');
+            return response.task;
+        }
+        function failure(error, bootrom) {
+            const details = error && typeof error === 'object' ? error : {};
+            const lostAdmission = bootrom && (details.status || 0) >= 500 && !!requestId && details.result?.request_id === requestId;
+            return { uncertain: lostAdmission || !responseReceived && !details.result && !details.permanent,
+                retained: details.result?.recovery_required ? details.result.task_id : undefined,
+                task: details.task };
+        }
+        return { submit, watch, lookup, readRetained, failure, receipt: () => latest };
+    }
     function prepareOnly(value, mode) {
         return !!value && value.ready === false && mode === 'partitions' && !(value.writes || []).length;
     }
@@ -3962,7 +4013,7 @@
         return { target, capabilities: latest };
     }
     const evidence = browser.DeckLabFlashEvidence;
-    Object.assign(evidence, { planPreview: { prepareOnly, normalizePreview, verifyPreparedTarget } });
+    Object.assign(evidence, { planPreview: { prepareOnly, normalizePreview, verifyPreparedTarget, createPreviewRequest } });
 })(window);
 
 "use strict";
