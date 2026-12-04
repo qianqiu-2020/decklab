@@ -30,6 +30,7 @@ from .maintenance import LogMaintenance, MaintenancePolicy
 from .tasks import RegistryUnavailable, TaskManager, TaskError
 from .transfer_artifacts import TransferArtifacts
 from .hardware import HardwareBook
+from .board_control import BmcAction
 from .serial_relay import is_reserved
 from . import uart_native
 
@@ -160,22 +161,28 @@ class Manager:
                     break
                 self._management_polling.add(serial)
                 threading.Thread(target=self._poll_management_target, args=(serial, targets[serial]),
-                                 name='decklab-redfish', daemon=True).start()
+                                 name='decklab-management', daemon=True).start()
 
     def _poll_management_target(self, serial, target):
         def check():
             if self.stopping.is_set():
                 raise TaskError('collector stopping', 503)
+        bmc = isinstance(target, BmcAction)
         try:
             try:
                 status = target.inspect(check)
             except TaskError as error:
-                status = {'provider': 'redfish', 'reachable': False, 'system_uuid': target.system_uuid,
-                          'resource_id': target.resource_id,
-                          'power_state': 'Unknown', 'actions': [], 'checked_at': time.time(),
-                          'error': str(error)}
+                failed = {'reachable': False, 'checked_at': time.time(), 'error': str(error)}
+                if bmc:
+                    status = {'provider': 'bmc', 'identity_verified': False, 'availability': 'unknown', **failed}
+                else:
+                    status = {'provider': 'redfish', 'system_uuid': target.system_uuid,
+                              'resource_id': target.resource_id, 'power_state': 'Unknown', 'actions': [], **failed}
             with self.lock:
                 if self.stopping.is_set() or self.hardware.management_targets.get(serial) != target:
+                    return
+                if bmc:
+                    self.management_status[serial] = status
                     return
                 board = self.boards.get(serial)
                 if board and board.record['info'].get('serial_source') == 'redfish' and (

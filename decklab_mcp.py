@@ -1014,7 +1014,7 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
 
     @server.tool(annotations=read_only, structured_output=True)
     def hardware_actions(device: str, ctx: Context) -> dict[str, Any]:
-        """List configured hardware control actions allowed for this grant; never resets, probes or opens UART."""
+        """Read allowed board control actions and the latest stored management observation. Does not trigger hardware calls."""
         return call(ctx, adapter.hardware, device=device)
 
     @server.tool(annotations=read_only, structured_output=True)

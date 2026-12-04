@@ -1,8 +1,9 @@
-// Package spacemitbmc verifies the configured board before preparing its control request.
+// Package spacemitbmc observes and controls the configured board after verifying its identity.
 package spacemitbmc
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -39,12 +40,25 @@ type Session struct {
 	body          []byte
 }
 
+type Observation struct {
+	Reachable        bool   `json:"reachable"`
+	IdentityVerified bool   `json:"identity_verified"`
+	Availability     string `json:"availability"`
+}
+
 func (target Target) Valid() bool {
+	return target.validIdentity() && (target.Action == "enter-download" || resetTypes[target.Action] != "")
+}
+
+func (target Target) ValidObservation() bool {
+	return target.validIdentity() && target.Action == "" && !strings.Contains(target.Username, ":")
+}
+
+func (target Target) validIdentity() bool {
 	return controllerhttp.ValidOrigin(target.Origin, true) && boardName.MatchString(target.Board) &&
 		target.ModuleIndex >= 0 && target.ModuleIndex <= 65535 && usbPort.MatchString(target.USBPort) &&
 		len(target.Username) > 0 && len(target.Username) <= 2048 && len(target.Password) > 0 &&
-		len(target.Password) <= 2048 && (target.Action == "enter-download" || resetTypes[target.Action] != "") &&
-		target.TimeoutMS >= 1 && target.TimeoutMS <= 3600000
+		len(target.Password) <= 2048 && target.TimeoutMS >= 1 && target.TimeoutMS <= 3600000
 }
 
 func integerEqual(value any, expected int) bool {
@@ -85,6 +99,47 @@ func request(ctx context.Context, client *controllerhttp.Client, method, path st
 	return result["data"], nil
 }
 
+func readIdentity(ctx context.Context, client *controllerhttp.Client, target Target, authorization string) (map[string]any, error) {
+	identity, err := request(ctx, client, http.MethodGet, "/api/v1/devices/name/"+target.Board, nil, authorization)
+	if err != nil {
+		return nil, err
+	}
+	board, _ := identity.(map[string]any)
+	return board, nil
+}
+
+func (target Target) matchesIdentity(board map[string]any) bool {
+	return board["name"] == target.Board && integerEqual(board["module_index"], target.ModuleIndex) &&
+		board["adb_port"] == "usb:"+target.USBPort
+}
+
+// Observe checks the single configured board using the existing Basic credentials.
+// The response only describes that board's reported availability after an exact match.
+func Observe(ctx context.Context, target Target) Observation {
+	observation := Observation{Availability: "unknown"}
+	if !target.ValidObservation() {
+		return observation
+	}
+	client, err := controllerhttp.New(target.Origin, target.CAFile)
+	if err != nil {
+		return observation
+	}
+	authorization := "Basic " + base64.StdEncoding.EncodeToString([]byte(target.Username+":"+target.Password))
+	board, err := readIdentity(ctx, client, target, authorization)
+	if err != nil {
+		return observation
+	}
+	observation.Reachable = true
+	if !target.matchesIdentity(board) {
+		return observation
+	}
+	observation.IdentityVerified = true
+	if status, ok := board["status"].(string); ok && (status == "online" || status == "offline") {
+		observation.Availability = status
+	}
+	return observation
+}
+
 func Prepare(ctx context.Context, target Target) (*Session, error) {
 	client, err := controllerhttp.New(target.Origin, target.CAFile)
 	if err != nil {
@@ -103,13 +158,11 @@ func Prepare(ctx context.Context, target Target) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	identity, err := request(ctx, client, http.MethodGet, "/api/v1/devices/name/"+target.Board, nil, authorization)
+	board, err := readIdentity(ctx, client, target, authorization)
 	if err != nil {
 		return nil, err
 	}
-	board, _ := identity.(map[string]any)
-	if board["name"] != target.Board || !integerEqual(board["module_index"], target.ModuleIndex) ||
-		board["adb_port"] != "usb:"+target.USBPort {
+	if !target.matchesIdentity(board) {
 		return nil, ErrMappingChanged
 	}
 	prefix := "/api/v1/openbmc/devices/" + target.Board

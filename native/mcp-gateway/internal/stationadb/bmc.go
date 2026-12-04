@@ -3,12 +3,28 @@ package stationadb
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"time"
 
 	"decklab/mcp-gateway/internal/spacemitbmc"
 )
+
+const bmcObservationChannel byte = 23
+
+func serveBMCObservation(local net.Conn, target spacemitbmc.Target) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(target.TimeoutMS)*time.Millisecond)
+	defer cancel()
+	result, err := json.Marshal(spacemitbmc.Observe(ctx, target))
+	if err != nil {
+		return err
+	}
+	if err := local.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+		return err
+	}
+	return (frame{channel: bmcObservationChannel, data: result}).write(local)
+}
 
 func serveBMC(input *bufio.Reader, local net.Conn, target spacemitbmc.Target) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(target.TimeoutMS)*time.Millisecond)

@@ -28,8 +28,12 @@ class LinkAdapter(NamedTuple):
 def control_capabilities(manager, serial, actor):
     hardware = manager.hardware
     result = hardware.available(serial or '', actor)
-    if serial in getattr(hardware, 'management_targets', {}):
-        supported = getattr(manager, 'management_status', {}).get(serial, {}).get('actions', ())
+    target = getattr(hardware, 'management_targets', {}).get(serial)
+    if target is not None:
+        management = getattr(manager, 'management_status', {}).get(serial, {})
+        if getattr(target, 'provider', None) == 'bmc':
+            result['management'] = management if management.get('provider') == 'bmc' else {'provider': 'bmc'}
+        supported = management.get('actions', ())
         result['providers'] = {action: provider for action, provider in result['providers'].items()
                                if provider != 'redfish' or action in supported}
         result['actions'] = list(result['providers'])

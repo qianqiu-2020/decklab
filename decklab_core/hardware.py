@@ -178,6 +178,8 @@ class HardwareBook:
                     self.relay_routes[serial] = provider
                 if provider.provider == 'external':
                     self.external_routes[serial] = provider
+                if provider.provider == 'bmc':
+                    self.management_targets[serial] = provider
                 if provider.provider == 'redfish':
                     target = provider.target
                     endpoint = (target.origin.lower(), target.system_id)

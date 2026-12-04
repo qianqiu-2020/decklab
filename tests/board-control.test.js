@@ -160,6 +160,27 @@ function harness({owner = false} = {}) {
   assert.deepEqual(JSON.parse(JSON.stringify(binding.bindings.at(-1))), ['', {key:'pending', connection_id:'C2'}]);
   assert.equal(binding.requests.length, 1, 'a pending port can enter the slot editor without controlling hardware');
 
+  const bmc = harness({owner:true});
+  const bmcCaps = {supported:true, actions:['reset']};
+  bmc.control.refresh(bmc.ctx);
+  bmc.requests[0].reply({...bmcCaps, management:{provider:'bmc'}});
+  await drain();
+  bmc.get('b-board-control').click();
+  assert.equal(bmc.get('board-control-management').textContent, '等待 BMC 观测');
+  bmc.requests[1].reply({...bmcCaps, management:{
+    provider:'bmc', reachable:true, identity_verified:true, availability:'offline'}});
+  await drain();
+  assert.equal(bmc.get('board-control-management').textContent, 'BMC 可达，板卡身份已核对 · 板卡离线');
+  bmc.get('board-control-close').click();
+  bmc.get('b-board-control').click();
+  bmc.select({key:'other', serial:'SN-B', connectionId:'BMC-B'});
+  bmc.requests[2].reply({...bmcCaps, management:{
+    provider:'bmc', reachable:true, identity_verified:false, availability:'unknown'}});
+  bmc.requests[3].reply(bmcCaps);
+  await drain();
+  bmc.get('b-board-control').click();
+  assert.equal(bmc.get('board-control-management').textContent, '', 'late BMC data stays scoped to its original board');
+
   const shared = harness();
   shared.control.refresh(shared.ctx);
   shared.requests[0].reply({supported:true, actions:['reset'], wiring:{name:'Fixture', number:0, revision:'revision-1'}});

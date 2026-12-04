@@ -138,6 +138,12 @@ func readRequest(reader *bufio.Reader, key string) (request, error) {
 	if req.Operation == "bmc-control" && req.BMC != nil && req.BMC.Valid() {
 		return req, nil
 	}
+	if req.Operation == "bmc-observe" {
+		if req.BMC == nil || !req.BMC.ValidObservation() {
+			return req, errors.New("invalid BMC observation target")
+		}
+		return req, nil
+	}
 	if req.Operation == "redfish-control" && req.Redfish != nil && req.Redfish.Valid() {
 		return req, nil
 	}
@@ -279,6 +285,9 @@ func serve(client net.Conn, key string, authenticated func(), dial func() (net.C
 	if req.Operation == "bmc-control" {
 		return serveBMC(input, client, *req.BMC)
 	}
+	if req.Operation == "bmc-observe" {
+		return serveBMCObservation(client, *req.BMC)
+	}
 	if req.Operation == "redfish-control" {
 		return serveRedfish(input, client, *req.Redfish)
 	}
@@ -384,6 +393,7 @@ func Run(reader io.Reader, writer io.Writer) error {
 		"redfish_control":        true,
 		"redfish_processor_pin":  true,
 		"bmc_control":            true,
+		"bmc_observe":            true,
 		"home_assistant_control": true,
 		"flash_snapshot":         true,
 		"task_issue":             true,

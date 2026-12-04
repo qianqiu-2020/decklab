@@ -19,7 +19,8 @@ from decklab_core.tasks import TaskCancelled, TaskError
 def bmc_fixture(*, tls=False):
     state = {'requests': [], 'mapping': 47, 'board': 'test-board-b', 'usb_port': 'usb:1-8.3',
              'token': 'private-token', 'redirect': False, 'broken': False, 'reject': False,
-             'mutation_status': 200, 'mutation_body': None, 'mutation_redirect': '', 'on_mutation': None}
+             'mutation_status': 200, 'mutation_body': None, 'mutation_redirect': '', 'on_mutation': None,
+             'availability': 'offline'}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -42,7 +43,8 @@ def bmc_fixture(*, tls=False):
                 result = {'code': 0, 'data': {'access_token': state['token']}}
             elif self.path.startswith('/api/v1/devices/name/'):
                 result = {'code': 0, 'data': {'name': state['board'], 'module_index': state['mapping'],
-                                              'adb_port': state['usb_port']}}
+                                              'adb_port': state['usb_port'], 'status': state['availability'],
+                                              'power_state': 'On'}}
             else:
                 if state['on_mutation']:
                     state['on_mutation']()

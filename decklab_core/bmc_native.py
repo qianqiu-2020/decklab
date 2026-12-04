@@ -1,9 +1,11 @@
 """Private loopback client for the compiled SpacemiT BMC provider."""
 from contextlib import contextmanager
+import json
 import math
 
 from . import adb_native
-from .adb_native import NativeAdbTerminal, _COMMAND_START, _CONTROL_CONFLICT, _EXIT, _HEADER, _READY
+from .adb_native import (NativeAdbTerminal, _BMC_OBSERVATION, _COMMAND_START, _CONTROL_CONFLICT,
+                         _EXIT, _HEADER, _READY)
 from .native_binary import bundled_gateway
 from .tasks import TaskError
 
@@ -19,6 +21,32 @@ class BmcSession:
         self.check_time()
         if channel != _EXIT or data:
             raise ConnectionError('BMC action receipt unavailable')
+
+
+def observe_bmc(target, credentials, check_time):
+    binary = bundled_gateway()
+    if binary is None or not adb_native._worker.supports_bmc_observation(binary):
+        raise TaskError('BMC observation requires a supported station component', 503)
+    remaining = check_time()
+    parameters = dict(origin=target.origin, board=target.board, module_index=target.module_index,
+                      usb_port=target.usb_port, ca_file=target.ca_file,
+                      timeout_ms=math.ceil(remaining * 1000), **credentials)
+    transport = NativeAdbTerminal._connect(binary, 'bmc-observe', timeout=remaining, bmc=parameters)
+    try:
+        channel, data = transport._checked_frame(check_time)
+        check_time()
+        if channel != _BMC_OBSERVATION:
+            raise ConnectionError('BMC observation receipt unavailable')
+        status = json.loads(data)
+        if (not isinstance(status, dict) or set(status) != {'reachable', 'identity_verified', 'availability'}
+                or type(status['reachable']) is not bool or type(status['identity_verified']) is not bool
+                or status['availability'] not in ('unknown', 'online', 'offline')
+                or (not status['reachable'] and status['identity_verified'])
+                or (not status['identity_verified'] and status['availability'] != 'unknown')):
+            raise ValueError('invalid BMC observation receipt')
+        return status
+    finally:
+        transport.close()
 
 
 @contextmanager

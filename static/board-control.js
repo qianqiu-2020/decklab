@@ -11,10 +11,19 @@
     ];
     const global = browser;
     const { h, Fragment, render } = global.preact;
+    function BmcObservation({ status }) {
+        if (status.reachable === undefined)
+            return h('p', { id: 'board-control-management' }, '等待 BMC 观测');
+        const controller = !status.reachable ? '未确认 BMC 可达'
+            : status.identity_verified ? 'BMC 可达，板卡身份已核对' : 'BMC 可达，未能核对板卡身份';
+        const availability = status.availability === 'online' ? '板卡在线'
+            : status.availability === 'offline' ? '板卡离线' : '板卡可用性未知';
+        return h('p', { id: 'board-control-management' }, h('span', null, controller), ' · ', h('span', null, availability), status.checked_at ? h('span', { 'data-i18n-ignore': '' }, ' · ' + new Date(status.checked_at * 1000).toLocaleString()) : null);
+    }
     function ControlForm({ selection, actions, showDetails }) {
         const { capability, view, phase, status } = selection;
         const wiring = capability.wiring;
-        return h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'board-control-title' }, '板卡控制'), h('button', { id: 'board-control-close', type: 'button', onClick: () => actions.close(selection) }, '关闭')), h('p', { id: 'board-control-target', 'data-i18n-ignore': '' }, (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')), h('button', { id: 'board-slot-bind', type: 'button', hidden: !capability.owner,
+        return h(Fragment, null, h('div', { class: 'agent-share-head' }, h('strong', { id: 'board-control-title' }, '板卡控制'), h('button', { id: 'board-control-close', type: 'button', onClick: () => actions.close(selection) }, '关闭')), h('p', { id: 'board-control-target', 'data-i18n-ignore': '' }, (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')), capability.management?.provider === 'bmc' ? h(BmcObservation, { status: capability.management }) : null, h('button', { id: 'board-slot-bind', type: 'button', hidden: !capability.owner,
             onClick: () => actions.bind(selection) }, capability.handoff ? '确认换板接线' : '绑定控制槽位'), h('div', { id: 'board-control-actions', role: 'group', 'aria-label': '电源与启动' }, buttons.map(({ action, label, icon }) => h('button', { key: action, id: 'board-control-' + action, type: 'button',
             hidden: !capability.actions.includes(action), disabled: phase !== 'ready', onClick: () => actions.submit(selection, action) }, h('svg', { class: 'icon', 'aria-hidden': 'true' }, h('use', { href: '/static/icons.svg#i-' + icon })), h('span', null, label)))), h('p', { id: 'board-control-status', role: 'status' }, status, phase === 'failed' && selection.taskId && showDetails ? h('button', { type: 'button',
             onClick: () => actions.details(selection) }, '任务详情') : null));
@@ -51,6 +60,10 @@
         function draw(selection) {
             render(h(ControlForm, { selection, actions, showDetails: !!options.openTaskDetails }), dialog);
         }
+        function readHardware(view) {
+            const query = new URLSearchParams({ key: view.key, serial: view.serial || '', connection_id: view.connectionId || '' });
+            return client.request('/api/hardware?' + query);
+        }
         function refresh(view) {
             const key = scope(view), canBind = owner();
             if (!retryCapabilities && observed?.scope === key && observed.owner === canBind)
@@ -63,12 +76,12 @@
             $('b-board-slot-bind').hidden = !key || !canBind;
             if (!view?.serial || !view.connectionId)
                 return;
-            const query = new URLSearchParams({ key: view.key, serial: view.serial, connection_id: view.connectionId });
-            client.request('/api/hardware?' + query).then(data => {
+            readHardware(view).then(data => {
                 if (!current(capability))
                     return;
                 capability.wiring = data.wiring;
                 capability.handoff = data.slot_handoff;
+                capability.management = data.management;
                 capability.actions = data.supported ? buttons.map(item => item.action).filter(action => data.actions?.includes(action)) : [];
                 $('b-board-control').hidden = !capability.actions.length && !canBind;
                 $('b-board-slot-bind').hidden = !canBind || !!capability.wiring && !capability.handoff;
@@ -84,6 +97,15 @@
                 phase: 'ready', status: '', taskId: '' };
             draw(active);
             dialog.showModal();
+            if (capability.management?.provider === 'bmc') {
+                const selection = active;
+                void readHardware(view).then(data => {
+                    if (!present(selection))
+                        return;
+                    capability.management = data.management;
+                    draw(selection);
+                }).catch(() => { });
+            }
         }
         function bind(view) {
             if (!view?.connectionId || scope(options.getView()) !== scope(view) || !owner())

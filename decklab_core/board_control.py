@@ -14,7 +14,7 @@ from typing import Protocol
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler, ProxyHandler
 
-from .bmc_native import bmc_session
+from .bmc_native import bmc_session, observe_bmc
 from .profiles import _unique_object
 from .external_control import external_actions
 from .redfish import redfish_actions
@@ -93,6 +93,23 @@ class BmcAction:
     def bind(self, device):
         # This provider never opens a serial device or depends on its COM/tty.
         return self
+
+    def inspect(self, check):
+        deadline = time.monotonic() + min(5, self.timeout)
+
+        def check_time():
+            check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError()
+            return remaining
+
+        try:
+            check()
+            status = observe_bmc(self, _credentials(self.credentials_file), check_time)
+        except (OSError, ValueError):
+            raise TaskError('BMC observation failed', 502) from None
+        return {'provider': self.provider, **status, 'checked_at': time.time()}
 
     def _legacy(self, credentials, check_time, issue):
         tls = ssl.create_default_context(cafile=self.ca_file or None)

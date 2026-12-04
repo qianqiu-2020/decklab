@@ -1,4 +1,6 @@
 """Exercise the built-in BMC provider through the compiled station gateway."""
+import asyncio
+import base64
 from contextlib import ExitStack
 import json
 import os
@@ -13,9 +15,12 @@ from decklab_core import adb_native
 from decklab_core.board_control import BmcAction, control_actions
 from decklab_core.devices import Manager
 from decklab_core.hardware import HardwareBook
+from decklab_core.models import Board
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_core.tasks import TaskCancelled, TaskError
+from decklab_mcp import MCPServer
+from test_connection_access import api_request, protected_connection
 import test_board_control
 
 
@@ -46,6 +51,62 @@ class NativeBmcTests(test_board_control.BoardControlTests):
 
     def action(self, origin, name='reset', **overrides):
         return control_actions(dict(self.config, url=origin, **overrides))[name]
+
+    def test_observation_is_read_only_and_accessible_for_the_configured_board(self):
+        serial = 'FIXTURE-BOARD'
+        with test_board_control.bmc_fixture() as (origin, bmc), protected_connection() as fixture:
+            manager = fixture.manager
+            manager.hardware = HardwareBook({'boards': {serial: {
+                'control': dict(self.config, url=origin)}}})
+            target = manager.hardware.management_targets[serial]
+            manager._poll_management_target(serial, target)
+            self.assertNotIn(serial, manager.boards, 'observation must not register a board')
+            observation = manager.management_status[serial]
+            self.assertEqual({k: v for k, v in observation.items() if k != 'checked_at'}, {
+                'provider': 'bmc', 'reachable': True, 'identity_verified': True, 'availability': 'offline'})
+            basic = 'Basic ' + base64.b64encode(b'tester:private-password').decode()
+            self.assertEqual(bmc['requests'], [('/api/v1/devices/name/test-board-b', None, basic)])
+
+            board = Board(manager.board_registry.bind({'serial': serial, 'identity_status': 'confirmed'},
+                                                       '', '', label='bmc-fixture'))
+            manager.boards[serial] = board
+            device = manager.resolve(board.label)
+            self.assertFalse(device.snapshot()['alive'])
+            self.assertNotIn('management', device.snapshot(), 'auth success must not feed station/fleet availability')
+
+            scope = {'key': device.key, 'connection_id': device.connection_id}
+            status, payload = api_request(fixture.url, '/api/hardware', fixture.owner_token, query=scope)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload['management'], observation)
+            self.assertEqual(payload['providers']['reset'], 'bmc')
+            self.assertEqual(api_request(fixture.url, '/api/hardware', fixture.token, query=scope)[0], 404)
+
+            token, _ = fixture.grant_store.issue('device', serial=serial)
+            status, payload = api_request(fixture.url, '/api/hardware', token, query=scope)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload['management'], observation)
+            self.assertEqual(payload['actions'], [], 'read access must not enable BMC mutations')
+            if MCPServer is not None:
+                from mcp_http_client import mcp_client
+
+                async def check():
+                    async with mcp_client(fixture.url, token) as client:
+                        result = await client.call_tool('hardware_actions', {'device': device.key})
+                        self.assertFalse(result.is_error, repr(result))
+                        self.assertEqual(result.structured_content['management'], observation)
+                        self.assertEqual(result.structured_content['actions'], [])
+                        other = await client.call_tool('hardware_actions', {'device': fixture.device.key})
+                        self.assertTrue(other.is_error, repr(other))
+
+                asyncio.run(check())
+            self.assertEqual(len(bmc['requests']), 1, 'Web and MCP must read the cache')
+
+            bmc.update(mapping=46, availability='online')
+            manager._poll_management_target(serial, target)
+            changed = manager.management_status[serial]
+            self.assertEqual({k: v for k, v in changed.items() if k != 'checked_at'}, {
+                'provider': 'bmc', 'reachable': True, 'identity_verified': False, 'availability': 'unknown'})
+            self.assertEqual(bmc['requests'], [('/api/v1/devices/name/test-board-b', None, basic)] * 2)
 
     def test_custom_tls_ca_keeps_json_credentials_and_bearer_scoped_to_controller(self):
         login = {'username': 'fixture:用户', 'password': 'fixture password'}

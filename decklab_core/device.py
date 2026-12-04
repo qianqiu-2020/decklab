@@ -1161,7 +1161,7 @@ class Device:
         profile = self.profile
         management = getattr(self.manager, 'management_status', {}).get(self.serial)
         return {'operation': self.transactions.snapshot(), 'input_owner': self.transactions.ownership(),
-                **({'management': management} if management else {}),
+                **({'management': management} if management and management.get('provider') == 'redfish' else {}),
                 'profile': profile.name,
                 'probe_mode': profile.probe,
                 'ssh_settings': self.ssh_settings(profile),

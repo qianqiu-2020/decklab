@@ -36,6 +36,7 @@ _CONTROL_CONFLICT = 17
 _COM_CHALLENGE = 20
 _COM_ANSWER = 21
 _COM_RESULT = 22
+_BMC_OBSERVATION = 23
 _COM_CHALLENGE_FIELDS = struct.Struct("<16sII")
 _COM_RECEIPT = struct.Struct("<16sIB")
 _MAX_FRAME = 1024 * 1024
@@ -55,6 +56,7 @@ class StationAdbWorker:
         self._redfish_supported = False
         self._redfish_processor_pin = False
         self._bmc_supported = False
+        self._bmc_observe_supported = False
         self._home_assistant_supported = False
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
@@ -76,6 +78,7 @@ class StationAdbWorker:
         self._redfish_supported = False
         self._redfish_processor_pin = False
         self._bmc_supported = False
+        self._bmc_observe_supported = False
         self._home_assistant_supported = False
         self._flash_snapshot_supported = False
         self._task_issue_supported = False
@@ -131,6 +134,7 @@ class StationAdbWorker:
                 self._redfish_supported = info.get('redfish_control') is True
                 self._redfish_processor_pin = info.get('redfish_processor_pin') is True
                 self._bmc_supported = info.get('bmc_control') is True
+                self._bmc_observe_supported = info.get('bmc_observe') is True
                 self._home_assistant_supported = info.get('home_assistant_control') is True
                 self._flash_snapshot_supported = info.get('flash_snapshot') is True
                 self._task_issue_supported = info.get('task_issue') is True
@@ -210,6 +214,10 @@ class StationAdbWorker:
     def supports_bmc(self, binary):
         self.bootstrap(binary)
         return self._bmc_supported
+
+    def supports_bmc_observation(self, binary):
+        self.bootstrap(binary)
+        return self._bmc_observe_supported
 
     def supports_redfish(self, binary, *, processor_pin=False):
         self.bootstrap(binary)
