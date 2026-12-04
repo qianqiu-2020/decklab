@@ -56,12 +56,13 @@ const deckLabTerminalNavigation = (function (global: Window) {
   }
 
   interface NavigationOptions {
-    byId(id: 'terminal-search' | 'd-in'): HTMLInputElement;
+    byId(id: 'terminal-search'): HTMLInputElement;
     byId(id: 'terminal-search-status' | 'command-buffer-panel' | 'd-command-nav' | 'command-nav-count'
       | 'd-commands' | 'd-command-history' | 'command-history-heading' | 'command-nav-prev'): HTMLElement;
     getView(): NavigationView | null;
     isCurrent(view: NavigationView | null): view is NavigationView;
     navigationVisible(): boolean;
+    stageCommand(view: NavigationView, command: string): boolean;
   }
 
   function FrequentCommands({entries, onUse}: {entries: FrequentCommand[]; onUse?: (command: string) => void}) {
@@ -393,13 +394,9 @@ const deckLabTerminalNavigation = (function (global: Window) {
             // the same port must never inherit a previous board's command.
             const active = current(scope);
             if (!active) return;
-            if (active.readonly) {
+            if (!options.stageCommand(active, command)) {
               global.DeckLabUI.showTerminalStatus('当前会话只读；请切换可输入的终端会话，或先介入该会话');
-              return;
             }
-            const input = $('d-in');
-            input.value = command;
-            input.focus();
           });
         } catch (error) {
           if (pending()) renderFrequent('读取命令历史失败：' + (error instanceof Error ? error.message : String(error)));

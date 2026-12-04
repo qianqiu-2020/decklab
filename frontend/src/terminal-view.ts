@@ -211,6 +211,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
     session(sid: string): Session | null | undefined;
     takenOver(sid: string): boolean;
     ownsInput(owner: Owner): boolean;
+    keyboardEnabled(): boolean;
     setInputMode(ctx: View): void;
     onControlChange?(ctx: View): void;
     updatePortLabel?(ctx: View, label: string): void;
@@ -236,6 +237,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
   interface Composer {
     setReadonly(value: boolean): void;
     clear(): void;
+    stage(command: string, replace?: boolean): 'staged' | 'occupied' | 'readonly';
   }
   const global = browser as typeof browser & {
     Terminal: new(options: TerminalOptions) => Xterm;
@@ -283,6 +285,10 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
     function setComposerReadonly(ctx: View) {
       if (isCurrent(ctx)) composer?.setReadonly(ctx.readonly);
     }
+    function stageCommand(ctx: View, command: string, replace = false) {
+      if (!isCurrent(ctx) || ctx.readonly) return 'readonly';
+      return composer?.stage(command, replace) ?? 'readonly';
+    }
     function setInputMode(ctx: View) {
       setComposerReadonly(ctx);
       options.setInputMode(ctx);
@@ -321,6 +327,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       var old = view;
       view = null; loopGen++;
       if (!old) return;
+      composer?.clear();
       if (old.scrollHandler && $('d-term').removeEventListener) {
         $('d-term').removeEventListener('click', old.scrollHandler, true);
       }
@@ -470,7 +477,6 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
                   renderQueue: [], renderBusy: false, renderEpoch: 0, geometryGen: 0, serialRows: 24, serialMode: 'text', bootScanTail: '', phaseScanTail: '', linuxConsole: false };
       view = ctx;
       if (!composer) attachLegacyComposer();
-      composer?.clear();
       resetProgress(ctx);
       setInputMode(ctx);
       if (!options.displayControls) $('b-serial-size').hidden = sid !== 'serial';
@@ -535,7 +541,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       $('d-term').addEventListener('wheel', ctx.wheelHandler, { passive: false });
       ctx.paste = global.DeckLabTerminalPolicy.install(ctx, {
         isCurrent: isCurrent,
-        keyboardEnabled: function () { return ($('d-kbd') as HTMLInputElement).checked; },
+        keyboardEnabled: options.keyboardEnabled,
         send: send,
         copyText: options.copyText,
         copySelection: options.copySel
@@ -1329,7 +1335,7 @@ const deckLabTerminalView = (function (browser: Window & typeof globalThis) {
       isCurrent: isCurrent, create: createView, dispose: disposeView,
       resize: resizeTerm, redraw: redrawTerminal, syncSerialSize: syncSerialSize, setFontSize: setFontSize,
       write: writeTerminalPayload, start: startStream, send: send, updateState: updateTerminalState,
-      setComposerReadonly
+      setComposerReadonly, stageCommand
     };
   }
   const registered = { create: create };

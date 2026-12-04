@@ -51,7 +51,7 @@
   const window = browser as Window & WorkbenchModules;
   const UI = window.DeckLabUI;
   const {formatBytes:fmt, age:ago, copyText} = UI;
-  type TextInput = 'd-in' | 'terminal-search' | 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter'
+  type TextInput = 'terminal-search' | 'archive-position-seek' | 'archive-copy-fallback' | 'archive-filter'
     | 'boot-search-since' | 'boot-search-until' | 'boot-search-page';
   function $(id: TextInput): HTMLInputElement;
   function $(id: 'archive-alias-dialog'): HTMLDialogElement;
@@ -191,6 +191,7 @@
   const pollDevices = deviceDirectory.poll, adoptKey = deviceDirectory.adopt;
   const terminalView: Terminal = window.DeckLabTerminalView.create({
     byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: inputMode.render, displayControls: true,
+    keyboardEnabled: function () { return serialInputOwner.keyboardEnabled(); },
     onControlChange: function () { renderTabs(); },
     board: function (key) { return deviceDirectory.items.find(function (board) { return board.key === key; }); },
     session: sessionList.find,
@@ -220,7 +221,10 @@
   const terminalNavigation = window.DeckLabTerminalNavigation.create({
     byId: $, isCurrent: isCurrent,
     getView: function () { return terminalView.current; },
-    navigationVisible: function () { return records.visible('inputs'); }
+    navigationVisible: function () { return records.visible('inputs'); },
+    stageCommand: function (ctx, command) {
+      return isCurrent(ctx) && terminalView.stageCommand(ctx, command, true) === 'staged';
+    }
   });
   const clearTerminalSearch = terminalNavigation.clearSearch;
   const clearCommandDecorations = terminalNavigation.clearDecorations;
@@ -375,13 +379,12 @@
     if (terminalView.current?.sid !== 'serial') switchSession('serial');
   }
   function stageSerialCommand(command: string) {
-    const ctx = terminalView.current, input = $('d-in');
+    const ctx = terminalView.current;
     if (!ctx || ctx.sid !== 'serial') return '请连接当前设备的串口';
     if (!connectionCurrent(ctx, ctx.connectionId)) return '设备连接已变化，请重新选择设备';
-    if (ctx.readonly || input.disabled) return '当前串口为只读';
-    if (input.value && input.value !== command) return '串口输入框已有内容，请先发送或清空';
-    input.value = command;
-    input.focus();
+    const result = terminalView.stageCommand(ctx, command);
+    if (result === 'readonly') return '当前串口为只读';
+    if (result === 'occupied') return '串口输入框已有内容，请先发送或清空';
     return '已填入串口，按回车执行';
   }
   const ssh = window.DeckLabTerminalSessions.createSsh({

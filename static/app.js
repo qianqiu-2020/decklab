@@ -163,6 +163,7 @@
     const pollDevices = deviceDirectory.poll, adoptKey = deviceDirectory.adopt;
     const terminalView = window.DeckLabTerminalView.create({
         byId: $, fetch: fetch, ownsInput: ownsInput, setInputMode: inputMode.render, displayControls: true,
+        keyboardEnabled: function () { return serialInputOwner.keyboardEnabled(); },
         onControlChange: function () { renderTabs(); },
         board: function (key) { return deviceDirectory.items.find(function (board) { return board.key === key; }); },
         session: sessionList.find,
@@ -193,7 +194,10 @@
     const terminalNavigation = window.DeckLabTerminalNavigation.create({
         byId: $, isCurrent: isCurrent,
         getView: function () { return terminalView.current; },
-        navigationVisible: function () { return records.visible('inputs'); }
+        navigationVisible: function () { return records.visible('inputs'); },
+        stageCommand: function (ctx, command) {
+            return isCurrent(ctx) && terminalView.stageCommand(ctx, command, true) === 'staged';
+        }
     });
     const clearTerminalSearch = terminalNavigation.clearSearch;
     const clearCommandDecorations = terminalNavigation.clearDecorations;
@@ -359,17 +363,16 @@
             switchSession('serial');
     }
     function stageSerialCommand(command) {
-        const ctx = terminalView.current, input = $('d-in');
+        const ctx = terminalView.current;
         if (!ctx || ctx.sid !== 'serial')
             return '请连接当前设备的串口';
         if (!connectionCurrent(ctx, ctx.connectionId))
             return '设备连接已变化，请重新选择设备';
-        if (ctx.readonly || input.disabled)
+        const result = terminalView.stageCommand(ctx, command);
+        if (result === 'readonly')
             return '当前串口为只读';
-        if (input.value && input.value !== command)
+        if (result === 'occupied')
             return '串口输入框已有内容，请先发送或清空';
-        input.value = command;
-        input.focus();
         return '已填入串口，按回车执行';
     }
     const ssh = window.DeckLabTerminalSessions.createSsh({

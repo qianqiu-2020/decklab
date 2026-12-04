@@ -302,13 +302,9 @@ const deckLabTerminalNavigation = (function (global) {
                         const active = current(scope);
                         if (!active)
                             return;
-                        if (active.readonly) {
+                        if (!options.stageCommand(active, command)) {
                             global.DeckLabUI.showTerminalStatus('当前会话只读；请切换可输入的终端会话，或先介入该会话');
-                            return;
                         }
-                        const input = $('d-in');
-                        input.value = command;
-                        input.focus();
                     });
                 }
                 catch (error) {

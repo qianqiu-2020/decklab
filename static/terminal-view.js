@@ -42,6 +42,11 @@ const deckLabTerminalView = (function (browser) {
             if (isCurrent(ctx))
                 composer?.setReadonly(ctx.readonly);
         }
+        function stageCommand(ctx, command, replace = false) {
+            if (!isCurrent(ctx) || ctx.readonly)
+                return 'readonly';
+            return composer?.stage(command, replace) ?? 'readonly';
+        }
         function setInputMode(ctx) {
             setComposerReadonly(ctx);
             options.setInputMode(ctx);
@@ -83,6 +88,7 @@ const deckLabTerminalView = (function (browser) {
             loopGen++;
             if (!old)
                 return;
+            composer?.clear();
             if (old.scrollHandler && $('d-term').removeEventListener) {
                 $('d-term').removeEventListener('click', old.scrollHandler, true);
             }
@@ -255,7 +261,6 @@ const deckLabTerminalView = (function (browser) {
             view = ctx;
             if (!composer)
                 attachLegacyComposer();
-            composer?.clear();
             resetProgress(ctx);
             setInputMode(ctx);
             if (!options.displayControls)
@@ -337,7 +342,7 @@ const deckLabTerminalView = (function (browser) {
             $('d-term').addEventListener('wheel', ctx.wheelHandler, { passive: false });
             ctx.paste = global.DeckLabTerminalPolicy.install(ctx, {
                 isCurrent: isCurrent,
-                keyboardEnabled: function () { return $('d-kbd').checked; },
+                keyboardEnabled: options.keyboardEnabled,
                 send: send,
                 copyText: options.copyText,
                 copySelection: options.copySel
@@ -1330,7 +1335,7 @@ const deckLabTerminalView = (function (browser) {
             isCurrent: isCurrent, create: createView, dispose: disposeView,
             resize: resizeTerm, redraw: redrawTerminal, syncSerialSize: syncSerialSize, setFontSize: setFontSize,
             write: writeTerminalPayload, start: startStream, send: send, updateState: updateTerminalState,
-            setComposerReadonly
+            setComposerReadonly, stageCommand
         };
     }
     const registered = { create: create };
@@ -1499,18 +1504,38 @@ const deckLabTerminalClipboard = (function (browser) {
     const { h, render, Fragment } = browser.preact;
     function mountComposer(host, send) {
         let input = null;
-        let disabled, composing = false;
+        let draft = '', disabled = true, composing = false;
         function attach(element) { input = element; }
         function clear() {
-            if (input)
-                input.value = '';
+            draft = '';
             composing = false;
+            paint();
+        }
+        function stage(command, replace = false) {
+            if (!input || disabled || composing)
+                return 'readonly';
+            // Match a native single-line input when restoring a stored command.
+            const line = command.replace(/[\r\n]/g, '');
+            if (!replace && draft && draft !== line)
+                return 'occupied';
+            draft = line;
+            paint();
+            input?.focus();
+            return 'staged';
         }
         function submit() {
-            if (!input?.value || input.disabled)
+            if (!input || disabled || composing)
                 return;
-            send(input.value + '\r');
+            // The displayed value must match the editable draft before a send.
+            if (input.value !== draft) {
+                paint();
+                return;
+            }
+            if (!draft)
+                return;
+            const text = draft;
             clear();
+            send(text + '\r');
         }
         function keydown(event) {
             if (event.key !== 'Enter' || composing || event.isComposing || event.keyCode === 229)
@@ -1522,15 +1547,22 @@ const deckLabTerminalClipboard = (function (browser) {
             if (next === disabled)
                 return;
             disabled = next;
-            render(h(Fragment, null, h('input', { id: 'd-in', ref: attach, type: 'text', 'aria-label': '终端整行输入',
+            if (next)
+                composing = false;
+            paint();
+        }
+        function paint() {
+            render(h(Fragment, null, h('input', { id: 'd-in', ref: attach, type: 'text', value: draft, 'aria-label': '终端整行输入',
                 placeholder: '或在此整行输入后回车', autoComplete: 'off', spellcheck: false, disabled,
+                onInput: (event) => { if (!disabled)
+                    draft = event.currentTarget.value; },
                 oncompositionstart: () => { composing = true; }, oncompositionend: () => { composing = false; },
                 onKeyDown: keydown }), h('button', { id: 'b-send', class: 'pri', type: 'button', disabled, onClick: submit }, '发送'), h('button', { id: 'b-cr', type: 'button', disabled, title: '只发一个回车（唤醒板子 / 看是否还活着）',
                 onClick: () => send('\r') }, '↵'), h('button', { id: 'b-ctrlc', type: 'button', disabled, title: '发送 Ctrl-C',
                 onClick: () => send('\x03') }, 'Ctrl-C')), host);
         }
-        setReadonly(false);
-        return { setReadonly, clear };
+        paint();
+        return { setReadonly, clear, stage };
     }
     Object.assign(browser, { DeckLabTerminalComposer: { mount: mountComposer } });
 })(window);

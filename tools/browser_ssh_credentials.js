@@ -91,10 +91,14 @@ module.exports = async function runSshChecks({evaluate, rpc, address, out, posts
   assert.equal(posts.filter(route=>route==='/api/session-send').length,serialWrites,'root guide must only copy');
   await evaluate(`document.querySelector('#ssh-credentials-user').value='ubuntu';
     document.querySelector('#ssh-credentials-password').value='fixture-draft';
-    document.querySelector('#d-in').value='existing draft';
+    const line = document.querySelector('#d-in');
+    line.value='existing draft';
+    line.dispatchEvent(new Event('input', {bubbles:true}));
     document.querySelector('#ssh-root-stage-passwd').click()`);
   assert.equal(await evaluate('document.querySelector("#d-in").value'),'existing draft');
-  await evaluate('document.querySelector("#d-in").value=""; document.querySelector("#ssh-root-stage-passwd").click()');
+  await evaluate(`const activeLine = document.querySelector('#d-in');
+    activeLine.value=''; activeLine.dispatchEvent(new Event('input', {bubbles:true}));
+    document.querySelector('#ssh-root-stage-passwd').click()`);
   assert.deepEqual(await evaluate(`[document.activeElement.id, document.querySelector('#d-in').value,
     document.querySelector('#ssh-credentials-password').value,document.querySelector('#ssh-credentials-dialog').matches(':modal')]`),
     ['d-in','sudo passwd root','fixture-draft',false]);

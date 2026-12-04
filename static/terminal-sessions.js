@@ -941,6 +941,7 @@ const deckLabTerminalInputOwner = (function (browser) {
         }
         paint();
         return { refresh, closeOptions, slowPaste: () => slowPaste, rightPaste: () => rightPaste,
+            keyboardEnabled: () => keyboardEnabled,
             resetSlowPaste: () => { if (slowPaste) {
                 slowPaste = false;
                 paint();
