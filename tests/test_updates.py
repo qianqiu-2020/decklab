@@ -82,7 +82,8 @@ class UpdateTests(unittest.TestCase):
                 return {'Package': package, 'Version': version, 'Architecture': 'amd64',
                         'DeckLab-Edition': 'internal'}[arguments[-1]]
 
-            with patch.object(updates, 'download_package') as download, \
+            with patch.object(updates.tempfile, 'TemporaryDirectory', return_value=tempfile.TemporaryDirectory()), \
+                    patch.object(updates, 'download_package') as download, \
                     patch.object(updates.subprocess, 'check_output', side_effect=package_field), \
                     patch.object(updates.subprocess, 'run') as run:
                 updates.install_linux(selected, version)
@@ -181,8 +182,8 @@ class UpdateTests(unittest.TestCase):
 
     def test_offline_windows_component_receipts_survive_redirected_legacy_output(self):
         args = ['--desktop-archive', 'desktop.zip', '--sha256', 'a' * 64]
-        with io.TextIOWrapper(io.BytesIO(), encoding='cp1252') as stdout, \
-                io.TextIOWrapper(io.BytesIO(), encoding='cp1252') as stderr, \
+        with io.TextIOWrapper(io.BytesIO(), encoding='cp1252', newline='\n') as stdout, \
+                io.TextIOWrapper(io.BytesIO(), encoding='cp1252', newline='\n') as stderr, \
                 patch('sys.stdout', stdout), patch('sys.stderr', stderr), \
                 patch.object(updates, 'platform_name', return_value='windows'), \
                 patch.object(updates, 'installation_root', return_value=Path('DeckLab')), \
