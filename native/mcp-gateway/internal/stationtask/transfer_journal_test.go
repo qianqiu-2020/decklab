@@ -14,6 +14,7 @@ func TestTransferAdmissionChecksBothAttachmentsBeforeDispatch(t *testing.T) {
 	ctx := t.Context()
 	for _, statement := range []string{
 		"CREATE TABLE sessions (status TEXT, completed INTEGER, ended REAL)",
+		"DELETE FROM board_input_owners",
 		"INSERT INTO boards (serial) VALUES ('copy-fixture')",
 		"INSERT INTO connection_identities VALUES ('copy-connection','copy-fixture')",
 	} {
@@ -29,6 +30,18 @@ func TestTransferAdmissionChecksBothAttachmentsBeforeDispatch(t *testing.T) {
 	bad.Targets = []transferTarget{admission.Targets[0], {"copy-fixture", "another-connection"}}
 	_, err := acceptTransfer(ctx, conn, bad)
 	checkDesktopFailure(t, err, 409)
+	destination := boardLeaseRequest{Action: "claim", Serial: "copy-fixture", ConnectionID: "copy-connection",
+		Actor: "web", ClientID: "other-owner", TTL: 30}
+	lease, err := mutateBoardLease(ctx, conn, destination)
+	if err != nil || lease.ExecutionLease == nil {
+		t.Fatalf("destination claim: %+v %v", lease, err)
+	}
+	_, err = acceptTransfer(ctx, conn, admission)
+	checkDesktopFailure(t, err, 423)
+	destination.Action, destination.Proof = "release", lease.ExecutionLease
+	if _, err := mutateBoardLease(ctx, conn, destination); err != nil {
+		t.Fatalf("destination release: %v", err)
+	}
 	accepted, err := acceptTransfer(ctx, conn, admission)
 	if err != nil || accepted.Replayed || !taskReceiptID.MatchString(accepted.TaskID) {
 		t.Fatalf("accept: %+v %v", accepted, err)
@@ -64,6 +77,57 @@ func TestTransferAdmissionChecksBothAttachmentsBeforeDispatch(t *testing.T) {
 	}
 }
 
+func TestTransferAdmissionAndDispatchBindTheOriginalExecutionLease(t *testing.T) {
+	conn, board := boardJournalFixture(t)
+	ctx := t.Context()
+	requestID, digest := "file-execution-lease", strings.Repeat("a", 64)
+	admission := transferAdmission{Kind: "file-download", Actor: board.Actor, ClientID: board.ClientID,
+		Targets: []transferTarget{{board.Serial, board.ConnectionID}}, RequestID: &requestID, InputDigest: &digest, Limit: 4}
+	_, err := acceptTransfer(ctx, conn, admission)
+	checkDesktopFailure(t, err, 423)
+	admission.Proof = board.Proof
+	other := admission
+	other.ClientID = "other-page"
+	_, err = acceptTransfer(ctx, conn, other)
+	checkDesktopFailure(t, err, 423)
+	accepted, err := acceptTransfer(ctx, conn, admission)
+	if err != nil || accepted.Replayed {
+		t.Fatalf("lease-scoped admission: %+v %v", accepted, err)
+	}
+	var stored string
+	if err := conn.QueryRowContext(ctx, "SELECT document FROM flash_details WHERE task_id=?", accepted.TaskID).
+		Scan(&stored); err != nil || strings.Contains(stored, board.Proof.Token) {
+		t.Fatalf("dispatch binding persisted the private credential: %s %v", stored, err)
+	}
+	if ok, err := Schedule(ctx, conn, QueueRequest{TaskID: accepted.TaskID, Operation: "claim", TracksOutcome: true}); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	issue := transferTransition{desktopTransition: desktopTransition{TaskID: accepted.TaskID, Event: "issue"}}
+	_, err = changeTransfer(ctx, conn, issue)
+	checkDesktopFailure(t, err, 423)
+	if _, err := conn.ExecContext(ctx, "UPDATE board_input_owners SET generation=generation+1 WHERE serial=?", board.Serial); err != nil {
+		t.Fatal(err)
+	}
+	newer := *board.Proof
+	newer.Generation++
+	issue.Proof = &newer
+	_, err = changeTransfer(ctx, conn, issue)
+	checkDesktopFailure(t, err, 423) // An otherwise valid replacement does not authorize an old task.
+	if _, err := conn.ExecContext(ctx, "UPDATE board_input_owners SET generation=?,expires=0 WHERE serial=?",
+		board.Proof.Generation, board.Serial); err != nil {
+		t.Fatal(err)
+	}
+	issue.Proof = board.Proof
+	_, err = changeTransfer(ctx, conn, issue)
+	checkDesktopFailure(t, err, 423)
+	var state, outcome string
+	if err := conn.QueryRowContext(ctx, `SELECT (SELECT state FROM board_input_owners WHERE serial=?),
+		json_extract(result,'$._task_outcome') FROM tasks WHERE id=?`, board.Serial, accepted.TaskID).
+		Scan(&state, &outcome); err != nil || state != "recovery" || outcome != "not-issued" {
+		t.Fatalf("expired lease dispatched the transfer or was not fenced: %s %s %v", state, outcome, err)
+	}
+}
+
 func TestDownloadCompletesOnlyWithItsMatchingSealedArtifact(t *testing.T) {
 	conn, board := boardJournalFixture(t)
 	ctx := t.Context()
@@ -75,6 +139,7 @@ func TestDownloadCompletesOnlyWithItsMatchingSealedArtifact(t *testing.T) {
 	}
 	exec(testArtifactSchema)
 	accepted, err := acceptTransfer(ctx, conn, transferAdmission{Kind: "file-download", Actor: board.Actor,
+		ClientID: board.ClientID, Proof: board.Proof,
 		Targets: []transferTarget{{board.Serial, board.ConnectionID}}, Limit: 4})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +148,8 @@ func TestDownloadCompletesOnlyWithItsMatchingSealedArtifact(t *testing.T) {
 	if ok, err := Schedule(ctx, conn, QueueRequest{TaskID: id, Operation: "claim", TracksOutcome: true}); err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
 	}
-	if ok, err := changeTransfer(ctx, conn, transferTransition{desktopTransition: desktopTransition{TaskID: id, Event: "issue"}}); err != nil || !ok {
+	if ok, err := changeTransfer(ctx, conn, transferTransition{desktopTransition: desktopTransition{TaskID: id, Event: "issue"},
+		Proof: board.Proof}); err != nil || !ok {
 		t.Fatalf("issue: %v %v", ok, err)
 	}
 	marker := transferTransition{desktopTransition: desktopTransition{TaskID: id, Event: "update", Outcome: "verified"}}

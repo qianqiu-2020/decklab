@@ -26,6 +26,7 @@ type transferAdmission struct {
 	Actor       string           `json:"actor"`
 	ClientID    string           `json:"client_id"`
 	Targets     []transferTarget `json:"targets"`
+	Proof       *boardLeaseProof `json:"proof,omitempty"`
 	RequestID   *string          `json:"request_id"`
 	InputDigest *string          `json:"input_digest"`
 	Active      int              `json:"active"`
@@ -35,14 +36,23 @@ type transferAdmission struct {
 
 type transferTransition struct {
 	desktopTransition
-	Progress json.RawMessage `json:"progress"`
+	Progress json.RawMessage  `json:"progress"`
+	Proof    *boardLeaseProof `json:"proof,omitempty"`
+}
+
+// The same legacy journal side table holds transfer and other board dispatch
+// bindings. Store the ID and generation, never the lease credential.
+type transferLeaseBinding struct {
+	ID         string `json:"board_lease_id"`
+	Generation int64  `json:"board_lease_generation"`
 }
 
 var errTransferAdmission = &QueueFailure{400, "invalid file transfer task"}
 var errTransferTransition = &QueueFailure{400, "invalid file transfer task transition"}
 var errTransferArtifact = &QueueFailure{409, "下载产物缺失或与传输回执不匹配"}
 
-func checkTransferTargets(ctx context.Context, tx *sql.Tx, targets []transferTarget) error {
+func checkTransferTargets(ctx context.Context, tx *sql.Tx, targets []transferTarget,
+	actor, client string, proof *boardLeaseProof, now float64) error {
 	for _, target := range targets {
 		if target.Serial == "" {
 			// An unidentified UART may transfer files using its live capture
@@ -62,6 +72,9 @@ func checkTransferTargets(ctx context.Context, tx *sql.Tx, targets []transferTar
 			return err
 		}
 		if err := checkBoardHolds(ctx, tx, target.Serial); err != nil {
+			return err
+		}
+		if err := checkControlLease(ctx, tx, target.Serial, actor, client, proof, now); err != nil {
 			return err
 		}
 	}
@@ -88,7 +101,10 @@ func acceptTransfer(ctx context.Context, conn *sql.Conn, req transferAdmission) 
 		req.Targets[0].ConnectionID == req.Targets[1].ConnectionID) {
 		return desktopAdmissionResult{}, errTransferAdmission
 	}
-	return desktopTransaction(ctx, conn, func(tx *sql.Tx) (reply desktopAdmissionResult, err error) {
+	if req.Proof != nil && !validBoardLeaseProof(req.Proof) {
+		return desktopAdmissionResult{}, &QueueFailure{423, "current execution lease is required"}
+	}
+	return boardTransaction(ctx, conn, func(tx *sql.Tx) (reply desktopAdmissionResult, err error) {
 		snapshot := admissionSnapshot{Active: req.Active, Limit: req.Limit, Closing: req.Closing}
 		var savedKind string
 		if req.RequestID != nil {
@@ -119,19 +135,29 @@ func acceptTransfer(ctx context.Context, conn *sql.Conn, req transferAdmission) 
 		case "busy":
 			return reply, &QueueFailure{429, "too many active tasks"}
 		}
-		if err := checkTransferTargets(ctx, tx, req.Targets); err != nil {
-			return reply, err
-		}
 		client := req.ClientID
 		if req.Actor != "web" {
 			client = ""
 		}
 		now := desktopJournalTime()
+		if err := checkTransferTargets(ctx, tx, req.Targets, req.Actor, client, req.Proof, now); err != nil {
+			return reply, err
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO tasks (id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested)
 			VALUES (?,?,?,?,'queued','{}','{"_task_outcome":"not-issued"}','',?,?,0)`,
 			plan.TaskID, req.Kind, req.Actor, client, now, now); err != nil {
 			return reply, err
+		}
+		if req.Proof != nil {
+			binding, err := json.Marshal(transferLeaseBinding{ID: req.Proof.ID, Generation: req.Proof.Generation})
+			if err != nil {
+				return reply, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO flash_details(task_id,document,next_event) VALUES(?,?,0)`,
+				plan.TaskID, string(binding)); err != nil {
+				return reply, err
+			}
 		}
 		for _, target := range req.Targets {
 			if _, err := tx.ExecContext(ctx, "INSERT INTO task_targets (task_id,serial,connection_id) VALUES (?,?,?)",
@@ -187,18 +213,20 @@ func transferTargets(ctx context.Context, tx *sql.Tx, taskID string) ([]transfer
 
 func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition) (bool, error) {
 	if !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 ||
+		(req.Event != "issue" && req.Proof != nil) ||
 		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered)) ||
 		(req.Event != "complete" && req.Result != nil) || (req.Event != "update" && (req.Progress != nil || req.Outcome != "")) ||
 		(req.Event == "update" && !(req.Outcome == "verified" && req.Progress == nil || req.Outcome == "" && req.Progress != nil)) {
 		return false, errTransferTransition
 	}
-	return desktopTransaction(ctx, conn, func(tx *sql.Tx) (bool, error) {
+	return boardTransaction(ctx, conn, func(tx *sql.Tx) (bool, error) {
 		row := request{Event: req.Event, Cancelled: req.Cancelled, Entered: req.Entered}
-		var saved sql.NullString
-		var actor string
+		var saved, lease sql.NullString
+		var actor, client string
 		var cancelled bool
-		err := tx.QueryRowContext(ctx, "SELECT kind,state,actor,result,cancel_requested FROM tasks WHERE id=?", req.TaskID).
-			Scan(&row.Kind, &row.State, &actor, &saved, &cancelled)
+		err := tx.QueryRowContext(ctx, `SELECT t.kind,t.state,t.actor,t.client_id,t.result,t.cancel_requested,d.document
+			FROM tasks t LEFT JOIN flash_details d ON d.task_id=t.id WHERE t.id=?`, req.TaskID).
+			Scan(&row.Kind, &row.State, &actor, &client, &saved, &cancelled, &lease)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && !transferTaskKind(row.Kind) {
 			return false, &QueueFailure{404, "task not found"}
 		}
@@ -230,7 +258,16 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 			if len(targets) == 0 {
 				return false, &QueueFailure{409, "board connection identity changed"}
 			}
-			if err := checkTransferTargets(ctx, tx, targets); err != nil {
+			if lease.Valid {
+				var original transferLeaseBinding
+				if json.Unmarshal([]byte(lease.String), &original) != nil || !validBoardLeaseProof(req.Proof) ||
+					original.ID != req.Proof.ID || original.Generation != req.Proof.Generation {
+					return false, deniedBoardLease("stale-lease")
+				}
+			} else if req.Proof != nil {
+				return false, deniedBoardLease("stale-lease")
+			}
+			if err := checkTransferTargets(ctx, tx, targets, actor, client, req.Proof, desktopJournalTime()); err != nil {
 				return false, err
 			}
 			outcome = "issued"
@@ -316,6 +353,8 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 func transferRecordedError(message string, cancelled bool) string {
 	switch message {
 	case "worker could not start", "device connection or identity changed", "peer transfer failed",
+		"execution lease is stale", "execution lease requires recovery", "current execution lease is required",
+		"board execution is owned by another client", "board operation or recovery hold is active",
 		"upload offset mismatch", "download offset mismatch", "upload checksum mismatch",
 		"staged upload size changed", "staged upload checksum changed", "source checksum changed",
 		"source transfer offset mismatch", "destination transfer offset mismatch", "destination SHA-256 mismatch",

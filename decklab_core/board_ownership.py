@@ -35,6 +35,8 @@ def ownership_for(manager):
                 service = tasks.native_board_ownership = NativeBoardOwnership(manager, native)
                 tasks.execution_runner = service.wrap_runner
                 tasks.store.ownership = service
+                if getattr(tasks, 'transfer_store', None) is not None:
+                    tasks.transfer_store.ownership = service
             return service
     maintenance = maintenance_for(manager)
     if maintenance is None:

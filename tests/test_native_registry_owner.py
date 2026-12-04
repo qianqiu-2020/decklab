@@ -652,6 +652,66 @@ class NativeRegistryOwnerTests(unittest.TestCase):
                 self.assertEqual(api_request(fixture.url, '/api/input-release', credential, released)[0], 200)
 
     @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
+    def test_file_transfer_rechecks_the_original_lease_after_python_authorization(self):
+        from decklab_core.agent_grants import attach_agent_grants
+        from decklab_core.collector_runtime import station_lock, station_registry
+        from test_connection_access import api_request
+        from test_flash_discovery_integration import automatic_flashing
+
+        @contextmanager
+        def open_registry(base):
+            with station_lock(base) as guard, station_registry(guard, gateway=self.native) as registry:
+                yield registry
+
+        serial = 'FIXTURE-TRANSFER-LEASE'
+        with patch.dict(os.environ, {**self.env, 'DECKLAB_REGISTRY_OWNER': 'go'}, clear=True), \
+                automatic_flashing([(serial, 'transfer-board')], open_registry=open_registry) as fixture:
+            manager = fixture.manager
+            device = manager.all_devices()[0]
+            device.present = True
+            device.board.attach(device)
+            manager.board_registry.attach_connection(serial, device.connection_id)
+            attach_agent_grants(manager, fixture.grants)
+            token, grant = fixture.grants.issue('device', serial=serial)
+            selected = {'key': device.key, 'serial': serial, 'connection_id': device.connection_id}
+            code, state = api_request(fixture.url, '/api/input-claim', token, {**selected, 'scope': 'board'})
+            self.assertEqual(code, 200, state)
+            proof = state['execution_lease']
+            store = manager.tasks.transfer_store
+            self.assertIs(store.owner.ready.get('atomic_transfer_leases'), True)
+            issue = store.issue
+            checks = []
+
+            def fence_before_dispatch(task_id, **params):
+                checks.append(store.ownership.proof())
+                store.owner.fence_board_actor('shared-agent/' + grant['id'])
+                return issue(task_id, **params)
+
+            request = {**selected, 'kind': 'file-download', 'path': '/tmp/lease-fixture',
+                       'request_id': 'transfer-lease-fixture', 'execution_lease': proof}
+            with patch.object(store, 'issue', side_effect=fence_before_dispatch), \
+                    patch('decklab_core.transfer_tasks.TransferFile.run') as transport:
+                status, accepted = api_request(fixture.url, '/api/task-start', token, request)
+                self.assertEqual(status, 202, accepted)
+                task_id = accepted['task']['id']
+                deadline = time.monotonic() + 5
+                while True:
+                    code, reply = api_request(fixture.url, '/api/task', fixture.token, query={'id': task_id})
+                    self.assertEqual(code, 200, reply)
+                    task = reply['task']
+                    if task['state'] == 'failed' or time.monotonic() >= deadline:
+                        break
+                    time.sleep(.01)
+                transport.assert_not_called()
+            self.assertEqual(checks, [proof])
+            self.assertEqual((task['state'], task['outcome'], task['error']),
+                             ('failed', 'not-issued', 'execution lease requires recovery'))
+            self.assertNotIn('flash', task)
+            self.assertNotIn(proof['token'], json.dumps(task))
+            status, replay = api_request(fixture.url, '/api/task-start', token, request)
+            self.assertEqual((status, replay['task']['id']), (202, task_id))
+
+    @unittest.skipUnless(sys.platform in ('linux', 'win32'), 'guarded registry requires Linux or Windows')
     def test_production_inventory_projects_fastboot_identity_conflicts(self):
         from decklab_core.collector_runtime import station_lock, station_registry
         from test_connection_access import api_request

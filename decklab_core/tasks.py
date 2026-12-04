@@ -550,7 +550,7 @@ class TaskStore:
                 record['flash_targets'] = flash_targets
             detail = self.store.db.execute('SELECT document FROM flash_details WHERE task_id=?',
                                             (task_id,)).fetchone()
-            if detail:
+            if detail and record['kind'] not in FILE_TRANSFER_TASK_KINDS:
                 from .flash_store import FlashStore
                 record['flash'] = FlashStore(self.store).public_details(task_id)
         for target in record['targets']:

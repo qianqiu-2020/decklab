@@ -369,7 +369,7 @@ func readTask(ctx context.Context, conn *sql.Conn, id, actor string) (TaskReceip
 		return record, err
 	}
 	record.Progress = json.RawMessage(progress)
-	if flash.Valid {
+	if flash.Valid && !transferTaskKind(record.Kind) {
 		record.Flash = json.RawMessage(flash.String)
 	}
 	if err := attachOutcome(&record, result); err != nil {
