@@ -726,5 +726,6 @@ let chrome, ws;
   console.log('Real Chromium noVNC display/input + hidden terminal resize tests passed');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{
   if (ws) ws.close(); await stopBrowser(chrome); await new Promise(resolve=>server.close(resolve));
-  fs.rmSync(profile,{recursive:true,force:true});
+  // Chromium subprocesses may finish writing after the browser process exits.
+  await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});
 });
