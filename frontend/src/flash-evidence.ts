@@ -1,4 +1,8 @@
 /* Read-only flash receipts shared by ordinary flash, URL flash and memory boot. */
+interface FlashPayloadCandidate {
+  id?: string; artifact_id?: string; name?: string; size?: number; sha256?: string; storage?: string; partition?: string;
+}
+
 const deckLabFlashViews = (function (global: Window) {
   'use strict';
 
@@ -401,7 +405,7 @@ const deckLabFlashViews = (function (global: Window) {
   }
 
   type Child = import('preact').ComponentChildren;
-  type Bytes = (size: number) => string;
+  type Bytes = (size?: number) => string;
   interface Filesystem {type?: string; label?: string}
   interface VersionFact {source?: string; value: string}
   interface PayloadComparison {
@@ -962,8 +966,8 @@ const deckLabFlashViews = (function (global: Window) {
     change(): void;
     openFile?(row: PartitionEntry, current: () => boolean): void;
   }
-  interface PartitionArtifact {id?: string; artifact_id?: string; name: string; size: number; sha256?: string}
-  interface PartitionCandidate extends PartitionArtifact {storage?: string; partition?: string}
+  type PartitionArtifact = FlashImageArtifact;
+  type PartitionCandidate = FlashPayloadCandidate;
   interface PartitionLayout extends Storage {id: string; partitions?: (Partition & ({id: string} | {name: string}))[]}
   interface PartitionSnapshot {artifact?: {id?: string; sha256?: string}; partitions?: Partition[]}
   interface PartitionCatalogue {
@@ -988,8 +992,7 @@ const deckLabFlashViews = (function (global: Window) {
     isPackage(item?: PartitionArtifact): boolean;
     sourceIdentity(): string; destination(): string;
     selectionChanged(): void;
-    openImageStore?(select: (item: PartitionArtifact) => void,
-      filter: {fileOnly: true; partition: string; serial: string}): void;
+    openImageStore?: FlashImageStoreOpen;
     select(artifact: PartitionArtifact, target: {storage: string; partition: string}): void;
     status(message: string): void;
   }
@@ -1021,12 +1024,13 @@ const deckLabFlashViews = (function (global: Window) {
     function openFile(row: PartitionEntry, currentRow: () => boolean) {
       const {board, sequence, task} = view();
       const generation = attachment(board), sourceKey = options.sourceIdentity(), disk = options.destination();
-      options.openImageStore?.(artifact => {
+      options.openImageStore?.(item => {
         const current = view();
         if (current.board !== board || current.sequence !== sequence || current.task?.id !== task?.id
             || attachment(current.board) !== generation || options.sourceIdentity() !== sourceKey
             || options.destination() !== disk || !currentRow())
           throw new Error('当前设备或任务状态已变化，请重新选择。');
+        const artifact = requireFlashImageArtifact(item);
         if (isPackage(artifact)) throw new Error('请选择直接写入该分区的文件；整包请在镜像来源中导入。');
         options.select(artifact, {storage:row.storageId, partition:row.partitionId});
         options.status('已选择分区文件；请预览写入范围。');
@@ -1050,7 +1054,7 @@ const deckLabFlashViews = (function (global: Window) {
       const {artifacts, catalogue, payloadCandidates} = view();
       const selected = source(), packaged = !!selected && isPackage(selected);
       const byArtifact = new Map<string, {id: string; label: string}>();
-      const add = (item: PartitionArtifact, mapped: boolean) => {
+      const add = (item: PartitionCandidate, mapped: boolean) => {
         const id = item.id || item.artifact_id;
         if (id && !byArtifact.has(id)) byArtifact.set(id, {id, label:mapped
           ? translate('匹配包内分区') + ' ' + partition + ' · ' + item.name

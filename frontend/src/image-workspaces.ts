@@ -10,8 +10,8 @@ const deckLabImageWorkspaces = (function (browser: Window) {
     archives?: HostEntry[];
     files?: FileEntry[];
   }
-  interface ImageArtifact {id: string; name?: string; preparation_task?: WorkspaceTask}
-  interface WorkspaceTask {id: string; progress?: {phase?: string; done?: number; total?: number}}
+  type ImageArtifact = FlashImageArtifact;
+  interface WorkspaceTask extends FlashImagePreparationJob {id: string}
   interface WorkspaceResult {artifact?: ImageArtifact; task?: WorkspaceTask; preparation_task?: WorkspaceTask}
   interface EditableWorkspace {directory: string; revision: string; files?: FileEntry[]; editable: boolean}
   interface FilePreview {file: FileEntry; mode: 'loading' | 'binary' | 'ace' | 'text' | 'failed'}
@@ -323,7 +323,7 @@ const deckLabImageWorkspaces = (function (browser: Window) {
           });
         } finally { activeTask = null; cancellingTask = ''; controls(); }
       }
-      if (!result.artifact) throw new Error('镜像尚未准备好');
+      if (!result.artifact?.id || !result.artifact.name) throw new Error('镜像尚未准备好');
       const next = {...result.artifact, preparation_task:result.preparation_task};
       choose?.(next);
       artifact = next;

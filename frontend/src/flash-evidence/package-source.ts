@@ -6,12 +6,13 @@ const deckLabFlashPackageSource = (function (browser: Window) {
   interface Board {
     key?: string; serial?: string; connection_id?: string; target_id?: string; target_generation?: string; generation?: string;
   }
-  interface Artifact {id: string; name: string; sha256?: string}
+  type Artifact = FlashImageArtifact;
+  type ImageName = Pick<Artifact, 'name'>;
   interface Table {name?: string; format?: string}
   interface Storage {id: string; physical_device?: string}
   interface Inspection {layout_digest?: string; storages: Storage[]}
   interface Catalogue {verify?: string; requestedStorage?: string}
-  interface Candidate {storage?: string; partition?: string; artifact_id?: string}
+  type Candidate = FlashPayloadCandidate;
   interface Task {
     id: string;
     flash?: {attempt_id?: string; inspection?: Inspection; operation?: string; source_url?: string; source_sha256?: string};
@@ -37,7 +38,7 @@ const deckLabFlashPackageSource = (function (browser: Window) {
     status(message: string, error?: boolean): void;
     progress(phase: string, done: number, total: number, active: boolean): void;
     show(inspected: Inspection, catalogue: Catalogue, candidates: Candidate[]): void;
-    openStore?(choose: (artifact: Artifact) => void | Promise<void>, filter: {source?: string; serial: string; ramBoot: boolean}): void;
+    openStore?: FlashImageStoreOpen;
     select(artifact: Artifact): void;
     fullMode(): void;
     ramStatus(): string;
@@ -46,17 +47,17 @@ const deckLabFlashPackageSource = (function (browser: Window) {
     capabilityReason(): string;
     translate(message: string): string;
     canFallback(): boolean;
-    openNormal(board: Board): Promise<void>;
+    openNormal(board: Board): Promise<unknown>;
     download(url: string, sha?: string): Promise<void>;
   }
   interface Receipt {inspection?: Inspection; plan?: Catalogue; payload_candidates?: Candidate[]}
 
   const errorText = (error: unknown) => error && typeof error === 'object' && 'message' in error
     ? String(error.message) : String(error);
-  const isPackage = (artifact?: Artifact | null) => !!artifact && /\.(tar(?:\.(?:gz|xz|bz2|zst))?|tgz|zip|7z|directory)$/i.test(artifact.name || '');
-  const isRamImage = (artifact?: Artifact | null) => !!artifact && /\.(?:tar\.gz|tgz|tar|zip)$/i.test(artifact.name || '')
+  const isPackage = (artifact?: ImageName | null) => !!artifact && /\.(tar(?:\.(?:gz|xz|bz2|zst))?|tgz|zip|7z|directory)$/i.test(artifact.name || '');
+  const isRamImage = (artifact?: ImageName | null) => !!artifact && /\.(?:tar\.gz|tgz|tar|zip)$/i.test(artifact.name || '')
     && !/[-_]firmware[-_.]/i.test(artifact.name);
-  function isNorOnly(artifact?: Artifact | null, tables?: Table[]) {
+  function isNorOnly(artifact?: ImageName | null, tables?: Table[]) {
     if (!artifact || !isPackage(artifact)) return false;
     if (!tables?.length) return /(?:^|[-_])firmware(?:[-_.]|$)/i.test(artifact.name);
     return tables.some(table => table.format === 'mtd' && table.name !== 'partition_flash.json')
@@ -175,16 +176,17 @@ const deckLabFlashPackageSource = (function (browser: Window) {
       status('已选择控制机缓存中的镜像；请核对写入范围并预览。');
     }
 
-    function chooseSource(filter?: {source?: string}) {
+    function chooseSource(filter?: Pick<NonNullable<Parameters<FlashImageStoreOpen>[1]>, 'source'>) {
       const selected = options.view(), {board, sequence, task} = selected;
       if (!board || !selected.open || !selected.canPick) return;
       const connection = JSON.stringify(attachment(board)), inInventory = task?.flash?.operation === 'storage-inventory';
-      options.openStore?.(artifact => {
+      options.openStore?.(item => {
         const current = options.view(), inventoryCompleted = inInventory && !current.task;
         if (!options.current(board, sequence) || selected.workspace !== current.workspace || selected.epoch !== current.epoch
             || selected.flow !== current.flow || !current.open || !current.canPick
             || !inventoryCompleted && (current.task?.id !== task?.id || connection !== JSON.stringify(attachment(current.board))))
           throw new Error('当前设备或任务状态已变化，请重新选择。');
+        const artifact = requireFlashImageArtifact(item);
         if (current.flow === 'ram' && !isRamImage(artifact))
           throw new Error(options.translate('请选择一个原始系统镜像包（tar.gz、tgz、tar 或 zip）。'));
         options.select(artifact);

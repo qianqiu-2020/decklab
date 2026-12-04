@@ -10,7 +10,7 @@ const deckLabFlashImageTransfer = (function (browser: Window) {
     awaitingSelection: boolean; readingStorage: boolean; canStageForBoard: boolean;
   }
   interface BoundView extends View {board: Board}
-  interface Artifact {id: string; name: string; size: number; state?: string; sha256: string; preparation_task?: Preparation}
+  type Artifact = FlashImageArtifact;
   interface Preparation {id: string; state: string}
   interface Upload {controller: AbortController; sealing: boolean; cleanupFailed: boolean}
   interface Download {
@@ -52,7 +52,7 @@ const deckLabFlashImageTransfer = (function (browser: Window) {
   const running = (item: Download | null) => item?.state === 'queued' || item?.state === 'running';
   const errorText = (error: unknown) => typeof error === 'object' && error && 'message' in error
     ? String(error.message) : String(error);
-  const validDigest = (sha256: string) => /^[a-f0-9]{64}$/.test(sha256);
+  const validDigest = (sha256: string | undefined) => typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256);
   const chunkSize = 1024 * 1024;
 
   function reference(board: Board, id?: string | null): string | null {

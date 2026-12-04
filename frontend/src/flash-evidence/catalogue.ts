@@ -1,4 +1,24 @@
 /* Package layout review in the normal flash workspace. Table revisions change a cached image. */
+interface FlashCatalogueContent {version?: string; size?: number; filesystem?: {type?: string}}
+interface FlashCataloguePart {
+  name?: string; payload?: string; offset?: number; size?: number; remaining?: boolean;
+  available?: boolean; sha256?: string; payload_size?: number;
+}
+interface FlashCatalogueFirmware {name?: string; member?: string; sha256?: string; version?: string | number; cab_digests?: string[]}
+interface FlashFirmwareTable {
+  name: string; format: string; selected?: boolean; sha256?: string; partitions?: FlashCataloguePart[];
+}
+interface FlashCataloguePreparation {
+  layout_version?: number;
+  chip_families?: string[];
+  catalogue?: FlashFirmwareTable[];
+  payload_metadata?: {partition: string; sha256?: string; content?: FlashCatalogueContent}[];
+  firmware_versions?: FlashCatalogueFirmware[];
+  table_choice?: {name: string; destination: string; original_id?: string};
+  ec?: {member: string; size?: number; sha256?: string; version_text: string};
+}
+interface FlashCatalogueRevisionResult {artifact?: FlashImageArtifact; preparation_task?: FlashImagePreparationJob}
+
 const deckLabFlashCatalogue = (function (browser: Window) {
   'use strict';
 
@@ -7,21 +27,14 @@ const deckLabFlashCatalogue = (function (browser: Window) {
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   type Child = import('preact').ComponentChildren;
   type Medium = 'mtd' | 'gpt';
-  interface Content {version?: string; size?: number; filesystem?: {type?: string}}
-  interface Part {
-    name?: string; payload?: string; offset?: number; size?: number; remaining?: boolean;
-    available?: boolean; sha256?: string; payload_size?: number;
-  }
-  interface Firmware {name?: string; member?: string; sha256?: string; version?: string | number; cab_digests?: string[]}
+  type Content = FlashCatalogueContent;
+  type Part = FlashCataloguePart;
+  type Firmware = FlashCatalogueFirmware;
   interface Row extends Part {content?: Content; versionText?: string; firmware?: Firmware}
-  interface Table {name: string; format: string; selected?: boolean; sha256?: string; partitions?: Part[]}
-  interface Prepared {
-    catalogue?: Table[]; payload_metadata?: {partition: string; sha256?: string; content?: Content}[];
-    firmware_versions?: Firmware[]; table_choice?: {name: string; destination: string; original_id?: string};
-    ec?: {member: string; size?: number; sha256?: string; version_text?: string};
-  }
-  interface Job {id: string; state: string; progress?: {done?: number; total?: number}; result?: {preparation?: Prepared}}
-  interface Artifact {id: string; name: string}
+  type Table = FlashFirmwareTable;
+  type Prepared = FlashCataloguePreparation;
+  type Job = FlashImagePreparationJob;
+  type Artifact = FlashImageArtifact;
   interface Source {id: string; name?: string; job?: Job}
   interface Entry {source: Source; table: Table; prepared: Prepared}
   interface Restore {name: string; original: string}
@@ -34,9 +47,9 @@ const deckLabFlashCatalogue = (function (browser: Window) {
       imagePayload(content: Content): Child;
     };
     client: {
-      request<T>(url: string, body?: object): Promise<T>;
+      request<T extends object>(url: string, body?: object): Promise<T>;
       watch(job: Job, scope: {key: string}, onUpdate: (job: Job) => void, current: () => boolean):
-        Promise<{artifact: Artifact; preparation_task?: Job} | null>;
+        Promise<FlashCatalogueRevisionResult | null>;
     };
     requestId(): string;
     begin(): Revision | undefined;
@@ -139,7 +152,9 @@ const deckLabFlashCatalogue = (function (browser: Window) {
             if (revision.current() && job.progress?.total) options.status(tr(message) + ' ' +
               options.format(job.progress.done || 0) + ' / ' + options.format(job.progress.total));
           }, revision.current);
-          if (result && revision.current()) options.apply(active.source.id, result.artifact, result.preparation_task);
+          if (!revision.current() || !result) return;
+          if (!result.artifact) throw new Error('镜像尚未准备好');
+          options.apply(active.source.id, requireFlashImageArtifact(result.artifact), result.preparation_task);
         }
       } catch (error) {
         if (revision.current()) options.status(error instanceof Error ? error.message : String(error));

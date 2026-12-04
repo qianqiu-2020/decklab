@@ -6,6 +6,22 @@ interface FlashImageInputView {
   artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
   modeLocked: boolean; allWriteModes: boolean;
 }
+type FlashImageMode = 'full' | 'partitions';
+type FlashImageStoreOpen = ReturnType<typeof deckLabImageStore.create>['open'];
+interface FlashImageArtifact extends FlashFirmwareArtifact {
+  size?: number; directory_bytes?: number; sha256?: string; state?: string; serial?: string;
+  firmware?: FlashImageArtifact | null; preparation_task?: FlashImagePreparationJob;
+}
+
+// Catalogue entries have a URL. Only a staged image with an ID may enter a write draft.
+const requireFlashImageArtifact = (item: {id?: string; name?: string}): FlashImageArtifact => {
+  if (!item.id || !item.name) {
+    const message = '镜像尚未准备好';
+    throw new Error(window.DeckLabI18n?.translate(message) ?? message);
+  }
+  return {...item, id:item.id, name:item.name};
+};
+
 type FlashImageVerification = 'none' | 'if-supported' | 'required';
 interface FlashImageWriteDefaults {verify: FlashImageVerification; reset_after: boolean}
 
@@ -205,13 +221,14 @@ const deckLabFlashImageInputs = (function (browser: Window) {
       ($('fl-other-sources') as HTMLDetailsElement).open = true;
       urlOpen = true; paintMenu();
     }
-    function applyWrite(verify?: Verify, resetAfter?: boolean) {
+    function applyWrite(verify?: string, resetAfter?: boolean) {
       if (verify !== undefined) ($('fl-verify') as HTMLSelectElement).value = verify;
       if (resetAfter !== undefined) field('fl-reset-after').checked = resetAfter;
     }
     return {show, reset, downloadDraft, restoreDownload, applyWrite, loadWriteDefaults, setArtifacts, showCompatibility,
       get artifactId() { return selected; }, showConfirmation:(visible: boolean) => { confirmation.hidden = !visible; },
-      mode:() => modeField().value,
+      // A missing or old field value must not widen the draft to whole-package writing.
+      mode:(): FlashImageMode => modeField().value === 'full' ? 'full' : 'partitions',
       setMode(value: string) { modeField().value = value; },
       setWriteModes(permitted: readonly string[], value: string) { permittedModes = permitted; paintMode(value); },
       focusMode:() => modeField().focus()};

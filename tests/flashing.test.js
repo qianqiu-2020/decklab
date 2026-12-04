@@ -1301,6 +1301,16 @@ test('partition file picker excludes packages and binds only its requested row',
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('an image catalogue entry without a cached ID cannot replace a flash draft', async () => {
+  const h = harness(); await open(h);
+  const source = {id:'staged-package', name:'Debian-K3.tar.gz', size:1024};
+  h.get('fl-store').click(); h.chooseImage(source);
+  h.get('fl-store').click();
+  assert.throws(() => h.chooseImage({name:'Bianbu-K3.tar.gz', url:'https://images.example.test/Bianbu-K3.tar.gz'}), /镜像尚未准备好/);
+  assert.equal(h.get('fl-artifact').value, source.id);
+  assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
+});
+
 test('a raw file is not automatically duplicated into multiple selected partitions', async () => {
   const h=harness();await open(h);const rows=partitionRows(h);
   rows.forEach(row=>checkPartition(row));

@@ -18,7 +18,7 @@ const deckLabFlashWorkspaceControls = (function (browser: Window) {
     reset_after_supported?: boolean; image_preparation_supported?: boolean;
     verification?: {required?: boolean}; storages?: {verify?: boolean}[];
   }
-  interface Artifact extends FlashImageDeleteArtifact {directory_bytes?: number}
+  type Artifact = FlashImageArtifact;
   interface Preparation extends FlashFirmwareJob {
     result?: {preparation?: {chip_families?: string[]; catalogue?: PartitionTable[]; ec?: {version_text: string}}};
   }
@@ -32,7 +32,7 @@ const deckLabFlashWorkspaceControls = (function (browser: Window) {
     view(): State;
     byId(id: string): HTMLElement;
     hasTarget(): boolean;
-    format(bytes: number): string;
+    format(bytes?: number): string;
     fastDisk(): string;
     streamDiskSupported(disk: string): boolean;
     streamSource: {show(view: FlashStreamSourceView): {system: boolean; ready: boolean}};

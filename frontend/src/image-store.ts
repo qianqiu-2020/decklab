@@ -43,6 +43,7 @@ const deckLabImageStore = (function (browser: Window) {
     firmwareOnly?: boolean;
     ramBoot?: boolean;
     excludeId?: string;
+    serial?: string;
     streamURL?: (url: string) => boolean;
     streamFirmware?: boolean;
     fromStream?: boolean;

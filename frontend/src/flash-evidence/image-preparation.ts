@@ -1,14 +1,16 @@
 /* Present the preparation task shared by every board using this image. */
+interface FlashImagePreparationJob extends FlashFirmwareJob {
+  cancel_requested?: boolean;
+  progress?: {phase?: string; done?: number; total?: number};
+  flash?: {preview_progress?: FlashStageProgress; recovery_required?: boolean; attempt_id?: string};
+  result?: {preparation?: FlashCataloguePreparation};
+}
+
 const deckLabFlashImagePreparation = (function (browser: Window) {
   'use strict';
   const {h, Fragment, Component, render} = browser.preact;
   const tr = (text: string) => browser.DeckLabI18n?.translate(text) ?? text;
-  interface Job {
-    id?: string; state: string; error?: string; cancel_requested?: boolean;
-    progress?: {phase?: string; done?: number; total?: number};
-    flash?: {preview_progress?: FlashStageProgress; recovery_required?: boolean; attempt_id?: string};
-    result?: {preparation?: {layout_version?: number; catalogue?: {format: string}[]}};
-  }
+  type Job = FlashImagePreparationJob;
   interface View {artifactId: string; job: Job; directory: boolean; cancelling: boolean}
   interface Presentation {
     byId(id: string): HTMLElement;
@@ -23,7 +25,7 @@ const deckLabFlashImagePreparation = (function (browser: Window) {
   const active = (job?: Job | null) => job?.state === 'queued' || job?.state === 'running';
   const recoveryKey = ({artifactId, job}: View) => JSON.stringify([artifactId, job.id, job.flash?.attempt_id]);
 
-  interface Image {id: string; name: string}
+  type Image = FlashImageArtifact;
   interface PreparationOptions {
     request<T extends object>(url: string, payload?: object): Promise<T>;
     watch(job: Job, scope: {key: string}, report: (job: Job) => void): Promise<object | null>;

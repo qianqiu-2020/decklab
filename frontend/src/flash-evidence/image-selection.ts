@@ -2,11 +2,9 @@
 const deckLabFlashImageSelection = (function (browser: Window) {
   'use strict';
 
-  type Mode = 'full' | 'partitions';
-  interface Preparation extends FlashFirmwareJob {
-    result?: {preparation?: {catalogue?: FlashFirmwareTable[]}};
-  }
-  interface Artifact extends FlashFirmwareArtifact {firmware?: Artifact | null; preparation_task?: Preparation}
+  type Mode = FlashImageMode;
+  type Preparation = FlashImagePreparationJob;
+  type Artifact = FlashImageArtifact;
   interface SavedImage {
     id?: string; mode?: Mode; firmware?: string; loader_source?: string;
     write_options?: {verify?: string; reset_after?: boolean};

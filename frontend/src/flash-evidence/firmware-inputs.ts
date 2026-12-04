@@ -1,27 +1,26 @@
 /* Companion firmware, temporary loader and embedded controller choices for a flash plan. */
 interface FlashFirmwareInputView {
-  flow: FlashWorkspaceFlow; mode: 'full' | 'partitions'; primary?: FlashFirmwareArtifact; packaged: boolean; norOnly: boolean; k1NorUnavailable: boolean;
+  flow: FlashWorkspaceFlow; mode: FlashImageMode; primary?: FlashImageArtifact; packaged: boolean; norOnly: boolean; k1NorUnavailable: boolean;
   loaderSources: string[]; active: boolean; selecting: boolean; pending: boolean;
   workspace: boolean; observing: boolean; pickingImage: boolean; retryLocked: boolean;
   companionNor: boolean; preparation?: FlashFirmwareJob; cancelling: boolean; ecSource?: string; ec?: {version_text: string};
 }
 interface FlashFirmwareArtifact {id: string; name: string}
 interface FlashFirmwareJob {id?: string; state: string; error?: string}
-interface FlashFirmwareTable {name: string; format: string; partitions?: {name: string; payload?: string; available?: boolean}[]}
 
 const deckLabFlashFirmwareInputs = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
-  type Mode = 'full' | 'partitions';
-  type Artifact = FlashFirmwareArtifact;
+  type Mode = FlashImageMode;
+  type Artifact = FlashImageArtifact;
   type Job = FlashFirmwareJob;
   interface PickScope {primary: string; serial: string; current(): boolean}
   type Choose = (artifact: Artifact) => void;
   interface Options {
     byId(id: string): HTMLElement;
     scope(): PickScope;
-    store?(choose: Choose, filter: {firmwareOnly: true; excludeId: string; serial: string}): void;
+    store?: FlashImageStoreOpen;
     upload(input: HTMLInputElement, choose: Choose): void;
     accept(artifact: Artifact): void;
     select(artifact?: Artifact): void;
@@ -70,7 +69,8 @@ const deckLabFlashFirmwareInputs = (function (browser: Window) {
     }
     function pickStore() {
       const {scope, accept} = startPick();
-      options.store?.(accept, {firmwareOnly:true, excludeId:scope.primary, serial:scope.serial});
+      options.store?.(item => { accept(requireFlashImageArtifact(item)); },
+        {firmwareOnly:true, excludeId:scope.primary, serial:scope.serial});
     }
     function available(value: string) {
       return !value || (value.startsWith('table:') ? tables.includes(value.slice(6)) : packages.some(item => item.id === value));
