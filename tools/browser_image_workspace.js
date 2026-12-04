@@ -7,12 +7,15 @@ const workspaceOnly=process.argv.includes('--workspace-only');
 const profile=fs.mkdtempSync(path.join(os.tmpdir(),'decklab-directory-ui-')),html=fs.readFileSync(path.join(root,'index.html'),'utf8');
 const dialogs=html.slice(html.indexOf('<dialog id="image-store-dialog"'),html.indexOf('<dialog id="probe-settings-dialog"'));
 const target={target_id:'fixture-board',target_generation:'fixture-bootrom',serial:'SIMULATED',label:'模拟板卡'};
+const nativeTarget={...target,target_id:'fixture-native-board',target_generation:'fixture-native-loader',mode:'loader',present:true};
 const osImage={id:'os-fixture',name:'Debian-13-GNOME-K3-v1.0rc1-202611180100.tar.gz',kind:'package',url:'https://images.example/os.tar.gz',size:4000000000,sha256:'a'.repeat(64),state:'ready'};
 const firmware={id:'fw-fixture',name:'Debian-13-Firmware-K3-v1.0rc1-202611180055.tar.gz',kind:'package',url:'https://images.example/fw.tar.gz',size:3000000,sha256:'b'.repeat(64),state:'ready'};
 const directory={id:'directory-fixture',name:'Debian-custom.directory',size:2000,directory_bytes:12000000000,sha256:'c'.repeat(64),state:'ready'};
 const controllerArchive={id:'archive-fixture',name:'Debian-local.tar.gz',size:3000,sha256:'e'.repeat(64),state:'ready'};
 const requests=[],downloads=[],edits=[],previews=[],errors=[],shortcutTasks=[];let staged=Buffer.alloc(0), scopedTargetOffline=false, shortcutTest=false;
 let delayNextWorkspaceRead=false, releaseWorkspaceRead;
+let nativeShortcut=false, nativeControl, releaseNativeCapabilities;
+const nativeLookups=[];
 let cancelCount=0, cancelPhase='running', releaseCancel;
 const importTask=()=>({id:'cancel-fixture-import',kind:'image-import',state:cancelPhase,
   error:cancelPhase==='cancelled'?'模拟镜像导入已取消':'',progress:{phase:'importing-image',done:512,total:1024}});
@@ -25,6 +28,13 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
   shortcutTasks.push(p.kind);
   if(p.kind==='hardware-enter-download'){
    assert.equal(p.serial,target.serial);assert.equal(p.connection_id,'fixture-uart');assert.equal(p.wiring_revision,'simulated-wiring');
+   if(nativeShortcut){
+    assert.equal(p.actor,'web');assert.equal(p.resolve_flash_target,true);assert.equal(p.client_id,'fixture-console-client');
+    assert.equal(nativeControl,undefined,'the client must recover the original control request');
+    nativeControl={id:'native-control',kind:p.kind,actor:p.actor,request_id:p.request_id,state:'completed',
+      targets:[{serial:p.serial,connection_id:p.connection_id}],result:{flash_target:nativeTarget}};
+    return json({task:nativeControl});
+   }
    scopedTargetOffline=false;return json({task:{id:'shortcut-control',state:'completed'}});
   }
   assert.equal(p.kind,'nor-backup');assert.equal(p.target_id,target.target_id);assert.equal(p.read_system,true);
@@ -92,15 +102,28 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
     var $=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";
     var workspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});
     ${workspaceOnly?'':`var store=DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt});
-    window.ui=DeckLabFlashing.create({byId:$,fetch:fetch,formatBytes:fmt,openImageStore:(choose,picker)=>store.open(choose,picker),
+    window.ui=DeckLabFlashing.create({byId:$,fetch:fetch,formatBytes:fmt,clientId:'fixture-console-client',openImageStore:(choose,picker)=>store.open(choose,picker),
       openImageWorkspace:(artifact,choose,settings)=>workspace.open(artifact,choose,settings)});ui.open();`}
    </script></body></html>`);
  }
  if(url.pathname==='/api/flash-discover')return json({targets:scopedTargetOffline?[]:[target]});
- if(url.pathname==='/api/flash-capabilities')return json({supported:false});
+ if(url.pathname==='/api/flash-capabilities'){
+  if(!nativeShortcut)return json({supported:false});
+  if(!url.searchParams.has('target_id'))return json({supported:false,controlled_download_supported:true,board_serial:target.serial});
+  if(url.searchParams.get('target_id')!==nativeTarget.target_id || url.searchParams.get('target_generation')!==nativeTarget.target_generation
+      || url.searchParams.get('serial')!==nativeTarget.serial){
+   errors.push('unexpected cached USB scope: '+url.search);res.statusCode=409;return json({error:'invalid native target scope'});
+  }
+  const capabilities={...nativeTarget,supported:true,board_serial:target.serial,chip:'k3',binding_revision:1,
+    nor_workspace_supported:true,storage_inventory_supported:true,modes:['full','partitions'],artifacts:[]};
+  if(!nativeLookups.length){releaseNativeCapabilities=()=>json({capabilities});nativeLookups.push('held');return;}
+  nativeLookups.push('restored');return json({capabilities});
+ }
  if(url.pathname==='/api/hardware')return json({actions:['enter-download'],wiring:{revision:'simulated-wiring'}});
  if(url.pathname==='/api/tasks')return json({tasks:[]});
  if(url.pathname==='/api/task'&&url.searchParams.get('id')==='cancel-fixture-import')return json({task:importTask()});
+ if(url.pathname==='/api/task'&&nativeControl&&url.searchParams.get('request_id')===nativeControl.request_id
+     &&url.searchParams.get('serial')===target.serial)return json({task:nativeControl});
  if(url.pathname==='/api/flash-events')return json({events:[],next_after:0});
  if(url.pathname==='/api/image-catalog')return json({entries:[osImage,firmware],sources:[{id:'public'}]});
  if(url.pathname==='/vendor/preact/preact.umd.js'||/^\/(?:static|vendor\/ace)\/[a-z_-]+\.(js|css)$/.test(url.pathname)){res.setHeader('Content-Type',url.pathname.endsWith('.css')?'text/css':'application/javascript');return res.end(fs.readFileSync(path.join(root,url.pathname)));}
@@ -277,5 +300,39 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await wait('$("flash-dialog").dataset.entry === "home" && !$("fl-target-picker").hidden');
  assert.equal(await evaluate('!!($("fl-image-section").compareDocumentPosition($("fl-connect")) & Node.DOCUMENT_POSITION_FOLLOWING)'),true);
  assert.equal(requests.filter(request => request === 'POST /api/task-start').length,2);
- assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,automatic_optional_firmware_association:true,paired_downloads:downloads.length,copy_host_path:true,edit_partition_table:true,stale_workspace_read_ignored:true,replace_partition_file:true,control_host_directory_selection:true,control_host_archive_selection:true,combined_preview:true,fast_flash_store_url:true,device_first_layout:true,home_image_first_layout:true,download_shortcut_tasks:shortcutTasks,no_write_submitted:true,mobile_fits:true},null,2));console.log('Controller image workspaces, guarded editor reads, firmware pairing and independent download shortcut passed');
-})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(releaseWorkspaceRead)releaseWorkspaceRead();if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
+
+ nativeShortcut=true;scopedTargetOffline=true;
+ const nativeBoard={key:'fixture-console',serial:target.serial,label:'模拟开发板',chip:'k3',connection_id:'fixture-uart'};
+ const savedRequest='sessionStorage.getItem("decklab-controlled-download:SIMULATED")';
+ const count=prefix=>requests.filter(request=>request.startsWith(prefix)).length;
+ const probes=count('POST /api/flash-target'), previewsBefore=count('POST /api/flash-plan');
+ await evaluate('$("fl-close").click(); ui.open('+JSON.stringify(nativeBoard)+',null,false,"normal")');
+ await wait('!$("fl-prepare-board").disabled && $("fl-prepare-board").textContent.includes("进入下载模式")');
+ await evaluate('$("fl-prepare-board").click()');
+ await wait('$("fl-reenter-dialog").open');
+ assert.equal(count('POST /api/task-start'),2,'the original owner has to confirm this control request');
+ await evaluate('$("fl-reenter-submit").click();$("fl-reenter-submit").click()');
+ for(let n=0;n<100&&!releaseNativeCapabilities;n++)await delay(20);
+ assert.ok(releaseNativeCapabilities,'cached USB validation is pending');
+ assert.equal(JSON.parse(await evaluate(savedRequest)).request_id,nativeControl.request_id);
+ await evaluate('$("fl-close").click()');
+ releaseNativeCapabilities();releaseNativeCapabilities=null;
+ await wait('performance.getEntriesByType("resource").some(entry=>entry.name.includes("target_generation=fixture-native-loader"))');
+ assert.ok(await evaluate(savedRequest),'closing the page keeps the original control request');
+ assert.equal(count('POST /api/flash-target'),probes);
+ await evaluate('window.beforeControlReload=true');
+ await rpc('Page.reload',{ignoreCache:true});
+ await wait('!window.beforeControlReload && !!window.ui');
+ await evaluate('ui.open('+JSON.stringify({...nativeBoard,connection_id:'fixture-uart-after-reload'})+',null,false,"normal")');
+ await wait('$("fl-status").textContent.includes("已进入下载模式")');
+ assert.deepEqual(nativeLookups,['held','restored']);
+ assert.equal(count('GET /api/task?request_id='+nativeControl.request_id+'&serial='+target.serial),1);
+ assert.equal(await evaluate(savedRequest),null);
+ assert.equal(count('POST /api/task-start'),3,'recover without resubmitting the board control or a disk task');
+ assert.equal(count('POST /api/flash-target'),probes);
+ assert.equal(count('POST /api/flash-plan'),previewsBefore);
+ assert.equal(count('POST /api/flash-stream'),0);
+ await shot('controlled-download-recovered');
+
+ assert.deepEqual(errors,[]);fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({simulated:true,hardware_access:false,automatic_optional_firmware_association:true,paired_downloads:downloads.length,copy_host_path:true,edit_partition_table:true,stale_workspace_read_ignored:true,replace_partition_file:true,control_host_directory_selection:true,control_host_archive_selection:true,combined_preview:true,fast_flash_store_url:true,device_first_layout:true,home_image_first_layout:true,download_shortcut_tasks:shortcutTasks,native_request_recovered:nativeControl.request_id,native_cached_usb_reads:nativeLookups,no_write_submitted:true,mobile_fits:true},null,2));console.log('Image workspaces, legacy download shortcut and original native control recovery passed');
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(releaseWorkspaceRead)releaseWorkspaceRead();if(releaseNativeCapabilities)releaseNativeCapabilities();if(ws)ws.close();await stopBrowser(chrome);server.close();await fs.promises.rm(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});});
