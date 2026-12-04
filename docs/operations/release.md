@@ -27,10 +27,10 @@ git push github v1.19.0
 Linux 构建工作流也生成 amd64 的 Linux 和 Windows 独立板控驱动包。从审查通过的同一公共提交运行 `python3 tools/build_modbus_driver.py --output dist` 可重建 Modbus 附件。使用 `--driver esphome-board-driver` 可构建 ESPHome 板控附件。两个渠道共用已验收的压缩包，把它们与各自的发布摘要一并交付。公开草稿校验检查驱动附件的摘要、可执行文件架构、示例清单和许可证文件。
 
 ```sh
-python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require-go-terminal
+python3 tools/verify_release.py /path/to/draft-assets --version 1.19.0 --require-go-terminal --require-web-components
 ```
 
-随版本交付独立 Web 组件时，为 Linux 工作流指定兼容基线版本及已核对的安装包 SHA-256。草稿保留组件 ZIP 和绑定元数据，校验器会核对 ZIP 内的文件与本次源码、目标工位版本及采集器和 Agent 的构建指纹。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)完成安装和回滚验收。
+Linux 和 Windows 流水线各从本次轻量工位安装包生成独立 Web ZIP 和兼容元数据。草稿要求两平台的两份附件齐全，校验器核对源码、发行渠道、工位版本、采集器与 Agent 指纹。若要给更早的 Ubuntu 工位单独交付网页，可手动运行 Linux 工作流，提供该工位版本和审核过的安装包 SHA-256，从 `decklab-ubuntu-web-earlier-station` 取得组件。正式交付前，按[独立网页更新流程](install-linux.md#独立更新网页资源与服务)验收安装和回滚。
 
 随版本交付 Ubuntu 22.04 amd64 离线安装介质时，在对应渠道的版本目录一并交付离线清单、APT 依赖归档和安装脚本。GitHub 发布将摘要写入 `SHA256SUMS.txt`，Nexus 发布将摘要写入渠道的组件记录。清单引用该渠道已经验收的同版工位包、桌面包、Hermes 镜像和可选的内部 TitanX 包。每个渠道分别校验实际附件，在断网环境验收安装、Docker Engine 和 Hermes 导入。从正式渠道回读离线附件及清单引用的文件，逐项核对名称、大小和 SHA-256。联网新工位仍可使用对应渠道的轻量工位包和更新入口。[离线构建与校验](../development/complete-build.md#ubuntu-2204-离线安装介质)
 
@@ -62,7 +62,8 @@ python3 tools/check_release_editions.py --version "$VERSION" \
   --public-source "$PUBLIC_SOURCE" --public-commit "$CORE_COMMIT" \
   --community "$COMMUNITY_DIST" --internal "$INTERNAL_DIST" \
   --internal-build-record "$INTERNAL_INPUTS" \
-  --require-modbus-driver --require-esphome-board-driver --require-go-terminal > paired-release.json
+  --require-modbus-driver --require-esphome-board-driver --require-go-terminal \
+  --require-web-components > paired-release.json
 ```
 
 该命令从公共提交直接读取源码，逐文件对照两渠道完整包、工位包内的 Linux 应用和浏览器文件。Windows 安装回执保存安装器摘要和逐文件摘要。Python 摘要来自安装后的源档案及其逐模块 PYZ 核验，浏览器摘要来自安装目录的实测文件。核对报告列出公共提交期望的逐文件摘要和两个平台各完整包、工位包的实际摘要。Linux 的逐文件证据来自解包校验后的 Debian 载荷。桌面组件和中心包沿用各自的发行验收。原生组件、驱动、组织配置及更新地址沿用所属渠道的构建输入与发行验收。代码有差异或关键回执缺失时，命令以非零状态退出并报告差异。本地记录说明候选包与公共提交的对应关系；各渠道发布后的版本和附件仍须从 GitHub Release 和 Nexus 版本清单分别回读。

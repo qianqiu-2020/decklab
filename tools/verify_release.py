@@ -17,7 +17,7 @@ from decklab_core.legacy_components import FILENAME as LEGACY_COMPONENTS_FILE, r
 from decklab_core.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from decklab_core.updates import MAX_PACKAGE, component_name, packaged_update_channel, version_key
 from decklab_core.web_assets import (MAX_BYTES as MAX_WEB_BYTES, MAX_DESCRIPTOR, WEB_ENTRY, archive_manifest,
-                                     release_binding, validate_manifest)
+                                     compatibility, release_binding, validate_manifest)
 from tools.build_deb import TITANX_UNITS
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.collect_linux_mcp_notices import verify as verify_linux_notices
@@ -287,7 +287,7 @@ def check_linux_go_payload(root, packages):
 
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
                            terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY,
-                           hermes_inputs=None):
+                           hermes_inputs=None, web_compatibility=None):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -295,6 +295,8 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         subprocess.run(['dpkg-deb', '--extract', str(package), str(root)], check=True)
         installation = inspect_complete_install(root, 'linux-amd64', profile=profile)
         code = root / 'usr/lib/decklab'
+        if web_compatibility is not None:
+            web_compatibility.update(compatibility(code))
         if hermes_inputs is not None:
             worker_inputs = {'Dockerfile': code / 'packaging/device-agent.Dockerfile',
                              'tools/device_agent_worker.py': code / 'tools/device_agent_worker.py'}
@@ -454,7 +456,7 @@ def inspect_center(path, version):
     return item
 
 
-def inspect_web_assets(path, version, edition, platform='linux'):
+def inspect_web_assets(path, version, edition, platform='linux', *, station=None):
     from decklab_core.control_server import ControlHandler
 
     required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
@@ -466,13 +468,17 @@ def inspect_web_assets(path, version, edition, platform='linux'):
         if not isinstance(manifest, dict) or manifest.get('version') != version:
             raise ValueError('Web component does not match the release version')
         base = {name: manifest.get(name) for name in ('station_version', 'collector_build_id', 'agent_build_id')}
-        validate_manifest(manifest, required, dict(base, edition=edition), platform)
+        validate_manifest(manifest, required, station if station is not None else dict(base, edition=edition), platform)
+        if station is not None and WEB_ENTRY not in manifest['files']:
+            raise ValueError('The required independent Web component must carry Web service code')
         for name, digest in manifest['files'].items():
             with bundle.open(name) as payload, (ROOT / name).open('rb') as reviewed:
                 archived, source = fingerprint(payload), fingerprint(reviewed)
             if archived != source or archived['sha256'] != digest:
                 raise ValueError('Web component asset differs from the release checkout: ' + name)
     metadata = path.with_suffix('.json')
+    if station is not None and (not metadata.is_file() or metadata.is_symlink()):
+        raise ValueError('Missing compatibility metadata for the independent Web component')
     if metadata.is_file():
         expected = release_binding(version, manifest, item, runtime=WEB_ENTRY in manifest['files'], platform=platform)
         with metadata.open('rb') as source:
@@ -503,7 +509,7 @@ def check_windows_sdk(archive, station_manifest, complete_manifest):
 def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, station_sources=None,
                        native_sources=None, windows_sdk_manifest=None, terminal_sources=None,
                        windows_terminal_manifest=None, terminal_manifests=None, windows_terminal_files=None,
-                       station_registry=PACKAGE_STATION_REGISTRY):
+                       station_registry=PACKAGE_STATION_REGISTRY, require_web_components=False):
     components = {}
     for platform, directory in (('linux', linux_dir), ('windows', windows_dir)):
         if directory is None:
@@ -513,10 +519,12 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         if not station.is_file() or not desktop.is_file():
             raise ValueError('A station installer and matching desktop component are required for ' + platform)
         files = {platform + '-station': release_file(station), platform + '-desktop': release_file(desktop)}
+        web_compatibility = {} if require_web_components else None
         if platform == 'linux':
             result = inspect_linux_packages(station, version, edition, desktop, collect_sources=station_sources is not None,
                                             native_sources=native_sources, terminal_sources=terminal_sources,
-                                            terminal_manifests=terminal_manifests, station_registry=station_registry)
+                                            terminal_manifests=terminal_manifests, station_registry=station_registry,
+                                            web_compatibility=web_compatibility)
             if station_sources is not None:
                 station_sources.update(result)
         else:
@@ -524,6 +532,12 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
                                            files['windows-station']['sha256'], edition, terminal_sources=terminal_sources,
                                            windows_terminal_manifest=windows_terminal_manifest,
                                            station_registry=station_registry)
+            if web_compatibility is not None:
+                host_digest = report.get('web_host_sha256')
+                if not isinstance(host_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', host_digest):
+                    raise ValueError('Windows station install receipt lacks the verified Web host digest')
+                web_compatibility.update(station_version=version, edition=edition,
+                                         collector_build_id=host_digest, agent_build_id=host_digest)
             if (windows_terminal_files is not None
                     and report.get('terminal_worker', {}).get('files') != windows_terminal_files):
                 raise ValueError('Windows complete and station packages use different terminal worker files')
@@ -560,8 +574,8 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
         web_kind = platform + '-web-assets'
         web_assets = Path(directory) / component_name(web_kind, version)
         web_metadata = web_assets.with_suffix('.json')
-        if web_assets.is_file():
-            files[web_kind] = inspect_web_assets(web_assets, version, edition, platform)
+        if require_web_components or web_assets.is_file():
+            files[web_kind] = inspect_web_assets(web_assets, version, edition, platform, station=web_compatibility)
         if web_metadata.is_file():
             if web_kind not in files:
                 raise ValueError('Web component metadata needs its matching archive')
@@ -571,7 +585,7 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
 
 
 def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
-                    *, require_esphome_board_driver=False, terminal_sources=None,
+                    *, require_esphome_board_driver=False, require_web_components=False, terminal_sources=None,
                     windows_terminal_manifest=None, terminal_manifests=None):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
@@ -609,9 +623,9 @@ def inspect_release(directory, version, require_components=False, require_center
             names.append(STATION_RECEIPT)
         for role in ('web-assets', 'web-assets-metadata'):
             web_asset = component_name(platform + '-' + role, version)
-            if (directory / web_asset).is_file():
+            if require_web_components or (directory / web_asset).is_file():
                 names.append(web_asset)
-        if require_components or any((directory / name).exists() for name in names):
+        if require_components or require_web_components or any((directory / name).exists() for name in names):
             component_dirs[platform + '_dir'] = directory
             extra_files.extend(names)
     checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases, *extra_files))
@@ -639,7 +653,8 @@ def inspect_release(directory, version, require_components=False, require_center
                            terminal_manifests=terminal_manifests)
     inspect_components(version, 'community', **component_dirs, windows_sdk_manifest=report.get(WINDOWS_DESKTOP_SDK),
                        terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
-                       terminal_manifests=terminal_manifests, windows_terminal_files=(
+                       terminal_manifests=terminal_manifests, require_web_components=require_web_components,
+                       windows_terminal_files=(
                            report['terminal_worker']['files'] if terminal_sources is not None else None))
     if (terminal_sources is not None and 'linux_dir' in component_dirs
             and terminal_manifests['complete']['sha256'] != terminal_manifests['station']['sha256']):
@@ -667,6 +682,8 @@ def main():
     parser.add_argument('--wsl-sha256', help='approved WSL x64 MSI SHA-256 for a Windows offline kit')
     parser.add_argument('--require-components', action='store_true', help='require both station and desktop packages on both platforms')
     parser.add_argument('--require-center', action='store_true', help='require the independent resource center zipapp')
+    parser.add_argument('--require-web-components', action='store_true',
+                        help='require matching Linux and Windows independent Web archives and compatibility metadata')
     parser.add_argument('--require-modbus-driver', action='store_true',
                         help='require independently installable Modbus drivers for both platforms')
     parser.add_argument('--require-esphome-board-driver', action='store_true',
@@ -691,6 +708,8 @@ def main():
     require_driver = args.require_modbus_driver or args.require_esphome_board_driver
     if require_driver and (args.hermes_image or args.ubuntu_offline or args.windows_offline or args.linux_package):
         parser.error('independent driver requirements apply to the release directory')
+    if args.require_web_components and (args.hermes_image or args.ubuntu_offline or args.windows_offline or args.linux_package):
+        parser.error('independent Web component requirements apply to the release directory')
     try:
         if args.hermes_image:
             if (args.desktop_component or args.edition != 'community' or args.require_go_terminal
@@ -727,7 +746,7 @@ def main():
             parser.error('choose --linux-package for edition or component checks')
         result = inspect_release(args.directory, args.version, args.require_components, args.require_center,
                                  args.require_modbus_driver, require_esphome_board_driver=args.require_esphome_board_driver,
-                                 terminal_sources=terminal_sources,
+                                 require_web_components=args.require_web_components, terminal_sources=terminal_sources,
                                  windows_terminal_manifest=args.windows_terminal_manifest)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)

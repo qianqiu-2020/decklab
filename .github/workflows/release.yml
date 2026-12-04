@@ -84,10 +84,8 @@ jobs:
                   windows-station-install-verification.json "decklab-center-${version}.pyz"
                   "decklab-modbus-driver-${version}-linux-amd64.tar.gz" "decklab-modbus-driver-${version}-windows-amd64.zip"
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
-          web_assets="decklab-web-assets_${version}_amd64.zip"
-          if [[ -f "$web_assets" ]]; then assets+=("$web_assets"); fi
-          web_metadata="${web_assets%.zip}.json"
-          if [[ -f "$web_metadata" ]]; then assets+=("$web_metadata"); fi
+          assets+=("decklab-web-assets_${version}_amd64.zip" "decklab-web-assets_${version}_amd64.json"
+                   "decklab-${version}-web-windows-amd64.zip" "decklab-${version}-web-windows-amd64.json")
           # Optional, already verified attachments staged by the accepted Linux build.
           offline="decklab-${version}-ubuntu-jammy-amd64"
           if [[ -e "$offline-offline.json" || -e "$offline-install.sh" || -e "$offline-apt.tar.gz" ]]; then
@@ -100,5 +98,5 @@ jobs:
           sha256sum "$linux" > linux-SHA256SUMS.txt
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --require-components --require-center \
-            --require-modbus-driver --require-esphome-board-driver --require-go-terminal
+            --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-web-components
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --notes-file ../release-notes.md --title "DeckLab $GITHUB_REF_NAME" "${assets[@]}" "$windows.sha256" SHA256SUMS.txt linux-SHA256SUMS.txt

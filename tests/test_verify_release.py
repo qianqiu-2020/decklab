@@ -124,6 +124,35 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.write_checksums('SHA256SUMS.txt', self.artifacts)
         self.write_checksums('linux-SHA256SUMS.txt', [self.deb])
 
+    def test_independent_web_archive_must_match_the_installed_station(self):
+        from decklab_core.control_server import ControlHandler
+        from decklab_core.web_assets import compatibility
+        from tools.build_web_assets import build
+        from tools.verify_release import inspect_web_assets
+
+        version = '1.19.117'
+        base = self.root / 'station'
+        base.mkdir()
+        for name, value in {'installation.json': json.dumps({'version': version}),
+                            'release-edition.txt': 'community', '.collector-build-id': '1' * 64,
+                            '.agent-build-id': '2' * 64}.items():
+            (base / name).write_text(value, encoding='ascii')
+        archive = self.root / 'web.zip'
+        metadata = archive.with_suffix('.json')
+        required = {'index.html'} | {route[1:] for route in ControlHandler.allowed_static}
+        station = compatibility(base)
+        build(ROOT, base, version, archive, required, include_runtime=True, metadata_output=metadata)
+        self.assertEqual(inspect_web_assets(archive, version, 'community', station=station)['name'], archive.name)
+        for changed in (dict(station, collector_build_id='3' * 64), dict(station, station_version='1.19.116')):
+            with self.subTest(base=changed), self.assertRaisesRegex(ValueError, '不兼容'):
+                inspect_web_assets(archive, version, 'community', station=changed)
+        metadata.unlink()
+        with self.assertRaisesRegex(ValueError, 'compatibility metadata'):
+            inspect_web_assets(archive, version, 'community', station=station)
+        build(ROOT, base, version, archive, required, metadata_output=metadata)
+        with self.assertRaisesRegex(ValueError, 'Web service code'):
+            inspect_web_assets(archive, version, 'community', station=station)
+
     def test_aliases_must_match_and_installer_receipt_is_bound_to_exact_file(self):
         self.fixture()
         (self.root / 'decklab_latest_amd64.deb').write_bytes(b'different deb')
@@ -154,6 +183,22 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.write_checksums('SHA256SUMS.txt', artifacts)
         with patch('tools.verify_release.inspect_components'), patch('tools.verify_release.inspect_linux_packages'):
             inspect_release(self.root, '1.19.0', require_components=True)
+
+        web_assets = ['decklab-web-assets_1.19.0_amd64.zip', 'decklab-web-assets_1.19.0_amd64.json',
+                      'decklab-1.19.0-web-windows-amd64.zip', 'decklab-1.19.0-web-windows-amd64.json']
+        for name in web_assets:
+            (self.root / name).write_bytes(b'web fixture')
+        with patch('tools.verify_release.inspect_components') as components, patch('tools.verify_release.inspect_linux_packages'):
+            for missing in web_assets:
+                with self.subTest(missing=missing):
+                    self.write_checksums('SHA256SUMS.txt', [*artifacts, *(name for name in web_assets if name != missing)])
+                    with self.assertRaisesRegex(ValueError, 'checksum file set mismatch'):
+                        inspect_release(self.root, '1.19.0', require_web_components=True)
+            self.write_checksums('SHA256SUMS.txt', [*artifacts, *web_assets])
+            inspect_release(self.root, '1.19.0', require_web_components=True)
+            self.assertTrue(components.call_args.kwargs['require_web_components'])
+        for name in web_assets:
+            (self.root / name).unlink()
 
         for alias, full in zip(station_aliases, (self.deb, self.setup)):
             with self.subTest(alias=alias):
@@ -324,12 +369,12 @@ class ReleaseVerificationTests(unittest.TestCase):
         manifest = self.root / 'windows-source.json'
         with patch('tools.verify_release.terminal_source_digests', return_value=sources), patch('builtins.print'):
             with patch('sys.argv', [*common, '--windows-terminal-manifest', str(manifest),
-                                    '--require-esphome-board-driver']), \
+                                    '--require-esphome-board-driver', '--require-web-components']), \
                     patch('tools.verify_release.inspect_release', return_value={'version': '1.19.117',
                           'bundle_files': 1, 'distribution_notice_sets': 1}) as release:
                 main()
                 self.assertEqual(release.call_args.kwargs, dict(require_esphome_board_driver=True,
-                                                             terminal_sources=sources,
+                                                             require_web_components=True, terminal_sources=sources,
                                                              windows_terminal_manifest=manifest))
             for extra in ([], ['--desktop-component', str(self.root / 'desktop.deb')]):
                 with self.subTest(args=extra), patch('sys.argv', [*common, '--linux-package', *extra]), \

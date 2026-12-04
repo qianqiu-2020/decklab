@@ -87,6 +87,7 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
               'titanx_worker': bundled_titanx, 'titanx_component': separate_titanx,
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
               'installer_bytes': installer.stat().st_size,
+              'web_host_sha256': manifest['files']['decklab.exe']['sha256'],
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files']), 'distribution_notice_sets': len(notices['distributions'])}
     report['terminal_engine'] = terminal_engine

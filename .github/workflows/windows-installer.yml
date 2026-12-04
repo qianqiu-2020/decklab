@@ -158,7 +158,7 @@ jobs:
           Move-Item -LiteralPath dist/decklab -Destination (Join-Path $env:RUNNER_TEMP 'decklab-tested-complete')
           & powershell -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -LocalFast -ValidateRuntime -DesktopRuntime $env:DECKLAB_REVIEWED_DESKTOP_RUNTIME -ParamikoSource .\packaging\third-party\paramiko-4.0.0\paramiko-4.0.0.tar.gz -TerminalWorker build/terminal-worker-windows
           if ($LASTEXITCODE -ne 0) { throw 'Station installer build failed.' }
-          .\tools\test_windows_installer.ps1 -Station
+          .\tools\test_windows_installer.ps1 -Station -BuildWebComponent
       - name: Match both installed profiles to the SDK and native terminal inputs
         shell: pwsh
         run: |
@@ -178,6 +178,8 @@ jobs:
             dist/decklab-*-windows-x64-setup.exe
             dist/decklab-*-windows-x64-setup.exe.sha256
             dist/decklab-*-desktop-windows-amd64.zip
+            dist/decklab-*-web-windows-amd64.zip
+            dist/decklab-*-web-windows-amd64.json
             dist/windows-install-verification.json
             dist/windows-station-install-verification.json
           compression-level: 0

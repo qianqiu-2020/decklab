@@ -138,7 +138,17 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid" || result=1; done
           for log in build/install-*.log; do cat "$log"; done
           exit "$result"
-      - name: Build an optional Ubuntu Web resource component
+      - name: Build the independent Web component for the packaged station
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'from decklab_core import __version__; print(__version__)')
+          base_dir=$(mktemp -d)
+          trap 'rm -rf "$base_dir"' EXIT
+          dpkg-deb --extract "dist/decklab-station_${version}_amd64.deb" "$base_dir"
+          test -x "$base_dir/usr/bin/decklab-web-update"
+          test -x "$base_dir/usr/bin/decklab-web"
+          python3 tools/build_web_assets.py --installation "$base_dir/usr/lib/decklab" --version "$version" --include-runtime
+      - name: Build an optional Ubuntu Web component for an earlier station
         if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -149,6 +159,7 @@ jobs:
           set -euo pipefail
           [[ "$WEB_BASE_VERSION" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ && "$WEB_BASE_SHA256" =~ ^[a-f0-9]{64}$ ]]
           base_dir=$(mktemp -d)
+          trap 'rm -rf "$base_dir"' EXIT
           installer="decklab-station_${WEB_BASE_VERSION}_amd64.deb"
           gh release download "v$WEB_BASE_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$installer" --dir "$base_dir"
           sha256sum --check <<< "$WEB_BASE_SHA256  $base_dir/$installer"
@@ -160,7 +171,15 @@ jobs:
             test -x "$base_dir/unpacked/usr/bin/decklab-web"
             args+=(--include-runtime)
           fi
-          python3 tools/build_web_assets.py --installation "$base_dir/unpacked/usr/lib/decklab" --version "$version" "${args[@]}"
+          python3 tools/build_web_assets.py --installation "$base_dir/unpacked/usr/lib/decklab" --version "$version" \
+            --output "build/web-earlier-station/decklab-web-assets_${version}_amd64.zip" "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && (inputs.web_base_version != '' || inputs.web_base_sha256 != '' || inputs.web_include_runtime)
+        with:
+          name: decklab-ubuntu-web-earlier-station
+          path: build/web-earlier-station/
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-linux-${{ matrix.arch }}

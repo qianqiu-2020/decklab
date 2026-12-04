@@ -1,8 +1,9 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
-param([switch]$Station)
+param([switch]$Station, [switch]$BuildWebComponent)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
+if ($BuildWebComponent -and -not $Station) { throw 'Build the Web component from the installed station profile.' }
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
 if (Test-Path $key) { throw 'Use a clean test account; an existing decklab installation is registered.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -170,6 +171,11 @@ try {
     $python = Join-Path $root 'build\windows-venv\Scripts\python.exe'
     & $python (Join-Path $root 'tools\verify_windows_install.py') $target $setup $bundle $verification @extra
     if ($LASTEXITCODE -ne 0) { throw 'Installed distribution content verification failed.' }
+    if ($BuildWebComponent) {
+        $archive = Join-Path $root "dist\decklab-$version-web-windows-amd64.zip"
+        & $python (Join-Path $root 'tools\build_web_assets.py') --platform windows --installation $target --version $version --output $archive --include-runtime
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows Web component build failed.' }
+    }
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw 'Uninstall failed.' }
     if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Uninstall removed user data.' }
