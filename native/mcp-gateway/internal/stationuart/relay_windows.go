@@ -18,6 +18,22 @@ type windowsRelay struct {
 }
 
 func OpenRelay(req CaptureRequest, limit time.Duration) (RelayPort, error) {
+	port, err := openWindowsRelay(req, limit)
+	if err != nil {
+		return nil, err
+	}
+	return port, nil
+}
+
+func OpenControlPort(path string, baud int, limit time.Duration) (ControlPort, error) {
+	port, err := openWindowsRelay(controlPortRequest(path, baud), limit)
+	if err != nil {
+		return nil, err
+	}
+	return port, nil
+}
+
+func openWindowsRelay(req CaptureRequest, limit time.Duration) (*windowsRelay, error) {
 	com, err := openCOM(req.Path)
 	if errors.Is(err, ErrCOMUnsupported) {
 		return nil, ErrRelayUnsupported
@@ -60,6 +76,25 @@ func (port *windowsRelay) Exchange(ctx context.Context, frame [8]byte) error {
 		}
 		return count, err
 	}, port.com.Read)
+}
+
+func (port *windowsRelay) Write(ctx context.Context, data []byte) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	return port.com.Write(data)
+}
+
+func (port *windowsRelay) Read(ctx context.Context, data []byte) (int, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		count, err := port.com.Read(data)
+		if count != 0 || err != nil {
+			return count, err
+		}
+	}
 }
 
 func (port *windowsRelay) Close() {

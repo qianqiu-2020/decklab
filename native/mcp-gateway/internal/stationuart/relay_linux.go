@@ -18,6 +18,31 @@ type linuxRelay struct {
 }
 
 func OpenRelay(req CaptureRequest, _ time.Duration) (RelayPort, error) {
+	port, err := openLinuxRelay(req)
+	if err != nil {
+		return nil, err
+	}
+	return port, nil
+}
+
+func OpenControlPort(path string, baud int, _ time.Duration) (ControlPort, error) {
+	req := controlPortRequest(path, baud)
+	identity, valid, err := characterIdentity(path)
+	if err != nil {
+		return nil, err
+	}
+	if !valid {
+		return nil, ErrRelayUnsupported
+	}
+	req.Identity = identity
+	port, err := openLinuxRelay(req)
+	if err != nil {
+		return nil, err
+	}
+	return port, nil
+}
+
+func openLinuxRelay(req CaptureRequest) (*linuxRelay, error) {
 	if _, supported := uartBaud[req.Baud]; !supported {
 		return nil, ErrRelayUnsupported
 	}
@@ -39,19 +64,27 @@ func OpenRelay(req CaptureRequest, _ time.Duration) (RelayPort, error) {
 }
 
 func (port *linuxRelay) Exchange(ctx context.Context, frame [8]byte) error {
+	return exchangeRelay(ctx, frame, func(data []byte) (int, error) {
+		return port.Write(ctx, data)
+	}, func(data []byte) (int, error) {
+		return port.Read(ctx, data)
+	})
+}
+
+func (port *linuxRelay) Write(ctx context.Context, data []byte) (int, error) {
 	var current unix.Stat_t
 	if err := unix.Stat(port.req.Path, &current); err != nil {
-		return err
+		return 0, err
 	}
 	if current.Mode&unix.S_IFMT != unix.S_IFCHR ||
 		port.req.Identity != [3]uint64{uint64(current.Dev), current.Ino, uint64(current.Rdev)} {
-		return errors.New("继电器端口已重新枚举")
+		return 0, errors.New("继电器端口已重新枚举")
 	}
-	return exchangeRelay(ctx, frame, func(data []byte) (int, error) {
-		return relayIO(ctx, port.writer, unix.POLLOUT, unix.Write, data)
-	}, func(data []byte) (int, error) {
-		return relayIO(ctx, port.reader.fd, unix.POLLIN, unix.Read, data)
-	})
+	return relayIO(ctx, port.writer, unix.POLLOUT, unix.Write, data)
+}
+
+func (port *linuxRelay) Read(ctx context.Context, data []byte) (int, error) {
+	return relayIO(ctx, port.reader.fd, unix.POLLIN, unix.Read, data)
 }
 
 func relayIO(ctx context.Context, fd int, event int16, transfer func(int, []byte) (int, error), data []byte) (int, error) {

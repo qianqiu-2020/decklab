@@ -15,7 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func guardedWritePTY(t *testing.T) (int, *Capture, CaptureRequest) {
+func newTestPTY(t *testing.T) (int, CaptureRequest) {
 	t.Helper()
 	master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -38,6 +38,12 @@ func guardedWritePTY(t *testing.T) (int, *Capture, CaptureRequest) {
 		Path: path, Identity: [3]uint64{uint64(stat.Dev), stat.Ino, uint64(stat.Rdev)},
 		Baud: 115200, DataBits: 8, StopBits: 1, Parity: "N", Flow: "none",
 	}
+	return master, req
+}
+
+func guardedWritePTY(t *testing.T) (int, *Capture, CaptureRequest) {
+	t.Helper()
+	master, req := newTestPTY(t)
 	capture, err := OpenCapture(req)
 	if err != nil {
 		t.Fatal(err)

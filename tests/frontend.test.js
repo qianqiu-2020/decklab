@@ -4976,6 +4976,19 @@ test('board control task details show controller confirmation independently from
   assert.match(h.get('diagnostics-body').textContent, /Home Assistant.*Fixture controller \/ 0.*控制器回执已确认.*板卡响应未核对/);
 });
 
+test('external board control details show slot zero and its driver receipt', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices: [{key: 'A', serial: 'SN-A', connection_id: 'current', alive: true}]});
+  await drain(); h.select('A');
+  const task = {id: 'board-reset', kind: 'hardware-reset', actor: 'web', state: 'completed', outcome: 'acknowledged',
+    result: {control: {provider:'external', driver:'esphome-board', slot:0, acknowledged:true,
+      observation:'not-checked', driver_receipt_id:'fixture-receipt'}}};
+  h.take('/api/tasks').resolve({tasks: [task]}); await drain();
+  h.get('d-tasks').children[0].children[1].children.find(child => child.textContent === '任务详情').click();
+  h.take('/api/task').resolve({task}); await drain();
+  assert.match(h.get('diagnostics-body').textContent, /外部程序.*esphome-board \/ 0.*控制器回执已确认 · fixture-receipt.*板卡响应未核对/);
+});
+
 async function rescueDetails(task, options = {}) {
   const h = harness(options);
   h.take('/api/access').resolve({board_recovery_authorized:options.authorized ?? true});

@@ -13,6 +13,17 @@ type RelayPort interface {
 	Close()
 }
 
+// ControlPort is a dedicated, exclusively opened 8N1 serial control link.
+type ControlPort interface {
+	Write(context.Context, []byte) (int, error)
+	Read(context.Context, []byte) (int, error)
+	Close()
+}
+
+func controlPortRequest(path string, baud int) CaptureRequest {
+	return CaptureRequest{Path: path, Baud: baud, DataBits: 8, Parity: "N", StopBits: 1, Flow: "none"}
+}
+
 var ErrRelayUnsupported = errors.New("本机串口组件不支持所选继电器端口")
 
 func exchangeRelay(ctx context.Context, frame [8]byte, write, read func([]byte) (int, error)) error {

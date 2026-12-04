@@ -99,7 +99,7 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 	}
 	switch r.Provider {
 	case "external":
-		if r.Unit != nil || r.Slot == nil || *r.Slot < 1 || *r.Slot > 65536 ||
+		if r.Unit != nil || r.Slot == nil || *r.Slot < 0 || *r.Slot > 65536 ||
 			!controlIdentifier.MatchString(r.Driver) || r.Controller != "" {
 			return result, false
 		}

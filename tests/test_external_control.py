@@ -106,13 +106,13 @@ class ExternalControlTests(unittest.TestCase):
             self.addCleanup(manager.close)
         a = manager.resolve('demo-k1')
         b = manager.resolve('demo-k3')
-        manager.hardware = HardwareBook({'boards': {a.serial: self.route(), b.serial: self.route(2, allow_agent=True)}})
+        manager.hardware = HardwareBook({'boards': {a.serial: self.route(0), b.serial: self.route(2, allow_agent=True)}})
         actions = TaskActions(manager)
-        for device, slot, actor in ((a, 1, 'web'), (b, 2, 'fixture-agent')):
+        for device, slot, actor in ((a, 0, 'web'), (b, 2, 'fixture-agent')):
             self.assertEqual(manager.hardware.available(device.serial, 'web')['providers'], {'reset': 'external'})
             input_args = {'kind': 'hardware-reset', 'serial': device.serial, 'connection_id': device.connection_id,
                           'request_id': 'reset-' + device.serial}
-            if slot == 1:
+            if slot == 0:
                 self.assertEqual(actions.start(input_args, device, 'fixture-agent').status, 403)
                 self.assertEqual(self.requests(), [])
             task_store = manager.tasks.store
@@ -133,7 +133,7 @@ class ExternalControlTests(unittest.TestCase):
             self.assertEqual(task['result']['control']['slot'], slot)
             self.assertEqual(actions.start(input_args, device, actor).payload['task']['id'], task_id)
         self.assertEqual([(item['serial'], item['slot'], item['action']) for item in self.requests()],
-                         [(a.serial, 1, 'reset'), (b.serial, 2, 'reset')])
+                         [(a.serial, 0, 'reset'), (b.serial, 2, 'reset')])
 
     def test_manifest_and_handshake_mismatch_do_not_send_control(self):
         for change in ({'protocol': True}, {'argv': ['relative']}, {'platforms': ['other']}, {'actions': ['flash']}):
@@ -303,6 +303,52 @@ class ExternalControlTests(unittest.TestCase):
                 replay = actions.start(args, board, 'web')
                 self.assertEqual(replay.payload['task']['id'], task_id)
                 self.assertFalse(select.select([master], [], [], .05)[0], 'replay sent another command')
+
+    @unittest.skipUnless(sys.platform.startswith('linux') and os.environ.get('DECKLAB_TEST_ESPHOME_BOARD_DRIVER'),
+                         'set DECKLAB_TEST_ESPHOME_BOARD_DRIVER to the compiled Linux binary')
+    def test_esphome_driver_controls_slot_zero_through_the_shared_task(self):
+        installed = self.directory / 'installed-esphome-driver'
+        shutil.copy2(os.environ['DECKLAB_TEST_ESPHOME_BOARD_DRIVER'], installed)
+        self.configure(id='esphome-board', argv=[str(installed), '--controller', 'relay-test'])
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with patch('decklab_core.device.LOG_ROOT', str(self.directory / 'logs')), \
+             patch('decklab_core.devices.LOG_ROOT', str(self.directory / 'logs')):
+            store = Store(str(self.directory / 'esphome.sqlite3'))
+            self.addCleanup(store.close)
+            manager = DemoManager(store)
+            self.addCleanup(manager.close)
+        board = manager.resolve('demo-k1')
+        manager.hardware = HardwareBook({'boards': {board.serial: self.route(0, port=os.ttyname(slave))}})
+        actions = TaskActions(manager)
+        args = {'kind': 'hardware-reset', 'serial': board.serial, 'connection_id': board.connection_id,
+                'request_id': 'esphome-reset-slot-zero'}
+        response = actions.start(args, board, 'web')
+        self.assertEqual(response.status, 202, response.payload)
+        task_id = response.payload['task']['id']
+
+        for expected, reply in [(b'status', b'b0=0 b1=0 b2=0 b3=0\r\n'), (b'reset 0', b'ok: reset 0\r\n')]:
+            command = bytearray()
+            deadline = time.monotonic() + 3
+            while not command.endswith(b'\n'):
+                self.assertTrue(select.select([master], [], [], max(0, deadline - time.monotonic()))[0])
+                command.extend(os.read(master, 1))
+            self.assertEqual(command.rstrip(b'\r\n'), expected)
+            os.write(master, b'[I][safe_mode:091]: board controller ready\r\n')
+            os.write(master, reply)
+
+        deadline = time.monotonic() + 3
+        task = manager.tasks.store.get(task_id)
+        while task['state'] in ('queued', 'running') and time.monotonic() < deadline:
+            time.sleep(.01)
+            task = manager.tasks.store.get(task_id)
+        self.assertEqual((task['state'], task['outcome']), ('completed', 'acknowledged'), task)
+        self.assertEqual(task['result']['control']['slot'], 0)
+        self.assertEqual(task['result']['control']['driver'], 'esphome-board')
+        self.assertRegex(task['result']['driver_receipt_id'], r'^[a-f0-9]{32}$')
+        self.assertEqual(actions.start(args, board, 'web').payload['task']['id'], task_id)
+        self.assertFalse(select.select([master], [], [], .05)[0], 'replay sent another command')
 
     @unittest.skipUnless(sys.platform.startswith('linux') and importlib.util.find_spec('serial'),
                          'external example needs pyserial and a Linux pseudo-terminal')

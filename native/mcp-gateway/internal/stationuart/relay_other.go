@@ -9,3 +9,7 @@ const RelayAvailable = false
 func OpenRelay(CaptureRequest, time.Duration) (RelayPort, error) {
 	return nil, ErrRelayUnsupported
 }
+
+func OpenControlPort(string, int, time.Duration) (ControlPort, error) {
+	return nil, ErrRelayUnsupported
+}

@@ -89,6 +89,24 @@ func TestNativeControlAcknowledgementReleasesOnlyOriginalHold(t *testing.T) {
 	}
 }
 
+func TestExternalControlReceiptAcceptsExplicitSlotZero(t *testing.T) {
+	for _, tc := range []struct {
+		provider, fields string
+		valid            bool
+	}{
+		{"external", `"driver":"esphome-board","slot":0`, true},
+		{"external", `"driver":"esphome-board","slot":-1`, false},
+		{"external", `"driver":"esphome-board"`, false},
+		{"serial-relay", `"unit":1,"slot":0`, false},
+	} {
+		raw := json.RawMessage(`{"control":{"observation":"not-checked","provider":"` + tc.provider + `",` + tc.fields + `}}`)
+		receipt, ok := readControlResult(raw)
+		if ok != tc.valid || (ok && (receipt.Control.Slot == nil || *receipt.Control.Slot != 0)) {
+			t.Fatalf("unexpected slot receipt validation for %s: %+v (%v)", raw, receipt, ok)
+		}
+	}
+}
+
 func TestNativeControlKeepsInterruptedAndFailedCleanupFenced(t *testing.T) {
 	for _, scenario := range []struct {
 		name, event, state, outcome, hold string

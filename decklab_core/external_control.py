@@ -93,7 +93,7 @@ def external_actions(value):
     controller, slot, port = value.get('controller'), value.get('slot'), value.get('port', '')
     actions, timeout, agent = value.get('actions'), value.get('timeout', 30), value.get('allow_agent', False)
     if (not isinstance(controller, str) or not NAME.fullmatch(controller)
-            or type(slot) is not int or not 1 <= slot <= 65536
+            or type(slot) is not int or not 0 <= slot <= 65536
             or port != '' and (not isinstance(port, str) or len(port) > 512 or any(ord(c) < 32 for c in port)
                                or not (port.startswith('/') or re.fullmatch(r'COM[1-9]\d*', port, re.I)))
             or not _actions(actions, driver.actions)

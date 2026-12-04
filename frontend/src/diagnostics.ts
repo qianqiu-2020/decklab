@@ -109,9 +109,11 @@ const deckLabDiagnostics = (function (global: Window) {
         declared_bytes?: number; cache_reservation_bytes?: number; checksum?: string};
       image?: {name?: string};
       duration_ms?: number;
-      control?: {provider?: string; controller?: string; slot?: number; acknowledged?: boolean; observation?: string};
+      control?: {provider?: string; controller?: string; driver?: string; slot?: number;
+        acknowledged?: boolean; observation?: string; driver_receipt_id?: string};
       provider?: string;
       control_result?: string;
+      driver_receipt_id?: string;
       identity_task_id?: string;
       note?: string;
       cleanup_confirmed?: boolean;
@@ -423,9 +425,12 @@ const deckLabDiagnostics = (function (global: Window) {
       }
       if (t.kind.startsWith('hardware-')) {
         const control = result.control || {};
-        section('控制与板卡证据', [['控制方式', known({command:'外部程序', bmc:'BMC', 'home-assistant':'Home Assistant'}, control.provider || result.provider)],
-          ['控制器槽位', control.controller && control.controller + ' / ' + control.slot],
-          ['控制器回执', (control.acknowledged || result.control_result === 'acknowledged') ? translate('已确认') : ''],
+        const controller = control.controller || control.driver;
+        const acknowledged = control.acknowledged || result.control_result === 'acknowledged';
+        section('控制与板卡证据', [['控制方式', known({command:'外部程序', external:'外部程序', bmc:'BMC', 'home-assistant':'Home Assistant'}, control.provider || result.provider)],
+          ['控制器槽位', controller && control.slot != null ? controller + ' / ' + control.slot : ''],
+          ['控制器回执', acknowledged
+            ? [translate('已确认'), control.driver_receipt_id || result.driver_receipt_id].filter(Boolean).join(' · ') : ''],
           ['板卡响应', known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
             'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, control.observation)],
           ['核对序列号的任务', result.identity_task_id],
