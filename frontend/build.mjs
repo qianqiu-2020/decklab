@@ -3,13 +3,14 @@ import {existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import {tmpdir} from 'node:os';
 import {join, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {bundleAssets} from './emit-assets.mjs';
+import {bundleAssets, bundleFleetDashboard} from './emit-assets.mjs';
 
 const check = process.argv[2] === '--check';
 if (process.argv.length !== (check ? 3 : 2)) {
   throw new Error('Usage: node frontend/build.mjs [--check]');
 }
 const staticDir = new URL('../static/', import.meta.url);
+const fleetDashboard = new URL('../decklab_fleet/ui/app.js', import.meta.url);
 
 const output = mkdtempSync(join(tmpdir(), 'decklab-frontend-'));
 
@@ -25,12 +26,13 @@ try {
   const emitted = new Map(readdirSync(output, {recursive:true})
     .filter(file => file.endsWith('.js'))
     .map(file => [file.split(sep).join('/'), readFileSync(join(output, file), 'utf8')]));
-  for (const [file, contents] of bundleAssets(emitted)) {
-    const target = new URL(file, staticDir);
+  const assets = [...bundleAssets(emitted)].map(([file, contents]) => [new URL(file, staticDir), contents]);
+  assets.push([fleetDashboard, bundleFleetDashboard(emitted)]);
+  for (const [target, contents] of assets) {
     if (check) {
       // Git for Windows may materialize the same checked-in text with CRLF.
       const current = existsSync(target) ? readFileSync(target, 'utf8').replace(/\r\n/g, '\n') : '';
-      if (current !== contents) stale.push(file);
+      if (current !== contents) stale.push(fileURLToPath(target));
     } else {
       writeFileSync(target, contents);
     }

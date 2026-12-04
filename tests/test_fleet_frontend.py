@@ -66,6 +66,9 @@ class FleetFrontendTests(unittest.TestCase):
         with zipfile.ZipFile(output) as archive:
             page = archive.read('decklab_fleet/ui/index.html')
             self.assertLess(page.index(b'src="/ui/preact.umd.js"'), page.index(b'src="/ui/app.js"'))
+            status, _, script = self.request('GET', '/ui/app.js')
+            self.assertEqual(status, 200)
+            self.assertEqual(script, archive.read('decklab_fleet/ui/app.js'))
             for route, name in (('/ui/preact.umd.js', 'preact.umd.js'), ('/ui/preact-license.txt', 'LICENSE')):
                 status, headers, content = self.request('GET', route)
                 self.assertEqual(status, 200)

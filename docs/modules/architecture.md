@@ -38,7 +38,7 @@ Linux 安装包用 `decklab-agent-runner.service` 保持 Agent 对话和图形�
 
 | 模块 | 所属文件与职责 |
 | --- | --- |
-| 网页界面 | `index.html` 和 `static/` 展示设备、会话、任务和状态，使用统一的 HTTP API |
+| 网页界面 | `frontend/src/` 中的 Preact 和 TypeScript 生成工位的 `static/` 资源及资源中心的 `decklab_fleet/ui/app.js`，各自通过现有 HTTP API 展示状态和提交操作 |
 | Web 入口 | `decklab_core/control_server.py` 处理 HTTP、访问权限、静态资源和后端转发 |
 | Agent 执行 | `device_agent.py`、`visual_suites.py` 和 `device_agent_chats.py` 运行助手和图形用例，保存运行回执、截图与回放 |
 | 硬件发现 | `devices.py`、`identity.py` 和 `flash_discovery.py` 管理串口枚举、稳定板卡身份和刷机 USB |

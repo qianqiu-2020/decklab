@@ -1,12 +1,64 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {spawn} = require('node:child_process');
+const {execFileSync, spawn} = require('node:child_process');
+const {createHash} = require('node:crypto');
 const path = require('node:path');
 
-async function checkTerminalObserver({origin, token, api, rpc, evaluate, click, wait, until}) {
+async function checkTerminalObserver({origin, token, revokeCredential, api, rpc, evaluate, click, wait, until}) {
+  const fill = (selector, value) => evaluate(`(() => {
+    const field = document.querySelector(${JSON.stringify(selector)});
+    field.value = ${JSON.stringify(value)};
+    field.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  const signIn = async key => { await fill('[name=token]', key); await click('#auth-form button'); };
+  await rpc('Page.navigate', {url:origin});
+  await wait('!!document.querySelector("#auth-form button") && document.readyState === "complete"', 'open the center');
+  await signIn('invalid-project-key');
+  await wait('document.querySelector("#status").textContent.includes("无法连接项目")', 'report an invalid project credential');
+  await signIn(token);
+  await wait('document.querySelector("#resources").textContent.includes("DEMO-002")', 'load the authorized project');
+  assert.ok(await evaluate('!document.querySelector("[name=token]")?.value && !localStorage.length && !sessionStorage.length'));
+  await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:844, deviceScaleFactor:1, mobile:true});
+  assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth && document.querySelector("#request-form").checkVisibility()'),
+    'fit the allocation form to a phone viewport');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1440, height:960, deviceScaleFactor:1, mobile:false});
+  await fill('#request-form [name=caps]', 'ssh');
+  await evaluate('document.querySelector("#request-form [name=caps]").focus()');
+  await evaluate(`(() => {
+    const send = window.fetch;
+    window.fleetRequests = [];
+    window.fleetRefreshes = 0;
+    window.fetch = async (url, options) => {
+      if (url === '/api/fleet/resources') {
+        const reply = await send(url, options);
+        fleetRefreshes++;
+        return reply;
+      }
+      if (url !== '/api/fleet/allocations' || options?.method !== 'POST') return send(url, options);
+      fleetRequests.push(JSON.parse(options.body).request_id);
+      const reply = await send(url, options);
+      if (fleetRequests.length === 1 && reply.ok) throw new TypeError('Response unavailable after commit');
+      return reply;
+    };
+  })()`);
+  await evaluate('document.querySelector("#refresh").dispatchEvent(new MouseEvent("click",{bubbles:true}))');
+  await wait('window.fleetRefreshes > 0', 'fetch the refreshed project inventory');
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.ok(await evaluate('document.activeElement === document.querySelector("#request-form [name=caps]")'),
+    'retain draft focus on refresh');
+  assert.equal(await evaluate('document.querySelector("#request-form [name=caps]").value'), 'ssh');
+  await click('#request-form button[type=submit]');
+  await wait('document.querySelector("#status").textContent.includes("操作未确认")', 'show a lost allocation response');
+  await wait('!document.querySelector("#request-form button[type=submit]").disabled', 'enable another submission after response loss');
+  await click('#request-form button[type=submit]');
+  await wait('window.fleetRequests.length === 2 && document.querySelector("#requests button[aria-current]")', 'recover the original request');
+  const requestKeys = await evaluate('window.fleetRequests');
+  assert.equal(requestKeys[0], requestKeys[1]);
+  const {allocations: [allocation, duplicate]} = await api('/allocations');
+  assert.equal(duplicate, undefined, 'retry after response loss must reuse the original allocation');
+  assert.equal(allocation.capabilities[0], 'ssh');
   // The project client already owns the terminal when the observer opens its receipt.
-  const {allocation} = await api('/allocations', {request_id:'browser-lease', capabilities:['ssh']});
   const base = '/allocations/' + allocation.id;
   const commands = base + '/commands';
   const submit = (kind, args) => api(commands, {request_id:'browser-' + kind, kind, args});
@@ -22,10 +74,6 @@ async function checkTerminalObserver({origin, token, api, rpc, evaluate, click, 
   await completed(open);
   const {session_id} = (await api(commands + '/' + open.id)).command.result;
 
-  await rpc('Page.navigate', {url:origin});
-  await wait('!!document.querySelector("#auth-form button") && document.readyState === "complete"', 'open the center');
-  await evaluate('document.querySelector("[name=token]").value=' + JSON.stringify(token));
-  await click('#auth-form button');
   const receiptButton = `Array.from(document.querySelectorAll('#commands button')).find(b => b.textContent.includes(${JSON.stringify(open.id.slice(0, 8))}))`;
   await wait('!!' + receiptButton, 'find the existing terminal receipt');
   await evaluate(receiptButton + '.click()');
@@ -44,9 +92,46 @@ async function checkTerminalObserver({origin, token, api, rpc, evaluate, click, 
     assert.equal((await api(commands + '/' + row.id)).command.result.session_id, session_id);
   }
 
-  await completed((await submit('terminal-close', {session_id})).command);
-  await completed((await submit('release', {})).command);
+  await evaluate(`(() => {
+    const select = document.querySelector('#operation-form [name=operation]');
+    select.value = 'terminal-close';
+    select.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await fill('#operation-form [name=sessionId]', session_id);
+  await click('#operation-form button[type=submit]');
+  let closed;
+  await until(async () => Boolean(closed = (await history()).find(row => row.kind === 'terminal-close')),
+    'submit a close on the existing terminal through the dashboard');
+  await completed(closed);
+  await click('#release');
+  await until(async () => (await api(base)).allocation.state === 'released', 'release the lease from the dashboard');
   assert.equal((await api(base)).allocation.state, 'released');
+  await evaluate(`(() => {
+    const send = window.fetch;
+    window.fetch = (url, options) => {
+      if (url !== '/api/fleet/resources') return send(url, options);
+      window.fetch = send;
+      return new Promise(resolve => { window.finishObsoleteFleetRead = () => resolve(Response.json({resources:[{
+        id:'obsolete', serial:'obsolete-project-serial', model:'Obsolete board',
+        node_id:'old', node_name:'Old node', capabilities:['ssh'], online:true, available:true
+      }]})); });
+    };
+  })()`);
+  await click('#refresh');
+  await wait('typeof window.finishObsoleteFleetRead === "function"', 'hold an in-flight refresh');
+  await click('#logout');
+  await wait('document.querySelector("#auth-form") && !document.querySelector("#watch-output")?.checkVisibility()', 'clear terminal output on logout');
+  await signIn(token);
+  await wait('document.querySelector("#resources").textContent.includes("DEMO-002")', 'start a new project session');
+  await evaluate('window.finishObsoleteFleetRead()');
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.doesNotMatch(await evaluate('document.querySelector("#resources").textContent'), /obsolete-project-serial/);
+  revokeCredential();
+  await click('#refresh');
+  await wait('document.querySelector("#status").textContent.includes("令牌已失效")', 'react to real project credential revocation');
+  assert.ok(await evaluate('!document.querySelector("#dashboard").checkVisibility() && !document.querySelector("#auth-form [name=token]").value'));
+  assert.doesNotMatch(await evaluate('document.querySelector("#resources").textContent'), /DEMO-002/);
+  console.log('ok - center preserves request drafts, retries the same allocation and discards responses from a signed-out session');
   console.log('ok - center follows the existing lease and terminal with read operations only');
 }
 
@@ -58,17 +143,20 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     'from decklab_fleet.store import FleetStore',
     'store = FleetStore(sys.argv[1])',
     'with FleetHTTP(("127.0.0.1", 0), store) as server:',
-    '    print(json.dumps({"port": server.server_port, "invite": store.invite("demo", "personal"), "token": store.project_token("demo")}), flush=True)',
+    '    print(json.dumps({"port": server.server_port, "invite": store.invite("demo", "personal"), "token": store.project_token("demo"), "browser": store.project_token("demo")}), flush=True)',
     '    server.serve_forever()',
   ].join('\n');
-  const center = spawn(process.env.PYTHON || 'python3', ['-c', fixture, path.join(profile, 'center.sqlite3')], {
-    cwd:path.resolve(__dirname, '..'), stdio:['ignore', 'pipe', 'ignore'],
+  const python = process.env.PYTHON || 'python3';
+  const cwd = path.resolve(__dirname, '..');
+  const database = path.join(profile, 'center.sqlite3');
+  const center = spawn(python, ['-c', fixture, database], {
+    cwd, stdio:['ignore', 'pipe', 'ignore'],
   });
   let ready = '';
   center.stdout.on('data', chunk => { ready += chunk; });
   try {
     await until(() => ready.includes('\n'), 'start temporary resource scheduler');
-    const {port, invite, token} = JSON.parse(ready);
+    const {port, invite, token, browser} = JSON.parse(ready);
     const origin = 'http://127.0.0.1:' + port;
     const pane = '#settings-panel-fleet';
     const wait = (condition, label) => until(() => evaluate(condition), label);
@@ -127,7 +215,11 @@ module.exports = async function checkFleetStation({address, profile, evaluate, r
     }, 'selected board is available in the scheduler');
     await click('.settings-header button:last-child');
     await wait('!document.querySelector(".settings-dialog")', 'close saved settings before visiting the center');
-    await checkTerminalObserver({origin, token, api, rpc, evaluate, click, wait, until});
+    const revokeCredential = () => {
+      const id = createHash('sha256').update(browser).digest('hex').slice(0, 24);
+      execFileSync(python, ['-m', 'decklab_fleet', '--db', database, 'revoke-token', 'demo', id], {cwd});
+    };
+    await checkTerminalObserver({origin, token:browser, revokeCredential, api, rpc, evaluate, click, wait, until});
     await rpc('Page.navigate', {url:address});
     await wait('document.querySelectorAll(".dev").length === 3', 'return to the registered workstation');
     await click('#b-settings');
