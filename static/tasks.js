@@ -91,9 +91,9 @@ const deckLabTasks = (function (browser) {
             }
             return data;
         }
-        function watch(task, ctx, onUpdate, stillWatching) {
+        function watchResult(task, ctx, onUpdate, stillWatching, missingResult) {
             return new Promise(function (resolve, reject) {
-                var id = task && task.id;
+                const id = task?.id || '';
                 function dismissed() {
                     if (!stillWatching || stillWatching())
                         return false;
@@ -101,7 +101,7 @@ const deckLabTasks = (function (browser) {
                     return true;
                 }
                 function inspect(current) {
-                    if (!id || !current || current.id !== id || !lookup(states, current.state)) {
+                    if (!id || !current || current.id !== id || !current.state || !lookup(states, current.state)) {
                         const error = new Error('任务响应与请求不匹配');
                         error.permanent = true;
                         throw error;
@@ -119,7 +119,7 @@ const deckLabTasks = (function (browser) {
                     if (active(current))
                         return false;
                     if (current.state === 'completed')
-                        resolve(current.result || { ok: true });
+                        resolve(current.result || missingResult || null);
                     else {
                         var failure = new Error(errorMessage(current.error) || lookup(states, current.state) || '任务失败');
                         failure.result = current.result;
@@ -159,11 +159,14 @@ const deckLabTasks = (function (browser) {
                 }
             });
         }
+        function watch(task, ctx, onUpdate, stillWatching) {
+            return watchResult(task, ctx, onUpdate, stillWatching, { ok: true });
+        }
         function start(payload, onUpdate, ctx) {
             // Never retry a start whose response was lost: execution may already exist.
             // Keep credentials out of the watcher that can survive for a long task.
             const { kind, request_id: requestId, connection_id: connectionId } = payload;
-            var watchContext = ctx || { key: payload.key, serial: payload.serial };
+            var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
             return request('/api/task-start', payload).catch(async function (error) {
                 // A missing start response cannot tell us whether execution began.
                 const failure = taskError(error);
@@ -185,10 +188,10 @@ const deckLabTasks = (function (browser) {
                     failure.submissionUnknown = true;
                 throw failure;
             }).then(function (data) {
-                return watch(data.task, watchContext, onUpdate);
+                return watchResult(data.task, watchContext, onUpdate, undefined, { ok: true });
             });
         }
-        return { request: request, watch: watch, start: start };
+        return { request, watch, watchResult, start };
     }
     function create(options) {
         const { h, render: paint, Fragment } = global.preact;

@@ -6,18 +6,8 @@ const deckLabFlashWorkspaceControls = (function (browser: Window) {
   type Plan = FlashPlanReceipt;
   type PreviewProgress = FlashPreviewProgressReceipt;
   type Task = FlashTaskReceipt;
-  interface Board {
-    serial?: string; target_id?: string; chip?: string; observingTask?: boolean;
-    fastDraft?: {refreshing?: boolean}; fastManualDisks?: boolean; diskDetails?: object; diskInventory?: {storages: object[]};
-  }
-  interface Capabilities {
-    supported?: boolean; can_prepare_from_image?: boolean; preparable?: boolean; reason?: string; modes?: string[]; chip?: string;
-    nor_workspace_supported?: boolean; stream_flash_supported?: boolean; stream_prepare_only?: boolean;
-    ram_boot_supported?: boolean; ram_boot_reason?: string; storage_inventory_preferred?: boolean;
-    storage_inventory_supported?: boolean; loader_sources?: string[]; readback_supported?: boolean;
-    reset_after_supported?: boolean; image_preparation_supported?: boolean;
-    verification?: {required?: boolean}; storages?: {verify?: boolean}[];
-  }
+  type Board = FlashBoard;
+  type Capabilities = FlashCapabilities;
   type Artifact = FlashImageArtifact;
   interface Preparation extends FlashFirmwareJob {
     result?: {preparation?: {chip_families?: string[]; catalogue?: PartitionTable[]; ec?: {version_text: string}}};

@@ -265,7 +265,7 @@ const deckLabImageWorkspaces = (function (browser) {
                     controls();
                 }
             }
-            if (!result.artifact)
+            if (!result.artifact?.id || !result.artifact.name)
                 throw new Error('镜像尚未准备好');
             const next = { ...result.artifact, preparation_task: result.preparation_task };
             choose?.(next);

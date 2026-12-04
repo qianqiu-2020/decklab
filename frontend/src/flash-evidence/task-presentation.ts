@@ -4,30 +4,16 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
 
   type Flow = 'normal' | 'fast' | 'ram';
   type Outcome = string | {status?: string};
-  interface Board {target_id?: string; target_generation?: string; generation?: string; observingTask?: boolean; usb_link_speed?: number}
-  interface Progress {phase?: string; component?: string; partition?: string; done?: number; total?: number}
-  interface Inspection {layout_digest?: string; storages?: {physical_device?: string}[]}
-  interface Plan {
-    id?: string; plan_id?: string; layout_digest?: string; target_id?: string; target_generation?: string;
-    requires_prepare?: boolean; ready?: boolean; writes?: unknown[]; verify?: string; reset_after?: boolean;
-  }
-  interface Backup {artifact?: {id?: string; size?: number}}
-  interface Task {
-    id: string; kind: string; state: string; error?: string; cancel_requested?: boolean; progress?: Progress;
-    result?: {write_result?: Outcome};
-    flash?: {
-      operation?: string; write_result?: Outcome; native_priority?: string; recovery_required?: boolean; target_id?: string;
-      target_generation?: string; source_url?: string; builtin_layout?: {choices?: unknown[]}; configuration?: object;
-      preview_progress?: Progress; selection_deadline?: number; selection_request?: object; confirmation_mode?: string;
-      inspection?: Inspection; write_inspection?: Inspection; nor_before?: Backup; nor_after?: Backup; storage_inventory?: object;
-      plan?: Plan; prepared_plan?: Plan; payload_candidates?: unknown[];
-    };
-  }
+  type Board = FlashBoard;
+  type Progress = FlashTaskProgressReceipt;
+  type Inspection = FlashInspectionReceipt;
+  type Plan = FlashPlanReceipt;
+  type Task = FlashTaskReceipt;
   interface View {
     board: Board | null; task: Task | null; flow: Flow; hasCapabilities: boolean; extendedStream: boolean; workspace: boolean;
     inspection: Inspection | null; selectionPlan: Plan | null; confirmedTaskId: string; backupKey: string;
-    busy: boolean; plan: Plan | null; previewTask: Task | null; previewRequestId: string; previewProgress?: {active?: boolean} | null;
-    loaderSpeed?: number | null; configuration?: object;
+    busy: boolean; plan: Plan | null; previewTask: Task | null; previewRequestId: string; previewProgress?: FlashPreviewProgressReceipt | null;
+    loaderSpeed?: number | null; configuration?: NonNullable<FlashCapabilities['flash_configuration']>;
   }
   interface PackageView {
     readonly inspection: Inspection | null;
@@ -47,7 +33,7 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
     adoptTask(task: Task): void;
     applyTaskOptions(task: Task): void;
     clearPreviewProgress(): void;
-    configuration(configuration: object): void;
+    configuration(configuration: NonNullable<FlashCapabilities['flash_configuration']>): void;
     rememberBackupKey(key: string): void;
     awaitingSelection(task: Task): boolean;
     expiredSelection(task: Task): boolean;
@@ -59,18 +45,11 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
     readout: {backups(): void; system(): void; storages(): void; partitions(): void};
     packageSource: PackageView;
     review: {
-      setInspection(inspection: Inspection | null, candidates: unknown[]): void;
+      setInspection(inspection: Inspection | null, candidates: FlashPayloadCandidate[]): void;
       clear(): void;
       accept(plan: Plan): void;
     };
-    progress: {
-      setPhase(title: string, phase: string | undefined, done: number | undefined, total: number | undefined, active: boolean,
-        report: Progress | undefined, task: Task | null, hardware: {link?: number; configuration?: object},
-        preview: {calculating: boolean; model: View['previewProgress']}): void;
-      showExecution(visible: boolean): void;
-      rememberStream(report: Progress): void;
-      showStream(task: Task): boolean;
-    };
+    progress: Pick<ReturnType<typeof deckLabFlashProgress.mountProgress>, 'setPhase' | 'showExecution' | 'rememberStream' | 'showStream'>;
     showTask(task: Task, waitingLayout: boolean, blocked: boolean): boolean;
     restorePreparation(prepared: FlashStreamPreparationReceipt): void;
   }
@@ -153,8 +132,8 @@ const deckLabFlashTaskPresentation = (function (browser: Window) {
           ? '读取设备存储' : view.flow === 'ram' ? '内存启动' : view.flow === 'fast' ? 'URL 极速刷机' : '刷写与校验';
       const calculating = view.previewTask ? active(view.previewTask) && !view.plan
         : !!view.previewRequestId && view.busy && !view.plan || !!(view.workspace && view.previewProgress?.active && !view.selectionPlan);
-      progress.setPhase(title, phase, done, total, running, report, task,
-        {link:view.loaderSpeed ?? view.board?.usb_link_speed, configuration:view.configuration}, {calculating, model:view.previewProgress});
+      progress.setPhase(title, phase || '', done || 0, total || 0, running, report, task,
+        {link:view.loaderSpeed ?? view.board?.usb_link_speed ?? undefined, configuration:view.configuration}, {calculating, model:view.previewProgress ?? undefined});
     }
 
     function taskNotice(task: Task, blocked: boolean, awaiting: boolean) {

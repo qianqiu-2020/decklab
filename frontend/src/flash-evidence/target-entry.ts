@@ -4,7 +4,7 @@ const deckLabFlashTargetEntry = (function (browser: Window) {
 
   type Flow = 'normal' | 'ram' | 'fast';
   interface Task {id: string; state: string}
-  interface RememberedImage {id?: string; firmware?: string; mode?: string; loader_source?: string}
+  interface RememberedImage {id?: string; firmware?: string; mode?: FlashImageMode; loader_source?: string}
   interface View {
     page: FlashBoard | null; flow: Flow; task: Task | null; busy: boolean; preparing: boolean; uncertain: boolean;
     transferring: boolean; open: boolean;

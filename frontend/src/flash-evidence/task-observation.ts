@@ -3,28 +3,12 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
-  interface Target {target_id?: string; target_generation?: string; generation?: string}
-  interface Board extends Target {serial?: string; key?: string; serialIdentity?: string; observingTask?: boolean}
-  interface Progress {phase?: string; stream?: object}
-  interface Task {
-    id: string;
-    kind: string;
-    state: string;
-    request_id?: string;
-    progress?: Progress;
-    flash_targets?: Target[];
-    board_targets?: (string | {serial?: string})[];
-    flash?: {
-      request_id?: string; request_serial?: string; operation?: string; recovery_required?: boolean; write_result?: string;
-      selection_request?: object; attempt_id?: string; native_execute?: string; bootrom_workspace?: boolean;
-      prepared_loader_observed?: boolean; target_id?: string; target_generation?: string; prepared_target_generation?: string;
-    };
-  }
+  type Board = FlashBoard;
+  type Task = FlashTaskReceipt;
   interface Event {event?: string; partition?: string; usb_link_speed?: number}
   interface EventPage {events?: Event[]; next_after?: number; has_more?: boolean; truncated_before?: boolean}
   interface View {board: Board | null; task: Task | null; preview: Task | null; sequence: number; busy: boolean;
     flow: Flow; open: boolean; hasCapabilities: boolean; requestId: string}
-  interface Binding {taskId: string; attemptId: string}
   interface Options {
     view(): View;
     current(board: Board | null, sequence: number): boolean;
@@ -39,7 +23,7 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
     fastPreparationBlocks(task: Task | null): boolean;
     resetCancelled(board: Board, redetect: boolean): void;
     clearCapabilities(): void;
-    adoptCapabilities(capabilities: object, task: Task): void;
+    adoptCapabilities(capabilities: FlashCapabilities, task: Task): void;
     renderTask(task: Task): void;
     showPrepared(prepared: FlashStreamPreparationReceipt): void;
     offerReenter(task: Task, board: Board, sequence: number): void;
@@ -137,7 +121,7 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
     async function restoreCachedCapabilities(task: Task, board: Board, sequence: number) {
       try {
         // Query cached capabilities without probing USB or replacing the saved write scope.
-        const result = await options.request<{capabilities?: object}>('/api/flash-capabilities?target_id=' + encodeURIComponent(board.target_id || '')
+        const result = await options.request<FlashTargetProbe>('/api/flash-capabilities?target_id=' + encodeURIComponent(board.target_id || '')
           + (board.serial ? '&serial=' + encodeURIComponent(board.serial) : ''));
         if (!matches(board, sequence, task.id) || options.view().hasCapabilities) return;
         options.adoptCapabilities(result.capabilities || result, task);
@@ -217,7 +201,7 @@ const deckLabFlashTaskObservation = (function (browser: Window) {
       finally { if (current()) { options.busy(false); options.paint(); } }
     }
 
-    async function release(binding: Binding, reason: string) {
+    async function release(binding: FlashRecoveryBinding, reason: string) {
       const {board, task, sequence, busy} = options.view();
       if (busy || !board || !task?.flash?.recovery_required || !binding.attemptId || binding.taskId !== task.id
           || binding.attemptId !== task.flash.attempt_id || active(task)) return;

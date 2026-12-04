@@ -72,13 +72,13 @@ const deckLabTasks = (function (browser: Window) {
     status?: number;
     result?: object;
     taskId?: string;
-    task?: Task;
+    task?: WatchedTask;
     permanent?: boolean;
     submissionUnknown?: boolean;
   }
   interface ConnectionOptions {association?: object; recover_from?: string; ssh_user?: string; ssh_password?: string}
   interface TaskStart extends ConnectionOptions {
-    key: string;
+    key?: string;
     kind: string;
     actor: string;
     serial?: string;
@@ -86,6 +86,7 @@ const deckLabTasks = (function (browser: Window) {
     request_id?: string;
   }
   interface RequestResponse {error?: string; ok?: boolean}
+  interface WatchedTask {id?: string; state?: string; error?: string; kind?: string; request_id?: string}
   interface TaskUIOptions {
     byId: (id: string) => HTMLElement;
     fetch: typeof window.fetch;
@@ -164,7 +165,7 @@ const deckLabTasks = (function (browser: Window) {
     'board-usb-identity-verified':'已核对板卡的 USB 和串口',
     'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
   function phaseLabel(phase?: string) { return lookup(stages, phase); }
-  function active(task: Task) { return task.state === 'queued' || task.state === 'running'; }
+  function active(task: {state?: string}) { return task.state === 'queued' || task.state === 'running'; }
   var transferNames = {'file-upload':'上传文件', 'file-download':'下载文件', 'file-copy':'板间复制'};
   function fileTransferName(task: Task) {
     return lookup(transferNames, task.kind);
@@ -189,7 +190,7 @@ const deckLabTasks = (function (browser: Window) {
     return message;
   }
   function createClient(fetch: typeof window.fetch) {
-    async function request<T extends object>(url: string, payload?: object, options?: RequestInit): Promise<T> {
+    async function request<T>(url: string, payload?: object, options?: RequestInit): Promise<T> {
       const response = await fetch(url, {...options, ...(payload ? {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload),
       } : {cache: 'no-store'})});
@@ -202,16 +203,17 @@ const deckLabTasks = (function (browser: Window) {
       }
       return data;
     }
-    function watch(task: Task, ctx: TaskContext, onUpdate?: (task: Task) => void, stillWatching?: () => boolean) {
-      return new Promise<TaskResult | null>(function (resolve, reject) {
-        var id = task && task.id;
+    function watchResult<T extends WatchedTask, Result extends object>(task: T & {result?: Result}, ctx: TaskContext,
+        onUpdate?: ((task: T) => void) | null, stillWatching?: () => boolean, missingResult?: Result) {
+      return new Promise<Result | null>(function (resolve, reject) {
+        const id = task?.id || '';
         function dismissed() {
           if (!stillWatching || stillWatching()) return false;
           resolve(null);
           return true;
         }
-        function inspect(current: Task) {
-          if (!id || !current || current.id !== id || !lookup(states, current.state)) {
+        function inspect(current: T & {result?: Result}) {
+          if (!id || !current || current.id !== id || !current.state || !lookup(states, current.state)) {
             const error: TaskFailure = new Error('任务响应与请求不匹配');
             error.permanent = true;
             throw error;
@@ -221,7 +223,7 @@ const deckLabTasks = (function (browser: Window) {
             catch (error) { const failure = taskError(error); failure.permanent = true; throw failure; }
           }
           if (active(current)) return false;
-          if (current.state === 'completed') resolve(current.result || { ok: true });
+          if (current.state === 'completed') resolve(current.result || missingResult || null);
           else {
             var failure: TaskFailure = new Error(errorMessage(current.error) || lookup(states, current.state) || '任务失败');
             failure.result = current.result; failure.taskId = id; failure.task = current; failure.permanent = true; reject(failure);
@@ -230,7 +232,7 @@ const deckLabTasks = (function (browser: Window) {
         }
         function monitor() {
           if (dismissed()) return;
-          request<{task: Task}>('/api/task?id=' + encodeURIComponent(id) + '&key=' + encodeURIComponent(ctx.key)
+          request<{task: T & {result?: Result}}>('/api/task?id=' + encodeURIComponent(id) + '&key=' + encodeURIComponent(ctx.key)
             + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '')
             + (ctx.targetId ? '&target_id=' + encodeURIComponent(ctx.targetId) : '')).then(function (data) {
             if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1000);
@@ -245,19 +247,22 @@ const deckLabTasks = (function (browser: Window) {
         try { if (!dismissed() && !inspect(task)) monitor(); } catch (error) { reject(error); }
       });
     }
-    function start(payload: TaskStart, onUpdate?: (task: Task) => void, ctx?: TaskContext) {
+    function watch(task: Task, ctx: TaskContext, onUpdate?: (task: Task) => void, stillWatching?: () => boolean) {
+      return watchResult<Task, TaskResult>(task, ctx, onUpdate, stillWatching, {ok:true});
+    }
+    function start<T extends WatchedTask = Task>(payload: TaskStart, onUpdate?: (task: T) => void, ctx?: TaskContext) {
       // Never retry a start whose response was lost: execution may already exist.
       // Keep credentials out of the watcher that can survive for a long task.
       const {kind, request_id: requestId, connection_id: connectionId} = payload;
-      var watchContext = ctx || { key: payload.key, serial: payload.serial };
-      return request<{task: Task}>('/api/task-start', payload).catch(async function (error: unknown) {
+      var watchContext = ctx || { key: String(payload.key), serial: payload.serial };
+      return request<{task: T & {result?: TaskResult}}>('/api/task-start', payload).catch(async function (error: unknown) {
         // A missing start response cannot tell us whether execution began.
         const failure = taskError(error);
         if (kind === 'ssh-connect' && requestId && (!failure.result || (failure.status || 0) >= 500)) {
           const query = new URLSearchParams({request_id:requestId});
           if (connectionId) query.set('connection_id', connectionId);
           try {
-            const original = await request<{task: Task}>('/api/task?' + query);
+            const original = await request<{task: T & {result?: TaskResult}}>('/api/task?' + query);
             if (original.task?.request_id === requestId && original.task.kind === kind) return original;
           } catch {
             // Leave an unconfirmed submission in the task history.
@@ -267,10 +272,10 @@ const deckLabTasks = (function (browser: Window) {
         if (!failure.result) failure.submissionUnknown = true;
         throw failure;
       }).then(function (data) {
-        return watch(data.task, watchContext, onUpdate);
+        return watchResult<T, TaskResult>(data.task, watchContext, onUpdate, undefined, {ok:true});
       });
     }
-    return { request: request, watch: watch, start: start };
+    return {request, watch, watchResult, start};
   }
   function create(options: TaskUIOptions) {
     const {h, render: paint, Fragment} = global.preact;

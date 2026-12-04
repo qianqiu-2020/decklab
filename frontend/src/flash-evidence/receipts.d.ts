@@ -15,12 +15,62 @@ interface FlashPlanArtifactReceipt extends FlashFirmwareArtifact {
   label?: string;
 }
 
+interface FlashFilesystemReceipt {type?: string; label?: string}
+interface FlashVersionFact {source?: string; value: string}
+interface FlashPayloadComparisonReceipt {
+  phase: string;
+  size: number;
+  matches?: boolean;
+  sha256?: string;
+  expected_sha256?: string;
+}
+interface FlashPayloadFactsReceipt {
+  version?: string;
+  format?: string;
+  version_state?: string;
+  versions?: FlashVersionFact[];
+  description?: string;
+  built_at?: string;
+  size?: number;
+  filesystem?: FlashFilesystemReceipt;
+  sparse?: boolean;
+  expanded_size?: number;
+  kernels?: {release: string}[];
+  kernel_modules?: string[];
+  boot?: {loader?: string; entries?: string[]};
+  partitions?: FlashPartitionReceipt[];
+  payload_comparison?: FlashPayloadComparisonReceipt;
+  sha256?: string;
+  sha256_scope?: string;
+}
+interface FlashPartitionReceipt {
+  name?: string;
+  id?: string;
+  index?: number;
+  offset?: number;
+  size?: number;
+  remaining?: boolean;
+  filesystem?: FlashFilesystemReceipt;
+  kernels?: {release: string}[];
+  content?: FlashPayloadFactsReceipt;
+  versions?: FlashVersionFact[];
+  version?: string;
+}
+interface FlashPayloadMetadataReceipt {
+  storage: string;
+  partition?: string;
+  sha256?: string;
+  content: FlashPayloadFactsReceipt;
+  board_comparison?: FlashPayloadComparisonReceipt & {backup_id?: string; backup_sha256?: string};
+}
+
 interface FlashInspectionDiskReceipt {
   id: string;
   size?: number;
   physical_device?: string;
   capacity_source?: string;
   capacity_verified?: boolean;
+  partitions?: FlashPartitionReceipt[];
 }
 
 interface FlashStorageInventoryReceipt {
@@ -28,6 +78,7 @@ interface FlashStorageInventoryReceipt {
   boot_priority_editable?: boolean;
   default_storage?: string;
   priority_source?: string;
+  ec?: {state?: string; version?: string; copy?: string};
 }
 
 interface FlashInspectionReceipt {
@@ -59,7 +110,8 @@ interface FlashPlanReceipt extends FlashDraftReceipt, FlashWorkspacePlan {
   ec?: {state?: string; version_text?: string};
   write_layout?: boolean;
   components?: (FlashPlanArtifactReceipt | {id?: undefined; name?: string; label?: string})[];
-  catalogue?: {format?: string; name?: string; selected?: boolean}[];
+  catalogue?: FlashFirmwareTable[];
+  payload_metadata?: FlashPayloadMetadataReceipt[];
 }
 
 interface FlashPreviewReceipt extends FlashPlanReceipt {
@@ -87,10 +139,32 @@ interface FlashTaskProgressReceipt extends FlashProgressCounterReceipt {
 interface FlashPreviewProgressReceipt extends FlashStageProgress, FlashTaskProgressReceipt {}
 
 interface FlashTaskBackupReceipt {
-  artifact?: {id?: string; name?: string; sha256?: string; size?: number};
+  artifact?: {id?: string; name?: string; sha256?: string; size: number};
+  partitions?: FlashPartitionReceipt[];
 }
 
-interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['flash']> {
+type FlashOperationOutcome = string | {status?: string; message?: string};
+interface FlashWriteExtent {offset: number; size: number}
+interface FlashWrittenMedium {
+  target: string;
+  partition_table: string;
+  writes?: {partition: string; extents?: FlashWriteExtent[]}[];
+}
+interface FlashRunReceipt {
+  layout_source?: string;
+  handoff?: string;
+  ram_boot?: {limitations?: string[]};
+  ec_result?: FlashOperationOutcome;
+  write_result?: FlashOperationOutcome;
+  verify_result?: FlashOperationOutcome;
+  boot_result?: FlashOperationOutcome;
+  media_written?: {system?: FlashWrittenMedium; nor?: FlashWrittenMedium};
+  verification_scope?: string;
+  readback_bytes?: number;
+  verified_bytes?: number;
+}
+
+interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['flash']>, Omit<FlashRunReceipt, 'write_result'> {
   request_id?: string;
   request_serial?: string;
   phase?: string;
@@ -99,6 +173,10 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
   target_generation?: string;
   prepared_target_generation?: string;
   native_priority?: string;
+  native_prepare?: string;
+  resolved_serial?: string;
+  source_inventory_task_id?: string;
+  boot_priority_change?: {state: string; verify_result?: string};
   bootrom_preview?: boolean;
   bootrom_workspace?: boolean;
   prepared_loader_observed?: boolean;
@@ -115,13 +193,17 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
   source_url?: string;
   source_sha256?: string;
   selection_deadline?: number;
-  builtin_layout?: {choices?: object[]};
-  configuration?: object;
+  builtin_layout?: {system_disk: string; recommended_sha256?: string; choices: {
+    name: string; family: 'debian' | 'bianbu' | 'buildroot'; archive_sha256: string}[]};
+  media?: FlashStreamMedium[];
+  configuration?: NonNullable<FlashCapabilities['flash_configuration']>;
+  retain_backup?: boolean;
+  selection_request?: {retain_backup?: boolean};
   plan?: FlashPlanReceipt;
   prepared_plan?: FlashPlanReceipt;
   inspection?: FlashInspectionReceipt;
   write_inspection?: FlashInspectionReceipt;
-  payload_candidates?: {storage?: string; partition?: string; artifact_id?: string}[];
+  payload_candidates?: FlashPayloadCandidate[];
   preview_intent?: FlashDraftReceipt;
   preview_source?: FlashPlanArtifactReceipt;
   preview_firmware?: FlashPlanArtifactReceipt;
@@ -136,9 +218,10 @@ interface FlashTaskReceipt extends FlashWorkspaceTaskView {
   created?: number;
   updated?: number;
   started?: number;
-  board_targets?: string[];
+  board_targets?: (string | {serial?: string})[];
   progress?: FlashTaskProgressReceipt;
-  result?: FlashPreviewReceipt & NonNullable<FlashWorkspaceTaskView['result']> & {target_generation?: string; write_result?: string};
+  result?: FlashPreviewReceipt & NonNullable<FlashWorkspaceTaskView['result']> & FlashRunReceipt & {
+    target_generation?: string; stream_preparation?: FlashStreamPreparationReceipt};
   flash?: FlashTaskDetailsReceipt;
   flash_targets?: {target_id?: string; generation?: string; target_generation?: string}[];
 }

@@ -2,41 +2,8 @@
 const deckLabFlashTaskRestore = (function (browser: Window) {
   'use strict';
 
-  interface Target {
-    id?: string;
-    key?: string;
-    serial?: string;
-    present?: boolean;
-    generation?: string;
-    target_id?: string;
-    target_generation?: string;
-    discoveryGeneration?: string;
-    fastInventoryReceipt?: Task;
-    stream_flash_extended?: boolean;
-  }
-  interface Task {
-    id: string;
-    kind: string;
-    state: string;
-    updated?: number;
-    flash?: {
-      operation?: string;
-      recovery_required?: boolean;
-      dispatch_issued?: boolean;
-      prepared_stream_from?: string;
-      prepared_target_generation?: string;
-      target_id?: string;
-      target_generation?: string;
-      storage_inventory?: {storages?: unknown[]};
-      storage_inventory_only?: boolean;
-      native_priority?: string;
-    };
-    result?: {
-      stream_preparation?: FlashStreamPreparationReceipt;
-      write_result?: string;
-      target_generation?: string;
-    };
-  }
+  type Target = FlashBoard;
+  type Task = FlashTaskReceipt;
 
   interface TaskRestoreOptions {
     request<T extends object>(url: string, payload?: object): Promise<T>;
@@ -182,8 +149,8 @@ const deckLabFlashTaskRestore = (function (browser: Window) {
       if (!normal) return {target: attached, generation, capabilities: null};
       const scope = {...attached, target_id:target.target_id, target_generation:generation};
       const refreshed = task.flash?.storage_inventory_only || task.flash?.native_priority === 'native-boot-priority-v1'
-        ? {target:attached, capabilities:await options.request<object>('/api/flash-capabilities?' + options.query(scope).slice(1))}
-        : await options.request<{target?: Target; capabilities?: object}>('/api/flash-target', options.scope(scope));
+        ? {target:attached, capabilities:await options.request<FlashCapabilities>('/api/flash-capabilities?' + options.query(scope).slice(1))}
+        : await options.request<FlashTargetProbe>('/api/flash-target', options.scope(scope));
       if (!options.current(target, sequence) || !currentReceipt()) return null;
       const resolved = refreshed.target || attached, serial = options.linkedSerial(resolved), expected = options.expectedSerial();
       if ((resolved.target_generation || resolved.generation) !== generation

@@ -4,22 +4,13 @@ const deckLabFlashPlanPreview = (function (browser: Window) {
   type Artifact = FlashPlanArtifactReceipt;
   type Plan = FlashPlanReceipt;
   type Result = FlashPreviewReceipt;
-  interface Target {
-    key?: string;
-    target_id?: string;
-    target_generation?: string;
-    generation?: string;
-    serial?: string;
-    label?: string;
-    chip?: string;
-    serialIdentity?: string;
-  }
+  type Target = FlashBoard;
   interface PreparedTarget {target_id: string; target_generation: string; serial: string}
   type Task = FlashTaskReceipt;
   interface Client {
     request<T extends object>(url: string, payload?: object): Promise<T>;
     watch(task: Task, scope: {key: string; serial: string; targetId?: string}, update: (current: Task) => void,
-      current: () => boolean): Promise<Result | null>;
+      current: () => boolean, missingResult: Result): Promise<Result | null>;
   }
   interface Failure {
     status?: number;
@@ -27,23 +18,8 @@ const deckLabFlashPlanPreview = (function (browser: Window) {
     result?: {request_id?: string; recovery_required?: boolean; task_id?: string};
     task?: Task;
   }
-  interface Capabilities {
-    target_id?: string;
-    target_generation?: string;
-    board_serial?: string;
-    binding_revision?: number;
-    present?: boolean;
-    supported?: boolean;
-    mode?: string;
-    label?: string;
-    chip?: string;
-    console_link?: unknown;
-    usb?: unknown;
-    device?: string;
-    usb_location?: string;
-    usb_link_speed?: number;
-  }
-  interface CapabilitiesReply extends Capabilities {capabilities?: Capabilities}
+  type Capabilities = FlashCapabilities;
+  type CapabilitiesReply = FlashTargetProbe;
   type Review = {action: 'request'; mode: string; preparing: boolean} | {action: 'resume'; mode?: string};
   const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
 
@@ -67,7 +43,7 @@ const deckLabFlashPlanPreview = (function (browser: Window) {
         if (!isCurrent()) return;
         latest = checked(current);
         update(latest);
-      }, isCurrent);
+      }, isCurrent, {});
     }
 
     async function submit(payload: object): Promise<Result | null> {

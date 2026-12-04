@@ -4,16 +4,9 @@ const deckLabFlashDeviceLaunch = (function (browser: Window) {
 
   type Mode = 'fast' | 'ram';
   type Family = 'debian' | 'bianbu' | 'buildroot';
-  interface Target {key?: string; serial?: string; target_id?: string; generation?: string; target_generation?: string}
+  type Target = FlashBoard;
   interface Draft {url: string; media: FlashStreamMedium[]; verify_archive: boolean}
-  interface LayoutChoice {name: string; family: Family; archive_sha256: string}
-  interface Layout {system_disk: string; recommended_sha256?: string; choices: LayoutChoice[]}
-  interface Task {
-    id: string;
-    kind?: string;
-    request_id?: string;
-    flash?: {operation?: string; request_id?: string; builtin_layout?: Layout; media?: string[]};
-  }
+  type Task = FlashTaskReceipt;
   type StreamPayload = Partial<Draft> & {
     binding_revision?: number; prepare_only?: boolean; target_generation?: string;
     system_storage?: string; reset_after?: boolean; sha256?: string; memory_budget?: number;

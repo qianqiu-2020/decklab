@@ -11,25 +11,6 @@
   type Archive = ReturnType<ReturnType<typeof deckLabTerminalSessions.createArchiveTabs>['make']>;
   type InputMode = ReturnType<typeof deckLabTerminalInputOwner.createMode>;
   type TaskUI = ReturnType<typeof deckLabTasks.create>;
-  type ImageStore = ReturnType<typeof deckLabImageStore.create>;
-  type ImageWorkspaces = ReturnType<typeof deckLabImageWorkspaces.create>;
-  type FlashFlow = 'normal' | 'fast' | 'ram';
-  type FlashTarget = {target_id: string; target_generation?: string; label: string};
-  interface Flashing {
-    open(target: Board | FlashTarget | null, task?: FlashWorkspaceTask | null, detect?: boolean, flow?: FlashFlow): void;
-    refreshUSB(): void;
-    refreshWiring(): void;
-  }
-  interface FlashingOptions {
-    byId(id: string): HTMLElement;
-    fetch: typeof browser.fetch;
-    formatBytes(bytes: number): string;
-    copyText(text: string): boolean;
-    canBind(): boolean;
-    bindControl(target: {connection_id: string}): void;
-    openImageStore(...args: Parameters<ImageStore['open']>): void;
-    openImageWorkspace(...args: Parameters<ImageWorkspaces['open']>): void;
-  }
   type Access = Parameters<ReturnType<typeof deckLabWebUpdate.create>['observeAccess']>[0] & {
     board_recovery_authorized?: boolean;
     desktop_preview_enabled?: boolean;
@@ -61,7 +42,7 @@
     DeckLabTerminalView: typeof deckLabTerminalView & typeof deckLabTerminalClipboard;
     DeckLabTerminalWorkspace: typeof deckLabTerminalWorkspace;
     DeckLabWebUpdate: typeof deckLabWebUpdate;
-    DeckLabFlashing?: {create(options: FlashingOptions): Flashing};
+    DeckLabFlashing?: typeof deckLabFlashing;
     DeckLabControlSlots?: object;
     DeckLabDeviceAgent?: {selectionChanged(): void};
     DeckLabShareSelection?: () => Board | null;

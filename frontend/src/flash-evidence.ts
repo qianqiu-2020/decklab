@@ -7,37 +7,9 @@ const deckLabFlashViews = (function (global: Window) {
   'use strict';
 
   const {h, render, Fragment} = global.preact;
-  type Outcome = string | {status?: string; message?: string};
-  interface Extent {offset: number; size: number}
-  interface Medium {
-    target: string;
-    partition_table: string;
-    writes?: {partition: string; extents?: Extent[]}[];
-  }
-  interface Receipt {
-    layout_source?: string;
-    handoff?: string;
-    ram_boot?: {limitations?: string[]};
-    ec_result?: Outcome;
-    write_result?: Outcome;
-    verify_result?: Outcome;
-    boot_result?: Outcome;
-    media_written?: {system?: Medium; nor?: Medium};
-    verification_scope?: string;
-    readback_bytes?: number;
-    verified_bytes?: number;
-  }
-  interface FlashTask {
-    id: string;
-    kind: string;
-    state: string;
-    error?: string;
-    created?: number;
-    started?: number;
-    board_targets?: string[];
-    result?: Receipt;
-    flash?: Receipt;
-  }
+  type Outcome = FlashOperationOutcome;
+  type Medium = FlashWrittenMedium;
+  type FlashTask = FlashTaskReceipt;
   interface TraceEvent {
     cursor?: number;
     seq?: number;
@@ -406,47 +378,11 @@ const deckLabFlashViews = (function (global: Window) {
 
   type Child = import('preact').ComponentChildren;
   type Bytes = (size?: number) => string;
-  interface Filesystem {type?: string; label?: string}
-  interface VersionFact {source?: string; value: string}
-  interface PayloadComparison {
-    phase: string;
-    size: number;
-    matches?: boolean;
-    sha256?: string;
-    expected_sha256?: string;
-  }
-  interface PayloadFacts {
-    version?: string;
-    format?: string;
-    version_state?: string;
-    versions?: VersionFact[];
-    description?: string;
-    built_at?: string;
-    size?: number;
-    filesystem?: Filesystem;
-    sparse?: boolean;
-    expanded_size?: number;
-    kernels?: {release: string}[];
-    kernel_modules?: string[];
-    boot?: {loader?: string; entries?: string[]};
-    partitions?: Partition[];
-    payload_comparison?: PayloadComparison;
-    sha256?: string;
-    sha256_scope?: string;
-  }
-  interface Partition {
-    name?: string;
-    id?: string;
-    index?: number;
-    offset?: number;
-    size?: number;
-    remaining?: boolean;
-    filesystem?: Filesystem;
-    kernels?: {release: string}[];
-    content?: PayloadFacts;
-    versions?: VersionFact[];
-    version?: string;
-  }
+  type Partition = FlashPartitionReceipt;
+  type PayloadFacts = FlashPayloadFactsReceipt;
+  type PayloadComparison = FlashPayloadComparisonReceipt;
+  type VersionFact = FlashVersionFact;
+  type Filesystem = FlashFilesystemReceipt;
   interface Storage {
     id?: string;
     label?: string;
@@ -478,8 +414,7 @@ const deckLabFlashViews = (function (global: Window) {
     sha256?: string;
   }
   interface EraseRange {storage: string; component?: string; name?: string; id?: string; offset: number; size: number}
-  interface Metadata {storage: string; partition?: string; sha256?: string; content: PayloadFacts;
-    board_comparison?: PayloadComparison & {backup_id?: string; backup_sha256?: string}}
+  type Metadata = FlashPayloadMetadataReceipt;
   interface FlashPlan {
     id?: string; plan_id?: string;
     loader_source?: string;
@@ -491,7 +426,7 @@ const deckLabFlashViews = (function (global: Window) {
     write_layout?: boolean;
     physical_storage?: string;
     catalogue?: {selected?: boolean; format?: string}[];
-    components?: {label: string; name: string}[];
+    components?: {label?: string; name?: string}[];
     payload_metadata?: Metadata[];
     warnings?: string[];
     firmware_table?: string;
@@ -968,17 +903,14 @@ const deckLabFlashViews = (function (global: Window) {
   }
   type PartitionArtifact = FlashImageArtifact;
   type PartitionCandidate = FlashPayloadCandidate;
-  interface PartitionLayout extends Storage {id: string; partitions?: (Partition & ({id: string} | {name: string}))[]}
+  type PartitionLayout = Storage & {id: string};
   interface PartitionSnapshot {artifact?: {id?: string; sha256?: string}; partitions?: Partition[]}
   interface PartitionCatalogue {
-    catalogue?: {selected?: boolean; partitions?: {name: string; payload?: string}[]}[];
+    catalogue?: {selected?: boolean; partitions?: {name?: string; payload?: string}[]}[];
     payload_metadata?: Metadata[];
   }
   interface PartitionWorkspaceBoard {serial?: string; target_generation?: string; generation?: string}
-  interface PartitionWorkspaceTask {id: string; state: string; flash?: {
-    nor_before?: PartitionSnapshot; nor_after?: PartitionSnapshot; selection_request?: object;
-    storage_inventory?: {storages?: Storage[]};
-  }}
+  type PartitionWorkspaceTask = FlashTaskReceipt;
   interface PartitionWorkspaceOptions {
     view(): {
       board: PartitionWorkspaceBoard | null; sequence: number; task: PartitionWorkspaceTask | null;

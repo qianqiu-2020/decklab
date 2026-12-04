@@ -3,12 +3,9 @@ const deckLabFlashWorkspaceLifecycle = (function (browser: Window) {
   'use strict';
 
   type Flow = 'normal' | 'fast' | 'ram';
-  interface Board {
-    key?: string; serial?: string; connection_id?: string; target_id?: string; target_generation?: string;
-    generation?: string; discoveryGeneration?: string; serialIdentity?: string | null;
-  }
+  type Board = FlashBoard;
   type Task = FlashTaskReceipt;
-  interface Artifact {id: string; name: string; firmware?: Artifact}
+  type Artifact = FlashImageArtifact;
   interface View {
     board: Board | null; page: Board | null; flow: Flow; task: Task | null; sequence: number; workspace: object;
     busy: boolean; preparing: boolean; transferring: boolean; uncertain: boolean;

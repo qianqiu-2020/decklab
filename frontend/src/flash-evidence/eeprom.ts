@@ -9,16 +9,13 @@ const deckLabFlashEeprom = (function (browser: Window) {
   type IdentityAction = 'eeprom-read' | 'eeprom-save';
   interface USB {port_path?: number[]}
   interface Board {target_id?: string; target_generation?: string; usb?: USB; present?: boolean; serial?: string;
-    priorityInventory?: Task}
+    priorityInventory?: Task | null}
   interface Reading {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
   interface ReadTask {id: string}
   interface PendingIdentity {request: string; target: string; generation: string; port?: string;
     action: IdentityAction; field: Field; value: string}
   interface Priority {state: string; verify_result?: string}
-  interface Task {id: string; state: string; result?: {target_generation?: string};
-    flash?: {resolved_serial?: string; native_prepare?: string; native_priority?: string; source_inventory_task_id?: string;
-      target_id?: string; operation?: string; native_execute?: string; boot_priority_change?: Priority; recovery_required?: boolean;
-      storage_inventory?: {priority_source?: string; boot_priority_editable?: boolean}}}
+  type Task = FlashTaskReceipt;
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
     identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; selecting: boolean}
   interface Options {

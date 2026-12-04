@@ -3,7 +3,6 @@ import {existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import {tmpdir} from 'node:os';
 import {join, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import ts from 'typescript';
 import {bundleAssets} from './emit-assets.mjs';
 
 const check = process.argv[2] === '--check';
@@ -11,20 +10,6 @@ if (process.argv.length !== (check ? 3 : 2)) {
   throw new Error('Usage: node frontend/build.mjs [--check]');
 }
 const staticDir = new URL('../static/', import.meta.url);
-
-// The handwritten flash controller still calls TypeScript modules. Catch references
-// to deleted functions while its remaining JavaScript is being migrated.
-const flash = ts.createProgram([fileURLToPath(new URL('flashing.js', staticDir))], {
-  allowJs: true, checkJs: true, noEmit: true, target: ts.ScriptTarget.ES2020
-});
-const nameErrors = flash.getSemanticDiagnostics().filter(item => [2304, 2448, 2454, 2552, 2580].includes(item.code));
-if (nameErrors.length) {
-  throw new Error(ts.formatDiagnostics(nameErrors, {
-    getCurrentDirectory: ts.sys.getCurrentDirectory,
-    getCanonicalFileName: name => name,
-    getNewLine: () => '\n'
-  }));
-}
 
 const output = mkdtempSync(join(tmpdir(), 'decklab-frontend-'));
 

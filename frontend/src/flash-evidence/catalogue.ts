@@ -48,7 +48,8 @@ const deckLabFlashCatalogue = (function (browser: Window) {
     };
     client: {
       request<T extends object>(url: string, body?: object): Promise<T>;
-      watch(job: Job, scope: {key: string}, onUpdate: (job: Job) => void, current: () => boolean):
+    watch(job: Omit<Job, 'result'> & {result?: FlashCatalogueRevisionResult}, scope: {key: string}, onUpdate: (job: Job) => void,
+      current: () => boolean, missingResult: FlashCatalogueRevisionResult):
         Promise<FlashCatalogueRevisionResult | null>;
     };
     requestId(): string;
@@ -146,12 +147,12 @@ const deckLabFlashCatalogue = (function (browser: Window) {
         } else {
           const message = '正在准备所选分区表…';
           options.status(message);
-          const response = await options.client.request<{task: Job}>('/api/image-workspace', {action:'select-table',
+          const response = await options.client.request<{task: Omit<Job, 'result'> & {result?: FlashCatalogueRevisionResult}}>('/api/image-workspace', {action:'select-table',
             id:active.source.id, path:active.table.name, table_id:choice.source.id, table:choice.table.name, request_id:options.requestId()});
           const result = await options.client.watch(response.task, {key:''}, job => {
             if (revision.current() && job.progress?.total) options.status(tr(message) + ' ' +
               options.format(job.progress.done || 0) + ' / ' + options.format(job.progress.total));
-          }, revision.current);
+          }, revision.current, {});
           if (!revision.current() || !result) return;
           if (!result.artifact) throw new Error('镜像尚未准备好');
           options.apply(active.source.id, requireFlashImageArtifact(result.artifact), result.preparation_task);

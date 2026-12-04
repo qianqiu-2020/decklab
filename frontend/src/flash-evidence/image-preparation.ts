@@ -22,7 +22,7 @@ const deckLabFlashImagePreparation = (function (browser: Window) {
     copy(error: string): void;
     recover(artifactId: string, job: Job, reason: string): Promise<void>;
   }
-  const active = (job?: Job | null) => job?.state === 'queued' || job?.state === 'running';
+  const active = (job?: {state: string} | null) => job?.state === 'queued' || job?.state === 'running';
   const recoveryKey = ({artifactId, job}: View) => JSON.stringify([artifactId, job.id, job.flash?.attempt_id]);
 
   type Image = FlashImageArtifact;

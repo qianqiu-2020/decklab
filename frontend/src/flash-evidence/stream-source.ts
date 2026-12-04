@@ -9,17 +9,11 @@ const deckLabFlashStreamSource = (function (browser: Window) {
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
   const archiveHint = '当前刷机工具仅支持从 TAR 包写入系统盘。请调整选择或打开普通刷机。';
-  interface Image {url?: string; norFirmware?: boolean}
-  interface Catalogue {
-    streamURL(url: string): boolean;
-    streamFirmware: boolean;
-    chip?: string;
-  }
   interface Options {
     byId(id: string): HTMLElement;
     extended(): boolean;
     pickScope(): {current(): boolean; chip?: string} | undefined;
-    openStore?: (choose: (image: Image) => void, configuration: Catalogue) => void;
+    openStore?: FlashImageStoreOpen;
     change(): void;
   }
   type View = FlashStreamSourceView;
@@ -105,7 +99,7 @@ const deckLabFlashStreamSource = (function (browser: Window) {
         }
         field('fl-fast-url').value = item.url;
         inputURL();
-      }, {streamURL:supports, streamFirmware:options.extended(), chip:scope.chip});
+      }, {streamURL:supports, streamFirmware:options.extended(), chip:scope.chip === 'k1' || scope.chip === 'k3' ? scope.chip : undefined});
     }
     function show(view: View) {
       const extended = options.extended(), draft = values(), reason = limitation(view.diskSupported, draft);

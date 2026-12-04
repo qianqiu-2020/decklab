@@ -9,13 +9,12 @@ const deckLabFlashPackageSource = (function (browser: Window) {
   type Artifact = FlashImageArtifact;
   type ImageName = Pick<Artifact, 'name'>;
   interface Table {name?: string; format?: string}
-  interface Storage {id: string; physical_device?: string}
-  interface Inspection {layout_digest?: string; storages: Storage[]}
-  interface Catalogue {verify?: string; requestedStorage?: string}
+  type Inspection = FlashInspectionReceipt & {storages: FlashInspectionDiskReceipt[]};
+  type Catalogue = FlashPlanReceipt & {requestedStorage?: string};
   type Candidate = FlashPayloadCandidate;
   interface Task {
     id: string;
-    flash?: {attempt_id?: string; inspection?: Inspection; operation?: string; source_url?: string; source_sha256?: string};
+    flash?: {attempt_id?: string; inspection?: FlashInspectionReceipt; operation?: string; source_url?: string; source_sha256?: string};
   }
   interface FirmwareIntent {skip_ec?: boolean; firmware_table?: string; firmware_artifact_id?: string; loader_source?: string}
   interface Fields {
@@ -90,9 +89,9 @@ const deckLabFlashPackageSource = (function (browser: Window) {
       return true;
     }
 
-    function taskInspection(value?: Inspection, plan?: Catalogue) {
+    function taskInspection(value?: FlashInspectionReceipt, plan?: Catalogue) {
       if (!Array.isArray(value?.storages) || !value.storages.some(item => item.physical_device)) return false;
-      inspection = value;
+      inspection = {...value, storages:value.storages};
       if (!catalogue && plan) catalogue = plan;
       return true;
     }

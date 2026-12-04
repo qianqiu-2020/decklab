@@ -196,11 +196,7 @@ const deckLabFlashControlledDownload = (function (browser: Window) {
   type Flow = 'normal' | 'fast' | 'ram';
   interface DownloadTarget extends Board, Partial<Target> {generation?: string; recoveryStorage?: string}
   interface DownloadProbe {target?: DownloadTarget; capabilities?: object}
-  interface FailedTask extends Task {
-    error?: string;
-    flash?: NonNullable<Task['flash']> & {attempt_id?: string; operation?: string;
-      plan?: {target_storage?: string}; preview_intent?: {target_storage?: string}};
-  }
+  type FailedTask = FlashTaskReceipt;
   interface Retry {
     taskId: string; attempt?: string; selected: DownloadTarget; sequence: number; page: Board;
     wiring: Wiring; operation?: string; storage: string;

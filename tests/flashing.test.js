@@ -534,6 +534,22 @@ test('async preview displays actual extraction progress and only returns a revie
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('a completed preview without a result explains why writing is unavailable', async () => {
+  const h = harness(); await open(h);
+  h.get('fl-plan').click();
+  const submitted = h.take('/api/flash-plan');
+  submitted.resolve({task:{id:'empty-preview', kind:'flash-preview', state:'running',
+    request_id:submitted.payload.request_id}}, 202);
+  await drain();
+  h.take('/api/task?id=empty-preview').resolve({task:{id:'empty-preview', kind:'flash-preview', state:'completed',
+    request_id:submitted.payload.request_id}});
+  await drain();
+  assert.match(h.get('fl-status').textContent, /缺少写入范围/);
+  assert.equal(h.get('fl-start').disabled, true);
+  h.get('fl-start').click();
+  assert.equal(h.requests.length, 0);
+});
+
 test('cancel during asynchronous extraction cancels only the preview task', async () => {
   const storage=new Map(), h=harness(storage);await open(h);h.get('fl-plan').click();
   h.take('/api/flash-plan').resolve({task:{id:'cancel-preview',state:'running',progress:{phase:'expanding-image',done:1,total:32}}},202);await drain();

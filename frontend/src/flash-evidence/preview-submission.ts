@@ -16,7 +16,7 @@ const deckLabFlashPreviewSubmission = (function (browser: Window) {
   interface Selection {storage: string; partition: string; artifact_id?: string}
   interface Firmware {skip_ec?: boolean; firmware_table?: string; firmware_artifact_id?: string; loader_source?: string}
   interface Fields {
-    artifactId: string; mode: string; verify: string; reset: boolean; disk: string; norOnly: boolean;
+    artifactId: string; mode: FlashImageMode; verify: string; reset: boolean; disk: string; norOnly: boolean;
   }
   interface View {
     board: Target | null; page: Target | null; capabilities: Capabilities | null; sequence: number; flow: string;
@@ -32,7 +32,7 @@ const deckLabFlashPreviewSubmission = (function (browser: Window) {
     view(): View;
     fields(): Fields;
     choose(): Selection[];
-    firmware(mode: string): Firmware;
+    firmware(mode: FlashImageMode): Firmware;
     prepare(description: string): Promise<boolean>;
     autoRead(): boolean;
     readStorage(): Promise<unknown>;

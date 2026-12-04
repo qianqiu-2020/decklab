@@ -1572,7 +1572,7 @@ const deckLabFlashCatalogue = (function (browser) {
                         if (revision.current() && job.progress?.total)
                             options.status(tr(message) + ' ' +
                                 options.format(job.progress.done || 0) + ' / ' + options.format(job.progress.total));
-                    }, revision.current);
+                    }, revision.current, {});
                     if (!revision.current() || !result)
                         return;
                     if (!result.artifact)
@@ -1751,7 +1751,7 @@ const deckLabFlashStreamSource = (function (browser) {
                 }
                 field('fl-fast-url').value = item.url;
                 inputURL();
-            }, { streamURL: supports, streamFirmware: options.extended(), chip: scope.chip });
+            }, { streamURL: supports, streamFirmware: options.extended(), chip: scope.chip === 'k1' || scope.chip === 'k3' ? scope.chip : undefined });
         }
         function show(view) {
             const extended = options.extended(), draft = values(), reason = limitation(view.diskSupported, draft);
@@ -4231,7 +4231,7 @@ const deckLabFlashPlanPreview = (function (browser) {
                     return;
                 latest = checked(current);
                 update(latest);
-            }, isCurrent);
+            }, isCurrent, {});
         }
         async function submit(payload) {
             const result = await client.request('/api/flash-plan', payload);
@@ -5762,7 +5762,7 @@ const deckLabFlashPackageSource = (function (browser) {
         function taskInspection(value, plan) {
             if (!Array.isArray(value?.storages) || !value.storages.some(item => item.physical_device))
                 return false;
-            inspection = value;
+            inspection = { ...value, storages: value.storages };
             if (!catalogue && plan)
                 catalogue = plan;
             return true;
@@ -5988,7 +5988,7 @@ const deckLabFlashTaskPresentation = (function (browser) {
                         ? '读取设备存储' : view.flow === 'ram' ? '内存启动' : view.flow === 'fast' ? 'URL 极速刷机' : '刷写与校验';
             const calculating = view.previewTask ? active(view.previewTask) && !view.plan
                 : !!view.previewRequestId && view.busy && !view.plan || !!(view.workspace && view.previewProgress?.active && !view.selectionPlan);
-            progress.setPhase(title, phase, done, total, running, report, task, { link: view.loaderSpeed ?? view.board?.usb_link_speed, configuration: view.configuration }, { calculating, model: view.previewProgress });
+            progress.setPhase(title, phase || '', done || 0, total || 0, running, report, task, { link: view.loaderSpeed ?? view.board?.usb_link_speed ?? undefined, configuration: view.configuration }, { calculating, model: view.previewProgress ?? undefined });
         }
         function taskNotice(task, blocked, awaiting) {
             const details = task.flash, deadline = details?.selection_deadline;
