@@ -206,7 +206,8 @@
       cancelDownload:imageTransfer.cancelDownload, clear:clearSource, writeOption:changeWriteOption, writeMode:changeMode,
       format:format, select:selectArtifact, openWorkspace:function () { openWorkspace(false); }
     });
-    var imageDelete = global.DeckLabFlashEvidence.mountImageDelete({byId:$, format:format, begin:beginImageDelete, status:status});
+    var imageDelete = global.DeckLabFlashEvidence.mountImageDelete({byId:$, format:format,
+      begin:function (artifact) { return imageSelection.beginDelete(artifact); }, status:status});
     var firmwareInputs = global.DeckLabFlashEvidence.mountFirmwareInputs({
       byId:$, scope:firmwarePickScope, store:options.openImageStore, upload:imageTransfer.upload, accept:setFirmware, select:setFirmware,
       selectTable:function () { imageSelection.selectFirmwareTable(); },
@@ -423,7 +424,8 @@
     var previewProgress = null, preparingReviewTaskId = '', confirmedTaskId = '';
     var imageSelection = global.DeckLabFlashEvidence.createImageSelection({
       view:function () {
-        return {board:board, sequence:sequence, flow:flow, task:task, selecting:!!workspaceSelection(), reading:storage.isStorageRead(task),
+        return {board:board, sequence:sequence, flow:flow, task:task, open:$('flash-dialog').open,
+          selecting:!!workspaceSelection(), reading:storage.isStorageRead(task),
           busy:busy, transferring:imageTransfer.active, submissionUnknown:submissionUnknown, capabilities:capabilities,
           preparingFromImage:preparationPending(), awaitingSelection:awaitingSelection(task), nor:norContext()};
       },
@@ -436,22 +438,13 @@
       clearDestination:function () { selectors.restoreDestination(''); },
       hasPartitionOverrides:function () { return !!partitionView.chosen().length; }, assignPartition:partitionView.assign,
       canAutoRead:storage.canAutoRead, read:storage.read, inspect:inspectSource,
+      scope:scope, requestDelete:function (payload) { return client.request('/api/artifact-delete', payload); },
       ramStatus:ramImageStatus, waitingStatus:imageWaitingForBoard, capabilityReason:capabilityReason,
       normalFlow:function () { applyFlow('normal'); }, renderPartitions:renderPartitions,
       clearReplacement:function () { renderReplacementInfo(null); }, invalidatePlan:invalidatePlan,
       busy:function (value) { busy = value; }, paint:updateControls, translate:translate, status:status
     });
-    var writeOptions = {verify:'none', reset_after:true};
-    var savedOptions = imageSelection.saved?.write_options;
-    try {
-      var preference = global.localStorage && global.localStorage.getItem('decklab.flash-options.v1');
-      if (preference) savedOptions = JSON.parse(preference);
-    } catch (_) {}
-    if (savedOptions) {
-      if (['none','if-supported','required'].includes(savedOptions.verify)) writeOptions.verify = savedOptions.verify;
-      if (typeof savedOptions.reset_after === 'boolean') writeOptions.reset_after = savedOptions.reset_after;
-    }
-    imageInputs.applyWrite(writeOptions.verify);
+    var writeOptions = imageInputs.loadWriteDefaults(imageSelection.saved?.write_options);
     var connectedTarget = global.DeckLabFlashEvidence.createConnectedTarget({
       byId:$, view:function () {
         return {board:board, page:pageBoard, capabilities:capabilities, flow:flow, sequence:sequence, task:task,
@@ -660,25 +653,6 @@
     function needsWorkspaceDisk() { return workspaceControls.needsWorkspaceDisk(); }
 
     function clearSource() { return imageSelection.clearSource(); }
-    function beginImageDelete(artifact) {
-      if (!$('flash-dialog').open || imageInputs.artifactId !== artifact.id) return null;
-      var selected = board, seq = sequence, payload = Object.assign(scope(selected), {id:artifact.id});
-      if (typeof artifact.serial === 'string') payload.serial = artifact.serial;
-      invalidatePlan(); busy = true; updateControls();
-      return {
-        current:function () { return same(selected, seq) && $('flash-dialog').open; },
-        request:function () { return client.request('/api/artifact-delete', payload); },
-        removed:function () {
-          imagePreparation.forget(artifact.id);
-          if (!artifacts.some(function (item) { return item.id === artifact.id; })) return;
-          artifacts = artifacts.filter(function (item) { return item.id !== artifact.id; });
-          if (capabilities) capabilities.artifacts = artifacts.slice();
-          if (imageInputs.artifactId === artifact.id) clearSource();
-          else { imageInputs.setArtifacts(artifacts, imageInputs.artifactId); updateControls(); }
-        },
-        finish:function () { if (same(selected, seq)) { busy = false; updateControls(); } }
-      };
-    }
     function capabilityReason() { return targetEntry.capabilityReason(capabilities); }
     function renderTarget() { connectedTarget.renderTarget(); }
     function selectTarget(target, fresh, probed, manualBoard, automatic) {
@@ -852,9 +826,6 @@
     function clearTargetSelection() { workspaceLifecycle.clearTargetSelection(); }
     function selectArtifact(id) { return imageSelection.selectArtifact(id); }
     function changeWriteOption(verify) {
-      if (verify) writeOptions.verify = $('fl-verify').value;
-      else writeOptions.reset_after = $('fl-reset-after').checked;
-      try { if (global.localStorage) global.localStorage.setItem('decklab.flash-options.v1', JSON.stringify(writeOptions)); } catch (_) {}
       var reviewed = !!plan, selected = !!selectionPlan;
       invalidatePlan();
       if (selected) writeConfirmation.submitSelection(true);

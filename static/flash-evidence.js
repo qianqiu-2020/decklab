@@ -3173,12 +3173,15 @@ const deckLabFlashImageInputs = (function (browser) {
         return h(Fragment, null, h('option', { value: '' }, tr('选择已准备镜像')), [...artifacts].map(([id, artifact]) => h('option', { key: id, value: id, 'data-i18n-ignore': '' }, artifact.name + ' · ' + format(artifact.size))));
     }
     const verifyChoices = { none: '关闭', 'if-supported': '能力支持时校验', required: '必须通过' };
-    function WriteOptions({ view, options }) {
+    const verifySupported = (value) => typeof value === 'string'
+        && Object.prototype.hasOwnProperty.call(verifyChoices, value);
+    const writeDefaultsKey = 'decklab.flash-options.v1';
+    function WriteOptions({ view, change }) {
         return h(Fragment, null, h('label', null, tr('回读校验') + ' ', h('select', { id: 'fl-verify', disabled: view.verifyLocked, title: tr(view.verifyTitle),
             onChange: () => { if (!view.verifyLocked)
-                options.writeOption(true); } }, Object.keys(verifyChoices).map(value => h('option', { key: value, value, disabled: value === 'required' && !view.requiredSupported }, tr(verifyChoices[value]))))), h('label', null, h('input', { id: 'fl-reset-after', type: 'checkbox', disabled: view.resetLocked,
+                change(true); } }, Object.keys(verifyChoices).map(value => h('option', { key: value, value, disabled: value === 'required' && !view.requiredSupported }, tr(verifyChoices[value]))))), h('label', null, h('input', { id: 'fl-reset-after', type: 'checkbox', disabled: view.resetLocked,
             onChange: () => { if (!view.resetLocked)
-                options.writeOption(false); } }), tr('刷完自动复位')));
+                change(false); } }), tr('刷完自动复位')));
     }
     const writeModes = { full: '整包刷写', partitions: '指定分区' };
     function WriteMode({ value, permitted, disabled, change }) {
@@ -3190,6 +3193,7 @@ const deckLabFlashImageInputs = (function (browser) {
         const modeHost = $('fl-mode').parentNode;
         const modeField = () => $('fl-mode');
         const artifact = $('fl-artifact'), warning = $('fl-chip-warning');
+        const defaults = { verify: 'none', reset_after: true };
         const original = $('fl-workspace'), workspace = document.createElement('span');
         workspace.style.display = 'contents';
         original.parentNode.insertBefore(workspace, original);
@@ -3247,12 +3251,44 @@ const deckLabFlashImageInputs = (function (browser) {
             render(h(WriteMode, { value, permitted: view.allWriteModes ? Object.keys(writeModes) : permittedModes,
                 disabled: view.modeLocked, change: options.writeMode }), modeHost);
         }
+        function loadWriteDefaults(legacy) {
+            let preference = legacy;
+            try {
+                const saved = browser.localStorage?.getItem(writeDefaultsKey);
+                if (saved)
+                    preference = JSON.parse(saved);
+            }
+            catch { /* Retain defaults or the older draft when storage is unavailable. */ }
+            if (preference && typeof preference === 'object') {
+                if ('verify' in preference && verifySupported(preference.verify))
+                    defaults.verify = preference.verify;
+                if ('reset_after' in preference && typeof preference.reset_after === 'boolean')
+                    defaults.reset_after = preference.reset_after;
+            }
+            applyWrite(defaults.verify);
+            return defaults;
+        }
+        function changeWriteDefault(verify) {
+            if (verify) {
+                const value = $('fl-verify').value;
+                if (!verifySupported(value))
+                    return;
+                defaults.verify = value;
+            }
+            else
+                defaults.reset_after = field('fl-reset-after').checked;
+            try {
+                browser.localStorage?.setItem(writeDefaultsKey, JSON.stringify(defaults));
+            }
+            catch { /* Keep the in-page defaults. */ }
+            options.writeOption(verify);
+        }
         function show(next) {
             view = next;
             paintMenu();
             render(h(DownloadFields, { view, options }), panel);
             render(h(SourceSelection, { view, options }), summary);
-            render(h(WriteOptions, { view, options }), confirmation);
+            render(h(WriteOptions, { view, change: changeWriteDefault }), confirmation);
             paintMode(modeField().value);
             artifact.disabled = view.artifactLocked;
             render(h('button', { id: 'fl-workspace', type: 'button', hidden: !view.workspaceVisible, disabled: view.workspaceLocked,
@@ -3286,7 +3322,7 @@ const deckLabFlashImageInputs = (function (browser) {
             if (resetAfter !== undefined)
                 field('fl-reset-after').checked = resetAfter;
         }
-        return { show, reset, downloadDraft, restoreDownload, applyWrite, setArtifacts, showCompatibility,
+        return { show, reset, downloadDraft, restoreDownload, applyWrite, loadWriteDefaults, setArtifacts, showCompatibility,
             get artifactId() { return selected; }, showConfirmation: (visible) => { confirmation.hidden = !visible; },
             mode: () => modeField().value,
             setMode(value) { modeField().value = value; },
@@ -6131,6 +6167,43 @@ const deckLabFlashImageSelection = (function (browser) {
             options.renderPartitions();
             options.invalidatePlan();
         }
+        function beginDelete(artifact) {
+            const { board, sequence, open } = options.view();
+            if (!open || !board || image.artifactId !== artifact.id)
+                return null;
+            const payload = { ...options.scope(board), id: artifact.id,
+                ...(typeof artifact.serial === 'string' ? { serial: artifact.serial } : {}) };
+            options.invalidatePlan();
+            options.busy(true);
+            options.paint();
+            const sameDraft = (view) => view.board === board && view.sequence === sequence;
+            return {
+                current: () => { const view = options.view(); return sameDraft(view) && view.open; },
+                request: () => options.requestDelete(payload),
+                removed: () => {
+                    preparation.forget(artifact.id);
+                    if (!find(artifact.id))
+                        return;
+                    const items = options.artifacts().filter(item => item.id !== artifact.id);
+                    options.replaceArtifacts(items);
+                    const { capabilities } = options.view();
+                    if (capabilities)
+                        capabilities.artifacts = items.slice();
+                    if (image.artifactId === artifact.id)
+                        clearSource();
+                    else {
+                        image.setArtifacts(items, image.artifactId);
+                        options.paint();
+                    }
+                },
+                finish: () => {
+                    if (!sameDraft(options.view()))
+                        return;
+                    options.busy(false);
+                    options.paint();
+                }
+            };
+        }
         function setFirmware(companion) {
             const primary = find(image.artifactId);
             if (!primary || companion && (!firmware.accepts(companion.name) || companion.id === primary.id))
@@ -6236,7 +6309,7 @@ const deckLabFlashImageSelection = (function (browser) {
         }
         return { get saved() { return saved; }, restoreSaved(value) { saved = value; }, remember, renderFirmwareOptions,
             selectedPreparation, preparationSelected, renderPreparation, beginTableRevision, useTableRevision,
-            isNorOnly, currentNorOnly: () => isNorOnly(find(image.artifactId)), addSource, clearSource, setFirmware, selectFirmwareTable,
+            isNorOnly, currentNorOnly: () => isNorOnly(find(image.artifactId)), addSource, clearSource, beginDelete, setFirmware, selectFirmwareTable,
             selectFirmwareOnly, firmwarePickScope, selectArtifact, downloaded, uploaded, afterUpload };
     }
     return { createImageSelection };

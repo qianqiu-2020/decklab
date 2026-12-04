@@ -6,12 +6,14 @@ interface FlashImageInputView {
   artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
   modeLocked: boolean; allWriteModes: boolean;
 }
+type FlashImageVerification = 'none' | 'if-supported' | 'required';
+interface FlashImageWriteDefaults {verify: FlashImageVerification; reset_after: boolean}
 
 const deckLabFlashImageInputs = (function (browser: Window) {
   'use strict';
   const {h, Fragment, render} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
-  type Verify = 'none' | 'if-supported' | 'required';
+  type Verify = FlashImageVerification;
   interface Artifact {id?: string; artifact_id?: string; name: string; size?: number}
   interface ImageModel {name: string; families?: string[]}
   interface Options {
@@ -76,13 +78,16 @@ const deckLabFlashImageInputs = (function (browser: Window) {
         h('option', {key:id, value:id, 'data-i18n-ignore':''}, artifact.name + ' · ' + format(artifact.size))));
   }
   const verifyChoices: Record<Verify, string> = {none:'关闭', 'if-supported':'能力支持时校验', required:'必须通过'};
-  function WriteOptions({view, options}: Props) {
+  const verifySupported = (value: unknown): value is Verify => typeof value === 'string'
+    && Object.prototype.hasOwnProperty.call(verifyChoices, value);
+  const writeDefaultsKey = 'decklab.flash-options.v1';
+  function WriteOptions({view, change}: {view: View; change(verify: boolean): void}) {
     return h(Fragment, null,
       h('label', null, tr('回读校验') + ' ', h('select', {id:'fl-verify', disabled:view.verifyLocked, title:tr(view.verifyTitle),
-        onChange:() => { if (!view.verifyLocked) options.writeOption(true); }},
+        onChange:() => { if (!view.verifyLocked) change(true); }},
       (Object.keys(verifyChoices) as Verify[]).map(value => h('option', {key:value, value, disabled:value === 'required' && !view.requiredSupported}, tr(verifyChoices[value]))))),
       h('label', null, h('input', {id:'fl-reset-after', type:'checkbox', disabled:view.resetLocked,
-        onChange:() => { if (!view.resetLocked) options.writeOption(false); }}), tr('刷完自动复位')));
+        onChange:() => { if (!view.resetLocked) change(false); }}), tr('刷完自动复位')));
   }
   const writeModes = {full:'整包刷写', partitions:'指定分区'};
   function WriteMode({value, permitted, disabled, change}: {
@@ -98,6 +103,7 @@ const deckLabFlashImageInputs = (function (browser: Window) {
     const modeHost = $('fl-mode').parentNode as HTMLElement;
     const modeField = () => $('fl-mode') as HTMLSelectElement;
     const artifact = $('fl-artifact') as HTMLSelectElement, warning = $('fl-chip-warning');
+    const defaults: FlashImageWriteDefaults = {verify:'none', reset_after:true};
     const original = $('fl-workspace'), workspace = document.createElement('span');
     workspace.style.display = 'contents';
     original.parentNode!.insertBefore(workspace, original);
@@ -150,12 +156,34 @@ const deckLabFlashImageInputs = (function (browser: Window) {
       render(h(WriteMode, {value, permitted:view.allWriteModes ? Object.keys(writeModes) : permittedModes,
         disabled:view.modeLocked, change:options.writeMode}), modeHost);
     }
+    function loadWriteDefaults(legacy?: object): Readonly<FlashImageWriteDefaults> {
+      let preference: unknown = legacy;
+      try {
+        const saved = browser.localStorage?.getItem(writeDefaultsKey);
+        if (saved) preference = JSON.parse(saved);
+      } catch { /* Retain defaults or the older draft when storage is unavailable. */ }
+      if (preference && typeof preference === 'object') {
+        if ('verify' in preference && verifySupported(preference.verify)) defaults.verify = preference.verify;
+        if ('reset_after' in preference && typeof preference.reset_after === 'boolean') defaults.reset_after = preference.reset_after;
+      }
+      applyWrite(defaults.verify);
+      return defaults;
+    }
+    function changeWriteDefault(verify: boolean) {
+      if (verify) {
+        const value = ($('fl-verify') as HTMLSelectElement).value;
+        if (!verifySupported(value)) return;
+        defaults.verify = value;
+      } else defaults.reset_after = field('fl-reset-after').checked;
+      try { browser.localStorage?.setItem(writeDefaultsKey, JSON.stringify(defaults)); } catch { /* Keep the in-page defaults. */ }
+      options.writeOption(verify);
+    }
     function show(next: View) {
       view = next;
       paintMenu();
       render(h(DownloadFields, {view, options}), panel);
       render(h(SourceSelection, {view, options}), summary);
-      render(h(WriteOptions, {view, options}), confirmation);
+      render(h(WriteOptions, {view, change:changeWriteDefault}), confirmation);
       paintMode(modeField().value);
       artifact.disabled = view.artifactLocked;
       render(h('button', {id:'fl-workspace', type:'button', hidden:!view.workspaceVisible, disabled:view.workspaceLocked,
@@ -181,7 +209,7 @@ const deckLabFlashImageInputs = (function (browser: Window) {
       if (verify !== undefined) ($('fl-verify') as HTMLSelectElement).value = verify;
       if (resetAfter !== undefined) field('fl-reset-after').checked = resetAfter;
     }
-    return {show, reset, downloadDraft, restoreDownload, applyWrite, setArtifacts, showCompatibility,
+    return {show, reset, downloadDraft, restoreDownload, applyWrite, loadWriteDefaults, setArtifacts, showCompatibility,
       get artifactId() { return selected; }, showConfirmation:(visible: boolean) => { confirmation.hidden = !visible; },
       mode:() => modeField().value,
       setMode(value: string) { modeField().value = value; },

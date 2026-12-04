@@ -11,12 +11,13 @@ const deckLabFlashImageSelection = (function (browser: Window) {
     id?: string; mode?: Mode; firmware?: string; loader_source?: string;
     write_options?: {verify?: string; reset_after?: boolean};
   }
-  interface Target {serial?: string; target_generation?: string; generation?: string}
+  interface Target {key?: string; serial?: string; target_id?: string; target_generation?: string; generation?: string}
   interface Partition {storage: string; partition: string}
   interface View {
-    board: Target | null; sequence: number; flow: FlashWorkspaceFlow; task: FlashWorkspaceTaskView | null;
+    board: Target | null; sequence: number; flow: FlashWorkspaceFlow; task: FlashWorkspaceTaskView | null; open: boolean;
     selecting: boolean; reading: boolean; busy: boolean; transferring: boolean; submissionUnknown: boolean;
-    capabilities: {supported?: boolean} | null; preparingFromImage: boolean; awaitingSelection: boolean; nor: boolean;
+    capabilities: {supported?: boolean; artifacts?: Artifact[]} | null;
+    preparingFromImage: boolean; awaitingSelection: boolean; nor: boolean;
   }
   interface Options {
     view(): View;
@@ -26,7 +27,8 @@ const deckLabFlashImageSelection = (function (browser: Window) {
     firmware: {choice: string; loader: string; table: string; accepts(name: string): boolean;
       sources(primary: string, files: Artifact[], catalogue: FlashFirmwareTable[], selected?: string): void};
     preparation: {get(id: string): Preparation | undefined; isCancelling(job: Preparation): boolean;
-      active(task: FlashWorkspaceTaskView | null): boolean; prepare(item: Artifact, receipt?: Preparation | null, retry?: boolean): void};
+      active(task: FlashWorkspaceTaskView | null): boolean; prepare(item: Artifact, receipt?: Preparation | null, retry?: boolean): void;
+      forget(id: string): void};
     preparationView(view: {artifactId: string; job: Preparation; directory: boolean; cancelling: boolean} | null): void;
     catalogueView: {clear(): void; show(sources: {id: string; name?: string; job?: Preparation}[], mode: Mode, table: string, locked: boolean): void};
     inspectedCatalogue(): FlashFirmwareTable[] | undefined;
@@ -42,6 +44,8 @@ const deckLabFlashImageSelection = (function (browser: Window) {
     canAutoRead(): boolean;
     read(): Promise<void>;
     inspect(): Promise<void>;
+    scope(board: Target): object;
+    requestDelete(payload: object): Promise<FlashImageDeleteReceipt>;
     ramStatus(): string;
     waitingStatus(): string;
     capabilityReason(): string;
@@ -186,6 +190,36 @@ const deckLabFlashImageSelection = (function (browser: Window) {
       options.invalidatePlan();
     }
 
+    function beginDelete(artifact: FlashImageDeleteArtifact): FlashImageRemoval | null {
+      const {board, sequence, open} = options.view();
+      if (!open || !board || image.artifactId !== artifact.id) return null;
+      const payload = {...options.scope(board), id:artifact.id,
+        ...(typeof artifact.serial === 'string' ? {serial:artifact.serial} : {})};
+      options.invalidatePlan();
+      options.busy(true);
+      options.paint();
+      const sameDraft = (view: View) => view.board === board && view.sequence === sequence;
+      return {
+        current: () => { const view = options.view(); return sameDraft(view) && view.open; },
+        request: () => options.requestDelete(payload),
+        removed: () => {
+          preparation.forget(artifact.id);
+          if (!find(artifact.id)) return;
+          const items = options.artifacts().filter(item => item.id !== artifact.id);
+          options.replaceArtifacts(items);
+          const {capabilities} = options.view();
+          if (capabilities) capabilities.artifacts = items.slice();
+          if (image.artifactId === artifact.id) clearSource();
+          else { image.setArtifacts(items, image.artifactId); options.paint(); }
+        },
+        finish: () => {
+          if (!sameDraft(options.view())) return;
+          options.busy(false);
+          options.paint();
+        }
+      };
+    }
+
     function setFirmware(companion?: Artifact) {
       const primary = find(image.artifactId);
       if (!primary || companion && (!firmware.accepts(companion.name) || companion.id === primary.id))
@@ -278,7 +312,7 @@ const deckLabFlashImageSelection = (function (browser: Window) {
 
     return {get saved() { return saved; }, restoreSaved(value: SavedImage) { saved = value; }, remember, renderFirmwareOptions,
       selectedPreparation, preparationSelected, renderPreparation, beginTableRevision, useTableRevision,
-      isNorOnly, currentNorOnly: () => isNorOnly(find(image.artifactId)), addSource, clearSource, setFirmware, selectFirmwareTable,
+      isNorOnly, currentNorOnly: () => isNorOnly(find(image.artifactId)), addSource, clearSource, beginDelete, setFirmware, selectFirmwareTable,
       selectFirmwareOnly, firmwarePickScope, selectArtifact, downloaded, uploaded, afterUpload};
   }
 

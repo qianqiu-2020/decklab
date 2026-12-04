@@ -956,6 +956,23 @@ test('footer settings persist without an image and a reviewed change only submit
   h.get('fl-start').click();assert.equal(h.take('/api/task-start').payload.plan_id,'changed');
 });
 
+test('write defaults still read the old image draft when newer settings are unreadable', async () => {
+  const storage = new Map([
+    ['decklab-flash-image', JSON.stringify({id:artifact.id, mode:'full', write_options:{verify:'if-supported', reset_after:false}})],
+    ['decklab.flash-options.v1', '{invalid-json'],
+  ]);
+  const h = harness(storage);
+  h.api.open(board);
+  h.take('/api/flash-capabilities').resolve({...capabilities, reset_after_supported:true}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(h.get('fl-verify').value, 'if-supported');
+  assert.equal(h.get('fl-reset-after').checked, false);
+  h.get('fl-plan').click();
+  const preview = h.take('/api/flash-plan');
+  assert.equal(preview.payload.verify, 'if-supported');
+  assert.equal(preview.payload.reset_after, false);
+});
+
 test('image store selection only prepares current board and stale choices cannot cross devices', async () => {
   const h=harness();await open(h);h.get('fl-store').click();
   h.chooseImage({id:'global-image',name:'opensbi.itb',size:32,sha256:'b'.repeat(64)});

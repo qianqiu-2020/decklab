@@ -1,6 +1,13 @@
 /* Confirmation and receipt for removing a cached image from the flash workspace. */
 interface FlashImageDeleteView {board: object | null; sequence: number; visible: boolean; locked: boolean; artifact?: FlashImageDeleteArtifact}
 interface FlashImageDeleteArtifact {id: string; name: string; size: number; sha256: string; serial?: string}
+interface FlashImageDeleteReceipt {artifact?: {id: string; state: string}}
+interface FlashImageRemoval {
+  current(): boolean;
+  request(): Promise<FlashImageDeleteReceipt>;
+  removed(): void;
+  finish(): void;
+}
 
 const deckLabFlashImageDelete = (function (browser: Window) {
   'use strict';
@@ -9,16 +16,10 @@ const deckLabFlashImageDelete = (function (browser: Window) {
 
   type Artifact = FlashImageDeleteArtifact;
   type View = FlashImageDeleteView;
-  interface Removal {
-    current(): boolean;
-    request(): Promise<{artifact?: {id: string; state: string}}>;
-    removed(): void;
-    finish(): void;
-  }
   interface Options {
     byId(id: string): HTMLElement;
     format(bytes: number): string;
-    begin(artifact: Artifact): Removal | null;
+    begin(artifact: Artifact): FlashImageRemoval | null;
     status(message: string): void;
   }
 
