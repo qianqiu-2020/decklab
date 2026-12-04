@@ -4,6 +4,7 @@
 import argparse
 import base64
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -17,9 +18,17 @@ from urllib.request import HTTPSHandler, HTTPRedirectHandler, ProxyHandler, Requ
 
 CAPABILITIES = ['board-test', 'serial']
 PROTOCOL = '2025-11-25'
+RETRY_DELAYS = (0, 0.25, 0.5, 1, 2)
+READ_TOOLS = {'list_nodes', 'list_resources', 'get_allocation', 'get_operation'}
+KEYED_TOOLS = {'request_allocation', 'open_terminal', 'start_task', 'get_task',
+               'read_terminal', 'close_terminal', 'release_allocation'}
 
 
 class CheckError(RuntimeError):
+    pass
+
+
+class CenterUnavailable(CheckError):
     pass
 
 
@@ -48,29 +57,56 @@ class Client:
         self.opener = build_opener(ProxyHandler({}), NoRedirect(),
                                    HTTPSHandler(context=ssl.create_default_context(cafile=ca)))
         self.counter = 0
+        self.transport_retries = 0
 
-    def rpc(self, method, params):
+    def rpc(self, method, params, *, retry=False):
         self.counter += 1
-        body = json.dumps({'jsonrpc': '2.0', 'id': self.counter, 'method': method, 'params': params}).encode()
+        identifier = self.counter
+        body = json.dumps({'jsonrpc': '2.0', 'id': identifier, 'method': method, 'params': params}).encode()
         headers = {'Authorization': 'Bearer ' + self.token, 'Content-Type': 'application/json',
                    'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': PROTOCOL}
+        delays = RETRY_DELAYS if retry or method == 'initialize' else (0,)
+        # Repeat the same center request. The center returns the original
+        # allocation or command when the first response was lost after commit.
+        for attempt, delay in enumerate(delays, start=1):
+            if delay:
+                time.sleep(delay)
+                self.transport_retries += 1
+            try:
+                return self._exchange(method, identifier, Request(self.url, body, headers))
+            except CenterUnavailable:
+                if attempt == len(delays):
+                    raise
+
+    def _exchange(self, method, identifier, request):
         try:
-            with self.opener.open(Request(self.url, body, headers), timeout=10) as response:
+            with self.opener.open(request, timeout=4) as response:
                 raw = response.read(2 * 1024 * 1024 + 1)
-            if len(raw) > 2 * 1024 * 1024:
-                raise CheckError('Center reply exceeded 2 MiB')
-            reply = json.loads(raw)
         except HTTPError as error:
+            error.close()
+            if error.code in (408, 429, 500, 502, 503, 504):
+                raise CenterUnavailable(f'{method} returned HTTP {error.code}') from None
             raise CheckError(f'{method} returned HTTP {error.code}') from None
-        except (URLError, OSError, ValueError):
+        except URLError as error:
+            if isinstance(error.reason, ssl.SSLCertVerificationError):
+                raise CheckError('Center TLS certificate verification failed') from None
+            raise CenterUnavailable(f'{method} did not receive the center response') from None
+        except (OSError, HTTPException):
+            raise CenterUnavailable(f'{method} did not receive the center response') from None
+        if len(raw) > 2 * 1024 * 1024:
+            raise CheckError('Center reply exceeded 2 MiB')
+        try:
+            reply = json.loads(raw)
+        except ValueError:
             raise CheckError(f'{method} did not return a valid center reply') from None
-        if (not isinstance(reply, dict) or reply.get('id') != self.counter or reply.get('jsonrpc') != '2.0'
+        if (not isinstance(reply, dict) or reply.get('id') != identifier or reply.get('jsonrpc') != '2.0'
                 or not isinstance(reply.get('result'), dict)):
             raise CheckError(f'{method} did not return a successful matching MCP reply')
         return reply['result']
 
     def tool(self, name, **parameters):
-        reply = self.rpc('tools/call', {'name': name, 'arguments': parameters})
+        retry = name in READ_TOOLS or (name in KEYED_TOOLS and bool(parameters.get('request_id')))
+        reply = self.rpc('tools/call', {'name': name, 'arguments': parameters}, retry=retry)
         if reply.get('isError') or not isinstance(reply.get('structuredContent'), dict):
             raise CheckError(f'Center rejected {name}')
         return reply['structuredContent']
@@ -108,7 +144,7 @@ class Pipeline:
         self.serial_marker = False
 
     def record(self, **values):
-        self.report.update(values)
+        self.report.update(transport_retries=self.client.transport_retries, **values)
         self.checkpoint(self.report)
 
     def preflight(self):
@@ -137,7 +173,7 @@ class Pipeline:
 
     def operation(self, name, key, *, timeout=30, **parameters):
         request_id = self.options.run_id + '-' + key
-        self.record(latest_request=request_id)
+        self.record(latest_request=request_id, latest_operation=None)
         options = {'allocation_id': self.allocation_id, 'request_id': request_id}
         command_id = self.client.tool(name, **options, **parameters)['command']['id']
         self.record(latest_operation=command_id)
@@ -168,8 +204,12 @@ class Pipeline:
         opt = self.options
         try:
             self.record(allocation_request=opt.run_id)
-            allocation = self.client.tool('request_allocation', request_id=opt.run_id, model=opt.model,
-                                          capabilities=CAPABILITIES, ttl=opt.timeout + 180)['allocation']
+            try:
+                allocation = self.client.tool('request_allocation', request_id=opt.run_id, model=opt.model,
+                                              capabilities=CAPABILITIES, ttl=opt.timeout + 180)['allocation']
+            except CenterUnavailable:
+                self.record(recovery_required=True)
+                raise
             self.allocation_id = allocation['id']
             self.record(allocation_id=self.allocation_id)
             allocation = until(self.allocation, lambda row: row['state'] not in ('queued', 'claiming'),
@@ -227,11 +267,15 @@ class Pipeline:
                         serial_marker='matched')
         finally:
             if self.allocation_id and self.task_settled:
-                if self.session_id:
-                    self.operation('close_terminal', 'close-observer', session_id=self.session_id)
-                self.operation('release_allocation', 'release')
-                require(self.allocation()['state'] == 'released', 'Center did not confirm release')
-                self.record(released=True)
+                try:
+                    if self.session_id:
+                        self.operation('close_terminal', 'close-observer', session_id=self.session_id)
+                    self.operation('release_allocation', 'release')
+                    require(self.allocation()['state'] == 'released', 'Center did not confirm release')
+                    self.record(released=True)
+                except CheckError:
+                    self.record(recovery_required=True)
+                    raise
             elif self.allocation_id:
                 self.record(recovery_required=True)
 

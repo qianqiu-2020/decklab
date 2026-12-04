@@ -1,6 +1,9 @@
 from contextlib import ExitStack, contextmanager
 import http.client
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
+import socket
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -18,7 +21,7 @@ from decklab_core.httpd import BoundedThreadingTCPServer
 from decklab_core.storage import Store
 from decklab_core.task_actions import TaskActions
 from decklab_fleet.store import FleetStore
-from tools.fleet_ci_acceptance import Client, Pipeline, until
+from tools.fleet_ci_acceptance import CheckError, Client, Pipeline, until
 from tools.test_fleet_station import center
 
 
@@ -36,6 +39,58 @@ def serving_collector(manager):
             yield lambda timeout: http.client.HTTPConnection(*collector.server_address, timeout=timeout)
         finally:
             collector.shutdown()
+            worker.join(5)
+
+
+@contextmanager
+def center_with_interrupted_replies(port, lose, *, tls=None):
+    """Forward each request and drop selected replies only after center commit."""
+    exchanges = {}
+
+    class Relay(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers['Content-Length']))
+            request = json.loads(body)
+            tool = request['params'].get('name')
+            arguments = request['params'].get('arguments', {})
+            upstream = http.client.HTTPConnection('127.0.0.1', port, timeout=4)
+            try:
+                headers = {name: self.headers[name] for name in (
+                    'Authorization', 'Content-Type', 'Accept', 'MCP-Protocol-Version')}
+                upstream.request('POST', '/mcp', body, headers)
+                response = upstream.getresponse()
+                data = response.read()
+            finally:
+                upstream.close()
+            result = (json.loads(data).get('result') or {}).get('structuredContent')
+            key = (tool, arguments.get('request_id'))
+            attempts = exchanges.setdefault(key, [])
+            attempts.append((body, response.status, result))
+            if tool in lose and len(attempts) == 1 and result:
+                if tool == 'request_allocation':
+                    self.send_error(503)
+                else:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    self.close_connection = True
+                return
+            self.send_response(response.status)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Relay) as proxy:
+        if tls:
+            proxy.socket = tls.wrap_socket(proxy.socket, server_side=True)
+        worker = threading.Thread(target=proxy.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield proxy.server_address[1], exchanges
+        finally:
+            proxy.shutdown()
             worker.join(5)
 
 
@@ -63,7 +118,8 @@ class CICaseTests(unittest.TestCase):
             target = base / 'center.sqlite3'
             registry = FleetStore(target)
             token = registry.project_token('ci')
-            origin = 'http://127.0.0.1:%d' % stack.enter_context(center(target))
+            center_port = stack.enter_context(center(target))
+            origin = 'http://127.0.0.1:%d' % center_port
             connection = stack.enter_context(serving_collector(manager))
             station = FleetNode(base / 'board-station', connection, interval=0.05)
             peer = FleetNode(base / 'private-station', connection, interval=0.05)
@@ -72,11 +128,20 @@ class CICaseTests(unittest.TestCase):
             board_node = station.enroll(origin, registry.invite('ci', 'rack'), 'Fixture board station')
             peer_node = peer.enroll(origin, registry.invite('ci', 'personal'), 'Fixture independent peer')
             station.configure(paused=False, share_all=False, shared_serials=[SERIAL], revision=board_node['revision'])
-            client = Client(origin, token, allow_loopback=True)
-            until(lambda: client.tool('list_nodes')['nodes'], lambda rows: len(rows) == 2 and all(
+            direct = Client(origin, token, allow_loopback=True)
+            until(lambda: direct.tool('list_nodes')['nodes'], lambda rows: len(rows) == 2 and all(
                 row['online'] for row in rows), 'both nodes', 5, 0.05)
-            until(lambda: client.tool('list_resources')['resources'], lambda rows: len(rows) == 1 and rows[0]['available'],
+            until(lambda: direct.tool('list_resources')['resources'], lambda rows: len(rows) == 1 and rows[0]['available'],
                   'selected resource', 5, 0.05)
+            lose = {'request_allocation', 'start_task', 'read_terminal', 'release_allocation'}
+            port, exchanges = stack.enter_context(center_with_interrupted_replies(center_port, lose))
+            proxy_origin = 'http://127.0.0.1:%d' % port
+            client = Client(proxy_origin, token, allow_loopback=True)
+            invalid = Client(proxy_origin, 'x' * 32, allow_loopback=True)
+            with self.assertRaisesRegex(CheckError, 'HTTP 401'):
+                invalid.tool('list_nodes')
+            self.assertEqual(len(exchanges[('list_nodes', None)]), 1)
+            self.assertEqual(invalid.transport_retries, 0)
 
             executed = []
             observed = threading.Event()
@@ -120,6 +185,19 @@ class CICaseTests(unittest.TestCase):
             self.assertGreater(report['serial_bytes'], 0)
             self.assertGreater(report['live_serial_bytes'], 0)
             self.assertTrue(report['released'])
+            self.assertEqual(len(direct.tool('list_allocations')['allocations']), 1)
+            self.assertEqual(direct.tool('get_allocation', allocation_id=report['allocation_id'])['allocation']['state'],
+                             'released')
+            for (name, request_id), attempts in exchanges.items():
+                if name not in lose:
+                    continue
+                with self.subTest(request_id=request_id):
+                    self.assertEqual(len(attempts), 2)
+                    first, repeated = attempts
+                    self.assertEqual(first[0], repeated[0])
+                    key = 'allocation' if name == 'request_allocation' else 'command'
+                    self.assertEqual(first[2][key]['id'], repeated[2][key]['id'])
+            self.assertEqual(report['transport_retries'], sum(1 for name, _ in exchanges if name in lose))
             self.assertIsNone(ownership_for(manager).current(SERIAL))
             self.assertEqual(manager.tasks.store.get(report['task_id'])['actor'], executed[0][1])
             revision = station.snapshot()['revision']
