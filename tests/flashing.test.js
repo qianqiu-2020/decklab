@@ -2849,6 +2849,28 @@ test('BootROM URL flash prepares without writing, then confirms the recorded opt
   assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false,'no duplicate confirmation');
 });
 
+test('an uncertain prepared URL dispatch queries the exact loader generation and never resubmits', async () => {
+  const storage = new Map(), h = harness(storage); await openStreamBootrom(h);
+  h.get('fl-fast-start').click();
+  const preparation = h.take('/api/flash-stream'), ready = streamPreparation(preparation);
+  preparation.resolve({task:ready},202); await drain();
+  h.get('fl-fast-start').click();
+  const dispatch = h.take('/api/flash-stream');
+  dispatch.resolve({error:'receipt unavailable'},503); await drain();
+  assert.equal(h.get('fl-fast-start').disabled,true);
+  assert.equal(storage.get('decklab-flash-task:' + streamLoader.target_id), 'write/' + dispatch.payload.request_id);
+  h.get('fl-recover').click(); const readback = h.take('/api/task?request_id=');
+  const query = new URL(readback.url,'https://example.test').searchParams;
+  assert.equal(query.get('request_id'), dispatch.payload.request_id);
+  assert.equal(query.get('target_generation'), streamLoader.target_generation);
+  assert.equal(readback.payload, undefined);
+  readback.resolve({task:{id:'original-url-write', kind:'flash', state:'running', request_id:dispatch.payload.request_id,
+    flash:{operation:'stream'}, progress:{phase:'writing', done:64, total:128}}});
+  await drain();
+  assert.match(h.get('fl-task-id').textContent,/original-url-write/);
+  assert.equal(h.requests.some(entry => entry.url === '/api/flash-stream'),false);
+});
+
 test('a mismatched BootROM URL receipt cannot enable write confirmation on another generation', async () => {
   const h = harness(new Map()); await openStreamBootrom(h);
   h.get('fl-fast-start').click();
@@ -3241,6 +3263,27 @@ test('device RAM boot keeps the chosen image through download mode and starts on
   assert.equal(start.payload.target_id,scopedUSB.target_id);
   assert.equal(start.payload.binding_revision,usbCapabilities.binding_revision);
   assert.equal(h.requests.some(r => r.payload),false);
+});
+
+test('an uncertain RAM boot reads only the original request and validates the returned task', async () => {
+  const h = harness(new Map());
+  await openWithoutUSB(h,'ram');
+  const os = {...artifact, name:'Debian-K3.tar.gz'};
+  h.get('fl-cache').click(); h.chooseImage(os);
+  await confirmDownload(h,'fl-ram-boot',{...usbCapabilities,artifacts:[os]});
+  const start = h.take('/api/task-start');
+  start.reject(new Error('lost admission')); await drain();
+  assert.equal(h.get('fl-recover').hidden,false);
+  h.get('fl-recover').click(); const wrong = h.take('/api/task?request_id=');
+  assert.equal(new URL(wrong.url,'https://example.test').searchParams.get('request_id'), start.payload.request_id);
+  wrong.resolve({task:{id:'unrelated-boot',kind:'ram-boot',state:'running',request_id:'unrelated'}}); await drain();
+  assert.equal(h.get('fl-recover').hidden,false);
+  assert.equal(h.requests.some(entry => entry.url.startsWith('/api/flash-events')),false);
+  h.get('fl-recover').click(); const original = h.take('/api/task?request_id=');
+  assert.equal(original.url, wrong.url);
+  original.resolve({task:{id:'original-boot',kind:'ram-boot',state:'running',request_id:start.payload.request_id}}); await drain();
+  assert.match(h.get('fl-task-id').textContent,/original-boot/);
+  assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
 });
 
 test('entering download leaves the port free until the operator asks to read storage', async () => {
