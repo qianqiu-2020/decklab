@@ -8,11 +8,13 @@
   type Stage = 'setup' | 'review' | 'run';
   interface Plan {
     ready?: boolean; requires_prepare?: boolean; confirm_after_prepare?: boolean;
+    id?: string; plan_id?: string; can_backup_nor?: boolean;
   }
-  interface Task {
-    id: string; state: string; kind?: string; cancel_requested?: boolean; progress?: {phase?: string};
-    flash?: {operation?: string; write_result?: string; selection_request?: object; plan?: Plan; prepared_plan?: Plan;
-      recovery_required?: boolean; can_skip_verification?: boolean; verify_skip_requested?: boolean};
+  interface Task extends FlashWorkspaceTask {
+    cancel_requested?: boolean;
+    flash?: NonNullable<FlashWorkspaceTask['flash']> & {write_result?: string; selection_request?: object; plan?: Plan;
+      prepared_plan?: Plan; recovery_required?: boolean; can_skip_verification?: boolean; verify_skip_requested?: boolean;
+      temporary_snapshot?: boolean; nor_before?: object};
   }
   interface View {
     flow: Flow; task: Task | null; preview: Task | null; plan: Plan | null; hasSelectionPlan: boolean;
@@ -25,6 +27,7 @@
     previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; preparable: boolean;
     fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
     nor: boolean; chooseDisk: boolean; needsCatalogue: boolean; packageReview: boolean; selectionReady: boolean;
+    reviewedSelection: Plan | null; reviewAvailable: boolean; previewInSelection: boolean; norBackupSupported: boolean;
   }
 
   function workspacePhase(v: View) {
@@ -123,7 +126,11 @@
     }));
   }
 
-  function mountWorkspace(byId: (id: string) => HTMLElement, handlers: Handlers) {
+  interface Panels {
+    progress(view: FlashWorkspaceProgress): void;
+    confirmation(visible: boolean): void;
+  }
+  function mountWorkspace(byId: (id: string) => HTMLElement, handlers: Handlers, panels: Panels) {
     // Older installers interleave action buttons and live disk/verification fields in the same flex row.
     function buttonSlot(actions: readonly Action[]) {
       const first = byId('fl-' + actions[0]), host = document.createElement('span');
@@ -135,6 +142,28 @@
     const edit = buttonSlot(editActions), run = buttonSlot(runActions);
     const navigation = byId('fl-step-setup').parentNode as HTMLOListElement;
     navigation.textContent = '';
+    const backupSlots = {setup:byId('fl-board-backup'), review:byId('fl-review-backup'), run:byId('fl-result-backup')};
+    const links = byId('fl-backup-files'), keep = byId('fl-keep-backup') as HTMLInputElement;
+    function showPanels(v: View, phase: ReturnType<typeof workspacePhase>) {
+      const {stage, reading} = phase;
+      byId('fl-setup').hidden = stage !== 'setup';
+      if (stage !== 'setup' || reading || v.flow !== 'normal') byId('fl-target-storage-field').hidden = true;
+      const reviewVisible = stage === 'review' && v.reviewAvailable;
+      byId('fl-review').hidden = !reviewVisible;
+      if (links.parentNode !== backupSlots[stage]) backupSlots[stage].appendChild(links);
+      const flash = v.task?.flash, candidate = v.reviewedSelection || v.plan || flash?.prepared_plan;
+      const backupScope = v.task?.id || candidate?.id || candidate?.plan_id || '';
+      if (keep.dataset.task !== backupScope) {
+        keep.dataset.task = backupScope;
+        keep.checked = false;
+      }
+      byId('fl-keep-field').hidden = !(stage === 'review' && (v.selecting && flash?.temporary_snapshot && flash.nor_before
+        || candidate?.can_backup_nor && !flash?.nor_before && v.norBackupSupported));
+      keep.disabled = v.busy || v.submissionUnknown;
+      panels.confirmation(v.flow !== 'ram' && stage !== 'run' && !reading && !v.otherPreparation);
+      panels.progress({...phase, flow:v.flow, task:v.task, preview:v.preview, active:v.active, selecting:v.selecting,
+        previewVisible:v.busy || !!v.preview || v.previewInSelection, reviewVisible, builtinLayout:v.builtinLayout});
+    }
     return function show(v: View) {
       const phase = workspacePhase(v), buttons = actionButtons(v, phase);
       const dialog = byId('flash-dialog');
@@ -145,7 +174,7 @@
       render(h(StageSteps, {stage:phase.stage}), navigation);
       render(h(Buttons, {actions:editActions, state:buttons, handlers}), edit);
       render(h(Buttons, {actions:runActions, state:buttons, handlers}), run);
-      return phase;
+      showPanels(v, phase);
     };
   }
   interface RecoveryBinding {taskId: string; attemptId?: string}

@@ -57,6 +57,8 @@ function view() {
   };
   return {title:text('fl-execution-title'), overall:text('fl-progress-text'), target:text('fl-write-target'),
     count:text('fl-write-count'), partition:meter('fl-partition-progress'),
+    executionVisible:!el('fl-execution').hidden, overallVisible:!el('fl-progress').hidden,
+    readStatus:text('fl-read-status'), readStatusVisible:!el('fl-read-status').hidden, detailsOpen:el('fl-storage-details').open,
     firmware:[...el('fl-firmware-steps').children].map(node => ({name:node.textContent, state:node.dataset.state})),
     stream:!el('fl-stream-progress').hidden, read:meter('fl-stream-read-bar'), write:meter('fl-stream-write-bar'),
     readCount:text('fl-stream-read-count'), writeCount:text('fl-stream-write-count'), rate:text('fl-stream-write-rate'),
@@ -70,14 +72,14 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
   const output = options.includes('--flash-progress-only') && argument && !argument.startsWith('-') ? path.resolve(argument) : null;
   if (output) fs.mkdirSync(output, {recursive:true});
   const receipt = {simulated:true, scenarios:{}, screenshots:[]};
-  async function capture(name, condition) {
+  async function capture(name, condition, id) {
     let current;
     await until(async () => {
       current = await evaluate('(' + view.toString() + ')()');
       return condition(current);
     }, 'flash progress: ' + name);
-    const panel = name.startsWith('stream') ? 'fl-stream-progress'
-      : name.startsWith('preview') ? 'fl-preview-overall' : 'fl-write-partition';
+    const panel = id || (name.startsWith('stream') ? 'fl-stream-progress'
+      : name.startsWith('preview') ? 'fl-preview-overall' : 'fl-write-partition');
     const visible = await evaluate(`(() => {
       const node = document.getElementById(${JSON.stringify(panel)});
       node.scrollIntoView({block:'center'});
@@ -103,14 +105,15 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     dialog.addEventListener('close', () => resolve(), {once:true});
     document.getElementById('fl-close').click();
   })`);
-  async function finishTask() {
-    await evaluate("flashProgressFixture.current.state = 'completed'; flashProgressFixture.current.flash.write_result = 'completed'");
+  async function finishTask(result) {
+    await evaluate(`Object.assign(flashProgressFixture.current, {state:'completed', result:${JSON.stringify(result)}})
+      .flash.write_result = 'completed'`);
     await until(() => evaluate("document.getElementById('flash-dialog').dataset.taskState === 'completed'"),
       'finished task visible before moving to another job');
-    await close();
   }
-  async function open() {
-    await evaluate("document.querySelector('[popovertarget=\"flash-menu\"]').click(); document.getElementById('b-flash').click()");
+  async function open(button = 'b-flash') {
+    await evaluate(`document.querySelector('[popovertarget="flash-menu"]').click();
+      document.getElementById(${JSON.stringify(button)}).click()`);
     await until(() => evaluate('document.getElementById("flash-dialog").open'), 'open selected board flash workspace');
   }
   async function reopen() {
@@ -152,10 +155,44 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     const resumed = await capture('ordinary-resumed', s => /rootfs/.test(s.target) && s.partition?.value === disk.partition.value);
     assert.deepEqual(resumed.partition, disk.partition);
 
-    await finishTask();
+    await finishTask({written_bytes:7 * MiB, payload_bytes:64 * MiB});
+    const written = await capture('ordinary-completed', s => /执行结果.*已完成/.test(s.title) && /本次写入/.test(s.overall), 'fl-execution');
+    assert.match(written.overall, /7\.0/);
+    assert.doesNotMatch(written.overall, /64/);
+    assert.equal(written.overallVisible, false);
+    await close();
+
+    await reported({...rootfs,id:'fixture-legacy-receipt'});
+    await open();
+    await until(() => evaluate("document.getElementById('fl-task-id').textContent.includes('fixture-legacy-receipt')"),
+      'opened the original task before completion');
+    await finishTask({payload_bytes:8 * MiB});
+    const payload = await capture('ordinary-legacy-payload', s => /本次镜像载荷/.test(s.overall), 'fl-execution');
+    assert.match(payload.overall, /8\.0/);
+    assert.equal(payload.overallVisible, false);
+    await close();
+
+    const reading = {id:'fixture-read',kind:'flash',state:'running',flash:{operation:'nor-workspace',write_result:'not-started'},
+      progress:{phase:'reading-nor', done:MiB, total:4 * MiB}};
+    await reported(reading);
+    await open();
+    const inline = await capture('ordinary-read-storage', s => s.readStatusVisible && s.readStatus.includes('25%'), 'fl-read-status');
+    assert.equal(inline.detailsOpen,true);
+    assert.equal(inline.executionVisible,false);
+    await evaluate("document.querySelector('#fl-storage-details > summary').click()");
+    await reported({...reading, progress:{...reading.progress, done:2 * MiB}});
+    await until(() => evaluate("document.getElementById('fl-read-status').textContent.includes('50%')"),
+      'new read progress arrives while storage details are collapsed');
+    assert.equal(await evaluate("document.getElementById('fl-storage-details').open"),false);
+    await reported({...reading,state:'failed',flash:{...reading.flash,write_result:'failed'},progress:{phase:'reading-nor'}});
+    const failed = await capture('ordinary-read-failed', s => /执行结果.*失败/.test(s.title), 'fl-execution');
+    assert.equal(failed.readStatusVisible,false);
+    assert.equal(failed.overallVisible,false);
+    await close();
+
     const write = {phase:'writing', partition:'rootfs', done:16 * MiB, total:64 * MiB, bytes_per_second:4 * MiB};
     await reported(stream(48 * MiB, write));
-    await open();
+    await open('b-device-fast-flash');
     const streaming = await capture('stream-parallel', s => s.stream && s.read?.value === 48 * MiB && s.write?.value === 16 * MiB);
     assert.match(streaming.readCount, /75%/);
     assert.match(streaming.writeCount, /25%/);
@@ -171,6 +208,7 @@ module.exports = async function flashProgress({rpc, evaluate, until}) {
     assert.equal(replay.read.value, replay.read.max);
 
     await finishTask();
+    await close();
     const stages = [{phase:'checking-upload',state:'completed',estimated_seconds:2,elapsed_seconds:2},
       {phase:'checking-image-sha256',state:'completed',estimated_seconds:2,elapsed_seconds:2},
       {phase:'expanding-image',state:'running',estimated_seconds:12,elapsed_seconds:3},

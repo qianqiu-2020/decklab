@@ -71,7 +71,7 @@
       edit:editPlan, new:newFlash, 'fast-start':fastFlash, 'ram-boot':startRamBoot, plan:makePlan, reenter:showReenter,
       'stream-use-builtin':useStreamBuiltin, 'stream-use-normal':useNormalFlash, recover:recover,
       'skip-verify':skipVerification, cancel:cancelWorkspaceTask, select:submitSelection, start:start
-    });
+    }, {progress:progressView.showStage, confirmation:imageInputs.showConfirmation});
     var showRecovery = global.DeckLabFlashEvidence.mountRecovery($('fl-recovery-field'), releaseRecovery);
     var downloadReview = global.DeckLabFlashEvidence.mountDownloadReview($('fl-reenter-dialog'));
     var partitionView = global.DeckLabFlashEvidence.mountPartitions($, format, {
@@ -308,7 +308,7 @@
       var p = current.progress || {};
       setProgress(p.phase || 'checking-image', p.done, p.total, ['queued','running'].includes(current.state));
       $('fl-task-details').hidden = false;
-      if (!['queued','running'].includes(current.state)) $('fl-execution').hidden = true;
+      if (!['queued','running'].includes(current.state)) progressView.showExecution(false);
       evidence.showLabel(current.id + ' · ' + current.state);
       setMessage('fl-task-status', current.error || '');
     }
@@ -587,7 +587,7 @@
       if (plan && board) operationReference(board, null);
       plan = null; requestId = ''; submissionUnknown = !!downloadControl?.request_id;
       selectionPlan = null; selectionRequestId = '';
-      previewProgress = null; $('fl-preview-stages').textContent = ''; $('fl-preview-overall').hidden = true;
+      previewProgress = null; progressView.resetPreview();
       review.reset();
       status('');
       updateControls();
@@ -621,67 +621,6 @@
       var details = current.flash || {};
       return current.result?.stream_preparation
         || (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
-    }
-    function renderStage(active, selecting, phase) {
-      var stage = phase.stage, reading = phase.reading, preparingReview = phase.preparingReview, readEnded = phase.readEnded;
-      var flash = task?.flash || {};
-      $('fl-setup').hidden = stage !== 'setup';
-      if (stage !== 'setup' || reading || flow !== 'normal') $('fl-target-storage-field').hidden = true;
-      if (stage !== 'setup' || !busy && !previewTask && !(selecting && previewProgress && previewProgress.active))
-        $('fl-preview-overall').hidden = true;
-      if (preparingReview) {
-        $('fl-preview-overall').hidden = false;
-        $('fl-preview-phase').textContent = translate('准备设备并核对现场写入范围…');
-        $('fl-overall-text').textContent = '';
-        $('fl-overall-bar').removeAttribute('value');
-        $('fl-stage-timing').hidden = true;
-        $('fl-execution').hidden = true;
-      }
-      var readStatus = $('fl-read-status');
-      readStatus.hidden = !reading;
-      if ((reading || selecting && flash.operation === 'nor-workspace') && readStatus.dataset.task !== task.id) {
-        $('fl-storage-details').open = true; readStatus.dataset.task = task.id;
-      }
-      if (reading) {
-        readStatus.textContent = (task.progress || {}).phase ? $('fl-progress-text').textContent : '等待读取板上存储…';
-        $('fl-execution').hidden = flow === 'normal' && flash.operation !== 'storage-inventory';
-      }
-      var links = $('fl-backup-files');
-      var slot = $(stage === 'run' ? 'fl-result-backup' : stage === 'review' ? 'fl-review-backup' : 'fl-board-backup');
-      if (links.parentNode !== slot) slot.appendChild(links);
-      var keep = $('fl-keep-backup');
-      var candidate = selectionPlan || plan || flash.prepared_plan;
-      var backupScope = task && task.id || candidate && (candidate.id || candidate.plan_id) || '';
-      if (keep.dataset.task !== backupScope) {
-        keep.dataset.task = backupScope; keep.checked = false;
-      }
-      $('fl-keep-field').hidden = !(stage === 'review' && (selecting && flash.temporary_snapshot && flash.nor_before
-        || candidate && candidate.can_backup_nor && !flash.nor_before && capabilities && capabilities.nor_workspace_supported));
-      keep.disabled = busy || submissionUnknown;
-      $('fl-review').hidden = stage !== 'review' || !review.available();
-      imageInputs.showConfirmation(flow !== 'ram' && stage !== 'run' && !reading && !fastPreparationBlocks(task));
-      if (previewTask && !['queued','running'].includes(previewTask.state) && !task) $('fl-execution').hidden = true;
-      if (readEnded && stage === 'setup') $('fl-execution').hidden = true;
-      if (stage === 'review' && !$('fl-review').hidden) $('fl-execution').hidden = true;
-      if (stage === 'run' && !active) {
-        $('fl-execution').hidden = false;
-        var state = {completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'}[task.state];
-        var layoutPending = canUseStreamBuiltinLayout();
-        if (layoutPending) $('flash-dialog').dataset.taskState = 'awaiting-layout';
-        $('fl-execution-title').textContent = layoutPending ? translate('等待确认分区表')
-          : translate('执行结果') + ' · ' + translate(state || task.state);
-        var finishedWrite = task.kind === 'flash' && task.state === 'completed';
-        if (finishedWrite) {
-          var written = task.result?.written_bytes ?? flash.written_bytes;
-          var payloadBytes = task.result?.payload_bytes;
-          $('fl-progress-text').textContent = Number.isSafeInteger(written) && written >= 0
-            ? translate('本次写入') + ' · ' + format(written)
-            : Number.isSafeInteger(payloadBytes) && payloadBytes >= 0
-              ? translate('本次镜像载荷') + ' · ' + format(payloadBytes) : '';
-        } else if (layoutPending) $('fl-progress-text').textContent = translate('已读取包头，等待确认后开始写入。');
-        else if (!(task.progress || {}).phase) $('fl-progress-text').textContent = '';
-        $('fl-progress').hidden = layoutPending || finishedWrite || !(task.progress || {}).total;
-      }
     }
     function updateControls() {
       var available = capabilities && capabilities.supported !== false && !(board && board.observingTask);
@@ -846,7 +785,7 @@
       paintPartitionRows();
       var missingDisk = diskSelectionMessage(primary), fullMode = $('fl-mode').value === 'full';
       var readyImage = imageReady(), chooseDisk = !!needsWorkspaceDisk();
-      var phase = showWorkspace({
+      showWorkspace({
         flow:flow, task:task, preview:previewTask, plan:plan, hasSelectionPlan:!!selectionPlan,
         active:!!active, selecting:!!selecting, fullConfirmation:!!fullConfirmation(), otherPreparation:!!fastPreparationBlocks(task),
         expired:!!selectionExpired(task), confirmedTaskId:confirmedTaskId, preparingReviewId:preparingReviewTaskId,
@@ -867,9 +806,10 @@
         missingDisk:missingDisk || '', systemPlan:!!(plan && systemPlan(plan)), prepareOnly:!!prepareOnly(plan),
         nor:!!nor, chooseDisk:chooseDisk, needsCatalogue:!!(workspace && packageFile(primary) && !sourceCatalogue),
         packageReview:!!(workspace && sourceCatalogue && fullMode || fullConfirmation() && systemPlan(task.flash.prepared_plan)),
-        selectionReady:readyImage && !mismatched.length && !chooseDisk
+        selectionReady:readyImage && !mismatched.length && !chooseDisk,
+        reviewedSelection:selectionPlan, reviewAvailable:review.available(),
+        previewInSelection:!!(selecting && previewProgress?.active), norBackupSupported:!!capabilities?.nor_workspace_supported
       });
-      renderStage(active, selecting, phase);
     }
     function awaitingSelection(current) {
       return (current.progress || {}).phase === 'awaiting-selection'
@@ -1775,7 +1715,7 @@
       if (!progressView.showStream(current))
         setProgress(p.phase, p.done, p.total, ['queued', 'running'].includes(current.state), p);
       var showingResult = evidence.showTask(current, canUseStreamBuiltinLayout(), fastPreparationBlocks(current));
-      if (showingResult && !awaitingSelection(current)) $('fl-execution').hidden = false;
+      if (showingResult && !awaitingSelection(current)) progressView.showExecution(true);
       var remaining = Math.max(0, Math.ceil((details.selection_deadline || 0) - Date.now() / 1000));
       setMessage('fl-task-status', selectionExpired(current) ? translate(details.recovery_required ? '确认已超时。请先处理恢复占用。' : '确认已超时，本次未开始写入。请重新检测设备。') : taskError(current) || (current.cancel_requested
         ? streamPreparation(current) ? '已请求取消准备，等待执行器停止。' : '已请求取消；等待执行器确认停止，可能已部分写入。'
@@ -1951,7 +1891,7 @@
         status(translate('刷机环境已就绪。请核对镜像和写入介质，再确认覆盖。') + '\n' + media.join(' · ')
           + '\n' + translate('如需更换镜像或介质，请重新进入下载模式后再准备。'));
         setMessage('fl-task-status', '');
-        $('fl-execution').hidden = true;
+        progressView.showExecution(false);
         updateControls();
       }
       offerReenter(current, selected, seq);
@@ -2505,7 +2445,7 @@
       $('flash-dialog').dataset.entry = pageBoard ? 'device' : 'home';
       $('fl-setup').insertBefore($('fl-connect'), $(pageBoard ? 'fl-image-section' : 'fl-fast'));
       downloadWiring = null;
-      busy = false; previewTask = null; previewRequestId = ''; capabilities = null; artifacts = []; task = null; $('flash-dialog').dataset.taskState = ''; $('fl-execution').hidden = true; resetEventLog(); ++eventSequence;
+      busy = false; previewTask = null; previewRequestId = ''; capabilities = null; artifacts = []; task = null; $('flash-dialog').dataset.taskState = ''; progressView.showExecution(false); resetEventLog(); ++eventSequence;
       inspection = null; payloadCandidates = []; selectionRequestId = ''; selectionPlan = null; renderedBackup = '';
       downloadRetry = false; automaticDownloadIdentity = '';
       imageInputs.reset();

@@ -74,6 +74,10 @@ function harness(storage, controls = {}, now = Date.now) {
   for (const name of ['name', 'identity', 'link']) identity.appendChild(get('fl-board-' + name));
   get('fl-board-context').appendChild(identity);
   get('fl-connect').appendChild(get('fl-discover'));
+  for (const group of [['fl-execution-title', 'fl-progress-text'], ['fl-preview-phase', 'fl-overall-text']]) {
+    const heading = make('div');
+    for (const field of group) heading.appendChild(get(field));
+  }
   const steps = make('ol'), footer = make('div');
   for (const name of ['setup', 'review', 'run']) steps.appendChild(get('fl-step-' + name));
   for (const name of ['edit', 'new', 'target-storage-field', 'confirm-options', 'fast-start', 'ram-boot', 'plan',

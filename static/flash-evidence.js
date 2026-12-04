@@ -1074,13 +1074,87 @@
             + translate(model.sample_count ? '预计剩余' : '初步估算剩余') + ' ' + roundedDuration(Math.ceil(pending)) : '');
         return { rows, percent, label };
     }
+    function ProgressHeading(props) {
+        return h(Fragment, null, props.preview
+            ? h('strong', { id: 'fl-preview-phase', role: 'status' }, props.title)
+            : h('h3', { id: 'fl-execution-title' }, props.title), h('span', { id: props.preview ? 'fl-overall-text' : 'fl-progress-text', role: props.preview ? undefined : 'status' }, props.text));
+    }
     function mountProgress(byId, format) {
         let sample = null, transfer = null, timing;
         let counters = {};
+        let execution = { title: translate('刷写与校验'), text: translate('尚未开始') };
+        let readTaskId = '';
         const progress = (id) => byId(id);
         const streamBox = byId('fl-stream-progress'), partition = byId('fl-write-partition'), steps = byId('fl-firmware-steps');
-        // Each component owns the children of its original host. The execution
-        // heading and durable result receipts still belong to the surrounding flow.
+        const titleHost = byId('fl-execution-title').parentNode;
+        const previewHost = byId('fl-preview-phase').parentNode;
+        const readStatus = byId('fl-read-status');
+        titleHost.textContent = previewHost.textContent = '';
+        render(h(ProgressHeading, execution), titleHost);
+        render(h(ProgressHeading, { title: '', text: '', preview: true }), previewHost);
+        function paintExecution(title, text) {
+            execution = { title, text };
+            render(h(ProgressHeading, execution), titleHost);
+        }
+        function showExecution(visible) { byId('fl-execution').hidden = !visible; }
+        function resetPreview() {
+            byId('fl-preview-overall').hidden = true;
+            render(null, byId('fl-preview-stages'));
+        }
+        function paintPreview(title, text, percent) {
+            const bar = progress('fl-overall-bar');
+            if (percent === undefined)
+                bar.removeAttribute('value');
+            else
+                bar.value = percent;
+            render(h(ProgressHeading, { title, text, preview: true }), previewHost);
+            byId('fl-preview-overall').hidden = false;
+            showExecution(false);
+        }
+        function showStage(view) {
+            const { task, preview, stage, selecting, reading, flow } = view;
+            const flash = task?.flash;
+            if (stage !== 'setup' || !view.previewVisible)
+                byId('fl-preview-overall').hidden = true;
+            if (view.preparingReview) {
+                paintPreview(translate('准备设备并核对现场写入范围…'), '');
+                byId('fl-stage-timing').hidden = true;
+            }
+            readStatus.hidden = !reading;
+            if (task && (reading || selecting && flash?.operation === 'nor-workspace') && readTaskId !== task.id) {
+                byId('fl-storage-details').open = true;
+                readTaskId = task.id;
+            }
+            if (reading) {
+                render(task?.progress?.phase ? execution.text : translate('等待读取板上存储…'), readStatus);
+                showExecution(flow !== 'normal' || flash?.operation === 'storage-inventory');
+            }
+            if (preview && !task && !['queued', 'running'].includes(preview.state)
+                || view.readEnded && stage === 'setup' || view.reviewVisible)
+                showExecution(false);
+            if (stage !== 'run' || view.active || !task)
+                return;
+            showExecution(true);
+            const stateLabels = { completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' };
+            const title = view.builtinLayout ? translate('等待确认分区表')
+                : translate('执行结果') + ' · ' + translate(stateLabels[task.state] || task.state);
+            if (view.builtinLayout)
+                byId('flash-dialog').dataset.taskState = 'awaiting-layout';
+            const finishedWrite = task.kind === 'flash' && task.state === 'completed';
+            let text = task.progress?.phase ? execution.text : '';
+            if (finishedWrite) {
+                const written = task.result?.written_bytes ?? flash?.written_bytes, payload = task.result?.payload_bytes;
+                text = typeof written === 'number' && Number.isSafeInteger(written) && written >= 0
+                    ? translate('本次写入') + ' · ' + format(written)
+                    : typeof payload === 'number' && Number.isSafeInteger(payload) && payload >= 0
+                        ? translate('本次镜像载荷') + ' · ' + format(payload) : '';
+            }
+            else if (view.builtinLayout) {
+                text = translate('已读取包头，等待确认后开始写入。');
+            }
+            paintExecution(title, text);
+            progress('fl-progress').hidden = view.builtinLayout || finishedWrite || !task.progress?.total;
+        }
         function setTransfer(label, done = 0, total = 0) {
             done = Math.max(0, Number(done) || 0);
             total = Math.max(0, Number(total) || 0);
@@ -1096,26 +1170,20 @@
                     : done ? ' · ' + format(done) : '') + remaining(transfer, done, total, now);
         }
         function setPreview(preview, label) {
-            const list = byId('fl-preview-stages'), overall = byId('fl-preview-overall');
-            overall.hidden = !preview.calculating;
             if (!preview.calculating) {
-                render(null, list);
+                resetPreview();
                 return;
             }
-            byId('fl-execution').hidden = true;
-            byId('fl-preview-phase').textContent = label;
-            const model = preview.model, bar = progress('fl-overall-bar'), text = byId('fl-overall-text');
+            const list = byId('fl-preview-stages'), model = preview.model;
             byId('fl-stage-timing').hidden = !model?.active;
             if (model?.active) {
                 const timing = preparationStages(model, phaseLabels, '整体预览进度');
                 render(timing.rows, list);
-                bar.value = timing.percent;
-                text.textContent = timing.label;
+                paintPreview(label, timing.label, timing.percent);
             }
             else {
                 render(null, list);
-                text.textContent = '';
-                bar.removeAttribute('value');
+                paintPreview(label, '');
             }
         }
         function setPhase(title, phase, done, total, active, report, task, device, preview) {
@@ -1124,7 +1192,7 @@
             streamBox.hidden = true;
             const bar = progress('fl-progress');
             bar.hidden = phase === 'awaiting-selection';
-            byId('fl-execution').hidden = !phase || bar.hidden;
+            showExecution(!!phase && !bar.hidden);
             bar.max = Math.max(1, total);
             if (active && !total && !bar.hidden)
                 bar.removeAttribute('value');
@@ -1170,8 +1238,7 @@
             steps.hidden = !estimate?.firmware;
             if (estimate?.firmware)
                 render(h(FirmwareSteps, { estimate }), steps);
-            byId('fl-execution-title').textContent = translate(title);
-            byId('fl-progress-text').textContent = label;
+            paintExecution(translate(title), label);
             bar.setAttribute('aria-valuetext', label);
             setPreview(preview, label);
         }
@@ -1195,14 +1262,14 @@
             if (task?.flash?.operation !== 'stream' || !['queued', 'running'].includes(task.state)
                 || !['streaming-image', 'writing-gpt', 'writing', 'writing-nor'].includes(task.progress?.phase || ''))
                 return false;
-            byId('fl-execution').hidden = false;
+            showExecution(true);
             byId('fl-progress').hidden = partition.hidden = steps.hidden = true;
             streamBox.hidden = false;
-            byId('fl-progress-text').textContent = translate(counters.write ? '边读边写' : '读取压缩包并准备写入');
+            paintExecution(execution.title, translate(counters.write ? '边读边写' : '读取压缩包并准备写入'));
             render(h(Stream, { counters, format, now: Date.now() }), streamBox);
             return true;
         }
-        return { setPhase, setTransfer, preparationStages, rememberStream, showStream,
+        return { setPhase, setTransfer, preparationStages, rememberStream, showStream, showStage, showExecution, resetPreview,
             resetTransfer() { transfer = null; }, resetTask() { counters = {}; sample = null; timing = undefined; } };
     }
     Object.assign(browser.DeckLabFlashEvidence, { mountProgress });
@@ -1831,7 +1898,7 @@
                 } }, tr(button.label));
         }));
     }
-    function mountWorkspace(byId, handlers) {
+    function mountWorkspace(byId, handlers, panels) {
         // Older installers interleave action buttons and live disk/verification fields in the same flex row.
         function buttonSlot(actions) {
             const first = byId('fl-' + actions[0]), host = document.createElement('span');
@@ -1844,6 +1911,30 @@
         const edit = buttonSlot(editActions), run = buttonSlot(runActions);
         const navigation = byId('fl-step-setup').parentNode;
         navigation.textContent = '';
+        const backupSlots = { setup: byId('fl-board-backup'), review: byId('fl-review-backup'), run: byId('fl-result-backup') };
+        const links = byId('fl-backup-files'), keep = byId('fl-keep-backup');
+        function showPanels(v, phase) {
+            const { stage, reading } = phase;
+            byId('fl-setup').hidden = stage !== 'setup';
+            if (stage !== 'setup' || reading || v.flow !== 'normal')
+                byId('fl-target-storage-field').hidden = true;
+            const reviewVisible = stage === 'review' && v.reviewAvailable;
+            byId('fl-review').hidden = !reviewVisible;
+            if (links.parentNode !== backupSlots[stage])
+                backupSlots[stage].appendChild(links);
+            const flash = v.task?.flash, candidate = v.reviewedSelection || v.plan || flash?.prepared_plan;
+            const backupScope = v.task?.id || candidate?.id || candidate?.plan_id || '';
+            if (keep.dataset.task !== backupScope) {
+                keep.dataset.task = backupScope;
+                keep.checked = false;
+            }
+            byId('fl-keep-field').hidden = !(stage === 'review' && (v.selecting && flash?.temporary_snapshot && flash.nor_before
+                || candidate?.can_backup_nor && !flash?.nor_before && v.norBackupSupported));
+            keep.disabled = v.busy || v.submissionUnknown;
+            panels.confirmation(v.flow !== 'ram' && stage !== 'run' && !reading && !v.otherPreparation);
+            panels.progress({ ...phase, flow: v.flow, task: v.task, preview: v.preview, active: v.active, selecting: v.selecting,
+                previewVisible: v.busy || !!v.preview || v.previewInSelection, reviewVisible, builtinLayout: v.builtinLayout });
+        }
         return function show(v) {
             const phase = workspacePhase(v), buttons = actionButtons(v, phase);
             const dialog = byId('flash-dialog');
@@ -1854,7 +1945,7 @@
             render(h(StageSteps, { stage: phase.stage }), navigation);
             render(h(Buttons, { actions: editActions, state: buttons, handlers }), edit);
             render(h(Buttons, { actions: runActions, state: buttons, handlers }), run);
-            return phase;
+            showPanels(v, phase);
         };
     }
     function mountRecovery(root, release) {

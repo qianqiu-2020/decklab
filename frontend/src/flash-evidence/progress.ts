@@ -192,13 +192,83 @@
   }
 
   interface Preview {calculating: boolean; model?: FlashStageProgress}
+  function ProgressHeading(props: {title: string; text: string; preview?: boolean}) {
+    return h(Fragment, null, props.preview
+      ? h('strong', {id:'fl-preview-phase', role:'status'}, props.title)
+      : h('h3', {id:'fl-execution-title'}, props.title),
+    h('span', {id:props.preview ? 'fl-overall-text' : 'fl-progress-text', role:props.preview ? undefined : 'status'}, props.text));
+  }
+
   function mountProgress(byId: (id: string) => HTMLElement, format: Bytes) {
     let sample: Sample | null = null, transfer: Sample | null = null, timing: Timing | undefined;
     let counters: Counters = {};
+    let execution = {title:translate('刷写与校验'), text:translate('尚未开始')};
+    let readTaskId = '';
     const progress = (id: string) => byId(id) as HTMLProgressElement;
     const streamBox = byId('fl-stream-progress'), partition = byId('fl-write-partition'), steps = byId('fl-firmware-steps');
-    // Each component owns the children of its original host. The execution
-    // heading and durable result receipts still belong to the surrounding flow.
+    const titleHost = byId('fl-execution-title').parentNode as HTMLElement;
+    const previewHost = byId('fl-preview-phase').parentNode as HTMLElement;
+    const readStatus = byId('fl-read-status');
+    titleHost.textContent = previewHost.textContent = '';
+    render(h(ProgressHeading, execution), titleHost);
+    render(h(ProgressHeading, {title:'', text:'', preview:true}), previewHost);
+    function paintExecution(title: string, text: string) {
+      execution = {title, text};
+      render(h(ProgressHeading, execution), titleHost);
+    }
+    function showExecution(visible: boolean) { byId('fl-execution').hidden = !visible; }
+    function resetPreview() {
+      byId('fl-preview-overall').hidden = true;
+      render(null, byId('fl-preview-stages'));
+    }
+    function paintPreview(title: string, text: string, percent?: number) {
+      const bar = progress('fl-overall-bar');
+      if (percent === undefined) bar.removeAttribute('value');
+      else bar.value = percent;
+      render(h(ProgressHeading, {title, text, preview:true}), previewHost);
+      byId('fl-preview-overall').hidden = false;
+      showExecution(false);
+    }
+    function showStage(view: FlashWorkspaceProgress) {
+      const {task, preview, stage, selecting, reading, flow} = view;
+      const flash = task?.flash;
+      if (stage !== 'setup' || !view.previewVisible) byId('fl-preview-overall').hidden = true;
+      if (view.preparingReview) {
+        paintPreview(translate('准备设备并核对现场写入范围…'), '');
+        byId('fl-stage-timing').hidden = true;
+      }
+      readStatus.hidden = !reading;
+      if (task && (reading || selecting && flash?.operation === 'nor-workspace') && readTaskId !== task.id) {
+        (byId('fl-storage-details') as HTMLDetailsElement).open = true;
+        readTaskId = task.id;
+      }
+      if (reading) {
+        render(task?.progress?.phase ? execution.text : translate('等待读取板上存储…'), readStatus);
+        showExecution(flow !== 'normal' || flash?.operation === 'storage-inventory');
+      }
+      if (preview && !task && !['queued', 'running'].includes(preview.state)
+          || view.readEnded && stage === 'setup' || view.reviewVisible) showExecution(false);
+      if (stage !== 'run' || view.active || !task) return;
+
+      showExecution(true);
+      const stateLabels: Record<string, string> = {completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'};
+      const title = view.builtinLayout ? translate('等待确认分区表')
+        : translate('执行结果') + ' · ' + translate(stateLabels[task.state] || task.state);
+      if (view.builtinLayout) byId('flash-dialog').dataset.taskState = 'awaiting-layout';
+      const finishedWrite = task.kind === 'flash' && task.state === 'completed';
+      let text = task.progress?.phase ? execution.text : '';
+      if (finishedWrite) {
+        const written = task.result?.written_bytes ?? flash?.written_bytes, payload = task.result?.payload_bytes;
+        text = typeof written === 'number' && Number.isSafeInteger(written) && written >= 0
+          ? translate('本次写入') + ' · ' + format(written)
+          : typeof payload === 'number' && Number.isSafeInteger(payload) && payload >= 0
+            ? translate('本次镜像载荷') + ' · ' + format(payload) : '';
+      } else if (view.builtinLayout) {
+        text = translate('已读取包头，等待确认后开始写入。');
+      }
+      paintExecution(title, text);
+      progress('fl-progress').hidden = view.builtinLayout || finishedWrite || !task.progress?.total;
+    }
 
     function setTransfer(label: string, done = 0, total = 0) {
       done = Math.max(0, Number(done) || 0); total = Math.max(0, Number(total) || 0);
@@ -212,20 +282,17 @@
           : done ? ' · ' + format(done) : '') + remaining(transfer, done, total, now);
     }
     function setPreview(preview: Preview, label: string) {
-      const list = byId('fl-preview-stages'), overall = byId('fl-preview-overall');
-      overall.hidden = !preview.calculating;
-      if (!preview.calculating) { render(null, list); return; }
-      byId('fl-execution').hidden = true;
-      byId('fl-preview-phase').textContent = label;
-      const model = preview.model, bar = progress('fl-overall-bar'), text = byId('fl-overall-text');
+      if (!preview.calculating) { resetPreview(); return; }
+      const list = byId('fl-preview-stages'), model = preview.model;
       byId('fl-stage-timing').hidden = !model?.active;
       if (model?.active) {
         const timing = preparationStages(model, phaseLabels, '整体预览进度');
         render(timing.rows, list);
-        bar.value = timing.percent;
-        text.textContent = timing.label;
+        paintPreview(label, timing.label, timing.percent);
+      } else {
+        render(null, list);
+        paintPreview(label, '');
       }
-      else { render(null, list); text.textContent = ''; bar.removeAttribute('value'); }
     }
     function setPhase(title: string, phase: string, done: number, total: number, active: boolean,
       report: Progress | undefined, task: Task | null, device: Device, preview: Preview) {
@@ -233,7 +300,7 @@
       streamBox.hidden = true;
       const bar = progress('fl-progress');
       bar.hidden = phase === 'awaiting-selection';
-      byId('fl-execution').hidden = !phase || bar.hidden;
+      showExecution(!!phase && !bar.hidden);
       bar.max = Math.max(1, total);
       if (active && !total && !bar.hidden) bar.removeAttribute('value');
       else bar.value = total ? Math.min(done, total) : 0;
@@ -273,8 +340,7 @@
       }
       steps.hidden = !estimate?.firmware;
       if (estimate?.firmware) render(h(FirmwareSteps, {estimate}), steps);
-      byId('fl-execution-title').textContent = translate(title);
-      byId('fl-progress-text').textContent = label;
+      paintExecution(translate(title), label);
       bar.setAttribute('aria-valuetext', label);
       setPreview(preview, label);
     }
@@ -291,14 +357,14 @@
     function showStream(task?: Task) {
       if (task?.flash?.operation !== 'stream' || !['queued', 'running'].includes(task.state)
           || !['streaming-image', 'writing-gpt', 'writing', 'writing-nor'].includes(task.progress?.phase || '')) return false;
-      byId('fl-execution').hidden = false;
+      showExecution(true);
       byId('fl-progress').hidden = partition.hidden = steps.hidden = true;
       streamBox.hidden = false;
-      byId('fl-progress-text').textContent = translate(counters.write ? '边读边写' : '读取压缩包并准备写入');
+      paintExecution(execution.title, translate(counters.write ? '边读边写' : '读取压缩包并准备写入'));
       render(h(Stream, {counters, format, now:Date.now()}), streamBox);
       return true;
     }
-    return {setPhase, setTransfer, preparationStages, rememberStream, showStream,
+    return {setPhase, setTransfer, preparationStages, rememberStream, showStream, showStage, showExecution, resetPreview,
       resetTransfer() { transfer = null; }, resetTask() { counters = {}; sample = null; timing = undefined; }};
   }
   Object.assign((browser as Window & {DeckLabFlashEvidence: object}).DeckLabFlashEvidence, {mountProgress});

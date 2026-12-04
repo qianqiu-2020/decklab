@@ -54,3 +54,26 @@ interface FlashStageProgress {
   active?: boolean; updated: number; state?: string; sample_count?: number;
   stages?: {phase: string; state: string; elapsed_seconds?: number; estimated_seconds?: number}[];
 }
+
+interface FlashWorkspaceTask {
+  id: string;
+  state: string;
+  kind?: string;
+  progress?: {phase?: string; total?: number};
+  flash?: {operation?: string; written_bytes?: number};
+  result?: {written_bytes?: number; payload_bytes?: number};
+}
+interface FlashWorkspaceProgress {
+  stage: 'setup' | 'review' | 'run';
+  flow: 'normal' | 'fast' | 'ram';
+  task: FlashWorkspaceTask | null;
+  preview: FlashWorkspaceTask | null;
+  active: boolean;
+  selecting: boolean;
+  reading: boolean;
+  readEnded: boolean;
+  preparingReview: boolean;
+  previewVisible: boolean;
+  reviewVisible: boolean;
+  builtinLayout: boolean;
+}
