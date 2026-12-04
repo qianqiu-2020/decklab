@@ -75,10 +75,9 @@ function harness(storage = new Map(), clock = Date) {
   const findById = (node, id) => node?.attributes?.id === id ? node :
     node?.children?.map(child => findById(child, id)).find(Boolean);
   const byId = id => {
-    if (id.startsWith('usb-') && id !== 'usb-topology-dialog') {
-      const mounted = findById(elements.get('usb-topology-dialog'), id);
-      if (mounted) return mounted;
-    }
+    const host = id.startsWith('usb-') ? 'usb-topology-dialog' : id.startsWith('serial-') ? 'serial-warning' : '';
+    const mounted = host && id !== host && findById(elements.get(host), id);
+    if (mounted) return mounted;
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
   };
@@ -99,8 +98,8 @@ function harness(storage = new Map(), clock = Date) {
   }
   context.DeckLabDeviceOverview.mount = require('./device-overview-fixture').mount;
   const controller = context.DeckLabDevices.create({ byId,
-    fetch: url => new Promise(resolve => requests.push(Object.assign(
-      payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url}))),
+    fetch: url => new Promise((resolve, reject) => requests.push(Object.assign(
+      payload => resolve({ok: true, json: () => Promise.resolve(payload)}), {url, reject}))),
     formatBytes: number => String(number || 0), age: ts => clock !== Date && ts ? Math.floor(clock.now()/1000 - ts) + ' s' : 'now',
     open: key => opened.push(key), showUsage: key => usageHistory.push(key),
     getView: () => null, isCurrent: () => false, loadSessions() {}, loadActivity() {}, renderInfo() {} });
@@ -250,17 +249,50 @@ test('USB driver warning stays separate from board history and clears after reat
   const h = harness(), devices = [board('history', {alive:false})];
   const ch = {port:'2-3',chip:'CH340',brltty_rule:true}, ft = {port:'2-4',chip:'FTDI FT232',brltty_rule:false};
   await h.poll(devices, [ch, ft]);
-  assert.equal(h.byId('serial-warning').hidden,false);
+  const panel = h.byId('serial-warning'), summary = panel.children[0];
+  assert.equal(panel.hidden,false);
+  assert.equal(summary.tagName, 'summary');
   assert.match(h.byId('serial-warning-ports').textContent,/CH340.*FTDI/);
   assert.equal(h.byId('serial-brltty-ports').textContent,'CH340 · USB 2-3');
-  h.byId('serial-warning').open = true;
+  panel.open = true;
   await h.poll(devices, [ft]);
-  assert.equal(h.byId('serial-warning').open,true);
+  assert.equal(panel.children[0], summary);
+  assert.equal(panel.open,true);
   assert.equal(h.byId('serial-warning-brltty').hidden,true);
   await h.poll(devices);
-  assert.equal(h.byId('serial-warning').hidden,true);
-  assert.equal(h.byId('serial-warning').open,false);
+  assert.equal(panel.hidden,true);
+  assert.equal(panel.open,false);
+  assert.deepEqual(panel.children, []);
   assert.deepEqual(h.order(), ['history']);
+});
+
+test('only the latest device poll can show or clear the USB driver warning', async () => {
+  const h = harness(), devices = [board('current')];
+  const warning = {port:'2-3',chip:'CH340',brltty_rule:true};
+  await h.poll(devices, [warning]);
+  const panel = h.byId('serial-warning');
+  panel.open = true;
+  h.controller.poll();
+  const old = h.requests.shift();
+  h.controller.poll();
+  h.requests.shift().reject(new Error('current poll disconnected'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.hidden, true);
+  assert.equal(panel.open, false);
+  assert.deepEqual(panel.children, []);
+  old({devices:[board('old')], usb_serial_warnings:[warning]});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.hidden, true);
+  assert.deepEqual(h.order(), ['current']);
+
+  h.controller.poll();
+  const oldFailure = h.requests.shift();
+  await h.poll(devices, [warning]);
+  oldFailure.reject(new Error('old poll disconnected'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.hidden, false);
+  assert.equal(panel.open, false);
+  assert.equal(h.byId('serial-warning-ports').textContent, 'CH340 · USB 2-3');
 });
 
 test('status order refreshes legacy saved positions and the combined filter tracks live changes', async () => {

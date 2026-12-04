@@ -52,16 +52,7 @@
       <button id="b-ram-boot" type="button"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-cpu-2"/></svg>内存启动</button>
     </div>
   </div>
-  <details class="serial-warning" id="serial-warning" hidden>
-    <summary><strong>USB 串口未就绪</strong> <span id="serial-warning-ports" data-i18n-ignore></span></summary>
-    <p>控制机已识别转接器，但串口驱动未绑定。可在控制机查看内核日志：</p>
-    <code data-i18n-ignore>journalctl -k -b | grep -Ei 'ttyUSB|brltty|ch341|ftdi_sio' | tail -40</code>
-    <div id="serial-warning-brltty" hidden>
-      <p><span>以下转接器匹配了盲文设备规则：</span> <span id="serial-brltty-ports" data-i18n-ignore></span></p>
-      <p>若日志显示 brltty 接管了接口，且控制机不使用 USB 盲文显示器，可临时停用该服务，然后重新插拔转接器。重启后恢复自动识别盲文设备。</p>
-      <code data-i18n-ignore>sudo systemctl mask --runtime --now brltty-udev.service</code>
-    </div>
-  </details>
+  <details class="serial-warning" id="serial-warning" hidden></details>
   <div class="directory-columns" aria-hidden="true"><span>开发板</span><span>连接信息</span><span>最近输出</span><span>资源用量</span></div>
   <div class="grid" id="grid"><p class="empty">正在扫描串口…</p></div>
   </div>

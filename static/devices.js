@@ -5,9 +5,19 @@ const deckLabDevices = (function (global) {
     'use strict';
     const components = global;
     const orderStorageKey = 'decklab.device-order.v1';
+    function SerialWarningContent({ rows }) {
+        const { h, Fragment } = global.preact;
+        const matched = rows.filter(row => row.brltty_rule);
+        const ports = (items) => items.map(row => row.chip + ' · USB ' + row.port).join(' / ');
+        return h(Fragment, null, h('summary', null, h('strong', null, 'USB 串口未就绪'), ' ', h('span', { id: 'serial-warning-ports', 'data-i18n-ignore': '' }, ports(rows))), h('p', null, '控制机已识别转接器，但串口驱动未绑定。可在控制机查看内核日志：'), h('code', { 'data-i18n-ignore': '' }, "journalctl -k -b | grep -Ei 'ttyUSB|brltty|ch341|ftdi_sio' | tail -40"), h('div', { id: 'serial-warning-brltty', hidden: !matched.length }, h('p', null, h('span', null, '以下转接器匹配了盲文设备规则：'), ' ', h('span', { id: 'serial-brltty-ports', 'data-i18n-ignore': '' }, ports(matched))), h('p', null, '若日志显示 brltty 接管了接口，且控制机不使用 USB 盲文显示器，可临时停用该服务，然后重新插拔转接器。重启后恢复自动识别盲文设备。'), h('code', { 'data-i18n-ignore': '' }, 'sudo systemctl mask --runtime --now brltty-udev.service')));
+    }
     function create(options) {
         const { byId: $, fetch, age: ago } = options;
         const translate = components.DeckLabI18n?.translate ?? ((value) => value);
+        const warningPanel = $('serial-warning');
+        // A web-only update can run inside an older page with pre-rendered warning children.
+        if (warningPanel)
+            warningPanel.textContent = '';
         let selKey = null;
         let lastDevices = [], lastInfoIdentity = '';
         let ownershipRevision = 0, pollSeq = 0, requestedDevice = '';
@@ -350,17 +360,14 @@ const deckLabDevices = (function (global) {
             paintDirectory();
         }
         function showSerialWarnings(rows) {
-            const panel = $('serial-warning');
-            if (!panel)
+            if (!warningPanel)
                 return;
-            const matched = rows.filter(row => row.brltty_rule);
-            const ports = (items) => items.map(row => row.chip + ' · USB ' + row.port).join(' / ');
-            panel.hidden = !rows.length;
-            if (panel.hidden)
-                panel.open = false;
-            $('serial-warning-ports').textContent = ports(rows);
-            $('serial-warning-brltty').hidden = !matched.length;
-            $('serial-brltty-ports').textContent = ports(matched);
+            const { h, render } = global.preact;
+            // Keep the native disclosure and the user's choice through polling.
+            warningPanel.hidden = !rows.length;
+            if (warningPanel.hidden)
+                warningPanel.open = false;
+            render(rows.length ? h(SerialWarningContent, { rows }) : null, warningPanel);
         }
         function refreshSelection(ownerRevision) {
             let view = options.getView();
