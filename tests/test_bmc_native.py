@@ -142,6 +142,15 @@ class NativeBmcTests(test_board_control.BoardControlTests):
             self.assertEqual(payload['management']['source'], 'bmc-inventory')
             self.assertNotIn('serial_verified', payload['management'])
             self.assertEqual(api_request(fixture.url, '/api/hardware', fixture.token, query=scope)[0], 404)
+            for claim_scope in ({}, {'scope': 'serial'}, {'scope': 'board'}):
+                status, denial = api_request(fixture.url, '/api/input-claim', fixture.owner_token,
+                                             {**scope, **claim_scope})
+                self.assertEqual(status, 404)
+                self.assertEqual(denial['code'], 'not-found')
+            status, serial_input = api_request(fixture.url, '/api/input-owner', fixture.owner_token,
+                                               query={**scope, 'scope': 'serial'})
+            self.assertEqual(status, 200)
+            self.assertIsNone(serial_input['input_owner'])
             with self.assertRaises(TransactionError) as denied:
                 ownership_for(manager).claim(serial, 'web')
             self.assertEqual(denied.exception.status, 404)

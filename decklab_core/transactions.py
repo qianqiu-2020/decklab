@@ -208,6 +208,10 @@ class SerialTransactions:
 
     def claim(self, actor, takeover=False, expected_owner=None):
         from .board_maintenance import maintenance_for
+        from .board_ownership import inventory_only_board
+
+        if inventory_only_board(getattr(self.device, 'board', None)):
+            raise TransactionError('not-found', '串口占用需要当前板卡已核实的身份', 404)
         manager = getattr(self.device, 'manager', None)
         maintenance = maintenance_for(manager)
         if maintenance is not None:
