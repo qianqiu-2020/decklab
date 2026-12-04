@@ -754,6 +754,33 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             return self._json(503, {'error': '设备助手会话记录暂不可用'})
 
+    def _board_visual_test_result(self):
+        from .device_agent_chats import ChatError, chat_store
+
+        grant = self._agent_grant()
+        if not grant or grant['scope'] != 'device':
+            return self._json(403, {'error': '需要原图形测试的板卡设备授权'})
+        query = dict(parse_qsl(urlparse(self.path).query, keep_blank_values=True))
+        chat_id, turn_id = query.get('chat_id'), query.get('turn_id')
+        try:
+            chats = chat_store(BASE)
+            turn = chats.visual_turn(chat_id, turn_id, grant['serial'], grant['actor'])
+            frames = {event['replay_frame']: event['frame'] for event in turn['events'] if event.get('replay_frame')}
+            frame_id = query.get('frame_id')
+            if frame_id is None:
+                return self._json(200, {'chat_id': chat_id, 'serial': grant['serial'], 'turn': turn, 'frames': frames})
+            if frame_id not in frames:
+                raise ChatError('找不到回放截图', 404)
+            png = chats.frame(chat_id, turn_id, frame_id)
+            if query.get('format') == 'png':
+                return self._png(png)
+            return self._json(200, {'chat_id': chat_id, 'turn_id': turn_id, 'frame': frames[frame_id],
+                                    'png_base64': base64.b64encode(png).decode('ascii')})
+        except ChatError as error:
+            return self._json(error.status, {'error': str(error)})
+        except (OSError, sqlite3.Error):
+            return self._json(503, {'error': '图形测试回放暂不可用'})
+
     def _visual_case_runs(self, route, write=False, *, history=None):
         from .device_agent import AgentError, BoardTools, configuration
         from .device_agent_chats import ChatError
@@ -936,15 +963,18 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                                     'terminal_observe': True})
         config = configuration()
         runtime = runtime_state(config, wait=5 if reserved else 0) if config else 'unavailable'
+        runtime_result = None
         if runtime != 'ready':
             message = ('Hermes 容器尚未就绪，请在设备助手的模型设置中查看状态' if config else
                        '控制机尚未配置设备助手，或未安装 Docker')
-            if reserved:
-                return self._json(200, {'verdict': 'INCONCLUSIVE', 'answer': message, 'tools': [],
-                                        'desktop_cleanup_confirmed': True, 'runtime_error': runtime})
-            return self._json(503, {'error': message})
+            if not reserved:
+                return self._json(503, {'error': message})
+            runtime_result = {'verdict': 'INCONCLUSIVE', 'answer': message, 'tools': [],
+                              'desktop_cleanup_confirmed': True, 'runtime_error': runtime}
         try:
             payload = self._small_json_body(16384)
+            if runtime_result and payload.get('request_id') is None:
+                return self._json(200, runtime_result)
             message = payload.get('message')
             key = payload.get('key', '')
             generation = payload.get('connection_id', '')
@@ -981,7 +1011,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                     or type(stream_answer) is not bool or stream_answer and (delegated or assertion)
                     or run_title is not None and (not reserved or chat_id is None or not isinstance(run_title, str)
                                                   or not 1 <= len(run_title.strip()) <= 80)
-                    or delegated and (turn_id is not None or chat_id is not None and not reserved)
+                    or delegated and not reserved and (turn_id is not None or chat_id is not None)
+                    or reserved and turn_id is not None and chat_id is None
                     or reserved and (not isinstance(proof, dict) or not assertion or share)):
                 raise ValueError
         except (ValueError, UnicodeDecodeError):
@@ -1015,6 +1046,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             source = 'visual' if assertion else 'diagnostics' if delegated else 'web'
             existing, history = chats.begin(chat_id, turn_id, source, target, binding, message.strip(), title=run_title)
             if existing is not None:
+                if reserved:
+                    raise ChatError('图形测试已登记，请使用原会话和消息编号查看结果')
                 return self._json(202 if existing['state'] == 'running' else 200,
                                   {'chat_id': chat_id, 'turn_id': turn_id, 'turn': existing})
             if allow_board_commands:
@@ -1028,7 +1061,7 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             from .visual_suites import chat_tools
             tools.visual_library = chat_tools(BASE, board, turn_id, self._collector_connection, self.grant_store,
                                               self._close_revoked_sessions, config)
-        if desktop_mode != 'none':
+        if desktop_mode != 'none' and not runtime_result:
             tools.desktop = DesktopTurn(tools, desktop_mode, self.grant_store, self._close_revoked_sessions,
                                         grant=grant, execution_lease=proof, include_screenshot=include_screenshot)
         opened = False
@@ -1045,15 +1078,18 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
                 chats.partial_answer(turn_id, text.replace(config[4], '…') if config[4] else text)
 
         try:
-            if scope == 'diagnostics' and tools.selected_board() is None:
-                raise AgentError('板卡不在授权范围内或连接已变化', 404)
-            if reserved:
-                tools.desktop.open_reserved(initial_setup)
-                opened = True
-            result, status = run(config, message.strip(), tools, assertion.strip(), history=history,
-                                 on_event=lambda event: chats.event(turn_id, event),
-                                 on_frame=lambda frame, image: chats.save_frame(turn_id, frame, image),
-                                 **({'on_output': save_partial} if stream_answer else {})), 200
+            if runtime_result:
+                result, status = runtime_result, 200
+            else:
+                if scope == 'diagnostics' and tools.selected_board() is None:
+                    raise AgentError('板卡不在授权范围内或连接已变化', 404)
+                if reserved:
+                    tools.desktop.open_reserved(initial_setup)
+                    opened = True
+                result, status = run(config, message.strip(), tools, assertion.strip(), history=history,
+                                     on_event=lambda event: chats.event(turn_id, event),
+                                     on_frame=lambda frame, image: chats.save_frame(turn_id, frame, image),
+                                     **({'on_output': save_partial} if stream_answer else {})), 200
         except AgentError as error:
             if opened:
                 result, status = {'verdict': 'INCONCLUSIVE', 'answer': str(error), 'tools': tools.events}, 200
@@ -1072,9 +1108,9 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             result['desktop_cleanup_confirmed'] = cleanup
             if not cleanup and 'verdict' in result:
                 result['verdict'] = 'INCONCLUSIVE'
-        if reserved:
+        if reserved and config:
             result['agent_runtime'] = {'model': config[2], 'image': config[1]}
-        if reserved and tools.desktop.include_screenshot:
+        if reserved and tools.desktop and tools.desktop.include_screenshot:
             if tools.desktop.screenshot is not None:
                 result['screenshot'] = tools.desktop.screenshot
             if tools.desktop.intermediate_screenshots:
@@ -1626,6 +1662,8 @@ class ControlHandler(LegacyRequest, http.server.SimpleHTTPRequestHandler):
             return self._settings_request()
         if route == '/api/fleet-node':
             return fleet_settings(self)
+        if route == '/api/board-visual-test':
+            return self._board_visual_test_result()
         if route == '/api/visual-case-run':
             query = dict(parse_qsl(urlparse(self.path).query, keep_blank_values=True))
             if 'serial' in query:

@@ -281,9 +281,12 @@ class Adapter:
             'key': client.key, 'message': message, 'share_serial': share_serial})
 
     def run_board_visual_test(self, device, connection_id, message, assertion, desktop, token=None,
-                              include_screenshot=False, initial_setup=False, chat_id=None, run_title=None):
+                              include_screenshot=False, initial_setup=False, chat_id=None, run_title=None,
+                              request_id=None):
         if not connection_id:
             raise ClientError('Use the current connection_id returned by list_devices')
+        if request_id is not None and chat_id is None:
+            raise ClientError('Provide chat_id with request_id to track the visual test')
         client = self.client(token, device, connection_id=connection_id, writing=True)
         if not client.execution_lease:
             raise ClientError('Visual tests require the original board execution lease', code='lease-proof-unavailable')
@@ -296,14 +299,24 @@ class Adapter:
             payload['chat_id'] = chat_id
         if run_title is not None:
             payload['run_title'] = run_title
+        if request_id is not None:
+            payload['request_id'] = request_id
         with self.writing(client):
             try:
                 return client.request('/api/board-visual-test', timeout=160, payload=payload)
             except ClientError as error:
                 if error.status is None or error.status == 408 or error.status >= 500:
-                    raise ClientError('Visual test result is unconfirmed. Inspect the original board task and desktop '
-                                      'session before issuing another test.', code='visual-result-unconfirmed') from error
+                    recovery = ('Use get_board_visual_test with the original chat_id and request_id.' if request_id is not None
+                                else 'Inspect the original board task and desktop session before issuing another test.')
+                    raise ClientError('Visual test result is unconfirmed. ' + recovery,
+                                      code='visual-result-unconfirmed') from error
                 raise
+
+    def board_visual_test(self, chat_id, turn_id, frame_id=None, token=None):
+        query = {'chat_id': chat_id, 'turn_id': turn_id}
+        if frame_id is not None:
+            query['frame_id'] = frame_id
+        return self.client(token).get('/api/board-visual-test', **query)
 
     def check_board_visual_agent(self, device, connection_id, token=None):
         if not connection_id:
@@ -852,12 +865,18 @@ def register_tools(server, adapter, Context, ToolAnnotations, ToolError, TextCon
                               desktop: Literal['observe', 'interact'] = 'observe',
                               execution_lease: dict[str, Any] | None = None,
                               include_screenshot: bool = False, initial_setup: bool = False,
-                              chat_id: str | None = None, run_title: str | None = None) -> dict[str, Any]:
-        """Run a graphical assertion under the original board lease and device grant. Observe inspects the screen, interact permits clicks and keys. Set initial_setup to require the USB-verified GNOME setup desktop. Share a 32-character lowercase hex chat_id to archive a batch together, with an optional run_title and fresh model context per case. Returns PASS, FAIL or INCONCLUSIVE, input receipts, and optional screenshots. Reconcile lost results before submitting again. The caller manages the board lease."""
+                              chat_id: str | None = None, run_title: str | None = None,
+                              request_id: str | None = None) -> dict[str, Any]:
+        """Run a graphical assertion under the original board lease and device grant. Observe inspects the screen, interact permits clicks and keys. Set initial_setup to require the USB-verified GNOME setup desktop. Share a 32-character lowercase hex chat_id to archive a batch, with optional run_title and fresh model context per case. Supply a fresh 32-character lowercase hex request_id with chat_id to track the case while running or after a lost response. Returns PASS, FAIL or INCONCLUSIVE, input receipts, and optional screenshots. The caller manages the board lease."""
         return call(ctx, adapter.run_board_visual_test, device=device, connection_id=connection_id,
                     message=message, assertion=assertion, desktop=desktop, execution_lease=execution_lease,
                     include_screenshot=include_screenshot, initial_setup=initial_setup,
-                    chat_id=chat_id, run_title=run_title)
+                    chat_id=chat_id, run_title=run_title, request_id=request_id)
+
+    @server.tool(annotations=read_only, structured_output=False)
+    def get_board_visual_test(chat_id: str, turn_id: str, ctx: Context, frame_id: str | None = None):
+        """Read running or archived ad-hoc visual test evidence using its original device grant. Use the original request_id as turn_id after a lost response. Pass a frame_id from the result to retrieve the original PNG. Reads only saved evidence, even when the board is disconnected."""
+        return image_result(call(ctx, adapter.board_visual_test, chat_id=chat_id, turn_id=turn_id, frame_id=frame_id))
 
     @server.tool(annotations=read_only, structured_output=True)
     def list_visual_cases(ctx: Context) -> dict[str, Any]:

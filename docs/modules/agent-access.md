@@ -274,7 +274,7 @@ decklab-update --hermes-image decklab-1.19.117-hermes-linux-amd64.tar.gz --sha25
 派发前，在 Multica 确认目标 Agent 绑定的运行时在线。协调 Agent 代用户派发时，Multica 按最初发起任务的用户核对调用权限。私有设备 Agent 可用于由其所有者发起的委托。验证协作时，在目标诊断任务中核对创建者是协调 Agent、接单者是设备 Agent，并查看接单运行里的 `diagnose_board` 调用及工具回执。运行时显示离线时，在运行时所在的电脑检查 `multica daemon status`。
 
 - **运行用例库中的用例。** 调用 `list_visual_cases` 取得目录修订号，再使用 `start_visual_case_run` 提交单项或整组。DeckLab 自行申请板卡占用并归档，用原运行编号调用 `get_visual_case_run` 查询状态、判定和截图记录。提交时板卡需空闲。
-- **验证临时指定的画面。** 调用方通过 `claim_board` 申请板卡占用，在原占用下调用 `run_board_visual_test` 并读取 `PASS`、`FAIL` 或 `INCONCLUSIVE`、截图和输入回执。完成后通过 `release_board` 归还占用。
+- **验证临时指定的画面。** 调用方通过 `claim_board` 申请板卡占用，在原占用下调用 `run_board_visual_test`。提交前保存两个 32 位小写十六进制编号 `chat_id` 和 `request_id`。执行中或连接中断后，可用原设备授权调用 `get_board_visual_test(chat_id, turn_id=request_id)`，查看原测试的步骤、输入回执、截图和判定。完成后通过 `release_board` 归还占用，原记录仍可读取。
 
 在设备的「用例库 → 图形用例」选择一项或一个阶段。也可以在侧栏的「本轮权限」选择「允许启动用例库中的图形用例」，再要求按编号执行。网页、侧栏和外部 MCP 提交给同一个 DeckLab 后台。侧栏返回运行编号，图形用例执行器只接收本项用例的截图、桌面操作和判定工具。会话列表可以筛选设备助手对话、图形用例执行和外部诊断。打开图形用例执行记录后，侧栏随整组运行更新只读的步骤和回执。
 

@@ -163,6 +163,17 @@ class Chats:
             raise ChatError('找不到执行步骤', 404)
         return self.public_turn(row, now_ms())
 
+    def visual_turn(self, chat_id, turn_id, serial, actor):
+        """Read one archived visual turn with the original device grant."""
+        with self.connect() as db:
+            row = db.execute("""
+                SELECT t.* FROM turns t JOIN chats c ON c.id=t.chat_id
+                WHERE c.id=? AND t.id=? AND c.source='visual' AND c.board=?
+                """, (checked_id(chat_id), checked_id(turn_id), serial + ':' + actor)).fetchone()
+        if row is None:
+            raise ChatError('找不到图形测试回放', 404)
+        return self.public_turn(row, now_ms())
+
     def partial_answer(self, turn_id, answer):
         with self.connect() as db:
             db.execute("UPDATE turns SET answer=? WHERE id=? AND state='running'",

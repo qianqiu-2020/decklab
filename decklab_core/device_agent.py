@@ -1176,7 +1176,7 @@ def run(config, message, tools, assertion='', *, history=None, on_event=None, on
                 tools.check_grant()
                 started = time.monotonic()
                 model_calls += 1
-                step = {'tool': 'call_model', 'step': f'model-{model_calls}'}
+                step = {'tool': 'call_model', 'step': f'model-{model_calls}', 'model': model}
                 if on_event:
                     on_event(dict(step, phase='tool-start'))
                 try:

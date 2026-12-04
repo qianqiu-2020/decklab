@@ -852,6 +852,11 @@ lowercase hexadecimal `chat_id` for the batch. The first request may set
 `run_title`. DeckLab accepts later cases only from the same board and device
 grant. Each visual case starts with fresh model conversation history. Its
 response includes the configured model and image reference in `agent_runtime`.
+For live tracking or recovery after a lost response, also send a unique
+32-character lowercase hexadecimal `request_id` for each new case. It
+becomes the response's `turn_id`. Once registered, a second submission with
+that ID returns a conflict. Use the read endpoint to reconcile the first
+submission before starting another test.
 When the model request fails, the result includes `model_error.code`, with
 values `timeout`, `dns`, `tls`, `connection`, `proxy-config`, `invalid-response`, or `http`.
 An `http` error includes the provider's numeric status in
@@ -866,20 +871,31 @@ include up to four input observations in `screenshots_before_input`, with at
 most 6 MiB of aggregate Base64 data for those observations. Each input trace
 includes the associated `frame_id` and action. Named keys and key combinations
 can appear in receipts. Typed text and individual printable keys are omitted.
-All evidence inherits the authorization of the same board and execution lease.
+Execution requires the board and execution lease throughout.
 The broker uses the private collector routes `/api/desktop/reserved-open`,
 `/api/desktop/reserved-frame`, `/api/desktop/reserved-input`, and
 `/api/desktop/reserved-close` for the original round's session. The close
 route can clean up that session after a board disconnects. These routes are
 accessible only through the private collector connection.
 
-The MCP tools `diagnose_board` and `run_board_visual_test` use these routes.
-They need the current `connection_id` from `list_devices`. For a graphical test,
+To read live progress or review an ad-hoc test afterward, call
+`GET /api/board-visual-test` with its original `chat_id` and `turn_id`.
+Use the same device grant that submitted the test. If the POST response was
+lost, pass its `request_id` as `turn_id`. The reply contains the turn state,
+timing, model and tool events, input receipts, available frames, and final
+verdict when recorded. Use a returned `frame_id` to read the original PNG as
+Base64 JSON or add `format=png` for binary PNG. The board may be offline and
+the execution lease may already have been released.
+
+The MCP tools `diagnose_board`, `run_board_visual_test`, and
+`get_board_visual_test` use these routes.
+`diagnose_board` and `run_board_visual_test` need the current `connection_id`
+from `list_devices`. For a graphical test,
 use `claim_board` in the same MCP service or supply the job's existing lease
 proof. The tool defaults to `observe`. Use `interact` for authorized input.
 
-If the response to an interactive test is lost, inspect the board's current
-desktop and task receipts before deciding whether to run it again.
+If an older request without a known turn ID lost its response, inspect the
+board's current desktop and task receipts before deciding whether to run it again.
 
 Example graphical test body. Get the board key and current connection from
 `GET /api/devices`.

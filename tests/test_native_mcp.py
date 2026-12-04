@@ -75,6 +75,130 @@ class InstalledGatewayTests(unittest.TestCase):
         self.assertEqual(json.loads(metadata['text'])['frame'], frame)
         self.assertEqual(picture, {'type': 'image', 'data': image, 'mimeType': 'image/png'})
 
+    def test_disconnected_visual_caller_can_read_only_its_original_run(self):
+        from http.client import HTTPConnection
+        from threading import Event
+        from urllib.parse import urlsplit
+
+        from test_flash_discovery_integration import automatic_flashing
+
+        serial, other_serial = 'FIXTURE-VISUAL', 'FIXTURE-OTHER'
+        ids = {'chat_id': '1' * 32, 'turn_id': '2' * 32}
+        frame = {'id': 'fixture-frame', 'width': 1, 'height': 1}
+        image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a31sAAAAASUVORK5CYII='
+        receipt = {'tool': 'click_desktop', 'ok': True, 'outcome': 'acknowledged',
+                   'frame_id': frame['id'], 'id': 'fixture-click-receipt', 'input': {'x': 0, 'y': 0}}
+        config = ('docker', 'fixture-image', 'fixture-model', 'https://example.test', 'fixture-model-key')
+        started, finish = Event(), Event()
+
+        def run(_config, _message, _tools, _assertion, *, on_event, on_frame, **_kwargs):
+            self.assertTrue(on_frame(frame, image))
+            on_event(dict(phase='tool-end', tool='capture_desktop', step=0, ok=True,
+                          replay_frame=frame['id'], frame=frame))
+            on_event(dict(phase='tool-end', step=1, **receipt))
+            started.set()
+            self.assertTrue(finish.wait(10), 'fixture waited for continuation')
+            return {'answer': 'Fixture visible', 'verdict': 'PASS', 'tools': [receipt]}
+
+        headers = {'MCP-Protocol-Version': '2025-11-25', 'Accept': 'application/json, text/event-stream'}
+
+        def request_payload(name, arguments):
+            return {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                    'params': {'name': name, 'arguments': arguments}}
+
+        with (tempfile.TemporaryDirectory() as base,
+              mock.patch('decklab_core.mcp_host.BASE', base),
+              mock.patch('decklab_core.control_server.BASE', base),
+              mock.patch('decklab_core.device_agent.configuration', return_value=config),
+              mock.patch('decklab_core.device_agent.runtime_state', return_value='ready') as runtime,
+              mock.patch('decklab_core.device_agent.DesktopTurn.open_reserved') as desktop,
+              mock.patch('decklab_core.device_agent.DesktopTurn.close', return_value=True),
+              mock.patch('decklab_core.device_agent.run', side_effect=run) as runner,
+              automatic_flashing([(serial, 'fixture-visual'), (other_serial, 'fixture-other')]) as fixture,
+              MCPHost(fixture.url, demo_gateway=Path(BINARY)) as host):
+            fixture.control.mcp_host = host
+            self.assertTrue(host.snapshot()['mcp_enabled'], host.snapshot())
+            device = fixture.manager.resolve('fixture-visual')
+            device.present, device.fd = True, 98765
+            device.board.attach(device)
+            token, grant = fixture.grants.issue('device', serial)
+            same_board, _ = fixture.grants.issue('device', serial)
+            other_board, _ = fixture.grants.issue('device', other_serial)
+            all_boards, _ = fixture.grants.issue('all')
+
+            def call(name, *, caller=token, error=False, **arguments):
+                status, reply = api_request(fixture.url, '/mcp', caller, headers=headers,
+                                            payload=request_payload(name, arguments))
+                self.assertEqual(status, 200)
+                result = reply['result']
+                self.assertEqual(result.get('isError', False), error, result)
+                return result['content']
+
+            def read(**kwargs):
+                metadata, = call('get_board_visual_test', **ids, **kwargs)
+                return json.loads(metadata['text'])
+
+            try:
+                self.assertEqual(api_request(fixture.url, '/api/board-visual-test', token, query=ids)[0], 404)
+                call('claim_board', device=device.key)
+                arguments = dict(device=device.key, connection_id=device.connection_id,
+                                 message='Inspect the fixture', assertion='Fixture is visible', desktop='interact',
+                                 chat_id=ids['chat_id'], request_id=ids['turn_id'])
+                lost = HTTPConnection(urlsplit(fixture.url).netloc, timeout=5)
+                try:
+                    lost.request('POST', '/mcp', json.dumps(request_payload('run_board_visual_test', arguments)),
+                                 headers={**headers, 'Authorization': 'Bearer ' + token,
+                                          'Content-Type': 'application/json'})
+                    self.assertTrue(started.wait(5), 'the original invocation reached the visual runner')
+                finally:
+                    lost.close()
+                live = read()
+                self.assertEqual(live['serial'], serial)
+                self.assertEqual(live['turn']['state'], 'running')
+                self.assertEqual(live['turn']['events'][-1]['frame_id'], frame['id'])
+                self.assertEqual(live['turn']['events'][-1]['id'], receipt['id'])
+                self.assertEqual(live['frames'], {frame['id']: frame})
+                self.assertNotIn(token, json.dumps(live))
+                self.assertNotIn(config[-1], json.dumps(live))
+                self.assertNotIn(grant['actor'], json.dumps(live))
+                for denied in (same_board, other_board, all_boards):
+                    content = call('get_board_visual_test', caller=denied, error=True, frame_id=frame['id'], **ids)
+                    self.assertTrue(all(item['type'] == 'text' and image not in item['text'] for item in content))
+                self.assertEqual(api_request(fixture.url, '/api/board-visual-test', fixture.token, query=ids)[0], 403)
+                call('get_board_visual_test', error=True, frame_id='missing-frame', **ids)
+                finish.set()
+                deadline = time.monotonic() + 5
+                archived = read()['turn']
+                while archived['state'] == 'running' and time.monotonic() < deadline:
+                    time.sleep(.05)
+                    archived = read()['turn']
+                self.assertEqual((archived['state'], archived['verdict']), ('completed', 'PASS'))
+                self.assertTrue(archived['desktop_cleanup_confirmed'])
+
+                call('run_board_visual_test', error=True, **arguments)
+                runtime.return_value = 'preparing'
+                call('run_board_visual_test', error=True, **dict(arguments, assertion='Conflicting assertion'))
+                unavailable_turn = '3' * 32
+                response, = call('run_board_visual_test', **dict(arguments, request_id=unavailable_turn))
+                self.assertEqual(json.loads(response['text'])['runtime_error'], 'preparing')
+                unavailable, = call('get_board_visual_test', chat_id=ids['chat_id'], turn_id=unavailable_turn)
+                self.assertEqual(json.loads(unavailable['text'])['turn']['verdict'], 'INCONCLUSIVE')
+                runner.assert_called_once()
+                desktop.assert_called_once()
+                call('release_board', device=device.key)
+                device.present = False
+                with mock.patch.object(fixture.control.RequestHandlerClass, 'agent_socket',
+                                       str(Path(base) / 'agent-stopped.sock')):
+                    self.assertEqual(read()['turn'], archived)
+                    metadata, picture = call('get_board_visual_test', frame_id=frame['id'], **ids)
+                self.assertEqual(json.loads(metadata['text'])['frame'], frame)
+                self.assertEqual(picture, {'type': 'image', 'data': image, 'mimeType': 'image/png'})
+                fixture.grants.revoke(grant['id'])
+                self.assertEqual(api_request(fixture.url, '/api/board-visual-test', token, query=ids)[0], 401)
+            finally:
+                finish.set()
+                device.fd, device.present = None, False
+
     def test_visual_test_returns_full_size_before_and_after_images(self):
         from struct import pack
         import zlib
