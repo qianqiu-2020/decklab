@@ -223,9 +223,9 @@ The Linux whole-package updater holds a short-lived installation lease over the 
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection |
 | GET `/api/board-usage-history?key=…&serial=…&range=week` | Read retained resource samples for one known board, including offline boards. Range is `hour` (default), `day` or `week`. Returns Unix-second `start` and `end` bounds and `usage.trend` if data exists. Requires board-level access. |
 | GET `/api/sessions` | `key`, `serial`; serial plus SSH sessions |
-| GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll |
+| GET `/api/session` | `key`, `serial`, `sid` (default `serial`), `off` byte cursor; snapshot or long poll. Pass the device's current `connection_id` to restrict reads to that attachment. |
 | GET `/api/serial` | Serial-only cursor read, same byte semantics |
-| GET `/api/session-events` | Same session selection; SSE, resumed by `Last-Event-ID` or `off` |
+| GET `/api/session-events` | Same session and attachment selection. SSE resumes from `Last-Event-ID` or `off`. Keep the original `connection_id` to prevent a resumed read from switching to a new attachment. |
 | GET `/api/operation` | Active console lease and optional input owner |
 | POST `/api/control-slots` | Owner-only workstation wiring. `list` returns known boards and saved slots, `discover` reads Home Assistant registries over its upstream `/api/websocket`, `saved` opens offline bindings, and `save` applies the reviewed batch atomically with its revision and scan ID. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
