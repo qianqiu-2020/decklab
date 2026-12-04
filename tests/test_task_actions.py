@@ -136,6 +136,27 @@ class TaskActionTests(unittest.TestCase):
         self.assertEqual(request, {'key': 'board', 'kind': 'identify', 'actor': 'web', 'serial': 'SN1',
                                    'connection_id': self.device.connection_id, 'request_id': result['request_id']})
 
+    def test_legacy_identify_returns_502_with_human_confirmation_in_either_registry(self):
+        offer = {'code': 'identity-confirmation-required', 'identity_confirmation': {'nonce': 'fixture-nonce'}}
+        failure = {'ok': False, 'error': 'review required', **offer}
+        with mock.patch.object(self.device, 'run_probe', return_value=failure):
+            status, legacy = self.http('/api/identify', {'key': 'board'})
+        self.assertEqual(status, 502)
+        self.assertEqual({field: legacy[field] for field in failure}, failure)
+        self.assertEqual(legacy['device_key'], 'board')
+
+        task = {'id': '2' * 24, 'state': 'failed', 'outcome': 'observed',
+                'error': failure['error'], 'result': offer}
+        with mock.patch.object(self.manager.tasks, 'registry_owner', mock.Mock(supports_board=True)), \
+                mock.patch('decklab_core.board_ownership.ownership_for', return_value=None), \
+                mock.patch.object(TaskActions, 'start', return_value=response(202, {'task': task})), \
+                mock.patch.object(self.manager.tasks.store, 'get', return_value=task):
+            status, native = self.http('/api/identify', {'key': 'board'})
+        self.assertEqual(status, 502)
+        self.assertEqual({field: native[field] for field in failure}, failure)
+        self.assertEqual(native['device_key'], legacy['device_key'])
+        self.assertEqual(native['task_id'], task['id'])
+
     def test_failed_ssh_task_retains_retry_account_but_no_credentials(self):
         failure = {'ok': False, 'error': 'SSH 认证失败，请填写用户和密码',
                    'code': 'ssh-authentication-failed', 'ssh_user': 'ubuntu',

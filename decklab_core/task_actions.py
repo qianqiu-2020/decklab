@@ -77,8 +77,10 @@ class TaskActions:
             return invalid
         marker = payload.get('init_boot_marker', False)
         operation = '/boot 标记' if marker else '设备识别'
+        stale = '原串口已变化，未创建 /boot 标记' if marker else '原串口已变化，未执行识别'
         if not isinstance(payload.get('key'), str) or not payload['key'] or 'kind' in payload:
-            return response(400, {'ok': False, 'error': '识别需要指定原设备'})
+            error = '创建 /boot 标记需要原设备和连接编号' if marker else '识别需要指定原设备'
+            return response(400, {'ok': False, 'error': error})
         if 'request_id' in payload and not isinstance(payload['request_id'], str):
             return response(400, {'ok': False, 'error': 'invalid request_id'})
         request = dict(payload, kind='identify', actor='web')
@@ -95,13 +97,13 @@ class TaskActions:
         if admitted is None:
             device = self.manager.resolve(request['key'])
             if device is None:
-                return response(409 if marker else 404, {'ok': False, 'error': '未找到原设备'})
+                return response(409 if marker else 404, {'ok': False, 'error': stale if marker else '未找到原设备'})
             # Older clients may provide only the key. Pin it to the current
             # attachment now, then let native admission recheck both values.
             serial = request.setdefault('serial', device.serial or '')
             connection = request.setdefault('connection_id', device.connection_id)
             if connection != device.connection_id or serial != (device.serial or ''):
-                return response(409, {'ok': False, 'error': '原串口已变化，未执行识别'})
+                return response(409, {'ok': False, 'error': stale})
             request.setdefault('request_id', secrets.token_hex(16))
             admitted = self.start(request, device, 'web')
         if admitted.status != 202:
@@ -122,14 +124,15 @@ class TaskActions:
                 or task.get('outcome') in ('issued', 'unknown')):
             return self._identify_unconfirmed(marker, reference)
         result = task.get('result') or {}
+        fields = {} if marker else {'device_key': request['key']}
         if task['state'] == 'completed':
-            return response(200, {'device_key': request['key'], **result, **reference})
+            return response(200, {**fields, **result, **reference})
         refusal = result.get('boot_marker_refusal')
         if refusal:
             return response(502, dict(reference, ok=False,
                                       error='/boot 标记初始化失败: ' + refusal['reason']))
-        detail = {name: result[name] for name in ('code', 'identity_confirmation') if name in result}
-        return response(502, dict(reference, **detail, ok=False, error=task.get('error') or operation + '失败'))
+        fields.update({name: result[name] for name in ('code', 'identity_confirmation') if name in result})
+        return response(502, dict(reference, **fields, ok=False, error=task.get('error') or operation + '失败'))
 
     @staticmethod
     def _identify_unconfirmed(marker, reference):

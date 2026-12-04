@@ -709,7 +709,9 @@ class Handler(LegacyRequest, http.server.BaseHTTPRequestHandler):
         if route == '/api/identify' and registry_owner is not None and registry_owner.supports_board:
             if (self.headers.get('X-DeckLab-Actor', 'web') != 'web'
                     or self.headers.get('X-DeckLab-Owner', '1') != '1'):
-                return self._json(403, {'ok': False, 'error': '识别串口需要主访问身份'})
+                error = ('创建 /boot 标记需要主访问身份' if payload.get('init_boot_marker') is True
+                         else '识别串口需要主访问身份')
+                return self._json(403, {'ok': False, 'error': error})
             actor = 'web'
         from .agent_grants import actor_request, GrantRevoked
         from .board_ownership import ownership_for
