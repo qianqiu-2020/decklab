@@ -310,5 +310,6 @@ const server = http.createServer(async (request, response) => {
   if (socket) socket.close();
   await stopBrowser(chrome);
   if (server.listening) await new Promise(resolve => server.close(resolve));
-  fs.rmSync(profile, {recursive:true, force:true});
+  // Chromium subprocesses may finish writing after the browser process exits.
+  await fs.promises.rm(profile, {recursive:true, force:true, maxRetries:10, retryDelay:100});
 });
